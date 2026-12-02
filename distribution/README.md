@@ -141,6 +141,12 @@ enforce any Java-version gate. The AOT distribution does not require Java but mu
 run on a compatible Linux amd64 machine with required system libraries.
 No Native binary is built by this distribution generator.
 
+For Oracle GraalVM `25.4.4.1.1+1.1`, the JVM launcher excludes
+`AESCrypt.makeSessionKey` from JIT compilation to avoid intermittent AES-256
+key schedule errors. When running the JAR directly on this build, pass
+`-XX:CompileCommand=exclude,com.sun.crypto.provider.AESCrypt::makeSessionKey`
+before `-jar`. [Oracle GraalVM issue #14599](https://github.com/oracle/graal/issues/14599#issuecomment-6017678532)
+
 **Offline multilingual guides:** Both packages embed `docs/guide/README.md`
 and `docs/guide/{en-US,zh-CN,ja-JP,ko-KR,zh-TW}/README.md`. They
 also embed technical release and parity references. The packager verifies

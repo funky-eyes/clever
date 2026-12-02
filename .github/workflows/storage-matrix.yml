@@ -331,21 +331,28 @@ jobs:
           CLEVER_SMOKE_HTTP3_HOST: 127.0.0.1
         run: |
           set -euo pipefail
-          version=$(mvn -q -Dstyle.color=never -DforceStdout help:evaluate -Dexpression=project.version)
-          jar="core/target/clever-core-$version.jar"
-          test -s "$jar"
+          shopt -s nullglob
+          jars=(core/target/clever-core-*.jar)
+          if [[ ${#jars[@]} -ne 1 || ! -s ${jars[0]:-} ]]; then
+            echo "::error::Expected exactly one nonempty packaged Clever JAR for the MySQL smoke" >&2
+            exit 1
+          fi
           # Simulate a freshly extracted, immutable JVM distribution.  The
           # operator's Connector/J is copied ONLY to the CI-side libs folder.
           # It is never placed in the shaded JAR or published archive.
           install="$RUNNER_TEMP/clever-mysql-libs-install"
           mkdir -p "$install"/{bin,conf,lib,libs,meta}
           cp distribution/bin/clever "$install/bin/clever"
-          cp "$jar" "$install/lib/clever-core.jar"
+          cp "${jars[0]}" "$install/lib/clever-core.jar"
           cp "$CLEVER_MYSQL_DRIVER_JAR" "$install/libs/mysql-connector-j-9.7.0.jar"
           printf 'jvm\n' > "$install/meta/runtime"
           # Prove the launcher uses libs automatically, not the old override.
           unset CLEVER_MYSQL_DRIVER_JAR
-          CLEVER_SMOKE_DISTRIBUTION=true ./scripts/smoke-native.sh "$install/bin/clever"
+          printf 'Starting installed JVM MySQL smoke with %s\n' "${jars[0]}"
+          if ! CLEVER_SMOKE_DISTRIBUTION=true ./scripts/smoke-native.sh "$install/bin/clever"; then
+            echo "::error::Installed JVM MySQL smoke failed" >&2
+            exit 1
+          fi
           echo "Installed JVM + operator-only libs/ Connector/J PASSED real MySQL, Logback, QUIC JNI/HTTP3, JWT session, Local/Federated MCP and OpenAPI smoke" >> "$GITHUB_STEP_SUMMARY"
 
       # Two independent JVM processes share an isolated MySQL schema.
