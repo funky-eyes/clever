@@ -347,7 +347,7 @@ Azure OpenAI を使用する場合は、プロバイダーのプロトコルで 
 
 **AWS Bedrock** にはリージョンの Runtime URL と SigV4 の認証情報 JSON を、**Google Vertex AI** にはプロジェクトとロケーションを含む URL とサービス アカウントの鍵を設定します。どちらも Chat と特定のテキスト埋め込みモデルに対応します。 [Bedrock の設定](../../llm-registry.md#aws-bedrock-provider) · [Vertex AI の設定](../../llm-registry.md#google-vertex-ai-provider)
 
-Anthropic SDK は Clever の呼び出しトークンを API キーに使い、許可済みの Chat エイリアスで `/v1/messages` を呼び出せます。Anthropic または指定したフィールドに対応する OpenAI 互換 Chat プロバイダーを利用できます。SSE は `message_stop` で終了します。`/v1/messages/count_tokens` ではネイティブの Anthropic またはトークン計数に対応する Vertex Claude ターゲットを使用できます。リクエスト数と同時実行数の制限が適用され、見積もりは推論使用量に含まれません。 [Anthropic クライアント設定](../../llm-registry.md#anthropic-messages-clients)
+Anthropic SDK は Clever の呼び出しトークンを API キーに使い、許可済みの Chat エイリアスで `/v1/messages` を呼び出せます。Anthropic または指定したフィールドに対応する OpenAI 互換 Chat プロバイダーを利用できます。SSE は `message_stop` で終了します。`/v1/messages/count_tokens` ではネイティブの Anthropic またはトークン計数に対応する Vertex AI または Bedrock Runtime の Claude ターゲットを使用できます。リクエスト数と同時実行数の制限が適用され、見積もりは推論使用量に含まれません。 [Anthropic クライアント設定](../../llm-registry.md#anthropic-messages-clients)
 
 呼び出し元とモデルの両方で受付可能なことが条件です。RPM/TPM は UTC の分単位、日次上限は UTC の午前零時に更新されます。受付時に1トークンを仮計上し、元の時間枠に一度だけ実績を反映します。実行中の要求により上限を超える場合があります。プロバイダーの報告がない場合、対象の Chat テキストまたはツール呼び出しには推定値を適用します。使用量レポートでは推定値を別に表示し、使用量が不明なときは仮計上の1を維持します。キャッシュ分は入力に含まれ、不明はゼロと区別されます。 完了、切断、タイムアウトで同時実行枠を解放します。レプリカ停止時は上流要求の制限時間に1秒を加えた時点でリースが失効します。
 

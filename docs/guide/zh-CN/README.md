@@ -347,7 +347,7 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 接入 **AWS Bedrock** 时填写区域 Runtime 地址和 SigV4 凭证 JSON。接入 **Google Vertex AI** 时填写含项目和位置的地址及服务账号密钥。两种协议均支持 Chat 和指定文本嵌入模型。 [Bedrock 配置](../../llm-registry.md#aws-bedrock-provider) · [Vertex AI 配置](../../llm-registry.md#google-vertex-ai-provider)
 
-Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat 别名调用 `/v1/messages`。上游可为 Anthropic 或支持所用字段的 OpenAI 兼容 Chat 服务，SSE 以 `message_stop` 结束。`/v1/messages/count_tokens` 支持原生 Anthropic 或具备计数能力的 Vertex Claude 目标。计数请求受频率和并发限制，估算值不计入推理用量。 [Anthropic 客户端用法](../../llm-registry.md#anthropic-messages-clients)
+Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat 别名调用 `/v1/messages`。上游可为 Anthropic 或支持所用字段的 OpenAI 兼容 Chat 服务，SSE 以 `message_stop` 结束。`/v1/messages/count_tokens` 支持原生 Anthropic 或具备计数能力的 Vertex AI 或 Bedrock Runtime Claude 目标。计数请求受频率和并发限制，估算值不计入推理用量。 [Anthropic 客户端用法](../../llm-registry.md#anthropic-messages-clients)
 
 调用方和模型两层配额都须通过。RPM/TPM 按 UTC 自然分钟计算，日额度在 UTC 零点重置。每次放行预扣一个 token，终态按原窗口结算一次，已放行请求可超额。供应商未报告用量时，符合条件的 Chat 文本或工具调用可使用估算值结算。用量页单独显示估算值，用量未知时保留预扣。缓存输入包含在输入总数中，未知值与零分别显示。请求完成、客户端断开或超时时释放并发名额。副本崩溃时，租约在上游请求超时加一秒后到期。
 

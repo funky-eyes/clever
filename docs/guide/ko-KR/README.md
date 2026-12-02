@@ -347,7 +347,7 @@ Azure OpenAI를 사용하려면 공급자 프로토콜로 **Azure OpenAI**를 �
 
 **AWS Bedrock**에는 리전별 Runtime 주소와 SigV4 자격 증명 JSON을 입력합니다. **Google Vertex AI**에는 프로젝트와 위치가 포함된 주소 및 서비스 계정 키를 입력합니다. 두 프로토콜 모두 Chat과 지정된 텍스트 임베딩 모델을 지원합니다. [Bedrock 설정](../../llm-registry.md#aws-bedrock-provider) · [Vertex AI 설정](../../llm-registry.md#google-vertex-ai-provider)
 
-Anthropic SDK는 Clever 호출 토큰을 API 키로 사용하고 허용된 Chat 별칭으로 `/v1/messages`를 호출할 수 있습니다. Anthropic 또는 요청한 필드를 지원하는 OpenAI 호환 Chat 공급자를 대상으로 사용할 수 있습니다. SSE는 `message_stop`으로 종료됩니다. `/v1/messages/count_tokens`는 네이티브 Anthropic 또는 토큰 계산을 지원하는 Vertex Claude 대상을 사용할 수 있습니다. 요청 빈도와 동시 요청 제한이 적용되며 추정값은 추론 사용량에 포함되지 않습니다. [Anthropic 클라이언트 설정](../../llm-registry.md#anthropic-messages-clients)
+Anthropic SDK는 Clever 호출 토큰을 API 키로 사용하고 허용된 Chat 별칭으로 `/v1/messages`를 호출할 수 있습니다. Anthropic 또는 요청한 필드를 지원하는 OpenAI 호환 Chat 공급자를 대상으로 사용할 수 있습니다. SSE는 `message_stop`으로 종료됩니다. `/v1/messages/count_tokens`는 네이티브 Anthropic 또는 토큰 계산을 지원하는 Vertex AI 또는 Bedrock Runtime Claude 대상을 사용할 수 있습니다. 요청 빈도와 동시 요청 제한이 적용되며 추정값은 추론 사용량에 포함되지 않습니다. [Anthropic 클라이언트 설정](../../llm-registry.md#anthropic-messages-clients)
 
 호출자와 모델 한도를 모두 통과해야 합니다. RPM/TPM은 UTC 분 단위로, 일일 한도는 UTC 자정에 초기화됩니다. 승인 시 토큰 하나를 예약하고 최초 시간대에 실제 사용량을 한 번 반영합니다. 처리 중인 요청은 한도를 넘길 수 있습니다. 공급자가 사용량을 보고하지 않으면 대상 Chat 텍스트 및 도구 호출에 추정치를 적용합니다. 사용량 보고서에 추정치가 따로 표시되며, 사용량을 알 수 없으면 예약량 하나를 유지합니다. 캐시 입력은 입력 합계에 포함되며 알 수 없는 값은 0과 구분합니다. 완료, 연결 해제 또는 시간 초과 시 동시 실행 슬롯을 반환합니다. 복제본 장애 시 업스트림 요청 제한 시간에 1초를 더한 뒤 임대가 만료됩니다.
 

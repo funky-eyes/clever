@@ -742,6 +742,8 @@ Select **AWS Bedrock** (`bedrock`). Use the HTTPS Runtime origin for the signing
 
 For **Chat Completions**, use the native Bedrock model ID or inference profile ID supported by Converse. The gateway translates buffered responses and AWS event-stream messages, including function calls and usage where supported. Supported inputs include text and inline JPEG, PNG, GIF or WebP. Choose only Converse-capable models for the primary and fallbacks.
 
+For **Anthropic Messages**, use a supported Claude model on a Chat alias. JSON and SSE use Bedrock Runtime native inference, with Claude thinking, tool calls, and tool results preserved. The token count endpoint uses Bedrock Runtime CountTokens. Use an IAM identity with the corresponding inference and CountTokens permissions. [Bedrock Claude Messages](https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-anthropic-claude-messages.html) · [Bedrock CountTokens](https://docs.aws.amazon.com/bedrock/latest/userguide/count-tokens.html)
+
 For **Embeddings**, use `amazon.titan-embed-text-v1`, `amazon.titan-embed-text-v2:0`, `cohere.embed-english-v3`, or `cohere.embed-multilingual-v3`. Titan accepts one text input. Titan V2 accepts dimensions 256, 512 or 1024. Cohere Embed v3 and `cohere.embed-v4:0` accept up to 96 text inputs. Embed v3 uses fixed dimensions. Embed v4 defaults to 1,536 dimensions and also supports 256, 512 and 1,024. Both default to `search_document` without truncation and support float and Base64 results. [Amazon Bedrock Converse](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html) · [Titan embeddings](https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-titan-embed-text.html) · [Cohere Embed v3](https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-embed-v3.html)
 
 ### Google Vertex AI provider
@@ -814,7 +816,7 @@ JSON responses use the native Message envelope and SSE ends with `message_stop`.
 | Registered target | `POST /v1/messages` |
 | --- | --- |
 | Anthropic with a Chat alias | Native JSON and SSE |
-| Vertex AI Claude with a Chat alias | Native JSON and SSE |
+| Vertex AI or Bedrock Runtime Claude with a Chat alias | Native JSON and SSE |
 | OpenAI-compatible Chat alias | Translated JSON and SSE for the supported request subset |
 | Embeddings, Responses or Text Completions alias | Ineligible |
 
@@ -828,7 +830,7 @@ Run the [Anthropic adapter smoke](#anthropic-messages-provider) with `--native-s
 
 Use `POST /v1/messages/count_tokens` or `client.messages.count_tokens(model="claude-chat", messages=[{"role": "user", "content": "Hello"}])` to ask the provider for an input Token estimate. It accepts the same Chat alias, caller credential, Anthropic version, bounded beta options and supported message content as Messages. Optional `system`, custom `tools` and `tool_choice` are accepted. Generation options such as `max_tokens` and `stream` are outside this endpoint's contract.
 
-The upstream can be a native Anthropic target or a Vertex Claude target with Count Tokens support. Eligible count targets follow the same ordered failover as Messages. The JSON response contains the provider's nonnegative `input_tokens` estimate.
+The upstream can be a native Anthropic target or a Vertex AI or Bedrock Runtime Claude target with Count Tokens support. Eligible count targets follow the same ordered failover as Messages. The JSON response contains the provider's nonnegative `input_tokens` estimate.
 
 Count attempts share RPM and concurrency gates with inference at the caller, alias and provider levels. The estimate stays in the response. No inference Tokens are reserved or recorded for count attempts, so TPM and daily Token budgets apply only to inference. [Anthropic Token Count API](https://platform.claude.com/docs/en/api/messages/count_tokens)
 
