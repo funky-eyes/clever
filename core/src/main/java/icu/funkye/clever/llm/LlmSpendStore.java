@@ -203,6 +203,28 @@ public interface LlmSpendStore {
 
     record ScopedBudgetState(ScopedBudget budget, long startsAtMs, long resetsAtMs, Totals totals) {}
 
+    record ConditionalTerms(Currency currency, BigDecimal limit, Period period, String timezone) {
+        public ConditionalTerms {
+            Objects.requireNonNull(currency);
+            Objects.requireNonNull(period);
+            Period.validateTimezone(timezone);
+            if (limit != null) limit = amount(limit);
+        }
+    }
+
+    record ConditionalBudget(String id, long version, LlmQuotaPolicy.Match match, ConditionalTerms terms) {
+        public static final int MAX_PER_TEAM = 32;
+
+        public ConditionalBudget {
+            Objects.requireNonNull(match);
+            Objects.requireNonNull(terms);
+            if (match.callerId() == null && match.modelId() == null && match.providerId() == null)
+                throw new IllegalArgumentException("A conditional budget requires at least one additional selector");
+        }
+    }
+
+    record ConditionalBudgetState(ConditionalBudget budget, long startsAtMs, long resetsAtMs, Totals totals) {}
+
     enum AlertStatus {
         PENDING,
         DELIVERED,
@@ -272,6 +294,18 @@ public interface LlmSpendStore {
     ScopedBudgetState replaceScopedBudget(String team, Scope scope, String subject, ScopedBudget budget)
             throws SQLException;
 
+    List<ConditionalBudgetState> conditionalBudgets(String team) throws SQLException;
+
+    ConditionalBudgetState conditionalBudget(String team, String id) throws SQLException;
+
+    ConditionalBudgetState createConditionalBudget(String team, LlmQuotaPolicy.Match match, ConditionalTerms terms)
+            throws SQLException;
+
+    ConditionalBudgetState replaceConditionalBudget(String team, String id, long version, ConditionalTerms terms)
+            throws SQLException;
+
+    void deleteConditionalBudget(String team, String id, long version) throws SQLException;
+
     List<Alert> alerts(String team, int limit) throws SQLException;
 
     /** Claims a bounded batch. The incremented attempt is the completion fence for its lease. */
@@ -295,7 +329,15 @@ public interface LlmSpendStore {
         }
 
         public Exceeded(long retryAfter, Scope scope, Period period, long resetsAtMs) {
-            super("The " + budgetScope(scope) + " LLM spend budget is exhausted.");
+            this(retryAfter, period, resetsAtMs, budgetScope(scope));
+        }
+
+        public static Exceeded conditional(long retryAfter, Period period, long resetsAtMs) {
+            return new Exceeded(retryAfter, period, resetsAtMs, "conditional");
+        }
+
+        private Exceeded(long retryAfter, Period period, long resetsAtMs, String description) {
+            super("The " + description + " LLM spend budget is exhausted.");
             this.retryAfter = retryAfter;
             this.period = period;
             this.resetsAtMs = resetsAtMs;
@@ -322,11 +364,19 @@ public interface LlmSpendStore {
 
     final class PriceRequired extends RuntimeException {
         public PriceRequired() {
-            this(null);
+            this("team");
         }
 
         public PriceRequired(Scope scope) {
-            super("The selected model target needs a price in the " + budgetScope(scope) + " budget currency.");
+            this(budgetScope(scope));
+        }
+
+        public static PriceRequired conditional() {
+            return new PriceRequired("conditional");
+        }
+
+        private PriceRequired(String description) {
+            super("The selected model target needs a price in the " + description + " budget currency.");
         }
     }
 

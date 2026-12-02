@@ -222,6 +222,7 @@ class LlmUsageContractTest {
             exerciseSpending(db, writer, reader, threads, team, counts);
             exerciseScopedBudgets(db, writer, reader, threads);
             exerciseQuarterlyBudgets(db, writer, reader);
+            exerciseConditionalBudgets(db, writer, reader, threads);
             exerciseRoutingSignals(db, replica, writer, reader, counts);
             exerciseAccountAttribution(db, writer, reader, counts);
         }
@@ -983,6 +984,108 @@ class LlmUsageContractTest {
         assertThat(spend.budget(team).budget()).isEqualTo(localTeam.budget());
         assertSpendDenial(writer, caller, unpriced, "team", daily, localReset);
         assertThat(reader.aggregate(team, caller, null).attempts()).isEqualTo(3);
+    }
+
+    private static void exerciseConditionalBudgets(
+            HikariDataSource db, LlmUsageStore writer, LlmUsageStore reader, ExecutorService threads) throws Exception {
+        String team = new JdbcIdentityStore(db)
+                .createTeam("conditional-budgets-" + UUID.randomUUID(), "", null, List.of())
+                .id();
+        String caller = issueBudgetCaller(db, team);
+        String provider = UUID.randomUUID().toString();
+        String otherProvider = UUID.randomUUID().toString();
+        var registry = new JdbcLlmRegistry(db, SecretCipher.fromBase64(Optional.empty()));
+        for (String id : List.of(provider, otherProvider))
+            registry.createProvider(
+                    new LlmRegistry.Provider(id, team, id, "https://example.invalid/v1", "openai", true, false, 0),
+                    null);
+        var model = new LlmRegistry.Model(
+                "a" + UUID.randomUUID().toString().substring(1), team, "one", provider, "priced", true, 0);
+        var differentModel =
+                new LlmRegistry.Model(model.id().toUpperCase(Locale.ROOT), team, "two", provider, "priced", true, 0);
+        var differentProvider = new LlmRegistry.Model(model.id(), team, "one", otherProvider, "priced", true, 0);
+        String differentCaller = caller.toUpperCase(Locale.ROOT);
+        if (caller.equals(differentCaller)) differentCaller = caller + "-other";
+        var match = new LlmQuotaPolicy.Match(caller, model.id(), provider);
+        var spend = writer.spend();
+        var peer = reader.spend();
+        var usd = LlmSpendStore.Currency.USD;
+        var day = LlmSpendStore.Period.DAY;
+        var zero = new LlmSpendStore.ConditionalTerms(usd, BigDecimal.ZERO, day, "UTC");
+        var one = new LlmSpendStore.ConditionalTerms(usd, BigDecimal.ONE, day, "UTC");
+        var saved = spend.createConditionalBudget(team, match, zero);
+        String id = saved.budget().id();
+        assertThat(peer.conditionalBudgets(team)).containsExactly(saved);
+        assertSpendDenial(reader, caller, model, "conditional", day, saved.resetsAtMs());
+        assertThat(writer.aggregate(team, null, null).attempts()).isZero();
+        assertThat(peer.conditionalBudget(team, id).totals().held()).isZero();
+        assertThatThrownBy(() -> reader.begin(budgetAttempt(), caller, model, false, 0))
+                .isInstanceOf(LlmSpendStore.Exceeded.class);
+
+        var enabled = peer.replaceConditionalBudget(team, id, saved.budget().version(), one);
+        assertThatThrownBy(() -> writer.begin(budgetAttempt(), caller, model, false, 0))
+                .isInstanceOfSatisfying(
+                        LlmSpendStore.PriceRequired.class, e -> assertThat(e).hasMessageContaining("conditional"));
+        assertThat(writer.aggregate(team, null, null).attempts()).isZero();
+        for (String target : List.of(provider, otherProvider))
+            spend.replacePricing(
+                    target,
+                    "priced",
+                    0,
+                    new LlmSpendStore.Price(usd, BigDecimal.valueOf(1_000_000), null, BigDecimal.ZERO, BigDecimal.ONE));
+        var used = new LlmUsageStore.Counts(1, 0, 0L, 1);
+        var misCaller = budgetAttempt();
+        var misModel = budgetAttempt();
+        var misProvider = budgetAttempt();
+        assertThat(writer.begin(misCaller, differentCaller, model, false, 0)).isTrue();
+        assertThat(reader.begin(misModel, caller, differentModel, false, 0)).isTrue();
+        assertThat(writer.begin(misProvider, caller, differentProvider, false, 0))
+                .isTrue();
+        for (var usage : List.of(misCaller, misModel, misProvider))
+            assertThat(reader.finish(usage, SUCCESS, used, 1, null)).isTrue();
+        assertThat(peer.conditionalBudget(team, id).totals().charged()).isZero();
+
+        var simultaneous = new CountDownLatch(1);
+        var keys = List.of(budgetAttempt(), budgetAttempt());
+        var first = threads.submit(() -> beginConditionalAttempt(writer, simultaneous, keys.getFirst(), caller, model));
+        var second = threads.submit(() -> beginConditionalAttempt(reader, simultaneous, keys.getLast(), caller, model));
+        simultaneous.countDown();
+        boolean firstAdmitted = first.get();
+        assertThat(second.get()).isNotEqualTo(firstAdmitted);
+        assertThat(peer.conditionalBudget(team, id).totals().held()).isEqualByComparingTo("1");
+        assertThat(reader.aggregate(team, null, null).attempts()).isEqualTo(4);
+        assertThat(writer.finish(firstAdmitted ? keys.getFirst() : keys.getLast(), SUCCESS, used, 1, null))
+                .isTrue();
+        var settled = peer.conditionalBudget(team, id).totals();
+        assertThat(settled.estimated()).isEqualByComparingTo("1");
+        assertThat(settled.held()).isZero();
+        assertSpendDenial(reader, caller, model, "conditional", day, saved.resetsAtMs());
+        assertThatThrownBy(() -> peer.replaceConditionalBudget(
+                        team,
+                        id,
+                        enabled.budget().version(),
+                        new LlmSpendStore.ConditionalTerms(LlmSpendStore.Currency.EUR, BigDecimal.ONE, day, "UTC")))
+                .isInstanceOf(LlmRegistry.Conflict.class);
+        assertThatThrownBy(() ->
+                        peer.deleteConditionalBudget(team, id, saved.budget().version()))
+                .isInstanceOf(LlmRegistry.Conflict.class);
+        peer.deleteConditionalBudget(team, id, enabled.budget().version());
+        assertThat(spend.conditionalBudgets(team)).isEmpty();
+        assertThat(reader.aggregate(team, null, null).attempts()).isEqualTo(4);
+        assertThat(peer.createConditionalBudget(team, match, one).totals().estimated())
+                .isEqualByComparingTo("1");
+    }
+
+    private static boolean beginConditionalAttempt(
+            LlmUsageStore store, CountDownLatch start, LlmUsageStore.Key key, String caller, LlmRegistry.Model model)
+            throws Exception {
+        start.await();
+        try {
+            return store.begin(key, caller, model, false, 0);
+        } catch (LlmSpendStore.Exceeded denied) {
+            assertThat(denied).hasMessageContaining("conditional");
+            return false;
+        }
     }
 
     private static String insertLegacyDailyAlert(HikariDataSource db, String team, String caller, long startsAt)

@@ -60,6 +60,10 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
               AND NOT EXISTS (SELECT 1 FROM clever_llm_scoped_budget
                   WHERE team_id=? AND daily_limit IS NOT NULL AND enforcement='BLOCK'
                     AND ((scope_kind='CALLER' AND target_key=?) OR (scope_kind='PROVIDER' AND target_key=?)))
+              AND NOT EXISTS (SELECT 1 FROM clever_llm_conditional_budget
+                  WHERE team_id=? AND spend_limit IS NOT NULL
+                    AND (caller_id IS NULL OR caller_id=?) AND (model_id IS NULL OR model_id=?)
+                    AND (provider_id IS NULL OR provider_id=?))
               AND NOT EXISTS (SELECT 1 FROM clever_llm_price WHERE provider_id=? AND model_key=? AND currency IS NOT NULL)))
             """;
     private static final String METERED =
@@ -298,6 +302,10 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                 s.setString(index++, model.teamId());
                 s.setString(index++, StableKeyHash.sha256(credential));
                 s.setString(index++, StableKeyHash.sha256(model.providerId()));
+                s.setString(index++, model.teamId());
+                s.setString(index++, credential);
+                s.setString(index++, model.id());
+                s.setString(index++, model.providerId());
                 s.setString(index++, model.providerId());
                 s.setString(index, modelKey);
             }

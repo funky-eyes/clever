@@ -151,6 +151,24 @@ Thresholds are optional. Configure up to 20 different whole percentages from 1 t
 
 Configure the same `CLEVER_LLM_BUDGET_WEBHOOK_URL` on every replica to deliver events to an operator-controlled HTTPS endpoint. For a loopback fixture, an explicitly allowlisted loopback host may use HTTP. Set `CLEVER_LLM_BUDGET_WEBHOOK_BEARER` if the receiver requires a bearer credential. The callback is a JSON POST with the event ID, team and scope IDs, threshold, period and monetary amounts. Treat the event ID in `Idempotency-Key` as the deduplication key at the receiver. HTTP 2xx completes delivery. Other outcomes retry five times after the initial attempt, with delays of 1, 2, 4, 8 and 16 seconds and additional poll time. An expired delivery lease allows another replica to resume. If a receiver accepts an event before the gateway can acknowledge it in the database, the receiver may see the same event again. [AISIX budget alerts](https://docs.api7.ai/ai-gateway/traffic-controls/budget-alerts)
 
+### Conditional spend budgets
+
+Use `/teams/{team}/llm/conditional-budgets` to cap spend for a subset of a team's requests. List up to 32 policies with `GET` or create one with `POST`. Each policy combines the team with one or more exact selectors in `match`: `caller_id` (a managed LLM caller token), `model_id` (a team-visible model alias ID) and `provider_id` (an eligible provider ID). All supplied selectors must match. The provider selector follows the selected target, including fallback attempts.
+
+```json
+{
+  "match": {"caller_id": "caller-token-id", "provider_id": "provider-id"},
+  "currency": "USD",
+  "period": "day",
+  "timezone": "Asia/Shanghai",
+  "limit": "25"
+}
+```
+
+An individual policy is available at `GET /teams/{team}/llm/conditional-budgets/{id}`. Its response includes the selectors, version, current window and matched estimated, held and uncertain spend. Update the currency, period, timezone and limit with a versioned `PUT`; the selectors are immutable. Create a policy with the new selectors to change which requests it covers. Remove a policy with `DELETE .../{id}?version={version}`; deleting it preserves usage and spend history. A new policy includes matching attempt costs already recorded in its current window. Changing currency requires no charges or holds in the union of the existing and replacement windows.
+
+Conditional policies are blocking caps. Use a zero limit to block every match before dispatch or `limit: null` to disable enforcement and keep reporting matched totals. A positive cap requires a matching price and uses the same JDBC reservation and settlement rules as team and scoped budgets. Every matching cap must admit the request. Conditional alerting, tag selectors and member selectors are outside this policy contract. [AISIX budgets](https://docs.api7.ai/ai-gateway/traffic-controls/budgets) · [AISIX conditional policy change](https://github.com/api7/aisix/pull/1486)
+
 ## Replica consistency
 
 Configure all replicas with the same authoritative primary database. Alias resolution returns a secret-free selection containing stable IDs and both row versions. The caller can authorize the selected model ID. Immediately before each outbound attempt, the registry validates the destination and reads the joined rows again, including eligibility, versions and the current encrypted key. It releases the connection before handing the credential to the transport. Committed configuration changes invalidate prior selections on both replicas. A request that has already passed the final read may finish.

@@ -318,12 +318,112 @@ public final class LlmManagementApi {
                         scopedBudgetView(scope, subject, spend.replaceScopedBudget(team(r), scope, subject, budget)));
             }));
         }
+        registerConditionalBudgets(router, spend);
         router.get(BASE + "budget-alerts", secure("llm_budget_alert", AuditAction.READ, r -> {
             var result = JSON.createObjectNode();
             var items = result.putArray("items");
             for (var alert : spend.alerts(team(r), budgetAlertLimit(r))) items.add(budgetAlertView(alert));
             return json(200, result);
         }));
+    }
+
+    private void registerConditionalBudgets(Router router, LlmSpendStore spend) {
+        var path = BASE + "conditional-budgets";
+        var item = path + "/{id}";
+        var resource = "llm_conditional_budget";
+        router.get(path, secure(resource, AuditAction.READ, r -> {
+            var result = JSON.createObjectNode();
+            var items = result.putArray("items");
+            for (var policy : spend.conditionalBudgets(team(r))) items.add(conditionalBudgetView(policy));
+            return json(200, result);
+        }));
+        router.get(
+                item,
+                secure(
+                        resource,
+                        AuditAction.READ,
+                        r -> json(
+                                200, conditionalBudgetView(spend.conditionalBudget(team(r), conditionalBudgetId(r))))));
+        router.post(path, secure(resource, AuditAction.CREATE, r -> {
+            var input = body(r, "match", "currency", "period", "timezone", "limit");
+            var match = conditionalBudgetMatch(team(r), input.get("match"));
+            return json(
+                    201, conditionalBudgetView(spend.createConditionalBudget(team(r), match, conditionalTerms(input))));
+        }));
+        router.put(item, secure(resource, AuditAction.UPDATE, r -> {
+            var input = body(r, "version", "currency", "period", "timezone", "limit");
+            return json(
+                    200,
+                    conditionalBudgetView(spend.replaceConditionalBudget(
+                            team(r), conditionalBudgetId(r), version(input, false), conditionalTerms(input))));
+        }));
+        router.delete(item, secure(resource, AuditAction.DELETE, r -> {
+            if (r.queryParams().size() != 1) throw new BadInput("Delete requires exactly one version");
+            spend.deleteConditionalBudget(team(r), conditionalBudgetId(r), deleteVersion(r));
+            return GatewayResponse.empty(204);
+        }));
+    }
+
+    private static String conditionalBudgetId(GatewayRequest request) {
+        String id = id(request);
+        if (id == null || !id.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"))
+            throw new BadInput("Invalid conditional budget ID");
+        return id;
+    }
+
+    private LlmQuotaPolicy.Match conditionalBudgetMatch(String team, JsonNode value) throws SQLException {
+        if (!(value instanceof ObjectNode object)
+                || !Set.of("caller_id", "model_id", "provider_id").containsAll(object.propertyNames())
+                || object.isEmpty())
+            throw new BadInput("Expected one or more caller_id, model_id or provider_id selectors");
+        String caller = object.has("caller_id") ? field(object, "caller_id", 64, null) : null;
+        String model = object.has("model_id") ? field(object, "model_id", 36, null) : null;
+        String provider = object.has("provider_id") ? field(object, "provider_id", 36, null) : null;
+        LlmQuotaPolicy.Match match;
+        try {
+            match = new LlmQuotaPolicy.Match(caller, model, provider);
+        } catch (IllegalArgumentException e) {
+            throw new BadInput(e.getMessage());
+        }
+        if (model != null)
+            registry.model(team, model).filter(row -> model.equals(row.id())).orElseThrow();
+        if (provider != null)
+            registry.provider(team, provider)
+                    .filter(row -> provider.equals(row.id()))
+                    .orElseThrow();
+        return match;
+    }
+
+    private static LlmSpendStore.ConditionalTerms conditionalTerms(ObjectNode input) {
+        var terms = budgetTerms(input);
+        try {
+            return new LlmSpendStore.ConditionalTerms(currency(input), terms.limit(), terms.period(), terms.timezone());
+        } catch (IllegalArgumentException e) {
+            throw new BadInput(e.getMessage());
+        }
+    }
+
+    private static ObjectNode conditionalBudgetView(LlmSpendStore.ConditionalBudgetState state) {
+        var budget = state.budget();
+        var terms = budget.terms();
+        var result = budgetView(
+                        budget.version(),
+                        terms.limit(),
+                        terms.period(),
+                        terms.timezone(),
+                        state.startsAtMs(),
+                        state.resetsAtMs(),
+                        state.totals())
+                .put("id", budget.id());
+        result.remove("daily_limit");
+        var match = result.putObject("match");
+        if (budget.match().callerId() != null)
+            match.put("caller_id", budget.match().callerId());
+        if (budget.match().modelId() != null)
+            match.put("model_id", budget.match().modelId());
+        if (budget.match().providerId() != null)
+            match.put("provider_id", budget.match().providerId());
+        return result;
     }
 
     private String budgetSubject(GatewayRequest request, LlmSpendStore.Scope scope) throws SQLException {

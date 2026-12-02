@@ -520,6 +520,62 @@ public class LlmRegistryContractTest {
                 owner,
                 "{\"version\":3,\"currency\":\"USD\",\"daily_limit\":null,\"enforcement\":\"block\",\"thresholds_pct\":[]}",
                 409);
+
+        call(
+                router,
+                "PUT",
+                caller,
+                owner,
+                "{\"version\":3,\"currency\":\"USD\",\"period\":\"quarter\",\"limit\":null,"
+                        + "\"enforcement\":\"block\",\"thresholds_pct\":[]}",
+                200);
+        String conditional = base + "conditional-budgets";
+        var selector = JSON.createObjectNode()
+                .put("caller_id", callerId)
+                .put("model_id", modelId)
+                .put("provider_id", provider);
+        var conditionalBody = JSON.createObjectNode()
+                .put("currency", "USD")
+                .put("limit", "0")
+                .put("period", "day")
+                .set("match", selector);
+        call(router, "GET", conditional, null, "", 401);
+        call(router, "GET", conditional.replace(team, other), viewer, "", 403);
+        call(router, "POST", conditional, viewer, conditionalBody.toString(), 403);
+        call(
+                router,
+                "POST",
+                conditional,
+                owner,
+                conditionalBody.toString().replace(modelId, UUID.randomUUID().toString()),
+                404);
+        call(router, "POST", conditional, owner, conditionalBody.toString().replace("caller_id", "caller_tag"), 400);
+        var created = call(router, "POST", conditional, owner, conditionalBody.toString(), 201);
+        String item = conditional + "/" + created.path("id").asText();
+        assertThat(created.path("match")).isEqualTo(selector);
+        assertThat(created.path("version").asLong()).isOne();
+        assertThat(created.has("daily_limit")).isFalse();
+        assertThat(call(router, "GET", conditional, owner, "", 200)
+                        .path("items")
+                        .path(0))
+                .isEqualTo(created);
+        assertThat(call(router, "GET", item, owner, "", 200)).isEqualTo(created);
+        var blocked =
+                netty.post("/v1/chat/completions", issued.path("access_token").asText(), body.toString());
+        assertThat(blocked.statusCode()).isEqualTo(429);
+        assertThat(JSON.readTree(blocked.body()).path("error").path("message").asText())
+                .contains("conditional");
+        assertThat(blocked.headers().firstValue("x-clever-budget-resets-at-ms"))
+                .contains(created.path("resets_at_ms").asText());
+        call(router, "PUT", item, owner, conditionalBody.put("version", 1).toString(), 400);
+        conditionalBody.remove("match");
+        var disabled = call(
+                router, "PUT", item, owner, conditionalBody.putNull("limit").toString(), 200);
+        assertThat(disabled.path("match")).isEqualTo(selector);
+        assertThat(disabled.path("limit").isNull()).isTrue();
+        call(router, "DELETE", item + "?version=1", owner, "", 409);
+        call(router, "DELETE", item + "?version=2", owner, "", 204);
+        call(router, "GET", item, owner, "", 404);
     }
 
     private static void exerciseChatPolicy(

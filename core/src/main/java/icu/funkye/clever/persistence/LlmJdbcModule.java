@@ -131,7 +131,8 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                 new JdbcMigration(23, "Provider-backed LLM job ownership and usage", LlmJdbcModule::createJobs),
                 new JdbcMigration(24, "LLM request routing explanations", LlmJdbcModule::createExplanations),
                 new JdbcMigration(25, "LLM provider key accounts", LlmJdbcModule::createProviderAccounts),
-                new JdbcMigration(26, "Calendar-quarter LLM spend budgets", LlmJdbcModule::addBudgetPeriods));
+                new JdbcMigration(26, "Calendar-quarter LLM spend budgets", LlmJdbcModule::addBudgetPeriods),
+                new JdbcMigration(27, "Conditional LLM spend budgets", LlmJdbcModule::createConditionalBudgets));
     }
 
     private static void createJobs(Connection connection) throws SQLException {
@@ -333,6 +334,22 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
         }
         JdbcSchemaMigrator.ensureIndex(
                 c, "idx_llm_spend_team_day", "clever_llm_spend", false, "team_id", "currency", "admitted_ms");
+    }
+
+    private static void createConditionalBudgets(Connection c) throws SQLException {
+        try (var sql = c.createStatement()) {
+            sql.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_conditional_budget (
+                      team_id VARCHAR(36) NOT NULL, id VARCHAR(36) NOT NULL, version BIGINT NOT NULL,
+                      caller_id VARCHAR(64), model_id VARCHAR(36), provider_id VARCHAR(36),
+                      currency VARCHAR(3) NOT NULL, spend_limit DECIMAL(38,12),
+                      budget_period VARCHAR(8) NOT NULL, budget_timezone VARCHAR(64) NOT NULL,
+                      PRIMARY KEY(team_id,id),
+                      FOREIGN KEY(team_id) REFERENCES clever_team(id) ON DELETE CASCADE
+                    )
+                    """);
+        }
     }
 
     private static void createScopedBudgets(Connection c) throws SQLException {
