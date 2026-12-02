@@ -413,6 +413,23 @@ Use a nonblank query of up to 4,096 UTF-16 code units and 1–256 nonblank text 
 
 Clever sends the configured upstream model ID and returns the public alias. Unknown, ungranted and cross-team aliases are denied before dispatch, as are aliases with a different capability. Retries and fallback follow the alias policy, with quota admission and usage recorded per attempt. When valid input-only `usage.prompt_tokens` or `usage.total_tokens` is present, Clever settles token usage with zero generated tokens. Missing or unusable counts retain the usual provisional charge. Lowest-cost reranking estimates only input tokens. Lowest-latency and lowest-load routing use the rerank operation's observations.
 
+### Decision models
+
+Create an alias with capability `decisions`, select an OpenAI-compatible provider that serves `POST /decisions`, enter the provider model ID, and grant the alias to the caller. Both caller formats use the same bounded JSON request, model grants, target selection, quota, budget and usage handling as other non-streaming inference operations.
+
+| Caller route | Input and answer format |
+| --- | --- |
+| `POST /v1/decisions` | Send `model`, text `input` and a `questions` array. Receive an answer for each question in request order. |
+| `POST /v1/systemone` | Send `model`, text `state` and a `questions` object keyed by name. Answers use the same question names. |
+
+For example, send this System One request to classify a support ticket. The gateway translates the question and its options to the provider's Decisions format.
+
+```json
+{"model":"triage","state":"Please send the receipt for my order.","questions":{"queue":{"type":"choice","instructions":"Which queue should receive this ticket?","criteria":{"billing":"Receipts and payment records","shipping":"Delivery and tracking"}}}}
+```
+
+Send 1–400 questions per request, with 2–255 distinct choices or 2–10 ordered score levels per applicable question. Native Decisions also accepts a text-only message array. Results are checked against their question types and options. Native Decisions refusals remain explicit. The System One projection omits refused questions, so callers should check for the expected answer key before using a result. [OpenAI Decisions API](https://developers.openai.com/api/reference/resources/decisions/methods/create) · [AISIX decision formats](https://docs.api7.ai/ai-gateway/endpoints/decision-models)
+
 ### Speech
 
 Set **Capability → Text to Speech** on a model alias for an OpenAI-compatible provider that serves bearer-authenticated `POST /audio/speech` under its API prefix. Upgrade all serving replicas before enabling the capability. Use `"capability":"speech"` in the management API and grant the alias to a caller token with `llm.invoke`. Configure each fallback with a model that accepts the same voice, format and options. [AISIX Speech API](https://docs.api7.ai/ai-gateway/endpoints/audio#send-a-speech-request) · [OpenAI Speech API](https://developers.openai.com/api/reference/resources/audio/subresources/speech/methods/create)

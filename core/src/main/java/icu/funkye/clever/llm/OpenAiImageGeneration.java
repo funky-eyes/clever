@@ -50,7 +50,7 @@ final class OpenAiImageGeneration {
 
     record Request(ObjectNode body, Format format) {}
 
-    record Result(ObjectNode body, LlmUsageStore.Counts counts) {}
+    record Result(ObjectNode body, LlmUsageStore.Counts counts) implements OpenAiChatAdapter.JsonResult {}
 
     static Request request(byte[] bytes) {
         return request(OpenAiChatJson.requestObject(bytes));

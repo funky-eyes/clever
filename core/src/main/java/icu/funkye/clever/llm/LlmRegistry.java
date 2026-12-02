@@ -29,6 +29,7 @@ public interface LlmRegistry {
         RESPONSES("responses"),
         RESPONSES_BRIDGE("responses_bridge"),
         RESPONSES_STATE("responses_state"),
+        DECISIONS("decisions"),
         FILES("files"),
         RERANK("rerank"),
         SPEECH("speech"),
@@ -50,8 +51,14 @@ public interface LlmRegistry {
 
         boolean dedicatedEndpoint() {
             return switch (this) {
-                case FILES, RERANK, SPEECH, IMAGE_GENERATION, IMAGE_EDITING, AUDIO_TRANSCRIPTION, AUDIO_TRANSLATION ->
-                    true;
+                case DECISIONS,
+                        FILES,
+                        RERANK,
+                        SPEECH,
+                        IMAGE_GENERATION,
+                        IMAGE_EDITING,
+                        AUDIO_TRANSCRIPTION,
+                        AUDIO_TRANSLATION -> true;
                 default -> false;
             };
         }
@@ -65,6 +72,7 @@ public interface LlmRegistry {
                 case "responses" -> RESPONSES;
                 case "responses_bridge" -> RESPONSES_BRIDGE;
                 case "responses_state" -> RESPONSES_STATE;
+                case "decisions" -> DECISIONS;
                 case "files" -> FILES;
                 case "rerank" -> RERANK;
                 case "speech" -> SPEECH;

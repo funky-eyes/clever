@@ -121,6 +121,8 @@ public final class OpenAiApi {
         router.post(
                 "/v1/images/generations", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.IMAGE_GENERATION))));
         router.post("/v1/images/edits", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.IMAGE_EDITING))));
+        router.post("/v1/decisions", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.DECISIONS))));
+        router.post("/v1/systemone", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.DECISIONS, null, true))));
         router.post("/v1/rerank", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.RERANK))));
         router.post("/v1/responses", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.RESPONSES))));
         router.post("/v1/messages", correlated(anthropicRoute(r -> anthropic(r, AnthropicAction.GENERATE))));
@@ -163,12 +165,12 @@ public final class OpenAiApi {
     }
 
     private GatewayResponse invoke(GatewayRequest request, LlmRegistry.Capability capability) throws Exception {
-        return invoke(request, capability, null);
+        return invoke(request, capability, null, false);
     }
 
     private GatewayResponse anthropic(GatewayRequest request, AnthropicAction action) throws Exception {
         var keys = request.headerValues("x-api-key");
-        if (keys.isEmpty()) return invoke(request, LlmRegistry.Capability.CHAT, action);
+        if (keys.isEmpty()) return invoke(request, LlmRegistry.Capability.CHAT, action, false);
         if (keys.size() != 1
                 || !request.headerValues("authorization").isEmpty()
                 || keys.getFirst().isEmpty()
@@ -178,10 +180,11 @@ public final class OpenAiApi {
         var headers = new HashMap<>(request.headers());
         headers.remove("x-api-key");
         headers.put("authorization", List.of("Bearer " + keys.getFirst()));
-        return invoke(request.withHeaders(headers), LlmRegistry.Capability.CHAT, action);
+        return invoke(request.withHeaders(headers), LlmRegistry.Capability.CHAT, action, false);
     }
 
-    private GatewayResponse invoke(GatewayRequest request, LlmRegistry.Capability capability, AnthropicAction anthropic)
+    private GatewayResponse invoke(
+            GatewayRequest request, LlmRegistry.Capability capability, AnthropicAction anthropic, boolean systemOne)
             throws Exception {
         long deadline = adapter.deadline();
         var caller = callers.verify(request);
@@ -208,6 +211,9 @@ public final class OpenAiApi {
         var image = capability == LlmRegistry.Capability.IMAGE_GENERATION
                 ? OpenAiImageGeneration.request(request.body())
                 : null;
+        var decisions = capability == LlmRegistry.Capability.DECISIONS
+                ? OpenAiDecisions.request(request.body(), systemOne)
+                : null;
         var rerank = capability == LlmRegistry.Capability.RERANK ? OpenAiRerank.request(request.body()) : null;
         var responses =
                 capability == LlmRegistry.Capability.RESPONSES ? OpenAiResponses.readRequest(request.body()) : null;
@@ -218,6 +224,7 @@ public final class OpenAiApi {
                     case CHAT, CHAT_AUDIO_INPUT, CHAT_AUDIO_OUTPUT ->
                         nativeInput == null ? OpenAiChatJson.request(request.body()) : nativeInput.body();
                     case EMBEDDINGS -> embeddings.body();
+                    case DECISIONS -> decisions.body();
                     case RERANK -> rerank.body();
                     case SPEECH -> speech.body();
                     case IMAGE_GENERATION -> image.body();
@@ -580,6 +587,9 @@ public final class OpenAiApi {
                 if (image != null)
                     return adapter.generateImage(
                             image, model, base, secret, request.requestAborted(), key, credentialId, deadline);
+                if (decisions != null)
+                    return adapter.decide(
+                            decisions, model, base, secret, request.requestAborted(), key, credentialId, deadline);
                 if (rerank != null)
                     return adapter.rerank(
                             rerank, model, base, secret, request.requestAborted(), key, credentialId, deadline);
@@ -882,6 +892,7 @@ public final class OpenAiApi {
             case EMBEDDINGS -> LlmRoutingSignal.Kind.EMBEDDINGS;
             case COMPLETIONS -> LlmRoutingSignal.Kind.COMPLETIONS;
             case FILES -> throw new IllegalStateException("Files use a dedicated route");
+            case DECISIONS -> LlmRoutingSignal.Kind.DECISIONS;
             case RERANK -> LlmRoutingSignal.Kind.RERANK;
             case SPEECH -> LlmRoutingSignal.Kind.SPEECH;
             case IMAGE_GENERATION -> LlmRoutingSignal.Kind.IMAGE_GENERATION;

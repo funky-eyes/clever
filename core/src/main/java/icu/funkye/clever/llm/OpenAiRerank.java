@@ -16,7 +16,7 @@ final class OpenAiRerank {
 
     record Request(ObjectNode body, int documents, int topN) {}
 
-    record Result(ObjectNode body, LlmUsageStore.Counts counts) {}
+    record Result(ObjectNode body, LlmUsageStore.Counts counts) implements OpenAiChatAdapter.JsonResult {}
 
     private OpenAiRerank() {}
 
