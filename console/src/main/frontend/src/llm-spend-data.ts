@@ -1,6 +1,7 @@
 export const currencies = ['USD', 'CNY', 'EUR'] as const;
 export type Currency = typeof currencies[number];
-export type BudgetPeriod = 'day' | 'quarter';
+export const budgetPeriods = ['day', 'week', 'month', 'quarter'] as const;
+export type BudgetPeriod = typeof budgetPeriods[number];
 export type Totals = { currency: Currency; estimated: string; held: string; uncertain: string };
 export type Budget = Totals & {
   version: number; period: BudgetPeriod; timezone: string; limit: string | null; daily_limit: string | null;
@@ -96,7 +97,8 @@ function readBudgetTerms(value: { period?: BudgetPeriod; limit?: string | null; 
   const legacy = value.period === undefined && value.limit === undefined;
   const period = legacy ? 'day' : value.period;
   const limit = legacy ? value.daily_limit : value.limit;
-  if ((period !== 'day' && period !== 'quarter') || (limit !== null && (typeof limit !== 'string' || !monetary(limit))))
+  if (period === undefined || !budgetPeriods.includes(period)
+    || (limit !== null && (typeof limit !== 'string' || !monetary(limit))))
     return null;
   if (period === 'day' ? value.daily_limit !== limit || isZeroBudgetLimit(limit) : value.daily_limit !== null)
     return null;

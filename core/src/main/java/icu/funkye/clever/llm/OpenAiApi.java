@@ -1181,7 +1181,7 @@ public final class OpenAiApi {
     static GatewayResponse spendLimitHeaders(GatewayResponse response, LlmSpendStore.Exceeded budget) {
         var headers = new java.util.HashMap<>(response.headers());
         headers.put("retry-after", Long.toString(budget.retryAfter()));
-        if (budget.period() == LlmSpendStore.Period.QUARTER) {
+        if (budget.period() != LlmSpendStore.Period.DAY) {
             headers.put("x-clever-budget-period", budget.period().wireName());
             headers.put("x-clever-budget-resets-at-ms", Long.toString(budget.resetsAtMs()));
         }

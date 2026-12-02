@@ -10,11 +10,25 @@ import static icu.funkye.clever.llm.LlmSpendStore.Currency.USD;
 import static icu.funkye.clever.llm.LlmSpendStore.Enforcement.BLOCK;
 import static icu.funkye.clever.llm.LlmSpendStore.Enforcement.WARN;
 import static icu.funkye.clever.llm.LlmSpendStore.Period.DAY;
+import static icu.funkye.clever.llm.LlmSpendStore.Period.MONTH;
 import static icu.funkye.clever.llm.LlmSpendStore.Period.QUARTER;
+import static icu.funkye.clever.llm.LlmSpendStore.Period.WEEK;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 
 class LlmBudgetPeriodTest {
+    @Test
+    void weeksStartOnMondayAndMonthsIncludeLeapDays() {
+        assertThat(WEEK.window(millis("2028-03-13T03:59:59.999Z"), "America/New_York"))
+                .isEqualTo(new LlmSpendStore.Window(millis("2028-03-06T05:00:00Z"), millis("2028-03-13T04:00:00Z")));
+        assertThat(WEEK.window(millis("2028-03-13T04:00:00Z"), "America/New_York"))
+                .isEqualTo(new LlmSpendStore.Window(millis("2028-03-13T04:00:00Z"), millis("2028-03-20T04:00:00Z")));
+        assertThat(MONTH.window(millis("2028-02-29T14:59:59.999Z"), "Asia/Tokyo"))
+                .isEqualTo(new LlmSpendStore.Window(millis("2028-01-31T15:00:00Z"), millis("2028-02-29T15:00:00Z")));
+        assertThat(MONTH.window(millis("2028-02-29T15:00:00Z"), "Asia/Tokyo"))
+                .isEqualTo(new LlmSpendStore.Window(millis("2028-02-29T15:00:00Z"), millis("2028-03-31T15:00:00Z")));
+    }
+
     @Test
     void quartersAdvanceAtExclusiveCalendarBoundaries() {
         assertWindow("2027-12-31T23:59:59.999Z", "UTC", "2027-10-01T00:00:00Z", "2028-01-01T00:00:00Z");

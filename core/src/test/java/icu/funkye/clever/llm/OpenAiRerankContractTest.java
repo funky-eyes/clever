@@ -225,6 +225,26 @@ class OpenAiRerankContractTest {
                     assertThat(totals.input()).isEqualByComparingTo("42");
                     assertThat(totals.output()).isEqualByComparingTo("0");
 
+                    for (String fields : List.of(
+                            "\"usage\":{\"input_tokens\":21}",
+                            "\"meta\":{\"billed_units\":{\"input_tokens\":21,\"search_units\":1}}")) {
+                        primaryReply.set(new Reply(200, ONE_RESULT.replace("\"usage\":{\"total_tokens\":21}", fields)));
+                        var counted = json(gateway.post(PATH, token, REQUEST), 200);
+                        assertThat(counted.path("usage").path("prompt_tokens").asLong())
+                                .isEqualTo(21);
+                        assertThat(counted.toString()).doesNotContain("billed_units", "search_units");
+                        assertWire(observed.remove(), "/v1/rerank", "primary", "private-model", 1);
+                    }
+                    for (String fields : List.of(
+                            "\"usage\":{\"input_tokens\":20,\"total_tokens\":21}",
+                            "\"meta\":{\"billed_units\":{\"search_units\":1}}")) {
+                        primaryReply.set(new Reply(200, ONE_RESULT.replace("\"usage\":{\"total_tokens\":21}", fields)));
+                        assertThat(json(gateway.post(PATH, token, REQUEST), 200).has("usage"))
+                                .isFalse();
+                        assertWire(observed.remove(), "/v1/rerank", "primary", "private-model", 1);
+                    }
+                    assertThat(usage.aggregate(team, tokenId, modelId).input()).isEqualByComparingTo("84");
+
                     var spend = usage.spend();
                     spend.replacePricing(primary.id(), "private-model", 0, price("1", "999"));
                     spend.replacePricing(backup.id(), "backup-native", 0, price("10", "0"));

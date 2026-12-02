@@ -5,7 +5,7 @@ import type { MessageKey } from '../i18n';
 import type { LlmApi, Provider } from '../llm-data';
 
 import {
-  configuredAmount, currencies, isZeroBudgetLimit, parseBudgetThresholds, readBudget, readBudgetAlerts,
+  budgetPeriods, configuredAmount, currencies, isZeroBudgetLimit, parseBudgetThresholds, readBudget, readBudgetAlerts,
   readScopedBudget, validBudgetTimezone, validTotals, version, type Budget, type BudgetAlert, type BudgetPeriod,
   type BudgetScope, type Currency, type Enforcement, type ScopedBudget, type Totals,
 } from '../llm-spend-data';
@@ -14,7 +14,15 @@ type Props = { api: LlmApi; t: (key: MessageKey) => string; root: string; manage
 type AccessRefresh = (reason?: string) => void;
 type BudgetSubject = { scope: BudgetScope; id: string };
 const scopeLabel = { caller: 'llmBudgetCaller', provider: 'llmProvider' } as const;
-const periodLabel = { day: 'llmBudgetDay', quarter: 'llmBudgetQuarter' } as const;
+const periodLabel = {
+  day: 'llmBudgetDay', week: 'llmBudgetWeek', month: 'llmBudgetMonth', quarter: 'llmBudgetQuarter',
+} as const;
+const enableLabel = {
+  day: 'llmBudgetEnable', week: 'llmBudgetEnableWeek', month: 'llmBudgetEnableMonth', quarter: 'llmBudgetEnableQuarter',
+} as const;
+const limitLabel = {
+  day: 'llmBudgetDaily', week: 'llmBudgetWeekLimit', month: 'llmBudgetMonthLimit', quarter: 'llmBudgetQuarterLimit',
+} as const;
 const alertStatus = { pending: 'llmBudgetPending', delivered: 'llmBudgetDelivered', failed: 'llmBudgetFailed' } as const;
 const rates = {
   input_per_million: 'llmPriceInput',
@@ -123,7 +131,7 @@ function BudgetEditor(props: Props & { subject?: BudgetSubject; refreshAccess?: 
   const enabled = Form.useWatch('enabled', form);
   const period = Form.useWatch('period', form) ?? 'day';
   const limitValue = Form.useWatch('limit', form);
-  const hardStop = period === 'quarter' && isZeroBudgetLimit(limitValue);
+  const hardStop = period !== 'day' && isZeroBudgetLimit(limitValue);
   useEffect(() => {
     if (record) {
       const scoped = scope ? record as ScopedBudget : undefined;
@@ -152,7 +160,7 @@ function BudgetEditor(props: Props & { subject?: BudgetSubject; refreshAccess?: 
         const limit = value.enabled ? value.limit : null;
         void save({
           version: record.version, currency: value.currency, limit, period: value.period,
-          timezone: value.period === 'quarter' ? value.timezone : 'UTC',
+          timezone: value.period === 'day' ? 'UTC' : value.timezone,
           ...(scope ? {
             enforcement: value.enforcement ?? (record as ScopedBudget).enforcement,
             thresholds_pct: limit !== null && !isZeroBudgetLimit(limit) ? parseBudgetThresholds(value.thresholds ?? '') : [],
@@ -161,13 +169,13 @@ function BudgetEditor(props: Props & { subject?: BudgetSubject; refreshAccess?: 
       }}>
       <Space wrap align="start">
         <Form.Item name="enabled" valuePropName="checked"
-          label={t(period === 'day' ? 'llmBudgetEnable' : 'llmBudgetEnableQuarter')}><Switch /></Form.Item>
+          label={t(enableLabel[period])}><Switch /></Form.Item>
         <Form.Item name="period" label={t('llmBudgetPeriod')} rules={[{ required: true }]}>
-          <Select<BudgetPeriod> style={{ minWidth: 180 }} options={[
-            { value: 'day', label: t(periodLabel.day) }, { value: 'quarter', label: t(periodLabel.quarter) },
-          ]} />
+          <Select<BudgetPeriod> style={{ minWidth: 180 }}
+            options={budgetPeriods.map(value => ({ value, label: t(periodLabel[value]) }))} />
         </Form.Item>
-        {period === 'quarter' && <Form.Item name="timezone" label={t('llmBudgetTimezone')}
+        {period !== 'day' && <Form.Item name="timezone"
+          label={t(period === 'quarter' ? 'llmBudgetTimezone' : 'llmBudgetCalendarTimezone')}
           rules={[{ validator: async (_, raw) => {
             if (!validBudgetTimezone(raw)) throw new Error(t('llmBudgetTimezoneInvalid'));
           }}]}>
@@ -177,7 +185,7 @@ function BudgetEditor(props: Props & { subject?: BudgetSubject; refreshAccess?: 
         <Form.Item name="currency" label={t('llmCurrency')} rules={[{ required: true }]}>
           <Select options={currencyOptions} style={{ width: 120 }} />
         </Form.Item>
-        {enabled && <Form.Item name="limit" label={t(period === 'day' ? 'llmBudgetDaily' : 'llmBudgetQuarterLimit')}
+        {enabled && <Form.Item name="limit" label={t(limitLabel[period])}
           extra={hardStop ? t('llmBudgetQuarterZero') : undefined} dependencies={['period', 'enforcement']}
           rules={[
             { required: true, pattern: configuredAmount, message: t('llmMoneyFormat') },

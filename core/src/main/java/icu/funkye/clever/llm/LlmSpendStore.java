@@ -20,6 +20,8 @@ public interface LlmSpendStore {
 
     enum Period {
         DAY("day"),
+        WEEK("week"),
+        MONTH("month"),
         QUARTER("quarter");
 
         private static final long DAY_MILLIS = 86_400_000L;
@@ -37,8 +39,10 @@ public interface LlmSpendStore {
         public static Period fromWireName(String value) {
             return switch (value) {
                 case "day" -> DAY;
+                case "week" -> WEEK;
+                case "month" -> MONTH;
                 case "quarter" -> QUARTER;
-                default -> throw new IllegalArgumentException("Expected day or quarter budget period");
+                default -> throw new IllegalArgumentException("Expected day, week, month or quarter budget period");
             };
         }
 
@@ -47,7 +51,7 @@ public interface LlmSpendStore {
                     ? !"UTC".equals(timezone)
                     : timezone == null || timezone.length() > 64 || !TIMEZONES.contains(timezone))
                 throw new IllegalArgumentException(
-                        "Daily budgets use UTC and quarterly budgets require an IANA timezone");
+                        "Daily budgets use UTC and other calendar budgets require an IANA timezone");
         }
 
         public Window window(long instantMillis, String timezone) {
@@ -57,11 +61,22 @@ public interface LlmSpendStore {
             }
             ZoneId zone = ZoneId.of(timezone);
             LocalDate local = Instant.ofEpochMilli(instantMillis).atZone(zone).toLocalDate();
-            int firstMonth = ((local.getMonthValue() - 1) / 3) * 3 + 1;
-            LocalDate first = LocalDate.of(local.getYear(), firstMonth, 1);
+            LocalDate first;
+            LocalDate reset;
+            if (this == WEEK) {
+                first = local.minusDays(local.getDayOfWeek().getValue() - 1);
+                reset = first.plusWeeks(1);
+            } else if (this == MONTH) {
+                first = local.withDayOfMonth(1);
+                reset = first.plusMonths(1);
+            } else {
+                int firstMonth = ((local.getMonthValue() - 1) / 3) * 3 + 1;
+                first = LocalDate.of(local.getYear(), firstMonth, 1);
+                reset = first.plusMonths(3);
+            }
             return new Window(
                     first.atStartOfDay(zone).toInstant().toEpochMilli(),
-                    first.plusMonths(3).atStartOfDay(zone).toInstant().toEpochMilli());
+                    reset.atStartOfDay(zone).toInstant().toEpochMilli());
         }
     }
 

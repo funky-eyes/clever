@@ -448,12 +448,36 @@ public class LlmRegistryContractTest {
                 .contains(quarterly.path("resets_at_ms").asText());
         assertThat(refusal.headers().firstValueAsLong("retry-after").orElseThrow())
                 .isPositive();
+        long version = quarterly.path("version").longValue();
+        for (String period : List.of("week", "month")) {
+            var cap = JSON.createObjectNode()
+                    .put("version", version)
+                    .put("currency", "USD")
+                    .put("period", period)
+                    .put("timezone", "Asia/Tokyo")
+                    .put("limit", "0");
+            var updatedBudget = call(router, "PUT", teamBudget, owner, cap.toString(), 200);
+            assertThat(updatedBudget.path("period").asText()).isEqualTo(period);
+            assertThat(updatedBudget.path("timezone").asText()).isEqualTo("Asia/Tokyo");
+            assertThat(updatedBudget.path("daily_limit").isNull()).isTrue();
+            assertThat(call(router, "GET", teamBudget, owner, "", 200).path("resets_at_ms"))
+                    .isEqualTo(updatedBudget.path("resets_at_ms"));
+            var denied = netty.post(
+                    "/v1/chat/completions", issued.path("access_token").asText(), body.toString());
+            assertThat(denied.statusCode()).isEqualTo(429);
+            assertThat(denied.headers().firstValue("x-clever-budget-period")).contains(period);
+            assertThat(denied.headers().firstValue("x-clever-budget-resets-at-ms"))
+                    .contains(updatedBudget.path("resets_at_ms").asText());
+            assertThat(denied.headers().firstValueAsLong("retry-after").orElseThrow())
+                    .isPositive();
+            version = updatedBudget.path("version").longValue();
+        }
         var restored = call(
                 router,
                 "PUT",
                 teamBudget,
                 owner,
-                "{\"version\":1,\"currency\":\"USD\",\"period\":\"day\",\"limit\":null}",
+                "{\"version\":%d,\"currency\":\"USD\",\"period\":\"day\",\"limit\":null}".formatted(version),
                 200);
         assertThat(restored.path("period").asText()).isEqualTo("day");
 

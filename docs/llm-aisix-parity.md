@@ -1,0 +1,39 @@
+# AISIX LLM compatibility audit
+
+This audit compares Clever `fb2d04f1db7eb76ccc8f3cb18e4db449d3de799d` and the changes in this branch with AISIX OSS main [a85886e2](https://github.com/api7/aisix/tree/a85886e236acc739f3c6ecdead7998e83be104f1), checked on 2026-12-02. The comparison covers public LLM inference and LLM traffic policy, including the documented Enterprise and Cloud budget controls. [Clever #178](https://github.com/funky-eyes/clever/issues/178) records the completed 0.4 release checklist. The tables below compare operator and caller behavior beyond that checklist.
+
+## API families and provider behavior
+
+| AISIX family | Clever contract | Remaining compatibility work |
+| --- | --- | --- |
+| Model discovery | `/v1/models` discovers granted and currently routable aliases. | Verify IP and tag policy behavior once those selectors are supported. |
+| Chat Completions and legacy Completions | JSON and SSE, custom functions, structured responses, reasoning, image input, compatible Chat audio, and buffered or streamed text completion. | Broaden field and output coverage to the AISIX request-parameter matrix, including legacy Chat function fields, multi-choice and log probabilities. Verify media translation per adapter. |
+| Anthropic Messages and count tokens | Native Anthropic Messages and token counting, plus a Messages-to-Chat translation path. | Verify Messages inputs, tool and thinking payloads, and SSE usage across Azure, Bedrock and Vertex targets. |
+| Responses | Native stateless and stateful modes and a stateless Chat bridge. | Check the cross-provider matrix and extend Codex Lite-mode tool types, reasoning history, tool-search and media translation. |
+| Embeddings | OpenAI-compatible, Azure, Bedrock and Vertex paths for their documented input shapes. | Validate the AISIX provider/model input and response matrix, including specialized adapters and multimodal input. |
+| Rerank | Explicit rerank alias and buffered text scoring over a versioned compatible base URL. Recognizes Jina-style totals and Cohere token fields. | Verify Cohere and Jina against their live services, including provider-specific input options. |
+| Decisions and System One | Both caller formats and provider-format translation. | Verify the full AISIX provider matrix and provider-specific options with live contracts. |
+| Image generation and editing | Both routes exist with bounded OpenAI-shaped contracts. | Validate output formats, counts and the Azure deployment matrix. |
+| Speech, transcription and translation | All three routes exist with provider-specific limits on request and response fields. | Verify provider/model matrix, event-stream shapes and all documented audio options. |
+| Video generation | Submit, poll and download through a Zhipu alias with job ownership persisted across replicas. | Add documented Alibaba Wan/HappyHorse, Volcengine Seedance, Runway and OpenAI wire formats and secure download behavior. |
+| Files, batch and fine-tuning | Tenant-owned handles and OpenAI-compatible routes, bound to the original alias/provider version. | Verify the full Azure route, deployment and operation matrix. |
+| Realtime | OpenAI-compatible WebSocket and session usage on a granted alias. | Add Azure-native Realtime routing and authentication, then verify HTTP upgrade, failure, revocation and usage for that adapter. |
+| Governed passthrough | Exact registered method/path and provider-owned Bearer credential. | Add governed host/path matching, policy coverage and metering for provider-native requests. |
+
+Sources [AISIX endpoint index](https://docs.api7.ai/ai-gateway/endpoints/overview), [provider compatibility](https://docs.api7.ai/ai-gateway/providers/compatibility), [request parameter handling](https://docs.api7.ai/ai-gateway/endpoints/request-parameters), and [Clever operator contract](llm-registry.md).
+
+## Traffic policy and operations
+
+| Capability | Clever contract | Remaining compatibility work |
+| --- | --- | --- |
+| OIDC claim mapping | An issuer can select an existing team caller using verified JWT claims. Direct subject bindings remain authoritative. | Per-identity usage attribution, supported JWT algorithm differences, claim-derived resource tags and managed rule updates. |
+| Routing and failover | Ordered, weighted, affinity, cost, latency, load, semantic and ensemble routing. | Verify AISIX priority tiers, tag-based routing and target timeout behavior. |
+| Quotas and schedules | Shared JDBC counters and leases, caller/model/provider limits, and conditional fixed-window request policies. | Compare combined team/member/tag scopes, native policy selectors and configurable counter windows. |
+| Spend controls | Team, caller and provider caps use UTC daily or IANA calendar-week, month and quarter windows. | Local-time days, resource-tag and per-member/conditional budgets, and the documented budget failure modes. |
+| Guardrails and context compression | Local keyword/regex controls and Presidio for supported Chat input/output, including SSE. | Cross-endpoint execution, policy attachments, additional providers, semantic checks and the upstream Headroom transform. |
+| Response and prompt caches | In-process exact and semantic Chat caches with caller isolation. Native Anthropic prompt-cache breakpoints. | Shared exact/semantic cache storage and the wider request eligibility and result shapes. |
+| Observability | JDBC usage, routing explanations, Prometheus and GenAI trace spans. | Compare AISIX usage-event attribution and exporter coverage, including Datadog, object storage and Aliyun SLS. |
+
+Sources [AISIX traffic controls](https://docs.api7.ai/ai-gateway/traffic-controls/overview), [claim mappings](https://docs.api7.ai/ai-gateway/traffic-controls/claim-mappings), [budget schema](https://github.com/api7/aisix/blob/a85886e236acc739f3c6ecdead7998e83be104f1/schemas/resources/budget.schema.json), [Headroom implementation](https://github.com/api7/aisix/blob/a85886e236acc739f3c6ecdead7998e83be104f1/crates/aisix-proxy/src/headroom.rs) and [AISIX product editions](https://docs.api7.ai/ai-gateway/getting-started/products-and-deployment-options).
+
+A completed row requires compatible HTTP behavior and management configuration for the listed providers and policies. Fixture tests prove dispatch, failure handling and accounting under the reproduced wire contract. Live provider behavior requires provider credentials and an approved test account. Enterprise/Cloud-only semantics in this audit are limited to their publicly documented contracts.

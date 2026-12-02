@@ -34,6 +34,11 @@ test('explicit budget windows retain authoritative boundaries and reject ambiguo
   };
   assert.deepEqual(readBudget(day), day);
   assert.deepEqual(readBudget(quarter), quarter);
+  for (const period of ['week', 'month']) {
+    const budget = { ...quarter, period };
+    assert.deepEqual(readBudget(budget), budget);
+    assert.throws(() => readBudget({ ...budget, daily_limit: '1' }));
+  }
   assert.equal(readBudget({ ...quarter, limit: null }).limit, null);
   for (const invalid of [
     { ...day, limit: '0', daily_limit: '0' }, { ...day, limit: '12' },
@@ -62,8 +67,10 @@ test('budget alerts distinguish delivery status from charging and retain retry t
     ...alert, id: 'quarter', period: 'quarter', limit: '10', daily_limit: null,
     period_start_ms: Date.parse('2026-01-01T05:00:00Z'), resets_at_ms: Date.parse('2026-04-01T04:00:00Z'),
   };
-  assert.deepEqual(readBudgetAlerts({ items: [alert, quarter] }), [
-    { ...alert, period: 'day', limit: '10' }, quarter,
+  const week = { ...quarter, id: 'week', period: 'week' };
+  const month = { ...quarter, id: 'month', period: 'month' };
+  assert.deepEqual(readBudgetAlerts({ items: [alert, quarter, week, month] }), [
+    { ...alert, period: 'day', limit: '10' }, quarter, week, month,
   ]);
   assert.throws(() => readBudgetAlerts({ items: [{ ...quarter, daily_limit: '10' }] }));
   assert.throws(() => readBudgetAlerts({ items: [{ ...quarter, limit: undefined }] }));

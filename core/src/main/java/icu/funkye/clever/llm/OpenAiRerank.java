@@ -67,23 +67,33 @@ final class OpenAiRerank {
         } catch (JsonNodeException e) {
             throw Failure.provider();
         }
-        var counts = counts(upstream.path("usage"));
+        var counts = counts(upstream);
         if (counts != null)
             body.putObject("usage").put("prompt_tokens", counts.input()).put("total_tokens", counts.total());
         return new Result(body, counts);
     }
 
-    private static LlmUsageStore.Counts counts(JsonNode usage) {
+    private static LlmUsageStore.Counts counts(JsonNode response) {
+        var usage = response.path("usage");
         var prompt = usage.path("prompt_tokens");
+        var input = usage.path("input_tokens");
         var total = usage.path("total_tokens");
         var generated = usage.path("completion_tokens");
-        var count = total.isMissingNode() ? prompt : total;
+        var count = total;
+        if (count.isMissingNode()) count = prompt;
+        if (count.isMissingNode()) count = input;
+        if (count.isMissingNode() && generated.isMissingNode())
+            count = response.path("meta").path("billed_units").path("input_tokens");
         if (!OpenAiChatJson.whole(count)
-                || (!prompt.isMissingNode()
-                        && (!OpenAiChatJson.whole(prompt) || prompt.longValue() != count.longValue()))
+                || !sameCountOrMissing(prompt, count.longValue())
+                || !sameCountOrMissing(input, count.longValue())
                 || (!generated.isMissingNode() && (!OpenAiChatJson.whole(generated) || generated.longValue() != 0)))
             return null;
         return new LlmUsageStore.Counts(count.longValue(), 0, null, count.longValue());
+    }
+
+    private static boolean sameCountOrMissing(JsonNode value, long expected) {
+        return value.isMissingNode() || OpenAiChatJson.whole(value) && value.longValue() == expected;
     }
 
     private static boolean text(JsonNode value, int limit) {

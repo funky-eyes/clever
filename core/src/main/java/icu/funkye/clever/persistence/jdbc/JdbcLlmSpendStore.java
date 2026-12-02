@@ -357,7 +357,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             var window = budget.period().window(now, budget.timezone());
             if (price == null || price.currency() != budget.currency()) throw new PriceRequired();
             var charged = period(c, team, budget.currency(), now, window).charged();
-            if ((budget.period() == Period.QUARTER && charged.compareTo(budget.limit()) >= 0)
+            if ((budget.period() != Period.DAY && charged.compareTo(budget.limit()) >= 0)
                     || charged.add(price.hold()).compareTo(budget.limit()) > 0)
                 throw exhausted(null, budget.period(), window, now);
         }
