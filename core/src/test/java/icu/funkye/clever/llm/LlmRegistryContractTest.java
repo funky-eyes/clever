@@ -206,7 +206,16 @@ public class LlmRegistryContractTest {
                 assertThat(m.path("capability").asText()).isEqualTo("chat");
                 String modelId = m.path("id").asText();
                 String model = models + "/" + modelId;
-                exerciseScopedBudgets(router, netty, team, other, token, viewerToken, providerId);
+                exerciseScopedBudgets(
+                        router,
+                        netty,
+                        team,
+                        other,
+                        token,
+                        viewerToken,
+                        providerId,
+                        modelId,
+                        m.path("name").asText());
                 exerciseChatPolicy(router, writer, replica, team, other, token, viewerToken, modelId);
                 call(router, "POST", models, token, modelBody, 409);
                 // A store client also cannot bind a model to a different team's credential.
@@ -348,15 +357,16 @@ public class LlmRegistryContractTest {
             String other,
             String owner,
             String viewer,
-            String provider)
+            String provider,
+            String modelId,
+            String modelAlias)
             throws Exception {
         String base = "/teams/" + team + "/llm/";
         var issue = JSON.createObjectNode().put("name", "budget-caller").put("team_id", team);
         issue.putArray("permissions").add("llm.invoke");
-        String callerId = call(router, "POST", "/tokens", owner, issue.toString(), 201)
-                .path("token")
-                .path("id")
-                .asText();
+        issue.putArray("allowed_model_ids").add(modelId);
+        var issued = call(router, "POST", "/tokens", owner, issue.toString(), 201);
+        String callerId = issued.path("token").path("id").asText();
         String caller = base + "budgets/caller/" + callerId;
         String target = base + "budgets/provider/" + provider;
         String alertList = base + "budget-alerts";
@@ -407,6 +417,65 @@ public class LlmRegistryContractTest {
         call(router, "GET", alertList + "?limit=101", owner, "", 400);
         call(router, "GET", alertList + "?limit=1&limit=2", owner, "", 400);
         call(router, "GET", alertList.replace(team, other), viewer, "", 403);
+
+        String teamBudget = base + "budget";
+        String quarter =
+                """
+                {"version":0,"currency":"USD","period":"quarter","timezone":"America/New_York","limit":"0"}
+                """;
+        call(router, "PUT", teamBudget, owner, quarter.replace("America/New_York", "+08:00"), 400);
+        call(router, "PUT", teamBudget, owner, quarter.replace("\"quarter\"", "\"day\""), 400);
+        call(router, "PUT", teamBudget, owner, quarter.replace("\"limit\"", "\"daily_limit\""), 400);
+        var quarterly = call(router, "PUT", teamBudget, owner, quarter, 200);
+        assertThat(quarterly.path("period").asText()).isEqualTo("quarter");
+        assertThat(quarterly.path("timezone").asText()).isEqualTo("America/New_York");
+        assertThat(quarterly.path("limit").asText()).isEqualTo("0");
+        assertThat(quarterly.path("daily_limit").isNull()).isTrue();
+        assertThat(quarterly.path("resets_at_ms").asLong()
+                        - quarterly.path("period_start_ms").asLong())
+                .isGreaterThan(89L * 86_400_000);
+        call(router, "PUT", teamBudget, owner, "{\"version\":1,\"currency\":\"USD\",\"daily_limit\":null}", 409);
+
+        var body = JSON.createObjectNode().put("model", modelAlias);
+        body.putArray("messages").addObject().put("role", "user").put("content", "budget must stop admission");
+        var refusal =
+                netty.post("/v1/chat/completions", issued.path("access_token").asText(), body.toString());
+        assertThat(refusal.statusCode()).isEqualTo(429);
+        assertThat(JSON.readTree(refusal.body()).path("error").path("code").asText())
+                .isEqualTo("budget_exceeded");
+        assertThat(refusal.headers().firstValue("x-clever-budget-period")).contains("quarter");
+        assertThat(refusal.headers().firstValue("x-clever-budget-resets-at-ms"))
+                .contains(quarterly.path("resets_at_ms").asText());
+        assertThat(refusal.headers().firstValueAsLong("retry-after").orElseThrow())
+                .isPositive();
+        var restored = call(
+                router,
+                "PUT",
+                teamBudget,
+                owner,
+                "{\"version\":1,\"currency\":\"USD\",\"period\":\"day\",\"limit\":null}",
+                200);
+        assertThat(restored.path("period").asText()).isEqualTo("day");
+
+        String quarterScoped = quarter.strip()
+                .replace("\"version\":0", "\"version\":2")
+                .replace("}", ",\"enforcement\":\"block\",\"thresholds_pct\":[]}");
+        var zero = call(router, "PUT", caller, owner, quarterScoped, 200);
+        assertThat(zero.path("limit").asText()).isEqualTo("0");
+        call(
+                router,
+                "PUT",
+                caller,
+                owner,
+                quarterScoped.replace("\"version\":2", "\"version\":3").replace("\"block\"", "\"warn\""),
+                400);
+        call(
+                router,
+                "PUT",
+                caller,
+                owner,
+                "{\"version\":3,\"currency\":\"USD\",\"daily_limit\":null,\"enforcement\":\"block\",\"thresholds_pct\":[]}",
+                409);
     }
 
     private static void exerciseChatPolicy(

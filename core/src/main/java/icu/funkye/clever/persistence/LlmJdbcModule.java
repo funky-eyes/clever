@@ -130,7 +130,8 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                 new JdbcMigration(22, "Provider-backed LLM file ownership", LlmJdbcModule::createFiles),
                 new JdbcMigration(23, "Provider-backed LLM job ownership and usage", LlmJdbcModule::createJobs),
                 new JdbcMigration(24, "LLM request routing explanations", LlmJdbcModule::createExplanations),
-                new JdbcMigration(25, "LLM provider key accounts", LlmJdbcModule::createProviderAccounts));
+                new JdbcMigration(25, "LLM provider key accounts", LlmJdbcModule::createProviderAccounts),
+                new JdbcMigration(26, "Calendar-quarter LLM spend budgets", LlmJdbcModule::addBudgetPeriods));
     }
 
     private static void createJobs(Connection connection) throws SQLException {
@@ -380,6 +381,16 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                     )
                     """);
         }
+    }
+
+    private static void addBudgetPeriods(Connection c) throws SQLException {
+        for (String table : List.of("clever_llm_team_budget", "clever_llm_scoped_budget")) {
+            JdbcSchemaMigrator.ensureColumn(c, table, "budget_period", "VARCHAR(8) NOT NULL DEFAULT 'DAY'");
+            JdbcSchemaMigrator.ensureColumn(c, table, "budget_timezone", "VARCHAR(64) NOT NULL DEFAULT 'UTC'");
+        }
+        JdbcSchemaMigrator.ensureColumn(
+                c, "clever_llm_budget_alert", "budget_period", "VARCHAR(8) NOT NULL DEFAULT 'DAY'");
+        JdbcSchemaMigrator.ensureColumn(c, "clever_llm_budget_alert", "period_reset_ms", "BIGINT");
     }
 
     private static void createPlatformCatalog(Connection c, boolean mysql) throws SQLException {

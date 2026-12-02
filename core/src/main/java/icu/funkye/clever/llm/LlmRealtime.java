@@ -142,7 +142,8 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
         } catch (LlmQuotaStore.Exceeded limit) {
             return reject(429, "quota_exceeded", "LLM quota exceeded", limit.retryAfter());
         } catch (LlmSpendStore.Exceeded limit) {
-            return reject(429, "spend_exceeded", "LLM spend budget exceeded", limit.retryAfter());
+            var refusal = reject(429, "spend_exceeded", "LLM spend budget exceeded", 0);
+            return OpenResult.reject(OpenAiApi.spendLimitHeaders(refusal.rejection(), limit));
         } catch (AuthenticationStoreUnavailableException
                 | SQLException
                 | LlmSpendStore.PriceRequired

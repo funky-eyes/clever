@@ -1178,6 +1178,16 @@ public final class OpenAiApi {
         return LlmRetryPolicy.preDispatchFailure(e) || e instanceof Failure failure && failure.upstreamStatus == 429;
     }
 
+    static GatewayResponse spendLimitHeaders(GatewayResponse response, LlmSpendStore.Exceeded budget) {
+        var headers = new java.util.HashMap<>(response.headers());
+        headers.put("retry-after", Long.toString(budget.retryAfter()));
+        if (budget.period() == LlmSpendStore.Period.QUARTER) {
+            headers.put("x-clever-budget-period", budget.period().wireName());
+            headers.put("x-clever-budget-resets-at-ms", Long.toString(budget.resetsAtMs()));
+        }
+        return response.withHeaders(headers).withNoStore();
+    }
+
     private static GatewayHandler guarded(GatewayHandler handler) {
         return request -> {
             try {
@@ -1189,9 +1199,7 @@ public final class OpenAiApi {
                 return error(403, "permission_error", "model_access_denied", "model", "Model access denied.");
             } catch (LlmSpendStore.Exceeded e) {
                 var response = error(429, "rate_limit_error", "budget_exceeded", null, e.getMessage());
-                var headers = new java.util.HashMap<>(response.headers());
-                headers.put("retry-after", Long.toString(e.retryAfter()));
-                return response.withHeaders(headers).withNoStore();
+                return spendLimitHeaders(response, e);
             } catch (LlmSpendStore.PriceChanged e) {
                 return error(503, "server_error", "routing_price_changed", null, e.getMessage())
                         .withNoStore();

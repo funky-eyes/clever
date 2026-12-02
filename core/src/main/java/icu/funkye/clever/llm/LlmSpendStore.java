@@ -2,9 +2,13 @@ package icu.funkye.clever.llm;
 
 import java.math.BigDecimal;
 import java.sql.SQLException;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /** Operator-defined estimates. Provider-reported token counts live in the usage store. */
 public interface LlmSpendStore {
@@ -13,6 +17,55 @@ public interface LlmSpendStore {
         CNY,
         EUR
     }
+
+    enum Period {
+        DAY("day"),
+        QUARTER("quarter");
+
+        private static final long DAY_MILLIS = 86_400_000L;
+        private static final Set<String> TIMEZONES = ZoneId.getAvailableZoneIds();
+        private final String wireName;
+
+        Period(String wireName) {
+            this.wireName = wireName;
+        }
+
+        public String wireName() {
+            return wireName;
+        }
+
+        public static Period fromWireName(String value) {
+            return switch (value) {
+                case "day" -> DAY;
+                case "quarter" -> QUARTER;
+                default -> throw new IllegalArgumentException("Expected day or quarter budget period");
+            };
+        }
+
+        private void validateTimezone(String timezone) {
+            if (this == DAY
+                    ? !"UTC".equals(timezone)
+                    : timezone == null || timezone.length() > 64 || !TIMEZONES.contains(timezone))
+                throw new IllegalArgumentException(
+                        "Daily budgets use UTC and quarterly budgets require an IANA timezone");
+        }
+
+        public Window window(long instantMillis, String timezone) {
+            if (this == DAY) {
+                long start = Math.floorDiv(instantMillis, DAY_MILLIS) * DAY_MILLIS;
+                return new Window(start, start + DAY_MILLIS);
+            }
+            ZoneId zone = ZoneId.of(timezone);
+            LocalDate local = Instant.ofEpochMilli(instantMillis).atZone(zone).toLocalDate();
+            int firstMonth = ((local.getMonthValue() - 1) / 3) * 3 + 1;
+            LocalDate first = LocalDate.of(local.getYear(), firstMonth, 1);
+            return new Window(
+                    first.atStartOfDay(zone).toInstant().toEpochMilli(),
+                    first.plusMonths(3).atStartOfDay(zone).toInstant().toEpochMilli());
+        }
+    }
+
+    record Window(long startsAtMs, long resetsAtMs) {}
 
     record Price(Currency currency, BigDecimal input, BigDecimal cachedInput, BigDecimal output, BigDecimal hold) {
         public Price {
@@ -46,13 +99,27 @@ public interface LlmSpendStore {
 
     record Pricing(long version, Price price) {}
 
-    record Budget(long version, Currency currency, BigDecimal dailyLimit) {
+    private static BigDecimal budgetLimit(Period period, BigDecimal limit) {
+        if (limit == null) return null;
+        limit = amount(limit);
+        if (period == Period.DAY && limit.signum() == 0)
+            throw new IllegalArgumentException("Daily limit must be positive");
+        return limit;
+    }
+
+    record Budget(long version, Currency currency, BigDecimal limit, Period period, String timezone) {
         public Budget {
-            java.util.Objects.requireNonNull(currency);
-            if (dailyLimit != null) {
-                dailyLimit = amount(dailyLimit);
-                if (dailyLimit.signum() == 0) throw new IllegalArgumentException("Daily limit must be positive");
-            }
+            Objects.requireNonNull(currency);
+            Objects.requireNonNull(period).validateTimezone(timezone);
+            limit = budgetLimit(period, limit);
+        }
+
+        public Budget(long version, Currency currency, BigDecimal dailyLimit) {
+            this(version, currency, dailyLimit, Period.DAY, "UTC");
+        }
+
+        public BigDecimal dailyLimit() {
+            return period == Period.DAY ? limit : null;
         }
     }
 
@@ -75,22 +142,41 @@ public interface LlmSpendStore {
     }
 
     record ScopedBudget(
-            long version, Currency currency, BigDecimal dailyLimit, Enforcement enforcement, List<Integer> thresholds) {
+            long version,
+            Currency currency,
+            BigDecimal limit,
+            Enforcement enforcement,
+            List<Integer> thresholds,
+            Period period,
+            String timezone) {
         public ScopedBudget {
             Objects.requireNonNull(currency);
             Objects.requireNonNull(enforcement);
+            Objects.requireNonNull(period).validateTimezone(timezone);
             if (version < 0 || thresholds == null || thresholds.size() > 20)
                 throw new IllegalArgumentException("Invalid scoped budget");
             if (thresholds.stream().anyMatch(value -> value == null || value < 1 || value > 200)
                     || new HashSet<>(thresholds).size() != thresholds.size())
                 throw new IllegalArgumentException("Thresholds must be distinct percentages from 1 through 200");
-            if (dailyLimit != null) {
-                dailyLimit = amount(dailyLimit);
-                if (dailyLimit.signum() == 0) throw new IllegalArgumentException("Daily limit must be positive");
-            } else if (!thresholds.isEmpty()) {
-                throw new IllegalArgumentException("Budget alerts require a daily limit");
-            }
+            limit = budgetLimit(period, limit);
+            if (limit != null && limit.signum() == 0 && enforcement != Enforcement.BLOCK)
+                throw new IllegalArgumentException("A zero limit requires blocking enforcement");
+            if (!thresholds.isEmpty() && (limit == null || limit.signum() == 0))
+                throw new IllegalArgumentException("Budget alerts require a positive limit");
             thresholds = thresholds.stream().sorted().toList();
+        }
+
+        public ScopedBudget(
+                long version,
+                Currency currency,
+                BigDecimal dailyLimit,
+                Enforcement enforcement,
+                List<Integer> thresholds) {
+            this(version, currency, dailyLimit, enforcement, thresholds, Period.DAY, "UTC");
+        }
+
+        public BigDecimal dailyLimit() {
+            return period == Period.DAY ? limit : null;
         }
     }
 
@@ -116,7 +202,41 @@ public interface LlmSpendStore {
             long createdAtMs,
             AlertStatus status,
             int attempts,
-            long nextAttemptAtMs) {}
+            long nextAttemptAtMs,
+            Period period) {
+        public Alert(
+                String id,
+                String team,
+                Scope scope,
+                String subject,
+                int thresholdPercent,
+                long startsAtMs,
+                long resetsAtMs,
+                Currency currency,
+                BigDecimal limit,
+                BigDecimal charged,
+                long createdAtMs,
+                AlertStatus status,
+                int attempts,
+                long nextAttemptAtMs) {
+            this(
+                    id,
+                    team,
+                    scope,
+                    subject,
+                    thresholdPercent,
+                    startsAtMs,
+                    resetsAtMs,
+                    currency,
+                    limit,
+                    charged,
+                    createdAtMs,
+                    status,
+                    attempts,
+                    nextAttemptAtMs,
+                    Period.DAY);
+        }
+    }
 
     Pricing pricing(String provider, String model) throws SQLException;
 
@@ -142,18 +262,34 @@ public interface LlmSpendStore {
 
     final class Exceeded extends RuntimeException {
         private final long retryAfter;
+        private final Period period;
+        private final long resetsAtMs;
 
         public Exceeded(long retryAfter) {
             this(retryAfter, null);
         }
 
         public Exceeded(long retryAfter, Scope scope) {
+            this(retryAfter, scope, Period.DAY, 0);
+        }
+
+        public Exceeded(long retryAfter, Scope scope, Period period, long resetsAtMs) {
             super("The " + budgetScope(scope) + " LLM spend budget is exhausted.");
             this.retryAfter = retryAfter;
+            this.period = period;
+            this.resetsAtMs = resetsAtMs;
         }
 
         public long retryAfter() {
             return retryAfter;
+        }
+
+        public Period period() {
+            return period;
+        }
+
+        public long resetsAtMs() {
+            return resetsAtMs;
         }
     }
 

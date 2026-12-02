@@ -132,6 +132,7 @@ public final class LlmBudgetNotifier implements AutoCloseable {
                     .put("scope", alert.scope().name().toLowerCase(Locale.ROOT))
                     .put("subject_id", alert.subject())
                     .put("threshold_percent", alert.thresholdPercent())
+                    .put("period", alert.period().wireName())
                     .put("starts_at_ms", alert.startsAtMs())
                     .put("resets_at_ms", alert.resetsAtMs())
                     .put("currency", alert.currency().name())

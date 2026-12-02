@@ -1,19 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Button, Descriptions, Form, Input, Select, Space, Spin, Switch, Table, Typography } from 'antd';
+import { Alert, AutoComplete, Button, Descriptions, Form, Input, Select, Space, Spin, Switch, Table, Typography } from 'antd';
 import { ApiHttpError } from '../api-error';
 import type { MessageKey } from '../i18n';
 import type { LlmApi, Provider } from '../llm-data';
 
 import {
-  configuredAmount, currencies, parseBudgetThresholds, readBudget, readBudgetAlerts, readScopedBudget,
-  validTotals, version, type Budget, type BudgetAlert, type BudgetScope, type Currency, type Enforcement,
-  type ScopedBudget, type Totals,
+  configuredAmount, currencies, isZeroBudgetLimit, parseBudgetThresholds, readBudget, readBudgetAlerts,
+  readScopedBudget, validBudgetTimezone, validTotals, version, type Budget, type BudgetAlert, type BudgetPeriod,
+  type BudgetScope, type Currency, type Enforcement, type ScopedBudget, type Totals,
 } from '../llm-spend-data';
 
 type Props = { api: LlmApi; t: (key: MessageKey) => string; root: string; manage: boolean };
 type AccessRefresh = (reason?: string) => void;
 type BudgetSubject = { scope: BudgetScope; id: string };
 const scopeLabel = { caller: 'llmBudgetCaller', provider: 'llmProvider' } as const;
+const periodLabel = { day: 'llmBudgetDay', quarter: 'llmBudgetQuarter' } as const;
 const alertStatus = { pending: 'llmBudgetPending', delivered: 'llmBudgetDelivered', failed: 'llmBudgetFailed' } as const;
 const rates = {
   input_per_million: 'llmPriceInput',
@@ -26,6 +27,8 @@ type Price = { currency: Currency } & Record<Rate, string>;
 type Pricing = { version: number; price: Price | null };
 const priceKeys = Object.keys(rates) as Rate[];
 const currencyOptions = currencies.map(value => ({ value, label: value }));
+const browserTimezones = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [];
+const timezoneOptions = Array.from(new Set(['UTC', ...browserTimezones]), value => ({ value }));
 function readPricing(raw: unknown): Pricing {
   const value = raw as Pricing;
   if (!value || !version(value.version) || (value.price !== null
@@ -114,14 +117,19 @@ function BudgetEditor(props: Props & { subject?: BudgetSubject; refreshAccess?: 
     scope && id ? readScopedBudget(raw, scope, id) : readBudget(raw), [scope, id]);
   const { record, error, saving, refresh, save } = useSpendRecord(props, path, read, refreshAccess);
   const [form] = Form.useForm<{
-    currency: Currency; enabled: boolean; limit: string; enforcement: Enforcement; thresholds: string;
+    currency: Currency; enabled: boolean; period: BudgetPeriod; timezone: string; limit: string;
+    enforcement: Enforcement; thresholds: string;
   }>();
   const enabled = Form.useWatch('enabled', form);
+  const period = Form.useWatch('period', form) ?? 'day';
+  const limitValue = Form.useWatch('limit', form);
+  const hardStop = period === 'quarter' && isZeroBudgetLimit(limitValue);
   useEffect(() => {
     if (record) {
       const scoped = scope ? record as ScopedBudget : undefined;
       form.setFieldsValue({
-        currency: record.currency, enabled: record.daily_limit !== null, limit: record.daily_limit ?? '',
+        currency: record.currency, enabled: record.limit !== null, limit: record.limit ?? '',
+        period: record.period, timezone: record.timezone,
         enforcement: scoped?.enforcement ?? 'block', thresholds: scoped?.thresholds_pct.join(', ') ?? '',
       });
     }
@@ -141,21 +149,44 @@ function BudgetEditor(props: Props & { subject?: BudgetSubject; refreshAccess?: 
     <Form name={scope ? 'llmScopedBudget' : 'llmTeamBudget'} form={form} layout="vertical"
       disabled={!record || !manage || saving} onFinish={value => {
         if (!record || !manage) return;
+        const limit = value.enabled ? value.limit : null;
         void save({
-          version: record.version, currency: value.currency, daily_limit: value.enabled ? value.limit : null,
+          version: record.version, currency: value.currency, limit, period: value.period,
+          timezone: value.period === 'quarter' ? value.timezone : 'UTC',
           ...(scope ? {
             enforcement: value.enforcement ?? (record as ScopedBudget).enforcement,
-            thresholds_pct: value.enabled ? parseBudgetThresholds(value.thresholds ?? '') : [],
+            thresholds_pct: limit !== null && !isZeroBudgetLimit(limit) ? parseBudgetThresholds(value.thresholds ?? '') : [],
           } : {}),
         });
       }}>
       <Space wrap align="start">
-        <Form.Item name="enabled" valuePropName="checked" label={t('llmBudgetEnable')}><Switch /></Form.Item>
+        <Form.Item name="enabled" valuePropName="checked"
+          label={t(period === 'day' ? 'llmBudgetEnable' : 'llmBudgetEnableQuarter')}><Switch /></Form.Item>
+        <Form.Item name="period" label={t('llmBudgetPeriod')} rules={[{ required: true }]}>
+          <Select<BudgetPeriod> style={{ minWidth: 180 }} options={[
+            { value: 'day', label: t(periodLabel.day) }, { value: 'quarter', label: t(periodLabel.quarter) },
+          ]} />
+        </Form.Item>
+        {period === 'quarter' && <Form.Item name="timezone" label={t('llmBudgetTimezone')}
+          rules={[{ validator: async (_, raw) => {
+            if (!validBudgetTimezone(raw)) throw new Error(t('llmBudgetTimezoneInvalid'));
+          }}]}>
+          <AutoComplete style={{ minWidth: 210 }} options={timezoneOptions} placeholder="America/New_York"
+            filterOption={(search, option) => option?.value.toLowerCase().includes(search.toLowerCase()) ?? false} />
+        </Form.Item>}
         <Form.Item name="currency" label={t('llmCurrency')} rules={[{ required: true }]}>
           <Select options={currencyOptions} style={{ width: 120 }} />
         </Form.Item>
-        {enabled && <Form.Item name="limit" label={t('llmBudgetDaily')}
-          rules={[{ required: true, pattern: configuredAmount, message: t('llmMoneyFormat') }]}>
+        {enabled && <Form.Item name="limit" label={t(period === 'day' ? 'llmBudgetDaily' : 'llmBudgetQuarterLimit')}
+          extra={hardStop ? t('llmBudgetQuarterZero') : undefined} dependencies={['period', 'enforcement']}
+          rules={[
+            { required: true, pattern: configuredAmount, message: t('llmMoneyFormat') },
+            { validator: async (_, raw) => {
+              if (!isZeroBudgetLimit(raw)) return;
+              if (period === 'day') throw new Error(t('llmBudgetDailyPositive'));
+              if (scope && form.getFieldValue('enforcement') === 'warn') throw new Error(t('llmBudgetZeroBlockOnly'));
+            }},
+          ]}>
           <Input inputMode="decimal" maxLength={16} />
         </Form.Item>}
         {scope && enabled && <>
@@ -164,13 +195,13 @@ function BudgetEditor(props: Props & { subject?: BudgetSubject; refreshAccess?: 
               { value: 'block', label: t('llmBudgetBlock') }, { value: 'warn', label: t('llmBudgetWarn') },
             ]}/>
           </Form.Item>
-          <Form.Item name="thresholds" label={t('llmBudgetThresholds')} extra={t('llmBudgetThresholdsHelp')}
+          {!hardStop && <Form.Item name="thresholds" label={t('llmBudgetThresholds')} extra={t('llmBudgetThresholdsHelp')}
             rules={[{ validator: async (_, raw) => {
               try { parseBudgetThresholds(raw ?? ''); }
               catch { throw new Error(t('llmBudgetThresholdsInvalid')); }
             }}]}>
             <Input maxLength={99} placeholder="80, 100" />
-          </Form.Item>
+          </Form.Item>}
         </>}
       </Space>
       {manage && <Button type="primary" htmlType="submit" loading={saving}>{t('llmSaveBudget')}</Button>}
@@ -219,6 +250,8 @@ function BudgetAlerts(props: Props & { refreshAccess: AccessRefresh }) {
           <Typography.Text copyable>{row.subject_id}</Typography.Text>
         </Space> },
         { title: t('llmBudgetThreshold'), render: (_, row) => row.threshold_pct + '%' },
+        { title: t('llmBudgetPeriod'), render: (_, row) => t(periodLabel[row.period]) },
+        { title: t('llmBudgetReset'), render: (_, row) => new Date(row.resets_at_ms).toISOString() },
         { title: t('llmBudgetCharged'), render: (_, row) => row.charged + ' ' + row.currency },
         { title: t('llmBudgetCreated'), render: (_, row) => new Date(row.created_at_ms).toISOString() },
         { title: t('llmBudgetDelivery'), render: (_, row) => t(alertStatus[row.status]) },
