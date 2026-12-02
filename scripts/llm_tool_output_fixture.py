@@ -1,7 +1,7 @@
 """Synthetic plain-text evidence shared by the two CLI evaluation fixtures."""
 
 from contextlib import contextmanager
-from http.client import HTTPConnection, HTTPException
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
 import time
@@ -33,13 +33,28 @@ def observe_tool_text(text):
     }
 
 
-@contextmanager
-def observe_inference(gateway_url, token):
-    """Capture request IDs at the CLI boundary of the disposable gateway."""
+def gateway_origin(gateway_url):
     origin = urlsplit(gateway_url)
-    if (origin.scheme != "http" or origin.hostname != "127.0.0.1" or not origin.port
-            or origin.username or origin.path or origin.query or origin.fragment):
-        raise ValueError("The measurement gateway must be local")
+    if (not origin.hostname or origin.path or origin.query or origin.fragment or origin.username is not None
+            or origin.port == 0 or (origin.scheme != "https"
+                                    and (origin.scheme != "http" or origin.hostname != "127.0.0.1"))):
+        raise ValueError("Expected an HTTPS or IPv4 loopback origin")
+    return origin
+
+
+def gateway_connection(origin):
+    # A direct socket avoids proxy variables and HTTP redirects.
+    connection = HTTPSConnection if origin.scheme == "https" else HTTPConnection
+    return connection(origin.hostname, origin.port, timeout=10)
+
+
+@contextmanager
+def observe_inference(gateway_url, token, *, inspection=None, local_token=None):
+    """Capture request IDs at the CLI boundary."""
+    origin = gateway_origin(gateway_url)
+    if inspection is None and (origin.scheme != "http" or origin.hostname != "127.0.0.1" or not origin.port):
+        raise ValueError("The fixture gateway must be local")
+    proxy_token = local_token or token
     requests = []
 
     class Observer(BaseHTTPRequestHandler):
@@ -59,7 +74,8 @@ def observe_inference(gateway_url, token):
             if path.scheme or path.netloc or path.path not in routes:
                 self.send_error(404)
                 return
-            if self.headers.get("Authorization") != "Bearer " + token and self.headers.get("X-Api-Key") != token:
+            if (self.headers.get("Authorization") != "Bearer " + proxy_token
+                    and self.headers.get("X-Api-Key") != proxy_token):
                 self.send_error(401)
                 return
             try:
@@ -70,18 +86,32 @@ def observe_inference(gateway_url, token):
             if not 0 <= size <= 1024 * 1024 or self.headers.get("Transfer-Encoding"):
                 self.send_error(413)
                 return
-            connection = HTTPConnection("127.0.0.1", origin.port, timeout=10)
+            connection = gateway_connection(origin)
             started = False
             try:
+                payload = self.rfile.read(size) if size else None
+                if inspection is not None and not inspection.accept(path, payload):
+                    self.send_error(403)
+                    return
                 connection.putrequest(self.command, self.path)
                 for name, value in self.headers.items():
                     key = name.lower()
+                    if inspection is not None and key in {"authorization", "x-api-key"}:
+                        continue
                     if key in {"accept", "authorization", "content-length", "content-type", "x-api-key"} or key.startswith("anthropic-"):
                         connection.putheader(name, value)
-                connection.endheaders(self.rfile.read(size) if size else None)
+                if inspection is not None:
+                    connection.putheader("Authorization", "Bearer " + token)
+                connection.endheaders(payload)
                 with connection.getresponse() as response:
+                    request_id = response.getheader("X-Clever-Request-ID")
+                    if inspection is not None:
+                        inspection.response(path.path, request_id, response.status)
+                    if 300 <= response.status < 400:
+                        self.send_error(502)
+                        return
                     if path.path in {"/v1/messages", "/v1/responses"}:
-                        requests.append((response.getheader("X-Clever-Request-ID"), response.status))
+                        requests.append((request_id, response.status))
                     self.send_response(response.status)
                     for name, value in response.getheaders():
                         if name.lower() in {"content-type", "request-id", "x-request-id", "x-clever-request-id"}:
@@ -91,6 +121,8 @@ def observe_inference(gateway_url, token):
                     while chunk := response.read1(16384):
                         self.wfile.write(chunk)
             except (OSError, HTTPException):
+                if inspection is not None:
+                    inspection.transport_failed()
                 if not started:
                     self.send_error(502)
             finally:
@@ -101,6 +133,8 @@ def observe_inference(gateway_url, token):
         try:
             yield f"http://127.0.0.1:{observer.server_port}", requests
         finally:
+            if inspection is not None:
+                inspection.seal()
             observer.shutdown()
 
 

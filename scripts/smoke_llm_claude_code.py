@@ -16,7 +16,6 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from llm_tool_output_fixture import VARIANTS, fixture_text, observe_inference, observe_tool_text, settled_usage
-from smoke_llm_openai_sdk import api, gateway
 
 ALIAS = "team-claude"
 TEXT = "Clever Claude fixture complete"
@@ -111,7 +110,32 @@ class Provider(BaseHTTPRequestHandler):
         event("message_stop")
 
 
+def run_claude(executable, root, gateway_url, alias, token, prompt, *, isolated=False):
+    if isolated:
+        env = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "TERM", "SHELL", "USER", "LOGNAME")
+               if key in os.environ}
+        env["HOME"] = str(root)
+    else:
+        env = {name: value for name, value in os.environ.items()
+               if not name.startswith(("ANTHROPIC_", "CLAUDE_CODE_")) and name != "CLAUDE_CONFIG_DIR"}
+    env.update(
+        CLAUDE_CONFIG_DIR=str(root / "claude"), ANTHROPIC_BASE_URL=gateway_url,
+        ANTHROPIC_AUTH_TOKEN=token, ANTHROPIC_MODEL=alias, ANTHROPIC_CUSTOM_MODEL_OPTION=alias,
+        ANTHROPIC_DEFAULT_HAIKU_MODEL=alias, ANTHROPIC_DEFAULT_OPUS_MODEL=alias,
+        ANTHROPIC_DEFAULT_SONNET_MODEL=alias, CLAUDE_CODE_SUBAGENT_MODEL=alias,
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", DISABLE_NONESSENTIAL_MODEL_CALLS="1",
+    )
+    return subprocess.run(
+        [executable, "-p", "--setting-sources", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+         "--allowedTools", "Read", "--tools", "Read", "--max-turns", "3", "--verbose",
+         "--output-format", "stream-json", "--include-partial-messages", prompt],
+        cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=45, check=False,
+    )
+
+
 def run(jar, executable, tool_output_variant=None):
+    from smoke_llm_openai_sdk import api, gateway
+
     with tempfile.TemporaryDirectory(prefix="clever-claude-code-") as temp, \
             ThreadingHTTPServer(("127.0.0.1", 0), Provider) as provider:
         root = Path(temp)
@@ -150,23 +174,9 @@ def run(jar, executable, tool_output_variant=None):
 
             observer = observe_inference(base, token) if tool_output_variant else nullcontext((base, ()))
             with observer as (inference_base, requests):
-                env = {name: value for name, value in os.environ.items()
-                       if not name.startswith(("ANTHROPIC_", "CLAUDE_CODE_")) and name != "CLAUDE_CONFIG_DIR"}
-                env.update(
-                    CLAUDE_CONFIG_DIR=str(root / "claude"), ANTHROPIC_BASE_URL=inference_base,
-                    ANTHROPIC_AUTH_TOKEN=token, ANTHROPIC_MODEL=ALIAS, ANTHROPIC_CUSTOM_MODEL_OPTION=ALIAS,
-                    ANTHROPIC_DEFAULT_HAIKU_MODEL=ALIAS, ANTHROPIC_DEFAULT_OPUS_MODEL=ALIAS,
-                    ANTHROPIC_DEFAULT_SONNET_MODEL=ALIAS, CLAUDE_CODE_SUBAGENT_MODEL=ALIAS,
-                    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", DISABLE_NONESSENTIAL_MODEL_CALLS="1",
-                )
                 started = time.monotonic()
-                result = subprocess.run(
-                    [executable, "-p", "--setting-sources", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
-                     "--allowedTools", "Read", "--tools", "Read", "--max-turns", "3", "--verbose",
-                     "--output-format", "stream-json", "--include-partial-messages",
-                     f"Use the Read tool on {fixture}."],
-                    cwd=root, env=env, capture_output=True, text=True, timeout=45, check=False,
-                )
+                result = run_claude(executable, root, inference_base, ALIAS, token,
+                                    f"Use the Read tool on {fixture}.")
                 wall_ms = round((time.monotonic() - started) * 1000)
             events = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
             final = next((event for event in reversed(events) if event["type"] == "result"), {})

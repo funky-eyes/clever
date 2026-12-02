@@ -59,7 +59,7 @@ class LlmRealtimeContractTest {
                         "/openai/realtime?api-version=2025-04-01-preview&deployment=supplier",
                 "", "/openai/realtime?api-version=2024-10-01-preview&deployment=supplier");
         for (var entry : endpoints.entrySet()) {
-            try (var fixture = new Fixture(MINUTE, MINUTE, entry.getKey(), LlmRealtimeSocketTest.SECRET, null)) {
+            try (var fixture = new Fixture(MINUTE, MINUTE, entry.getKey(), LlmRealtimeSocketTest.SECRET, null, 1)) {
                 var session = fixture.connect(new Peer());
                 var handshake = take(fixture.supplier.opened);
                 assertThat(handshake.requestUri()).isEqualTo(entry.getValue());
@@ -95,7 +95,7 @@ class LlmRealtimeContractTest {
                 """
                 {"tenant_id":"00000000-0000-0000-0000-000000000001","client_id":"00000000-0000-0000-0000-000000000002","client_secret":"fixture-secret"}
                 """;
-        try (var fixture = new Fixture(MINUTE, MINUTE, "?api-version=v1", secret, authority)) {
+        try (var fixture = new Fixture(MINUTE, MINUTE, "?api-version=v1", secret, authority, 2)) {
             var session = fixture.connect(new Peer());
             var handshake = take(fixture.supplier.opened);
             assertThat(take(forms))
@@ -200,7 +200,8 @@ class LlmRealtimeContractTest {
 
     @Test
     void rechecksRevokedGrantBeforeAPricedEventAndRejectsFutureUpgrades() throws Exception {
-        try (var fixture = new Fixture(Duration.ofMinutes(1), Duration.ofMinutes(1))) {
+        // Leave a slot for authorization while the first session releases its own slot asynchronously.
+        try (var fixture = new Fixture(MINUTE, MINUTE, 2)) {
             var peer = new Peer();
             var session = fixture.connect(peer);
             take(fixture.supplier.opened);
@@ -225,6 +226,7 @@ class LlmRealtimeContractTest {
                             .rejection()
                             .status())
                     .isEqualTo(401);
+            assertThat(fixture.supplier.opened).isEmpty();
         }
     }
 
@@ -315,10 +317,20 @@ class LlmRealtimeContractTest {
         final LlmRealtime realtime;
 
         Fixture(Duration sessionLimit, Duration idleLimit) throws Exception {
-            this(sessionLimit, idleLimit, null, LlmRealtimeSocketTest.SECRET, null);
+            this(sessionLimit, idleLimit, 1);
         }
 
-        Fixture(Duration sessionLimit, Duration idleLimit, String azureQuery, String secret, URI authority)
+        Fixture(Duration sessionLimit, Duration idleLimit, int sessionCapacity) throws Exception {
+            this(sessionLimit, idleLimit, null, LlmRealtimeSocketTest.SECRET, null, sessionCapacity);
+        }
+
+        Fixture(
+                Duration sessionLimit,
+                Duration idleLimit,
+                String azureQuery,
+                String secret,
+                URI authority,
+                int sessionCapacity)
                 throws Exception {
             supplier = azureQuery == null
                     ? new LlmRealtimeSocketTest.Supplier()
@@ -393,7 +405,7 @@ class LlmRealtimeContractTest {
                     sessionLimit,
                     idleLimit,
                     Duration.ofSeconds(3),
-                    1,
+                    sessionCapacity,
                     authority == null ? new AzureOpenAi(http) : new AzureOpenAi(http, authority));
         }
 
