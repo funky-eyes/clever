@@ -3,6 +3,7 @@ package icu.funkye.clever.localcatalog;
 import icu.funkye.clever.localcatalog.ExperimentalOutboundExchange.NonBlockingPermit;
 import icu.funkye.clever.localcatalog.ExperimentalOutboundExchange.Request;
 import icu.funkye.clever.localcatalog.ExperimentalOutboundExchange.Response;
+import icu.funkye.clever.logging.CaughtExceptionLogger;
 import icu.funkye.clever.server.TransportSelection;
 import icu.funkye.clever.server.TransportSelector;
 import icu.funkye.clever.upstream.McpUpstreamClient;
@@ -376,8 +377,7 @@ final class ExperimentalHttp1SingleAttemptTransport implements AutoCloseable {
                 }
                 handler.handshakeFuture().addListener(handshake -> {
                     if (!handshake.isSuccess()) {
-                        result.completeExceptionally(
-                                new IOException("Experimental TLS handshake failed", handshake.cause()));
+                        failTlsHandshake(result, handshake.cause());
                     } else {
                         startFence.run();
                     }
@@ -388,6 +388,12 @@ final class ExperimentalHttp1SingleAttemptTransport implements AutoCloseable {
             channelReady.complete(null);
         }
         return ticket.operation();
+    }
+
+    private static void failTlsHandshake(CompletableFuture<Response> result, Throwable failure) {
+        if (result.completeExceptionally(new IOException("Experimental TLS handshake failed"))) {
+            CaughtExceptionLogger.error("ExperimentalHttp1SingleAttemptTransport#tlsHandshake", failure);
+        }
     }
 
     @Override
@@ -487,7 +493,12 @@ final class ExperimentalHttp1SingleAttemptTransport implements AutoCloseable {
 
         @Override
         public void exceptionCaught(ChannelHandlerContext context, Throwable error) {
-            result.completeExceptionally(new IOException("Experimental HTTP transport failed", error));
+            SslHandler ssl = context.pipeline().get(SslHandler.class);
+            if (ssl != null && !ssl.handshakeFuture().isSuccess()) {
+                failTlsHandshake(result, error);
+            } else {
+                result.completeExceptionally(new IOException("Experimental HTTP transport failed", error));
+            }
         }
     }
 }
