@@ -109,16 +109,23 @@ final class OpenAiFilesWire {
     record Metadata(String upstreamId, long createdAt, String status, Long expiresAt) {}
 
     static Metadata metadata(ObjectNode body, String filename, String purpose, long bytes) {
+        return metadata(body, filename, purpose, bytes, false);
+    }
+
+    static Metadata metadata(ObjectNode body, String filename, String purpose, long bytes, boolean azure) {
         if (!"file".equals(body.path("object").textValue())
                 || !filename.equals(body.path("filename").textValue())
                 || !purpose.equals(body.path("purpose").textValue())) throw Failure.provider();
         var size = body.path("bytes");
-        if (!size.isNull() && (!nonnegativeLong(size) || size.longValue() != bytes)) throw Failure.provider();
+        if (!size.isNull() && !(azure && size.isMissingNode()) && (!nonnegativeLong(size) || size.longValue() != bytes))
+            throw Failure.provider();
         var created = body.path("created_at");
         if (!nonnegativeLong(created)) throw Failure.provider();
-        var status = body.get("status");
-        if (status != null && !status.isNull() && (!status.isTextual() || !STATUS.contains(status.textValue())))
-            throw Failure.provider();
+        var statusField = body.get("status");
+        if (statusField != null && !statusField.isNull() && !statusField.isTextual()) throw Failure.provider();
+        String status = statusField == null ? null : statusField.stringValue(null);
+        if (azure && ("pending".equals(status) || "running".equals(status))) status = "uploaded";
+        if (status != null && !STATUS.contains(status)) throw Failure.provider();
         var expiry = body.get("expires_at");
         if (expiry != null
                 && !expiry.isNull()
@@ -126,7 +133,7 @@ final class OpenAiFilesWire {
         return new Metadata(
                 upstreamId(body.path("id").textValue()),
                 created.longValue(),
-                status == null ? null : status.textValue(),
+                status,
                 expiry == null || expiry.isNull() ? null : expiry.longValue());
     }
 

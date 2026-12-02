@@ -72,6 +72,16 @@ final class AzureOpenAi {
         return endpoint(base, deployment, operation, defaultVersion);
     }
 
+    static URI resourceEndpoint(URI base, String operation) {
+        String version = version(base);
+        if ("v1".equals(version)) return base.resolve("/openai/v1/" + operation);
+        int queryStart = operation.indexOf('?');
+        String query = "api-version=" + version;
+        if (queryStart < 0) return base.resolve("/openai/" + operation + "?" + query);
+        return base.resolve("/openai/" + operation.substring(0, queryStart) + "?" + query + "&"
+                + operation.substring(queryStart + 1));
+    }
+
     private static URI endpoint(URI base, String deployment, String operation, String defaultVersion) {
         if (!deployment(deployment)) throw OpenAiApi.Failure.provider();
         String version = version(base, defaultVersion);
@@ -130,12 +140,25 @@ final class AzureOpenAi {
 
     Authorization authorize(URI base, String raw, Duration budget, RequestAbortSignal abort)
             throws IOException, InterruptedException {
+        return authorize(
+                raw,
+                raw.startsWith("{") && "v1".equals(version(base)) ? "https://ai.azure.com/.default" : COGNITIVE_SCOPE,
+                budget,
+                abort);
+    }
+
+    Authorization authorizeResource(String raw, Duration budget, RequestAbortSignal abort)
+            throws IOException, InterruptedException {
+        return authorize(raw, COGNITIVE_SCOPE, budget, abort);
+    }
+
+    private Authorization authorize(String raw, String scope, Duration budget, RequestAbortSignal abort)
+            throws IOException, InterruptedException {
         if (!raw.startsWith("{")) {
             if (!validHeaderValue(raw)) throw OpenAiApi.Failure.provider();
             return new Authorization(Map.of("api-key", raw), false);
         }
-        return exchange(
-                raw, "v1".equals(version(base)) ? "https://ai.azure.com/.default" : COGNITIVE_SCOPE, budget, abort);
+        return exchange(raw, scope, budget, abort);
     }
 
     Authorization authorizeCohere(String raw, Duration budget, RequestAbortSignal abort)

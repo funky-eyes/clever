@@ -681,7 +681,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
     }
 
     OpenAiFiles files(LlmCallerAccess callers, LlmFileStore store, int maxUploadBytes) {
-        return new OpenAiFiles(callers, store, http, timeout, maxUploadBytes, maxResponseBytes, streams);
+        return new OpenAiFiles(callers, store, http, timeout, maxUploadBytes, maxResponseBytes, streams, azure);
     }
 
     static URI endpoint(URI base, String path) {

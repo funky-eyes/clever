@@ -254,6 +254,7 @@ public interface LlmRegistry {
                 case CHAT,
                         RESPONSES_BRIDGE,
                         EMBEDDINGS,
+                        FILES,
                         SPEECH,
                         IMAGE_GENERATION,
                         IMAGE_EDITING,

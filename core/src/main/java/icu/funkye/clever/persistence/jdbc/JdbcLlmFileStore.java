@@ -30,7 +30,7 @@ public final class JdbcLlmFileStore implements LlmFileStore {
              WHERE f.team_id=? AND f.output_deleted=FALSE AND g.token_id=? AND t.revoked_at IS NULL AND t.suspended=FALSE AND t.expires_at>?
                AND (f.expires_at IS NULL OR f.expires_at>?)
                AND m.enabled=TRUE AND (s.id IS NULL OR s.enabled=TRUE) AND p.enabled=TRUE AND p.secret_enc IS NOT NULL
-               AND p.adapter='openai' AND COALESCE(s.capability,m.capability)='files'
+               AND p.adapter IN ('openai','azure-openai') AND COALESCE(s.capability,m.capability)='files'
             """;
     private final DataSource db;
 

@@ -12,7 +12,6 @@ import tools.jackson.databind.node.ObjectNode;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.HashMap;
 import java.util.NoSuchElementException;
 import java.util.UUID;
 
@@ -26,6 +25,7 @@ final class OpenAiFiles {
     private final int maxUploadBytes;
     private final int maxResponseBytes;
     private final OpenAiStreams streams;
+    private final OpenAiResourceTransport transport;
 
     OpenAiFiles(
             LlmCallerAccess callers,
@@ -34,7 +34,8 @@ final class OpenAiFiles {
             Duration timeout,
             int maxUploadBytes,
             int maxResponseBytes,
-            OpenAiStreams streams) {
+            OpenAiStreams streams,
+            AzureOpenAi azure) {
         this.callers = callers;
         this.store = store;
         this.http = http;
@@ -42,6 +43,7 @@ final class OpenAiFiles {
         this.maxUploadBytes = maxUploadBytes;
         this.maxResponseBytes = maxResponseBytes;
         this.streams = streams;
+        this.transport = new OpenAiResourceTransport(callers, azure);
     }
 
     GatewayResponse upload(GatewayRequest request) throws Exception {
@@ -50,28 +52,43 @@ final class OpenAiFiles {
         requireNoQuery(request);
         var upload = OpenAiFilesWire.upload(request, maxUploadBytes);
         var route = uploadRoute(caller, request);
-        return callers.dispatch(caller, route, (credential, model, adapter, base, secret) -> {
-            var outgoing = outgoing(base, "files", secret, "POST", request.body(), upload.type(), "application/json");
-            var response = http.send(outgoing, timeout, maxResponseBytes, request.requestAborted());
-            var object = providerJson(response, true);
-            var remote = OpenAiFilesWire.metadata(object, upload.filename(), upload.purpose(), upload.size());
-            var entry = new LlmFileStore.Entry(
-                    "file-" + UUID.randomUUID().toString().replace("-", ""),
-                    route.teamId(),
-                    route.alias(),
-                    route.modelId(),
-                    route.providerId(),
-                    route.providerVersion(),
-                    remote.upstreamId(),
-                    upload.filename(),
-                    upload.purpose(),
-                    upload.size(),
-                    remote.createdAt(),
-                    remote.status(),
-                    remote.expiresAt());
-            store.insert(entry);
-            return OpenAiApi.json(200, OpenAiFilesWire.json(entry, entry.status(), entry.expiresAt()));
-        });
+        long deadline = System.nanoTime() + timeout.toNanos();
+        var outgoing = transport.prepare(
+                caller,
+                route,
+                "POST",
+                "files",
+                request.body(),
+                upload.type(),
+                "application/json",
+                deadline,
+                request.requestAborted(),
+                null);
+        var response = http.send(
+                outgoing, OpenAiResourceTransport.remaining(deadline), maxResponseBytes, request.requestAborted());
+        var object = providerJson(response, true);
+        var remote = OpenAiFilesWire.metadata(
+                object,
+                upload.filename(),
+                upload.purpose(),
+                upload.size(),
+                AzureOpenAi.ADAPTER.equals(route.adapter()));
+        var entry = new LlmFileStore.Entry(
+                "file-" + UUID.randomUUID().toString().replace("-", ""),
+                route.teamId(),
+                route.alias(),
+                route.modelId(),
+                route.providerId(),
+                route.providerVersion(),
+                remote.upstreamId(),
+                upload.filename(),
+                upload.purpose(),
+                upload.size(),
+                remote.createdAt(),
+                remote.status(),
+                remote.expiresAt());
+        store.insert(entry);
+        return OpenAiApi.json(200, OpenAiFilesWire.json(entry, entry.status(), entry.expiresAt()));
     }
 
     private LlmRegistry.Route uploadRoute(AuthService.ApiCaller caller, GatewayRequest request) throws Exception {
@@ -100,7 +117,7 @@ final class OpenAiFiles {
         return callers.candidates(caller, alias).stream()
                 .filter(route -> route.priority() == 0
                         && route.capability() == LlmRegistry.Capability.FILES
-                        && "openai".equals(route.adapter()))
+                        && OpenAiResourceTransport.supports(route.adapter()))
                 .findFirst()
                 .orElse(null);
     }
@@ -145,11 +162,16 @@ final class OpenAiFiles {
     }
 
     GatewayResponse get(GatewayRequest request) throws Exception {
-        return existing(request, (entry, base, secret) -> {
-            var outgoing = read(base, entry, secret, false);
-            var response = http.send(outgoing, timeout, maxResponseBytes, request.requestAborted());
+        return existing(request, "GET", false, (entry, route, outgoing, deadline) -> {
+            var response = http.send(
+                    outgoing, OpenAiResourceTransport.remaining(deadline), maxResponseBytes, request.requestAborted());
             var body = providerJson(response, false);
-            var remote = OpenAiFilesWire.metadata(body, entry.filename(), entry.purpose(), entry.bytes());
+            var remote = OpenAiFilesWire.metadata(
+                    body,
+                    entry.filename(),
+                    entry.purpose(),
+                    entry.bytes(),
+                    AzureOpenAi.ADAPTER.equals(route.adapter()));
             if (!entry.upstreamId().equals(remote.upstreamId()) || entry.createdAt() != remote.createdAt())
                 throw Failure.provider();
             return OpenAiApi.json(200, OpenAiFilesWire.json(entry, remote.status(), remote.expiresAt()));
@@ -159,17 +181,16 @@ final class OpenAiFiles {
     GatewayResponse content(GatewayRequest request) throws Exception {
         return existing(
                 request,
-                (entry, base, secret) -> streams.openFileContent(
-                        read(base, entry, secret, true),
-                        entry.bytes(),
-                        request.requestAborted(),
-                        System.nanoTime() + timeout.toNanos()));
+                "GET",
+                true,
+                (entry, route, outgoing, deadline) ->
+                        streams.openFileContent(outgoing, entry.bytes(), request.requestAborted(), deadline));
     }
 
     GatewayResponse delete(GatewayRequest request) throws Exception {
-        return existing(request, (entry, base, secret) -> {
-            var outgoing = outgoing(base, path(entry), secret, "DELETE", NO_BODY, null, "application/json");
-            var response = http.send(outgoing, timeout, maxResponseBytes, request.requestAborted());
+        return existing(request, "DELETE", false, (entry, route, outgoing, deadline) -> {
+            var response = http.send(
+                    outgoing, OpenAiResourceTransport.remaining(deadline), maxResponseBytes, request.requestAborted());
             if (response.statusCode() == 404) {
                 // Reconcile a confirmed absence even if a previous deletion lost its acknowledgement.
                 store.remove(entry.teamId(), entry.id());
@@ -193,10 +214,13 @@ final class OpenAiFiles {
 
     @FunctionalInterface
     private interface FileOperation {
-        GatewayResponse run(LlmFileStore.Entry entry, URI base, String secret) throws Exception;
+        GatewayResponse run(
+                LlmFileStore.Entry entry, LlmRegistry.Route route, ApacheLlmTransport.Request request, long deadline)
+                throws Exception;
     }
 
-    private GatewayResponse existing(GatewayRequest request, FileOperation operation) throws Exception {
+    private GatewayResponse existing(GatewayRequest request, String method, boolean content, FileOperation operation)
+            throws Exception {
         var caller = callers.verify(request);
         String team = LlmCallerAccess.team(caller.current());
         requireNoBody(request);
@@ -216,10 +240,21 @@ final class OpenAiFiles {
                     "file_provider_changed",
                     null,
                     "The original file provider configuration has changed.");
-        return callers.dispatch(caller, route, (credential, model, adapter, base, secret) -> {
-            if (!store.originVisible(team, credential, entry.id())) throw notFound();
-            return operation.run(entry, base, secret);
-        });
+        long deadline = System.nanoTime() + timeout.toNanos();
+        var outgoing = transport.prepare(
+                caller,
+                route,
+                method,
+                path(entry) + (content ? "/content" : ""),
+                NO_BODY,
+                null,
+                content ? "application/octet-stream" : "application/json",
+                deadline,
+                request.requestAborted(),
+                () -> {
+                    if (!store.originVisible(team, caller.credentialId(), entry.id())) throw notFound();
+                });
+        return operation.run(entry, route, outgoing, deadline);
     }
 
     private static void requireNoQuery(GatewayRequest request) {
@@ -240,21 +275,9 @@ final class OpenAiFiles {
         return "files/" + OpenAiFilesWire.upstreamId(entry.upstreamId());
     }
 
-    private static ApacheLlmTransport.Request read(URI base, LlmFileStore.Entry entry, String secret, boolean content) {
-        String path = path(entry) + (content ? "/content" : "");
-        return outgoing(
-                base, path, secret, "GET", NO_BODY, null, content ? "application/octet-stream" : "application/json");
-    }
-
     static ApacheLlmTransport.Request outgoing(
             URI base, String path, String secret, String method, byte[] body, ContentType type, String accept) {
-        if (secret == null || secret.isEmpty() || !secret.chars().allMatch(c -> c >= 33 && c <= 126))
-            throw Failure.provider();
-        var headers = new HashMap<String, String>();
-        headers.put("Authorization", "Bearer " + secret);
-        headers.put("Accept", accept);
-        if (type != null) headers.put("Content-Type", type.toString());
-        return new ApacheLlmTransport.Request(OpenAiChatAdapter.endpoint(base, path), headers, body, type, method);
+        return OpenAiResourceTransport.bearer(base, path, secret, method, body, type, accept);
     }
 
     private static ObjectNode providerJson(ApacheLlmTransport.Response response, boolean upload) throws Exception {

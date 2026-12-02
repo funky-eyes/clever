@@ -32,7 +32,7 @@ export const supportsModelCapability = (adapter: ProviderAdapter, capability: Mo
     (adapter === 'azure-openai' && (
       capability === 'embeddings' || capability === 'chat_audio_input' || capability === 'chat_audio_output' ||
       capability === 'speech' || capability === 'transcription' || capability === 'translation' ||
-      capability === 'image_generation' || capability === 'image_editing'
+      capability === 'image_generation' || capability === 'image_editing' || capability === 'files'
     ));
 };
 export type AnthropicPromptCache = { ttl: "5m" | "1h"; max_breakpoints: 1 | 2 };

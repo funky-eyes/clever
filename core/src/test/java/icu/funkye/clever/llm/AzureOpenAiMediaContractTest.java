@@ -16,6 +16,7 @@ import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
 import icu.funkye.clever.persistence.jdbc.JdbcAuditTrailStore;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmFileStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
 import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
@@ -61,6 +62,8 @@ class AzureOpenAiMediaContractTest {
                     .trim();
     private static final byte[] AUDIO = {0x49, 0x44, 0x33, 0x00, (byte) 0xff};
     private static final byte[] WAV = bytes("RIFF\0\0\0\0WAVE\0\1聲\r\n\0");
+    private static final String FILE_CONTENT = "{\"messages\":[{\"role\":\"user\",\"content\":\"你好\"}]}\n";
+    private static final String NATIVE_FILE = "file-azure-native";
 
     @Test
     void forwardsAllFiveMediaRoutesWithAzureAuthVersionAndModelRules() throws Exception {
@@ -181,6 +184,66 @@ class AzureOpenAiMediaContractTest {
         return OpenAiChatJson.JSON.readTree(response.body());
     }
 
+    @Test
+    void keepsAzureFileHandlesBoundAcrossUploadListFetchContentAndDeletion() throws Exception {
+        try (var fixture = new Fixture()) {
+            for (String version : List.of("", "2025-03-01-preview", "v1")) {
+                boolean entra = "v1".equals(version);
+                var provider = fixture.provider(version, entra ? ENTRA : "fixture-key");
+                String alias = fixture.alias(provider, LlmRegistry.Capability.FILES);
+                String caller = fixture.caller(alias);
+                byte[] input = form(
+                        text("purpose", "fine-tune"),
+                        file("file", "input.jsonl", "application/octet-stream", bytes(FILE_CONTENT)));
+                var uploaded = fixture.gateway.postBytes("/v1/files", caller, MULTIPART, input);
+                assertThat(uploaded.statusCode()).isEqualTo(200);
+                var item = OpenAiChatJson.object(uploaded.body());
+                String id = item.path("id").asText();
+                assertThat(OpenAiFilesWire.publicId(id)).isTrue();
+                assertThat(id).isNotEqualTo(NATIVE_FILE);
+                assertThat(item.path("status").asText()).isEqualTo("uploaded");
+                assertThat(item.path("bytes").intValue()).isEqualTo(bytes(FILE_CONTENT).length);
+                var uploadWire = fixture.resourceWire("POST", "files", version, entra);
+                assertThat(uploadWire.body()).isEqualTo(input);
+                assertThat(uploadWire.contentType()).contains("boundary=" + BOUNDARY);
+
+                String path = "/v1/files/" + id;
+                var listing = json(fixture.gateway.get("/v1/files", caller), 200);
+                assertThat(listing.path("data").path(0).path("id").asText()).isEqualTo(id);
+                assertThat(fixture.observed).isEmpty();
+
+                assertThat(json(fixture.gateway.get(path, caller), 200)
+                                .path("status")
+                                .asText())
+                        .isEqualTo("processed");
+                fixture.resourceWire("GET", "files/" + NATIVE_FILE, version, entra);
+                var content = fixture.gateway.get(path + "/content", caller);
+                assertThat(content.statusCode()).isEqualTo(200);
+                assertThat(content.body()).isEqualTo(FILE_CONTENT);
+                fixture.resourceWire("GET", "files/" + NATIVE_FILE + "/content", version, entra);
+
+                if (entra) {
+                    fixture.onExchange.set(() -> fixture.registry.updateProvider(provider, true, "rotated-fixture"));
+                    json(fixture.gateway.get(path, caller), 403);
+                    assertThat(fixture.observed).isEmpty();
+                    assertThat(json(fixture.gateway.get(path, caller), 409)
+                                    .path("error")
+                                    .path("code")
+                                    .asText())
+                            .isEqualTo("file_provider_changed");
+                } else {
+                    assertThat(json(fixture.gateway.delete(path, caller), 200)
+                                    .path("id")
+                                    .asText())
+                            .isEqualTo(id);
+                    fixture.resourceWire("DELETE", "files/" + NATIVE_FILE, version, false);
+                    json(fixture.gateway.get(path, caller), 404);
+                }
+                assertThat(fixture.observed).isEmpty();
+            }
+        }
+    }
+
     private static byte[] bytes(String content) {
         return content.getBytes(StandardCharsets.UTF_8);
     }
@@ -212,12 +275,17 @@ class AzureOpenAiMediaContractTest {
     }
 
     private static void reply(HttpExchange exchange, String mediaType, byte[] body) throws IOException {
+        reply(exchange, 200, mediaType, body);
+    }
+
+    private static void reply(HttpExchange exchange, int status, String mediaType, byte[] body) throws IOException {
         exchange.getResponseHeaders().set("Content-Type", mediaType);
-        exchange.sendResponseHeaders(200, body.length);
+        exchange.sendResponseHeaders(status, body.length);
         exchange.getResponseBody().write(body);
     }
 
-    private record Wire(String path, String apiKey, String authorization, String contentType, byte[] body) {}
+    private record Wire(
+            String method, String path, String apiKey, String authorization, String contentType, byte[] body) {}
 
     @FunctionalInterface
     private interface BeforeToken {
@@ -275,7 +343,8 @@ class AzureOpenAiMediaContractTest {
             var router = new Router();
             new LlmManagementApi(auth, registry, targets, audit).register(router, usage);
             new TokenApi(auth, tokens, jwt, audit, registry).register(router);
-            new OpenAiApi(new LlmCallerAccess(auth, registry, targets), adapter, LIMIT).register(router);
+            new OpenAiApi(new LlmCallerAccess(auth, registry, targets), adapter, LIMIT)
+                    .register(router, new JdbcLlmFileStore(db));
             gateway = new NettyHttp1TestServer(router);
             long now = Instant.now().getEpochSecond();
             session = sessions.issue(jwt, owner.id(), null, owner.version(), now, now + 3600)
@@ -301,12 +370,15 @@ class AzureOpenAiMediaContractTest {
                 }
                 var headers = exchange.getRequestHeaders();
                 observed.add(new Wire(
+                        exchange.getRequestMethod(),
                         exchange.getRequestURI().toASCIIString(),
                         headers.getFirst("api-key"),
                         headers.getFirst("authorization"),
                         headers.getFirst("content-type"),
                         body));
-                if (path.endsWith("/audio/speech")) {
+                if (path.contains("/files")) {
+                    fileReply(exchange, path);
+                } else if (path.endsWith("/audio/speech")) {
                     reply(exchange, "audio/mpeg", AUDIO);
                 } else if (path.contains("/audio/")) {
                     reply(exchange, "application/json", bytes("{\"text\":\"一杯茶\"}"));
@@ -322,6 +394,32 @@ class AzureOpenAiMediaContractTest {
                                             .formatted(PNG)));
                 }
             }
+        }
+
+        private static void fileReply(HttpExchange exchange, String path) throws IOException {
+            if (path.endsWith("/content")) {
+                reply(exchange, "application/octet-stream", bytes(FILE_CONTENT));
+                return;
+            }
+            var response =
+                    OpenAiChatJson.JSON.createObjectNode().put("object", "file").put("id", NATIVE_FILE);
+            if ("DELETE".equals(exchange.getRequestMethod())) {
+                response.put("deleted", true);
+            } else {
+                response.put("filename", "input.jsonl")
+                        .put("purpose", "fine-tune")
+                        .put("created_at", 17);
+                if ("POST".equals(exchange.getRequestMethod())) {
+                    response.put("status", "pending");
+                } else {
+                    response.put("status", "processed").put("bytes", bytes(FILE_CONTENT).length);
+                }
+            }
+            reply(
+                    exchange,
+                    "POST".equals(exchange.getRequestMethod()) ? 201 : 200,
+                    "application/json",
+                    bytes(response.toString()));
         }
 
         LlmRegistry.Provider provider(String version, String secret) throws Exception {
@@ -355,17 +453,32 @@ class AzureOpenAiMediaContractTest {
             return name;
         }
 
-        String caller() throws Exception {
+        String caller(String... allowed) throws Exception {
             var request = OpenAiChatJson.JSON
                     .createObjectNode()
                     .put("name", "media caller " + modelIds.size())
                     .put("team_id", team);
             request.putArray("permissions").add("llm.invoke");
             var ids = request.putArray("allowed_model_ids");
-            modelIds.values().forEach(ids::add);
+            if (allowed.length == 0) modelIds.values().forEach(ids::add);
+            else for (String alias : allowed) ids.add(modelIds.get(alias));
             return json(gateway.post("/tokens", session, request.toString()), 201)
                     .path("access_token")
                     .asText();
+        }
+
+        Wire resourceWire(String method, String operation, String version, boolean entra) {
+            var wire = observed.remove();
+            assertThat(wire.method()).isEqualTo(method);
+            assertThat(wire.path())
+                    .isEqualTo(
+                            "v1".equals(version)
+                                    ? "/openai/v1/" + operation
+                                    : "/openai/" + operation + "?api-version="
+                                            + (version.isEmpty() ? "2024-10-21" : version));
+            assertThat(wire.apiKey()).isEqualTo(entra ? null : "fixture-key");
+            assertThat(wire.authorization()).isEqualTo(entra ? "Bearer fresh-fixture" : null);
+            return wire;
         }
 
         Wire wire(String operation, String version, String defaultVersion) {
