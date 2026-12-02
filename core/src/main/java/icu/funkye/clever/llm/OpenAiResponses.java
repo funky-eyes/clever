@@ -333,7 +333,7 @@ final class OpenAiResponses {
         return part.path("refusal").isTextual();
     }
 
-    private static LlmUsageStore.Counts usage(JsonNode source, ObjectNode body) {
+    static LlmUsageStore.Counts usage(JsonNode source, ObjectNode body) {
         if (absent(source)) return null;
         var input = source.path("input_tokens");
         var output = source.path("output_tokens");

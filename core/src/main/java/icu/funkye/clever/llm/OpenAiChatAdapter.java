@@ -329,7 +329,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 secret,
                 false,
                 deadline);
-        return imageResponse(
+        return bufferedJsonResponse(
                 request, body -> OpenAiImageGeneration.response(body, input), model, abort, key, credential, deadline);
     }
 
@@ -345,12 +345,18 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             throws IOException, InterruptedException {
         remaining(deadline);
         var request = input.upstream(endpoint(base, "images/edits"), model.providerModel(), secret);
-        return imageResponse(request, input::response, model, abort, key, credential, deadline);
+        return bufferedJsonResponse(request, input::response, model, abort, key, credential, deadline);
     }
 
-    private GatewayResponse imageResponse(
+    interface JsonResult {
+        ObjectNode body();
+
+        LlmUsageStore.Counts counts();
+    }
+
+    private GatewayResponse bufferedJsonResponse(
             ApacheLlmTransport.Request request,
-            java.util.function.Function<byte[], OpenAiImageGeneration.Result> decode,
+            java.util.function.Function<byte[], ? extends JsonResult> decode,
             LlmRegistry.Model model,
             RequestAbortSignal abort,
             LlmUsageStore.Key key,
@@ -389,24 +395,36 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             throws IOException, InterruptedException {
         var request = upstreamRequest(
                 endpoint(base, "rerank"), payload(modelPayload(input.body(), model)), secret, false, deadline);
-        var usage = begin(key, credential, model, false);
-        try {
-            var upstream = boundedResponse(request, abort, remaining(deadline), usage);
-            checkStatus(upstream.statusCode(), upstream.headers());
-            var types = upstream.headers().allValues("content-type");
-            if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
-            var result = OpenAiRerank.response(upstream.body(), model.name(), input);
-            var response = OpenAiApi.json(200, result.body());
-            if (response.body().length > maxResponseBytes) throw Failure.provider();
-            if (usage != null) {
-                usage.content();
-                usage.finish(SUCCESS, result.counts(), null);
-            }
-            return response;
-        } catch (IOException | InterruptedException | RuntimeException e) {
-            finishFailure(usage, abort, e);
-            throw e;
-        }
+        return bufferedJsonResponse(
+                request,
+                bytes -> OpenAiRerank.response(bytes, model.name(), input),
+                model,
+                abort,
+                key,
+                credential,
+                deadline);
+    }
+
+    GatewayResponse decide(
+            OpenAiDecisions.Request input,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline)
+            throws IOException, InterruptedException {
+        var request = upstreamRequest(
+                endpoint(base, "decisions"), payload(modelPayload(input.body(), model)), secret, false, deadline);
+        return bufferedJsonResponse(
+                request,
+                bytes -> OpenAiDecisions.response(bytes, model.name(), input),
+                model,
+                abort,
+                key,
+                credential,
+                deadline);
     }
 
     GatewayResponse messages(

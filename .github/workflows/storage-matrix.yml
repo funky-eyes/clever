@@ -196,6 +196,15 @@ jobs:
           trap 'docker exec "${{ job.services.postgres.id }}" dropdb -U clever clever_vision_acceptance' EXIT
           "$CLEVER_SMOKE_PYTHON" scripts/smoke_llm_multimodal.py core/target/clever-core-*.jar
 
+      - name: Verify Decisions and System One across two replicas
+        env:
+          CLEVER_TEST_POSTGRES_URL: jdbc:postgresql://127.0.0.1:5432/clever_decisions_acceptance
+        run: |
+          set -euo pipefail
+          docker exec "${{ job.services.postgres.id }}" createdb -U clever clever_decisions_acceptance
+          trap 'docker exec "${{ job.services.postgres.id }}" dropdb -U clever clever_decisions_acceptance' EXIT
+          "$CLEVER_SMOKE_PYTHON" scripts/smoke_llm_decisions.py core/target/clever-core-*.jar postgres
+
       - name: Exercise the OpenAI Files SDK across two replicas
         env:
           CLEVER_TEST_POSTGRES_URL: jdbc:postgresql://127.0.0.1:5432/clever_files_acceptance
