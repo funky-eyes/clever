@@ -1,9 +1,14 @@
 package icu.funkye.clever.localcatalog;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.AppenderBase;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.LoggerFactory;
 
 import javax.net.ssl.ExtendedSSLSession;
 import javax.net.ssl.KeyManagerFactory;
@@ -12,8 +17,10 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLSocket;
+import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509ExtendedTrustManager;
+import javax.net.ssl.X509TrustManager;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
@@ -31,6 +38,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -221,6 +229,74 @@ class ExperimentalHttp1TlsTransportTest {
                     .hasCauseInstanceOf(IOException.class);
             assertThat(checks).hasValue(0);
             assertThat(server.requests).hasValue(0);
+        }
+    }
+
+    @Test
+    void handshakeDiagnosticsReportExceptionTypesWithoutCertificateMessages() throws Exception {
+        String marker = "http1-certificate-sensitive-marker";
+        var diagnostic = new CompletableFuture<ILoggingEvent>();
+        var logger = (Logger) LoggerFactory.getLogger("icu.funkye.clever.caught-exceptions");
+        Level previousLevel = logger.getLevel();
+        var appender = new AppenderBase<ILoggingEvent>() {
+            @Override
+            protected void append(ILoggingEvent event) {
+                if (event.getFormattedMessage().contains("ExperimentalHttp1SingleAttemptTransport#tlsHandshake")) {
+                    diagnostic.complete(event);
+                }
+            }
+        };
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(Level.ERROR);
+
+        try {
+            var rejecting = new X509TrustManager() {
+                @Override
+                public void checkClientTrusted(X509Certificate[] chain, String auth) {}
+
+                @Override
+                public void checkServerTrusted(X509Certificate[] chain, String auth) throws CertificateException {
+                    throw new CertificateException(marker);
+                }
+
+                @Override
+                public X509Certificate[] getAcceptedIssuers() {
+                    return new X509Certificate[0];
+                }
+            };
+            var rejectingContext = SSLContext.getInstance("TLS");
+            rejectingContext.init(null, new TrustManager[] {rejecting}, null);
+            try (var server = new TlsFixture(false);
+                    var transport = new ExperimentalHttp1SingleAttemptTransport(2, 64, 66, rejectingContext)) {
+                var fences = new AtomicInteger();
+                assertThatThrownBy(() -> transport
+                                .send(
+                                        request(server.port(), "localhost", Duration.ofSeconds(3), 64),
+                                        fences::incrementAndGet,
+                                        () -> {})
+                                .get(4, TimeUnit.SECONDS))
+                        .isInstanceOf(ExecutionException.class)
+                        .cause()
+                        .isExactlyInstanceOf(IOException.class)
+                        .hasMessage("Experimental TLS handshake failed")
+                        .hasNoCause();
+
+                var event = diagnostic.get(3, TimeUnit.SECONDS);
+                assertThat(event.getFormattedMessage())
+                        .contains(
+                                "category=tls",
+                                "javax.net.ssl.SSLHandshakeException",
+                                "java.security.cert.CertificateException")
+                        .doesNotContain(marker);
+                assertThat(event.getThrowableProxy()).isNull();
+                assertThat(fences).hasValue(0);
+                assertThat(server.requests).hasValue(0);
+            }
+        } finally {
+            logger.detachAppender(appender);
+            logger.setLevel(previousLevel);
+            appender.stop();
         }
     }
 

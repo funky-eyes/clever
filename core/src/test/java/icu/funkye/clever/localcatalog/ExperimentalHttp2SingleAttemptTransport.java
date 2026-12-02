@@ -3,6 +3,7 @@ package icu.funkye.clever.localcatalog;
 import icu.funkye.clever.localcatalog.ExperimentalOutboundExchange.NonBlockingPermit;
 import icu.funkye.clever.localcatalog.ExperimentalOutboundExchange.Request;
 import icu.funkye.clever.localcatalog.ExperimentalOutboundExchange.Response;
+import icu.funkye.clever.logging.CaughtExceptionLogger;
 import icu.funkye.clever.server.TransportSelection;
 import icu.funkye.clever.server.TransportSelector;
 import icu.funkye.clever.upstream.McpUpstreamClient;
@@ -154,8 +155,12 @@ final class ExperimentalHttp2SingleAttemptTransport implements AutoCloseable {
                     return;
                 }
                 ssl.handshakeFuture().addListener(handshake -> {
-                    if (!handshake.isSuccess() || !"h2".equals(ssl.engine().getApplicationProtocol())) {
-                        ready.completeExceptionally(new IOException("H2 TLS/ALPN negotiation failed"));
+                    if (!handshake.isSuccess()) {
+                        failTlsHandshake(handshake.cause());
+                        return;
+                    }
+                    if (!"h2".equals(ssl.engine().getApplicationProtocol())) {
+                        ready.completeExceptionally(new IOException("H2 ALPN did not negotiate h2"));
                         return;
                     }
                     if (ready.isDone() || closed.get()) return;
@@ -181,10 +186,16 @@ final class ExperimentalHttp2SingleAttemptTransport implements AutoCloseable {
         }
     }
 
+    private void failTlsHandshake(Throwable failure) {
+        if (ready.completeExceptionally(new IOException("H2 TLS handshake failed"))) {
+            CaughtExceptionLogger.error("ExperimentalHttp2SingleAttemptTransport#tlsHandshake", failure);
+        }
+    }
+
     private final class TlsFailureHandler extends ChannelInboundHandlerAdapter {
         @Override
         public void exceptionCaught(ChannelHandlerContext ctx, Throwable error) {
-            ready.completeExceptionally(new IOException("H2 TLS handshake failed"));
+            failTlsHandshake(error);
         }
     }
 
