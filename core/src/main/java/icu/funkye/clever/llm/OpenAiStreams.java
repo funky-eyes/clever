@@ -125,7 +125,7 @@ final class OpenAiStreams implements AutoCloseable {
             String nativeModel)
             throws IOException, InterruptedException {
         var chunks = new OpenAiStreamChunks(alias, includeUsage, usage, tools);
-        var frames = new NativeFrames(chunks, provider.stream(nativeModel, eventLimit), provider.streamContentType());
+        var frames = new NativeFrames(provider.stream(nativeModel, eventLimit), provider.streamContentType());
         return dispatch(request, abort, deadline, new Attempt(chunks, null, usage, frames));
     }
 
@@ -190,11 +190,29 @@ final class OpenAiStreams implements AutoCloseable {
             RequestAbortSignal abort,
             LlmUsageAttempt usage,
             long deadline,
-            boolean anthropic)
+            boolean anthropic,
+            boolean azure)
             throws IOException, InterruptedException {
         var events = new OpenAiResponseEvents(alias, spec, usage);
-        var bridge = new OpenAiResponsesChatEvents(alias, tools, events, usage, eventLimit, anthropic);
+        var bridge = new OpenAiResponsesChatEvents(alias, tools, events, usage, eventLimit, anthropic, azure);
         return dispatch(request, abort, deadline, new Attempt(events, bridge, usage));
+    }
+
+    GatewayResponse openResponsesFromNative(
+            ApacheLlmTransport.Request request,
+            String alias,
+            OpenAiResponses.Request spec,
+            OpenAiTools.Selection tools,
+            RequestAbortSignal abort,
+            LlmUsageAttempt usage,
+            long deadline,
+            NativeLlmProvider provider,
+            String nativeModel)
+            throws IOException, InterruptedException {
+        var events = new OpenAiResponseEvents(alias, spec, usage);
+        var bridge = new OpenAiResponsesChatEvents(alias, tools, events, usage, eventLimit, false);
+        var frames = new NativeFrames(provider.stream(nativeModel, eventLimit), provider.streamContentType());
+        return dispatch(request, abort, deadline, new Attempt(events, bridge, usage, frames));
     }
 
     GatewayResponse openMessages(
@@ -204,10 +222,14 @@ final class OpenAiStreams implements AutoCloseable {
             RequestAbortSignal abort,
             LlmUsageAttempt usage,
             long deadline,
-            boolean beta)
+            boolean beta,
+            boolean aws)
             throws IOException, InterruptedException {
         return dispatch(
-                request, abort, deadline, new Attempt(new AnthropicMessageEvents(alias, tools, usage, beta), usage));
+                request,
+                abort,
+                deadline,
+                new Attempt(new AnthropicMessageEvents(alias, tools, usage, beta), usage, aws));
     }
 
     GatewayResponse openMessagesFromChat(
@@ -283,24 +305,21 @@ final class OpenAiStreams implements AutoCloseable {
 
     private final class NativeFrames {
         private static final byte[] DONE = {'[', 'D', 'O', 'N', 'E', ']'};
-        private final OpenAiStreamChunks chunks;
         private final NativeLlmProvider.Stream provider;
         private final String contentType;
-        private final ArrayDeque<byte[]> outputs = new ArrayDeque<>();
+        private final ArrayDeque<tools.jackson.databind.node.ObjectNode> outputs = new ArrayDeque<>();
         private int remainingBytes = responseLimit;
         private boolean ended;
+        private boolean finishProjected;
 
-        NativeFrames(OpenAiStreamChunks chunks, NativeLlmProvider.Stream provider, String contentType) {
-            this.chunks = chunks;
+        NativeFrames(NativeLlmProvider.Stream provider, String contentType) {
             this.provider = provider;
             this.contentType = contentType;
         }
 
         void append(tools.jackson.databind.node.ObjectNode event) {
-            var frame = chunks.project(event);
-            if (frame == null) return;
-            if (frame.length > eventLimit || outputs.size() >= 16) throw OpenAiApi.Failure.provider();
-            outputs.addLast(frame);
+            if (outputs.size() >= 16) throw OpenAiApi.Failure.provider();
+            outputs.addLast(event);
         }
 
         void accept(ByteBuffer batch) {
@@ -315,7 +334,6 @@ final class OpenAiStreams implements AutoCloseable {
 
         void end() {
             provider.end(this::append);
-            outputs.addLast(chunks.project(DONE));
             ended = true;
         }
     }
@@ -329,6 +347,8 @@ final class OpenAiStreams implements AutoCloseable {
         final AnthropicEvents anthropic;
         final NativeFrames nativeFrames;
         final AnthropicOutputEvents messages;
+        final BedrockEventStream bedrockMessages;
+        int remainingBedrockBytes = responseLimit;
         final OpenAiSpeech.Format speechFormat;
         final long fileSize;
         final int videoLimit;
@@ -358,6 +378,7 @@ final class OpenAiStreams implements AutoCloseable {
             bridge = null;
             this.anthropic = anthropic;
             messages = null;
+            bedrockMessages = null;
             speechFormat = null;
             fileSize = -1;
             videoLimit = 0;
@@ -366,13 +387,22 @@ final class OpenAiStreams implements AutoCloseable {
         }
 
         Attempt(OpenAiResponseEvents responses, OpenAiResponsesChatEvents bridge, LlmUsageAttempt usage) {
+            this(responses, bridge, usage, null);
+        }
+
+        Attempt(
+                OpenAiResponseEvents responses,
+                OpenAiResponsesChatEvents bridge,
+                LlmUsageAttempt usage,
+                NativeFrames nativeFrames) {
             this.usage = usage;
             this.responses = responses;
             this.bridge = bridge;
             chunks = null;
             anthropic = null;
-            nativeFrames = null;
+            this.nativeFrames = nativeFrames;
             messages = null;
+            bedrockMessages = null;
             speechFormat = null;
             fileSize = -1;
             videoLimit = 0;
@@ -381,7 +411,12 @@ final class OpenAiStreams implements AutoCloseable {
         }
 
         Attempt(AnthropicOutputEvents messages, LlmUsageAttempt usage) {
+            this(messages, usage, false);
+        }
+
+        Attempt(AnthropicOutputEvents messages, LlmUsageAttempt usage, boolean aws) {
             this.usage = usage;
+            bedrockMessages = aws ? new BedrockEventStream(eventLimit) : null;
             this.messages = messages;
             responses = null;
             bridge = null;
@@ -416,6 +451,7 @@ final class OpenAiStreams implements AutoCloseable {
             anthropic = null;
             nativeFrames = null;
             messages = null;
+            bedrockMessages = null;
         }
 
         GatewayResponse open(ApacheLlmTransport.Request request, long deadline)
@@ -475,7 +511,9 @@ final class OpenAiStreams implements AutoCloseable {
                         () -> finish(CLIENT_CLOSED));
             }
             var types = response.headers().allValues("content-type");
-            String contentType = nativeFrames == null ? "text/event-stream" : nativeFrames.contentType;
+            String contentType = nativeFrames != null
+                    ? nativeFrames.contentType
+                    : bedrockMessages != null ? BedrockEventStream.CONTENT_TYPE : "text/event-stream";
             if (types.size() != 1 || !JsonContentType.matches(types.getFirst(), contentType))
                 throw OpenAiApi.Failure.provider();
             byte[] first = next(firstDeadline);
@@ -577,8 +615,22 @@ final class OpenAiStreams implements AutoCloseable {
             while (true) {
                 checkActive();
                 if (deadline - System.nanoTime() <= 0) throw new HttpTimeoutException("Provider stream timed out");
-                if (!nativeFrames.outputs.isEmpty()) return nativeFrames.outputs.removeFirst();
-                if (nativeFrames.ended) throw OpenAiApi.Failure.provider();
+                if (bridge != null) {
+                    var pending = bridge.pending();
+                    if (pending != null) return boundedFrame(pending);
+                }
+                var chunk = nativeFrames.outputs.pollFirst();
+                if (chunk != null) {
+                    var frame = bridge == null ? ((OpenAiStreamChunks) chunks).project(chunk) : bridge.project(chunk);
+                    if (frame != null) return boundedFrame(frame);
+                    continue;
+                }
+                if (nativeFrames.ended) {
+                    if (nativeFrames.finishProjected) throw OpenAiApi.Failure.provider();
+                    nativeFrames.finishProjected = true;
+                    return boundedFrame(
+                            bridge == null ? chunks.project(NativeFrames.DONE) : bridge.project(NativeFrames.DONE));
+                }
                 if (batch == null || !batch.hasRemaining()) {
                     batch = input.readOrEnd(deadline);
                     if (batch == null) {
@@ -604,8 +656,13 @@ final class OpenAiStreams implements AutoCloseable {
                 if (batch == null || !batch.hasRemaining()) {
                     batch = null;
                     batch = input.read(deadline);
+                    if (bedrockMessages != null) {
+                        if (batch.remaining() > remainingBedrockBytes) throw OpenAiApi.Failure.provider();
+                        remainingBedrockBytes -= batch.remaining();
+                    }
                 }
-                byte[] data = decoder.next(batch);
+                byte[] data =
+                        bedrockMessages == null ? decoder.next(batch) : bedrockMessage(bedrockMessages.next(batch));
                 if (data != null) {
                     byte[] frame;
                     if (bridge != null) frame = bridge.project(data);
@@ -616,6 +673,20 @@ final class OpenAiStreams implements AutoCloseable {
                         return responses != null || messages != null ? boundedFrame(frame) : frame;
                     }
                 }
+            }
+        }
+
+        private byte[] bedrockMessage(byte[] bytes) {
+            if (bytes == null) return null;
+            var event = BedrockEventStream.event(bytes);
+            var chunk = event.body().path("bytes");
+            if (!"chunk".equals(event.type()) || !chunk.isTextual()) throw OpenAiApi.Failure.provider();
+            try {
+                byte[] data = java.util.Base64.getDecoder().decode(chunk.textValue());
+                if (data.length == 0 || data.length > eventLimit) throw OpenAiApi.Failure.provider();
+                return data;
+            } catch (IllegalArgumentException invalid) {
+                throw OpenAiApi.Failure.provider();
             }
         }
 

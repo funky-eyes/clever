@@ -59,6 +59,25 @@ class LlmRealtimeWireTest {
     }
 
     @Test
+    void funAsrReplacesDashScopeCompatibilitySuffixesButKeepsTheProxyPrefix() {
+        var policy = new UpstreamTargetPolicy(Set.of("127.0.0.1", "192.0.2.1"), false);
+        for (String path : Set.of(
+                "/proxy", "/proxy/v1", "/proxy/api/v1/", "/proxy/compatible-mode/v1", "/proxy/api-ws/v1/inference")) {
+            assertThat(LlmFunAsrWire.target(URI.create("https://127.0.0.1:8443" + path), policy)
+                            .uri())
+                    .isEqualTo(URI.create("wss://127.0.0.1:8443/proxy/api-ws/v1/inference"));
+        }
+        for (String base : Set.of(
+                "http://192.0.2.1",
+                "https://127.0.0.1?unsafe=query",
+                "https://user@127.0.0.1",
+                "https://127.0.0.1/proxy/../v1")) {
+            assertThatThrownBy(() -> LlmFunAsrWire.target(URI.create(base), policy))
+                    .isInstanceOf(RuntimeException.class);
+        }
+    }
+
+    @Test
     void parsesBoundedStrictTextAndPreservesOnlyTheAuthorizedTarget() {
         for (String bad : new String[] {
             null,

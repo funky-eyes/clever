@@ -24,6 +24,21 @@ final class VertexLlm implements NativeLlmProvider {
             Set.of("gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash");
     private static final Set<String> EMBEDDINGS =
             Set.of("text-embedding-005", "text-multilingual-embedding-002", "gemini-embedding-001");
+    private static final Pattern CLAUDE = Pattern.compile("claude-[a-z0-9]+(?:-[a-z0-9]+)*(?:@(?:[0-9]{8}|default))?");
+    private static final Set<String> ANTHROPIC_BETAS = Set.of(
+            "compact-2026-01-12",
+            "computer-use-2025-01-24",
+            "computer-use-2025-11-24",
+            "context-1m-2025-08-07",
+            "context-management-2025-06-27",
+            "dangerous-tool-use-2026-09-03",
+            "interleaved-thinking-2025-05-14",
+            "per-turn-control-2026-07-01",
+            "thinking-binding-controls-2026-08-01",
+            "thinking-display-updates-2026-08-18",
+            "tool-search-tool-2025-10-19",
+            "web-search-2025-03-05",
+            "inline-tools-2026-09-15");
     private final VertexOAuth oauth = new VertexOAuth();
 
     static void validateBase(URI base) {
@@ -60,10 +75,70 @@ final class VertexLlm implements NativeLlmProvider {
 
     static boolean supportsModel(LlmRegistry.Capability capability, String model) {
         return model != null
-                && (capability == LlmRegistry.Capability.CHAT
+                && ((capability == LlmRegistry.Capability.CHAT || capability == LlmRegistry.Capability.RESPONSES_BRIDGE)
                                 && (CURRENT_GEMINI.contains(model)
                                         || GEMINI.matcher(model).matches())
+                        || capability == LlmRegistry.Capability.CHAT && claudeModel(model)
                         || capability == LlmRegistry.Capability.EMBEDDINGS && EMBEDDINGS.contains(model));
+    }
+
+    static boolean claudeModel(String model) {
+        return model != null && model.length() <= 128 && CLAUDE.matcher(model).matches();
+    }
+
+    static boolean supportsAnthropic(AnthropicMessages.Request input, String model) {
+        return claudeModel(model) && !AnthropicMessages.hasRemoteImage(input);
+    }
+
+    ApacheLlmTransport.Request prepareAnthropic(
+            AnthropicMessages.Request input,
+            boolean count,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            ApacheLlmTransport http,
+            long deadline,
+            RequestAbortSignal abort,
+            LlmCallerStore.Recheck recheck)
+            throws Exception {
+        if (!supportsAnthropic(input, model.providerModel()))
+            throw Failure.invalid("model", "The configured Vertex Claude model does not support this request.");
+        validateBase(base);
+        String upstreamModel = model.providerModel();
+        var body = input.body().deepCopy();
+        var headers = new java.util.HashMap<String, String>();
+        String operation;
+        if (count) {
+            int version = upstreamModel.indexOf('@');
+            body.put("model", version < 0 ? upstreamModel : upstreamModel.substring(0, version));
+            operation = "count-tokens:rawPredict";
+        } else {
+            body.remove("model");
+            body.put("anthropic_version", "vertex-2023-10-16");
+            operation = upstreamModel + (input.stream() ? ":streamRawPredict" : ":rawPredict");
+            var betas = new java.util.TreeSet<String>();
+            if (input.options().beta() != null) {
+                for (String token : input.options().beta().split(",")) {
+                    String beta = token.strip();
+                    if ("advanced-tool-use-2025-11-20".equals(beta)) beta = "tool-search-tool-2025-10-19";
+                    if (ANTHROPIC_BETAS.contains(beta)) betas.add(beta);
+                }
+            }
+            for (var edit : body.path("context_management").path("edits")) {
+                betas.add(
+                        OpenAiChatJson.textEquals(edit.path("type"), "compact_20260112")
+                                ? "compact-2026-01-12"
+                                : "context-management-2025-06-27");
+            }
+            if (!betas.isEmpty()) headers.put("anthropic-beta", String.join(",", betas));
+        }
+        String path = base.getRawPath();
+        if (path.endsWith("/")) path = path.substring(0, path.length() - 1);
+        URI target = base.resolve(path + "/publishers/anthropic/models/" + operation);
+        String bearer = oauth.authorize(http, model, base, secret, deadline, abort, recheck);
+        headers.put("Authorization", "Bearer " + bearer);
+        headers.put("Accept", !count && input.stream() ? "text/event-stream" : "application/json");
+        return new ApacheLlmTransport.Request(target, headers, JSON.writeValueAsBytes(body));
     }
 
     @Override
@@ -111,7 +186,8 @@ final class VertexLlm implements NativeLlmProvider {
     private static ObjectNode payload(
             ObjectNode chat, OpenAiEmbeddings.Request embeddings, String model, boolean structuredToolResults) {
         var capability = embeddings == null ? LlmRegistry.Capability.CHAT : LlmRegistry.Capability.EMBEDDINGS;
-        if (!supportsModel(capability, model)) throw Failure.invalid("model", "Unsupported Vertex publisher model.");
+        if (!supportsModel(capability, model) || claudeModel(model))
+            throw Failure.invalid("model", "Unsupported Vertex publisher model for this route.");
         return embeddings == null
                 ? VertexGeminiWire.request(chat, !CURRENT_GEMINI.contains(model), structuredToolResults)
                 : embeddingRequest(embeddings, model);

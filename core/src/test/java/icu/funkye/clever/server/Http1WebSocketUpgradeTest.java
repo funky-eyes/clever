@@ -165,6 +165,25 @@ class Http1WebSocketUpgradeTest {
     }
 
     @Test
+    void routesFunAsrWebSocketWithoutTheRealtimeModelQuery() throws Exception {
+        var terminated = new CompletableFuture<Integer>();
+        try (var server = new TcpFixture(TcpMode.HTTP, (request, peer) -> {
+                    assertThat(request.path()).isEqualTo("/api-ws/v1/inference");
+                    assertThat(request.query()).isNullOrEmpty();
+                    return WebSocketEndpoint.OpenResult.accept(echo(peer, terminated));
+                });
+                var client = server.client()) {
+            var events = new ClientEvents();
+            var socket = get(client.newWebSocketBuilder()
+                    .buildAsync(URI.create(server.origin().replace("http:", "ws:") + "/api-ws/v1/inference"), events));
+            get(socket.sendBinary(ByteBuffer.wrap(new byte[] {1, 2}), true));
+            assertThat(get(events.binary)).containsExactly(1, 2);
+            get(socket.sendClose(1000, ""));
+            assertThat(get(terminated)).isEqualTo(1000);
+        }
+    }
+
+    @Test
     void malformedUpgradeAndUnauthorizedOriginNeverReachTheEndpoint() throws Exception {
         var admissions = new AtomicInteger();
         try (var server = new TcpFixture(TcpMode.HTTP, (request, peer) -> {

@@ -258,7 +258,7 @@ public final class JdbcLlmJobStore implements LlmJobStore {
                 WHERE %s AND g.token_id=? AND t.revoked_at IS NULL AND t.suspended=FALSE AND t.expires_at>?
                   AND m.enabled=TRUE AND (s.id IS NULL OR s.enabled=TRUE) AND p.enabled=TRUE AND p.secret_enc IS NOT NULL
                   AND ((j.kind='video' AND p.adapter IN ('zhipuai','runwayml','alibaba','volcengine'))
-                    OR (j.kind<>'video' AND p.adapter='openai'))
+                    OR (j.kind<>'video' AND p.adapter IN ('openai','azure-openai')))
                   AND COALESCE(s.capability,m.capability)=j.kind AND
                 """
                         .formatted(scope)

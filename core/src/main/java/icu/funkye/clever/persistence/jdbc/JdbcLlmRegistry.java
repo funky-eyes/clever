@@ -15,6 +15,7 @@ import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmResourceTags;
 import icu.funkye.clever.llm.LlmRetryPolicy;
 import icu.funkye.clever.llm.LlmRoutingSignal;
+import icu.funkye.clever.llm.LlmRoutingTags;
 import icu.funkye.clever.llm.LlmSemanticChatCache;
 import icu.funkye.clever.llm.LlmSemanticRouting;
 import icu.funkye.clever.security.SecretCipher;
@@ -81,14 +82,16 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             + " ON p.team_id=f.team_id AND p.id=f.provider_id";
     private static final String ELIGIBLE = " WHERE m.team_id=? AND " + MODEL_ENABLED + " AND p.enabled=TRUE"
             + " AND p.secret_enc IS NOT NULL AND ("
-            + " (p.adapter='openai' AND COALESCE(s.capability,m.capability)<>'video') OR"
+            + " (p.adapter='openai' AND COALESCE(s.capability,m.capability) NOT IN ('video','fun_asr')) OR"
             + " (p.adapter='anthropic' AND COALESCE(s.capability,m.capability) IN ('chat','responses_bridge')) OR"
             + " (p.adapter='azure-openai' AND COALESCE(s.capability,m.capability) IN "
-            + "('chat','chat_audio_input','chat_audio_output','embeddings','realtime','speech','transcription','translation','image_generation','image_editing')) OR"
+            + "('chat','chat_audio_input','chat_audio_output','embeddings','realtime','speech','transcription',"
+            + "'translation','image_generation','image_editing','responses_bridge','files','batch','fine_tuning')) OR"
             + " (p.adapter='azure-cohere' AND COALESCE(s.capability,m.capability) IN ('embeddings','rerank')) OR"
-            + " (p.adapter='bedrock' AND COALESCE(s.capability,m.capability) IN ('chat','embeddings','rerank')) OR"
-            + " (p.adapter='vertex' AND COALESCE(s.capability,m.capability) IN ('chat','embeddings','gemini_generate')) OR"
+            + " (p.adapter='bedrock' AND COALESCE(s.capability,m.capability) IN ('chat','embeddings','rerank','responses_bridge')) OR"
+            + " (p.adapter='vertex' AND COALESCE(s.capability,m.capability) IN ('chat','embeddings','gemini_generate','responses_bridge')) OR"
             + " (p.adapter IN ('zhipuai','runwayml','alibaba','volcengine') AND COALESCE(s.capability,m.capability)='video') OR"
+            + " (p.adapter IN ('alibaba','alibaba-cn') AND COALESCE(s.capability,m.capability)='fun_asr') OR"
             + " (p.adapter IN ('cohere','jina') AND COALESCE(s.capability,m.capability)='rerank'))";
     private static final String BY_ALIAS = ELIGIBLE + " AND m.name=?";
     private static final String GRANTED =
@@ -111,14 +114,15 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     private static final String ROUTE_COLUMNS =
             "SELECT m.id," + MODEL_VERSION + ",p.id,p.version,p.base_url,m.team_id,m.name,p.adapter,";
     private static final String ROUTE_CAPABILITY = ",COALESCE(s.capability,m.capability)";
+    private static final String ROUTE_TAGS = ",CASE WHEN s.id IS NULL THEN m.routing_tags ELSE s.routing_tags END";
     private static final String PRIMARY_DEPLOYMENT = ",COALESCE(s.provider_model,m.provider_model)";
     private static final String ROUTE_PRIMARY =
             ROUTE_COLUMNS + "0 AS priority," + ROUTING_STRATEGY + "," + PRIMARY_WEIGHT + "," + RETRY_POLICY
                     + HEALTH_COLUMNS + PRIMARY_DEPLOYMENT + ROUTE_CAPABILITY + "," + PRIMARY_PRIORITY_TIER
-                    + " AS priority_tier" + PRIMARY + ROUTE_HEALTH + BY_ALIAS;
+                    + " AS priority_tier" + ROUTE_TAGS + PRIMARY + ROUTE_HEALTH + BY_ALIAS;
     private static final String ROUTE_BACKUP =
             ROUTE_COLUMNS + "f.priority AS priority," + ROUTING_STRATEGY + ",f.target_weight," + RETRY_POLICY
-                    + HEALTH_COLUMNS + ",f.provider_model" + ROUTE_CAPABILITY + ",f.priority_tier" + BACKUP
+                    + HEALTH_COLUMNS + ",f.provider_model" + ROUTE_CAPABILITY + ",f.priority_tier" + ROUTE_TAGS + BACKUP
                     + ROUTE_HEALTH + BY_ALIAS;
     private static final String ROUTE_ORDER = " ORDER BY priority_tier DESC,priority";
     private static final String ROUTES = ROUTE_PRIMARY + " UNION ALL " + ROUTE_BACKUP + ROUTE_ORDER;
@@ -711,7 +715,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                                 readHealth(rows),
                                 rows.getString(18),
                                 Capability.fromWireName(rows.getString(19)),
-                                rows.getInt(20)));
+                                rows.getInt(20),
+                                routingTags(rows.getString(21))));
                 }
                 return result;
             }
@@ -990,7 +995,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                        COALESCE(s.routing_strategy,m.routing_strategy),COALESCE(s.primary_weight,m.primary_weight),
                        CASE WHEN s.id IS NULL THEN m.retry_policy ELSE s.retry_policy END,
                        CASE WHEN s.id IS NULL THEN m.health_policy ELSE s.health_policy END,
-                       COALESCE(s.primary_priority_tier,m.primary_priority_tier), f.priority_tier
+                       COALESCE(s.primary_priority_tier,m.primary_priority_tier), f.priority_tier,
+                       CASE WHEN s.id IS NULL THEN m.routing_tags ELSE s.routing_tags END
                 FROM clever_llm_model m
                   LEFT JOIN clever_llm_model s ON s.id=m.catalog_model_id
                   LEFT JOIN clever_llm_fallback f ON COALESCE(s.team_id,m.team_id)=f.team_id
@@ -1006,12 +1012,22 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             var retry = retryPolicy(r.getString(7));
             var health = healthPolicy(r.getString(8));
             int primaryPriorityTier = r.getInt(9);
+            var routingTags = routingTags(r.getString(11));
             var targets = new java.util.ArrayList<Target>(MAX_FALLBACKS);
             do {
                 if (r.getString(2) != null)
                     targets.add(new Target(r.getString(2), r.getString(3), r.getInt(4), r.getInt(10)));
             } while (r.next());
-            return new Fallbacks(version, targets, strategy, primaryWeight, retry, health, primaryPriorityTier);
+            return new Fallbacks(
+                    version, targets, strategy, primaryWeight, retry, health, primaryPriorityTier, routingTags);
+        }
+    }
+
+    private static LlmRoutingTags routingTags(String value) throws SQLException {
+        try {
+            return LlmRoutingTags.fromStorage(value);
+        } catch (RuntimeException failure) {
+            throw new SQLException("Invalid persisted LLM routing tags", failure);
         }
     }
 
@@ -1078,7 +1094,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                         """
                         UPDATE clever_llm_model
                         SET version=version+1,routing_strategy=?,primary_weight=?,retry_policy=?,health_policy=?,
-                            primary_priority_tier=?
+                            primary_priority_tier=?,routing_tags=?
                         WHERE team_id=? AND id=?
                         """,
                         policy.strategy().wireName(),
@@ -1090,6 +1106,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                                 ? null
                                 : policy.healthPolicy().toJson().toString(),
                         policy.primaryPriorityTier(),
+                        policy.routingTags().toStorage(),
                         team,
                         modelId)) {
                     s.executeUpdate();

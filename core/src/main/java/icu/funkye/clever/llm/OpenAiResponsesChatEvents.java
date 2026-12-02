@@ -39,11 +39,22 @@ final class OpenAiResponsesChatEvents {
             LlmUsageAttempt attempt,
             int eventLimit,
             boolean anthropic) {
+        this(alias, tools, events, attempt, eventLimit, anthropic, false);
+    }
+
+    OpenAiResponsesChatEvents(
+            String alias,
+            OpenAiTools.Selection tools,
+            OpenAiResponseEvents events,
+            LlmUsageAttempt attempt,
+            int eventLimit,
+            boolean anthropic,
+            boolean azure) {
         this.alias = alias;
         this.events = events;
         this.attempt = attempt;
         charLimit = eventLimit;
-        chunks = new OpenAiStreamChunks(alias, true, null, tools);
+        chunks = new OpenAiStreamChunks(alias, true, null, tools, azure);
         this.anthropic = anthropic ? new AnthropicEvents(chunks) : null;
     }
 
@@ -55,9 +66,14 @@ final class OpenAiResponsesChatEvents {
         } else if (chunks.done(data)) {
             end();
         } else {
-            var chunk = chunks.transform(OpenAiChatJson.object(data));
-            if (chunk != null) accept(chunk);
+            return project(OpenAiChatJson.object(data));
         }
+        return pending();
+    }
+
+    byte[] project(ObjectNode source) {
+        var chunk = chunks.transform(source);
+        if (chunk != null) accept(chunk);
         return pending();
     }
 

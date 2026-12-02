@@ -25,6 +25,7 @@ import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -266,6 +267,149 @@ class LlmRealtimeContractTest {
     }
 
     @Test
+    void relaysSequentialFunAsrTasksAndSettlesOnlyProviderReportedAudioDuration() throws Exception {
+        try (var fixture = new Fixture(MINUTE, MINUTE, null, LlmRealtimeSocketTest.SECRET, null, 1, true)) {
+            var spend = fixture.usage.spend();
+            spend.replacePricing(
+                    fixture.model.providerId(),
+                    fixture.model.providerModel(),
+                    0,
+                    new LlmSpendStore.Price(
+                            LlmSpendStore.Currency.USD,
+                            BigDecimal.ZERO,
+                            null,
+                            BigDecimal.ZERO,
+                            new BigDecimal("0.001"),
+                            new BigDecimal("0.00009")));
+            fixture.quotas.replace(
+                    fixture.team,
+                    LlmQuotaStore.Scope.MODEL,
+                    fixture.model.id(),
+                    0,
+                    new LlmQuotaStore.Limits(null, null, 1L, 1L));
+            var peer = new Peer();
+            assertThat(fixture.realtime
+                            .open(funAsrRequest("invalid"), peer)
+                            .rejection()
+                            .status())
+                    .isEqualTo(401);
+            var result = fixture.realtime.open(funAsrRequest(fixture.bearer), peer);
+            assertThat(result.rejection()).isNull();
+            assertThat(fixture.supplier.opened).isEmpty();
+            var session = result.session();
+            session.connected();
+
+            String first = UUID.randomUUID().toString();
+            var started = runFunAsr(fixture, session, peer, first);
+            assertThat(started).contains("\"model\":\"supplier\"").doesNotContain("\"model\":\"alias\"");
+            byte[] pcm = new byte[] {1, 2, 3, 4};
+            session.binary(pcm).toCompletableFuture().get(3, TimeUnit.SECONDS);
+            assertThat(take(fixture.supplier.binary)).containsExactly(pcm);
+            relayFunAsr(fixture, peer, first, "result-generated", "2.75");
+            relayFunAsr(fixture, peer, first, "result-generated", "1.75");
+            session.text(finishFunAsr(first)).toCompletableFuture().get(3, TimeUnit.SECONDS);
+            assertThat(take(fixture.supplier.inbound)).isEqualTo(finishFunAsr(first));
+            relayFunAsr(fixture, peer, first, "task-finished", "4.25");
+            take(fixture.supplier.disconnected);
+
+            String second = UUID.randomUUID().toString().replace("-", "");
+            runFunAsr(fixture, session, peer, second);
+            relayFunAsr(fixture, peer, second, "result-generated", "2.5");
+            session.close(1000, "");
+            take(fixture.supplier.disconnected);
+            var usage = fixture.settled();
+            assertThat(usage.requests()).isEqualTo(2);
+            assertThat(usage.succeeded()).isEqualTo(1);
+            assertThat(usage.incomplete()).isEqualTo(1);
+            assertThat(usage.audioDurationMillis()).isEqualByComparingTo("6750");
+            assertThat(usage.total()).isNull();
+            assertThat(spend.totals(fixture.team, null, null, null))
+                    .singleElement()
+                    .satisfies(totals -> {
+                        assertThat(totals.estimated()).isEqualByComparingTo("0.0006075");
+                        assertThat(totals.held()).isZero();
+                        assertThat(totals.uncertain()).isZero();
+                    });
+        }
+    }
+
+    @Test
+    void revokesFunAsrBeforeTheNextTaskOnAnAlreadyUpgradedConnection() throws Exception {
+        try (var fixture = new Fixture(MINUTE, MINUTE, null, LlmRealtimeSocketTest.SECRET, null, 1, true)) {
+            var peer = new Peer();
+            var session =
+                    fixture.realtime.open(funAsrRequest(fixture.bearer), peer).session();
+            session.connected();
+            String first = UUID.randomUUID().toString();
+            runFunAsr(fixture, session, peer, first);
+            session.text(finishFunAsr(first)).toCompletableFuture().get(3, TimeUnit.SECONDS);
+            take(fixture.supplier.inbound);
+            relayFunAsr(fixture, peer, first, "task-finished", "2");
+            take(fixture.supplier.disconnected);
+            assertThat(fixture.tokens.revoke(
+                            fixture.token.jti(),
+                            fixture.token.subject(),
+                            false,
+                            Instant.now().getEpochSecond()))
+                    .isTrue();
+            String next = UUID.randomUUID().toString();
+            session.text(startFunAsr(next)).toCompletableFuture().get(3, TimeUnit.SECONDS);
+            assertThat(take(peer.inbound)).contains(next, "task-failed", "model_access_denied");
+            assertThat(take(peer.closed)).isEqualTo(1008);
+            assertThat(fixture.supplier.opened).isEmpty();
+            assertThat(fixture.settled().requests()).isEqualTo(1);
+        }
+    }
+
+    private static String runFunAsr(Fixture fixture, WebSocketEndpoint.Session session, Peer peer, String id)
+            throws Exception {
+        session.text(startFunAsr(id)).toCompletableFuture().get(3, TimeUnit.SECONDS);
+        var upstream = take(fixture.supplier.opened);
+        assertThat(upstream.requestUri()).isEqualTo(LlmFunAsrWire.PATH);
+        assertThat(upstream.requestHeaders().getAll("Authorization"))
+                .containsExactly("Bearer " + LlmRealtimeSocketTest.SECRET);
+        var run = take(fixture.supplier.inbound);
+        relayFunAsr(fixture, peer, id, "task-started", "null");
+        return run;
+    }
+
+    private static GatewayRequest funAsrRequest(String token) {
+        return new GatewayRequest(
+                "GET",
+                LlmFunAsrWire.PATH,
+                null,
+                Map.of("Authorization", List.of("Bearer " + token)),
+                new byte[0],
+                null);
+    }
+
+    private static String startFunAsr(String id) {
+        return """
+                {"header":{"action":"run-task","task_id":"%s","streaming":"duplex"},
+                "payload":{"task_group":"audio","task":"asr","function":"recognition","model":"alias"}}
+                """
+                .formatted(id);
+    }
+
+    private static String finishFunAsr(String id) {
+        return """
+                {"header":{"action":"finish-task","task_id":"%s","streaming":"duplex"},"payload":{"input":{}}}
+                """
+                .formatted(id);
+    }
+
+    private static void relayFunAsr(Fixture fixture, Peer peer, String id, String event, String seconds)
+            throws Exception {
+        String wire =
+                """
+                {"header":{"event":"%s","task_id":"%s"},"payload":{"usage":{"duration":%s}}}
+                """
+                        .formatted(event, id, seconds);
+        fixture.supplier.send(new TextWebSocketFrame(wire));
+        assertThat(take(peer.inbound)).isEqualTo(wire);
+    }
+
+    @Test
     void closesIdleAndAbsoluteSessionsAndWaitsForShutdownSettlement() throws Exception {
         try (var fixture = new Fixture(Duration.ofSeconds(2), Duration.ofMillis(400))) {
             var peer = new Peer();
@@ -349,6 +493,7 @@ class LlmRealtimeContractTest {
         final String team;
         final LlmRegistry.Model model;
         final LlmUsageStore usage;
+        final LlmQuotaStore quotas;
         final LlmRealtime realtime;
 
         Fixture(Duration sessionLimit, Duration idleLimit) throws Exception {
@@ -367,9 +512,23 @@ class LlmRealtimeContractTest {
                 URI authority,
                 int sessionCapacity)
                 throws Exception {
-            supplier = azureQuery == null
-                    ? new LlmRealtimeSocketTest.Supplier()
-                    : new LlmRealtimeSocketTest.Supplier("/openai");
+            this(sessionLimit, idleLimit, azureQuery, secret, authority, sessionCapacity, false);
+        }
+
+        Fixture(
+                Duration sessionLimit,
+                Duration idleLimit,
+                String azureQuery,
+                String secret,
+                URI authority,
+                int sessionCapacity,
+                boolean funAsr)
+                throws Exception {
+            supplier = funAsr
+                    ? new LlmRealtimeSocketTest.Supplier(LlmFunAsrWire.PATH, false)
+                    : azureQuery == null
+                            ? new LlmRealtimeSocketTest.Supplier()
+                            : new LlmRealtimeSocketTest.Supplier("/openai");
             var config = new HikariConfig();
             config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
             config.setUsername("sa");
@@ -385,15 +544,18 @@ class LlmRealtimeContractTest {
             var registry = stores.require(LlmRegistry.class);
             var grants = stores.require(LlmCallerStore.class);
             usage = stores.require(LlmUsageStore.class);
+            quotas = stores.require(LlmQuotaStore.class);
             var identity = new JdbcIdentityStore(db);
             identity.ensureBuiltInRoles();
             var owner = identity.createUser("realtime-owner", null, null, "hash", false, List.of());
             team = identity.createTeam("realtime-fixture", "", owner.id(), List.of())
                     .id();
-            String wire = azureQuery == null ? "openai" : AzureOpenAi.ADAPTER;
-            String base = azureQuery == null
-                    ? supplier.base().toString()
-                    : supplier.base().resolve("/") + azureQuery;
+            String wire = funAsr ? LlmFunAsrWire.CHINA_ADAPTER : azureQuery == null ? "openai" : AzureOpenAi.ADAPTER;
+            String base = funAsr
+                    ? supplier.base().resolve("/api/v1").toString()
+                    : azureQuery == null
+                            ? supplier.base().toString()
+                            : supplier.base().resolve("/") + azureQuery;
             var provider =
                     new LlmRegistry.Provider(UUID.randomUUID().toString(), team, "mock", base, wire, true, true, 0);
             registry.createProvider(provider, secret);
@@ -405,11 +567,11 @@ class LlmRealtimeContractTest {
                     "supplier",
                     true,
                     0,
-                    LlmRegistry.Capability.REALTIME);
+                    funAsr ? LlmRegistry.Capability.FUN_ASR : LlmRegistry.Capability.REALTIME);
             registry.createModel(model);
             var chat = new LlmRegistry.Model(
                     UUID.randomUUID().toString(), team, "chat", provider.id(), "supplier", true, 0);
-            registry.createModel(chat);
+            if (!funAsr) registry.createModel(chat);
             tokens = new JdbcApiTokenStore(db);
             long now = Instant.now().getEpochSecond();
             token = new ApiTokenRecord(
@@ -422,7 +584,7 @@ class LlmRealtimeContractTest {
                     now,
                     now + 600,
                     null);
-            grants.issue(token, Set.of(model.id(), chat.id()));
+            grants.issue(token, funAsr ? Set.of(model.id()) : Set.of(model.id(), chat.id()));
             bearer = JWT.issueApiToken(token);
             var auth = new AuthService(
                     CleverConfig.fromSystem(),

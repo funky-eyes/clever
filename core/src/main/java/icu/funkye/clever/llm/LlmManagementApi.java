@@ -94,6 +94,7 @@ public final class LlmManagementApi {
                         .put("cached", a.cached())
                         .put("total", a.total());
                 if (a.cacheCreation() != null) tokens.put("cache_creation", a.cacheCreation());
+                if (a.audioDurationMillis() != null) result.put("audio_duration_ms", a.audioDurationMillis());
                 var estimatedTokens = result.putObject("estimated_tokens").put("attempts", estimates.attempts());
                 if (estimates.attempts() > 0)
                     estimatedTokens
@@ -242,6 +243,7 @@ public final class LlmManagementApi {
                     .put("duration_ns", attempt.durationNanos())
                     .put("first_content_ns", attempt.firstContentNanos());
             if (includeAccount) row.put("account_id", attempt.accountId());
+            if (attempt.audioDurationMillis() != null) row.put("audio_duration_ms", attempt.audioDurationMillis());
             String failure = failures.get(attempt.ordinal());
             if (failure != null) row.put("reason", failure);
             row.putObject("tokens")
@@ -572,7 +574,13 @@ public final class LlmManagementApi {
 
     private static LlmSpendStore.Price price(JsonNode node) {
         if (!node.isObject()
-                || !Set.of("currency", "input_per_million", "cached_input_per_million", "output_per_million", "hold")
+                || !Set.of(
+                                "currency",
+                                "input_per_million",
+                                "cached_input_per_million",
+                                "output_per_million",
+                                "hold",
+                                "audio_per_second")
                         .containsAll(node.propertyNames())) throw new BadInput("Invalid upstream model price");
         try {
             return new LlmSpendStore.Price(
@@ -580,7 +588,8 @@ public final class LlmManagementApi {
                     money(node, "input_per_million", false),
                     money(node, "cached_input_per_million", true),
                     money(node, "output_per_million", false),
-                    money(node, "hold", false));
+                    money(node, "hold", false),
+                    money(node, "audio_per_second", true));
         } catch (IllegalArgumentException e) {
             throw new BadInput(e.getMessage());
         }
@@ -614,12 +623,13 @@ public final class LlmManagementApi {
         var result = JSON.createObjectNode().put("version", pricing.version());
         var price = pricing.price();
         if (price == null) return result.putNull("price");
-        result.putObject("price")
+        var fields = result.putObject("price")
                 .put("currency", price.currency().name())
                 .put("input_per_million", moneyText(price.input()))
                 .put("cached_input_per_million", moneyText(price.cachedInput()))
                 .put("output_per_million", moneyText(price.output()))
                 .put("hold", moneyText(price.hold()));
+        if (price.audioPerSecond() != null) fields.put("audio_per_second", moneyText(price.audioPerSecond()));
         return result;
     }
 
@@ -884,6 +894,8 @@ public final class LlmManagementApi {
             boolean tiered = current.primaryPriorityTier() != 0
                     || current.targets().stream().anyMatch(target -> target.priorityTier() != 0);
             if (tiered) result.put("primary_priority", current.primaryPriorityTier());
+            if (!current.routingTags().primary().isEmpty())
+                current.routingTags().primary().forEach(result.putArray("primary_tags")::add);
             if (!LlmRetryPolicy.DEFAULT.equals(current.retryPolicy()))
                 result.set("retry_policy", current.retryPolicy().toJson());
             if (current.healthPolicy() != null) {
@@ -903,6 +915,8 @@ public final class LlmManagementApi {
                         items.addObject().put("provider_id", t.providerId()).put("provider_model", t.providerModel());
                 if (weighted) item.put("weight", t.weight());
                 if (tiered) item.put("priority", t.priorityTier());
+                var tags = current.routingTags().targets().get(t.providerId());
+                if (tags != null) tags.forEach(item.putArray("tags")::add);
             }
             return json(200, result);
         }));
@@ -1131,6 +1145,7 @@ public final class LlmManagementApi {
                 "strategy",
                 "primary_weight",
                 "primary_priority",
+                "primary_tags",
                 "retry_policy",
                 "health_policy");
         long version = version(b, false);
@@ -1150,6 +1165,8 @@ public final class LlmManagementApi {
         }
         int primaryWeight = routingWeight(b, "primary_weight", current.primaryWeight());
         int primaryPriority = routingPriority(b, "primary_priority", current.primaryPriorityTier());
+        var primaryTags =
+                routingTags(b.get("primary_tags"), current.routingTags().primary());
         LlmRetryPolicy retry;
         LlmHealthPolicy health;
         try {
@@ -1162,9 +1179,10 @@ public final class LlmManagementApi {
                 model.capability(), input.isEmpty(), strategy, primaryWeight, primaryPriority, retry, health);
         var targets = new java.util.ArrayList<LlmRegistry.Target>(input.size());
         var seen = new java.util.HashSet<String>();
+        var tagSets = new java.util.LinkedHashMap<String, List<String>>();
         for (var item : input) {
             if (!(item instanceof ObjectNode o)
-                    || !Set.of("provider_id", "provider_model", "weight", "priority")
+                    || !Set.of("provider_id", "provider_model", "weight", "priority", "tags")
                             .containsAll(o.propertyNames())) throw new BadInput("Invalid fallback target");
             String provider = field(o, "provider_id", 36, null);
             if (!seen.add(provider)) throw new BadInput("Duplicate provider");
@@ -1178,16 +1196,22 @@ public final class LlmManagementApi {
             int previousWeight = existing.map(LlmRegistry.Target::weight).orElse(1);
             int previousPriority =
                     existing.map(LlmRegistry.Target::priorityTier).orElse(0);
+            tagSets.put(
+                    provider,
+                    routingTags(o.get("tags"), current.routingTags().targets().getOrDefault(provider, List.of())));
             targets.add(new LlmRegistry.Target(
                     provider,
                     deployment,
                     routingWeight(o, "weight", previousWeight),
                     routingPriority(o, "priority", previousPriority)));
         }
+        var tagPolicy = new LlmRoutingTags(primaryTags, tagSets);
+        requireTagRouting(model.capability(), tagPolicy);
         registry.replaceFallbacks(
                 team(r),
                 id(r),
-                new LlmRegistry.Fallbacks(version, targets, strategy, primaryWeight, retry, health, primaryPriority));
+                new LlmRegistry.Fallbacks(
+                        version, targets, strategy, primaryWeight, retry, health, primaryPriority, tagPolicy));
         return json(200, JSON.createObjectNode().put("version", version + 1));
     }
 
@@ -1199,7 +1223,9 @@ public final class LlmManagementApi {
             int primaryPriority,
             LlmRetryPolicy retry,
             LlmHealthPolicy health) {
-        if ((capability == LlmRegistry.Capability.REALTIME || capability == LlmRegistry.Capability.PASSTHROUGH)
+        if ((capability == LlmRegistry.Capability.REALTIME
+                        || capability == LlmRegistry.Capability.FUN_ASR
+                        || capability == LlmRegistry.Capability.PASSTHROUGH)
                 && (!noFallbacks
                         || strategy != LlmRegistry.RoutingStrategy.FAILOVER
                         || primaryWeight != 1
@@ -1207,6 +1233,23 @@ public final class LlmManagementApi {
                         || !LlmRetryPolicy.DEFAULT.equals(retry)
                         || health != null))
             throw new BadInput("This model capability uses a single provider without routing overrides");
+    }
+
+    private static void requireTagRouting(LlmRegistry.Capability capability, LlmRoutingTags policy) {
+        if (policy.isEmpty()) return;
+        switch (capability) {
+            case FILES, BATCH, FINE_TUNING, VIDEO, REALTIME, FUN_ASR, PASSTHROUGH ->
+                throw new BadInput("This model capability does not support request routing tags");
+            default -> {}
+        }
+    }
+
+    private static List<String> routingTags(JsonNode input, List<String> fallback) {
+        try {
+            return LlmRoutingTags.parse(input, fallback);
+        } catch (IllegalArgumentException invalid) {
+            throw new BadInput(invalid.getMessage());
+        }
     }
 
     private static int routingPriority(ObjectNode body, String field, int fallback) {
@@ -1317,6 +1360,7 @@ public final class LlmManagementApi {
         String adapter = field(b, "adapter", 32, create ? ADAPTER : old.adapter());
         if (!LlmRegistry.supports(adapter, LlmRegistry.Capability.CHAT)
                 && !LlmRegistry.supports(adapter, LlmRegistry.Capability.VIDEO)
+                && !LlmRegistry.supports(adapter, LlmRegistry.Capability.FUN_ASR)
                 && !LlmRegistry.supports(adapter, LlmRegistry.Capability.RERANK))
             throw new BadInput("Unsupported adapter");
         if (!create && !old.adapter().equals(adapter)) throw new BadInput("Provider adapter is immutable");
@@ -1418,6 +1462,7 @@ public final class LlmManagementApi {
             throw new BadInput("Anthropic prompt caching requires a native Claude primary model");
         if (!create && old.capability() != capability) {
             var routing = registry.fallbacks(team(r), old.id());
+            requireTagRouting(capability, routing.routingTags());
             requirePrimaryOnlyRouting(
                     capability,
                     routing.targets().isEmpty(),

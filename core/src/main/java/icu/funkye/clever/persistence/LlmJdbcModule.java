@@ -148,6 +148,20 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                             connection, "clever_llm_model", "primary_priority_tier", "INTEGER NOT NULL DEFAULT 0");
                     JdbcSchemaMigrator.ensureColumn(
                             connection, "clever_llm_fallback", "priority_tier", "INTEGER NOT NULL DEFAULT 0");
+                }),
+                new JdbcMigration(
+                        32,
+                        "Provider-reported LLM audio duration",
+                        connection -> JdbcSchemaMigrator.ensureColumn(
+                                connection, "clever_llm_usage", "audio_duration_ms", "BIGINT")),
+                new JdbcMigration(
+                        33,
+                        "LLM routing tags",
+                        connection -> JdbcSchemaMigrator.ensureColumn(
+                                connection, "clever_llm_model", "routing_tags", "TEXT")),
+                new JdbcMigration(34, "LLM audio duration rate and admission snapshot", connection -> {
+                    JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_price", "audio_rate", "DECIMAL(38,12)");
+                    JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_spend", "audio_rate", "DECIMAL(38,12)");
                 }));
     }
 

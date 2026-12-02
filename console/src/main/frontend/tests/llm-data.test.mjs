@@ -52,12 +52,12 @@ test('native cloud providers restrict aliases to supported model capabilities', 
   for (const adapter of ['bedrock', 'vertex']) {
     assert.ok(providerAdapters.includes(adapter));
     assert.deepEqual(supported.filter(capability => supportsModelCapability(adapter, capability)),
-      adapter === 'vertex' ? ['chat', 'gemini_generate', 'embeddings'] : ['chat', 'embeddings', 'rerank']);
+      adapter === 'vertex' ? ['chat', 'gemini_generate', 'embeddings', 'responses_bridge'] : ['chat', 'embeddings', 'responses_bridge', 'rerank']);
   }
   assert.deepEqual(supported.filter(capability => supportsModelCapability('anthropic', capability)), ['chat', 'responses_bridge']);
   assert.deepEqual(supported.filter(capability => supportsModelCapability('azure-openai', capability)),
-    ['chat', 'realtime', 'chat_audio_input', 'chat_audio_output', 'embeddings', 'speech', 'image_generation',
-      'image_editing', 'transcription', 'translation']);
+    ['chat', 'realtime', 'chat_audio_input', 'chat_audio_output', 'embeddings', 'responses_bridge', 'speech',
+      'image_generation', 'image_editing', 'transcription', 'translation', 'files', 'batch', 'fine_tuning']);
   assert.ok(providerAdapters.includes('azure-cohere'));
   assert.deepEqual(supported.filter(capability => supportsModelCapability('azure-cohere', capability)),
     ['embeddings', 'rerank']);

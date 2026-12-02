@@ -146,6 +146,7 @@ final class LlmUsageAttempt {
                     case OpenAiVideoWire.ADAPTER,
                             RunwayVideoWire.ADAPTER,
                             WanVideoWire.ADAPTER,
+                            LlmFunAsrWire.CHINA_ADAPTER,
                             SeedanceVideoWire.ADAPTER,
                             OpenAiRerank.COHERE,
                             OpenAiRerank.JINA,
@@ -203,6 +204,19 @@ final class LlmUsageAttempt {
         finishSpan(outcome, measured, first);
         if (executor == null) persist(outcome, measured, duration, first, refundable);
         else executor.execute(() -> persist(outcome, measured, duration, first, refundable));
+    }
+
+    void finishAudio(LlmStreamOutcome outcome, Long audioDurationMillis) {
+        long duration = System.nanoTime() - started;
+        Long first = firstContent;
+        finishSpan(outcome, null, first);
+        try {
+            if (store.finishAudio(key, outcome, audioDurationMillis, duration, first, !dispatched))
+                metrics.llmAttemptFinished(outcome, duration, first);
+        } catch (SQLException e) {
+            metrics.llmUsageWriteFailed();
+            LOG.log(System.Logger.Level.ERROR, "LLM audio usage finalization failed; attempt remains pending");
+        }
     }
 
     void finishBeforeRetry(LlmStreamOutcome outcome, boolean refundable) {

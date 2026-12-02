@@ -65,6 +65,7 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
     private final Duration idleLimit;
     private final Duration grantAge;
     private final MultiThreadIoEventLoopGroup eventLoops;
+    private final LlmFunAsr funAsr;
     private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
     private final Semaphore slots;
     private final SslContext tls;
@@ -123,10 +124,23 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
             throw new IllegalStateException("Unable to initialize Realtime upstream TLS", failure);
         }
         eventLoops = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
+        funAsr = new LlmFunAsr(
+                callers,
+                targets,
+                usageStore,
+                metrics,
+                eventLoops,
+                tls,
+                connectTimeout,
+                sessionLimit,
+                idleLimit,
+                grantAge,
+                slots);
     }
 
     @Override
     public OpenResult open(GatewayRequest request, Peer client) {
+        if (LlmFunAsrWire.PATH.equals(request.path())) return funAsr.open(request, client);
         synchronized (sessions) {
             if (stopping) return reject(503, "realtime_unavailable", "Realtime gateway unavailable", 0);
             if (!slots.tryAcquire()) return reject(429, "realtime_capacity", "Realtime session capacity exhausted", 1);
@@ -294,6 +308,7 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
             active = List.copyOf(sessions);
         }
         for (var session : active) session.end(1001, "Gateway shutdown", SHUTDOWN);
+        funAsr.close();
         var closed = eventLoops.shutdownGracefully(0, 2, TimeUnit.SECONDS);
         synchronized (sessions) {
             stopWorkersIfIdle();

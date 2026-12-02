@@ -1,5 +1,5 @@
 export type LlmApi = (path: string, init?: RequestInit) => Promise<unknown>;
-export const providerAdapters = ['openai', 'anthropic', 'azure-openai', 'azure-cohere', 'bedrock', 'vertex', 'zhipuai', 'runwayml', 'alibaba', 'volcengine', 'cohere', 'jina'] as const;
+export const providerAdapters = ['openai', 'anthropic', 'azure-openai', 'azure-cohere', 'bedrock', 'vertex', 'zhipuai', 'runwayml', 'alibaba', 'alibaba-cn', 'volcengine', 'cohere', 'jina'] as const;
 export type ProviderAdapter = typeof providerAdapters[number];
 const isProviderAdapter = (value: unknown): value is ProviderAdapter =>
   providerAdapters.some(adapter => value === adapter);
@@ -15,8 +15,10 @@ export type Provider = {
   shared?: boolean;
   tags?: Record<string, string>;
 };
-export type ModelCapability = 'chat' | 'gemini_generate' | 'video' | 'realtime' | 'passthrough' | 'chat_audio_input' | 'chat_audio_output' | 'embeddings' | 'responses' | 'responses_bridge' | 'responses_state' | 'decisions' | 'files' | 'batch' | 'fine_tuning' | 'rerank' | 'speech' | 'image_generation' | 'image_editing' | 'transcription' | 'translation' | 'completions';
+export type ModelCapability = 'chat' | 'gemini_generate' | 'video' | 'realtime' | 'fun_asr' | 'passthrough' | 'chat_audio_input' | 'chat_audio_output' | 'embeddings' | 'responses' | 'responses_bridge' | 'responses_state' | 'decisions' | 'files' | 'batch' | 'fine_tuning' | 'rerank' | 'speech' | 'image_generation' | 'image_editing' | 'transcription' | 'translation' | 'completions';
 export const supportsModelCapability = (adapter: ProviderAdapter, capability: ModelCapability): boolean => {
+  if (capability === 'fun_asr') return adapter === 'alibaba' || adapter === 'alibaba-cn';
+  if (adapter === 'alibaba-cn') return false;
   if (adapter === 'cohere' || adapter === 'jina') return capability === 'rerank';
   if (adapter === 'azure-cohere') return capability === 'rerank' || capability === 'embeddings';
   if (adapter === 'bedrock' && capability === 'rerank') return true;
@@ -26,12 +28,14 @@ export const supportsModelCapability = (adapter: ProviderAdapter, capability: Mo
   if (capability === 'passthrough') return adapter === 'openai';
   if (capability === 'gemini_generate') return adapter === 'openai' || adapter === 'vertex';
   return adapter === 'openai' || capability === 'chat' ||
-    (adapter === 'anthropic' && capability === 'responses_bridge') ||
+    (capability === 'responses_bridge' && (adapter === 'anthropic' || adapter === 'bedrock' ||
+      adapter === 'vertex' || adapter === 'azure-openai')) ||
     ((adapter === 'bedrock' || adapter === 'vertex') && capability === 'embeddings') ||
     (adapter === 'azure-openai' && (
       capability === 'embeddings' || capability === 'chat_audio_input' || capability === 'chat_audio_output' ||
       capability === 'speech' || capability === 'transcription' || capability === 'translation' ||
-      capability === 'image_generation' || capability === 'image_editing'
+      capability === 'image_generation' || capability === 'image_editing' || capability === 'files' ||
+      capability === 'batch' || capability === 'fine_tuning'
     ));
 };
 export type AnthropicPromptCache = { ttl: "5m" | "1h"; max_breakpoints: 1 | 2 };
@@ -122,7 +126,7 @@ export function registryPage(kind: Collection, team: string | null, raw: unknown
       kind === 'models' &&
       typeof v.provider_model === 'string' &&
       typeof v.provider_id === 'string' &&
-      (v.capability === undefined || v.capability === 'chat' || v.capability === 'gemini_generate' || v.capability === 'video' || v.capability === 'realtime' || v.capability === 'passthrough' || v.capability === 'chat_audio_input' || v.capability === 'chat_audio_output' ||
+      (v.capability === undefined || v.capability === 'chat' || v.capability === 'gemini_generate' || v.capability === 'video' || v.capability === 'realtime' || v.capability === 'fun_asr' || v.capability === 'passthrough' || v.capability === 'chat_audio_input' || v.capability === 'chat_audio_output' ||
         v.capability === 'embeddings' ||
         v.capability === 'responses' || v.capability === 'responses_bridge' ||
         v.capability === 'responses_state' || v.capability === 'decisions' || v.capability === 'files' || v.capability === 'batch' || v.capability === 'fine_tuning' || v.capability === 'rerank' || v.capability === 'speech' || v.capability === 'image_generation' || v.capability === 'image_editing' || v.capability === 'transcription' || v.capability === 'translation' || v.capability === 'completions') &&
@@ -206,7 +210,7 @@ export function policyBody(version: string, limits: Partial<Limits>): string {
   return '{"version":' + version + ',' + fields.join(',') + '}';
 }
 export const usageGroups = {
-  counts: ['requests', 'attempts', 'first_content_events'],
+  counts: ['requests', 'attempts', 'first_content_events', 'audio_duration_ms'],
   usage_states: ['pending', 'provider_reported', 'estimated', 'unavailable', 'incomplete'],
   outcomes: ['success', 'client_closed', 'timeout', 'upstream_error', 'shutdown'],
   tokens: ['input', 'output', 'cached', 'cache_creation', 'total'],
@@ -219,7 +223,7 @@ export function readUsage(raw: unknown): NumericReport {
     const group = name === 'counts' ? parsed : parsed[name];
     if (!record(group)) throw new Error('invalid_llm_usage');
     for (const key of fields) {
-      if (key === 'estimated' && group[key] === undefined) continue;
+      if ((key === 'estimated' || key === 'audio_duration_ms') && group[key] === undefined) continue;
       const value = key === 'cache_creation' && group[key] === undefined ? null : group[key];
       if (!decimal(value) && !(name === 'tokens' && value === null)) throw new Error('invalid_llm_usage');
       result[key] = value;

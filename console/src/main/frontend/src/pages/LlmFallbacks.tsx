@@ -7,7 +7,7 @@ import { upstreamModelHelp } from '../llm-provider-help';
 
 const strategies = ['failover', 'round_robin', 'consistent_hash', 'least_cost', 'least_latency', 'least_busy'] as const;
 type Strategy = typeof strategies[number];
-type Target = { provider_id: string; provider_model: string; weight?: number; priority?: number };
+type Target = { provider_id: string; provider_model: string; weight?: number; priority?: number; tags?: string[] };
 type RetryPolicy = {
   max_fallbacks: number;
   same_target_retries: number;
@@ -28,6 +28,7 @@ type RoutingFields = {
   strategy: Strategy;
   primary_weight?: number;
   primary_priority?: number;
+  primary_tags?: string[];
   targets: Target[];
   retry_policy: RetryPolicy;
   health_enabled: boolean;
@@ -63,6 +64,9 @@ const minPriority = -2147483648;
 const maxPriority = 2147483647;
 const validPriority = (priority: unknown): priority is number =>
   typeof priority === 'number' && Number.isInteger(priority) && priority >= minPriority && priority <= maxPriority;
+const validTags = (tags: unknown): tags is string[] =>
+  Array.isArray(tags) && tags.length <= 32
+  && tags.every(tag => typeof tag === 'string' && tag.trim().length > 0 && /^[ -~]{1,128}$/.test(tag) && !tag.includes(','));
 type Props = {
   api: LlmApi;
   t: (key: MessageKey) => string;
@@ -103,11 +107,13 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
           (policy.strategy !== undefined && !strategies.includes(policy.strategy)) ||
           (policy.primary_weight !== undefined && !validWeight(policy.primary_weight)) ||
           (policy.primary_priority !== undefined && !validPriority(policy.primary_priority)) ||
+          (policy.primary_tags !== undefined && !validTags(policy.primary_tags)) ||
           !validRetry(policy.retry_policy) ||
           !validHealth(policy.health_policy, policy.target_health) ||
           !policy.targets.every((v) => typeof v?.provider_id === 'string' && typeof v.provider_model === 'string'
             && (v.weight === undefined || validWeight(v.weight))
-            && (v.priority === undefined || validPriority(v.priority)))
+            && (v.priority === undefined || validPriority(v.priority))
+            && (v.tags === undefined || validTags(v.tags)))
         )
           throw Error(t('llmInvalidResponse'));
         if (policy.version !== model.version) throw Error(t('llmConflict'));
@@ -117,7 +123,10 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
           strategy: policy.strategy ?? 'failover',
           primary_weight: policy.primary_weight ?? 1,
           primary_priority: policy.primary_priority ?? 0,
-          targets: policy.targets.map(target => ({ ...target, weight: target.weight ?? 1, priority: target.priority ?? 0 })),
+          primary_tags: policy.primary_tags ?? [],
+          targets: policy.targets.map(target => ({
+            ...target, weight: target.weight ?? 1, priority: target.priority ?? 0, tags: target.tags ?? [],
+          })),
           retry_policy: policy.retry_policy ?? DEFAULT_RETRY,
           health_enabled: policy.health_policy !== undefined,
           health_policy: policy.health_policy ?? DEFAULT_HEALTH,
@@ -190,6 +199,9 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
           rules={[{ required: true }]}>
           <InputNumber min={minPriority} max={maxPriority} precision={0} />
         </Form.Item>
+        <Form.Item name="primary_tags" label={t('llmPrimaryRoutingTags')} extra={t('llmRoutingTagsHelp')}>
+          <Select mode="tags" maxCount={32} />
+        </Form.Item>
         <Typography.Text strong>{t('llmRetryPolicy')}</Typography.Text>
         <Form.Item name={['retry_policy', 'max_fallbacks']} label={t('llmMaxFallbacks')} rules={[{ required: true }]}>
           <InputNumber min={0} max={2} precision={0} />
@@ -255,6 +267,9 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
                     <Form.Item label={t('llmTargetPriority')} name={[name, 'priority']} rules={[{ required: true }]}>
                       <InputNumber min={minPriority} max={maxPriority} precision={0} />
                     </Form.Item>
+                    <Form.Item label={t('llmTargetRoutingTags')} name={[name, 'tags']}>
+                      <Select mode="tags" maxCount={32} />
+                    </Form.Item>
                     {manage && (
                       <Space>
                         {name > 0 && <Button onClick={() => move(name, name - 1)}>{t('llmEarlier')}</Button>}
@@ -264,7 +279,7 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
                   </div>
                 );
               })}
-              {manage && fields.length < 2 && <Button onClick={() => add({ weight: 1, priority: 0 })}>{t('llmAddTarget')}</Button>}
+              {manage && fields.length < 2 && <Button onClick={() => add({ weight: 1, priority: 0, tags: [] })}>{t('llmAddTarget')}</Button>}
             </>
           )}
         </Form.List>

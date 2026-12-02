@@ -347,13 +347,15 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 接入 **AWS Bedrock** 时填写区域 Runtime 地址和 SigV4 凭证 JSON。接入 **Google Vertex AI** 时填写含项目和位置的地址及服务账号密钥。两种协议均支持 Chat 和指定文本嵌入模型。 [Bedrock 配置](../../llm-registry.md#aws-bedrock-provider) · [Vertex AI 配置](../../llm-registry.md#google-vertex-ai-provider)
 
-Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat 别名调用 `/v1/messages`。上游可为 Anthropic 或支持所用字段的 OpenAI 兼容 Chat 服务，SSE 以 `message_stop` 结束。`/v1/messages/count_tokens` 需要原生 Anthropic 目标。计数请求受频率和并发限制，估算值不计入推理用量。 [Anthropic 客户端用法](../../llm-registry.md#anthropic-messages-clients)
+Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat 别名调用 `/v1/messages`。上游可为 Anthropic 或支持所用字段的 OpenAI 兼容 Chat 服务，SSE 以 `message_stop` 结束。`/v1/messages/count_tokens` 支持原生 Anthropic 或具备计数能力的 Vertex AI 或 Bedrock Runtime Claude 目标。计数请求受频率和并发限制，估算值不计入推理用量。 [Anthropic 客户端用法](../../llm-registry.md#anthropic-messages-clients)
 
 调用方和模型两层配额都须通过。RPM/TPM 按 UTC 自然分钟计算，日额度在 UTC 零点重置。每次放行预扣一个 token，终态按原窗口结算一次，已放行请求可超额。供应商未报告用量时，符合条件的 Chat 文本或工具调用可使用估算值结算。用量页单独显示估算值，用量未知时保留预扣。缓存输入包含在输入总数中，未知值与零分别显示。请求完成、客户端断开或超时时释放并发名额。副本崩溃时，租约在上游请求超时加一秒后到期。
 
 在**模型别名 → 路由策略**中，最多添加两个同团队的其他供应商，填写各自的上游模型 ID，按优先级保存。网关先尝试较高优先级的目标，再按所选策略在同一级内选择。优先级相同时，顺序故障切换先尝试主供应商。在**配额**中可设置供应商共享限额，在**用量**中按供应商查看实际尝试次数。流式输出开始后若中断，本次请求即结束。可选顺序故障切换、加权轮询或会话粘性。权重范围为 1–100，使用粘性路由时发送 `X-Clever-Session-ID`。 在同一面板可设置最多切换目标数、单目标重试次数、重试间隔、可重试上游状态码和 Retry-After 上限。 在同一面板启用目标健康检查后，可设置连续失败阈值和冷却时间并查看各目标状态。冷却后由正常推理请求验证恢复。 路由策略还支持最低成本、最低延迟和最低负载。最低成本使用同币种的当前价格，最低延迟和最低负载使用当前调用团队和模型别名的共享信号。
 
 在**费用与预算**中设置上游模型单价、每次尝试的预留金额和团队日限额，并按币种查看估算费用、进行中的预留和未确认的预留。
+
+为 DashScope Fun-ASR 模型设置每秒音频单价。Clever 按供应商报告的时长结算每个 WebSocket 任务，包括断开前已报告的部分用量。[模型计价](../../llm-registry.md#spend-estimates-and-team-budgets)
 
 在 `/v1/chat/completions` 中通过 `tools` 声明函数，从返回的 `tool_calls` 读取调用。应用校验参数后自行执行，并用携带 `tool_call_id` 的 `tool` 消息提交结果。[函数调用格式](../../llm-registry.md#function-tools)
 

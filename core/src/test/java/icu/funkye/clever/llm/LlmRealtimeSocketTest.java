@@ -14,6 +14,7 @@ import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.handler.codec.http.HttpObjectAggregator;
 import io.netty.handler.codec.http.HttpServerCodec;
+import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.CloseWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.WebSocketFrame;
@@ -211,6 +212,7 @@ class LlmRealtimeSocketTest {
         private volatile Channel peer;
         final BlockingQueue<WebSocketServerProtocolHandler.HandshakeComplete> opened = new LinkedBlockingQueue<>();
         final BlockingQueue<String> inbound = new LinkedBlockingQueue<>();
+        final BlockingQueue<byte[]> binary = new LinkedBlockingQueue<>();
         final BlockingQueue<Boolean> disconnected = new LinkedBlockingQueue<>();
 
         Supplier() throws InterruptedException {
@@ -218,6 +220,10 @@ class LlmRealtimeSocketTest {
         }
 
         Supplier(String path) throws InterruptedException {
+            this(path, true);
+        }
+
+        Supplier(String path, boolean sendInitialEvent) throws InterruptedException {
             listener = new ServerBootstrap()
                     .group(loops)
                     .channelFactory(NioServerSocketChannel::new)
@@ -243,7 +249,8 @@ class LlmRealtimeSocketTest {
                                                             WebSocketServerProtocolHandler.HandshakeComplete accepted) {
                                                         peer = ctx.channel();
                                                         opened.add(accepted);
-                                                        ctx.writeAndFlush(new TextWebSocketFrame(CREATED));
+                                                        if (sendInitialEvent)
+                                                            ctx.writeAndFlush(new TextWebSocketFrame(CREATED));
                                                     }
                                                     ctx.fireUserEventTriggered(event);
                                                 }
@@ -253,6 +260,12 @@ class LlmRealtimeSocketTest {
                                                         ChannelHandlerContext ctx, WebSocketFrame frame) {
                                                     if (frame instanceof TextWebSocketFrame text)
                                                         inbound.add(text.text());
+                                                    else if (frame instanceof BinaryWebSocketFrame audio) {
+                                                        byte[] bytes = new byte
+                                                                [audio.content().readableBytes()];
+                                                        audio.content().readBytes(bytes);
+                                                        binary.add(bytes);
+                                                    }
                                                 }
 
                                                 @Override

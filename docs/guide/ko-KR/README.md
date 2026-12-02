@@ -347,13 +347,15 @@ Azure OpenAI를 사용하려면 공급자 프로토콜로 **Azure OpenAI**를 �
 
 **AWS Bedrock**에는 리전별 Runtime 주소와 SigV4 자격 증명 JSON을 입력합니다. **Google Vertex AI**에는 프로젝트와 위치가 포함된 주소 및 서비스 계정 키를 입력합니다. 두 프로토콜 모두 Chat과 지정된 텍스트 임베딩 모델을 지원합니다. [Bedrock 설정](../../llm-registry.md#aws-bedrock-provider) · [Vertex AI 설정](../../llm-registry.md#google-vertex-ai-provider)
 
-Anthropic SDK는 Clever 호출 토큰을 API 키로 사용하고 허용된 Chat 별칭으로 `/v1/messages`를 호출할 수 있습니다. Anthropic 또는 요청한 필드를 지원하는 OpenAI 호환 Chat 공급자를 대상으로 사용할 수 있습니다. SSE는 `message_stop`으로 종료됩니다. `/v1/messages/count_tokens`는 네이티브 Anthropic 대상이 필요합니다. 요청 빈도와 동시 요청 제한이 적용되며 추정값은 추론 사용량에 포함되지 않습니다. [Anthropic 클라이언트 설정](../../llm-registry.md#anthropic-messages-clients)
+Anthropic SDK는 Clever 호출 토큰을 API 키로 사용하고 허용된 Chat 별칭으로 `/v1/messages`를 호출할 수 있습니다. Anthropic 또는 요청한 필드를 지원하는 OpenAI 호환 Chat 공급자를 대상으로 사용할 수 있습니다. SSE는 `message_stop`으로 종료됩니다. `/v1/messages/count_tokens`는 네이티브 Anthropic 또는 토큰 계산을 지원하는 Vertex AI 또는 Bedrock Runtime Claude 대상을 사용할 수 있습니다. 요청 빈도와 동시 요청 제한이 적용되며 추정값은 추론 사용량에 포함되지 않습니다. [Anthropic 클라이언트 설정](../../llm-registry.md#anthropic-messages-clients)
 
 호출자와 모델 한도를 모두 통과해야 합니다. RPM/TPM은 UTC 분 단위로, 일일 한도는 UTC 자정에 초기화됩니다. 승인 시 토큰 하나를 예약하고 최초 시간대에 실제 사용량을 한 번 반영합니다. 처리 중인 요청은 한도를 넘길 수 있습니다. 공급자가 사용량을 보고하지 않으면 대상 Chat 텍스트 및 도구 호출에 추정치를 적용합니다. 사용량 보고서에 추정치가 따로 표시되며, 사용량을 알 수 없으면 예약량 하나를 유지합니다. 캐시 입력은 입력 합계에 포함되며 알 수 없는 값은 0과 구분합니다. 완료, 연결 해제 또는 시간 초과 시 동시 실행 슬롯을 반환합니다. 복제본 장애 시 업스트림 요청 제한 시간에 1초를 더한 뒤 임대가 만료됩니다.
 
 모델 별칭의 Routing policy에서 같은 팀의 다른 공급자를 최대 두 개 추가하고 각 공급자의 모델 ID를 입력한 뒤 우선순위대로 저장합니다. 우선순위가 높은 그룹의 대상을 먼저 시도하고 같은 우선순위에서는 선택한 전략을 적용합니다. 우선순위가 같으면 순차 장애 조치에서 기본 공급자를 먼저 호출합니다. Quotas에서 공급자별 공유 한도를 설정하고 Usage에서 공급자별 실제 시도 횟수를 확인할 수 있습니다. 스트리밍 시작 후 연결이 끊어지면 해당 요청이 종료됩니다. 순서대로 장애 조치, 가중 라운드 로빈 또는 세션 선호도를 선택할 수 있습니다. 가중치는 1~100이며 세션 선호도를 사용할 때 `X-Clever-Session-ID`를 전송합니다. 같은 화면에서 최대 대체 대상 수, 대상별 재시도 횟수, 재시도 간격, 재시도할 업스트림 상태 코드, Retry-After 상한을 설정할 수 있습니다. 같은 화면에서 대상 상태 확인을 활성화해 연속 실패 기준과 대기 시간을 설정하고 각 대상의 상태를 확인할 수 있습니다. 일반 추론 요청으로 복구를 확인합니다. 라우팅 전략에 최저 비용, 최저 지연 시간, 최저 부하도 있습니다. 최저 비용은 동일 통화의 현재 가격을 사용하며 나머지는 호출 팀과 모델 별칭의 공유 지표를 사용합니다.
 
 비용 및 예산에서 업스트림 모델 요금, 시도당 예약액, 팀의 일일, 주간, 월간 또는 분기 한도를 설정하고 통화별 비용 추정치와 예약액을 확인합니다.
+
+DashScope Fun-ASR 모델은 오디오 초당 요금을 설정합니다. Clever는 연결이 끊어지기 전에 보고된 사용량을 포함해 공급자가 보고한 오디오 길이로 WebSocket 작업마다 비용을 정산합니다. [모델 요금](../../llm-registry.md#spend-estimates-and-team-budgets)
 
 `/v1/chat/completions`에서 `tools`로 함수를 정의하고 응답의 `tool_calls`를 읽습니다. 애플리케이션에서 인수를 검증한 후 실행하고, `tool_call_id`를 포함하는 `tool` 메시지로 결과를 보냅니다. [함수 호출 형식](../../llm-registry.md#function-tools)
 

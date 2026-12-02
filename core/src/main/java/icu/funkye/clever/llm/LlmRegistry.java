@@ -44,6 +44,7 @@ public interface LlmRegistry {
         GEMINI_GENERATE("gemini_generate"),
         VIDEO("video"),
         REALTIME("realtime"),
+        FUN_ASR("fun_asr"),
         PASSTHROUGH("passthrough"),
         CHAT_AUDIO_INPUT("chat_audio_input"),
         CHAT_AUDIO_OUTPUT("chat_audio_output"),
@@ -79,6 +80,7 @@ public interface LlmRegistry {
                         GEMINI_GENERATE,
                         VIDEO,
                         REALTIME,
+                        FUN_ASR,
                         PASSTHROUGH,
                         FILES,
                         BATCH,
@@ -99,6 +101,7 @@ public interface LlmRegistry {
                 case "gemini_generate" -> GEMINI_GENERATE;
                 case "video" -> VIDEO;
                 case "realtime" -> REALTIME;
+                case "fun_asr" -> FUN_ASR;
                 case "passthrough" -> PASSTHROUGH;
                 case "chat_audio_input" -> CHAT_AUDIO_INPUT;
                 case "chat_audio_output" -> CHAT_AUDIO_OUTPUT;
@@ -234,6 +237,8 @@ public interface LlmRegistry {
     }
 
     static boolean supports(String adapter, Capability capability) {
+        if (capability == Capability.FUN_ASR) return LlmFunAsrWire.supports(adapter);
+        if (LlmFunAsrWire.CHINA_ADAPTER.equals(adapter)) return false;
         if (OpenAiRerank.COHERE.equals(adapter) || OpenAiRerank.JINA.equals(adapter))
             return capability == Capability.RERANK;
         if (AzureCohere.ADAPTER.equals(adapter))
@@ -252,7 +257,11 @@ public interface LlmRegistry {
         if (AzureOpenAi.ADAPTER.equals(adapter)) {
             return switch (capability) {
                 case CHAT,
+                        RESPONSES_BRIDGE,
                         EMBEDDINGS,
+                        FILES,
+                        BATCH,
+                        FINE_TUNING,
                         SPEECH,
                         IMAGE_GENERATION,
                         IMAGE_EDITING,
@@ -265,12 +274,15 @@ public interface LlmRegistry {
                 || ("anthropic".equals(adapter)
                         && (capability == Capability.CHAT || capability == Capability.RESPONSES_BRIDGE))
                 || (("bedrock".equals(adapter) || "vertex".equals(adapter))
-                        && (capability == Capability.CHAT || capability == Capability.EMBEDDINGS));
+                        && (capability == Capability.CHAT
+                                || capability == Capability.EMBEDDINGS
+                                || capability == Capability.RESPONSES_BRIDGE));
     }
 
     static boolean supportsModel(String adapter, Capability capability, String providerModel) {
         if (!supports(adapter, capability)) return false;
         if (capability == Capability.PASSTHROUGH) return LlmPassthrough.validOperation(providerModel);
+        if (capability == Capability.FUN_ASR) return LlmFunAsrWire.model(providerModel);
         if (capability == Capability.REALTIME)
             return providerModel != null && providerModel.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
         return switch (adapter) {
@@ -461,11 +473,50 @@ public interface LlmRegistry {
             LlmHealthStore.Candidate health,
             String providerModel,
             Capability capability,
-            int priorityTier) {
+            int priorityTier,
+            LlmRoutingTags routingTags) {
         public Route {
+            java.util.Objects.requireNonNull(routingTags);
             java.util.Objects.requireNonNull(strategy);
             java.util.Objects.requireNonNull(retryPolicy);
             requireWeight(weight);
+        }
+
+        public Route(
+                String teamId,
+                String alias,
+                String modelId,
+                long modelVersion,
+                String providerId,
+                long providerVersion,
+                String baseUrl,
+                int priority,
+                String adapter,
+                RoutingStrategy strategy,
+                int weight,
+                LlmRetryPolicy retryPolicy,
+                LlmHealthStore.Candidate health,
+                String providerModel,
+                Capability capability,
+                int priorityTier) {
+            this(
+                    teamId,
+                    alias,
+                    modelId,
+                    modelVersion,
+                    providerId,
+                    providerVersion,
+                    baseUrl,
+                    priority,
+                    adapter,
+                    strategy,
+                    weight,
+                    retryPolicy,
+                    health,
+                    providerModel,
+                    capability,
+                    priorityTier,
+                    LlmRoutingTags.EMPTY);
         }
 
         public Route(
@@ -674,12 +725,33 @@ public interface LlmRegistry {
             int primaryWeight,
             LlmRetryPolicy retryPolicy,
             LlmHealthPolicy healthPolicy,
-            int primaryPriorityTier) {
+            int primaryPriorityTier,
+            LlmRoutingTags routingTags) {
         public Fallbacks {
+            java.util.Objects.requireNonNull(routingTags);
             targets = List.copyOf(targets);
             java.util.Objects.requireNonNull(strategy);
             requireWeight(primaryWeight);
             java.util.Objects.requireNonNull(retryPolicy);
+        }
+
+        public Fallbacks(
+                long version,
+                List<Target> targets,
+                RoutingStrategy strategy,
+                int primaryWeight,
+                LlmRetryPolicy retryPolicy,
+                LlmHealthPolicy healthPolicy,
+                int primaryPriorityTier) {
+            this(
+                    version,
+                    targets,
+                    strategy,
+                    primaryWeight,
+                    retryPolicy,
+                    healthPolicy,
+                    primaryPriorityTier,
+                    LlmRoutingTags.EMPTY);
         }
 
         public Fallbacks(
@@ -730,7 +802,8 @@ public interface LlmRegistry {
                         current.primaryWeight(),
                         current.retryPolicy(),
                         current.healthPolicy(),
-                        current.primaryPriorityTier()));
+                        current.primaryPriorityTier(),
+                        current.routingTags()));
     }
 
     Route resolve(String team, String alias) throws SQLException;
