@@ -6,6 +6,8 @@ import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Queue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -47,13 +49,22 @@ class NotificationJournalRetentionServiceTest {
     }
 
     @Test
-    void fractionalMillisecondScheduleIntervalRemainsPositive() {
-        RecordingJournal journal = new RecordingJournal(0);
-        NotificationJournalRetentionService service = new NotificationJournalRetentionService(
-                journal, Duration.ofSeconds(30), Duration.ofNanos(500_000L), 4, 1, () -> 1_000L);
+    void fractionalMillisecondScheduleRetriesAfterInvalidDeleteCount() throws InterruptedException {
+        CountDownLatch retriedDelete = new CountDownLatch(1);
+        RecordingJournal journal = new RecordingJournal(5, 1) {
+            @Override
+            public int deleteOlderThan(long publishedAtExclusive, int limit) {
+                int deleted = super.deleteOlderThan(publishedAtExclusive, limit);
+                if (deleted == 1) retriedDelete.countDown();
+                return deleted;
+            }
+        };
 
-        service.start();
-        service.close();
+        try (var service = new NotificationJournalRetentionService(
+                journal, Duration.ofSeconds(30), Duration.ofNanos(500_000L), 4, 1, () -> 1_000L)) {
+            service.start();
+            assertThat(retriedDelete.await(5, TimeUnit.SECONDS)).isTrue();
+        }
     }
 
     @Test
@@ -68,7 +79,7 @@ class NotificationJournalRetentionServiceTest {
         service.close();
     }
 
-    private static final class RecordingJournal implements NotificationJournal {
+    private static class RecordingJournal implements NotificationJournal {
         private final Queue<Integer> deletes = new ArrayDeque<>();
         private int calls;
         private long lastCutoff;
