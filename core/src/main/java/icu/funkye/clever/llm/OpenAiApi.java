@@ -939,19 +939,27 @@ public final class OpenAiApi {
                     costRanked ? signals.get(route.providerId()).price().version() : null;
             boolean fallback = index > primaryIndex || accountFallback;
             HeadroomDispatch dispatch = (payload, dispatchKey, healthAttempt) -> {
-                long lease = adapter.remaining(deadline).toMillis() + 1_000;
-                var observation =
-                        new LlmRoutingSignal.Attempt(kind, route.providerVersion(), lease, priceVersion, fallback);
-                var requestDispatch = send.bind(payload, dispatchKey);
-                return LlmUsageAttempt.withRoute(
-                        observation,
-                        telemetry,
-                        route.adapter(),
-                        account == null ? null : account.id(),
-                        () -> healthAttempt == null
-                                ? callers.dispatchAccount(caller, route, account, requestDispatch)
-                                : healthAttempt.execute(
-                                        () -> callers.dispatchAccount(caller, route, account, requestDispatch)));
+                try {
+                    long lease = adapter.remaining(deadline).toMillis() + 1_000;
+                    var observation =
+                            new LlmRoutingSignal.Attempt(kind, route.providerVersion(), lease, priceVersion, fallback);
+                    var requestDispatch = send.bind(payload, dispatchKey);
+                    return LlmUsageAttempt.withRoute(
+                            observation,
+                            telemetry,
+                            route.adapter(),
+                            account == null ? null : account.id(),
+                            () -> healthAttempt == null
+                                    ? callers.dispatchAccount(caller, route, account, requestDispatch)
+                                    : healthAttempt.execute(
+                                            () -> callers.dispatchAccount(caller, route, account, requestDispatch)));
+                } catch (IOException | Failure failure) {
+                    trace.attemptFailure(dispatchKey.attempt(), failure);
+                    if (account != null && failure instanceof Failure throttle && throttle.upstreamStatus == 429) {
+                        callers.accountLimited(route, account, throttle, accountPlan.pooled());
+                    }
+                    throw failure;
+                }
             };
             GatewayResponse response;
             long providerStarted = System.nanoTime();
@@ -981,15 +989,13 @@ public final class OpenAiApi {
                 trace.skipRemaining(routes, index + 1, "budget_exceeded");
                 throw e;
             } catch (IOException | Failure e) {
-                trace.attemptFailure(key.attempt(), e);
-                boolean accountLimited = account != null && e instanceof Failure f && f.upstreamStatus == 429;
-                if (accountLimited) callers.accountLimited(route, account, (Failure) e, accountPlan.pooled());
                 if (binding != null || (stored && !refundableRejection(e)) || !policy.permits(e)) {
                     trace.skipRemaining(routes, index + 1, "retry_not_permitted");
                     throw e;
                 }
                 if (index > primaryIndex && repeats == 0 && !accountFallback) fallbacksTried++;
-                boolean pooledThrottle = accountLimited && accountPlan.pooled();
+                boolean pooledThrottle =
+                        account != null && accountPlan.pooled() && e instanceof Failure f && f.upstreamStatus == 429;
                 var alternateAccount = pooledThrottle && account.primary() && fallbacksTried < policy.maxFallbacks()
                         ? selectSecondary(accountPlan)
                         : null;

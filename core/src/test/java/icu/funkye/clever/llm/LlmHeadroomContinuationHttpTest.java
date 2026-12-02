@@ -7,6 +7,7 @@ import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.auth.AuthService;
+import icu.funkye.clever.auth.LlmOidcCallers;
 import icu.funkye.clever.auth.LocalJwtService;
 import icu.funkye.clever.auth.SessionTokenService;
 import icu.funkye.clever.config.CleverConfig;
@@ -16,6 +17,7 @@ import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
 import icu.funkye.clever.persistence.jdbc.JdbcAuditTrailStore;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmProviderAccountStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
@@ -56,6 +58,8 @@ class LlmHeadroomContinuationHttpTest {
     private static final String HISTORY = "A long original input to be compressed. ".repeat(25);
     private static final String SIDECAR = "headroom-fixture-credential";
     private static final String PROVIDER = "provider-fixture-credential";
+    private static final String SECONDARY = "secondary-fixture-credential";
+    private static final String PRIVATE_THROTTLE_DETAIL = "fixture-only provider error detail";
     private static final Duration TIMEOUT = Duration.ofSeconds(8);
 
     @ParameterizedTest
@@ -221,6 +225,50 @@ class LlmHeadroomContinuationHttpTest {
     }
 
     @ParameterizedTest
+    @EnumSource(Surface.class)
+    @Timeout(20)
+    void recordsAccountThrottleOnContinuationAndUsesBackupForNextRequest(Surface surface) throws Exception {
+        try (var mock = new Mock(surface, Outcome.ACCOUNT_THROTTLED);
+                var gateway = new Gateway(mock, true, false, true)) {
+            var denied = gateway.server.post(surface.path, gateway.bearer, surface.request());
+            assertThat(denied.statusCode()).as(denied.body()).isEqualTo(429);
+            assertThat(denied.body()).doesNotContain(PRIVATE_THROTTLE_DETAIL, PROVIDER, SECONDARY, RETRIEVE, HASH);
+            assertThat(mock.providerCredentials).containsExactly(PROVIDER, PROVIDER);
+            assertThat(mock.relays).hasSize(1);
+
+            String requestId =
+                    denied.headers().firstValue("x-clever-request-id").orElseThrow();
+            var attempts = gateway.usage.diagnostics(gateway.team, requestId);
+            assertThat(attempts)
+                    .extracting(LlmUsageStore.Attempt::accountId)
+                    .containsExactly(gateway.providerId, gateway.providerId);
+            String reason = surface == Surface.MESSAGES ? "rate_limited" : "quota_exhausted";
+            var status = gateway.accounts.settings(gateway.providerId).accounts();
+            var primary = status.getFirst();
+            assertThat(primary.rateLimitCount()).isOne();
+            assertThat(primary.lastReason()).isEqualTo(reason);
+            assertThat(primary.lastRateLimitAtMillis()).isNotNull();
+            assertThat(primary.cooldownUntilMillis()).isEqualTo(primary.lastRateLimitAtMillis() + 45_000);
+            assertThat(status.getLast().rateLimitCount()).isZero();
+            assertThat(status.getLast().cooldownUntilMillis()).isNull();
+            var explanation = gateway.usage.explanation(gateway.team, requestId, null, null);
+            assertThat(explanation.reason()).isEqualTo("upstream_" + reason);
+            assertThat(explanation.attemptFailures())
+                    .containsExactly(new LlmUsageStore.RouteAttemptFailure(
+                            attempts.getLast().ordinal(), "upstream_" + reason));
+
+            var next = gateway.server.post(surface.path, gateway.bearer, surface.request());
+            assertThat(next.statusCode()).as(next.body()).isEqualTo(200);
+            assertThat(next.body()).contains("final answer");
+            assertThat(mock.providerCredentials).containsExactly(PROVIDER, PROVIDER, SECONDARY);
+            String nextId = next.headers().firstValue("x-clever-request-id").orElseThrow();
+            assertThat(gateway.usage.diagnostics(gateway.team, nextId))
+                    .extracting(LlmUsageStore.Attempt::accountId)
+                    .containsExactly(status.getLast().id());
+        }
+    }
+
+    @ParameterizedTest
     @EnumSource(
             value = Outcome.class,
             names = {"WRONG_TURN", "DUPLICATE_RESULT", "RELAY_OUTAGE", "EXPIRED_TURN", "BUSY_TURN", "ROUND_LIMIT"})
@@ -243,6 +291,7 @@ class LlmHeadroomContinuationHttpTest {
 
     private enum Outcome {
         REDRIVE,
+        ACCOUNT_THROTTLED,
         NO_MARKERS,
         COMPRESSION_SKIPPED,
         WRONG_TURN,
@@ -292,10 +341,16 @@ class LlmHeadroomContinuationHttpTest {
         private final NettyHttp1TestServer server;
         private final JdbcLlmUsageStore usage;
         private final LlmRegistry.Model model;
+        private final JdbcLlmProviderAccountStore accounts;
+        private final String providerId;
         private final String team;
         private final String bearer;
 
         Gateway(Mock mock, boolean retrieval, boolean quota) throws Exception {
+            this(mock, retrieval, quota, false);
+        }
+
+        Gateway(Mock mock, boolean retrieval, boolean quota, boolean accountPool) throws Exception {
             var config = new HikariConfig();
             config.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
             config.setUsername("sa");
@@ -308,12 +363,20 @@ class LlmHeadroomContinuationHttpTest {
                     .id();
             var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
             var registry = new JdbcLlmRegistry(database, cipher);
+            accounts = new JdbcLlmProviderAccountStore(database, cipher);
+            providerId = id();
+            String providerScope = accountPool ? LlmRegistry.PLATFORM : team;
             var provider = new LlmRegistry.Provider(
-                    id(), team, "upstream", mock.origin() + "/v1", mock.surface.adapter, true, true, 0);
+                    providerId, providerScope, "upstream", mock.origin() + "/v1", mock.surface.adapter, true, true, 0);
             registry.createProvider(provider, PROVIDER);
-            model = new LlmRegistry.Model(
-                    id(), team, "logical", provider.id(), "actual-model", true, 0, mock.surface.capability);
-            registry.createModel(model);
+            var registeredModel = new LlmRegistry.Model(
+                    id(), providerScope, "logical", providerId, "actual-model", true, 0, mock.surface.capability);
+            registry.createModel(registeredModel);
+            if (accountPool) {
+                registry.grantModel(registeredModel.id(), team);
+                accounts.replaceSecondary(providerId, 0, 0, true, true, SECONDARY);
+                model = registry.models(team, "", 1).getFirst();
+            } else model = registeredModel;
             long now = Instant.now().getEpochSecond();
             var jwt = new LocalJwtService(Optional.of("only-a-test-headroom-ccr-signing-key-123"));
             var sessions = new SessionTokenService(new JdbcSessionTokenStore(database));
@@ -373,8 +436,15 @@ class LlmHeadroomContinuationHttpTest {
             transport = new ApacheLlmTransport(2, TIMEOUT);
             adapter =
                     new OpenAiChatAdapter(transport, TIMEOUT, 65_536, 65_536, PlatformRuntimeMetrics.disabled(), usage);
-            new OpenAiApi(new LlmCallerAccess(auth, new JdbcLlmRegistry(database, cipher), targets), adapter, 65_536)
-                    .register(router);
+            var requestRegistry = new JdbcLlmRegistry(database, cipher);
+            var access = new LlmCallerAccess(
+                    auth,
+                    requestRegistry,
+                    targets,
+                    LlmOidcCallers.disabled(),
+                    requestRegistry,
+                    accountPool ? new JdbcLlmProviderAccountStore(database, cipher) : null);
+            new OpenAiApi(access, adapter, 65_536).register(router);
             server = new NettyHttp1TestServer(router);
         }
 
@@ -422,7 +492,8 @@ class LlmHeadroomContinuationHttpTest {
                 // only when the caller advertises can_relay_response.
                 boolean redrive = request.at("/gateway/can_redrive").booleanValue()
                         && outcome != Outcome.NO_MARKERS
-                        && outcome != Outcome.COMPRESSION_SKIPPED;
+                        && outcome != Outcome.COMPRESSION_SKIPPED
+                        && (outcome != Outcome.ACCOUNT_THROTTLED || sent.isEmpty());
                 String key = request.has("messages") ? "messages" : "input";
                 var history = request.path(key).deepCopy();
                 if (outcome != Outcome.COMPRESSION_SKIPPED)
@@ -543,6 +614,17 @@ class LlmHeadroomContinuationHttpTest {
                     return;
                 }
                 int round = sent.size() - 1;
+                if (outcome == Outcome.ACCOUNT_THROTTLED && round == 1) {
+                    exchange.getResponseHeaders().set("Retry-After", "45");
+                    var error = JSON.createObjectNode();
+                    var detail = error.putObject("error").put("message", PRIVATE_THROTTLE_DETAIL);
+                    if (surface == Surface.MESSAGES) {
+                        error.put("type", "error");
+                        detail.put("type", "rate_limit_error");
+                    } else detail.put("code", "insufficient_quota");
+                    write(exchange, 429, error);
+                    return;
+                }
                 boolean withRetrieval = request.path("tools").toString().contains(RETRIEVE)
                         && (round == 0 || outcome == Outcome.ROUND_LIMIT);
                 var response = JSON.createObjectNode().put("id", "out-" + round).put("model", "actual-model");
