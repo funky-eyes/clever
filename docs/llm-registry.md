@@ -1092,6 +1092,31 @@ The inspector receives only the projected Chat text, configured language and ent
 
 An empty result allows the text. Valid spans trigger the configured block or redaction, with Unicode code-point offsets mapped to the original text. In monitor mode, matches and failures are recorded and traffic continues. In enforce mode, timeout, invalid response, or inspection limit violations return `guardrail_unavailable`. One phase deadline covers endpoint resolution, egress authorization and the full HTTP exchange within the Chat deadline. Each replica allows up to 16 in-flight phases. A phase accepts up to 16 text fields and 16,384 UTF-16 units in total, with up to 64 KiB per response and 128 spans per field. Enforced SSE holds content until inspection completes. Monitor SSE forwards content as it arrives and checks the collected text before its terminal marker. Cache lookups run after the input checks, and cached results pass through the output checks again.
 
+### OpenAI Moderation for input text
+
+Choose **OpenAI Moderation** under **Chat policy → External guardrails**. The gateway sends bounded, selected input text to the fixed HTTPS `/v1/moderations` endpoint at `api.openai.com` with `omni-moderation-latest`. Configure a separate OpenAI API credential. The gateway encrypts it in storage and omits it from responses. The inspector uses each result's `flagged` boolean. In enforce mode, flagged input returns HTTP 422 with `guardrail_blocked` before inference. Monitor mode records the finding and allows the request. [OpenAI Moderation](https://developers.openai.com/api/docs/guides/moderation) · [AISIX implementation](https://github.com/api7/aisix/blob/bc8bc6e51db5f81b034ef1ece96f6f121962f3b6/crates/aisix-guardrails/src/openai_moderation.rs)
+
+Set the timeout between 50 and 2,000 milliseconds. Enforce mode defaults to HTTP 503 when inspection fails. Setting `fail_open` to true allows an authorized request to continue if the remote call fails. Authorization or policy invalidation still stops dispatch, and invalid or oversized local input remains subject to enforce mode. OpenAI Moderation evaluates input text and uses the provider flag without configurable category thresholds.
+
+```json
+{
+  "version": 0,
+  "guardrails": null,
+  "cache_ttl_seconds": 0,
+  "external_guardrails": {
+    "backend": "openai_moderation",
+    "direction": "input",
+    "mode": "enforce",
+    "action": "block",
+    "timeout_ms": 800,
+    "fail_open": false,
+    "credential": "YOUR_OPENAI_API_KEY"
+  }
+}
+```
+
+Omit `credential` in an update to keep the current OpenAI Moderation credential. Provide a new key to switch from another inspection service. Set `external_guardrails` to `null` to disable inspection and remove its credential.
+
 ### Semantic Chat response caching
 
 An eligible semantic hit also fills the exact layer for the paraphrased request. Its copy expires at the source entry's original deadline. Requests with `Cache-Control: no-store` skip this write.

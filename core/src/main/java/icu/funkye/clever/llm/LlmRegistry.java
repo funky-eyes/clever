@@ -563,6 +563,8 @@ public interface LlmRegistry {
                 throw new IllegalArgumentException("Select a single Chat routing mode");
             if (ensemble != null && headroom != null)
                 throw new IllegalArgumentException("Headroom requires direct Chat routing.");
+            if (externalGuardrails != null && externalGuardrails.requiresCredential() && inspectorCredential == null)
+                throw new IllegalArgumentException("OpenAI Moderation requires a credential");
             LlmExternalChatInspector.validateCredential(inspectorCredential);
         }
 

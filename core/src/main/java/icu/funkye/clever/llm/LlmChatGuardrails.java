@@ -327,7 +327,8 @@ public final class LlmChatGuardrails {
             }
             spans = externalSpans(external, texts);
         } catch (LlmExternalChatInspector.Unavailable e) {
-            inspectionError(direction, config.mode());
+            if (config.failOpen() && e.failOpenAllowed()) emit(direction, config.mode(), Outcome.ERROR);
+            else inspectionError(direction, config.mode());
             return Match.OBSERVED;
         }
         boolean blocked = false;
