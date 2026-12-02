@@ -34,9 +34,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -59,8 +62,9 @@ class LlmChatPolicyHttpTest {
     void enforcesBeforeProviderAndCacheAndIsolatesCachedChatByCallerTeamAndRevision() throws Exception {
         var hits = new AtomicInteger();
         var received = new AtomicReference<JsonNode>();
+        var streamFinish = new AtomicReference<CountDownLatch>();
         var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        upstream.createContext(CHAT, exchange -> complete(exchange, hits, received));
+        upstream.createContext(CHAT, exchange -> complete(exchange, hits, received, streamFinish));
         upstream.start();
         var config = new HikariConfig();
         config.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
@@ -95,17 +99,18 @@ class LlmChatPolicyHttpTest {
             var enforce = new LlmChatGuardrails.Policy(ENFORCE, rules);
             updatePolicy(registry, model, 0, monitor);
             updatePolicy(registry, other, 0, null);
-            var auth = new AuthService(
-                    CleverConfig.fromSystem(),
-                    JWT,
-                    new JdbcApiTokenStore(db),
-                    identities,
-                    new SessionTokenService(new JdbcSessionTokenStore(db)));
+            var sessions = new SessionTokenService(new JdbcSessionTokenStore(db));
+            var auth = new AuthService(CleverConfig.fromSystem(), JWT, new JdbcApiTokenStore(db), identities, sessions);
+            long now = Instant.now().getEpochSecond();
+            String operator = sessions.issue(JWT, owner.id(), null, owner.version(), now, now + 3600)
+                    .token();
             var target = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-            try (var adapter = new OpenAiChatAdapter(
-                    transport, TIMEOUT, 65536, 65536, PlatformRuntimeMetrics.disabled(), new JdbcLlmUsageStore(db))) {
+            var usage = new JdbcLlmUsageStore(db);
+            try (var adapter =
+                    new OpenAiChatAdapter(transport, TIMEOUT, 65536, 65536, PlatformRuntimeMetrics.disabled(), usage)) {
                 var router = new Router();
                 new OpenAiApi(new LlmCallerAccess(auth, registry, target), adapter, 65536).register(router);
+                new LlmManagementApi(auth, registry, target, null).register(router, usage);
                 try (var gateway = new NettyHttp1TestServer(router)) {
                     var original = gateway.post(CHAT, first, prompt("hello"));
                     var equivalent = gateway.post(
@@ -165,14 +170,70 @@ class LlmChatPolicyHttpTest {
                             .isEqualTo("output-marker");
                     assertThat(hits).hasValue(11);
 
-                    var stream = gateway.post(
-                            CHAT,
-                            first,
-                            "{\"stream\":true," + prompt("needs-mask").substring(1));
+                    String streamRequest =
+                            "{\"stream\":true," + prompt("needs-mask").substring(1);
+                    var stream = gateway.post(CHAT, first, streamRequest);
                     assertThat(stream.statusCode()).isEqualTo(200);
                     assertThat(stream.body()).contains("[REDACTED]", "[DONE]").doesNotContain("output-", "marker");
                     assertThat(stream.headers().firstValue("x-clever-cache")).isEmpty();
                     assertThat(hits).hasValue(12);
+                    String summary = "/v1/request-explanations";
+                    assertThat(explanation(gateway, summary + lookup(stream), first)
+                                    .path("reason")
+                                    .asText())
+                            .isEqualTo("completed");
+
+                    updatePolicy(
+                            registry,
+                            model,
+                            2,
+                            new LlmChatGuardrails.Policy(
+                                    ENFORCE, List.of(new LlmChatGuardrails.Rule(OUTPUT, BLOCK, "output-marker"))));
+                    var release = new CountDownLatch(1);
+                    streamFinish.set(release);
+                    try {
+                        var blocked = gateway.postStream(CHAT, first, streamRequest, Map.of());
+                        try (var body = blocked.body()) {
+                            assertThat(blocked.statusCode()).isEqualTo(200);
+                            String request = lookup(blocked);
+                            String detail = "/teams/" + team + "/llm/usage/explain" + request;
+                            var pending = explanation(gateway, summary + request, first);
+                            assertThat(pending.path("reason").asText()).isEqualTo("stream_guardrail_pending");
+                            assertThat(pending.has("attempt_outcome")).isFalse();
+                            assertThat(explanation(gateway, detail, operator)
+                                            .path("reason")
+                                            .asText())
+                                    .isEqualTo("stream_guardrail_pending");
+                            release.countDown();
+                            assertThat(new String(body.readAllBytes(), StandardCharsets.UTF_8))
+                                    .contains("guardrail_blocked")
+                                    .doesNotContain("output-marker", "[DONE]");
+                            var caller = explanation(gateway, summary + request, first);
+                            assertThat(caller.path("reason").asText()).isEqualTo("guardrail_blocked");
+                            assertThat(caller.has("attempts")).isFalse();
+                            assertThat(caller.has("attempt_outcome")).isFalse();
+                            var recorded = explanation(gateway, detail, operator);
+                            long deadline = System.nanoTime() + TIMEOUT.toNanos();
+                            while ("pending"
+                                            .equals(recorded.path("attempts")
+                                                    .path(0)
+                                                    .path("outcome")
+                                                    .asText())
+                                    && System.nanoTime() < deadline) {
+                                Thread.sleep(Duration.ofMillis(10));
+                                recorded = explanation(gateway, detail, operator);
+                            }
+                            assertThat(recorded.path("reason").asText()).isEqualTo("guardrail_blocked");
+                            assertThat(recorded.path("attempts").size()).isOne();
+                            assertThat(recorded.path("attempts")
+                                            .path(0)
+                                            .path("outcome")
+                                            .asText())
+                                    .isEqualTo("success");
+                        }
+                    } finally {
+                        release.countDown();
+                    }
                 }
             }
         } finally {
@@ -219,6 +280,17 @@ class LlmChatPolicyHttpTest {
         return OpenAiChatJson.JSON.readTree(reply.body());
     }
 
+    private static String lookup(HttpResponse<?> response) {
+        return "?request_id="
+                + response.headers().firstValue("x-clever-request-id").orElseThrow();
+    }
+
+    private static JsonNode explanation(NettyHttp1TestServer gateway, String path, String bearer) throws Exception {
+        var response = gateway.get(path, bearer);
+        assertThat(response.headers().firstValue("cache-control")).contains("no-store");
+        return json(response, 200).path("explanation");
+    }
+
     private static String message(HttpResponse<String> reply) {
         return json(reply, 200)
                 .path("choices")
@@ -228,7 +300,11 @@ class LlmChatPolicyHttpTest {
                 .textValue();
     }
 
-    private static void complete(HttpExchange exchange, AtomicInteger hits, AtomicReference<JsonNode> received)
+    private static void complete(
+            HttpExchange exchange,
+            AtomicInteger hits,
+            AtomicReference<JsonNode> received,
+            AtomicReference<CountDownLatch> streamFinish)
             throws IOException {
         try (exchange) {
             hits.incrementAndGet();
@@ -242,6 +318,16 @@ class LlmChatPolicyHttpTest {
                         sse("{\"content\":\"marker\"}", "null"),
                         sse("{}", "\"stop\""),
                         "data: [DONE]\n\n")) {
+                    var finish = streamFinish.get();
+                    if (finish != null && part.equals("data: [DONE]\n\n")) {
+                        try {
+                            if (!finish.await(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS))
+                                throw new IOException("Timed out waiting to finish the fixture stream");
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            throw new IOException(interrupted);
+                        }
+                    }
                     exchange.getResponseBody().write(part.getBytes(StandardCharsets.UTF_8));
                     exchange.getResponseBody().flush();
                 }

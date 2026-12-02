@@ -1,5 +1,6 @@
 package icu.funkye.clever.llm;
 
+import icu.funkye.clever.llm.LlmUsageStore.GuardedStreamOutcome;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.GatewayStreamSink;
 import icu.funkye.clever.routing.RequestAbortSignal;
@@ -262,13 +263,15 @@ public final class LlmChatGuardrails {
                 ? Mode.ENFORCE
                 : Mode.MONITOR;
         if (response.streaming()) {
+            var explanation = effectiveMode == Mode.ENFORCE ? LlmRequestExplanation.observeGuardedStream() : null;
             return new Output(
                     GatewayResponse.stream(
                             response.status(),
                             response.headers(),
                             sink -> {
                                 if (effectiveMode == Mode.ENFORCE) {
-                                    enforceStream(response, sink, rules, localMode, external, structuredOutput);
+                                    enforceStream(
+                                            response, sink, rules, localMode, external, structuredOutput, explanation);
                                 } else {
                                     monitorStream(response, sink, rules, external);
                                 }
@@ -400,30 +403,34 @@ public final class LlmChatGuardrails {
             List<Rule> rules,
             Mode localMode,
             ExternalInspection external,
-            boolean structuredOutput)
+            boolean structuredOutput,
+            LlmRequestExplanation explanation)
             throws Exception {
         var held = new HeldStream(sink);
-        List<byte[]> ready;
+        GuardedStreamOutput output;
         try {
             response.stream().produce(held);
             if (!sink.isOpen()) return;
             if (!held.done) throw new InspectionException();
-            ready = inspectHeldStream(held, rules, localMode, external, structuredOutput);
+            output = inspectHeldStream(held, rules, localMode, external, structuredOutput);
         } catch (InspectionException | IOException | JacksonException e) {
             response.abortStream();
-            if (sink.isOpen()) {
-                emit(Direction.OUTPUT, Mode.ENFORCE, Outcome.ERROR);
-                sink.write(streamError(unavailable(Direction.OUTPUT)));
-            }
-            return;
+            if (!sink.isOpen()) return;
+            emit(Direction.OUTPUT, Mode.ENFORCE, Outcome.ERROR);
+            output = new GuardedStreamOutput(
+                    List.of(streamError(unavailable(Direction.OUTPUT))), GuardedStreamOutcome.UNAVAILABLE);
         }
-        for (var frame : ready) {
+        for (var frame : output.frames()) {
             if (!sink.isOpen()) return;
             sink.write(frame);
         }
+        // The provider attempt can finish before inspection or downstream delivery.
+        if (explanation != null) explanation.finishGuardedStream(output.outcome());
     }
 
-    private List<byte[]> inspectHeldStream(
+    private record GuardedStreamOutput(List<byte[]> frames, GuardedStreamOutcome outcome) {}
+
+    private GuardedStreamOutput inspectHeldStream(
             HeldStream held, List<Rule> rules, Mode localMode, ExternalInspection external, boolean structuredOutput) {
         try {
             var fields = held.fields(structuredOutput);
@@ -433,11 +440,15 @@ public final class LlmChatGuardrails {
                 fields = held.fields(structuredOutput);
             }
             var remote = inspectExternal(Direction.OUTPUT, external, fields);
-            return local == Match.REDACTED || remote == Match.REDACTED
+            var frames = local == Match.REDACTED || remote == Match.REDACTED
                     ? held.encode()
                     : held.frames.stream().map(Frame::bytes).toList();
+            return new GuardedStreamOutput(frames, GuardedStreamOutcome.COMPLETED);
         } catch (OpenAiApi.Failure failure) {
-            return List.of(streamError(failure));
+            var outcome = "guardrail_blocked".equals(failure.code)
+                    ? GuardedStreamOutcome.BLOCKED
+                    : GuardedStreamOutcome.UNAVAILABLE;
+            return new GuardedStreamOutput(List.of(streamError(failure)), outcome);
         }
     }
 

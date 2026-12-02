@@ -191,10 +191,10 @@ public final class OpenAiApi {
     private GatewayHandler correlated(GatewayHandler handler, String protocolHeader) {
         return request -> {
             String requestId = UUID.randomUUID().toString();
-            var trace = new LlmRequestExplanation(requestId);
+            var trace = new LlmRequestExplanation(requestId, adapter.usageStore());
             var context = LlmRequestExplanation.bind(ScopedValue.where(REQUEST_ID, requestId), trace);
             GatewayResponse response = context.call(() -> handler.handle(request));
-            trace.save(adapter.usageStore(), response);
+            trace.save(response);
             var headers = new HashMap<>(response.headers());
             headers.keySet()
                     .removeIf(

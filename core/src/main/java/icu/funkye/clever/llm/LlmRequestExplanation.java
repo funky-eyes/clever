@@ -11,22 +11,25 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Predicate;
 
-/** Bounded request-local routing observations, written once when the response headers are known. */
+/** Bounded routing observations and the result of any enforced output stream. */
 final class LlmRequestExplanation {
     private static final org.slf4j.Logger LOG = LoggerFactory.getLogger(LlmRequestExplanation.class);
     private static final int MAX_SKIPS = 12;
     private static final ScopedValue<LlmRequestExplanation> CURRENT = ScopedValue.newInstance();
 
     private final String requestId;
+    private final LlmUsageStore store;
     private final List<LlmUsageStore.RouteSkip> skips = new ArrayList<>();
     private final List<LlmUsageStore.RouteAttemptFailure> attemptFailures = new ArrayList<>();
     private LlmUsageStore.ExplanationOwner owner;
     private String alias;
     private String strategy;
     private String reason;
+    private boolean guardedStream;
 
-    LlmRequestExplanation(String requestId) {
+    LlmRequestExplanation(String requestId, LlmUsageStore store) {
         this.requestId = requestId;
+        this.store = store;
     }
 
     static ScopedValue.Carrier bind(ScopedValue.Carrier carrier, LlmRequestExplanation explanation) {
@@ -35,6 +38,13 @@ final class LlmRequestExplanation {
 
     static LlmRequestExplanation current() {
         return CURRENT.get();
+    }
+
+    static LlmRequestExplanation observeGuardedStream() {
+        if (!CURRENT.isBound()) return null;
+        var explanation = current();
+        explanation.guardedStream = true;
+        return explanation;
     }
 
     void caller(AuthService.ApiCaller caller) {
@@ -101,19 +111,15 @@ final class LlmRequestExplanation {
         routes.subList(from, routes.size()).forEach(route -> skip(route, code));
     }
 
-    void save(LlmUsageStore store, GatewayResponse response) {
+    void save(GatewayResponse response) {
         if (store == null || owner == null) return;
         var cache = response.headers().get("x-clever-cache");
-        String statusReason =
-                switch (response.status()) {
-                    case 200 ->
-                        "hit".equals(cache)
-                                ? "cache_hit"
-                                : "semantic-hit".equals(cache)
-                                        ? "semantic_cache_hit"
-                                        : response.streaming() ? "stream_opened" : "completed";
-                    default -> reason == null ? "other_error" : reason;
-                };
+        String statusReason;
+        if (response.status() != 200) statusReason = reason == null ? "other_error" : reason;
+        else if (response.streaming() && guardedStream) statusReason = LlmUsageStore.GUARDED_STREAM_PENDING;
+        else if ("hit".equals(cache)) statusReason = "cache_hit";
+        else if ("semantic-hit".equals(cache)) statusReason = "semantic_cache_hit";
+        else statusReason = response.streaming() ? "stream_opened" : "completed";
         try {
             store.saveExplanation(
                     requestId,
@@ -122,6 +128,15 @@ final class LlmRequestExplanation {
                             alias, strategy, response.status(), statusReason, skips, attemptFailures));
         } catch (SQLException | RuntimeException e) {
             LOG.warn("LLM routing explanation could not be stored");
+        }
+    }
+
+    void finishGuardedStream(LlmUsageStore.GuardedStreamOutcome outcome) {
+        if (store == null || owner == null) return;
+        try {
+            store.finishGuardedStreamExplanation(owner.scope(), requestId, outcome);
+        } catch (SQLException | RuntimeException e) {
+            LOG.warn("LLM guarded stream explanation could not be completed");
         }
     }
 }
