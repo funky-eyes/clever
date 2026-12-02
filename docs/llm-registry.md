@@ -1059,15 +1059,24 @@ A hit carries `x-clever-cache: hit`, a fresh completion ID and timestamp, and it
 
 ### Share response cache entries through Redis
 
-Set `"cache_backend":"redis"` on the versioned Chat policy to share exact entries across instances. Omit `cache_backend` to preserve the saved selection, or set it to `memory` to use the local cache. Each entry keeps the existing team, caller, alias, model, provider and policy partitions. A Redis policy also shares semantic entries when it has a semantic cache configuration and the Redis Query Engine is available.
+Set `"cache_backend":"redis"` on the versioned Chat policy to share exact entries across instances. Omit `cache_backend` to preserve the saved selection, or set it to `memory` to use the local cache. Each entry keeps the existing team, caller, alias, model, provider and policy partitions. A Redis policy on a standalone endpoint also shares semantic entries when it has a semantic cache configuration and the Redis Query Engine is available.
 
 Give participating instances the same `CLEVER_LLM_REDIS_CACHE_URL` and `CLEVER_LLM_REDIS_CACHE_NAMESPACE`. Use a separate namespace for an independent deployment. The URL accepts a standalone Redis host, optional port, and optional database number. Use `rediss://` for TLS with certificate and hostname verification against the runtime trust store. Set `CLEVER_LLM_REDIS_CACHE_USER` and `CLEVER_LLM_REDIS_CACHE_PASSWORD` separately for Redis ACL authentication. With password-only authentication, omit the user to use the Redis default user.
 
-A configured Redis cache reports `x-clever-cache: miss` after a response is stored. When the policy selects Redis and the instance has no working cache connection, requests use the provider directly. Redis manages expiry and eviction for these entries. `Cache-Control` controls and the per-caller authorization checks still apply to shared entries. The shared backend supports a standalone Redis endpoint. [AISIX response caching](https://docs.api7.ai/ai-gateway/traffic-controls/caching)
+A configured Redis cache reports `x-clever-cache: miss` after a response is stored. When the policy selects Redis and the instance has no working cache connection, requests use the provider directly. Redis manages expiry and eviction for these entries. `Cache-Control` controls and the per-caller authorization checks still apply to shared entries. The shared backend accepts a standalone Redis endpoint or a Redis Sentinel topology. [AISIX response caching](https://docs.api7.ai/ai-gateway/traffic-controls/caching)
 
 For shared semantic caching, use a standalone Redis 8 deployment with its Search module loaded. The Redis credential also needs permission to use the versioned `clever:llm-vector:v1:<namespace>` index and its document keys. The gateway uses `FT.INFO`, `FT.CREATE`, `FT.SEARCH`, `HSET`, `PEXPIRETIME`, `PEXPIREAT`, `MULTI`, `EXEC`, `WATCH` and `UNWATCH`. If the index is unavailable, the policy continues sharing exact entries and skips the embedding lookup.
 
 Each namespace uses one cosine index with up to 1,024 document slots and 32 slots per semantic partition. Redis stores up to 12 MiB of raw vector coordinates per namespace, plus the index and Redis metadata. Slot collisions can evict a candidate. Each document expires at the corresponding exact reply's deadline. A semantic match is served only while that exact reply is still available. When writes are allowed, the gateway can reuse that reply for an exact match on the new request until the original expiry. [Redis vector search](https://redis.io/docs/latest/develop/ai/search-and-query/vectors/)
+
+### Use Redis Sentinel for shared exact caching
+
+Set `CLEVER_LLM_REDIS_CACHE_SENTINELS` to one to five comma-separated `rediss://host[:port]` addresses and `CLEVER_LLM_REDIS_CACHE_SENTINEL_MASTER` to their monitored primary name. The default Sentinel port is 26379. Leave the standalone `CLEVER_LLM_REDIS_CACHE_URL` unset. Use the same namespace and independent primary and Sentinel credentials on participating replicas:
+
+- Set the Redis primary's `CLEVER_LLM_REDIS_CACHE_USER` and `CLEVER_LLM_REDIS_CACHE_PASSWORD`. Its ACL needs `ROLE`, `GETRANGE`, and `SET` for the exact cache keys, plus permission for any connection handshake commands.
+- Set the discovery credential's `CLEVER_LLM_REDIS_CACHE_SENTINEL_USER` and `CLEVER_LLM_REDIS_CACHE_SENTINEL_PASSWORD`. Its ACL needs `SENTINEL GET-MASTER-ADDR-BY-NAME` and `SUBSCRIBE` on `+switch-master`, plus permission for any connection handshake commands.
+
+For password-only authentication, omit the corresponding username to use that service's default user. Both discovery and data connections use TLS and the runtime trust store. The Redis primary's certificate must match the host or IP Sentinel announces, including after failover. The cache uses Redis database 0 in this topology. During discovery or failover, a missing Redis result uses the normal provider path. Recently written cache entries can be lost if Redis has not replicated them before promotion. Sentinel policies use exact matching, and Redis Search is available on standalone deployments. [Redis Sentinel](https://redis.io/docs/latest/operate/oss_and_stack/management/sentinel/)
 
 ### External content safety with Presidio
 

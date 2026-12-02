@@ -126,7 +126,7 @@ public final class OpenAiApi {
             ApacheRemoteMediaClient remoteMedia) {
         this.chatCache = new LlmExactChatCache(redis);
         this.remoteMedia = remoteMedia;
-        this.sharedSemantic = redis == null ? null : new LlmRedisSemanticCache(redis);
+        this.sharedSemantic = redis == null || redis.client() == null ? null : new LlmRedisSemanticCache(redis);
         this.callers = callers;
         this.guardrails = guardrails;
         this.headroom = adapter.headroom(callers.targetPolicy());
