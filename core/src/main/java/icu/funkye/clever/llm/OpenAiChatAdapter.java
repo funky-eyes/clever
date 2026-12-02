@@ -202,8 +202,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 input.stream(),
                 deadline,
                 anthropic);
-        var usage = begin(key, credential, model, input.stream());
         if (MEDIA_USAGE.isBound()) MEDIA_USAGE.get().recheck.run();
+        var usage = begin(key, credential, model, input.stream());
         verifyResponsesFiles(beforeSend, usage, abort);
         return completeResponsesFromChat(input, chat, model, request, abort, deadline, anthropic, false, usage);
     }
