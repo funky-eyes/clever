@@ -1,5 +1,6 @@
 package icu.funkye.clever.llm;
 
+import com.sun.net.httpserver.HttpServer;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.audit.AuditTrailService;
@@ -9,6 +10,7 @@ import icu.funkye.clever.auth.LlmOidcCallers;
 import icu.funkye.clever.auth.LocalJwtService;
 import icu.funkye.clever.auth.SessionTokenService;
 import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
@@ -20,8 +22,10 @@ import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
 import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
 import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.upstream.ApacheLlmTransport;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -32,13 +36,16 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -351,6 +358,150 @@ class LlmProviderAccountStoreContractTest {
         assertThat(status.getLast().attempts24h()).isEqualTo(2);
         assertThat(status.getLast().inputTokens24h()).isEqualByComparingTo("5");
         assertThat(status.getLast().outputTokens24h()).isEqualByComparingTo("3");
+    }
+
+    @Test
+    void nativeAnthropicMessagesFailOverAndAttributeBothAccounts() throws Exception {
+        String success =
+                """
+                {"id":"msg_1","type":"message","role":"assistant","model":"native-model",
+                 "content":[{"type":"text","text":"completed"}],"stop_reason":"end_turn",
+                 "usage":{"input_tokens":5,"output_tokens":3}}
+                """;
+        var received = new CopyOnWriteArrayList<String>();
+        var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext("/v1/messages", exchange -> {
+            try (exchange) {
+                var key = exchange.getRequestHeaders().getFirst("x-api-key");
+                received.add(key);
+                var request = OpenAiChatJson.JSON.readTree(exchange.getRequestBody());
+                if (!"native-model".equals(request.path("model").textValue())
+                        || !AnthropicMessages.VERSION.equals(
+                                exchange.getRequestHeaders().getFirst("anthropic-version"))) {
+                    exchange.sendResponseHeaders(400, -1);
+                } else if (PRIMARY.equals(key)) {
+                    exchange.getResponseHeaders().set("Retry-After", "60");
+                    exchange.sendResponseHeaders(429, -1);
+                } else if (SECONDARY.equals(key)) {
+                    var bytes = success.getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, bytes.length);
+                    exchange.getResponseBody().write(bytes);
+                } else {
+                    exchange.sendResponseHeaders(401, -1);
+                }
+            }
+        });
+        upstream.start();
+        var pool = config(memoryUrl(), "sa", "");
+        var timeout = Duration.ofSeconds(5);
+        try (var db = new HikariDataSource(pool);
+                var peer = new HikariDataSource(pool);
+                var transport = new ApacheLlmTransport(1, timeout);
+                var adapter = new OpenAiChatAdapter(
+                        transport,
+                        timeout,
+                        4096,
+                        4096,
+                        PlatformRuntimeMetrics.disabled(),
+                        new JdbcLlmUsageStore(peer))) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var cipher = cipher();
+            var registry = new JdbcLlmRegistry(db, cipher);
+            var accounts = new JdbcLlmProviderAccountStore(db, cipher);
+            var identities = new JdbcIdentityStore(db);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("native-owner", null, null, "hash", false, List.of());
+            String team = identities
+                    .createTeam("native-team", "", owner.id(), List.of())
+                    .id();
+            String provider = id(), model = id();
+            String endpoint = "http://127.0.0.1:" + upstream.getAddress().getPort() + "/v1";
+            registry.createProvider(
+                    new LlmRegistry.Provider(
+                            provider, LlmRegistry.PLATFORM, "native", endpoint, "anthropic", true, true, 0),
+                    PRIMARY);
+            registry.createModel(new LlmRegistry.Model(
+                    model, LlmRegistry.PLATFORM, "native-alias", provider, "native-model", true, 0));
+            registry.grantModel(model, team);
+            var granted = registry.models(team, "", 10).getFirst();
+            String secondary = accounts.replaceSecondary(provider, 0, 0, true, true, SECONDARY)
+                    .accounts()
+                    .getLast()
+                    .id();
+            long now = Instant.now().getEpochSecond();
+            var token = new ApiTokenRecord(
+                    id(), owner.id(), "native", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
+            registry.issue(token, Set.of(granted.id()));
+            var jwt = new LocalJwtService(Optional.of("test-only-anthropic-account-signing-key"));
+            String bearer = jwt.issueApiToken(token);
+
+            var routers = new ArrayList<Router>();
+            for (var source : List.of(db, peer)) {
+                var reader = new JdbcLlmRegistry(source, cipher);
+                var auth = new AuthService(
+                        CleverConfig.fromSystem(),
+                        jwt,
+                        new JdbcApiTokenStore(source),
+                        new JdbcIdentityStore(source),
+                        new SessionTokenService(new JdbcSessionTokenStore(source)));
+                var access = new LlmCallerAccess(
+                        auth,
+                        reader,
+                        new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
+                        LlmOidcCallers.disabled(),
+                        reader,
+                        new JdbcLlmProviderAccountStore(source, cipher));
+                var router = new Router();
+                new OpenAiApi(access, adapter, 4096).register(router);
+                routers.add(router);
+            }
+
+            var first = nativeMessage(routers.getFirst(), bearer);
+            assertThat(received).containsExactly(PRIMARY, SECONDARY);
+            var peerView = new JdbcLlmProviderAccountStore(peer, cipher)
+                    .settings(provider)
+                    .accounts();
+            var primary = peerView.getFirst();
+            assertThat(primary.lastReason()).isEqualTo("rate_limited");
+            assertThat(primary.cooldownUntilMillis()).isGreaterThan(primary.lastRateLimitAtMillis());
+            assertThat(peerView.getLast().outputTokens24h()).isEqualByComparingTo("3");
+
+            var second = nativeMessage(routers.getLast(), bearer);
+            assertThat(received).containsExactly(PRIMARY, SECONDARY, SECONDARY);
+            var usage = new JdbcLlmUsageStore(peer);
+            assertThat(usage.diagnostics(team, first.headers().get("x-clever-request-id")))
+                    .extracting(LlmUsageStore.Attempt::accountId)
+                    .containsExactly(provider, secondary);
+            assertThat(usage.diagnostics(team, second.headers().get("x-clever-request-id")))
+                    .extracting(LlmUsageStore.Attempt::accountId)
+                    .containsExactly(secondary);
+        } finally {
+            upstream.stop(0);
+        }
+    }
+
+    private static GatewayResponse nativeMessage(Router router, String bearer) throws Exception {
+        String path = "/v1/messages";
+        var request = new GatewayRequest(
+                "POST",
+                path,
+                null,
+                Map.of(
+                        "authorization", List.of("Bearer " + bearer),
+                        "content-type", List.of("application/json"),
+                        "anthropic-version", List.of(AnthropicMessages.VERSION)),
+                """
+                {"model":"native-alias","max_tokens":12,"messages":[{"role":"user","content":"question"}]}
+                """
+                        .getBytes(StandardCharsets.UTF_8),
+                new InetSocketAddress("127.0.0.1", 1234));
+        var response = router.lookup("POST", path).handler().handle(request);
+        var body = OpenAiChatJson.JSON.readTree(response.body());
+        assertThat(response.status()).as(body.toString()).isEqualTo(200);
+        assertThat(body.path("model").textValue()).isEqualTo("native-alias");
+        assertThat(body.path("content").path(0).path("text").textValue()).isEqualTo("completed");
+        return response;
     }
 
     @Test
