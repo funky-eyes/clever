@@ -7,10 +7,12 @@ import icu.funkye.clever.auth.LlmOidcCallers;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 
+import java.net.InetAddress;
 import java.net.URI;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** Shared data-plane authorization for model discovery and each outbound LLM attempt. */
 public final class LlmCallerAccess {
@@ -20,6 +22,7 @@ public final class LlmCallerAccess {
     private final LlmProviderAccountStore providerAccounts;
     private final LlmOidcCallers oidcCallers;
     private final UpstreamTargetPolicy targets;
+    private final LlmClientIp sourceIp;
 
     public LlmCallerAccess(AuthService auth, LlmCallerStore store, UpstreamTargetPolicy targets) {
         this(auth, store, targets, LlmOidcCallers.disabled());
@@ -46,12 +49,35 @@ public final class LlmCallerAccess {
             LlmOidcCallers oidcCallers,
             LlmRegistry registry,
             LlmProviderAccountStore providerAccounts) {
+        this(auth, store, targets, oidcCallers, registry, providerAccounts, LlmClientIp.DIRECT);
+    }
+
+    public static LlmCallerAccess fromSystem(
+            AuthService auth,
+            LlmCallerStore store,
+            UpstreamTargetPolicy targets,
+            LlmOidcCallers oidcCallers,
+            LlmRegistry registry,
+            LlmProviderAccountStore providerAccounts) {
+        return new LlmCallerAccess(
+                auth, store, targets, oidcCallers, registry, providerAccounts, LlmClientIp.fromSystem());
+    }
+
+    LlmCallerAccess(
+            AuthService auth,
+            LlmCallerStore store,
+            UpstreamTargetPolicy targets,
+            LlmOidcCallers oidcCallers,
+            LlmRegistry registry,
+            LlmProviderAccountStore providerAccounts,
+            LlmClientIp sourceIp) {
         this.auth = auth;
         this.providerAccounts = providerAccounts;
         this.oidcCallers = oidcCallers;
         this.store = store;
         this.registry = registry;
         this.targets = targets;
+        this.sourceIp = sourceIp;
     }
 
     UpstreamTargetPolicy targetPolicy() {
@@ -62,30 +88,70 @@ public final class LlmCallerAccess {
         return discover(verify(request));
     }
 
-    List<LlmCallerStore.Alias> discover(AuthService.ApiCaller caller) throws AuthenticationException, SQLException {
+    List<LlmCallerStore.Alias> discover(Caller caller) throws AuthenticationException, SQLException {
         var record = caller.current();
         return store.discover(record.jti(), team(record));
     }
 
-    AuthService.ApiCaller verify(GatewayRequest request) throws AuthenticationException {
-        return oidcCallers.verify(request, auth);
+    Caller verify(GatewayRequest request) throws AuthenticationException {
+        return new Caller(oidcCallers.verify(request, auth), sourceIp.resolve(request));
+    }
+
+    List<LlmCallerStore.Alias> reachableModels(Caller caller) throws AuthenticationException, SQLException {
+        return discover(caller).stream()
+                .filter(alias -> alias.networks().allows(caller.address()))
+                .toList();
+    }
+
+    record Caller(AuthService.ApiCaller identity, InetAddress address) {
+        String credentialId() {
+            return identity.credentialId();
+        }
+
+        Set<String> teams() {
+            return identity.teams();
+        }
+
+        String cacheIdentity() {
+            return identity.cacheIdentity();
+        }
+
+        String localTokenOwner() {
+            return identity.localTokenOwner();
+        }
+
+        ApiTokenRecord current() throws AuthenticationException {
+            return identity.current();
+        }
     }
 
     public <T> T invoke(GatewayRequest request, String alias, Dispatch<T> transport) throws Exception {
         return invoke(verify(request), alias, transport);
     }
 
-    <T> T invoke(AuthService.ApiCaller caller, String alias, Dispatch<T> transport) throws Exception {
+    <T> T invoke(Caller caller, String alias, Dispatch<T> transport) throws Exception {
         return dispatch(caller, candidates(caller, alias).getFirst(), transport);
     }
 
-    List<LlmRegistry.Route> candidates(AuthService.ApiCaller caller, String alias) throws Exception {
+    List<LlmRegistry.Route> candidates(Caller caller, String alias) throws Exception {
         var routes = store.candidates(caller.credentialId(), singleTeam(caller.teams()), alias);
         if (routes.isEmpty()) {
             caller.current();
             throw new Denied();
         }
-        return routes;
+        var allowed = routes.stream()
+                .filter(route -> route.networks().allows(caller.address()))
+                .toList();
+        if (allowed.isEmpty()) {
+            caller.current();
+            throw new IpRestricted();
+        }
+        return allowed;
+    }
+
+    LlmCallerStore.PassthroughMount passthroughMount(Caller caller, String host, String path)
+            throws AuthenticationException, SQLException {
+        return store.passthroughMount(team(caller.current()), host, path).orElse(null);
     }
 
     LlmRegistry.ChatPolicy chatPolicy(LlmRegistry.Route route) throws SQLException {
@@ -94,23 +160,49 @@ public final class LlmCallerAccess {
                 : registry.chatPolicy(route.teamId(), route.modelId());
     }
 
-    LlmRegistry.Route semanticEmbeddingRoute(AuthService.ApiCaller caller, String team, String modelId)
+    LlmRegistry.Route semanticEmbeddingRoute(Caller caller, String team, String modelId) throws Exception {
+        return semanticAuxiliaryRoute(
+                caller, team, modelId, LlmRegistry.Capability.EMBEDDINGS, route -> "openai".equals(route.adapter()));
+    }
+
+    LlmRegistry.Route semanticClassifierRoute(Caller caller, String team, LlmNativeClassifier.Settings input)
+            throws Exception {
+        return semanticAuxiliaryRoute(
+                caller,
+                team,
+                input.modelId(),
+                LlmRegistry.Capability.SEMANTIC_CLASSIFIER,
+                route -> input.backend().adapter.equals(route.adapter())
+                        && LlmNativeClassifier.supportsModel(route.adapter(), route.providerModel()));
+    }
+
+    private LlmRegistry.Route semanticAuxiliaryRoute(
+            Caller caller,
+            String team,
+            String modelId,
+            LlmRegistry.Capability capability,
+            java.util.function.Predicate<LlmRegistry.Route> allowed)
             throws Exception {
         if (registry == null || !team.equals(singleTeam(caller.teams()))) return null;
-        var embedding = registry.model(team, modelId).orElse(null);
-        if (embedding == null
-                || !team.equals(embedding.teamId())
-                || !modelId.equals(embedding.id())
-                || !embedding.enabled()
-                || embedding.capability() != LlmRegistry.Capability.EMBEDDINGS) return null;
-        return candidates(caller, embedding.name()).stream()
-                .filter(route -> modelId.equals(route.modelId())
-                        && route.capability() == LlmRegistry.Capability.EMBEDDINGS
-                        && route.priority() == 0
-                        && "openai".equals(route.adapter())
-                        && (route.health() == null || !route.health().phase().blocked()))
-                .findFirst()
-                .orElse(null);
+        var model = registry.model(team, modelId).orElse(null);
+        if (model == null
+                || !team.equals(model.teamId())
+                || !modelId.equals(model.id())
+                || !model.enabled()
+                || model.capability() != capability) return null;
+        try {
+            return candidates(caller, model.name()).stream()
+                    .filter(route -> modelId.equals(route.modelId())
+                            && route.capability() == capability
+                            && route.priority() == 0
+                            && (route.health() == null
+                                    || !route.health().phase().blocked()))
+                    .filter(allowed)
+                    .findFirst()
+                    .orElse(null);
+        } catch (IpRestricted restricted) {
+            return null;
+        }
     }
 
     Map<String, LlmRoutingSignal> routingSignals(
@@ -122,7 +214,7 @@ public final class LlmCallerAccess {
         return store.healthStore();
     }
 
-    <T> T dispatch(AuthService.ApiCaller caller, LlmRegistry.Route route, Dispatch<T> transport) throws Exception {
+    <T> T dispatch(Caller caller, LlmRegistry.Route route, Dispatch<T> transport) throws Exception {
         String id = caller.credentialId();
         return store.dispatchGranted(
                 id,
@@ -131,7 +223,10 @@ public final class LlmCallerAccess {
                 caller.localTokenOwner(),
                 targets,
                 () -> recheck(caller, route),
-                (model, adapter, uri, key) -> transport.send(id, model, adapter, uri, key));
+                (model, adapter, uri, key) -> {
+                    requireSource(caller, model.networks());
+                    return transport.send(id, model, adapter, uri, key);
+                });
     }
 
     LlmProviderAccountStore.Plan providerAccounts(LlmRegistry.Route route) throws SQLException {
@@ -141,10 +236,7 @@ public final class LlmCallerAccess {
     }
 
     <T> T dispatchAccount(
-            AuthService.ApiCaller caller,
-            LlmRegistry.Route route,
-            LlmProviderAccountStore.Selection account,
-            Dispatch<T> transport)
+            Caller caller, LlmRegistry.Route route, LlmProviderAccountStore.Selection account, Dispatch<T> transport)
             throws Exception {
         if (account == null) return dispatch(caller, route, transport);
         String id = caller.credentialId();
@@ -155,8 +247,11 @@ public final class LlmCallerAccess {
                 caller.localTokenOwner(),
                 targets,
                 () -> recheck(caller, route),
-                (model, adapter, uri, secret) -> LlmProviderThrottle.inspectOpenAi(
-                        adapter, () -> transport.send(id, model, adapter, uri, secret)));
+                (model, adapter, uri, secret) -> {
+                    requireSource(caller, model.networks());
+                    return LlmProviderThrottle.inspectOpenAi(
+                            adapter, () -> transport.send(id, model, adapter, uri, secret));
+                });
     }
 
     void accountLimited(
@@ -170,8 +265,13 @@ public final class LlmCallerAccess {
         providerAccounts.limited(route, account, cooldown, failure.quotaExhausted ? "quota_exhausted" : "rate_limited");
     }
 
-    void recheck(AuthService.ApiCaller caller, LlmRegistry.Route route) throws AuthenticationException {
+    void recheck(Caller caller, LlmRegistry.Route route) throws AuthenticationException {
         if (!route.teamId().equals(team(caller.current()))) throw new Denied();
+        requireSource(caller, route.networks());
+    }
+
+    private static void requireSource(Caller caller, LlmModelNetworks networks) {
+        if (!networks.allows(caller.address())) throw new IpRestricted();
     }
 
     static String team(ApiTokenRecord token) {
@@ -192,9 +292,11 @@ public final class LlmCallerAccess {
                 throws Exception;
     }
 
-    public static final class Denied extends RuntimeException {
+    public static class Denied extends RuntimeException {
         public Denied() {
             super("Model access denied");
         }
     }
+
+    static final class IpRestricted extends Denied {}
 }

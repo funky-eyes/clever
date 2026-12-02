@@ -21,7 +21,36 @@ public record GatewayRequest(
         SocketAddress remoteAddress,
         Map<String, String> pathParams,
         Principal principal,
-        RequestAbortSignal requestAborted) {
+        RequestAbortSignal requestAborted,
+        String rawPath,
+        List<String> transportForwardedFor,
+        List<String> transportHosts) {
+
+    public GatewayRequest(
+            String method,
+            String path,
+            String query,
+            Map<String, List<String>> headers,
+            byte[] body,
+            SocketAddress remoteAddress,
+            Map<String, String> pathParams,
+            Principal principal,
+            RequestAbortSignal requestAborted,
+            String rawPath) {
+        this(
+                method,
+                path,
+                query,
+                headers,
+                body,
+                remoteAddress,
+                pathParams,
+                principal,
+                requestAborted,
+                rawPath,
+                null,
+                null);
+    }
 
     public GatewayRequest(
             String method,
@@ -56,6 +85,31 @@ public record GatewayRequest(
         this(method, path, query, headers, body, remoteAddress, pathParams, principal, RequestAbortSignal.NONE);
     }
 
+    public GatewayRequest(
+            String method,
+            String path,
+            String query,
+            Map<String, List<String>> headers,
+            byte[] body,
+            SocketAddress remoteAddress,
+            Map<String, String> pathParams,
+            Principal principal,
+            RequestAbortSignal requestAborted) {
+        this(
+                method,
+                path,
+                query,
+                headers,
+                body,
+                remoteAddress,
+                pathParams,
+                principal,
+                requestAborted,
+                path,
+                null,
+                null);
+    }
+
     public GatewayRequest {
         // Different-cased spellings of one HTTP field name are still the same field.
         // Never overwrite an earlier spelling: doing so hides duplicate Authorization,
@@ -67,6 +121,12 @@ public record GatewayRequest(
         Map<String, List<String>> copiedHeaders = new LinkedHashMap<>();
         combinedHeaders.forEach((name, values) -> copiedHeaders.put(name, List.copyOf(values)));
         headers = Collections.unmodifiableMap(copiedHeaders);
+        // Header transforms must not change the transport values used for source authorization.
+        transportForwardedFor = transportForwardedFor == null
+                ? headers.getOrDefault("x-forwarded-for", List.of())
+                : List.copyOf(transportForwardedFor);
+        transportHosts = transportHosts == null ? headers.getOrDefault("host", List.of()) : List.copyOf(transportHosts);
+        rawPath = rawPath == null ? path : rawPath;
         body = body.clone();
         pathParams = Map.copyOf(pathParams);
         principal = principal == null ? Principal.anonymous() : principal;
@@ -74,16 +134,51 @@ public record GatewayRequest(
     }
 
     public GatewayRequest withPathParams(Map<String, String> params) {
-        return new GatewayRequest(method, path, query, headers, body, remoteAddress, params, principal, requestAborted);
+        return new GatewayRequest(
+                method,
+                path,
+                query,
+                headers,
+                body,
+                remoteAddress,
+                params,
+                principal,
+                requestAborted,
+                rawPath,
+                transportForwardedFor,
+                transportHosts);
     }
 
     public GatewayRequest withPrincipal(Principal value) {
-        return new GatewayRequest(method, path, query, headers, body, remoteAddress, pathParams, value, requestAborted);
+        return new GatewayRequest(
+                method,
+                path,
+                query,
+                headers,
+                body,
+                remoteAddress,
+                pathParams,
+                value,
+                requestAborted,
+                rawPath,
+                transportForwardedFor,
+                transportHosts);
     }
 
     public GatewayRequest withHeaders(Map<String, List<String>> value) {
         return new GatewayRequest(
-                method, path, query, value, body, remoteAddress, pathParams, principal, requestAborted);
+                method,
+                path,
+                query,
+                value,
+                body,
+                remoteAddress,
+                pathParams,
+                principal,
+                requestAborted,
+                rawPath,
+                transportForwardedFor,
+                transportHosts);
     }
 
     public String header(String name) {

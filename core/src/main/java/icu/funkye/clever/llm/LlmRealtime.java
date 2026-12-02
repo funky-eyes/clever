@@ -1,6 +1,5 @@
 package icu.funkye.clever.llm;
 
-import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.AuthenticationStoreUnavailableException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
@@ -206,7 +205,7 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
     private RealtimeSession start(
             GatewayRequest request,
             Peer client,
-            AuthService.ApiCaller caller,
+            LlmCallerAccess.Caller caller,
             LlmRegistry.Route route,
             String credential,
             LlmRegistry.Model model,
@@ -332,7 +331,7 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
     }
 
     private final class RealtimeSession implements Session, LlmRealtimeSocket.Listener {
-        private final AuthService.ApiCaller caller;
+        private final LlmCallerAccess.Caller caller;
         private final LlmRegistry.Route route;
         private final LlmRegistry.Model model;
         private final URI base;
@@ -351,7 +350,7 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
         private volatile ScheduledFuture<?> watchdog;
 
         RealtimeSession(
-                AuthService.ApiCaller caller,
+                LlmCallerAccess.Caller caller,
                 LlmRegistry.Route route,
                 LlmRegistry.Model model,
                 URI base,

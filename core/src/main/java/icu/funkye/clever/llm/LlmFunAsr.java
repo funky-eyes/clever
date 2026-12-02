@@ -1,6 +1,5 @@
 package icu.funkye.clever.llm;
 
-import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.AuthenticationStoreUnavailableException;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
@@ -294,7 +293,7 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
                 return cancelled;
             }
         };
-        private AuthService.ApiCaller caller;
+        private LlmCallerAccess.Caller caller;
         private LlmRegistry.Route route;
         private LlmUsageAttempt attempt;
         private Binding binding;

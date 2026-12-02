@@ -15,7 +15,7 @@ record AnthropicRequestOptions(String beta, boolean betaQuery) {
     static final AnthropicRequestOptions STABLE = new AnthropicRequestOptions(null, false);
     static final Set<String> BETA_FIELDS = Set.of("thinking", "context_management", "output_config");
     private static final Pattern BETA_VALUE = Pattern.compile("[ \\t]*[A-Za-z0-9][A-Za-z0-9._-]{0,127}[ \\t]*");
-    private static final Set<String> EFFORT = Set.of("low", "medium", "high", "xhigh", "max");
+    static final Set<String> EFFORT = Set.of("low", "medium", "high", "xhigh", "max");
 
     static AnthropicRequestOptions read(GatewayRequest request) {
         var versions = request.headerValues("anthropic-version");

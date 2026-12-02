@@ -7,6 +7,12 @@ import { upstreamModelHelp } from '../llm-provider-help';
 
 const strategies = ['failover', 'round_robin', 'consistent_hash', 'least_cost', 'least_latency', 'least_busy'] as const;
 type Strategy = typeof strategies[number];
+const responsesSurfaces = {
+  auto: 'llmResponsesSurfaceAuto', native: 'llmResponsesSurfaceNative', bridge: 'llmResponsesSurfaceBridge',
+} as const;
+type ResponsesSurface = keyof typeof responsesSurfaces;
+const validResponsesSurface = (value: unknown): value is ResponsesSurface =>
+  typeof value === 'string' && Object.hasOwn(responsesSurfaces, value);
 type Target = {
   provider_id: string;
   provider_model: string;
@@ -15,6 +21,7 @@ type Target = {
   tags?: string[];
   timeout_ms?: number;
   stream_timeout_ms?: number;
+  responses_surface?: ResponsesSurface;
 };
 type RetryPolicy = {
   max_fallbacks: number;
@@ -39,6 +46,7 @@ type RoutingFields = {
   primary_tags?: string[];
   primary_timeout_ms?: number;
   primary_stream_timeout_ms?: number;
+  primary_responses_surface?: ResponsesSurface;
   targets: Target[];
   retry_policy: RetryPolicy;
   health_enabled: boolean;
@@ -97,6 +105,10 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
   const healthEnabled = Form.useWatch('health_enabled', form);
   const targets = Form.useWatch('targets', form);
   const [targetHealth, setTargetHealth] = useState<TargetHealth[]>([]);
+  const showResponsesSurface = model.capability === 'responses_auto';
+  const surfaceOptions = (provider: Provider | undefined) => Object.entries(responsesSurfaces)
+    .filter(([value]) => value !== 'native' || !provider || provider.adapter === 'openai')
+    .map(([value, label]) => ({ value, label: t(label) }));
   const showTimeouts = !['files', 'batch', 'fine_tuning', 'video', 'realtime', 'fun_asr', 'passthrough'].includes(model.capability);
   const showWeights = strategy === 'round_robin' || strategy === 'consistent_hash' || strategy === 'least_busy';
   const [version, setVersion] = useState<number>();
@@ -123,13 +135,15 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
           (policy.primary_priority !== undefined && !validPriority(policy.primary_priority)) ||
           (policy.primary_tags !== undefined && !validTags(policy.primary_tags)) ||
           !validTimeout(policy.primary_timeout_ms) || !validTimeout(policy.primary_stream_timeout_ms) ||
+          (policy.primary_responses_surface !== undefined && !validResponsesSurface(policy.primary_responses_surface)) ||
           !validRetry(policy.retry_policy) ||
           !validHealth(policy.health_policy, policy.target_health) ||
           !policy.targets.every((v) => typeof v?.provider_id === 'string' && typeof v.provider_model === 'string'
             && (v.weight === undefined || validWeight(v.weight))
             && (v.priority === undefined || validPriority(v.priority))
             && (v.tags === undefined || validTags(v.tags))
-            && validTimeout(v.timeout_ms) && validTimeout(v.stream_timeout_ms))
+            && validTimeout(v.timeout_ms) && validTimeout(v.stream_timeout_ms)
+            && (v.responses_surface === undefined || validResponsesSurface(v.responses_surface)))
         )
           throw Error(t('llmInvalidResponse'));
         if (policy.version !== model.version) throw Error(t('llmConflict'));
@@ -142,9 +156,11 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
           primary_tags: policy.primary_tags ?? [],
           primary_timeout_ms: policy.primary_timeout_ms ?? 0,
           primary_stream_timeout_ms: policy.primary_stream_timeout_ms ?? 0,
+          primary_responses_surface: policy.primary_responses_surface ?? 'auto',
           targets: policy.targets.map(target => ({
             ...target, weight: target.weight ?? 1, priority: target.priority ?? 0, tags: target.tags ?? [],
             timeout_ms: target.timeout_ms ?? 0, stream_timeout_ms: target.stream_timeout_ms ?? 0,
+            responses_surface: target.responses_surface ?? 'auto',
           })),
           retry_policy: policy.retry_policy ?? DEFAULT_RETRY,
           health_enabled: policy.health_policy !== undefined,
@@ -228,6 +244,10 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
         <Form.Item name="primary_tags" label={t('llmPrimaryRoutingTags')} extra={t('llmRoutingTagsHelp')}>
           <Select mode="tags" maxCount={32} />
         </Form.Item>
+        {showResponsesSurface && <Form.Item name="primary_responses_surface" label={t('llmPrimaryResponsesSurface')}
+          extra={t('llmResponsesSurfaceHelp')} rules={[{ required: true }]}>
+          <Select options={surfaceOptions(providers.find(provider => provider.id === model.provider_id))} />
+        </Form.Item>}
         {showTimeouts && <>
           <Form.Item name="primary_timeout_ms" label={t('llmPrimaryAttemptTimeout')}
             extra={t('llmAttemptTimeoutHelp')}>
@@ -306,6 +326,10 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
                     <Form.Item label={t('llmTargetRoutingTags')} name={[name, 'tags']}>
                       <Select mode="tags" maxCount={32} />
                     </Form.Item>
+                    {showResponsesSurface && <Form.Item name={[name, 'responses_surface']}
+                      label={t('llmFallbackResponsesSurface')}>
+                      <Select options={surfaceOptions(provider)} />
+                    </Form.Item>}
                     {showTimeouts && <>
                       <Form.Item label={t('llmTargetAttemptTimeout')} name={[name, 'timeout_ms']}>
                         <InputNumber min={0} max={maxTargetTimeoutMs} precision={0} />
@@ -323,7 +347,7 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
                   </div>
                 );
               })}
-              {manage && fields.length < 2 && <Button onClick={() => add({ weight: 1, priority: 0, tags: [] })}>{t('llmAddTarget')}</Button>}
+              {manage && fields.length < 2 && <Button onClick={() => add({ weight: 1, priority: 0, tags: [], responses_surface: 'auto' })}>{t('llmAddTarget')}</Button>}
             </>
           )}
         </Form.List>

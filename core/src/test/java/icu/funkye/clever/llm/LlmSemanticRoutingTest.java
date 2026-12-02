@@ -241,7 +241,7 @@ class LlmSemanticRoutingTest {
         }
     }
 
-    private static AuthService.ApiCaller caller(
+    private static LlmCallerAccess.Caller caller(
             JdbcLlmRegistry registry,
             LlmCallerAccess access,
             LocalJwtService jwt,

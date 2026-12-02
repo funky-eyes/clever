@@ -96,7 +96,22 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             long deadline,
             boolean anthropic)
             throws IOException, InterruptedException {
-        var chat = OpenAiResponsesChatBridge.request(input);
+        return respondFromChat(input, model, base, secret, abort, key, credential, deadline, anthropic, false);
+    }
+
+    GatewayResponse respondFromChat(
+            OpenAiResponses.Request input,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline,
+            boolean anthropic,
+            boolean acceptsEffort)
+            throws IOException, InterruptedException {
+        var chat = OpenAiResponsesChatBridge.request(input, acceptsEffort);
         var target = endpoint(base, anthropic ? "messages" : "chat/completions");
         var outbound = anthropic ? chat : LlmInstructionHistory.translatedChat(chat, target);
         var request = upstreamRequest(
@@ -540,6 +555,28 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         return bufferedJsonResponse(
                 request,
                 bytes -> OpenAiDecisions.response(bytes, model.name(), input),
+                model,
+                abort,
+                key,
+                credential,
+                deadline);
+    }
+
+    GatewayResponse classify(
+            LlmNativeClassifier.Input input,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline)
+            throws IOException, InterruptedException {
+        var request = LlmNativeClassifier.prepare(input, model, base, secret);
+        if (request.body().length > maxRequestBytes) throw Failure.tooLarge();
+        return bufferedJsonResponse(
+                request,
+                bytes -> LlmNativeClassifier.response(input.backend(), bytes),
                 model,
                 abort,
                 key,

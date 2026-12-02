@@ -267,6 +267,36 @@ class LlmRealtimeContractTest {
     }
 
     @Test
+    void closesARealtimeSessionBeforeItsNextUpstreamFrameWhenTheModelSourcePolicyChanges() throws Exception {
+        try (var fixture = new Fixture(MINUTE, MINUTE, 2)) {
+            var peer = new Peer();
+            var session = fixture.connect(peer);
+            take(fixture.supplier.opened);
+            session.connected();
+            take(peer.inbound);
+            try (var connection = fixture.db.getConnection();
+                    var write = connection.prepareStatement("UPDATE clever_llm_model SET allowed_cidrs=? WHERE id=?")) {
+                write.setString(1, "[\"10.0.0.0/8\"]");
+                write.setString(2, fixture.model.id());
+                assertThat(write.executeUpdate()).isOne();
+            }
+            assertThatThrownBy(() -> session.text("{\"type\":\"response.create\"}")
+                            .toCompletableFuture()
+                            .get(3, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(IOException.class);
+            assertThat(take(peer.closed)).isEqualTo(1008);
+            take(fixture.supplier.disconnected);
+            assertThat(fixture.supplier.inbound).isEmpty();
+            assertThat(fixture.realtime
+                            .open(request(fixture.bearer, "model=alias"), new Peer())
+                            .rejection()
+                            .status())
+                    .isEqualTo(403);
+            assertThat(fixture.supplier.opened).isEmpty();
+        }
+    }
+
+    @Test
     void relaysSequentialFunAsrTasksAndSettlesOnlyProviderReportedAudioDuration() throws Exception {
         try (var fixture = new Fixture(MINUTE, MINUTE, null, LlmRealtimeSocketTest.SECRET, null, 1, true)) {
             var spend = fixture.usage.spend();

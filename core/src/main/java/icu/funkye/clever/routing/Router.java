@@ -34,6 +34,7 @@ public final class Router {
     private static final String A2A_PREFIX = "/a2a/";
 
     private final List<Route> routes = new CopyOnWriteArrayList<>();
+    private GatewayHandler fallback;
     private final PlatformRuntimeMetrics metrics;
     private final TelemetryTracer tracer;
     private final PluginPipeline httpPlugins;
@@ -160,6 +161,20 @@ public final class Router {
             if (params != null) return new RouteMatch(route.handler, params);
         }
         return null;
+    }
+
+    public void fallback(GatewayHandler handler) {
+        if (fallback != null) throw new IllegalStateException("An HTTP fallback handler is already registered");
+        fallback = Objects.requireNonNull(handler);
+    }
+
+    public GatewayResponse handleFallback(GatewayRequest request) throws Exception {
+        if (fallback == null) return null;
+        String normalized = RequestPathSemantics.normalizeForRouting(request.path());
+        for (Route route : routes) {
+            if (route.pattern.match(normalized) != null) return null;
+        }
+        return fallback.handle(request);
     }
 
     private void add(String method, String path, GatewayHandler handler) {

@@ -327,6 +327,8 @@ OpenAI 호환 공급자에 파일 별칭을 만들고 호출자에게 권한을 
 
 권한이 부여된 Realtime 별칭으로 텍스트 및 오디오 WebSocket 세션을 시작합니다. 관리형 패스스루에서 공급자의 고정 HTTP 메서드와 경로를 호출자에게 허용할 수 있습니다. [Realtime WebSocket](../../llm-registry.md#realtime-websocket) · [관리형 패스스루](../../llm-registry.md#governed-passthrough)
 
+`passthrough_match`에 경로 접두사, 인바운드 Host 또는 둘 다를 설정하면 허용된 패스스루 작업을 사용자 지정 경로에서 호출할 수 있습니다. [공급자 작업 마운트](../../llm-registry.md#mount-a-provider-operation)
+
 임베딩 모델 별칭을 설정할 때 모델 기능을 **Embeddings**로 지정하고 호출 토큰에 해당 별칭을 부여합니다. SDK에서 `client.embeddings.create(model="search-embedding", input=["문서 1", "문서 2"])`를 호출합니다. 사용량은 토큰, 별칭, 실제 사용한 공급자별로 집계합니다. [Embeddings API](../../llm-registry.md#embeddings)
 
 모델 기능을 **Rerank**로 설정하고 호환되는 `/rerank` 엔드포인트를 제공하는 공급자를 선택한 다음 호출 토큰에 별칭을 부여합니다. 쿼리, 텍스트 문서 목록 및 선택 사항인 `top_n`을 보냅니다. 결과는 원본 문서의 인덱스로 표시됩니다. [Rerank API](../../llm-registry.md#rerank)
@@ -338,6 +340,8 @@ OpenAI 호환 공급자의 모델 별칭에서 **이미지 생성** 기능을 �
 파일을 업로드하려면 호환 별칭에서 **이미지 편집**, **오디오 전사** 또는 **오디오 번역**을 선택하고 호출 토큰에 별칭을 부여합니다. OpenAI SDK의 `client.images.edit`, `client.audio.transcriptions.create`, `client.audio.translations.create`는 multipart 업로드를 지원합니다. **할당량 → 조건부 할당량 정책**에서 호출자, 모델, 공급자 조건에 따라 요청 한도와 일시 중지 시간을 구성할 수 있습니다. [Image Editing API](../../llm-image-editing.md) · [Audio Upload API](../../llm-audio-upload.md) · [Conditional Quotas](../../llm-registry.md#conditional-request-quotas)
 
 지원되는 별칭의 기능을 **Responses API**로 설정하고 호출 토큰에 별칭을 부여합니다. `client.responses.create(model="respond", input="안녕하세요")`로 호출합니다. 대화를 이어갈 때 이전 메시지와 도구 결과를 다음 요청에 포함합니다. 업스트림이 Chat Completions 또는 Anthropic Messages를 지원하면 Chat 어댑터를 통한 Responses API를 선택합니다. 호출자는 그대로 `/v1/responses`를 사용합니다. 응답을 저장하는 네이티브 업스트림에는 상태 저장 Responses API를 선택합니다. 같은 별칭으로 다음 요청을 보낼 때 반환된 ID를 `previous_response_id`에 전달합니다. [Responses API](../../llm-registry.md#responses-api)
+
+Responses는 호환되는 Chat 대상으로 인라인 WAV 또는 MP3 오디오를, 호환되는 OpenAI 대상으로 인라인 PDF를 받습니다. [인라인 오디오 및 PDF](../../llm-registry.md#inline-audio-and-pdfs)
 
 레거시 엔드포인트를 지원하는 OpenAI 호환 공급자의 별칭 기능을 **Text Completions**로 지정하고 호출 토큰에 부여합니다. `client.completions.create(model="text", prompt="한 문장을 써 주세요.")`로 JSON을 받고, `stream=True`를 추가하면 SSE를 사용할 수 있습니다. [레거시 텍스트 완성](../../llm-registry.md#legacy-text-completions)
 

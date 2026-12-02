@@ -54,6 +54,7 @@ public interface LlmRegistry {
         RESPONSES_AUTO("responses_auto"),
         RESPONSES_STATE("responses_state"),
         DECISIONS("decisions"),
+        SEMANTIC_CLASSIFIER("semantic_classifier"),
         FILES("files"),
         BATCH("batch"),
         FINE_TUNING("fine_tuning"),
@@ -85,6 +86,7 @@ public interface LlmRegistry {
         boolean dedicatedEndpoint() {
             return switch (this) {
                 case DECISIONS,
+                        SEMANTIC_CLASSIFIER,
                         GEMINI_GENERATE,
                         VIDEO,
                         REALTIME,
@@ -119,6 +121,7 @@ public interface LlmRegistry {
                 case "responses_auto" -> RESPONSES_AUTO;
                 case "responses_state" -> RESPONSES_STATE;
                 case "decisions" -> DECISIONS;
+                case "semantic_classifier" -> SEMANTIC_CLASSIFIER;
                 case "files" -> FILES;
                 case "batch" -> BATCH;
                 case "fine_tuning" -> FINE_TUNING;
@@ -148,10 +151,78 @@ public interface LlmRegistry {
             Map<String, String> selectedProviderTags,
             String selectedAccountId,
             Map<String, String> selectedAccountTags,
-            String selectedMemberId) {
+            String selectedMemberId,
+            LlmModelNetworks networks,
+            LlmPassthroughMatch passthroughMatch) {
         public Model {
+            java.util.Objects.requireNonNull(networks);
             selectedProviderTags = LlmResourceTags.immutable(selectedProviderTags);
             selectedAccountTags = LlmResourceTags.immutable(selectedAccountTags);
+        }
+
+        public Model(
+                String id,
+                String teamId,
+                String name,
+                String providerId,
+                String providerModel,
+                boolean enabled,
+                long version,
+                Capability capability,
+                String catalogModelId,
+                AnthropicPromptCache anthropicPromptCache,
+                Map<String, String> selectedProviderTags,
+                String selectedAccountId,
+                Map<String, String> selectedAccountTags,
+                String selectedMemberId) {
+            this(
+                    id,
+                    teamId,
+                    name,
+                    providerId,
+                    providerModel,
+                    enabled,
+                    version,
+                    capability,
+                    catalogModelId,
+                    anthropicPromptCache,
+                    selectedProviderTags,
+                    selectedAccountId,
+                    selectedAccountTags,
+                    selectedMemberId,
+                    LlmModelNetworks.NONE,
+                    null);
+        }
+
+        public Model(
+                String id,
+                String teamId,
+                String name,
+                String providerId,
+                String providerModel,
+                boolean enabled,
+                long version,
+                Capability capability,
+                String catalogModelId,
+                AnthropicPromptCache anthropicPromptCache,
+                LlmModelNetworks networks) {
+            this(
+                    id,
+                    teamId,
+                    name,
+                    providerId,
+                    providerModel,
+                    enabled,
+                    version,
+                    capability,
+                    catalogModelId,
+                    anthropicPromptCache,
+                    Map.of(),
+                    null,
+                    Map.of(),
+                    null,
+                    networks,
+                    null);
         }
 
         public Model(
@@ -247,6 +318,8 @@ public interface LlmRegistry {
 
     static boolean supports(String adapter, Capability capability) {
         if (capability == Capability.RESPONSES_AUTO) return supports(adapter, Capability.RESPONSES_BRIDGE);
+        if (capability == Capability.SEMANTIC_CLASSIFIER) return LlmNativeClassifier.adapter(adapter);
+        if (LlmNativeClassifier.TYPESAFE.equals(adapter)) return false;
         if (capability == Capability.FUN_ASR) return LlmFunAsrWire.supports(adapter);
         if (LlmFunAsrWire.CHINA_ADAPTER.equals(adapter)) return false;
         if (OpenAiRerank.COHERE.equals(adapter) || OpenAiRerank.JINA.equals(adapter))
@@ -294,6 +367,8 @@ public interface LlmRegistry {
         if (capability == Capability.RESPONSES_AUTO)
             return supportsModel(adapter, Capability.RESPONSES_BRIDGE, providerModel);
         if (!supports(adapter, capability)) return false;
+        if (capability == Capability.SEMANTIC_CLASSIFIER)
+            return LlmNativeClassifier.supportsModel(adapter, providerModel);
         if (capability == Capability.PASSTHROUGH) return LlmPassthrough.validOperation(providerModel);
         if (capability == Capability.FUN_ASR) return LlmFunAsrWire.model(providerModel);
         if (capability == Capability.REALTIME)
@@ -317,6 +392,29 @@ public interface LlmRegistry {
         return "openai".equals(adapter) || AzureOpenAi.ADAPTER.equals(adapter);
     }
 
+    enum CacheBackend {
+        MEMORY("memory"),
+        REDIS("redis");
+
+        private final String wireName;
+
+        CacheBackend(String wireName) {
+            this.wireName = wireName;
+        }
+
+        public String wireName() {
+            return wireName;
+        }
+
+        public static CacheBackend fromWireName(String value) {
+            return switch (value) {
+                case "memory" -> MEMORY;
+                case "redis" -> REDIS;
+                default -> throw new IllegalArgumentException("Unsupported Chat cache backend");
+            };
+        }
+    }
+
     record ChatPolicy(
             long version,
             LlmChatGuardrails.Policy guardrails,
@@ -326,7 +424,8 @@ public interface LlmRegistry {
             LlmSemanticChatCache.Settings semanticCache,
             LlmSemanticRouting.Settings semanticRouting,
             LlmChatEnsemble.Settings ensemble,
-            LlmHeadroom.Policy headroom) {
+            LlmHeadroom.Policy headroom,
+            CacheBackend cacheBackend) {
         public static final int MAX_CACHE_TTL_SECONDS = 3600;
         public static final ChatPolicy DISABLED = new ChatPolicy(0, null, 0);
 
@@ -373,7 +472,31 @@ public interface LlmRegistry {
                     null);
         }
 
+        public ChatPolicy(
+                long version,
+                LlmChatGuardrails.Policy guardrails,
+                int cacheTtlSeconds,
+                LlmExternalChatInspector.Config externalGuardrails,
+                String inspectorCredential,
+                LlmSemanticChatCache.Settings semanticCache,
+                LlmSemanticRouting.Settings semanticRouting,
+                LlmChatEnsemble.Settings ensemble,
+                LlmHeadroom.Policy headroom) {
+            this(
+                    version,
+                    guardrails,
+                    cacheTtlSeconds,
+                    externalGuardrails,
+                    inspectorCredential,
+                    semanticCache,
+                    semanticRouting,
+                    ensemble,
+                    headroom,
+                    CacheBackend.MEMORY);
+        }
+
         public ChatPolicy {
+            java.util.Objects.requireNonNull(cacheBackend);
             if (version < 0
                     || cacheTtlSeconds < 0
                     || cacheTtlSeconds > MAX_CACHE_TTL_SECONDS
@@ -490,13 +613,64 @@ public interface LlmRegistry {
             int priorityTier,
             LlmRoutingTags routingTags,
             String registrationAlias,
-            LlmTargetTimeouts timeouts) {
+            LlmTargetTimeouts timeouts,
+            LlmModelNetworks networks,
+            LlmResponsesSurface responsesSurface,
+            LlmEffortMapping effortMapping) {
         public Route {
+            java.util.Objects.requireNonNull(effortMapping);
+            java.util.Objects.requireNonNull(responsesSurface);
             java.util.Objects.requireNonNull(timeouts);
+            java.util.Objects.requireNonNull(networks);
             java.util.Objects.requireNonNull(routingTags);
             java.util.Objects.requireNonNull(strategy);
             java.util.Objects.requireNonNull(retryPolicy);
             requireWeight(weight);
+        }
+
+        public Route(
+                String teamId,
+                String alias,
+                String modelId,
+                long modelVersion,
+                String providerId,
+                long providerVersion,
+                String baseUrl,
+                int priority,
+                String adapter,
+                RoutingStrategy strategy,
+                int weight,
+                LlmRetryPolicy retryPolicy,
+                LlmHealthStore.Candidate health,
+                String providerModel,
+                Capability capability,
+                int priorityTier,
+                LlmRoutingTags routingTags,
+                String registrationAlias,
+                LlmTargetTimeouts timeouts) {
+            this(
+                    teamId,
+                    alias,
+                    modelId,
+                    modelVersion,
+                    providerId,
+                    providerVersion,
+                    baseUrl,
+                    priority,
+                    adapter,
+                    strategy,
+                    weight,
+                    retryPolicy,
+                    health,
+                    providerModel,
+                    capability,
+                    priorityTier,
+                    routingTags,
+                    registrationAlias,
+                    timeouts,
+                    LlmModelNetworks.NONE,
+                    LlmResponsesSurface.AUTO,
+                    LlmEffortMapping.DEFAULT);
         }
 
         public Route(
@@ -536,7 +710,10 @@ public interface LlmRegistry {
                     priorityTier,
                     routingTags,
                     alias,
-                    LlmTargetTimeouts.DEFAULT);
+                    LlmTargetTimeouts.DEFAULT,
+                    LlmModelNetworks.NONE,
+                    LlmResponsesSurface.AUTO,
+                    LlmEffortMapping.DEFAULT);
         }
 
         public boolean wildcard() {
@@ -765,9 +942,14 @@ public interface LlmRegistry {
             throw new IllegalArgumentException("Routing weight must be between 1 and 100");
     }
 
-    record Target(String providerId, String providerModel, int weight, int priorityTier) {
+    record Target(String providerId, String providerModel, int weight, int priorityTier, LlmModelNetworks networks) {
         public Target {
             requireWeight(weight);
+            java.util.Objects.requireNonNull(networks);
+        }
+
+        public Target(String providerId, String providerModel, int weight, int priorityTier) {
+            this(providerId, providerModel, weight, priorityTier, LlmModelNetworks.NONE);
         }
 
         public Target(String providerId, String providerModel, int weight) {
@@ -788,14 +970,71 @@ public interface LlmRegistry {
             LlmHealthPolicy healthPolicy,
             int primaryPriorityTier,
             LlmRoutingTags routingTags,
-            LlmTargetTimeouts.Policy timeouts) {
+            LlmTargetTimeouts.Policy timeouts,
+            LlmResponsesSurface.Policy responsesSurfaces,
+            LlmModelNetworks primaryNetworks,
+            LlmEffortMapping.Policy effortMappings) {
         public Fallbacks {
+            java.util.Objects.requireNonNull(effortMappings);
+            java.util.Objects.requireNonNull(responsesSurfaces);
+            java.util.Objects.requireNonNull(primaryNetworks);
             java.util.Objects.requireNonNull(timeouts);
             java.util.Objects.requireNonNull(routingTags);
             targets = List.copyOf(targets);
             java.util.Objects.requireNonNull(strategy);
             requireWeight(primaryWeight);
             java.util.Objects.requireNonNull(retryPolicy);
+        }
+
+        public Fallbacks(
+                long version,
+                List<Target> targets,
+                RoutingStrategy strategy,
+                int primaryWeight,
+                LlmRetryPolicy retryPolicy,
+                LlmHealthPolicy healthPolicy,
+                int primaryPriorityTier,
+                LlmRoutingTags routingTags,
+                LlmTargetTimeouts.Policy timeouts,
+                LlmResponsesSurface.Policy surfaces) {
+            this(
+                    version,
+                    targets,
+                    strategy,
+                    primaryWeight,
+                    retryPolicy,
+                    healthPolicy,
+                    primaryPriorityTier,
+                    routingTags,
+                    timeouts,
+                    surfaces,
+                    LlmModelNetworks.NONE,
+                    LlmEffortMapping.Policy.DEFAULT);
+        }
+
+        public Fallbacks(
+                long version,
+                List<Target> targets,
+                RoutingStrategy strategy,
+                int primaryWeight,
+                LlmRetryPolicy retryPolicy,
+                LlmHealthPolicy healthPolicy,
+                int primaryPriorityTier,
+                LlmRoutingTags routingTags,
+                LlmTargetTimeouts.Policy timeouts) {
+            this(
+                    version,
+                    targets,
+                    strategy,
+                    primaryWeight,
+                    retryPolicy,
+                    healthPolicy,
+                    primaryPriorityTier,
+                    routingTags,
+                    timeouts,
+                    LlmResponsesSurface.Policy.DEFAULT,
+                    LlmModelNetworks.NONE,
+                    LlmEffortMapping.Policy.DEFAULT);
         }
 
         public Fallbacks(
@@ -888,7 +1127,10 @@ public interface LlmRegistry {
                         current.healthPolicy(),
                         current.primaryPriorityTier(),
                         current.routingTags(),
-                        current.timeouts().retain(targets)));
+                        current.timeouts().retain(targets),
+                        current.responsesSurfaces().retain(targets),
+                        current.primaryNetworks(),
+                        current.effortMappings().retain(targets)));
     }
 
     Route resolve(String team, String alias) throws SQLException;

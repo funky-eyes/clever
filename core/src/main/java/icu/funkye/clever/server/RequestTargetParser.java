@@ -20,7 +20,7 @@ final class RequestTargetParser {
             QueryStringDecoder decoder = new QueryStringDecoder(requestTarget);
             String path = decoder.path();
             if (path.isEmpty()) throw invalidTarget(null);
-            return new Parsed(path, decoder.rawQuery());
+            return new Parsed(path, decoder.rawQuery(), decoder.rawPath());
         } catch (IllegalArgumentException e) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/server/RequestTargetParser.java:24", e);
@@ -53,5 +53,5 @@ final class RequestTargetParser {
                 : new IllegalArgumentException("invalid request target", cause);
     }
 
-    record Parsed(String path, String query) {}
+    record Parsed(String path, String query, String rawPath) {}
 }

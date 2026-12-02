@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.LocalJwtService;
@@ -13,6 +14,7 @@ import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
+import icu.funkye.clever.persistence.jdbc.JdbcAuditTrailStore;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
@@ -28,6 +30,7 @@ import org.junit.jupiter.api.Timeout;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -90,6 +93,143 @@ class LlmPassthroughHttpTest {
             assertThat(LlmPassthrough.validOperation(invalid)).as(invalid).isFalse();
         }
         assertThat(LlmPassthrough.validOperation(null)).isFalse();
+    }
+
+    @Test
+    @Timeout(20)
+    void mountsOnlyTheScopedWinningHostAndPathWithCanonicalSuffixes() throws Exception {
+        try (var fixture = new Fixture()) {
+            var path = fixture.alias("path-mount", "GET /native/path", new LlmPassthroughMatch("/mounted", List.of()));
+            var host = fixture.alias(
+                    "host-mount",
+                    "GET /native/host",
+                    new LlmPassthroughMatch("/mounted", List.of("*.api.example.test")));
+            var nested = fixture.alias(
+                    "nested-mount",
+                    "GET /native/deep",
+                    new LlmPassthroughMatch("/mounted/deep", List.of("*.api.example.test")));
+            var hostOnly = fixture.alias(
+                    "host-only-mount",
+                    "GET /native/full",
+                    new LlmPassthroughMatch(null, List.of("full.api.example.test")));
+            String pathOnly = fixture.issue(fixture.team, Set.of(path.id()));
+            String all = fixture.issue(fixture.team, Set.of(path.id(), host.id(), nested.id(), hostOnly.id()));
+            String noTeamGrant = fixture.issue(fixture.other, Set.of());
+
+            assertThat(fixture.raw("GET", "/mounted/one", "other.test", null)).startsWith("HTTP/1.1 404");
+            assertThat(fixture.raw("GET", "/mounted/one", "other.test", noTeamGrant))
+                    .startsWith("HTTP/1.1 404");
+            assertThat(fixture.raw("GET", "/mounted/one", "one.api.example.test", pathOnly))
+                    .startsWith("HTTP/1.1 403");
+            assertThat(fixture.raw("POST", "/mounted/one", "one.api.example.test", all))
+                    .startsWith("HTTP/1.1 405");
+            assertThat(fixture.raw("GET", "/mountedx", "one.api.example.test", all))
+                    .startsWith("HTTP/1.1 404");
+            assertThat(fixture.raw("GET", "/mounted/deep/%2e%2e/item", "one.api.example.test", all))
+                    .startsWith("HTTP/1.1 404");
+            assertThat(fixture.raw("GET", "/mounted%2Fone", "one.api.example.test", all))
+                    .startsWith("HTTP/1.1 404");
+            assertThat(fixture.raw("GET", "/mounted//one", "one.api.example.test", all))
+                    .startsWith("HTTP/1.1 404");
+            assertThat(fixture.raw("GET", "/mounted/one?token=private", "one.api.example.test", all))
+                    .startsWith("HTTP/1.1 400");
+            assertThat(fixture.raw("GET", "/mounted/one", "one.api.example.test\r\nhost: other.example.test", all))
+                    .startsWith("HTTP/1.1 400");
+            assertThat(fixture.raw("POST", "/control/prompt", "full.api.example.test", all))
+                    .startsWith("HTTP/1.1 204");
+            assertThat(fixture.raw("GET", "/control/prompt", "full.api.example.test", all))
+                    .startsWith("HTTP/1.1 404");
+            assertThat(fixture.raw("GET", "/v1/reserved-unknown", "full.api.example.test", all))
+                    .startsWith("HTTP/1.1 404");
+            assertThat(fixture.provider.calls).hasValue(0);
+
+            assertThat(fixture.raw("GET", "/mounted/one", "two.one.api.example.test", all))
+                    .startsWith("HTTP/1.1 202");
+            assertThat(fixture.provider.request).hasValue("GET /upstream/native/path/one");
+            assertThat(fixture.raw("GET", "/mounted/one", "ONE.API.EXAMPLE.TEST:443", all))
+                    .startsWith("HTTP/1.1 202");
+            assertThat(fixture.provider.request).hasValue("GET /upstream/native/host/one");
+            assertThat(fixture.raw("GET", "/mounted/deep/item/", "one.api.example.test", all))
+                    .startsWith("HTTP/1.1 202");
+            assertThat(fixture.provider.request).hasValue("GET /upstream/native/deep/item/");
+            assertThat(fixture.raw("GET", "/other/item", "full.api.example.test", all))
+                    .startsWith("HTTP/1.1 202");
+            assertThat(fixture.provider.request).hasValue("GET /upstream/native/full/other/item");
+            assertThat(fixture.provider.authorization.get()).containsExactly("Bearer " + PRIVATE_KEY);
+            assertThat(fixture.provider.host.get())
+                    .isEqualTo(
+                            "127.0.0.1:" + fixture.provider.server.getAddress().getPort());
+            assertThat(fixture.provider.callerHeaders.get()).isEmpty();
+            assertThat(fixture.request("GET", "host-mount", all, new byte[0], null)
+                            .statusCode())
+                    .isEqualTo(202);
+            assertThat(fixture.provider.request).hasValue("GET /upstream/native/host");
+
+            fixture.provider.mode.set("redirect");
+            assertThat(fixture.raw("GET", "/mounted/one", "one.api.example.test", all))
+                    .startsWith("HTTP/1.1 502")
+                    .doesNotContain("Location", "secret-upstream-body");
+            assertThat(fixture.provider.calls).hasValue(6);
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    void configuresAndRemovesMountsThroughVersionedModelManagement() throws Exception {
+        try (var fixture = new Fixture()) {
+            String collection = "/teams/" + fixture.team + "/llm/models";
+            var model = OpenAiChatJson.JSON
+                    .createObjectNode()
+                    .put("name", "managed-mount")
+                    .put("provider_id", fixture.registration.id())
+                    .put("capability", "passthrough")
+                    .put("provider_model", "GET /native/managed");
+            for (String prefix : List.of("/v1/models", "/auth", "/mounted/%2e", "//mounted", "/mounted/../other")) {
+                model.putObject("passthrough_match").put("path_prefix", prefix);
+                assertThat(fixture.gateway
+                                .post(collection, fixture.managementToken, model.toString())
+                                .statusCode())
+                        .as(prefix)
+                        .isEqualTo(400);
+            }
+            model.putObject("passthrough_match")
+                    .putArray("hosts")
+                    .add("example.test")
+                    .add("EXAMPLE.TEST");
+            assertThat(fixture.gateway
+                            .post(collection, fixture.managementToken, model.toString())
+                            .statusCode())
+                    .isEqualTo(400);
+            model.putObject("passthrough_match").put("path_prefix", "/managed");
+            var created = fixture.gateway.post(collection, fixture.managementToken, model.toString());
+            assertThat(created.statusCode()).isEqualTo(201);
+            var stored = OpenAiChatJson.JSON.readTree(created.body());
+            assertThat(stored.path("passthrough_match").path("path_prefix").textValue())
+                    .isEqualTo("/managed");
+            String id = stored.path("id").textValue();
+            String caller = fixture.issue(fixture.team, Set.of(id));
+            assertThat(fixture.raw("GET", "/managed/file", "any.example.test", caller))
+                    .startsWith("HTTP/1.1 202");
+            assertThat(fixture.provider.request).hasValue("GET /upstream/native/managed/file");
+
+            URI target = fixture.gatewayBase.resolve(collection + "/" + id);
+            var deleteMount = HttpRequest.newBuilder(target)
+                    .header("Authorization", "Bearer " + fixture.managementToken)
+                    .header("Content-Type", "application/json")
+                    .PUT(HttpRequest.BodyPublishers.ofString("{\"version\":0,\"passthrough_match\":null}"))
+                    .build();
+            assertThat(fixture.client
+                            .send(deleteMount, HttpResponse.BodyHandlers.discarding())
+                            .statusCode())
+                    .isEqualTo(200);
+            assertThat(fixture.client
+                            .send(deleteMount, HttpResponse.BodyHandlers.discarding())
+                            .statusCode())
+                    .isEqualTo(409);
+            assertThat(fixture.raw("GET", "/managed/file", "any.example.test", caller))
+                    .startsWith("HTTP/1.1 404");
+            assertThat(fixture.provider.calls).hasValue(1);
+        }
     }
 
     @Test
@@ -289,15 +429,15 @@ class LlmPassthroughHttpTest {
         final String team;
         final String other;
         final String user;
+        final String managementToken;
         final LlmRegistry.Provider registration;
 
         Fixture() throws Exception {
             new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
             var identities = new JdbcIdentityStore(db);
             identities.ensureBuiltInRoles();
-            user = identities
-                    .createUser("native-operation-user", null, null, "hash", false, List.of())
-                    .id();
+            var owner = identities.createUser("native-operation-user", null, null, "hash", false, List.of());
+            user = owner.id();
             team = identities.createTeam("own-scope", "", user, List.of()).id();
             other = identities.createTeam("foreign-scope", "", user, List.of()).id();
             var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
@@ -305,24 +445,59 @@ class LlmPassthroughHttpTest {
             registration =
                     new LlmRegistry.Provider(id(), team, "provider", provider.endpoint(), "openai", true, true, 0);
             registry.createProvider(registration, PRIVATE_KEY);
-            var auth = new AuthService(
-                    CleverConfig.fromSystem(),
-                    JWT,
-                    new JdbcApiTokenStore(db),
-                    identities,
-                    new SessionTokenService(new JdbcSessionTokenStore(db)));
+            var sessions = new SessionTokenService(new JdbcSessionTokenStore(db));
+            long now = Instant.now().getEpochSecond();
+            managementToken = sessions.issue(JWT, user, null, owner.version(), now, now + 3600)
+                    .token();
+            var auth = new AuthService(CleverConfig.fromSystem(), JWT, new JdbcApiTokenStore(db), identities, sessions);
             var router = new Router();
-            var callers = new LlmCallerAccess(auth, registry, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            router.post("/control/prompt", r -> icu.funkye.clever.routing.GatewayResponse.empty(204));
+            var policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            var callers = new LlmCallerAccess(auth, registry, policy);
+            var audit = new AuditTrailService(new JdbcAuditTrailStore(db), identities);
+            new LlmManagementApi(auth, registry, policy, audit).register(router, usage);
             new OpenAiApi(callers, adapter, LIMIT).register(router);
             gateway = new NettyHttp1TestServer(router);
             gatewayBase = gateway.get("/passthrough-fixture-probe", null).uri();
         }
 
         LlmRegistry.Model alias(String alias, String operation) throws Exception {
+            return alias(alias, operation, null);
+        }
+
+        LlmRegistry.Model alias(String alias, String operation, LlmPassthroughMatch match) throws Exception {
             var model = new LlmRegistry.Model(
-                    id(), team, alias, registration.id(), operation, true, 0, LlmRegistry.Capability.PASSTHROUGH);
+                    id(),
+                    team,
+                    alias,
+                    registration.id(),
+                    operation,
+                    true,
+                    0,
+                    LlmRegistry.Capability.PASSTHROUGH,
+                    null,
+                    null,
+                    java.util.Map.of(),
+                    null,
+                    java.util.Map.of(),
+                    null,
+                    LlmModelNetworks.NONE,
+                    match);
             registry.createModel(model);
+            assertThat(registry.model(team, model.id()).orElseThrow().passthroughMatch())
+                    .isEqualTo(match);
             return model;
+        }
+
+        String raw(String method, String path, String host, String token) throws Exception {
+            try (var socket = new Socket("127.0.0.1", gatewayBase.getPort())) {
+                socket.setSoTimeout((int) TIMEOUT.toMillis());
+                String request = method + " " + path + " HTTP/1.1\r\nHost: " + host
+                        + "\r\nConnection: close\r\nCookie: caller-private\r\nX-HTTP-Method-Override: DELETE\r\n"
+                        + (token == null ? "" : "Authorization: Bearer " + token + "\r\n") + "\r\n";
+                socket.getOutputStream().write(request.getBytes(StandardCharsets.US_ASCII));
+                return new String(socket.getInputStream().readAllBytes(), StandardCharsets.US_ASCII);
+            }
         }
 
         String issue(String scope, Set<String> grants) throws Exception {
@@ -390,6 +565,7 @@ class LlmPassthroughHttpTest {
         final AtomicInteger calls = new AtomicInteger();
         final AtomicInteger remotePort = new AtomicInteger();
         final AtomicReference<String> request = new AtomicReference<>();
+        final AtomicReference<String> host = new AtomicReference<>();
         final AtomicReference<String> mode = new AtomicReference<>("default");
         final AtomicReference<List<String>> authorization = new AtomicReference<>();
         final AtomicReference<List<String>> callerHeaders = new AtomicReference<>();
@@ -410,6 +586,7 @@ class LlmPassthroughHttpTest {
             calls.incrementAndGet();
             remotePort.set(exchange.getRemoteAddress().getPort());
             request.set(exchange.getRequestMethod() + " " + exchange.getRequestURI());
+            host.set(exchange.getRequestHeaders().getFirst("Host"));
             authorization.set(exchange.getRequestHeaders().get("Authorization"));
             callerHeaders.set(List.of("Cookie", "X-API-Key", "X-HTTP-Method-Override").stream()
                     .map(exchange.getRequestHeaders()::getFirst)

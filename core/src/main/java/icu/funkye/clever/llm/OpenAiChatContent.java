@@ -55,7 +55,7 @@ final class OpenAiChatContent {
         return true;
     }
 
-    private static boolean validAudio(JsonNode audio) {
+    static boolean validAudio(JsonNode audio) {
         var data = audio.path("data");
         var format = audio.path("format");
         return audio.isObject()

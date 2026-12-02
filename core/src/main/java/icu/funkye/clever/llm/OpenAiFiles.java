@@ -1,6 +1,5 @@
 package icu.funkye.clever.llm;
 
-import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.llm.OpenAiApi.Failure;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
@@ -91,7 +90,7 @@ final class OpenAiFiles {
         return OpenAiApi.json(200, OpenAiFilesWire.json(entry, entry.status(), entry.expiresAt()));
     }
 
-    private LlmRegistry.Route uploadRoute(AuthService.ApiCaller caller, GatewayRequest request) throws Exception {
+    private LlmRegistry.Route uploadRoute(LlmCallerAccess.Caller caller, GatewayRequest request) throws Exception {
         var names = request.headerValues("x-clever-model");
         if (!names.isEmpty()) {
             if (names.size() != 1
@@ -103,7 +102,7 @@ final class OpenAiFiles {
             return route;
         }
         LlmRegistry.Route selected = null;
-        for (var alias : callers.discover(caller)) {
+        for (var alias : callers.reachableModels(caller)) {
             var candidate = primary(caller, alias.name());
             if (candidate == null) continue;
             if (selected != null) throw Failure.invalid("model", "Select a Files alias with X-Clever-Model.");
@@ -113,7 +112,7 @@ final class OpenAiFiles {
         return selected;
     }
 
-    private LlmRegistry.Route primary(AuthService.ApiCaller caller, String alias) throws Exception {
+    private LlmRegistry.Route primary(LlmCallerAccess.Caller caller, String alias) throws Exception {
         return callers.candidates(caller, alias).stream()
                 .filter(route -> route.priority() == 0
                         && route.capability() == LlmRegistry.Capability.FILES

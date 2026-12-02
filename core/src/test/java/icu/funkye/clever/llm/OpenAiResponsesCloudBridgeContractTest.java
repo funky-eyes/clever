@@ -4,17 +4,23 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.LocalJwtService;
 import icu.funkye.clever.auth.SessionTokenService;
 import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
+import icu.funkye.clever.persistence.jdbc.JdbcAuditTrailStore;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
 import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.server.NettyHttp1TestServer;
@@ -22,6 +28,7 @@ import icu.funkye.clever.upstream.ApacheLlmTransport;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
@@ -40,6 +47,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.CRC32;
 
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
@@ -73,10 +81,8 @@ class OpenAiResponsesCloudBridgeContractTest {
              "content":[{"type":"output_text","text":"The cloud reply."}]}],
              "usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}}
             """;
-    private static final String AZURE_STREAM =
+    private static final String CHAT_STREAM =
             """
-            data: {"choices":[],"prompt_filter_results":[]}
-
             data: {"object":"chat.completion.chunk","id":"upstream","created":1,"model":"private","choices":[{"index":0,"delta":{"role":"assistant","content":"The cloud reply."},"finish_reason":null}]}
 
             data: {"object":"chat.completion.chunk","id":"upstream","created":1,"model":"private","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
@@ -86,6 +92,7 @@ class OpenAiResponsesCloudBridgeContractTest {
             data: [DONE]
 
             """;
+    private static final String AZURE_STREAM = "data: {\"choices\":[],\"prompt_filter_results\":[]}\n\n" + CHAT_STREAM;
     private static final String VERTEX_REPLY =
             """
             {"candidates":[{"content":{"role":"model","parts":[{"text":"The cloud reply."}]},"finishReason":"STOP"}],
@@ -113,7 +120,13 @@ class OpenAiResponsesCloudBridgeContractTest {
         try (var fixture = new Fixture();
                 var db = new HikariDataSource(config);
                 var transport = new ApacheLlmTransport(2, timeout);
-                var adapter = new OpenAiChatAdapter(transport, timeout, 65536, 65536)) {
+                var adapter = new OpenAiChatAdapter(
+                        transport,
+                        timeout,
+                        65536,
+                        65536,
+                        PlatformRuntimeMetrics.disabled(),
+                        new JdbcLlmUsageStore(db))) {
             new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
             var identities = new JdbcIdentityStore(db);
             identities.ensureBuiltInRoles();
@@ -138,6 +151,48 @@ class OpenAiResponsesCloudBridgeContractTest {
             var nativeProvider = new LlmRegistry.Provider(
                     UUID.randomUUID().toString(), team, "native", fixture.origin + "/native", "openai", true, true, 0);
             registry.createProvider(nativeProvider, "native-key");
+            var nativePdf = saveModel(
+                    registry, team, "native-pdf", nativeProvider.id(), "gpt-4o", LlmRegistry.Capability.RESPONSES);
+            var chatPdf = saveModel(registry, team, "chat-pdf", nativeProvider.id(), "gpt-4o");
+            var nativeAudio = saveModel(
+                    registry,
+                    team,
+                    "native-audio",
+                    nativeProvider.id(),
+                    "gpt-audio-1.5",
+                    LlmRegistry.Capability.RESPONSES);
+            var autoAudio = saveModel(
+                    registry,
+                    team,
+                    "auto-audio",
+                    nativeProvider.id(),
+                    "gpt-audio-1.5",
+                    LlmRegistry.Capability.RESPONSES_AUTO);
+            var azureAudio = model(
+                    registry,
+                    team,
+                    "azure-audio",
+                    "azure-openai",
+                    fixture.origin + "?api-version=v1",
+                    "gpt-audio-mini",
+                    "fixture-key");
+            var datedAudio = saveModel(registry, team, "dated-audio", azure.providerId(), "gpt-audio-mini");
+            var headroom =
+                    new LlmHeadroom.Policy(new LlmHeadroom.Config(fixture.origin + "/headroom", 1000, false), null);
+            for (var configured : List.of(nativePdf, chatPdf, autoAudio, azureAudio)) {
+                registry.replaceChatPolicy(
+                        configured, new LlmRegistry.ChatPolicy(0, null, 0, null, null, null, null, null, headroom));
+            }
+            var alternateProvider = new LlmRegistry.Provider(
+                    UUID.randomUUID().toString(),
+                    team,
+                    "alternate",
+                    fixture.origin + "/alternate",
+                    "openai",
+                    true,
+                    true,
+                    0);
+            registry.createProvider(alternateProvider, "alternate-key");
             var mixed = new LlmRegistry.Model(
                     UUID.randomUUID().toString(),
                     team,
@@ -160,13 +215,29 @@ class OpenAiResponsesCloudBridgeContractTest {
                     0,
                     LlmRegistry.Capability.CHAT);
             registry.createModel(bedrockChat);
+            var claudeProvider = new LlmRegistry.Provider(
+                    UUID.randomUUID().toString(),
+                    team,
+                    "effort-claude",
+                    fixture.origin + "/claude",
+                    "anthropic",
+                    true,
+                    true,
+                    0);
+            registry.createProvider(claudeProvider, "fixture-claude-key");
+            var claude = new LlmRegistry.Model(
+                    UUID.randomUUID().toString(),
+                    team,
+                    "effort-claude",
+                    claudeProvider.id(),
+                    "claude-opus-4-6",
+                    true,
+                    0,
+                    LlmRegistry.Capability.CHAT);
+            registry.createModel(claude);
             var jwt = new LocalJwtService(Optional.of("cloud-responses-test-signing-key-longer-than-32"));
-            var auth = new AuthService(
-                    CleverConfig.fromSystem(),
-                    jwt,
-                    new JdbcApiTokenStore(db),
-                    identities,
-                    new SessionTokenService(new JdbcSessionTokenStore(db)));
+            var sessions = new SessionTokenService(new JdbcSessionTokenStore(db));
+            var auth = new AuthService(CleverConfig.fromSystem(), jwt, new JdbcApiTokenStore(db), identities, sessions);
             long now = Instant.now().getEpochSecond();
             var token = new ApiTokenRecord(
                     UUID.randomUUID().toString(),
@@ -180,10 +251,28 @@ class OpenAiResponsesCloudBridgeContractTest {
                     null);
             registry.issue(
                     token,
-                    Set.of(azure.id(), bedrock.id(), vertex.id(), vertexText.id(), bedrockChat.id(), mixed.id()));
+                    Set.of(
+                            azure.id(),
+                            bedrock.id(),
+                            vertex.id(),
+                            vertexText.id(),
+                            bedrockChat.id(),
+                            mixed.id(),
+                            nativePdf.id(),
+                            chatPdf.id(),
+                            nativeAudio.id(),
+                            autoAudio.id(),
+                            azureAudio.id(),
+                            datedAudio.id(),
+                            claude.id()));
             var router = new Router();
             var targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
             new OpenAiApi(new LlmCallerAccess(auth, registry, targets), adapter, 65536).register(router);
+            new LlmManagementApi(
+                            auth, registry, targets, new AuditTrailService(new JdbcAuditTrailStore(db), identities))
+                    .register(router);
+            String session = sessions.issue(jwt, owner.id(), null, owner.version(), now, now + 3600)
+                    .token();
             String bearer = jwt.issueApiToken(token);
             String route = "/v1/responses";
             try (var gateway = new NettyHttp1TestServer(router)) {
@@ -222,6 +311,20 @@ class OpenAiResponsesCloudBridgeContractTest {
                 }
                 verifyMixedResponses(gateway, bearer, route, fixture);
                 verifyInlineImages(gateway, bearer, route, fixture);
+                verifyInlineAudioAndPdf(gateway, bearer, route, fixture);
+                verifySurfaceOverrides(
+                        gateway,
+                        bearer,
+                        router,
+                        session,
+                        team,
+                        mixed,
+                        azure,
+                        alternateProvider,
+                        fixture,
+                        adapter.usageStore());
+
+                verifyAnthropicEffort(gateway, bearer, router, session, team, claude, fixture);
 
                 var rawChat = gateway.post(
                         "/v1/chat/completions",
@@ -289,6 +392,182 @@ class OpenAiResponsesCloudBridgeContractTest {
         assertThat(fixture.calls).isEmpty();
     }
 
+    private static void verifySurfaceOverrides(
+            NettyHttp1TestServer gateway,
+            String bearer,
+            Router router,
+            String session,
+            String team,
+            LlmRegistry.Model mixed,
+            LlmRegistry.Model azure,
+            LlmRegistry.Provider alternate,
+            Fixture fixture,
+            LlmUsageStore usage)
+            throws Exception {
+        String policy = "/teams/" + team + "/llm/models/" + mixed.id() + "/fallbacks";
+        String explicit = "/teams/" + team + "/llm/models/" + azure.id() + "/fallbacks";
+        assertThat(manage(
+                                router,
+                                "PUT",
+                                explicit,
+                                session,
+                                "{\"version\":0,\"targets\":[],\"primary_responses_surface\":\"bridge\"}")
+                        .status())
+                .isEqualTo(400);
+        var edit = JSON.createObjectNode().put("version", 1).put("primary_responses_surface", "bridge");
+        var target = edit.putArray("targets")
+                .addObject()
+                .put("provider_id", azure.providerId())
+                .put("provider_model", "deployment")
+                .put("responses_surface", "native");
+        assertThat(manage(router, "PUT", policy, session, edit.toString()).status())
+                .isEqualTo(400);
+        target.put("provider_id", alternate.id()).put("provider_model", "alternate");
+        assertThat(manage(router, "PUT", policy, session, edit.toString()).status())
+                .isEqualTo(200);
+        var configured =
+                JSON.readTree(manage(router, "GET", policy, session, "").body());
+        assertThat(configured.path("primary_responses_surface").textValue()).isEqualTo("bridge");
+        assertThat(configured.at("/targets/0/responses_surface").textValue()).isEqualTo("native");
+        assertThat(manage(router, "PUT", policy, session, edit.toString()).status())
+                .isEqualTo(409);
+
+        String endpoint = "/v1/responses";
+        var first = gateway.post(endpoint, bearer, INPUT.formatted("mixed", true));
+        assertThat(first.statusCode()).as(first.body()).isEqualTo(200);
+        assertThat(first.body()).contains("response.completed", ANSWER);
+        assertThat(fixture.calls.remove().path()).isEqualTo("/native/chat/completions");
+        assertThat(fixture.calls).isEmpty();
+        String reject = INPUT.formatted("mixed", false).replace("A question.", "Rate limit primary.");
+        var nativeFallback = gateway.post(endpoint, bearer, reject);
+        assertThat(nativeFallback.statusCode()).as(nativeFallback.body()).isEqualTo(200);
+        assertReply(JSON.readTree(nativeFallback.body()), "mixed");
+        assertThat(fixture.calls.remove().path()).isEqualTo("/native/chat/completions");
+        var fallback = fixture.calls.remove();
+        assertThat(fallback.path()).isEqualTo("/alternate/responses");
+        assertThat(fallback.authorization()).isEqualTo("Bearer alternate-key");
+        var receipt = nativeFallback.headers().firstValue("x-clever-request-id").orElseThrow();
+        assertThat(usage.diagnostics(team, receipt))
+                .extracting(LlmUsageStore.Attempt::providerId)
+                .containsExactly(mixed.providerId(), alternate.id());
+
+        edit.put("version", 2).put("primary_responses_surface", "native");
+        target.remove("responses_surface");
+        assertThat(manage(router, "PUT", policy, session, edit.toString()).status())
+                .isEqualTo(200);
+        var bridgeTools = gateway.post(
+                endpoint,
+                bearer,
+                """
+                {"model":"mixed","input":[{"type":"additional_tools","tools":[
+                   {"type":"function","name":"lookup","parameters":{"type":"object"}}]},
+                   {"type":"message","role":"user","content":"A question."}]}
+                """);
+        assertThat(bridgeTools.statusCode()).isEqualTo(400);
+        assertThat(fixture.calls).isEmpty();
+
+        edit.put("version", 3);
+        target.put("responses_surface", "bridge");
+        var updateStatus = new AtomicReference<Integer>();
+        fixture.beforeNativeRejection.set(() -> {
+            try {
+                updateStatus.set(
+                        manage(router, "PUT", policy, session, edit.toString()).status());
+            } catch (Exception error) {
+                throw new IllegalStateException(error);
+            }
+        });
+        assertThat(gateway.post(endpoint, bearer, reject).statusCode()).isEqualTo(403);
+        assertThat(updateStatus.get()).isEqualTo(200);
+        assertThat(fixture.calls.remove().path()).isEqualTo("/native/responses");
+        assertThat(fixture.calls).isEmpty();
+        var finalResponse = gateway.post(endpoint, bearer, reject);
+        assertThat(finalResponse.statusCode()).as(finalResponse.body()).isEqualTo(200);
+        assertReply(JSON.readTree(finalResponse.body()), "mixed");
+        assertThat(fixture.calls.remove().path()).isEqualTo("/native/responses");
+        assertThat(fixture.calls.remove().path()).isEqualTo("/alternate/chat/completions");
+        assertThat(fixture.calls).isEmpty();
+        edit.put("version", 4).put("primary_responses_surface", "auto");
+        target.put("responses_surface", "auto");
+        assertThat(manage(router, "PUT", policy, session, edit.toString()).status())
+                .isEqualTo(200);
+        var reset = JSON.readTree(manage(router, "GET", policy, session, "").body());
+        assertThat(reset.has("primary_responses_surface")).isFalse();
+        assertThat(reset.at("/targets/0").has("responses_surface")).isFalse();
+        edit.put("version", 5);
+        edit.putObject("primary_effort_mapping").put("medium", "high").put("high", "max");
+        target.put("responses_surface", "bridge").putObject("effort_mapping").put("medium", "low");
+        assertThat(manage(router, "PUT", policy, session, edit.toString()).status())
+                .isEqualTo(200);
+        var effort = gateway.post(
+                endpoint,
+                bearer,
+                """
+                {"model":"mixed","input":"Rate limit primary.","reasoning":{"effort":"medium"}}
+                """);
+        assertThat(effort.statusCode()).as(effort.body()).isEqualTo(200);
+        var primaryAttempt = fixture.calls.remove();
+        assertThat(primaryAttempt.path()).isEqualTo("/native/responses");
+        assertThat(primaryAttempt.body().at("/reasoning/effort").textValue()).isEqualTo("high");
+        var bridgedAttempt = fixture.calls.remove();
+        assertThat(bridgedAttempt.path()).isEqualTo("/alternate/chat/completions");
+        assertThat(bridgedAttempt.body().path("reasoning_effort").textValue()).isEqualTo("low");
+        assertThat(fixture.calls).isEmpty();
+    }
+
+    private static void verifyAnthropicEffort(
+            NettyHttp1TestServer gateway,
+            String bearer,
+            Router router,
+            String session,
+            String team,
+            LlmRegistry.Model claude,
+            Fixture fixture)
+            throws Exception {
+        String policy = "/teams/" + team + "/llm/models/" + claude.id() + "/fallbacks";
+        assertThat(manage(
+                                router,
+                                "PUT",
+                                policy,
+                                session,
+                                "{\"version\":0,\"targets\":[],\"primary_effort_mapping\":{\"high\":\"max\"}}")
+                        .status())
+                .isEqualTo(200);
+        String fields =
+                """
+                "model":"effort-claude","messages":[{"role":"user","content":"Hello"}],
+                "output_config":{"effort":"high"}
+                """;
+        var stable = gateway.post("/v1/messages", bearer, "{" + fields + ",\"max_tokens\":32}");
+        assertThat(stable.statusCode()).isEqualTo(400);
+        assertThat(fixture.calls).isEmpty();
+        var messages = gateway.post("/v1/messages?beta=true", bearer, "{" + fields + ",\"max_tokens\":32}");
+        assertThat(messages.statusCode()).as(messages.body()).isEqualTo(200);
+        var messageCall = fixture.calls.remove();
+        assertThat(messageCall.path()).isEqualTo("/claude/messages?beta=true");
+        assertThat(messageCall.body().at("/output_config/effort").textValue()).isEqualTo("max");
+        var count = gateway.post("/v1/messages/count_tokens?beta=true", bearer, "{" + fields + "}");
+        assertThat(count.statusCode()).as(count.body()).isEqualTo(200);
+        var countCall = fixture.calls.remove();
+        assertThat(countCall.path()).isEqualTo("/claude/messages/count_tokens?beta=true");
+        assertThat(countCall.body().at("/output_config/effort").textValue()).isEqualTo("max");
+        assertThat(fixture.calls).isEmpty();
+    }
+
+    private static GatewayResponse manage(Router router, String method, String path, String jwt, String body)
+            throws Exception {
+        var match = router.lookup(method, path);
+        var request = new GatewayRequest(
+                        method,
+                        path,
+                        null,
+                        Map.of("authorization", List.of("Bearer " + jwt), "content-type", List.of("application/json")),
+                        bytes(body),
+                        null)
+                .withPathParams(match.pathParams());
+        return match.handler().handle(request);
+    }
+
     private static void verifyInlineImages(NettyHttp1TestServer gateway, String bearer, String route, Fixture fixture)
             throws Exception {
         var data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==";
@@ -343,6 +622,112 @@ class OpenAiResponsesCloudBridgeContractTest {
         assertThat(body.at("/usage/total_tokens").intValue()).isEqualTo(5);
     }
 
+    private static void verifyInlineAudioAndPdf(
+            NettyHttp1TestServer gateway, String bearer, String route, Fixture fixture) throws Exception {
+        String inlinePdf =
+                "data:application/pdf;base64," + Base64.getEncoder().encodeToString(bytes("%PDF-1.7\n%%EOF"));
+        var pdf = JSON.createObjectNode()
+                .put("type", "input_file")
+                .put("filename", "notes.pdf")
+                .put("file_data", inlinePdf);
+        var pdfDetail = pdf.deepCopy().put("detail", "high");
+        var nativeResponse = gateway.post(route, bearer, mediaRequest("native-pdf", false, pdfDetail));
+        assertThat(nativeResponse.statusCode()).as(nativeResponse.body()).isEqualTo(200);
+        var nativeCall = fixture.calls.remove();
+        assertThat(nativeCall.path()).isEqualTo("/native/responses");
+        assertThat(nativeCall.body().at("/input/2/content/1")).isEqualTo(pdfDetail);
+
+        var bridged = gateway.post(route, bearer, mediaRequest("chat-pdf", true, pdf));
+        assertThat(bridged.statusCode()).as(bridged.body()).isEqualTo(200);
+        assertThat(bridged.body()).contains("event: response.completed", ANSWER);
+        var file = fixture.calls.remove();
+        assertThat(file.path()).isEqualTo("/native/chat/completions");
+        assertThat(file.body().at("/messages/2/content/1/type").textValue()).isEqualTo("file");
+        assertThat(file.body().at("/messages/2/content/1/file"))
+                .isEqualTo(JSON.createObjectNode().put("filename", "notes.pdf").put("file_data", inlinePdf));
+
+        var wav = JSON.createObjectNode().put("type", "input_audio");
+        wav.putObject("input_audio").put("data", "UklGRiQAAABXQVZF").put("format", "wav");
+        var audio = gateway.post(route, bearer, mediaRequest("auto-audio", false, wav));
+        assertThat(audio.statusCode()).as(audio.body()).isEqualTo(200);
+        var audioCall = fixture.calls.remove();
+        assertThat(audioCall.path()).isEqualTo("/native/chat/completions");
+        assertThat(audioCall.body().at("/messages/2/content/1")).isEqualTo(wav);
+        assertThat(audioCall.body().path("modalities"))
+                .isEqualTo(JSON.createArrayNode().add("text"));
+
+        var mp3 = JSON.createObjectNode()
+                .put("type", "input_audio")
+                .put("data", "SUQzBAAAAAAA")
+                .put("format", "mp3");
+        var azure = gateway.post(route, bearer, mediaRequest("azure-audio", true, mp3));
+        assertThat(azure.statusCode()).as(azure.body()).isEqualTo(200);
+        assertThat(azure.body()).contains("event: response.completed");
+        var azureCall = fixture.calls.remove();
+        assertThat(azureCall.path()).isEqualTo("/openai/v1/chat/completions");
+        assertThat(azureCall.key()).isEqualTo("fixture-key");
+        assertThat(azureCall.body().at("/messages/2/content/1/input_audio"))
+                .isEqualTo(JSON.createObjectNode().put("data", "SUQzBAAAAAAA").put("format", "mp3"));
+
+        for (var invalid : List.of(
+                pdf.deepCopy().put("file_url", fixture.origin + "/should-not-fetch"),
+                pdf.deepCopy().put("file_id", "file-foreign"),
+                pdf.deepCopy().put("filename", "../unsafe.pdf"),
+                pdf.deepCopy().put("detail", "original"),
+                pdf.deepCopy().put("file_data", "data:application/pdf;base64,bad%"),
+                pdf.deepCopy().put("file_data", "data:application/pdf;base64,SGVsbG8="),
+                pdf.deepCopy().put("file_data", inlinePdf.replace("application/pdf", "text/plain")))) {
+            assertThat(gateway.post(route, bearer, mediaRequest("native-pdf", false, invalid))
+                            .statusCode())
+                    .isEqualTo(400);
+        }
+        for (String alias : List.of("native-audio", "bedrock", "vertex", "azure", "dated-audio")) {
+            assertThat(gateway.post(route, bearer, mediaRequest(alias, false, wav))
+                            .statusCode())
+                    .as(alias)
+                    .isEqualTo(400);
+        }
+        for (String alias : List.of("bedrock", "vertex", "azure", "mixed")) {
+            assertThat(gateway.post(route, bearer, mediaRequest(alias, false, pdf))
+                            .statusCode())
+                    .as(alias)
+                    .isEqualTo(400);
+        }
+        for (var invalid :
+                List.of(mp3.deepCopy().put("data", "unsafe!"), mp3.deepCopy().put("format", "ogg"))) {
+            assertThat(gateway.post(route, bearer, mediaRequest("auto-audio", false, invalid))
+                            .statusCode())
+                    .isEqualTo(400);
+        }
+        assertThat(gateway.post(route, bearer, mediaRequest("chat-pdf", false, pdfDetail))
+                        .statusCode())
+                .isEqualTo(400);
+        assertThat(gateway.post(route, bearer, mediaRequest("auto-audio", false, wav, pdf))
+                        .statusCode())
+                .isEqualTo(400);
+        assertThat(gateway.post(
+                                route,
+                                bearer,
+                                mediaRequest(
+                                        "chat-pdf",
+                                        false,
+                                        java.util.Collections.nCopies(17, pdf).toArray(ObjectNode[]::new)))
+                        .statusCode())
+                .isEqualTo(400);
+        assertThat(fixture.calls).isEmpty();
+    }
+
+    private static String mediaRequest(String alias, boolean stream, ObjectNode... parts) {
+        var body = JSON.createObjectNode().put("model", alias).put("stream", stream);
+        var items = body.putArray("input");
+        items.addObject().put("role", "user").put("content", "Earlier context.");
+        items.addObject().put("role", "assistant").put("content", "Earlier answer.");
+        var content = items.addObject().put("role", "user").putArray("content");
+        content.addObject().put("type", "input_text").put("text", "Describe this.");
+        for (var part : parts) content.add(part);
+        return body.toString();
+    }
+
     private static void assertRequest(Call call, String provider, boolean streaming) {
         switch (provider) {
             case "azure" -> {
@@ -390,15 +775,19 @@ class OpenAiResponsesCloudBridgeContractTest {
 
     private static LlmRegistry.Model saveModel(
             JdbcLlmRegistry registry, String team, String name, String provider, String model) throws Exception {
-        var configured = new LlmRegistry.Model(
-                UUID.randomUUID().toString(),
-                team,
-                name,
-                provider,
-                model,
-                true,
-                0,
-                LlmRegistry.Capability.RESPONSES_BRIDGE);
+        return saveModel(registry, team, name, provider, model, LlmRegistry.Capability.RESPONSES_BRIDGE);
+    }
+
+    private static LlmRegistry.Model saveModel(
+            JdbcLlmRegistry registry,
+            String team,
+            String name,
+            String provider,
+            String model,
+            LlmRegistry.Capability capability)
+            throws Exception {
+        var configured =
+                new LlmRegistry.Model(UUID.randomUUID().toString(), team, name, provider, model, true, 0, capability);
         registry.createModel(configured);
         return configured;
     }
@@ -410,6 +799,7 @@ class OpenAiResponsesCloudBridgeContractTest {
         private final String origin;
         private final byte[] bedrockStream;
         private final BlockingQueue<Call> calls = new LinkedBlockingQueue<>();
+        private final AtomicReference<Runnable> beforeNativeRejection = new AtomicReference<>();
 
         Fixture() throws IOException {
             bedrockStream = bedrockStream();
@@ -446,14 +836,38 @@ class OpenAiResponsesCloudBridgeContractTest {
                 var headers = exchange.getRequestHeaders();
                 var body = JSON.readTree(exchange.getRequestBody().readAllBytes());
                 calls.add(new Call(path, headers.getFirst("Authorization"), headers.getFirst("api-key"), body));
-                if (path.equals("/native/responses")) {
-                    if ("Rate limit primary.".equals(body.path("input").stringValue(null))) {
+                if (path.equals("/native/responses") || path.equals("/alternate/responses")) {
+                    if (path.equals("/native/responses")
+                            && "Rate limit primary.".equals(body.path("input").stringValue(null))) {
+                        var before = beforeNativeRejection.getAndSet(null);
+                        if (before != null) before.run();
                         exchange.sendResponseHeaders(429, -1);
                     } else {
                         respond(exchange, "application/json", bytes(NATIVE_REPLY));
                     }
-                } else if (path.equals("/native/chat/completions")) {
-                    respond(exchange, "application/json", bytes(AZURE_REPLY));
+                } else if (path.equals("/native/chat/completions") || path.equals("/alternate/chat/completions")) {
+                    if (path.equals("/native/chat/completions")
+                            && body.path("messages").toString().contains("Rate limit primary.")) {
+                        exchange.sendResponseHeaders(429, -1);
+                    } else {
+                        boolean stream = body.path("stream").asBoolean(false);
+                        respond(
+                                exchange,
+                                stream ? "text/event-stream" : "application/json",
+                                bytes(stream ? CHAT_STREAM : AZURE_REPLY));
+                    }
+                } else if (path.equals("/claude/messages?beta=true")) {
+                    respond(
+                            exchange,
+                            "application/json",
+                            bytes(
+                                    """
+                            {"id":"msg_fixture","type":"message","role":"assistant","model":"claude-opus-4-6",
+                             "content":[{"type":"text","text":"Hello"}],"stop_reason":"end_turn",
+                             "usage":{"input_tokens":2,"output_tokens":1}}
+                            """));
+                } else if (path.equals("/claude/messages/count_tokens?beta=true")) {
+                    respond(exchange, "application/json", bytes("{\"input_tokens\":2}"));
                 } else if (path.startsWith("/openai/")) {
                     boolean stream = body.path("stream").asBoolean(false);
                     respond(

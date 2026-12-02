@@ -52,6 +52,7 @@ import icu.funkye.clever.llm.LlmManagementApi;
 import icu.funkye.clever.llm.LlmProviderAccountStore;
 import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRealtime;
+import icu.funkye.clever.llm.LlmRedisReplyStore;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmRequestExplanationCleanup;
 import icu.funkye.clever.llm.LlmUsageStore;
@@ -531,7 +532,7 @@ final class ApplicationRoutes {
                             config.upstreamMaxResponseBytes(),
                             platformMetrics,
                             usage));
-            var callers = new LlmCallerAccess(
+            var callers = LlmCallerAccess.fromSystem(
                     auth,
                     llm,
                     targets,
@@ -541,6 +542,8 @@ final class ApplicationRoutes {
             realtime = lifecycle.own(
                     ApplicationLifecycle.Resource.LLM_REALTIME,
                     new LlmRealtime(callers, targets, usage, platformMetrics, config.upstreamConnectTimeout(), client));
+            var redisCache = LlmRedisReplyStore.fromSystem();
+            if (redisCache != null) lifecycle.own(ApplicationLifecycle.Resource.LLM_REDIS_CACHE, redisCache);
             new OpenAiApi(
                             callers,
                             adapter,
@@ -548,7 +551,8 @@ final class ApplicationRoutes {
                             config.maxRequestBytes(),
                             secretCipher,
                             telemetry,
-                            new LlmChatGuardrails(new LlmExternalChatInspector(client, targets)))
+                            new LlmChatGuardrails(new LlmExternalChatInspector(client, targets)),
+                            redisCache)
                     .register(
                             router,
                             stores.find(LlmFileStore.class).orElse(null),

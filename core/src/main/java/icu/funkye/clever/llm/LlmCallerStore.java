@@ -6,6 +6,7 @@ import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /** Explicit model grants and lifecycle state for a caller token. Deleting a model removes its grants. */
@@ -20,13 +21,23 @@ public interface LlmCallerStore {
 
     void update(ApiTokenRecord record, long version, Set<String> modelIds, Boolean suspended) throws SQLException;
 
-    record Alias(String id, String name) {}
+    record Alias(String id, String name, LlmModelNetworks networks) {
+        public Alias(String id, String name) {
+            this(id, name, LlmModelNetworks.NONE);
+        }
+    }
 
     List<Alias> discover(String tokenId, String team) throws SQLException;
 
     LlmRegistry.Route resolveGranted(String tokenId, String team, String alias) throws SQLException;
 
     List<LlmRegistry.Route> candidates(String tokenId, String team, String alias) throws SQLException;
+
+    record PassthroughMount(String id, String alias, long version, LlmPassthroughMatch match) {}
+
+    default Optional<PassthroughMount> passthroughMount(String team, String host, String path) throws SQLException {
+        return Optional.empty();
+    }
 
     default Map<String, LlmRoutingSignal> routingSignals(
             List<LlmRegistry.Route> routes, LlmRoutingSignal.Kind kind, boolean streaming) throws SQLException {

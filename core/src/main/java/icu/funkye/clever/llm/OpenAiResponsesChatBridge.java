@@ -15,13 +15,22 @@ final class OpenAiResponsesChatBridge {
     private OpenAiResponsesChatBridge() {}
 
     static ObjectNode request(OpenAiResponses.Request input) {
+        return request(input, false);
+    }
+
+    static ObjectNode request(OpenAiResponses.Request input, boolean acceptsEffort) {
         var source = input.body();
-        if (source.has("reasoning"))
+        if (source.has("reasoning") && !acceptsEffort)
             throw Failure.invalid("reasoning", "Reasoning effort requires a native Responses model alias.");
         if (OpenAiResponses.hasReasoningHistory(source.path("input")))
             throw Failure.invalid("input", "Reasoning history requires a native Responses model alias.");
+        if (input.media().pdfDetail())
+            throw Failure.invalid("input", "PDF detail requires a native Responses model alias.");
         var chat = JSON.createObjectNode();
         copy(source, chat, "model", "stream", "temperature", "top_p", "parallel_tool_calls");
+        if (input.media().audio()) chat.putArray("modalities").add("text");
+        if (source.has("reasoning"))
+            chat.set("reasoning_effort", source.path("reasoning").get("effort"));
         if (source.has("max_output_tokens")) chat.set("max_completion_tokens", source.get("max_output_tokens"));
         var messages = chat.putArray("messages");
         var instructions = source.path("instructions");
@@ -79,26 +88,30 @@ final class OpenAiResponsesChatBridge {
                     else {
                         var parts = message.putArray("content");
                         for (var part : content) {
-                            if (OpenAiResponses.matches(part.path("type"), "input_image")) {
-                                var image = parts.addObject()
-                                        .put("type", "image_url")
-                                        .putObject("image_url");
-                                image.set("url", part.get("image_url"));
-                                copy(part, image, "detail");
-                            } else {
-                                parts.addObject()
-                                        .put("type", "text")
-                                        .set(
-                                                "text",
-                                                part.get(
-                                                        OpenAiResponses.matches(part.path("type"), "refusal")
-                                                                ? "refusal"
-                                                                : "text"));
-                            }
+                            appendPart(parts, part);
                         }
                     }
                 }
             }
+        }
+    }
+
+    private static void appendPart(ArrayNode parts, JsonNode part) {
+        switch (part.path("type").asText("")) {
+            case "input_image" -> {
+                var image = parts.addObject().put("type", "image_url").putObject("image_url");
+                image.set("url", part.get("image_url"));
+                copy(part, image, "detail");
+            }
+            case "input_audio" -> parts.add(part);
+            case "input_file" ->
+                copy(part, parts.addObject().put("type", "file").putObject("file"), "file_data", "filename");
+            default ->
+                parts.addObject()
+                        .put("type", "text")
+                        .set(
+                                "text",
+                                part.get(OpenAiResponses.matches(part.path("type"), "refusal") ? "refusal" : "text"));
         }
     }
 

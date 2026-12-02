@@ -898,6 +898,10 @@ public final class LlmManagementApi {
             if (!current.routingTags().primary().isEmpty())
                 current.routingTags().primary().forEach(result.putArray("primary_tags")::add);
             current.timeouts().primary().write(result, "primary_");
+            current.responsesSurfaces().primary().write(result, "primary_responses_surface");
+            if (!current.primaryNetworks().configured().isEmpty())
+                current.primaryNetworks().configured().forEach(result.putArray("primary_allowed_cidrs")::add);
+            current.effortMappings().primary().write(result, "primary_effort_mapping");
             if (!LlmRetryPolicy.DEFAULT.equals(current.retryPolicy()))
                 result.set("retry_policy", current.retryPolicy().toJson());
             if (current.healthPolicy() != null) {
@@ -920,6 +924,10 @@ public final class LlmManagementApi {
                 var tags = current.routingTags().targets().get(t.providerId());
                 if (tags != null) tags.forEach(item.putArray("tags")::add);
                 current.timeouts().get(t.providerId()).write(item, "");
+                current.responsesSurfaces().get(t.providerId()).write(item, "responses_surface");
+                if (!t.networks().configured().isEmpty())
+                    t.networks().configured().forEach(item.putArray("allowed_cidrs")::add);
+                current.effortMappings().get(t.providerId()).write(item, "effort_mapping");
             }
             return json(200, result);
         }));
@@ -953,6 +961,7 @@ public final class LlmManagementApi {
                 "version",
                 "guardrails",
                 "cache_ttl_seconds",
+                "cache_backend",
                 "external_guardrails",
                 "semantic_cache",
                 "semantic_routing",
@@ -960,6 +969,8 @@ public final class LlmManagementApi {
                 "headroom");
         var guardrails = input.get("guardrails");
         var ttl = input.path("cache_ttl_seconds");
+        var backend = input.get("cache_backend");
+        if (backend != null && !backend.isTextual()) throw new BadInput("Expected memory or redis for cache_backend");
         if (guardrails == null || !ttl.isIntegralNumber() || !ttl.canConvertToInt())
             throw new BadInput("Expected guardrails and an integer cache TTL");
         String team = model.teamId();
@@ -986,7 +997,10 @@ public final class LlmManagementApi {
                     semanticChatPolicy(input.get("semantic_cache"), current, team, ttl.intValue()),
                     semanticRouting,
                     ensemble,
-                    headroomPolicy(input.get("headroom"), current.headroom()));
+                    headroomPolicy(input.get("headroom"), current.headroom()),
+                    backend == null
+                            ? current.cacheBackend()
+                            : LlmRegistry.CacheBackend.fromWireName(backend.textValue()));
         } catch (IllegalArgumentException invalid) {
             throw new BadInput("Invalid Chat policy");
         }
@@ -1010,13 +1024,26 @@ public final class LlmManagementApi {
             throws SQLException {
         var selectedProviders = new HashSet<String>();
         if (routing != null) {
-            var embedding = requireEmbeddingModel(model.teamId(), routing.embeddingModelId());
-            if (registry.provider(model.teamId(), embedding.providerId())
-                    .filter(provider ->
-                            embedding.providerId().equals(provider.id()) && ADAPTER.equals(provider.adapter()))
-                    .isEmpty()) throw new BadInput("Select an OpenAI embedding model alias in this scope");
             selectedProviders.add(routing.defaultProviderId());
-            for (var example : routing.examples()) selectedProviders.add(example.providerId());
+            if (routing.classifier() == null) {
+                var embedding = requireEmbeddingModel(model.teamId(), routing.embeddingModelId());
+                if (registry.provider(model.teamId(), embedding.providerId())
+                        .filter(provider ->
+                                embedding.providerId().equals(provider.id()) && ADAPTER.equals(provider.adapter()))
+                        .isEmpty()) throw new BadInput("Select an OpenAI embedding model alias in this scope");
+                for (var example : routing.examples()) selectedProviders.add(example.providerId());
+            } else {
+                var settings = routing.classifier();
+                var classifier = registry.model(model.teamId(), settings.modelId())
+                        .orElseThrow(() -> new BadInput("Select a classifier model alias in this scope"));
+                if (classifier.capability() != LlmRegistry.Capability.SEMANTIC_CLASSIFIER
+                        || !LlmNativeClassifier.supportsModel(settings.backend().adapter, classifier.providerModel())
+                        || registry.provider(model.teamId(), classifier.providerId())
+                                .filter(provider -> settings.backend().adapter.equals(provider.adapter()))
+                                .isEmpty())
+                    throw new BadInput("Select a compatible classifier model alias in this scope");
+                for (var rule : settings.rules()) selectedProviders.add(rule.providerId());
+            }
         }
         if (ensemble != null) {
             selectedProviders.addAll(ensemble.panelProviderIds());
@@ -1129,7 +1156,8 @@ public final class LlmManagementApi {
     private static ObjectNode chatPolicyView(LlmRegistry.ChatPolicy policy) {
         var value = JSON.createObjectNode()
                 .put("version", policy.version())
-                .put("cache_ttl_seconds", policy.cacheTtlSeconds());
+                .put("cache_ttl_seconds", policy.cacheTtlSeconds())
+                .put("cache_backend", policy.cacheBackend().wireName());
         if (policy.headroom() != null)
             value.set(
                     "headroom",
@@ -1162,6 +1190,9 @@ public final class LlmManagementApi {
                 "primary_tags",
                 "primary_timeout_ms",
                 "primary_stream_timeout_ms",
+                "primary_responses_surface",
+                "primary_allowed_cidrs",
+                "primary_effort_mapping",
                 "retry_policy",
                 "health_policy");
         long version = version(b, false);
@@ -1196,9 +1227,24 @@ public final class LlmManagementApi {
         requirePrimaryOnlyRouting(
                 model.capability(), input.isEmpty(), strategy, primaryWeight, primaryPriority, retry, health);
         var primaryTimeouts = targetTimeouts(b, "primary_", current.timeouts().primary());
+        var primaryNetworks = modelNetworks(b.get("primary_allowed_cidrs"), current.primaryNetworks());
         var targets = new java.util.ArrayList<LlmRegistry.Target>(input.size());
         var seen = new java.util.HashSet<String>();
         var tagSets = new java.util.LinkedHashMap<String, List<String>>();
+        var primarySurface = responsesSurface(
+                b.get("primary_responses_surface"), current.responsesSurfaces().primary());
+        if (primarySurface != LlmResponsesSurface.AUTO) {
+            var primary = registry.provider(team(r), model.providerId()).orElseThrow(LlmRegistry.Conflict::new);
+            requireResponsesSurface(primarySurface, model.capability(), primary.adapter(), model.providerModel());
+        }
+        var primaryEffort = effortMapping(
+                b.get("primary_effort_mapping"), current.effortMappings().primary());
+        if (!primaryEffort.isEmpty()) {
+            var primary = registry.provider(team(r), model.providerId()).orElseThrow(LlmRegistry.Conflict::new);
+            requireEffortMapping(primaryEffort, model.capability(), primary.adapter());
+        }
+        var effortsByProvider = new java.util.LinkedHashMap<String, LlmEffortMapping>();
+        var surfacesByProvider = new java.util.LinkedHashMap<String, LlmResponsesSurface>();
         var timeoutsByProvider = new java.util.LinkedHashMap<String, LlmTargetTimeouts>();
         for (var item : input) {
             if (!(item instanceof ObjectNode o)
@@ -1209,7 +1255,10 @@ public final class LlmManagementApi {
                                     "priority",
                                     "tags",
                                     "timeout_ms",
-                                    "stream_timeout_ms")
+                                    "stream_timeout_ms",
+                                    "responses_surface",
+                                    "allowed_cidrs",
+                                    "effort_mapping")
                             .containsAll(o.propertyNames())) throw new BadInput("Invalid fallback target");
             String provider = field(o, "provider_id", 36, null);
             if (!seen.add(provider)) throw new BadInput("Duplicate provider");
@@ -1228,11 +1277,22 @@ public final class LlmManagementApi {
                     routingTags(o.get("tags"), current.routingTags().targets().getOrDefault(provider, List.of())));
             timeoutsByProvider.put(
                     provider, targetTimeouts(o, "", current.timeouts().get(provider)));
+            var surface = responsesSurface(
+                    o.get("responses_surface"), current.responsesSurfaces().get(provider));
+            requireResponsesSurface(surface, model.capability(), candidate.adapter(), deployment);
+            surfacesByProvider.put(provider, surface);
+            var efforts = effortMapping(
+                    o.get("effort_mapping"), current.effortMappings().get(provider));
+            requireEffortMapping(efforts, model.capability(), candidate.adapter());
+            effortsByProvider.put(provider, efforts);
             targets.add(new LlmRegistry.Target(
                     provider,
                     deployment,
                     routingWeight(o, "weight", previousWeight),
-                    routingPriority(o, "priority", previousPriority)));
+                    routingPriority(o, "priority", previousPriority),
+                    modelNetworks(
+                            o.get("allowed_cidrs"),
+                            existing.map(LlmRegistry.Target::networks).orElse(LlmModelNetworks.NONE))));
         }
         var tagPolicy = new LlmRoutingTags(primaryTags, tagSets);
         requireTagRouting(model.capability(), tagPolicy);
@@ -1251,8 +1311,63 @@ public final class LlmManagementApi {
                         health,
                         primaryPriority,
                         tagPolicy,
-                        timeoutPolicy));
+                        timeoutPolicy,
+                        new LlmResponsesSurface.Policy(primarySurface, surfacesByProvider),
+                        primaryNetworks,
+                        new LlmEffortMapping.Policy(primaryEffort, effortsByProvider)));
         return json(200, JSON.createObjectNode().put("version", version + 1));
+    }
+
+    private static LlmEffortMapping effortMapping(JsonNode input, LlmEffortMapping previous) {
+        try {
+            return LlmEffortMapping.read(input, previous);
+        } catch (IllegalArgumentException invalid) {
+            throw new BadInput(invalid.getMessage());
+        }
+    }
+
+    private static void requireEffortMapping(
+            LlmEffortMapping mapping, LlmRegistry.Capability capability, String adapter) {
+        if (mapping.isEmpty()) return;
+        boolean supported =
+                switch (capability) {
+                    case CHAT ->
+                        LlmRegistry.openAiChatWire(adapter)
+                                || Set.of("anthropic", "bedrock", "vertex").contains(adapter);
+                    case CHAT_AUDIO_INPUT,
+                            CHAT_AUDIO_OUTPUT,
+                            RESPONSES,
+                            RESPONSES_STATE,
+                            RESPONSES_AUTO,
+                            RESPONSES_BRIDGE -> LlmRegistry.openAiChatWire(adapter);
+                    default -> false;
+                };
+        if (!supported) throw new BadInput("Effort mapping is unsupported for this alias capability and provider");
+        if (!LlmRegistry.openAiChatWire(adapter)
+                && !AnthropicRequestOptions.EFFORT.containsAll(mapping.entries().values()))
+            throw new BadInput("Mapped outputs must be valid Anthropic Messages efforts");
+    }
+
+    private static LlmResponsesSurface responsesSurface(JsonNode value, LlmResponsesSurface current) {
+        try {
+            return LlmResponsesSurface.read(value, current);
+        } catch (IllegalArgumentException invalid) {
+            throw new BadInput(invalid.getMessage());
+        }
+    }
+
+    private static void requireResponsesSurface(
+            LlmResponsesSurface surface, LlmRegistry.Capability capability, String adapter, String providerModel) {
+        if (!surface.supports(capability, adapter, providerModel))
+            throw new BadInput("The Responses surface is unsupported for this alias capability and provider");
+    }
+
+    private static LlmModelNetworks modelNetworks(JsonNode value, LlmModelNetworks current) {
+        try {
+            return value == null ? current : LlmModelNetworks.read(value);
+        } catch (IllegalArgumentException invalid) {
+            throw new BadInput(invalid.getMessage());
+        }
     }
 
     private static LlmTargetTimeouts targetTimeouts(ObjectNode value, String prefix, LlmTargetTimeouts current) {
@@ -1271,7 +1386,8 @@ public final class LlmManagementApi {
             int primaryPriority,
             LlmRetryPolicy retry,
             LlmHealthPolicy health) {
-        if ((capability == LlmRegistry.Capability.REALTIME
+        if ((capability == LlmRegistry.Capability.SEMANTIC_CLASSIFIER
+                        || capability == LlmRegistry.Capability.REALTIME
                         || capability == LlmRegistry.Capability.FUN_ASR
                         || capability == LlmRegistry.Capability.PASSTHROUGH)
                 && (!noFallbacks
@@ -1286,7 +1402,7 @@ public final class LlmManagementApi {
     private static void requireTagRouting(LlmRegistry.Capability capability, LlmRoutingTags policy) {
         if (policy.isEmpty()) return;
         switch (capability) {
-            case FILES, BATCH, FINE_TUNING, VIDEO, REALTIME, FUN_ASR, PASSTHROUGH ->
+            case FILES, BATCH, FINE_TUNING, VIDEO, REALTIME, FUN_ASR, PASSTHROUGH, SEMANTIC_CLASSIFIER ->
                 throw new BadInput("This model capability does not support request routing tags");
             default -> {}
         }
@@ -1410,7 +1526,8 @@ public final class LlmManagementApi {
                 && !LlmRegistry.supports(adapter, LlmRegistry.Capability.VIDEO)
                 && !LlmRegistry.supports(adapter, LlmRegistry.Capability.FUN_ASR)
                 && !LlmRegistry.supports(adapter, LlmRegistry.Capability.RERANK)
-                && !LlmRegistry.supports(adapter, LlmRegistry.Capability.GEMINI_GENERATE))
+                && !LlmRegistry.supports(adapter, LlmRegistry.Capability.GEMINI_GENERATE)
+                && !LlmRegistry.supports(adapter, LlmRegistry.Capability.SEMANTIC_CLASSIFIER))
             throw new BadInput("Unsupported adapter");
         if (!create && !old.adapter().equals(adapter)) throw new BadInput("Provider adapter is immutable");
         boolean replace = b.has("secret");
@@ -1449,6 +1566,7 @@ public final class LlmManagementApi {
                 case "bedrock" -> BedrockLlm.validateCredential(URI.create(base), secret);
                 case "vertex" -> VertexLlm.validateCredential(URI.create(base), secret);
                 case GoogleGemini.ADAPTER -> GoogleGemini.validateCredential(secret);
+                case LlmNativeClassifier.TYPESAFE -> LlmNativeClassifier.validateKey(secret);
                 default -> {
                     if (!secret.chars().allMatch(c -> c >= 33 && c <= 126))
                         throw new IllegalArgumentException("Invalid provider key");
@@ -1468,6 +1586,7 @@ public final class LlmManagementApi {
                 case "bedrock" -> BedrockLlm.validateBase(uri);
                 case "vertex" -> VertexLlm.validateBase(uri);
                 case GoogleGemini.ADAPTER -> GoogleGemini.validateBase(uri);
+                case LlmNativeClassifier.TYPESAFE -> LlmNativeClassifier.validateBase(adapter, uri);
                 default -> {
                     if (uri.getRawQuery() != null || uri.getRawFragment() != null || uri.getRawUserInfo() != null)
                         throw new BadInput("Invalid provider base URL");
@@ -1489,7 +1608,9 @@ public final class LlmManagementApi {
                 "enabled",
                 "version",
                 "capability",
-                "anthropic_prompt_cache");
+                "anthropic_prompt_cache",
+                "allowed_cidrs",
+                "passthrough_match");
         LlmRegistry.Model old = create ? null : registry.model(team(r), id(r)).orElseThrow();
         long version = version(b, create);
         if (!create && (old.catalogModelId() != null || old.version() != version)) throw new LlmRegistry.Conflict();
@@ -1501,7 +1622,7 @@ public final class LlmManagementApi {
         LlmRegistry.Capability capability;
         try {
             capability = LlmRegistry.Capability.fromWireName(field(
-                    b, "capability", 17, create ? "chat" : old.capability().wireName()));
+                    b, "capability", 24, create ? "chat" : old.capability().wireName()));
         } catch (IllegalArgumentException e) {
             throw new BadInput("Unsupported model capability");
         }
@@ -1518,20 +1639,44 @@ public final class LlmManagementApi {
                 : create ? null : old.anthropicPromptCache();
         if (cache != null && !AnthropicPromptCache.supportsModel(selected.adapter(), upstream))
             throw new BadInput("Anthropic prompt caching requires a native Claude primary model");
-        if (!create && old.capability() != capability) {
-            var routing = registry.fallbacks(team(r), old.id());
-            requireTagRouting(capability, routing.routingTags());
-            requirePrimaryOnlyRouting(
-                    capability,
-                    routing.targets().isEmpty(),
-                    routing.strategy(),
-                    routing.primaryWeight(),
-                    routing.primaryPriorityTier(),
-                    routing.retryPolicy(),
-                    routing.healthPolicy());
-            for (var target : routing.targets())
-                requireCompatible(team(r), target.providerId(), capability, target.providerModel());
+        var matchInput = b.get("passthrough_match");
+        LlmPassthroughMatch match;
+        try {
+            match = matchInput == null
+                    ? !create && capability == LlmRegistry.Capability.PASSTHROUGH ? old.passthroughMatch() : null
+                    : matchInput.isNull() ? null : LlmPassthroughMatch.parse(matchInput);
+        } catch (IllegalArgumentException invalid) {
+            throw new BadInput(invalid.getMessage());
         }
+        if (match != null && capability != LlmRegistry.Capability.PASSTHROUGH)
+            throw new BadInput("A passthrough match requires a passthrough model capability");
+        if (!create && !old.providerId().equals(provider) && old.capability() == capability) {
+            var routing = registry.fallbacks(team(r), old.id());
+            requireEffortMapping(routing.effortMappings().primary(), capability, selected.adapter());
+        }
+        if (!create && (old.capability() == LlmRegistry.Capability.RESPONSES_AUTO || old.capability() != capability)) {
+            var routing = registry.fallbacks(team(r), old.id());
+            if (old.capability() != capability) {
+                if (!routing.effortMappings().equals(LlmEffortMapping.Policy.DEFAULT))
+                    throw new BadInput("Clear the effort mappings before changing the model capability");
+                if (!routing.responsesSurfaces().equals(LlmResponsesSurface.Policy.DEFAULT))
+                    throw new BadInput("Clear the Responses surface overrides before changing the model capability");
+                requireTagRouting(capability, routing.routingTags());
+                requirePrimaryOnlyRouting(
+                        capability,
+                        routing.targets().isEmpty(),
+                        routing.strategy(),
+                        routing.primaryWeight(),
+                        routing.primaryPriorityTier(),
+                        routing.retryPolicy(),
+                        routing.healthPolicy());
+                for (var target : routing.targets())
+                    requireCompatible(team(r), target.providerId(), capability, target.providerModel());
+            } else {
+                requireResponsesSurface(routing.responsesSurfaces().primary(), capability, selected.adapter(), probe);
+            }
+        }
+        var networks = modelNetworks(b.get("allowed_cidrs"), create ? LlmModelNetworks.NONE : old.networks());
         var m = new LlmRegistry.Model(
                 create ? newId() : old.id(),
                 team(r),
@@ -1542,7 +1687,13 @@ public final class LlmManagementApi {
                 version,
                 capability,
                 null,
-                cache);
+                cache,
+                Map.of(),
+                null,
+                Map.of(),
+                null,
+                networks,
+                match);
         if (create) registry.createModel(m);
         else registry.updateModel(m);
         return json(create ? 201 : 200, view(m).put("version", create ? 0 : version + 1));
@@ -1618,11 +1769,19 @@ public final class LlmManagementApi {
                 .put("capability", m.capability().wireName())
                 .put("enabled", m.enabled())
                 .put("version", m.version());
+        var allowed = view.putArray("allowed_cidrs");
+        m.networks().configured().forEach(allowed::add);
+        if (!m.networks().inherited().isEmpty()) {
+            var inherited = view.putArray("inherited_allowed_cidrs");
+            m.networks().inherited().forEach(inherited::add);
+        }
         var cache = m.anthropicPromptCache();
         if (cache != null)
             view.putObject("anthropic_prompt_cache")
                     .put("ttl", cache.ttl())
                     .put("max_breakpoints", cache.maxBreakpoints());
+        if (m.passthroughMatch() != null)
+            view.set("passthrough_match", m.passthroughMatch().toJson());
         return m.catalogModelId() == null ? view : view.put("catalog_model_id", m.catalogModelId());
     }
 

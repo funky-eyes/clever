@@ -327,6 +327,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 使用已授權的 Realtime 別名建立文字與音訊 WebSocket 工作階段。受控透傳可將供應商的固定 HTTP 方法和路徑授權給呼叫端。[Realtime WebSocket](../../llm-registry.md#realtime-websocket) · [受控透傳](../../llm-registry.md#governed-passthrough)
 
+在 `passthrough_match` 中設定路徑前綴、入站 Host 或兩者，即可用自訂路徑呼叫已授權的透傳操作。[掛載供應商操作](../../llm-registry.md#mount-a-provider-operation)
+
 設定向量模型別名時，將**模型能力**設為**向量嵌入**，並授權呼叫權杖使用該別名。SDK 可呼叫 `client.embeddings.create(model="search-embedding", input=["第一篇", "第二篇"])`。用量依權杖、別名和實際供應商彙整。 [Embeddings API](../../llm-registry.md#embeddings)
 
 將模型能力設為**重新排序**，選擇提供相容 `/rerank` 端點的供應商，並將別名授權給呼叫權杖。請求包含查詢、文字文件清單及選填的 `top_n`。結果使用原始索引識別排序後的文件。 [Rerank API](../../llm-registry.md#rerank)
@@ -338,6 +340,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 處理上傳檔案時，為相容別名選擇**圖像編輯**、**音訊轉錄**或**音訊翻譯**能力，並授權給呼叫權杖。OpenAI SDK 可透過 `client.images.edit`、`client.audio.transcriptions.create` 和 `client.audio.translations.create` 提交 multipart 檔案。在**配額 → 條件配額策略**中，可以為符合條件的呼叫端、模型或供應商設定請求上限和暫停時段。 [Image Editing API](../../llm-image-editing.md) · [Audio Upload API](../../llm-audio-upload.md) · [Conditional Quotas](../../llm-registry.md#conditional-request-quotas)
 
 將別名的**模型能力**設為 **Responses API** 並授權給呼叫權杖。可呼叫 `client.responses.create(model="respond", input="你好")`。繼續對話時，在下一次請求中傳入歷史訊息與工具結果。 如果上游提供 Chat Completions 或 Anthropic Messages，請選擇透過對話配接器的 Responses API。呼叫端仍使用 `/v1/responses`。 若原生上游支援儲存 Responses，請選擇具狀態的 Responses API，並在同一別名的下一次請求中將傳回的 ID 作為 `previous_response_id`。 [Responses API](../../llm-registry.md#responses-api)
+
+Responses 可透過相容的 Chat 目標接收內聯 WAV 或 MP3 音訊，並透過相容的 OpenAI 目標接收內聯 PDF。[內聯音訊與 PDF](../../llm-registry.md#inline-audio-and-pdfs)
 
 為支援舊版補全的 OpenAI 相容供應商設定別名，將**模型能力**設為**文字補全**並授權給呼叫權杖。使用 `client.completions.create(model="text", prompt="寫一句話。")` 取得 JSON，或加入 `stream=True` 以使用 SSE。[舊版文字補全](../../llm-registry.md#legacy-text-completions)
 

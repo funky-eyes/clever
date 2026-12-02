@@ -1,6 +1,5 @@
 package icu.funkye.clever.llm;
 
-import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.config.RuntimeSettings;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetryTracer;
@@ -308,7 +307,7 @@ final class OpenAiVideoJobs {
         };
     }
 
-    private LlmRegistry.Route primary(AuthService.ApiCaller caller, String alias) throws Exception {
+    private LlmRegistry.Route primary(LlmCallerAccess.Caller caller, String alias) throws Exception {
         return callers.candidates(caller, alias).stream()
                 .filter(route -> route.priority() == 0
                         && route.capability() == LlmRegistry.Capability.VIDEO

@@ -1412,7 +1412,7 @@ class LlmUsageContractTest {
         assertThat(reader.aggregate(team, null, null).attempts()).isEqualTo(2);
     }
 
-    private static AuthService.ApiCaller budgetCaller(
+    private static LlmCallerAccess.Caller budgetCaller(
             JdbcLlmRegistry registry,
             LlmCallerAccess access,
             LocalJwtService jwt,

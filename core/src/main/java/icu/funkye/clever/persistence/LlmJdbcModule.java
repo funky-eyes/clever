@@ -167,7 +167,39 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                         35,
                         "LLM per-target inference timeouts",
                         connection -> JdbcSchemaMigrator.ensureColumn(
-                                connection, "clever_llm_model", "attempt_timeouts", "TEXT")));
+                                connection, "clever_llm_model", "attempt_timeouts", "TEXT")),
+                new JdbcMigration(
+                        36,
+                        "LLM model caller IP restrictions",
+                        connection -> JdbcSchemaMigrator.ensureColumn(
+                                connection, "clever_llm_model", "allowed_cidrs", "TEXT")),
+                new JdbcMigration(
+                        37,
+                        "Governed LLM passthrough mounts",
+                        connection -> JdbcSchemaMigrator.ensureColumn(
+                                connection, "clever_llm_model", "passthrough_match", "TEXT")),
+                new JdbcMigration(
+                        38,
+                        "LLM Chat cache backend",
+                        connection -> JdbcSchemaMigrator.ensureColumn(
+                                connection,
+                                "clever_llm_model",
+                                "chat_cache_backend",
+                                "VARCHAR(12) NOT NULL DEFAULT 'memory'")),
+                new JdbcMigration(
+                        39,
+                        "LLM per-target Responses surfaces",
+                        connection -> JdbcSchemaMigrator.ensureColumn(
+                                connection, "clever_llm_model", "responses_surfaces", "TEXT")),
+                new JdbcMigration(40, "LLM per-target caller IP restrictions", connection -> {
+                    JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_model", "primary_allowed_cidrs", "TEXT");
+                    JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_fallback", "allowed_cidrs", "TEXT");
+                }),
+                new JdbcMigration(
+                        41,
+                        "LLM per-target reasoning effort mappings",
+                        connection -> JdbcSchemaMigrator.ensureColumn(
+                                connection, "clever_llm_model", "effort_mappings", "TEXT")));
     }
 
     private static void createJobs(Connection connection) throws SQLException {

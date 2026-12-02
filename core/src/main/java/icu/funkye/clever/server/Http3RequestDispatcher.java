@@ -237,7 +237,8 @@ final class Http3RequestDispatcher extends Http3RequestStreamInboundHandler {
                                     remoteAddress,
                                     Map.of(),
                                     null,
-                                    abort);
+                                    abort,
+                                    target.rawPath());
                         },
                         effectiveScheme,
                         value -> upstreamNanos = value,

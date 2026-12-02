@@ -34,6 +34,25 @@ class GatewayRequestHeaderNormalizationTest {
     }
 
     @Test
+    void headerTransformsRetainTheTransportHostAndOriginalPath() {
+        var request = new GatewayRequest(
+                "POST",
+                "/mount/resource",
+                null,
+                Map.of("Host", List.of("client.example")),
+                new byte[0],
+                null,
+                Map.of(),
+                null,
+                RequestAbortSignal.NONE,
+                "/mount/%72esource");
+        var transformed = request.withHeaders(Map.of("host", List.of("other.example")));
+        assertThat(transformed.header("host")).isEqualTo("other.example");
+        assertThat(transformed.transportHosts()).containsExactly("client.example");
+        assertThat(transformed.rawPath()).isEqualTo("/mount/%72esource");
+    }
+
+    @Test
     void mixedCaseSingletonSecurityHeadersAreRejectedInsteadOfLastWins() {
         HttpSecurityGuard guard = new HttpSecurityGuard(Set.of(), Set.of());
         for (String original : List.of("Host", "Authorization", "Origin", "Clever-Workload-Authorization")) {

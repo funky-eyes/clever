@@ -36,7 +36,6 @@ final class OpenAiResponses {
             "reasoning");
     private static final Set<String> ROLES = Set.of("developer", "system", "user", "assistant");
     private static final Set<String> MESSAGE = Set.of("id", "type", "role", "content", "status");
-    private static final Set<String> INPUT_IMAGE = Set.of("type", "image_url", "detail");
     private static final Set<String> FUNCTION = Set.of("id", "type", "name", "call_id", "arguments", "status");
     private static final Set<String> RESULT = Set.of("id", "type", "call_id", "output", "status");
     private static final Set<String> REASONING_ITEM = Set.of("id", "type", "status", "content", "summary");
@@ -51,7 +50,13 @@ final class OpenAiResponses {
 
     private OpenAiResponses() {}
 
-    record Request(ObjectNode body, boolean stream, Selection tools, OpenAiResponsesBridgeTools bridgeTools) {}
+    record Request(
+            ObjectNode body,
+            boolean stream,
+            Selection tools,
+            OpenAiResponsesBridgeTools bridgeTools,
+            OpenAiResponsesMedia.Input media,
+            String originalEffort) {}
 
     record Selection(Set<String> names, int limit, boolean required) {
         private static final Selection NONE = new Selection(Set.of(), 0, false);
@@ -88,6 +93,7 @@ final class OpenAiResponses {
         if (body == null) throw Failure.invalid(null, "Expected a single UTF-8 JSON object.");
         if (!FIELDS.containsAll(body.propertyNames()))
             throw Failure.invalid(null, "Unsupported Responses request field.");
+        var effort = body.path("reasoning").path("effort").stringValue(null);
         discardClientHints(body);
         if (!text(body.path("model"), 128)) throw Failure.invalid("model", "Expected a model alias.");
         if (body.has("instructions") && !body.get("instructions").isTextual())
@@ -110,9 +116,11 @@ final class OpenAiResponses {
         if (originalInput.isArray() && !array(originalInput))
             throw Failure.invalid("input", "Expected text or up to 128 input items.");
         var bridgeTools = OpenAiResponsesBridgeTools.normalize(body);
-        if (!previous.isTextual() || body.has("input")) validateInput(body.path("input"), previous.isTextual());
+        var media = !previous.isTextual() || body.has("input")
+                ? validateInput(body.path("input"), previous.isTextual())
+                : OpenAiResponsesMedia.Input.EMPTY;
         var tools = selection(body);
-        return new Request(body, body.path("stream").asBoolean(false), tools, bridgeTools);
+        return new Request(body, body.path("stream").asBoolean(false), tools, bridgeTools, media, effort);
     }
 
     // Codex sends these hints alongside ordinary text and function tools. Keep its local identifiers private.
@@ -171,9 +179,10 @@ final class OpenAiResponses {
         if (!(n >= 0 && n <= max)) throw Failure.invalid(key, "Expected a number in range.");
     }
 
-    private static void validateInput(JsonNode input, boolean continuation) {
-        if (text(input, Integer.MAX_VALUE)) return;
+    private static OpenAiResponsesMedia.Input validateInput(JsonNode input, boolean continuation) {
+        if (text(input, Integer.MAX_VALUE)) return OpenAiResponsesMedia.Input.EMPTY;
         if (!array(input) || input.isEmpty()) throw Failure.invalid("input", "Expected text or up to 128 input items.");
+        var media = new OpenAiResponsesMedia.Validation();
         Set<String> calls = null;
         Set<String> answered = null;
         for (var item : input) {
@@ -203,13 +212,14 @@ final class OpenAiResponses {
                         && completedOrAbsent(item.path("status"))
                         && reasoningParts(item.path("summary"), content, true);
             } else {
-                valid = inputMessage(item);
+                valid = inputMessage(item, media);
             }
             if (!valid)
                 throw Failure.invalid("input", "Invalid message, reasoning item, function call or matching result.");
         }
         if (calls != null && (answered == null || !answered.containsAll(calls)))
             throw Failure.invalid("input", "Each function call requires one result identified by call_id.");
+        return media.result();
     }
 
     static boolean hasReasoningHistory(JsonNode input) {
@@ -219,13 +229,7 @@ final class OpenAiResponses {
         return false;
     }
 
-    static boolean hasImages(JsonNode input) {
-        for (var item : input)
-            for (var part : item.path("content")) if (matches(part.path("type"), "input_image")) return true;
-        return false;
-    }
-
-    private static boolean inputMessage(JsonNode item) {
+    private static boolean inputMessage(JsonNode item, OpenAiResponsesMedia.Validation media) {
         var type = item.path("type");
         var role = item.path("role");
         if (!fields(item, MESSAGE)
@@ -241,10 +245,7 @@ final class OpenAiResponses {
             if (matches(part.path("type"), "input_text")
                     && part.path("text").isTextual()
                     && fields(part, Set.of("type", "text"))) continue;
-            if (matches(role, "user")
-                    && matches(part.path("type"), "input_image")
-                    && fields(part, INPUT_IMAGE)
-                    && OpenAiChatContent.validImageUrl(part.path("image_url"), part.get("detail"), true)) continue;
+            if (matches(role, "user") && media.inputPart(part)) continue;
             if (!matches(role, "assistant") || partType(part) == null || !partValue(part)) return false;
         }
         return true;

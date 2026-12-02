@@ -763,6 +763,7 @@ public class LlmRegistryContractTest {
         var defaults = call(router, "GET", item, session, "", 200);
         assertThat(defaults.path("version").asLong()).isZero();
         assertThat(defaults.path("cache_ttl_seconds").asInt()).isZero();
+        assertThat(defaults.path("cache_backend").asText()).isEqualTo("memory");
         assertThat(defaults.get("guardrails").isNull()).isTrue();
         call(router, "GET", item, null, "", 401);
         call(router, "GET", item, viewerSession, "", 403);
@@ -789,16 +790,23 @@ public class LlmRegistryContractTest {
                 change.replace("\"literal\":", "\"literal\":\"duplicate\",\"literal\":"),
                 400);
         assertThat(reader.chatPolicy(team, modelId)).isEqualTo(LlmRegistry.ChatPolicy.DISABLED);
-        var saved = call(router, "PUT", item, policyManager, change, 200);
+        String redis = change.replace("\"version\":0", "\"version\":0,\"cache_backend\":\"redis\"");
+        call(router, "PUT", item, session, redis.replace("\"redis\"", "\"other\""), 400);
+        call(router, "PUT", item, session, redis.replace("\"redis\"", "null"), 400);
+        var saved = call(router, "PUT", item, policyManager, redis, 200);
         assertThat(saved.path("version").asLong()).isEqualTo(1);
         assertThat(saved.path("cache_ttl_seconds").asInt()).isEqualTo(30);
+        assertThat(saved.path("cache_backend").asText()).isEqualTo("redis");
         assertThat(saved.at("/guardrails/rules/0/literal").asText()).isEqualTo("私密内容");
-        assertThat(reader.chatPolicy(team, modelId))
-                .isEqualTo(new LlmRegistry.ChatPolicy(1, LlmChatGuardrails.Policy.parse(saved.path("guardrails")), 30));
-        call(router, "PUT", item, session, change, 409);
+        var shared = reader.chatPolicy(team, modelId);
+        assertThat(shared.guardrails()).isEqualTo(LlmChatGuardrails.Policy.parse(saved.path("guardrails")));
+        assertThat(shared.cacheBackend()).isEqualTo(LlmRegistry.CacheBackend.REDIS);
+        call(router, "PUT", item, session, redis, 409);
         assertThat(call(router, "GET", item, session, "", 200)).isEqualTo(saved);
-        call(router, "PUT", item, session, "{\"version\":1,\"guardrails\":null,\"cache_ttl_seconds\":0}", 200);
-        assertThat(reader.chatPolicy(team, modelId)).isEqualTo(new LlmRegistry.ChatPolicy(2, null, 0));
+        var retained =
+                call(router, "PUT", item, session, "{\"version\":1,\"guardrails\":null,\"cache_ttl_seconds\":0}", 200);
+        assertThat(retained.path("cache_backend").asText()).isEqualTo("redis");
+        assertThat(reader.chatPolicy(team, modelId).cacheBackend()).isEqualTo(LlmRegistry.CacheBackend.REDIS);
 
         var start = new CyclicBarrier(2);
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
@@ -815,7 +823,13 @@ public class LlmRegistryContractTest {
                 .as("retrying the observed stale version cannot overwrite the committed policy")
                 .isInstanceOf(LlmRegistry.Conflict.class);
         assertThat(reader.chatPolicy(team, modelId)).isEqualTo(winner);
-        call(router, "PUT", item, session, "{\"version\":3,\"guardrails\":null,\"cache_ttl_seconds\":0}", 200);
+        call(
+                router,
+                "PUT",
+                item,
+                session,
+                "{\"version\":3,\"guardrails\":null,\"cache_ttl_seconds\":0,\"cache_backend\":\"memory\"}",
+                200);
     }
 
     private static void exerciseExtendedChatPolicy(
@@ -1452,6 +1466,81 @@ public class LlmRegistryContractTest {
         assertThat(refreshed.headers().firstValue("x-clever-cache")).isEmpty();
         assertThat(primaryCalls).hasValue(primaryBefore + 3);
         assertThat(backupCalls).hasValue(7);
+
+        fallback.put("version", 5).putArray("primary_tags");
+        fallback.putArray("primary_allowed_cidrs").add("192.0.2.0/24");
+        backupTarget.putArray("tags");
+        backupTarget.putArray("allowed_cidrs").add("127.0.0.0/8");
+        call(router, "PUT", fallbackPath, owner, fallback.toString(), 200);
+        var targetNetworks = call(router, "GET", fallbackPath, owner, "", 200);
+        assertThat(targetNetworks.at("/primary_allowed_cidrs/0").textValue()).isEqualTo("192.0.2.0/24");
+        assertThat(targetNetworks.at("/targets/0/allowed_cidrs/0").textValue()).isEqualTo("127.0.0.0/8");
+        assertThat(netty.post(path, token, chat).body()).contains("default-answer");
+        assertThat(primaryCalls).hasValue(primaryBefore + 3);
+        assertThat(backupCalls).hasValue(8);
+
+        fallback.put("version", 6).remove("primary_allowed_cidrs");
+        backupTarget.putArray("allowed_cidrs").add("198.51.100.0/24");
+        call(router, "PUT", fallbackPath, owner, fallback.toString(), 200);
+        var blocked = netty.post(path, token, chat);
+        assertThat(blocked.statusCode()).isEqualTo(403);
+        assertThat(JSON.readTree(blocked.body()).at("/error/code").textValue()).isEqualTo("ip_restricted");
+        assertThat(primaryCalls).hasValue(primaryBefore + 3);
+        assertThat(backupCalls).hasValue(8);
+
+        fallback.put("version", 7).putArray("primary_allowed_cidrs");
+        backupTarget.putArray("allowed_cidrs");
+        call(router, "PUT", fallbackPath, owner, fallback.toString(), 200);
+        var currentNetworks = call(router, "GET", fallbackPath, owner, "", 200);
+        assertThat(currentNetworks.has("primary_allowed_cidrs")).isFalse();
+        assertThat(currentNetworks.at("/targets/0").has("allowed_cidrs")).isFalse();
+
+        var googleProvider = JSON.createObjectNode()
+                .put("name", "semantic-google")
+                .put("adapter", "google")
+                .put("base_url", baseHost + "/v1beta")
+                .put("secret", "google-fixture");
+        String googleId = call(router, "POST", providers, owner, googleProvider.toString(), 201)
+                .path("id")
+                .asText();
+        var classifier = JSON.createObjectNode()
+                .put("name", "gemini-classifier")
+                .put("provider_id", googleId)
+                .put("provider_model", "gemini-decision-1")
+                .put("capability", "semantic_classifier");
+        var classifierId = call(router, "POST", root + "models", owner, classifier.toString(), 201)
+                .path("id")
+                .asText();
+        var chatPolicy =
+                JSON.createObjectNode().put("version", 2).putNull("guardrails").put("cache_ttl_seconds", 0);
+        var semantic = chatPolicy
+                .putObject("semantic_routing")
+                .put("default_provider_id", primaryId)
+                .put("failure_mode", "default");
+        var nativeClassifier =
+                semantic.putObject("classifier").put("type", "jev").put("model_id", classifierId);
+        var classifierRoutes = semantic.putArray("routes");
+        classifierRoutes
+                .addObject()
+                .put("name", "first")
+                .put("description", "First route")
+                .put("provider_id", primaryId);
+        var alternate = classifierRoutes
+                .addObject()
+                .put("name", "other")
+                .put("description", "Second route")
+                .put("provider_id", googleId);
+        String chatPath = root + "models/" + modelId + "/chat-policy";
+        call(router, "PUT", chatPath, owner, chatPolicy.toString(), 400);
+        nativeClassifier.put("type", "gemini_decision");
+        call(router, "PUT", chatPath, owner, chatPolicy.toString(), 400);
+        alternate.put("provider_id", backupId);
+        var saved = call(router, "PUT", chatPath, owner, chatPolicy.toString(), 200);
+        assertThat(saved.at("/semantic_routing/classifier/type").textValue()).isEqualTo("gemini_decision");
+        assertThat(saved.at("/semantic_routing/classifier/timeout_ms").intValue())
+                .isEqualTo(3000);
+        assertThat(call(router, "GET", chatPath, owner, "", 200).path("semantic_routing"))
+                .isEqualTo(saved.path("semantic_routing"));
     }
 
     private static void taggedReply(HttpExchange exchange, String answer) throws IOException {

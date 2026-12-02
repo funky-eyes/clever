@@ -84,6 +84,8 @@ An exact registration owns its name before Clever checks grants and enablement. 
 
 ## Configure routing and fallback targets
 
+Use `primary_allowed_cidrs` and each fallback target's `allowed_cidrs` on the versioned routing update to restrict the source addresses that can reach each target. The gateway applies these lists together with the alias and any linked catalog model restrictions. It removes disallowed candidates before choosing a target and returns `403 ip_restricted` if none remains. Omit a list to retain it for the same target. Send an empty list to clear it.
+
 In **LLM gateway → Model aliases**, open **Fallback targets** on the alias. By default, ordered failover starts with the primary. Add up to two different same-team providers, enter each provider’s native model ID, then order them and save. A caller continues using its existing alias and grant. To release a provider for deletion, remove every primary and fallback reference to it.
 
 For automation, read `GET /teams/{team}/llm/models/{id}/fallbacks` and send its current version with a `PUT` to the same URL. The following replacement configures weighted round robin across the primary and one alternate target. An empty array removes all fallbacks. Alias edits and target-list changes share a version. HTTP 409 requires reloading the alias and its policy.
@@ -669,7 +671,7 @@ with client.responses.stream(model="respond", input="Summarize this request.") a
 
 Requests accept one UTF-8 JSON object with `model` and `input`. Input is a string or up to 128 items. Message items accept system, developer, user and assistant roles, with strings or `input_text` parts. Replayed assistant messages can include `output_text` or `refusal` parts. Replay a `function_call` and a later `function_call_output` with the same `call_id` to continue a turn. Each function result is a string. Preserve the tool's argument string and validate it in the application before executing the function.
 
-The function tool definition is flat (`type: "function"`, `name`, optional `description`, `parameters` and `strict`). `tool_choice` supports `auto`, `none`, `required` and a named function. `parallel_tool_calls:false` permits a single call. The gateway accepts `instructions`, `temperature`, `top_p`, `max_output_tokens` and `stream`. Stateless native attempts send `store:false` to the provider. Server-side conversation references, `store:true`, `background:true`, built-in tools, image and file inputs are outside the supported request shape.
+The function tool definition is flat (`type: "function"`, `name`, optional `description`, `parameters` and `strict`). `tool_choice` supports `auto`, `none`, `required` and a named function. `parallel_tool_calls:false` permits a single call. The gateway accepts `instructions`, `temperature`, `top_p`, `max_output_tokens` and `stream`. Stateless native attempts send `store:false` to the provider. Server-side conversation references, `store:true`, `background:true` and built-in tools are outside the stateless native request shape.
 
 In stateless native mode, response IDs and output item IDs are opaque provider identifiers. Subsequent calls carry the needed input history. JSON responses contain assistant text/refusal, function-call and supported reasoning items. SSE starts with `response.created`, supplies item and content lifecycle events with strictly increasing sequence numbers, and ends with `response.completed`, `response.incomplete`, or a sanitized `response.failed`. The same response and item IDs are used throughout the stream. A valid terminal event ends the relay. An interrupted stream emits a sanitized `error` event if the connection remains writable. The event limit is the smaller of 256 KiB and `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES`. Each call can carry up to 128 Ki characters of arguments, with up to 1 Mi characters across one stream.
 
@@ -717,15 +719,33 @@ Set the model alias capability to **Responses API via Chat adapter** (`responses
 | `tools`, `tool_choice`, `parallel_tool_calls`, `additional_tools` | Alongside ordinary functions, stateless bridge aliases support Codex Lite namespaces, custom tools and client-side `tool_search`. Tools with deferred loading become callable after an authorized search result loads their definitions. Anthropic retains its adapter restrictions on tool arguments and instruction placement. |
 | `max_output_tokens`, `temperature`, `top_p`, `stream` | Map to the Chat output limit, sampling controls and streaming flag. The Anthropic adapter applies its own temperature range. |
 | JSON and SSE results | Serve text, refusal, function, custom and client tool-search items with the public alias, gateway-generated response/item IDs and the original provider call IDs. Normalize provider usage including cached input when reported. A length limit or content filter yields `incomplete`. |
-| Other features | The stateless request validator rejects unsupported fields, including stored continuation, background mode, images and hosted tools. Explicit native reasoning effort and reasoning history require a native Responses alias. |
+| Other features | The stateless request validator rejects stored continuation, background mode and hosted tools. Explicit native reasoning effort and reasoning history require a native Responses alias. |
 
 The stream emits Responses events as Chat chunks arrive. It completes only after a valid upstream finish and terminator. If the upstream fails after SSE is committed, Clever sends a Responses error event when the downstream connection is still writable. Authorization, attempt routing, quotas, budgets and usage settlement follow the same path as native Responses.
 
 Select **Responses API with automatic provider routing** (`responses_auto`) to combine native and translated targets in a stateless alias. Ordinary requests use native Responses on OpenAI-compatible targets and bridge through Chat on Anthropic, Azure OpenAI, Bedrock and Vertex. Requests using client-executed tool extensions use the bridge. A request requiring native reasoning history or effort can use a native target, while an incompatible translated target is removed before dispatch. Retries select the protocol for the target actually attempted. User messages may include `input_image` with a Base64 JPEG, PNG, WebP or GIF data URL, within the ordinary request size limit. Native Responses receives the image part. The Chat bridge converts it to an image block before applying the target adapter's media support. Image-bearing Responses skip Headroom. [AISIX Responses routing](https://docs.api7.ai/ai-gateway/endpoints/responses-api#provider-behavior)
 
+In an automatic Responses alias, open **Routing policy** to choose the Responses surface for the primary provider and each fallback. The versioned fallback policy accepts `primary_responses_surface` and `targets[].responses_surface`. `auto` selects by adapter and request, `native` uses the supported upstream Responses API, and `bridge` translates the request through Chat Completions. Use `bridge` for an OpenAI-compatible target that serves Chat Completions. Omit a field to preserve its current value or set it to `auto` to clear the override. The explicit Responses and stored Responses aliases keep their existing contracts.
+
+A native target is eligible when the adapter implements the Responses wire and the request fits that wire. Bridge-only tools require an eligible bridge target. The selected surface is checked on each attempt against the current model routing version. The Chat bridge retains its existing tool validation and Headroom continuation limits.
+
+Use `primary_effort_mapping` and `targets[].effort_mapping` in the versioned fallback policy to configure exact reasoning effort rewrites. For example, `{"medium":"high","high":"max"}` maps `medium` to `high` once. Missing or unmatched effort keeps the existing request behavior. Omit a map on update to keep it, or send `{}` to clear it. Each retry starts from the caller's original effort and applies that attempt's target map.
+
+OpenAI-compatible Chat and native Responses apply their normalized effort field. Native Anthropic Messages and CountTokens retain the existing beta, model and thinking requirements. OpenAI and Azure OpenAI Chat bridges accept a Responses effort when the selected target has an exact mapping for it. Requests containing Responses reasoning history still require the native Responses wire. [AISIX effort mapping](https://docs.api7.ai/ai-gateway/models/reasoning-effort-mapping)
+
+
+
 Chat adapters that report `reasoning_content` return it as a bounded `reasoning` item, with matching SSE events. Any provider-reported reasoning token count remains a breakdown of output tokens.
 
 Run `python3 scripts/smoke_llm_responses_bridge.py --jar <shaded-jar>` to verify both adapters through two JVMs and the console. Use the same disposable PostgreSQL variables as the native probe. The script also uses Node.js with Playwright and Chromium. Set `CLEVER_PLAYWRIGHT_MODULE` or `CLEVER_CHROMIUM_EXECUTABLE` if using an existing installation.
+
+#### Inline audio and PDFs
+
+User messages can include an `input_audio` part containing `input_audio: {"data":"<Base64>","format":"wav"}`. The format can also be `mp3`. Use a bridge or automatic alias backed by a documented Chat audio model ID, such as `gpt-audio-1.5` or `gpt-audio-mini`. Azure OpenAI audio targets use `?api-version=v1` on the resource URL and a deployment named for a supported audio model. Audio inputs can accompany text and produce a text response. [OpenAI Chat audio](https://developers.openai.com/api/docs/guides/audio-chat-completions) · [Azure Chat audio](https://learn.microsoft.com/en-us/azure/foundry/openai/audio-completions-quickstart)
+
+For a PDF, send `{"type":"input_file","filename":"report.pdf","file_data":"data:application/pdf;base64,<Base64>"}`. Use an OpenAI-compatible native or Chat target with a recognized vision model ID, such as `gpt-4o` or `gpt-5`. The optional filename is a PDF name without a directory. Native Responses preserves the optional PDF `detail` value (`auto`, `low` or `high`). The Chat bridge accepts files with no explicit `detail` and sends a Chat `file` content part. [OpenAI file inputs](https://developers.openai.com/api/docs/guides/file-inputs)
+
+Clever validates Base64 before dispatch, applies the configured request size limit and accepts up to 16 inline audio and PDF parts combined. Only compatible targets participate in routing. Inline media skips Headroom. PDF URLs and provider file IDs are unsupported on this path.
 
 ### Azure OpenAI provider
 
@@ -970,9 +990,17 @@ Requests can send `Cache-Control: no-cache` to skip exact and semantic reads and
 
 A positive `cache_ttl_seconds` from 1 to 3,600 opts the alias into exact response reuse. The subset is non-streaming, single-choice Chat with plain string message content and ordered failover. Requests carrying a session routing header, tools, media, reasoning controls, or structured output use the provider path. An eligible completion must have a normal `stop` finish and a nonempty plain assistant message. Errors, filtered or interrupted completions, and requests or results that match a guardrail or encounter inspection errors are excluded.
 
-The cache fingerprints the full validated request, ignoring object-member order and preserving array order and option values. The fingerprint includes the team, alias, authorized target registrations and revisions, and policy version. The caller partition uses the local caller token ID, or the verified OIDC issuer and subject together with their bound caller ID. Each JVM holds at most 512 entries and 16 MiB of response data, with a 256 KiB limit per response. Entries expire from insertion. Restarting a replica clears its cache. Policy and model or target revisions make the old key unreachable, and the gateway checks current grants and policy again before serving a hit. To purge both exact and semantic results for an alias across replicas, call `POST /teams/{team}/llm/models/{id}/chat-policy/cache/purge` with the current Chat policy version in `{"version":2}` and a credential with `llm.manage` in that scope. Use `/llm/models/{id}/chat-policy/cache/purge` for platform models. The operation advances the policy version while retaining its settings. A stale version returns HTTP 409. Entries under the prior version become inaccessible and expire on their existing TTL.
+The cache fingerprints the full validated request, ignoring object-member order and preserving array order and option values. The fingerprint includes the team, alias, authorized target registrations and revisions, and policy version. The caller partition uses the local caller token ID, or the verified OIDC issuer and subject together with their bound caller ID. The default memory cache holds at most 512 entries and 16 MiB of response data per JVM. Both backends accept up to 256 KiB per response and expire entries from insertion. Restarting a replica clears its memory cache. Policy and model or target revisions make the old key unreachable, and the gateway checks current grants and policy again before serving a hit. To purge both exact and semantic results for an alias across replicas, call `POST /teams/{team}/llm/models/{id}/chat-policy/cache/purge` with the current Chat policy version in `{"version":2}` and a credential with `llm.manage` in that scope. Use `/llm/models/{id}/chat-policy/cache/purge` for platform models. The operation advances the policy version while retaining its settings. A stale version returns HTTP 409. Entries under the prior version become inaccessible and expire on their existing TTL.
 
 A hit carries `x-clever-cache: hit`, a fresh completion ID and timestamp, and its own `x-clever-request-id`. Its Chat `usage` field still describes the original completion. Provider-attempt usage, spend and quota counters are unchanged on a hit because no provider attempt occurred. The reply itself remains HTTP `no-store`. Output guardrails still run before delivery on a hit.
+
+### Share exact responses through Redis
+
+Set \`"cache_backend":"redis"\` on the versioned Chat policy to share exact entries across instances. Omit \`cache_backend\` to preserve the saved selection, or set it to \`memory\` to use the local cache. Redis policies use exact matching and skip semantic embedding calls. Each entry keeps the existing team, caller, alias, model, provider and policy partitions.
+
+Give participating instances the same \`CLEVER_LLM_REDIS_CACHE_URL\` and \`CLEVER_LLM_REDIS_CACHE_NAMESPACE\`. Use a separate namespace for an independent deployment. The URL accepts a standalone Redis host, optional port, and optional database number. Use \`rediss://\` for TLS with certificate and hostname verification against the runtime trust store. Set \`CLEVER_LLM_REDIS_CACHE_USER\` and \`CLEVER_LLM_REDIS_CACHE_PASSWORD\` separately for Redis ACL authentication. With password-only authentication, omit the user to use the Redis default user.
+
+A configured Redis cache reports \`x-clever-cache: miss\` after a response is stored. When the policy selects Redis and the instance has no working cache connection, requests use the provider directly. Redis manages expiry and eviction for these entries. \`Cache-Control\` controls and the per-caller authorization checks still apply to shared entries. The shared backend supports a standalone Redis endpoint. [AISIX response caching](https://docs.api7.ai/ai-gateway/traffic-controls/caching)
 
 ### External content safety with Presidio
 
@@ -1037,6 +1065,14 @@ Set `semantic_routing` on the versioned Chat policy `PUT`. Omit it to retain the
 The gateway checks Chat input first and sends one batched embedding request with the latest user text and the configured examples. The lookup uses up to one second and leaves a 100 ms reserve within the request deadline. The best eligible example at or above the threshold wins, with ties resolved by example order. A below-threshold comparison uses the default. Missing, oversized or media-bearing latest user content also uses the default. The `default` failure mode uses the configured default when the embedding route or result is unavailable. The `error` mode returns HTTP 503 with `semantic_routing_unavailable`. A required but unavailable default returns `semantic_routing_target_unavailable`.
 
 The selected Chat provider is the only candidate for this request. Its existing safe same-target retry policy still applies. The embedding and Chat attempts have independent authorization, quotas, and usage entries under the same request ID. Chat response caches are bypassed while semantic routing is active.
+
+### Native semantic classifiers
+
+Create a provider with adapter `google` at `https://generativelanguage.googleapis.com/v1beta`, or with adapter `typesafe` at `https://api.typesafe.ai`. Register a **Semantic classifier** alias with upstream model `gemini-decision-1` or a Jev model such as `jev-latest`. Grant callers access to that classifier alias and to the Chat alias. In the Chat policy, select **Semantic routing** and choose the classifier backend. Configure the default provider and route descriptions using providers already registered on the Chat alias.
+
+The versioned Chat policy accepts a `semantic_routing` object with `default_provider_id`, `failure_mode`, `classifier` and `routes`. The classifier object takes `type` of `gemini_decision` or `jev`, `model_id`, optional `min_confidence` defaulting to 0.5, and optional `timeout_ms` defaulting to 3,000 milliseconds. Add two to eight Gemini routes or one to eight Jev routes. Each route has a unique `name`, a `description` of up to 512 UTF-16 units, and a `provider_id` from the Chat alias. For embedding similarity, use the embedding fields described above.
+
+The classifier receives only the latest user text of up to 1,024 UTF-16 units and descriptions of eligible routes. Routing tags and provider eligibility are applied first. With no eligible route or usable text, the configured default applies if it is eligible. Low confidence also selects the default. A denied, failed or invalid classification follows `failure_mode`, which accepts `default` or `error`. Clever records classifier and Chat attempts separately under the same request ID. [Gemini Decision routing](https://docs.api7.ai/ai-gateway/routing/semantic-routing-gemini-decision) · [TypeSafe Jev routing](https://docs.api7.ai/ai-gateway/routing/semantic-routing-typesafe-jev)
 
 ### Multi-model ensemble and judge
 
@@ -1164,6 +1200,24 @@ curl -X POST https://clever.example/v1/passthrough/rank-native \
 ```
 
 Each registration allows exactly one operation. Choose GET, POST, PUT, PATCH or DELETE and a fixed path under the provider base URL. The gateway matches the incoming method and uses the alias’s provider with its registered credential. Caller cookies, authorization headers and proxy headers stay at the gateway. The gateway never follows upstream redirects. Requests can carry JSON, NDJSON, plain text or binary bodies where the selected method permits a body. Successful responses can also carry SSE. Streaming output shares the gateway response deadline and byte limit. The quota system records an attempt and concurrency without estimating vendor token usage. Realtime and passthrough aliases use a single provider with the default routing settings.
+
+### Mount a provider operation
+
+Add `passthrough_match` when creating or replacing a passthrough alias through the model management API. It accepts a `path_prefix`, up to eight `hosts`, or both.
+
+```json
+{
+  "name": "rank-native",
+  "provider_id": "<provider-id>",
+  "capability": "passthrough",
+  "provider_model": "POST /rerank",
+  "passthrough_match": {"path_prefix": "/native/rank", "hosts": ["*.apps.example.com"]}
+}
+```
+
+A request to `rank.apps.example.com/native/rank/jobs` forwards to `/rerank/jobs` under the registered provider base URL. A host-only match appends the entire incoming path under the registered operation. Host comparison ignores case and port. A leading `*.` matches one DNS label. Path prefixes match whole segments. When both selectors are configured, both must match.
+
+Clever checks its built-in routes and reserved namespaces first. Among mount matches in the caller's scope, a host-qualified match wins over a path-only match, then the longest prefix wins. The winning alias requires the same caller grant as the explicit `/v1/passthrough/{alias}` endpoint. The Host header selects a registration and the provider base fixes the destination. Mounted paths accept ASCII letters, digits, dots, hyphens, underscores, tildes and slash separators. They reject encoded paths, dot segments, repeated separators and queries. Send `passthrough_match: null` to remove the mount from an existing alias.
 
 ## Console acceptance
 

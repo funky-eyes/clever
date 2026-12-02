@@ -1,6 +1,5 @@
 package icu.funkye.clever.llm;
 
-import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.RequestAbortSignal;
@@ -43,7 +42,7 @@ final class LlmSemanticProbe {
     }
 
     Attempt lookup(
-            AuthService.ApiCaller caller,
+            LlmCallerAccess.Caller caller,
             List<LlmRegistry.Route> chatRoutes,
             LlmRegistry.ChatPolicy policy,
             ObjectNode body,
@@ -66,7 +65,7 @@ final class LlmSemanticProbe {
     }
 
     <T> BatchAttempt<T> lookupBatch(
-            AuthService.ApiCaller caller,
+            LlmCallerAccess.Caller caller,
             String team,
             String embeddingModelId,
             List<String> inputs,
@@ -95,13 +94,72 @@ final class LlmSemanticProbe {
                     callers.recheck(caller, route);
                     var current = callers.semanticEmbeddingRoute(caller, team, embeddingModelId);
                     adapter.remaining(probeDeadline);
-                    return sameEmbeddingRevision(route, current) ? result : null;
+                    return sameRevision(route, current) ? result : null;
                 },
                 abort);
         return task == null ? null : new BatchAttempt<>(await(task, probeDeadline));
     }
 
-    private static boolean sameEmbeddingRevision(LlmRegistry.Route route, LlmRegistry.Route current) {
+    BatchAttempt<LlmSemanticRouting.Rank> lookupClassifier(
+            LlmCallerAccess.Caller caller,
+            String team,
+            LlmNativeClassifier.Settings settings,
+            LlmNativeClassifier.Input input,
+            String requestId,
+            RequestAbortSignal abort,
+            long deadline,
+            LlmCallerStore.Recheck guardRevision)
+            throws InterruptedException {
+        long now = System.nanoTime();
+        long budget =
+                Math.min(TimeUnit.MILLISECONDS.toNanos(settings.timeoutMs()), deadline - now - CHAT_RESERVE_NANOS);
+        if (budget <= 0 || abort.isAborted()) return null;
+        long probeDeadline = now + budget;
+        var task = start(
+                () -> {
+                    var route = callers.semanticClassifierRoute(caller, team, settings);
+                    if (route == null) return null;
+                    var response = sendAuxiliary(
+                            caller,
+                            route,
+                            abort,
+                            probeDeadline,
+                            LlmRoutingSignal.Kind.DECISIONS,
+                            (credential, model, wire, base, secret) -> {
+                                if (!settings.backend().adapter.equals(wire)
+                                        || model.capability() != LlmRegistry.Capability.SEMANTIC_CLASSIFIER)
+                                    throw new LlmCallerAccess.Denied();
+                                guardRevision.run();
+                                if (!sameRevision(route, callers.semanticClassifierRoute(caller, team, settings)))
+                                    throw new LlmCallerAccess.Denied();
+                                if (abort.isAborted() || Thread.currentThread().isInterrupted())
+                                    throw new IOException("Probe aborted");
+                                return adapter.classify(
+                                        input,
+                                        model,
+                                        base,
+                                        secret,
+                                        abort,
+                                        new LlmUsageStore.Key(requestId, 1),
+                                        credential,
+                                        probeDeadline);
+                            });
+                    if (response == null) return null;
+                    var result = OpenAiChatJson.requestObject(response.body());
+                    if (result == null) return null;
+                    adapter.remaining(probeDeadline);
+                    callers.recheck(caller, route);
+                    var current = callers.semanticClassifierRoute(caller, team, settings);
+                    adapter.remaining(probeDeadline);
+                    return sameRevision(route, current)
+                            ? LlmNativeClassifier.rank(input, result, settings.minConfidence())
+                            : null;
+                },
+                abort);
+        return task == null ? null : new BatchAttempt<>(await(task, probeDeadline));
+    }
+
+    private static boolean sameRevision(LlmRegistry.Route route, LlmRegistry.Route current) {
         return current != null
                 && route.modelId().equals(current.modelId())
                 && route.modelVersion() == current.modelVersion()
@@ -112,7 +170,7 @@ final class LlmSemanticProbe {
     }
 
     boolean current(
-            AuthService.ApiCaller caller,
+            LlmCallerAccess.Caller caller,
             List<LlmRegistry.Route> chatRoutes,
             LlmRegistry.ChatPolicy policy,
             ObjectNode body,
@@ -154,7 +212,7 @@ final class LlmSemanticProbe {
     }
 
     private Result embed(
-            AuthService.ApiCaller caller,
+            LlmCallerAccess.Caller caller,
             List<LlmRegistry.Route> chatRoutes,
             LlmRegistry.ChatPolicy policy,
             ObjectNode body,
@@ -178,7 +236,7 @@ final class LlmSemanticProbe {
     }
 
     private GatewayResponse sendEmbedding(
-            AuthService.ApiCaller caller,
+            LlmCallerAccess.Caller caller,
             LlmRegistry.Route route,
             ObjectNode payload,
             String requestId,
@@ -188,16 +246,32 @@ final class LlmSemanticProbe {
             throws Exception {
         var input = OpenAiEmbeddings.request(OpenAiChatJson.JSON.writeValueAsBytes(payload));
         var key = new LlmUsageStore.Key(requestId, 1);
+        return sendAuxiliary(
+                caller,
+                route,
+                abort,
+                deadline,
+                LlmRoutingSignal.Kind.EMBEDDINGS,
+                (credential, model, wire, base, secret) -> {
+                    if (!"openai".equals(wire) || model.capability() != LlmRegistry.Capability.EMBEDDINGS)
+                        throw new LlmCallerAccess.Denied();
+                    guardRevision.run();
+                    if (abort.isAborted() || Thread.currentThread().isInterrupted())
+                        throw new IOException("Probe aborted");
+                    return adapter.embed(input, model, base, secret, abort, key, credential, deadline);
+                });
+    }
+
+    private GatewayResponse sendAuxiliary(
+            LlmCallerAccess.Caller caller,
+            LlmRegistry.Route route,
+            RequestAbortSignal abort,
+            long deadline,
+            LlmRoutingSignal.Kind kind,
+            LlmCallerAccess.Dispatch<GatewayResponse> send)
+            throws Exception {
         var lease = adapter.remaining(deadline).toMillis() + 1_000;
-        var observation = new LlmRoutingSignal.Attempt(
-                LlmRoutingSignal.Kind.EMBEDDINGS, route.providerVersion(), lease, null, false);
-        LlmCallerAccess.Dispatch<GatewayResponse> send = (credential, model, wire, base, secret) -> {
-            if (!"openai".equals(wire) || model.capability() != LlmRegistry.Capability.EMBEDDINGS)
-                throw new LlmCallerAccess.Denied();
-            guardRevision.run();
-            if (abort.isAborted() || Thread.currentThread().isInterrupted()) throw new IOException("Probe aborted");
-            return adapter.embed(input, model, base, secret, abort, key, credential, deadline);
-        };
+        var observation = new LlmRoutingSignal.Attempt(kind, route.providerVersion(), lease, null, false);
         LlmHealthAttempt health = null;
         if (route.health() != null) {
             var healthStore = callers.healthStore();
@@ -216,7 +290,7 @@ final class LlmSemanticProbe {
     }
 
     private boolean current(
-            AuthService.ApiCaller caller,
+            LlmCallerAccess.Caller caller,
             List<LlmRegistry.Route> chatRoutes,
             LlmRegistry.ChatPolicy policy,
             ObjectNode body,
