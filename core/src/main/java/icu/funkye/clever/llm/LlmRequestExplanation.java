@@ -76,6 +76,10 @@ final class LlmRequestExplanation {
         if (CURRENT.isBound()) current().reason = code;
     }
 
+    static String throttleReason(OpenAiApi.Failure failure) {
+        return failure.quotaExhausted ? "upstream_quota_exhausted" : "upstream_rate_limited";
+    }
+
     void skip(LlmRegistry.Route route, String code) {
         if (skips.size() >= MAX_SKIPS) return;
         var skip = new LlmUsageStore.RouteSkip(route.providerId(), code);
@@ -97,7 +101,7 @@ final class LlmRequestExplanation {
         String code;
         if (failure instanceof OpenAiApi.Failure upstream) {
             code = switch (upstream.upstreamStatus) {
-                case 429 -> "upstream_rate_limited";
+                case 429 -> throttleReason(upstream);
                 case 503, 529 -> "upstream_overloaded";
                 default -> "upstream_error";
             };

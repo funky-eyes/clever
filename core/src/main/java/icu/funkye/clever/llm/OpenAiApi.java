@@ -1214,7 +1214,7 @@ public final class OpenAiApi {
                 return response.withHeaders(headers);
             } catch (Failure e) {
                 var response = error(e.status, e.type, e.code, e.param, e.getMessage());
-                if (e.upstreamStatus == 429) LlmRequestExplanation.failure("upstream_rate_limited");
+                if (e.upstreamStatus == 429) LlmRequestExplanation.failure(LlmRequestExplanation.throttleReason(e));
                 else if (e.upstreamStatus == 503 || e.upstreamStatus == 529)
                     LlmRequestExplanation.failure("upstream_overloaded");
                 return response;

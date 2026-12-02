@@ -172,6 +172,18 @@ def verify(jar):
                 body["secret"] = keys[key]
             return manage("PUT", accounts_path + "/secondary", body, expect=expected, peer=peer)
 
+        def check_throttle_explanation(request_id, reason, attempt_reasons):
+            query = f"?request_id={request_id}"
+            operator = manage("GET", team_llm + "/usage/explain" + query, peer=second)["explanation"]
+            assert operator["reason"] == reason
+            assert [attempt.get("reason") for attempt in operator["attempts"]] == attempt_reasons
+            assert "private fixture diagnostic" not in json.dumps(operator)
+            status, result = api(second, "GET", "/v1/request-explanations" + query, bearer=caller)
+            assert status == 200 and result["explanation"]["reason"] == reason
+            assert "attempts" not in result["explanation"]
+            redacted = json.dumps(result)
+            assert all(value not in redacted for value in (provider, secondary, *keys.values(), "private fixture diagnostic"))
+
         legacy, _ = inference(first, caller, alias)
         initial = view(second)
         primary, missing = initial["accounts"]
@@ -227,9 +239,10 @@ def verify(jar):
         time.sleep(TARGET_COOLDOWN_MS / 1_000 + 0.2)
         baseline = len(origin.hits)
         origin.failures["secondary"] = "rate_limit_exceeded"
-        limited, _ = inference(first, caller, alias, continuation["id"], expect=429)
+        limited, limited_id = inference(first, caller, alias, continuation["id"], expect=429)
         assert limited["error"]["code"] == "upstream_rate_limit"
         assert [account for account, _ in origin.hits[baseline:]] == ["secondary"]
+        check_throttle_explanation(limited_id, "upstream_rate_limited", ["upstream_rate_limited"])
         origin.failures.clear()
         baseline = len(origin.hits)
         inference(second, caller, alias, continuation["id"], expect=404)
@@ -243,8 +256,9 @@ def verify(jar):
         assert stale["error"]["code"] == "previous_response_not_found" and len(origin.hits) == baseline
 
         origin.failures["primary"] = "insufficient_quota"
-        current, _ = inference(second, caller, alias)
+        current, exhausted_then_retried = inference(second, caller, alias)
         assert [account for account, _ in origin.hits[-2:]] == ["primary", "rotated"]
+        check_throttle_explanation(exhausted_then_retried, "completed", ["upstream_quota_exhausted", None])
         observed = view()["accounts"]
         assert observed[0]["last_reason"] == "quota_exhausted" and observed[0]["rate_limit_count"] == 2
         assert observed[1]["attempts_24h"] == 10
@@ -254,6 +268,10 @@ def verify(jar):
         baseline = len(origin.hits)
         disabled, _ = inference(second, caller, alias, current["id"], expect=404)
         assert disabled["error"]["code"] == "previous_response_not_found" and len(origin.hits) == baseline
+        exhausted, exhausted_id = inference(second, caller, alias, expect=429)
+        assert exhausted["error"] == limited["error"]
+        assert [account for account, _ in origin.hits[baseline:]] == ["primary"]
+        check_throttle_explanation(exhausted_id, "upstream_quota_exhausted", ["upstream_quota_exhausted"])
         budget = manage("GET", team_llm + "/budget", peer=second)
         assert Decimal(budget["estimated"]) == USAGE["total_tokens"] * origin.successes
         assert Decimal(budget["held"]) == 0 and Decimal(budget["uncertain"]) == 9
