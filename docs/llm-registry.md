@@ -1034,7 +1034,7 @@ Panel targets run in parallel within a limited portion of the shared deadline. T
 
 ## Files
 
-Create a model alias with capability `files` on an OpenAI-compatible provider that implements the Files API. Grant this alias to each caller that needs access. The alias selects the primary provider for uploads. If the caller has exactly one eligible Files alias, the SDK can omit the header. The file content stays with that provider. Clever persists the tenant, alias, owner provider revision, public and upstream IDs, and file metadata.
+Create a model alias with capability `files` on an OpenAI-compatible Files provider or on Azure OpenAI. Grant this alias to each caller that needs access. The alias selects the primary provider for uploads. If the caller has exactly one eligible Files alias, the SDK can omit the header. The file content stays with that provider. Clever persists the tenant, alias, owner provider revision, public and upstream IDs, and file metadata. Azure uses resource-level Files routes. Dated versions default to `2024-10-21` and use `/openai/files`. The v1 Azure path is `/openai/v1/files`.
 
 ```python
 with open("dataset.jsonl", "rb") as data:
