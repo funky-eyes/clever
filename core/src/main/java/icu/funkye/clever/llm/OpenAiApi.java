@@ -361,6 +361,9 @@ public final class OpenAiApi {
             routes = trace.filter(routes, binding::matches, "session_target_mismatch");
             if (routes.isEmpty()) throw LlmResponsesAffinity.notFound();
         }
+        var responsesChat = responses != null && aliasCapability == LlmRegistry.Capability.RESPONSES_BRIDGE
+                ? OpenAiResponsesChatBridge.request(responses)
+                : null;
         boolean plainChat = nativeInput == null && capability == LlmRegistry.Capability.CHAT;
         boolean chat = plainChat || capability == LlmRegistry.Capability.GEMINI_GENERATE;
         var chatRoute = chat ? routes.getFirst() : null;
@@ -422,9 +425,10 @@ public final class OpenAiApi {
             }
         }
         if (routes.isEmpty()) throw new LlmCallerAccess.Denied();
-        if (chat || embeddings != null) {
+        if (chat || embeddings != null || responsesChat != null) {
+            var targetBody = responsesChat == null ? body : responsesChat;
             routes = trace.filter(
-                    routes, route -> supportsNativeRequest(route, body, embeddings), "protocol_incompatible");
+                    routes, route -> supportsNativeRequest(route, targetBody, embeddings), "protocol_incompatible");
             if (routes.isEmpty()) {
                 caller.current();
                 throw Failure.invalid("model", "No configured provider supports this request.");
@@ -778,6 +782,64 @@ public final class OpenAiApi {
                             credentialId,
                             deadline);
                 var nativeProvider = adapter.nativeProvider(wire);
+                if (bridge) {
+                    var outboundResponses =
+                            outboundBody == body ? responses : headroomResponses(outboundBody, responses);
+                    if (nativeProvider != null || AzureOpenAi.ADAPTER.equals(wire)) {
+                        var bridgeChat = outboundResponses == responses
+                                ? responsesChat
+                                : OpenAiResponsesChatBridge.request(outboundResponses);
+                        LlmCallerStore.Recheck recheck = () -> callers.dispatchAccount(
+                                caller,
+                                route,
+                                account,
+                                (freshCredential, freshModel, freshWire, freshBase, freshSecret) -> {
+                                    if (headroomPolicy != null) requireCurrentChatPolicy(route, generationPolicy);
+                                    if (!wire.equals(freshWire)
+                                            || !secret.equals(freshSecret)
+                                            || !base.equals(freshBase)
+                                            || !model.equals(freshModel)) throw new LlmCallerAccess.Denied();
+                                    return null;
+                                });
+                        if (nativeProvider != null)
+                            return adapter.invokeNative(
+                                    nativeProvider,
+                                    bridgeChat,
+                                    null,
+                                    model,
+                                    base,
+                                    secret,
+                                    request.requestAborted(),
+                                    dispatchKey,
+                                    credentialId,
+                                    deadline,
+                                    recheck,
+                                    outboundResponses);
+                        return adapter.invokeAzure(
+                                bridgeChat,
+                                null,
+                                model,
+                                base,
+                                secret,
+                                request.requestAborted(),
+                                dispatchKey,
+                                credentialId,
+                                deadline,
+                                false,
+                                recheck,
+                                outboundResponses);
+                    }
+                    return adapter.respondFromChat(
+                            outboundResponses,
+                            model,
+                            base,
+                            secret,
+                            request.requestAborted(),
+                            dispatchKey,
+                            credentialId,
+                            deadline,
+                            "anthropic".equals(wire));
+                }
                 if (nativeProvider != null) {
                     return adapter.invokeNative(
                             nativeProvider,
@@ -881,17 +943,6 @@ public final class OpenAiApi {
                 var outboundResponses = responses == null || outboundBody == body
                         ? responses
                         : headroomResponses(outboundBody, responses);
-                if (bridge)
-                    return adapter.respondFromChat(
-                            outboundResponses,
-                            model,
-                            base,
-                            secret,
-                            request.requestAborted(),
-                            dispatchKey,
-                            credentialId,
-                            deadline,
-                            "anthropic".equals(wire));
                 if (responses != null) {
                     var ids = !stored && binding == null
                             ? OpenAiResponses.NativeIds.UNCHANGED

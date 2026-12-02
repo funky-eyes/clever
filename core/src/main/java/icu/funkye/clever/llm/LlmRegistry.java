@@ -252,6 +252,7 @@ public interface LlmRegistry {
         if (AzureOpenAi.ADAPTER.equals(adapter)) {
             return switch (capability) {
                 case CHAT,
+                        RESPONSES_BRIDGE,
                         EMBEDDINGS,
                         SPEECH,
                         IMAGE_GENERATION,
@@ -265,7 +266,9 @@ public interface LlmRegistry {
                 || ("anthropic".equals(adapter)
                         && (capability == Capability.CHAT || capability == Capability.RESPONSES_BRIDGE))
                 || (("bedrock".equals(adapter) || "vertex".equals(adapter))
-                        && (capability == Capability.CHAT || capability == Capability.EMBEDDINGS));
+                        && (capability == Capability.CHAT
+                                || capability == Capability.EMBEDDINGS
+                                || capability == Capability.RESPONSES_BRIDGE));
     }
 
     static boolean supportsModel(String adapter, Capability capability, String providerModel) {

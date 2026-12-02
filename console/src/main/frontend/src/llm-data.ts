@@ -26,7 +26,8 @@ export const supportsModelCapability = (adapter: ProviderAdapter, capability: Mo
   if (capability === 'passthrough') return adapter === 'openai';
   if (capability === 'gemini_generate') return adapter === 'openai' || adapter === 'vertex';
   return adapter === 'openai' || capability === 'chat' ||
-    (adapter === 'anthropic' && capability === 'responses_bridge') ||
+    (capability === 'responses_bridge' && (adapter === 'anthropic' || adapter === 'bedrock' ||
+      adapter === 'vertex' || adapter === 'azure-openai')) ||
     ((adapter === 'bedrock' || adapter === 'vertex') && capability === 'embeddings') ||
     (adapter === 'azure-openai' && (
       capability === 'embeddings' || capability === 'chat_audio_input' || capability === 'chat_audio_output' ||

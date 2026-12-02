@@ -135,7 +135,7 @@ final class BedrockLlm implements NativeLlmProvider {
         if (model == null || model.isEmpty() || model.length() > 255) return false;
         if (capability == LlmRegistry.Capability.EMBEDDINGS) return embeddingModel(model);
         if (capability == LlmRegistry.Capability.RERANK) return COHERE_RERANK.equals(model);
-        return capability == LlmRegistry.Capability.CHAT
+        return (capability == LlmRegistry.Capability.CHAT || capability == LlmRegistry.Capability.RESPONSES_BRIDGE)
                 && !COHERE_RERANK.equals(model)
                 && !embeddingModel(model)
                 && !model.contains("embed-")

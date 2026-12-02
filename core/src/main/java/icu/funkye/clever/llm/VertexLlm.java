@@ -60,7 +60,7 @@ final class VertexLlm implements NativeLlmProvider {
 
     static boolean supportsModel(LlmRegistry.Capability capability, String model) {
         return model != null
-                && (capability == LlmRegistry.Capability.CHAT
+                && ((capability == LlmRegistry.Capability.CHAT || capability == LlmRegistry.Capability.RESPONSES_BRIDGE)
                                 && (CURRENT_GEMINI.contains(model)
                                         || GEMINI.matcher(model).matches())
                         || capability == LlmRegistry.Capability.EMBEDDINGS && EMBEDDINGS.contains(model));
