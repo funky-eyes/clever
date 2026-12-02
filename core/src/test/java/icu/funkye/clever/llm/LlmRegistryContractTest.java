@@ -545,6 +545,10 @@ public class LlmRegistryContractTest {
         var winner = reader.chatPolicy(team, modelId);
         assertThat(winner.version()).isEqualTo(3);
         assertThat(winner.cacheTtlSeconds()).isIn(31, 32);
+        assertThatThrownBy(() -> writer.replaceChatPolicy(team, modelId, new LlmRegistry.ChatPolicy(2, null, 33)))
+                .as("retrying the observed stale version cannot overwrite the committed policy")
+                .isInstanceOf(LlmRegistry.Conflict.class);
+        assertThat(reader.chatPolicy(team, modelId)).isEqualTo(winner);
         call(router, "PUT", item, session, "{\"version\":3,\"guardrails\":null,\"cache_ttl_seconds\":0}", 200);
     }
 

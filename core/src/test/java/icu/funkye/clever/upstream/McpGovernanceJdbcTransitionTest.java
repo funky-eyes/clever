@@ -182,6 +182,12 @@ class McpGovernanceJdbcTransitionTest {
                 var policy = new JdbcGovernanceSnapshotLoader.Snapshot(true, true, true);
                 var fastPath = new McpUpstreamClient.GovernanceFastPath(policy, () -> policy, true);
                 tracking.caller.set(Thread.currentThread());
+                assertThat(first.localView(gateway.id()).gateways()).containsExactly(gateway.id());
+                var unknownGateway = registrationGateway("unregistered-gateway", gateway.url());
+                assertThatThrownBy(() -> client.invoke(
+                                unknownGateway, "tools/call", "echo", params, inbound, null, null, fastPath))
+                        .isInstanceOf(icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException.class);
+                assertThat(network).hasValue(0);
                 var mismatch = new JdbcGovernanceSnapshotLoader.Snapshot(true, false, true);
                 var stalePath = new McpUpstreamClient.GovernanceFastPath(mismatch, () -> mismatch, true);
                 assertThatThrownBy(() ->

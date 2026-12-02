@@ -42,6 +42,24 @@ class ReplicaToolCircuitBreakerStoreTest {
     }
 
     @Test
+    void lateFailureExpiresAtItsOwnWindowBoundary() {
+        try (var circuit = new ReplicaToolCircuitBreakerStore()) {
+            var policy = new ToolCircuitBreakerStore.Policy(1, 1, 10, 10, 1);
+            circuit.record("scope", policy, 3_000, true);
+            circuit.record("scope", policy, 2_000, false);
+
+            var atCutoff = circuit.snapshot("scope", policy, 3_000);
+            assertThat(atCutoff.callsInWindow()).isEqualTo(2);
+            assertThat(atCutoff.failuresInWindow()).isOne();
+
+            var afterCutoff = circuit.snapshot("scope", policy, 3_001);
+            assertThat(afterCutoff.callsInWindow()).isOne();
+            assertThat(afterCutoff.failuresInWindow()).isZero();
+            assertThat(circuit.snapshot("scope", policy, 4_001).callsInWindow()).isZero();
+        }
+    }
+
+    @Test
     void onlyOneHalfOpenProbePerReplicaAndOtherReplicaIsIndependent() throws Exception {
         try (var first = new ReplicaToolCircuitBreakerStore();
                 var second = new ReplicaToolCircuitBreakerStore()) {
