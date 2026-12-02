@@ -416,10 +416,19 @@ public final class OpenAiApi {
         boolean stateful =
                 responses != null && routes.getFirst().capability() == LlmRegistry.Capability.RESPONSES_STATE;
         if (responses != null) {
-            if (responses.bridgeTools() != null
-                    && aliasCapability != LlmRegistry.Capability.RESPONSES_BRIDGE
-                    && aliasCapability != LlmRegistry.Capability.RESPONSES_AUTO)
-                throw Failure.invalid("tools", "Client-executed Responses tools require a Chat bridge model alias.");
+            if (responses.bridgeTools() != null) {
+                routes = trace.filter(
+                        routes,
+                        route -> responsesBridge(route, responses)
+                                || ((route.capability() == LlmRegistry.Capability.RESPONSES
+                                                || route.capability() == LlmRegistry.Capability.RESPONSES_AUTO)
+                                        && nativeLiteTarget(route.adapter(), route.baseUrl(), responses)),
+                        "protocol_incompatible");
+                if (routes.isEmpty())
+                    throw Failure.invalid(
+                            "tools",
+                            "Client-executed Responses tools require a compatible native or Chat bridge alias.");
+            }
             OpenAiResponses.configure(responses, stateful);
             if (responses.media().audio()
                     || responses.media().pdf()
@@ -432,11 +441,7 @@ public final class OpenAiApi {
                                         route.adapter(),
                                         route.providerModel(),
                                         route.baseUrl(),
-                                        responsesBridge(
-                                                route.capability(),
-                                                route.adapter(),
-                                                route.responsesSurface(),
-                                                responses)),
+                                        responsesBridge(route, responses)),
                         "protocol_incompatible");
                 if (routes.isEmpty()) {
                     caller.current();
@@ -509,25 +514,18 @@ public final class OpenAiApi {
         if (responses != null && body.has("reasoning")) {
             routes = trace.filter(
                     routes,
-                    route -> !responsesBridge(route.capability(), route.adapter(), route.responsesSurface(), responses)
+                    route -> !responsesBridge(route, responses)
                             || route.effortMapping().allowsResponsesBridge(route.adapter(), responses),
                     "protocol_incompatible");
             if (routes.isEmpty())
                 throw Failure.invalid("reasoning", "No configured bridge target maps this Responses effort.");
         }
         ObjectNode bridgeBody = null;
-        if (responses != null
-                && routes.stream()
-                        .anyMatch(route -> responsesBridge(
-                                route.capability(), route.adapter(), route.responsesSurface(), responses))) {
+        if (responses != null && routes.stream().anyMatch(route -> responsesBridge(route, responses))) {
             try {
                 bridgeBody = OpenAiResponsesChatBridge.request(responses, true);
             } catch (Failure incompatible) {
-                routes = trace.filter(
-                        routes,
-                        route -> !responsesBridge(
-                                route.capability(), route.adapter(), route.responsesSurface(), responses),
-                        "protocol_incompatible");
+                routes = trace.filter(routes, route -> !responsesBridge(route, responses), "protocol_incompatible");
                 if (routes.isEmpty()) throw incompatible;
             }
         }
@@ -600,9 +598,7 @@ public final class OpenAiApi {
             var targetBody = responsesChat == null ? body : responsesChat;
             routes = trace.filter(
                     routes,
-                    route -> (responses != null
-                                    && !responsesBridge(
-                                            route.capability(), route.adapter(), route.responsesSurface(), responses))
+                    route -> (responses != null && !responsesBridge(route, responses))
                             || supportsNativeRequest(route, targetBody, embeddings),
                     "protocol_incompatible");
             if (routes.isEmpty()) {
@@ -888,6 +884,9 @@ public final class OpenAiApi {
             var headroomPolicy = !headroomSurface
                             || audioInput
                             || audioOutput
+                            || responses != null
+                                    && responses.bridgeTools() != null
+                                    && !responsesBridge(route, responses)
                             // Chat guardrails cannot inspect native Messages tool results.
                             || !chat
                                     && (generationPolicy.guardrails() != null
@@ -900,8 +899,7 @@ public final class OpenAiApi {
                         case MESSAGES ->
                             "anthropic".equals(route.adapter())
                                     && !nativeInput.options().enabled();
-                        case RESPONSES ->
-                            !responsesBridge(route.capability(), route.adapter(), route.responsesSurface(), responses);
+                        case RESPONSES -> !responsesBridge(route, responses);
                     };
             LlmExternalChatInspector.BeforeDispatch headroomRevision = () -> {
                 try {
@@ -956,7 +954,12 @@ public final class OpenAiApi {
                 var outboundBody = plainChat ? effort.chat(preparedBody) : preparedBody;
                 long attemptDeadline = LlmTargetTimeouts.currentDeadline(deadline);
                 if (chat || gemini != null || headroomPolicy != null) requireCurrentChatPolicy(route, generationPolicy);
-                boolean bridge = responsesBridge(model.capability(), wire, route.responsesSurface(), responses);
+                boolean bridge =
+                        responsesBridge(model.capability(), wire, base.toString(), route.responsesSurface(), responses);
+                if (responses != null
+                        && responses.bridgeTools() != null
+                        && !bridge
+                        && !nativeLiteTarget(wire, base.toString(), responses)) throw new LlmRegistry.Conflict();
                 boolean autoResponses =
                         responses != null && model.capability() == LlmRegistry.Capability.RESPONSES_AUTO;
                 boolean verifiedStateful =
@@ -1226,8 +1229,12 @@ public final class OpenAiApi {
                                 outboundBody == body ? responses : headroomResponses(outboundBody, responses));
                 if (responses != null) {
                     var ids = responseIds(stored, binding, route, account, credentialId);
+                    var nativeResponses =
+                            responseFiles == null ? outboundResponses : responseFiles.project(outboundResponses);
+                    if (nativeResponses.bridgeTools() != null)
+                        nativeResponses = nativeResponses.bridgeTools().nativeRequest(nativeResponses);
                     return adapter.respond(
-                            responseFiles == null ? outboundResponses : responseFiles.project(outboundResponses),
+                            nativeResponses,
                             model,
                             base,
                             secret,
@@ -1587,9 +1594,15 @@ public final class OpenAiApi {
                                 : java.util.function.UnaryOperator.identity());
     }
 
-    private static boolean responsesBridge(
+    private static boolean responsesBridge(LlmRegistry.Route route, OpenAiResponses.Request responses) {
+        return responsesBridge(
+                route.capability(), route.adapter(), route.baseUrl(), route.responsesSurface(), responses);
+    }
+
+    static boolean responsesBridge(
             LlmRegistry.Capability capability,
             String adapter,
+            String base,
             LlmResponsesSurface surface,
             OpenAiResponses.Request responses) {
         if (responses == null) return false;
@@ -1600,9 +1613,28 @@ public final class OpenAiApi {
             case BRIDGE -> true;
             case AUTO ->
                 !LlmResponsesSurface.nativeAdapter(adapter)
-                        || responses.bridgeTools() != null
+                        || responses.bridgeTools() != null && !nativeLiteTarget(adapter, base, responses)
                         || responses.media().audio();
         };
+    }
+
+    static boolean nativeLiteTarget(String adapter, String base, OpenAiResponses.Request responses) {
+        if (!"openai".equals(adapter)
+                || base == null
+                || responses.bridgeTools() == null
+                || !responses.bridgeTools().canUseNative()) return false;
+        try {
+            var uri = java.net.URI.create(base);
+            return "https".equalsIgnoreCase(uri.getScheme())
+                    && "api.openai.com".equalsIgnoreCase(uri.getHost())
+                    && (uri.getPort() == -1 || uri.getPort() == 443)
+                    && ("/v1".equals(uri.getRawPath()) || "/v1/".equals(uri.getRawPath()))
+                    && uri.getRawUserInfo() == null
+                    && uri.getRawQuery() == null
+                    && uri.getRawFragment() == null;
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
     }
 
     private boolean supportsNativeRequest(

@@ -95,12 +95,14 @@ final class OpenAiResponseEvents {
                     "response.refusal.done",
                     "response.reasoning_text.delta",
                     "response.reasoning_text.done" -> text(source, result, event);
-            case "response.function_call_arguments.delta", "response.function_call_arguments.done" ->
-                arguments(source, result, event);
+            case "response.function_call_arguments.delta",
+                    "response.function_call_arguments.done",
+                    "response.custom_tool_call_input.delta",
+                    "response.custom_tool_call_input.done" -> arguments(source, result, event);
             default -> throw Failure.provider();
         }
         sequence = number.intValue();
-        if (request.bridgeTools() == null) return frame(event, result);
+        if (!bridgeFrames()) return frame(event, result);
         return bridgeFrame(event, result);
     }
 
@@ -178,7 +180,10 @@ final class OpenAiResponseEvents {
             JsonNode item = output.get(index);
             if (!state.matches(item) || (completed && (!state.done || !state.completed))) throw Failure.provider();
             if (state.done
-                    && ((state.function() && !item.path("arguments").textValue().equals(state.finalArguments))
+                    && ((state.function()
+                                    && !item.path(state.argumentField())
+                                            .textValue()
+                                            .equals(state.finalArguments))
                             || (!state.function() && item.path("content").size() != state.parts)
                             || (state.reasoning() && !state.reasoningParts.equals(item.path("content")))))
                 throw Failure.provider();
@@ -186,7 +191,7 @@ final class OpenAiResponseEvents {
     }
 
     private void addItem(JsonNode src, ObjectNode dst) {
-        var item = OpenAiResponses.item(src.path("item"), request.tools());
+        var item = OpenAiResponses.item(src.path("item"), request, "in_progress");
         if (items.size() >= OpenAiResponses.MAX_ITEMS
                 || index(src, "output_index") != items.size()
                 || !matches(item.path("status"), "in_progress")) throw Failure.provider();
@@ -194,23 +199,24 @@ final class OpenAiResponseEvents {
         if (!ids.add(state.id)) throw Failure.provider();
         if (state.function()) {
             if (calls.size() >= request.tools().limit() || !calls.add(state.callId)) throw Failure.provider();
-            appendArguments(state, item.path("arguments").textValue());
+            appendArguments(state, item.path(state.argumentField()).textValue());
             if (usage != null) usage.content();
         } else if (!item.path("content").isEmpty()) {
             throw Failure.provider();
         }
-        dst.put("output_index", items.size()).set("item", item);
+        dst.put("output_index", items.size())
+                .set("item", OpenAiResponses.keepNativeCustomShape(src.path("item"), item));
         items.add(state);
     }
 
     private void doneItem(JsonNode src, ObjectNode dst) {
         int index = index(src, "output_index");
         Item state = current(index);
-        var item = OpenAiResponses.item(src.path("item"), request.tools());
+        var item = OpenAiResponses.item(src.path("item"), request, "completed");
         if (!state.matches(item) || matches(item.path("status"), "in_progress")) throw Failure.provider();
         state.completed = matches(item.path("status"), "completed");
         if (state.function()) {
-            String args = item.path("arguments").textValue();
+            String args = item.path(state.argumentField()).textValue();
             if (state.completed && state.finalArguments == null) throw Failure.provider();
             if (state.finalArguments == null) completeArguments(state, args);
             if (!state.finalArguments.equals(args)) throw Failure.provider();
@@ -220,7 +226,7 @@ final class OpenAiResponseEvents {
             throw Failure.provider();
         }
         state.done = true;
-        dst.put("output_index", index).set("item", item);
+        dst.put("output_index", index).set("item", OpenAiResponses.keepNativeCustomShape(src.path("item"), item));
     }
 
     private void contentPart(JsonNode src, ObjectNode dst, String event) {
@@ -286,9 +292,10 @@ final class OpenAiResponseEvents {
 
     private void arguments(JsonNode src, ObjectNode dst, String event) {
         Item state = activeItem(src, dst);
-        if (!state.function() || state.finalArguments != null) throw Failure.provider();
+        boolean custom = event.startsWith("response.custom_tool_call_input.");
+        if (!state.function() || state.custom() != custom || state.finalArguments != null) throw Failure.provider();
         boolean delta = event.endsWith(".delta");
-        String key = delta ? "delta" : "arguments";
+        String key = delta ? "delta" : state.argumentField();
         var value = src.path(key);
         if (!value.isTextual()) throw Failure.provider();
         if (delta) {
@@ -296,8 +303,12 @@ final class OpenAiResponseEvents {
         } else {
             var name = src.path("name");
             if (!name.isMissingNode() && !matches(name, state.name)) throw Failure.provider();
+            var namespace = src.path("namespace");
+            if (!namespace.isMissingNode()
+                    && (!namespace.isTextual() || !java.util.Objects.equals(state.namespace, namespace.textValue())))
+                throw Failure.provider();
             completeArguments(state, value.textValue());
-            dst.put("name", state.name);
+            if (!custom) dst.put("name", state.name);
         }
         dst.set(key, value);
     }
@@ -343,7 +354,7 @@ final class OpenAiResponseEvents {
                 "error",
                 JSON.createObjectNode()
                         .put("type", "error")
-                        .put("sequence_number", request.bridgeTools() == null ? sequence + 1 : publicSequence)
+                        .put("sequence_number", bridgeFrames() ? publicSequence : sequence + 1)
                         .putNull("param")
                         .put("code", timeout ? "upstream_timeout" : "upstream_error")
                         .put(
@@ -351,6 +362,10 @@ final class OpenAiResponseEvents {
                                 timeout
                                         ? "The model provider timed out."
                                         : "The model provider stream was interrupted."));
+    }
+
+    private boolean bridgeFrames() {
+        return request.bridgeTools() != null && !request.bridgeTools().nativeWire();
     }
 
     private static byte[] frame(String event, ObjectNode body) {
@@ -366,6 +381,7 @@ final class OpenAiResponseEvents {
         final String id;
         final String type;
         final String name;
+        final String namespace;
         final String callId;
         final ArrayNode reasoningParts;
         StringBuilder reasoningText;
@@ -383,11 +399,20 @@ final class OpenAiResponseEvents {
             type = source.path("type").textValue();
             reasoningParts = "reasoning".equals(type) ? JSON.createArrayNode() : null;
             name = source.has("name") ? source.path("name").textValue() : null;
+            namespace = source.path("namespace").stringValue(null);
             callId = source.has("call_id") ? source.path("call_id").textValue() : null;
         }
 
         boolean function() {
             return callId != null;
+        }
+
+        boolean custom() {
+            return "custom_tool_call".equals(type);
+        }
+
+        String argumentField() {
+            return custom() ? "input" : "arguments";
         }
 
         boolean reasoning() {
@@ -399,7 +424,9 @@ final class OpenAiResponseEvents {
                     && OpenAiResponses.matches(item.path("type"), type)
                     && (!function()
                             || OpenAiResponses.matches(item.path("call_id"), callId)
-                                    && OpenAiResponses.matches(item.path("name"), name));
+                                    && OpenAiResponses.matches(item.path("name"), name)
+                                    && java.util.Objects.equals(
+                                            namespace, item.path("namespace").stringValue(null)));
         }
     }
 }
