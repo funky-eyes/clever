@@ -470,6 +470,7 @@ const capabilityLabels = {
   translation: 'llmCapabilityAudioTranslation',
   responses: 'llmCapabilityResponses',
   responses_bridge: 'llmCapabilityResponsesBridge',
+  responses_auto: 'llmCapabilityResponsesAuto',
   responses_state: 'llmCapabilityResponsesStateful',
   completions: 'llmCapabilityCompletions',
 } as const;
@@ -645,9 +646,9 @@ function RegistryPanel({
                 ) : model && model.capability !== 'realtime' && model.capability !== 'fun_asr' && model.capability !== 'passthrough' && (
                   <Button onClick={() => setRouting(model)}>{t('llmFallbacks')}</Button>
                 )}
-                {manage && 'capability' in row && ['chat', 'chat_audio_input', 'chat_audio_output', 'gemini_generate', 'responses', 'responses_bridge'].includes(row.capability) && (
+                {manage && 'capability' in row && ['chat', 'chat_audio_input', 'chat_audio_output', 'gemini_generate', 'responses', 'responses_bridge', 'responses_auto'].includes(row.capability) && (
                   <Button onClick={() => setChatPolicy(row)}>
-                    {t(row.capability === 'responses' || row.capability === 'responses_bridge' ? 'llmHeadroomPolicy' : 'llmChatPolicy')}
+                    {t(['responses', 'responses_bridge', 'responses_auto'].includes(row.capability) ? 'llmHeadroomPolicy' : 'llmChatPolicy')}
                   </Button>
                 )}
                 {platform && manage && 'provider_id' in row && (
@@ -703,7 +704,7 @@ function RegistryPanel({
           t={t}
           path={root + 'models/' + enc(chatPolicy.id) + '/chat-policy'}
           modelName={chatPolicy.name}
-          headroomOnly={chatPolicy.capability === 'responses' || chatPolicy.capability === 'responses_bridge'}
+          headroomOnly={['responses', 'responses_bridge', 'responses_auto'].includes(chatPolicy.capability)}
           primaryProviderId={chatPolicy.provider_id}
           fallbackPath={root + 'models/' + enc(chatPolicy.id) + '/fallbacks'}
           providers={providers}
@@ -737,7 +738,7 @@ function RegistryPanel({
           <Form.Item
             label={t('name')}
             name="name"
-            rules={[{ required: true }, ...(!isProvider ? [{ pattern: /^[a-z0-9][a-z0-9._-]{0,127}$/ }] : [])]}
+            rules={[{ required: true }, ...(!isProvider ? [{ pattern: /^(?=[a-z0-9*])[a-z0-9._/-]*\*?[a-z0-9._/-]*$/ }] : [])]}
           >
             <Input maxLength={128} disabled={!isProvider && editor !== 'new'} />
           </Form.Item>
@@ -814,6 +815,7 @@ function RegistryPanel({
                     { value: 'translation', label: t('llmCapabilityAudioTranslation') },
                     { value: 'responses', label: t('llmCapabilityResponses') },
                     { value: 'responses_bridge', label: t('llmCapabilityResponsesBridge') },
+                    { value: 'responses_auto', label: t('llmCapabilityResponsesAuto') },
                     { value: 'responses_state', label: t('llmCapabilityResponsesStateful') },
                     { value: 'completions', label: t('llmCapabilityCompletions') },
                   ]}

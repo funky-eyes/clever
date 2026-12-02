@@ -315,6 +315,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 | `max_tokens` 或 `max_completion_tokens`、`n`、`stop` | 一個正 32 位元上限、一個候選、一個字串或 1–4 個字串 |
 | `stream`、`stream_options.include_usage` | 布林值，最終用量取決於供應商回報 |
 
+將 `vendor/*` 註冊為直連別名，上游模型填入 `*`，即可接入同一供應商的一組模型。將萬用字元別名授權給呼叫端。精確別名優先，同一萬用字元別名所配對的模型共用配額。[萬用字元模型別名](../../llm-registry.md#wildcard-model-aliases)
+
 在 OpenAI 相容供應商建立並授權決策別名，即可將文字分類或按等級評分。透過 `POST /v1/decisions` 提交問題陣列，或透過 `POST /v1/systemone` 提交具名問題。[決策模型](../../llm-registry.md#decision-models)
 
 為 OpenAI 相容供應商建立「檔案」別名並授權給呼叫端。上傳時以 `X-Clever-Model` 指定別名，再用傳回的檔案 ID 查詢中繼資料、下載或刪除檔案。[檔案 API](../../llm-registry.md#files)

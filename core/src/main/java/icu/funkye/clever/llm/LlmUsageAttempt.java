@@ -143,6 +143,7 @@ final class LlmUsageAttempt {
                     case "azure-openai" -> "azure.ai.openai";
                     case "bedrock" -> "aws.bedrock";
                     case "vertex" -> "gcp.vertex_ai";
+                    case GoogleGemini.ADAPTER -> "google";
                     case OpenAiVideoWire.ADAPTER,
                             RunwayVideoWire.ADAPTER,
                             WanVideoWire.ADAPTER,

@@ -66,6 +66,13 @@ class OpenAiResponsesCloudBridgeContractTest {
              "choices":[{"index":0,"message":{"role":"assistant","content":"The cloud reply."},"finish_reason":"stop"}],
              "usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}
             """;
+    private static final String NATIVE_REPLY =
+            """
+            {"id":"resp_native","object":"response","created_at":1,"model":"native-deployment","status":"completed",
+             "output":[{"type":"message","id":"msg_native","status":"completed","role":"assistant",
+             "content":[{"type":"output_text","text":"The cloud reply."}]}],
+             "usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}}
+            """;
     private static final String AZURE_STREAM =
             """
             data: {"choices":[],"prompt_filter_results":[]}
@@ -128,6 +135,21 @@ class OpenAiResponsesCloudBridgeContractTest {
                     VERTEX_MODEL,
                     fixture.vertexSecret());
             var vertexText = saveModel(registry, team, "vertex-text", vertex.providerId(), "gemini-3.5-flash");
+            var nativeProvider = new LlmRegistry.Provider(
+                    UUID.randomUUID().toString(), team, "native", fixture.origin + "/native", "openai", true, true, 0);
+            registry.createProvider(nativeProvider, "native-key");
+            var mixed = new LlmRegistry.Model(
+                    UUID.randomUUID().toString(),
+                    team,
+                    "mixed",
+                    nativeProvider.id(),
+                    "native-deployment",
+                    true,
+                    0,
+                    LlmRegistry.Capability.RESPONSES_AUTO);
+            registry.createModel(mixed);
+            registry.replaceFallbacks(
+                    team, mixed.id(), 0, List.of(new LlmRegistry.Target(azure.providerId(), "deployment")));
             var bedrockChat = new LlmRegistry.Model(
                     UUID.randomUUID().toString(),
                     team,
@@ -156,7 +178,9 @@ class OpenAiResponsesCloudBridgeContractTest {
                     now,
                     now + 3600,
                     null);
-            registry.issue(token, Set.of(azure.id(), bedrock.id(), vertex.id(), vertexText.id(), bedrockChat.id()));
+            registry.issue(
+                    token,
+                    Set.of(azure.id(), bedrock.id(), vertex.id(), vertexText.id(), bedrockChat.id(), mixed.id()));
             var router = new Router();
             var targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
             new OpenAiApi(new LlmCallerAccess(auth, registry, targets), adapter, 65536).register(router);
@@ -196,6 +220,9 @@ class OpenAiResponsesCloudBridgeContractTest {
                     assertReply(event.path("response"), model.name());
                     assertRequest(fixture.calls.remove(), model.name(), true);
                 }
+                verifyMixedResponses(gateway, bearer, route, fixture);
+                verifyInlineImages(gateway, bearer, route, fixture);
+
                 var rawChat = gateway.post(
                         "/v1/chat/completions",
                         bearer,
@@ -211,6 +238,101 @@ class OpenAiResponsesCloudBridgeContractTest {
                 assertThat(fixture.calls).isEmpty();
             }
         }
+    }
+
+    private static void verifyMixedResponses(NettyHttp1TestServer gateway, String bearer, String route, Fixture fixture)
+            throws Exception {
+        var nativeOnly = gateway.post(route, bearer, INPUT.formatted("mixed", false));
+        assertThat(nativeOnly.statusCode()).as(nativeOnly.body()).isEqualTo(200);
+        assertReply(JSON.readTree(nativeOnly.body()), "mixed");
+        var first = fixture.calls.remove();
+        assertThat(first.path()).isEqualTo("/native/responses");
+        assertThat(first.authorization()).isEqualTo("Bearer native-key");
+        assertThat(first.body().path("model").textValue()).isEqualTo("native-deployment");
+        assertThat(fixture.calls).isEmpty();
+
+        for (boolean streaming : List.of(false, true)) {
+            var fallback = gateway.post(
+                    route, bearer, INPUT.formatted("mixed", streaming).replace("A question.", "Rate limit primary."));
+            assertThat(fallback.statusCode()).as(fallback.body()).isEqualTo(200);
+            if (streaming) assertThat(fallback.body()).contains("event: response.completed", ANSWER);
+            else assertReply(JSON.readTree(fallback.body()), "mixed");
+            assertThat(fixture.calls.remove().path()).isEqualTo("/native/responses");
+            assertThat(fixture.calls.remove().path())
+                    .isEqualTo("/openai/deployments/deployment/chat/completions?api-version=2024-10-21");
+        }
+
+        var reasoning = gateway.post(
+                route,
+                bearer,
+                """
+                {"model":"mixed","input":"Rate limit primary.","reasoning":{"effort":"high"}}
+                """);
+        assertThat(reasoning.statusCode()).isEqualTo(429);
+        assertThat(fixture.calls.remove().body().at("/reasoning/effort").textValue())
+                .isEqualTo("high");
+        assertThat(fixture.calls).isEmpty();
+
+        var lite = gateway.post(
+                route,
+                bearer,
+                """
+                {"model":"mixed","input":[{"type":"additional_tools","tools":[
+                   {"type":"function","name":"lookup","parameters":{"type":"object"}}]},
+                   {"type":"message","role":"user","content":"A question."}]}
+                """);
+        assertThat(lite.statusCode()).as(lite.body()).isEqualTo(200);
+        assertReply(JSON.readTree(lite.body()), "mixed");
+        var chat = fixture.calls.remove();
+        assertThat(chat.path()).isEqualTo("/native/chat/completions");
+        assertThat(chat.body().at("/tools/0/function/name").textValue()).isEqualTo("lookup");
+        assertThat(fixture.calls).isEmpty();
+    }
+
+    private static void verifyInlineImages(NettyHttp1TestServer gateway, String bearer, String route, Fixture fixture)
+            throws Exception {
+        var data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==";
+        var image = "data:image/png;base64," + data;
+        var request =
+                """
+                {"model":"%s","input":[{"role":"user","content":[
+                  {"type":"input_text","text":"Describe this."},
+                  {"type":"input_image","image_url":"%s","detail":"low"}]}]}
+                """;
+        var nativeResult = gateway.post(route, bearer, request.formatted("mixed", image));
+        assertThat(nativeResult.statusCode()).as(nativeResult.body()).isEqualTo(200);
+        var nativeCall = fixture.calls.remove();
+        assertThat(nativeCall.path()).isEqualTo("/native/responses");
+        assertThat(nativeCall.body().at("/input/0/content/1/image_url").textValue())
+                .isEqualTo(image);
+
+        var azure = gateway.post(route, bearer, request.formatted("azure", image));
+        assertThat(azure.statusCode()).as(azure.body()).isEqualTo(200);
+        var upstream = fixture.calls.remove();
+        assertThat(upstream.path()).startsWith("/openai/deployments/");
+        assertThat(upstream.body().at("/messages/0/content/1/image_url/url").textValue())
+                .isEqualTo(image);
+        assertThat(upstream.body().at("/messages/0/content/1/image_url/detail").textValue())
+                .isEqualTo("low");
+
+        var bedrock = gateway.post(route, bearer, request.formatted("bedrock", image));
+        assertThat(bedrock.statusCode()).as(bedrock.body()).isEqualTo(200);
+        assertThat(fixture.calls
+                        .remove()
+                        .body()
+                        .at("/messages/0/content/1/image/source/bytes")
+                        .textValue())
+                .isEqualTo(data);
+
+        for (String invalid : List.of("data:image/png;base64,!!==", "https://localhost/private.png")) {
+            assertThat(gateway.post(route, bearer, request.formatted("azure", invalid))
+                            .statusCode())
+                    .isEqualTo(400);
+        }
+        assertThat(gateway.post(route, bearer, request.formatted("vertex-text", image))
+                        .statusCode())
+                .isEqualTo(400);
+        assertThat(fixture.calls).isEmpty();
     }
 
     private static void assertReply(JsonNode body, String alias) {
@@ -324,7 +446,15 @@ class OpenAiResponsesCloudBridgeContractTest {
                 var headers = exchange.getRequestHeaders();
                 var body = JSON.readTree(exchange.getRequestBody().readAllBytes());
                 calls.add(new Call(path, headers.getFirst("Authorization"), headers.getFirst("api-key"), body));
-                if (path.startsWith("/openai/")) {
+                if (path.equals("/native/responses")) {
+                    if ("Rate limit primary.".equals(body.path("input").stringValue(null))) {
+                        exchange.sendResponseHeaders(429, -1);
+                    } else {
+                        respond(exchange, "application/json", bytes(NATIVE_REPLY));
+                    }
+                } else if (path.equals("/native/chat/completions")) {
+                    respond(exchange, "application/json", bytes(AZURE_REPLY));
+                } else if (path.startsWith("/openai/")) {
                     boolean stream = body.path("stream").asBoolean(false);
                     respond(
                             exchange,

@@ -51,6 +51,7 @@ public interface LlmRegistry {
         EMBEDDINGS("embeddings"),
         RESPONSES("responses"),
         RESPONSES_BRIDGE("responses_bridge"),
+        RESPONSES_AUTO("responses_auto"),
         RESPONSES_STATE("responses_state"),
         DECISIONS("decisions"),
         FILES("files"),
@@ -72,6 +73,13 @@ public interface LlmRegistry {
 
         public String wireName() {
             return wireName;
+        }
+
+        boolean usesInferenceTimeouts() {
+            return switch (this) {
+                case FILES, BATCH, FINE_TUNING, VIDEO, REALTIME, FUN_ASR, PASSTHROUGH -> false;
+                default -> true;
+            };
         }
 
         boolean dedicatedEndpoint() {
@@ -108,6 +116,7 @@ public interface LlmRegistry {
                 case "embeddings" -> EMBEDDINGS;
                 case "responses" -> RESPONSES;
                 case "responses_bridge" -> RESPONSES_BRIDGE;
+                case "responses_auto" -> RESPONSES_AUTO;
                 case "responses_state" -> RESPONSES_STATE;
                 case "decisions" -> DECISIONS;
                 case "files" -> FILES;
@@ -237,6 +246,7 @@ public interface LlmRegistry {
     }
 
     static boolean supports(String adapter, Capability capability) {
+        if (capability == Capability.RESPONSES_AUTO) return supports(adapter, Capability.RESPONSES_BRIDGE);
         if (capability == Capability.FUN_ASR) return LlmFunAsrWire.supports(adapter);
         if (LlmFunAsrWire.CHINA_ADAPTER.equals(adapter)) return false;
         if (OpenAiRerank.COHERE.equals(adapter) || OpenAiRerank.JINA.equals(adapter))
@@ -251,6 +261,7 @@ public interface LlmRegistry {
         if (capability == Capability.VIDEO || videoAdapter) return capability == Capability.VIDEO && videoAdapter;
         if (capability == Capability.REALTIME) return openAiChatWire(adapter);
         if (capability == Capability.PASSTHROUGH) return "openai".equals(adapter);
+        if (GoogleGemini.ADAPTER.equals(adapter)) return capability == Capability.GEMINI_GENERATE;
         if (capability == Capability.GEMINI_GENERATE) return "openai".equals(adapter) || "vertex".equals(adapter);
         if (capability == Capability.CHAT_AUDIO_INPUT || capability == Capability.CHAT_AUDIO_OUTPUT)
             return openAiChatWire(adapter);
@@ -280,6 +291,8 @@ public interface LlmRegistry {
     }
 
     static boolean supportsModel(String adapter, Capability capability, String providerModel) {
+        if (capability == Capability.RESPONSES_AUTO)
+            return supportsModel(adapter, Capability.RESPONSES_BRIDGE, providerModel);
         if (!supports(adapter, capability)) return false;
         if (capability == Capability.PASSTHROUGH) return LlmPassthrough.validOperation(providerModel);
         if (capability == Capability.FUN_ASR) return LlmFunAsrWire.model(providerModel);
@@ -291,6 +304,7 @@ public interface LlmRegistry {
             case RunwayVideoWire.ADAPTER -> RunwayVideoWire.supportsModel(providerModel);
             case WanVideoWire.ADAPTER -> WanVideoWire.supportsModel(providerModel);
             case SeedanceVideoWire.ADAPTER -> SeedanceVideoWire.supportsModel(providerModel);
+            case GoogleGemini.ADAPTER -> GoogleGemini.supportsModel(providerModel);
             case "vertex" ->
                 VertexLlm.supportsModel(
                         capability == Capability.GEMINI_GENERATE ? Capability.CHAT : capability, providerModel);
@@ -474,12 +488,59 @@ public interface LlmRegistry {
             String providerModel,
             Capability capability,
             int priorityTier,
-            LlmRoutingTags routingTags) {
+            LlmRoutingTags routingTags,
+            String registrationAlias,
+            LlmTargetTimeouts timeouts) {
         public Route {
+            java.util.Objects.requireNonNull(timeouts);
             java.util.Objects.requireNonNull(routingTags);
             java.util.Objects.requireNonNull(strategy);
             java.util.Objects.requireNonNull(retryPolicy);
             requireWeight(weight);
+        }
+
+        public Route(
+                String teamId,
+                String alias,
+                String modelId,
+                long modelVersion,
+                String providerId,
+                long providerVersion,
+                String baseUrl,
+                int priority,
+                String adapter,
+                RoutingStrategy strategy,
+                int weight,
+                LlmRetryPolicy retryPolicy,
+                LlmHealthStore.Candidate health,
+                String providerModel,
+                Capability capability,
+                int priorityTier,
+                LlmRoutingTags routingTags) {
+            this(
+                    teamId,
+                    alias,
+                    modelId,
+                    modelVersion,
+                    providerId,
+                    providerVersion,
+                    baseUrl,
+                    priority,
+                    adapter,
+                    strategy,
+                    weight,
+                    retryPolicy,
+                    health,
+                    providerModel,
+                    capability,
+                    priorityTier,
+                    routingTags,
+                    alias,
+                    LlmTargetTimeouts.DEFAULT);
+        }
+
+        public boolean wildcard() {
+            return !registrationAlias.equals(alias);
         }
 
         public Route(
@@ -726,13 +787,36 @@ public interface LlmRegistry {
             LlmRetryPolicy retryPolicy,
             LlmHealthPolicy healthPolicy,
             int primaryPriorityTier,
-            LlmRoutingTags routingTags) {
+            LlmRoutingTags routingTags,
+            LlmTargetTimeouts.Policy timeouts) {
         public Fallbacks {
+            java.util.Objects.requireNonNull(timeouts);
             java.util.Objects.requireNonNull(routingTags);
             targets = List.copyOf(targets);
             java.util.Objects.requireNonNull(strategy);
             requireWeight(primaryWeight);
             java.util.Objects.requireNonNull(retryPolicy);
+        }
+
+        public Fallbacks(
+                long version,
+                List<Target> targets,
+                RoutingStrategy strategy,
+                int primaryWeight,
+                LlmRetryPolicy retryPolicy,
+                LlmHealthPolicy healthPolicy,
+                int primaryPriorityTier,
+                LlmRoutingTags routingTags) {
+            this(
+                    version,
+                    targets,
+                    strategy,
+                    primaryWeight,
+                    retryPolicy,
+                    healthPolicy,
+                    primaryPriorityTier,
+                    routingTags,
+                    LlmTargetTimeouts.Policy.DEFAULT);
         }
 
         public Fallbacks(
@@ -803,7 +887,8 @@ public interface LlmRegistry {
                         current.retryPolicy(),
                         current.healthPolicy(),
                         current.primaryPriorityTier(),
-                        current.routingTags()));
+                        current.routingTags(),
+                        current.timeouts().retain(targets)));
     }
 
     Route resolve(String team, String alias) throws SQLException;

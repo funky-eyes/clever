@@ -346,12 +346,174 @@ public class LlmRegistryContractTest {
                 exerciseChatAudio(router, netty, replica, usage, upstream, sent, base, team, token);
                 exerciseNativeCloud(router, db, replica, base, team, token);
                 exerciseTaggedFallback(router, netty, usage, upstream, base, team, token, viewerToken);
+                exerciseWildcardAliases(router, netty, replica, usage, upstream, base, team, token);
             } finally {
                 upstream.stop(0);
             }
             assertThat(db.getHikariPoolMXBean().getActiveConnections()).isZero();
             assertThat(replicaDb.getHikariPoolMXBean().getActiveConnections()).isZero();
         }
+    }
+
+    private static void exerciseWildcardAliases(
+            Router router,
+            NettyHttp1TestServer netty,
+            LlmRegistry replica,
+            LlmUsageStore usage,
+            HttpServer upstream,
+            String base,
+            String team,
+            String owner)
+            throws Exception {
+        var received = new java.util.concurrent.ConcurrentLinkedQueue<String>();
+        upstream.createContext("/wildcards/v1/chat/completions", exchange -> {
+            try (exchange) {
+                received.add(JSON.readTree(exchange.getRequestBody().readAllBytes())
+                        .path("model")
+                        .asText());
+                byte[] result =
+                        """
+                    {"id":"wild","object":"chat.completion","created":1,"model":"internal",
+                     "choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],
+                     "usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}
+                    """
+                                .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, result.length);
+                exchange.getResponseBody().write(result);
+            }
+        });
+        String root = "/teams/" + team + "/llm/";
+        String provider = call(
+                        router,
+                        "POST",
+                        root + "providers",
+                        owner,
+                        JSON.createObjectNode()
+                                .put("name", "wildcard")
+                                .put("base_url", base.replace("/v1", "/wildcards/v1"))
+                                .put("secret", "fixture")
+                                .toString(),
+                        201)
+                .path("id")
+                .asText();
+        var alias = JSON.createObjectNode()
+                .put("name", "vendor/*")
+                .put("provider_id", provider)
+                .put("provider_model", "up-*");
+        call(
+                router,
+                "POST",
+                root + "models",
+                owner,
+                alias.deepCopy().put("name", "vendor/*/*").toString(),
+                400);
+        String wildcard = call(router, "POST", root + "models", owner, alias.toString(), 201)
+                .path("id")
+                .asText();
+        String specific = call(
+                        router,
+                        "POST",
+                        root + "models",
+                        owner,
+                        alias.deepCopy()
+                                .put("name", "vendor/alpha-*")
+                                .put("provider_model", "pinned")
+                                .toString(),
+                        201)
+                .path("id")
+                .asText();
+        call(
+                router,
+                "PUT",
+                root + "models/" + wildcard + "/chat-policy",
+                owner,
+                "{\"version\":0,\"guardrails\":null,\"cache_ttl_seconds\":60}",
+                200);
+        String caller = wildcardToken(router, owner, team, "wildcard-only", wildcard);
+        String all = wildcardToken(router, owner, team, "wildcard-specific", wildcard, specific);
+
+        assertThat(call(router, "GET", "/v1/models", all, "", 200).path("data").size())
+                .isZero();
+        var request = JSON.createObjectNode().put("model", "vendor/beta");
+        request.putArray("messages").addObject().put("role", "user").put("content", "hello");
+        var beta = netty.post("/v1/chat/completions", caller, request.toString());
+        assertThat(beta.statusCode()).isEqualTo(200);
+        assertThat(JSON.readTree(beta.body()).path("model").asText()).isEqualTo("vendor/beta");
+        var gamma = netty.post(
+                "/v1/chat/completions",
+                caller,
+                request.deepCopy().put("model", "vendor/gamma").toString());
+        assertThat(gamma.statusCode()).isEqualTo(200);
+        assertThat(netty.post("/v1/chat/completions", caller, request.toString())
+                        .headers()
+                        .firstValue("x-clever-cache"))
+                .contains("hit");
+        assertThat(received).containsExactly("up-beta", "up-gamma");
+        assertThat(usage.aggregate(team, null, wildcard).attempts()).isEqualTo(2);
+
+        String preferred = request.deepCopy().put("model", "vendor/alpha-4").toString();
+        assertThat(netty.post("/v1/chat/completions", caller, preferred).statusCode())
+                .isEqualTo(403);
+        assertThat(netty.post("/v1/chat/completions", all, preferred).statusCode())
+                .isEqualTo(200);
+        assertThat(received).containsExactly("up-beta", "up-gamma", "pinned");
+        assertThat(netty.post(
+                                "/v1/chat/completions",
+                                all,
+                                request.deepCopy()
+                                        .put("model", "wrong/vendor/beta")
+                                        .toString())
+                        .statusCode())
+                .isEqualTo(403);
+
+        var before = replica.resolve(team, "vendor/beta");
+        assertThat(before.modelId()).isEqualTo(wildcard);
+        String exact = call(
+                        router,
+                        "POST",
+                        root + "models",
+                        owner,
+                        alias.deepCopy()
+                                .put("name", "vendor/beta")
+                                .put("provider_model", "exact")
+                                .toString(),
+                        201)
+                .path("id")
+                .asText();
+        assertThatThrownBy(() -> replica.dispatchCurrent(before, POLICY, (model, adapter, target, secret) -> {
+                    throw new AssertionError("shadowed wildcard dispatched");
+                }))
+                .isInstanceOf(LlmRegistry.Conflict.class);
+        assertThat(netty.post("/v1/chat/completions", caller, request.toString())
+                        .statusCode())
+                .isEqualTo(403);
+        String exactCaller = wildcardToken(router, owner, team, "wildcard-and-exact", wildcard, exact);
+        assertThat(call(router, "GET", "/v1/models", exactCaller, "", 200)
+                        .path("data")
+                        .get(0)
+                        .path("id")
+                        .asText())
+                .isEqualTo("vendor/beta");
+        assertThat(netty.post("/v1/chat/completions", exactCaller, request.toString())
+                        .statusCode())
+                .isEqualTo(200);
+        call(router, "PUT", root + "models/" + exact, owner, "{\"version\":0,\"enabled\":false}", 200);
+        assertThat(netty.post("/v1/chat/completions", exactCaller, request.toString())
+                        .statusCode())
+                .isEqualTo(403);
+        assertThat(received).containsExactly("up-beta", "up-gamma", "pinned", "exact");
+    }
+
+    private static String wildcardToken(Router router, String owner, String team, String name, String... ids)
+            throws Exception {
+        var body = JSON.createObjectNode().put("name", name).put("team_id", team);
+        body.putArray("permissions").add("llm.invoke");
+        var grants = body.putArray("allowed_model_ids");
+        for (String id : ids) grants.add(id);
+        return call(router, "POST", "/tokens", owner, body.toString(), 201)
+                .path("access_token")
+                .asText();
     }
 
     private static void exerciseScopedBudgets(
@@ -1198,11 +1360,21 @@ public class LlmRegistryContractTest {
         var backupTarget = (ObjectNode) fallback.path("targets").get(0);
         backupTarget.put("priority", 3.5);
         call(router, "PUT", fallbackPath, owner, fallback.toString(), 400);
-        backupTarget.put("priority", 3);
+        backupTarget.put("priority", 3).put("stream_timeout_ms", -1);
+        call(router, "PUT", fallbackPath, owner, fallback.toString(), 400);
+        backupTarget.put("stream_timeout_ms", 2500);
+        fallback.put("primary_timeout_ms", 2.5);
+        call(router, "PUT", fallbackPath, owner, fallback.toString(), 400);
+        fallback.put("primary_timeout_ms", 3000);
         call(router, "PUT", fallbackPath, owner, fallback.toString(), 200);
         var policy = call(router, "GET", fallbackPath, owner, "", 200);
         assertThat(policy.path("primary_priority").intValue()).isZero();
+        assertThat(policy.path("primary_timeout_ms").intValue()).isEqualTo(3000);
         assertThat(policy.path("targets").get(0).path("priority").intValue()).isEqualTo(3);
+        assertThat(policy.path("targets").get(0).path("stream_timeout_ms").intValue())
+                .isEqualTo(2500);
+        fallback.remove("primary_timeout_ms");
+        backupTarget.remove("stream_timeout_ms");
         int primaryBefore = primaryCalls.get();
         for (int request = 0; request < 2; request++)
             assertThat(netty.post("/v1/chat/completions", token, chat).statusCode())
@@ -1214,6 +1386,9 @@ public class LlmRegistryContractTest {
         backupTarget.putArray("tags").add("default");
         call(router, "PUT", fallbackPath, owner, fallback.toString(), 200);
         policy = call(router, "GET", fallbackPath, owner, "", 200);
+        assertThat(policy.path("primary_timeout_ms").intValue()).isEqualTo(3000);
+        assertThat(policy.path("targets").get(0).path("stream_timeout_ms").intValue())
+                .isEqualTo(2500);
         assertThat(policy.path("primary_tags").get(0).textValue()).isEqualTo("premium");
         assertThat(policy.path("targets").get(0).path("tags").get(0).textValue())
                 .isEqualTo("default");
@@ -1238,9 +1413,13 @@ public class LlmRegistryContractTest {
         assertThat(primaryCalls).hasValue(primaryBefore + 1);
         assertThat(backupCalls).hasValue(6);
 
-        fallback.put("version", 4).put("strategy", "failover");
+        fallback.put("version", 4).put("strategy", "failover").put("primary_timeout_ms", 0);
+        backupTarget.put("stream_timeout_ms", 0);
         backupTarget.putArray("tags").add("default");
         call(router, "PUT", fallbackPath, owner, fallback.toString(), 200);
+        policy = call(router, "GET", fallbackPath, owner, "", 200);
+        assertThat(policy.has("primary_timeout_ms")).isFalse();
+        assertThat(policy.path("targets").get(0).has("stream_timeout_ms")).isFalse();
         call(
                 router,
                 "PUT",
@@ -1259,6 +1438,19 @@ public class LlmRegistryContractTest {
         assertThat(premiumCached.body()).contains("premium-answer");
         assertThat(premiumCached.headers().firstValue("x-clever-cache")).contains("hit");
         assertThat(primaryCalls).hasValue(primaryBefore + 2);
+        assertThat(backupCalls).hasValue(7);
+
+        String purge = root + "models/" + modelId + "/chat-policy/cache/purge";
+        call(router, "POST", purge, token, "{\"version\":1}", 403);
+        call(router, "POST", purge, owner, "{\"version\":\"1\"}", 400);
+        var purged = call(router, "POST", purge, owner, "{\"version\":1}", 200);
+        assertThat(purged.path("version").longValue()).isEqualTo(2);
+        assertThat(purged.path("cache_ttl_seconds").intValue()).isEqualTo(60);
+        call(router, "POST", purge, owner, "{\"version\":1}", 409);
+        var refreshed = netty.post(path, token, chat, premium);
+        assertThat(refreshed.body()).contains("premium-answer");
+        assertThat(refreshed.headers().firstValue("x-clever-cache")).isEmpty();
+        assertThat(primaryCalls).hasValue(primaryBefore + 3);
         assertThat(backupCalls).hasValue(7);
     }
 

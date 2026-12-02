@@ -1,5 +1,5 @@
 export type LlmApi = (path: string, init?: RequestInit) => Promise<unknown>;
-export const providerAdapters = ['openai', 'anthropic', 'azure-openai', 'azure-cohere', 'bedrock', 'vertex', 'zhipuai', 'runwayml', 'alibaba', 'alibaba-cn', 'volcengine', 'cohere', 'jina'] as const;
+export const providerAdapters = ['openai', 'anthropic', 'azure-openai', 'azure-cohere', 'bedrock', 'vertex', 'google', 'zhipuai', 'runwayml', 'alibaba', 'alibaba-cn', 'volcengine', 'cohere', 'jina'] as const;
 export type ProviderAdapter = typeof providerAdapters[number];
 const isProviderAdapter = (value: unknown): value is ProviderAdapter =>
   providerAdapters.some(adapter => value === adapter);
@@ -15,7 +15,7 @@ export type Provider = {
   shared?: boolean;
   tags?: Record<string, string>;
 };
-export type ModelCapability = 'chat' | 'gemini_generate' | 'video' | 'realtime' | 'fun_asr' | 'passthrough' | 'chat_audio_input' | 'chat_audio_output' | 'embeddings' | 'responses' | 'responses_bridge' | 'responses_state' | 'decisions' | 'files' | 'batch' | 'fine_tuning' | 'rerank' | 'speech' | 'image_generation' | 'image_editing' | 'transcription' | 'translation' | 'completions';
+export type ModelCapability = 'chat' | 'gemini_generate' | 'video' | 'realtime' | 'fun_asr' | 'passthrough' | 'chat_audio_input' | 'chat_audio_output' | 'embeddings' | 'responses' | 'responses_bridge' | 'responses_auto' | 'responses_state' | 'decisions' | 'files' | 'batch' | 'fine_tuning' | 'rerank' | 'speech' | 'image_generation' | 'image_editing' | 'transcription' | 'translation' | 'completions';
 export const supportsModelCapability = (adapter: ProviderAdapter, capability: ModelCapability): boolean => {
   if (capability === 'fun_asr') return adapter === 'alibaba' || adapter === 'alibaba-cn';
   if (adapter === 'alibaba-cn') return false;
@@ -26,9 +26,10 @@ export const supportsModelCapability = (adapter: ProviderAdapter, capability: Mo
   if (capability === 'video' || videoAdapter) return capability === 'video' && videoAdapter;
   if (capability === 'realtime') return adapter === 'openai' || adapter === 'azure-openai';
   if (capability === 'passthrough') return adapter === 'openai';
+  if (adapter === 'google') return capability === 'gemini_generate';
   if (capability === 'gemini_generate') return adapter === 'openai' || adapter === 'vertex';
   return adapter === 'openai' || capability === 'chat' ||
-    (capability === 'responses_bridge' && (adapter === 'anthropic' || adapter === 'bedrock' ||
+    ((capability === 'responses_bridge' || capability === 'responses_auto') && (adapter === 'anthropic' || adapter === 'bedrock' ||
       adapter === 'vertex' || adapter === 'azure-openai')) ||
     ((adapter === 'bedrock' || adapter === 'vertex') && capability === 'embeddings') ||
     (adapter === 'azure-openai' && (
@@ -129,7 +130,7 @@ export function registryPage(kind: Collection, team: string | null, raw: unknown
       (v.capability === undefined || v.capability === 'chat' || v.capability === 'gemini_generate' || v.capability === 'video' || v.capability === 'realtime' || v.capability === 'fun_asr' || v.capability === 'passthrough' || v.capability === 'chat_audio_input' || v.capability === 'chat_audio_output' ||
         v.capability === 'embeddings' ||
         v.capability === 'responses' || v.capability === 'responses_bridge' ||
-        v.capability === 'responses_state' || v.capability === 'decisions' || v.capability === 'files' || v.capability === 'batch' || v.capability === 'fine_tuning' || v.capability === 'rerank' || v.capability === 'speech' || v.capability === 'image_generation' || v.capability === 'image_editing' || v.capability === 'transcription' || v.capability === 'translation' || v.capability === 'completions') &&
+        v.capability === 'responses_auto' || v.capability === 'responses_state' || v.capability === 'decisions' || v.capability === 'files' || v.capability === 'batch' || v.capability === 'fine_tuning' || v.capability === 'rerank' || v.capability === 'speech' || v.capability === 'image_generation' || v.capability === 'image_editing' || v.capability === 'transcription' || v.capability === 'translation' || v.capability === 'completions') &&
       (v.catalog_model_id === undefined || (team !== null && typeof v.catalog_model_id === 'string' && v.catalog_model_id.length > 0)) &&
       (v.anthropic_prompt_cache === undefined || promptCache(v.anthropic_prompt_cache))
     )

@@ -14,7 +14,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 
-/** SigV4 for a bounded, immutable Bedrock Runtime JSON POST. */
+/** SigV4 for a bounded, immutable Bedrock JSON POST. */
 final class BedrockSigV4 {
     private static final String ALGORITHM = "AWS4-HMAC-SHA256";
     private static final DateTimeFormatter TIME =
@@ -33,12 +33,32 @@ final class BedrockSigV4 {
             String token,
             String accept,
             Instant now) {
+        return headers(uri, body, region, accessKey, secret, token, accept, now, false);
+    }
+
+    static Map<String, String> mantleHeaders(
+            URI uri, byte[] body, String region, String accessKey, String secret, String token, Instant now) {
+        return headers(uri, body, region, accessKey, secret, token, "application/json", now, true);
+    }
+
+    private static Map<String, String> headers(
+            URI uri,
+            byte[] body,
+            String region,
+            String accessKey,
+            String secret,
+            String token,
+            String accept,
+            Instant now,
+            boolean mantle) {
+        String service = mantle ? "bedrock-mantle" : "bedrock";
         String timestamp = TIME.format(now);
         String date = timestamp.substring(0, 8);
-        String scope = date + "/" + region + "/bedrock/aws4_request";
+        String scope = date + "/" + region + "/" + service + "/aws4_request";
         var fields = new TreeMap<String, String>();
         fields.put("accept", accept);
         fields.put("content-type", "application/json");
+        if (mantle) fields.put("anthropic-version", AnthropicMessages.VERSION);
         fields.put("host", authority(uri));
         fields.put("x-amz-date", timestamp);
         String digest = sha256(body);
@@ -52,7 +72,7 @@ final class BedrockSigV4 {
         String canonical =
                 "POST\n" + encode(uri.getRawPath(), true) + "\n\n" + canonicalHeaders + "\n" + signed + "\n" + digest;
         String input = ALGORITHM + "\n" + timestamp + "\n" + scope + "\n" + sha256(bytes(canonical));
-        var key = hmac(hmac(hmac(hmac(bytes("AWS4" + secret), date), region), "bedrock"), "aws4_request");
+        var key = hmac(hmac(hmac(hmac(bytes("AWS4" + secret), date), region), service), "aws4_request");
         fields.put(
                 "authorization",
                 ALGORITHM + " Credential=" + accessKey + "/" + scope + ", SignedHeaders=" + signed + ", Signature="

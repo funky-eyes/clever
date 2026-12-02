@@ -25,6 +25,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -35,6 +38,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -63,6 +69,26 @@ class GeminiGenerateHttpContractTest {
 
             """;
 
+    private static final String NATIVE_INPUT =
+            """
+            {"contents":[{"role":"user","parts":[{"text":"Open the file"}]},
+              {"role":"model","parts":[{"thoughtSignature":"YWJj","functionCall":{"name":"read_file","args":{"path":"d.txt"}}}]},
+              {"role":"user","parts":[{"functionResponse":{"name":"read_file","response":{"content":"你好"}}}]}],
+              "tools":[{"functionDeclarations":[{"name":"read_file","parametersJsonSchema":{"type":"object"}}]}],
+              "generationConfig":{"candidateCount":2,"thinkingConfig":{"includeThoughts":true}}}
+            """;
+    private static final String NATIVE_CANDIDATES =
+            """
+            {"candidates":[{"index":0,"content":{"role":"model","parts":[{"thought":true,"text":"Plan","thoughtSignature":"YQo="},
+              {"functionCall":{"name":"read_file","args":{"path":"例.txt"}},"thoughtSignature":"YWJj"}]},"finishReason":"STOP"},
+              {"index":1,"content":{"role":"model","parts":[{"text":"第二候補"}]},"finishReason":"MAX_TOKENS"}]}
+            """;
+    private static final String NATIVE_USAGE =
+            """
+            {"usageMetadata":{"promptTokenCount":10,"toolUsePromptTokenCount":2,"cachedContentTokenCount":3,
+              "candidatesTokenCount":6,"thoughtsTokenCount":4,"totalTokenCount":22},"modelVersion":"gemini-release"}
+            """;
+
     @Test
     @Timeout(25)
     void exposesOnlyExplicitGeminiAliasesWithAccountedJsonAndSse() throws Exception {
@@ -86,6 +112,44 @@ class GeminiGenerateHttpContractTest {
                 byte[] bytes = (stream ? STREAM : COMPLETION).getBytes(StandardCharsets.UTF_8);
                 exchange.sendResponseHeaders(200, bytes.length);
                 exchange.getResponseBody().write(bytes);
+            }
+        });
+        var nativePaths = new CopyOnWriteArrayList<String>();
+        var nativeBody = new AtomicReference<String>();
+        var nativeAuth = new AtomicReference<String>();
+        var nativeKey = new AtomicReference<String>();
+        var releaseUsage = new CountDownLatch(1);
+        upstream.createContext("/v1beta/models/", exchange -> {
+            try (exchange) {
+                nativePaths.add(exchange.getRequestURI().toString());
+                nativeBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                nativeAuth.set(exchange.getRequestHeaders().getFirst("authorization"));
+                nativeKey.set(exchange.getRequestHeaders().getFirst("x-goog-api-key"));
+                boolean stream = exchange.getRequestURI().getPath().endsWith(":streamGenerateContent");
+                exchange.getResponseHeaders().set("content-type", stream ? "text/event-stream" : "application/json");
+                if (stream) {
+                    exchange.sendResponseHeaders(200, 0);
+                    var output = exchange.getResponseBody();
+                    output.write(("data: " + compact(NATIVE_CANDIDATES) + "\n\n").getBytes(StandardCharsets.UTF_8));
+                    output.flush();
+                    try {
+                        if (!releaseUsage.await(3, TimeUnit.SECONDS))
+                            throw new IOException("Client did not read the first event");
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException(e);
+                    }
+                    String tail = nativeBody.get().contains("truncate")
+                            ? "data: {"
+                            : "data: " + compact(NATIVE_USAGE) + "\n\n";
+                    output.write(tail.getBytes(StandardCharsets.UTF_8));
+                } else {
+                    var result = (ObjectNode) JSON.readTree(NATIVE_CANDIDATES);
+                    result.setAll((ObjectNode) JSON.readTree(NATIVE_USAGE));
+                    byte[] body = JSON.writeValueAsBytes(result);
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                }
             }
         });
         upstream.start();
@@ -123,11 +187,41 @@ class GeminiGenerateHttpContractTest {
                     id(), team, "chat-alias", provider.id(), "native-chat", true, 0, LlmRegistry.Capability.CHAT);
             registry.createModel(gemini);
             registry.createModel(chat);
+            var google = new LlmRegistry.Provider(
+                    id(),
+                    team,
+                    "google",
+                    "http://127.0.0.1:" + upstream.getAddress().getPort() + "/v1beta",
+                    GoogleGemini.ADAPTER,
+                    true,
+                    true,
+                    0);
+            registry.createProvider(google, "google-provider-key");
+            var googleModel = new LlmRegistry.Model(
+                    id(),
+                    team,
+                    "studio-alias",
+                    google.id(),
+                    "gemini-direct",
+                    true,
+                    0,
+                    LlmRegistry.Capability.GEMINI_GENERATE);
+            registry.createModel(googleModel);
+            var ungranted = new LlmRegistry.Model(
+                    id(),
+                    team,
+                    "ungranted-studio",
+                    google.id(),
+                    "gemini-direct",
+                    true,
+                    0,
+                    LlmRegistry.Capability.GEMINI_GENERATE);
+            registry.createModel(ungranted);
             long now = Instant.now().getEpochSecond();
             var jwt = new LocalJwtService(Optional.of("only-a-gemini-test-signing-key-12345"));
             var caller = new ApiTokenRecord(
                     id(), owner.id(), "caller", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
-            registry.issue(caller, Set.of(gemini.id(), chat.id()));
+            registry.issue(caller, Set.of(gemini.id(), chat.id(), googleModel.id()));
             String token = jwt.issueApiToken(caller);
             var auth = new AuthService(
                     CleverConfig.fromSystem(),
@@ -196,11 +290,102 @@ class GeminiGenerateHttpContractTest {
                                     .booleanValue())
                             .isTrue();
                     assertThat(outbound).hasValue(2);
+
+                    String direct = "/v1/models/studio-alias:generateContent";
+                    String directStream = "/v1beta/models/studio-alias:streamGenerateContent?alt=sse";
+                    assertThat(gateway.post("/v1beta/models/ungranted-studio:generateContent", token, PROMPT)
+                                    .statusCode())
+                            .isEqualTo(403);
+                    assertThat(gateway.post(direct, null, PROMPT, Map.of("x-goog-api-key", List.of(token, token)))
+                                    .statusCode())
+                            .isEqualTo(401);
+                    assertThat(gateway.post(direct + "?key=untrusted", token, PROMPT)
+                                    .statusCode())
+                            .isEqualTo(400);
+                    assertThat(gateway.post(
+                                            direct,
+                                            token,
+                                            NATIVE_INPUT.replace("\"contents\"", "\"model\":\"other\",\"contents\""))
+                                    .statusCode())
+                            .isEqualTo(400);
+                    assertThat(nativePaths).isEmpty();
+                    var nativeResult =
+                            gateway.post(direct, null, NATIVE_INPUT, Map.of("x-goog-api-key", List.of(token)));
+                    assertThat(nativeResult.statusCode()).isEqualTo(200);
+                    var nativeResponse = JSON.readTree(nativeResult.body());
+                    assertThat(nativeResponse.get("candidates"))
+                            .isEqualTo(JSON.readTree(NATIVE_CANDIDATES).get("candidates"));
+                    assertThat(nativeResponse.get("usageMetadata"))
+                            .isEqualTo(JSON.readTree(NATIVE_USAGE).get("usageMetadata"));
+                    assertThat(nativeBody.get()).isEqualTo(NATIVE_INPUT);
+                    assertThat(nativeAuth.get()).isNull();
+                    assertThat(nativeKey.get()).isEqualTo("google-provider-key");
+                    assertUsage(
+                            usage,
+                            team,
+                            nativeResult
+                                    .headers()
+                                    .firstValue("x-clever-request-id")
+                                    .orElseThrow());
+
+                    var nativeStream = gateway.postStream(directStream, token, NATIVE_INPUT, Map.of());
+                    try (var reader =
+                            new BufferedReader(new InputStreamReader(nativeStream.body(), StandardCharsets.UTF_8))) {
+                        try {
+                            assertThat(nativeStream.statusCode()).isEqualTo(200);
+                            assertThat(reader.readLine()).isEqualTo("data: " + compact(NATIVE_CANDIDATES));
+                            assertThat(reader.readLine()).isEmpty();
+                        } finally {
+                            releaseUsage.countDown();
+                        }
+                        assertThat(reader.readLine()).isEqualTo("data: " + compact(NATIVE_USAGE));
+                        assertThat(reader.readLine()).isEmpty();
+                        assertThat(reader.readLine()).isNull();
+                    }
+                    assertUsage(
+                            usage,
+                            team,
+                            nativeStream
+                                    .headers()
+                                    .firstValue("x-clever-request-id")
+                                    .orElseThrow());
+                    var truncated =
+                            gateway.post(directStream, token, NATIVE_INPUT.replace("Open the file", "truncate"));
+                    assertThat(truncated.statusCode()).isEqualTo(200);
+                    assertThat(truncated.body()).contains("UNAVAILABLE").doesNotContain("[DONE]");
+                    assertThat(nativePaths)
+                            .containsExactly(
+                                    "/v1beta/models/gemini-direct:generateContent",
+                                    "/v1beta/models/gemini-direct:streamGenerateContent?alt=sse",
+                                    "/v1beta/models/gemini-direct:streamGenerateContent?alt=sse");
+                    registry.replaceChatPolicy(team, googleModel.id(), new LlmRegistry.ChatPolicy(0, null, 5));
+                    assertThat(gateway.post(direct, token, NATIVE_INPUT).statusCode())
+                            .isEqualTo(400);
+                    assertThat(nativePaths).hasSize(3);
                 }
             }
         } finally {
             upstream.stop(0);
         }
+    }
+
+    private static String compact(String json) {
+        return JSON.writeValueAsString(JSON.readTree(json));
+    }
+
+    private static void assertUsage(JdbcLlmUsageStore usage, String team, String receipt) throws Exception {
+        long deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos();
+        var rows = usage.diagnostics(team, receipt);
+        while ((rows.isEmpty() || rows.getFirst().totalTokens() == null) && System.nanoTime() < deadline) {
+            Thread.sleep(Duration.ofMillis(25));
+            rows = usage.diagnostics(team, receipt);
+        }
+        assertThat(rows).singleElement().satisfies(attempt -> {
+            assertThat(attempt.alias()).isEqualTo("studio-alias");
+            assertThat(attempt.inputTokens()).isEqualTo(12);
+            assertThat(attempt.outputTokens()).isEqualTo(10);
+            assertThat(attempt.totalTokens()).isEqualTo(22);
+        });
     }
 
     private static String id() {

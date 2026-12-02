@@ -39,6 +39,16 @@ class LlmResponsesAffinityTest {
     }
 
     @Test
+    void bindsResponsesToTheConcreteWildcardAliasEvenWithTheSameProviderModel() {
+        var affinity = codec(NOW);
+        var original = wildcardTarget("vendor/one");
+        var other = wildcardTarget("vendor/two");
+        String id = affinity.issue(original, "caller", "resp_upstream");
+        assertThat(affinity.open(id, original, "caller").upstreamId()).isEqualTo("resp_upstream");
+        assertThatThrownBy(() -> affinity.open(id, other, "caller")).isInstanceOf(OpenAiApi.Failure.class);
+    }
+
+    @Test
     void sealsExactAccountVersionInIdsWithoutExposingIt() {
         var original = target("team", "model", "provider", 7, "upstream", 1);
         String secondary = "e7127205-5331-491e-9be0-2c7f01dedc34";
@@ -153,6 +163,29 @@ class LlmResponsesAffinityTest {
                 null,
                 deployment,
                 LlmRegistry.Capability.RESPONSES_STATE);
+    }
+
+    private static LlmRegistry.Route wildcardTarget(String alias) {
+        return new LlmRegistry.Route(
+                "team",
+                alias,
+                "model",
+                2,
+                "provider",
+                7,
+                "https://fixture.invalid/v1",
+                0,
+                "openai",
+                LlmRegistry.RoutingStrategy.FAILOVER,
+                1,
+                LlmRetryPolicy.DEFAULT,
+                null,
+                "fixed-model",
+                LlmRegistry.Capability.RESPONSES_STATE,
+                0,
+                LlmRoutingTags.EMPTY,
+                "vendor/*",
+                LlmTargetTimeouts.DEFAULT);
     }
 
     private static String snapshot(String type, String status, int sequence, String id) {

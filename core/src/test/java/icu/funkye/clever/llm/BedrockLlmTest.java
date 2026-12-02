@@ -47,6 +47,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.CRC32;
 
@@ -113,6 +114,25 @@ class BedrockLlmTest {
                         + "Signature=b3cc4f44d7cd67dd1572736ced730011d196e5c90823ac96d6a951a0ae4fbdd5",
                 headers.get("authorization"));
         assertFalse(headers.containsValue(SECRET));
+    }
+
+    @Test
+    void matchesAwsSdkSigV4VectorForMantleCount() {
+        var headers = BedrockSigV4.mantleHeaders(
+                URI.create("https://bedrock-mantle.us-east-1.api.aws/anthropic/v1/messages/count_tokens"),
+                bytes(
+                        "{\"model\":\"anthropic.claude-sonnet-4-6\",\"messages\":[{\"role\":\"user\",\"content\":\"count only\"}]}"),
+                "us-east-1",
+                ACCESS,
+                SECRET,
+                SESSION,
+                SIGNED_AT);
+        // AWS SDK for Java 2.40.16, using the Mantle service name and the same immutable request.
+        assertEquals(
+                "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20150830/us-east-1/bedrock-mantle/aws4_request, "
+                        + "SignedHeaders=accept;anthropic-version;content-type;host;x-amz-content-sha256;x-amz-date;x-amz-security-token, "
+                        + "Signature=ff2d0126dc47876af11221c8bd4ed9e14b73a17f2607e6cafaffed459b7f753a",
+                headers.get("authorization"));
     }
 
     @Test
@@ -302,11 +322,13 @@ class BedrockLlmTest {
         config.setUsername("sa");
         var wire = new ConcurrentLinkedQueue<ClaudeCall>();
         var corrupt = new AtomicBoolean();
+        var runtimeCountStatus = new AtomicInteger(200);
+        var beforeCountReply = new AtomicReference<Runnable>(() -> {});
         byte[] stream = claudeStream();
         byte[] damaged = stream.clone();
         damaged[15] ^= 1;
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext(CLAUDE_PATH, exchange -> {
+        server.createContext("/fixture/", exchange -> {
             try (exchange) {
                 var path = exchange.getRequestURI().getRawPath();
                 var headers = exchange.getRequestHeaders();
@@ -315,14 +337,25 @@ class BedrockLlmTest {
                         headers.getFirst("authorization"),
                         headers.getFirst("x-amz-security-token"),
                         headers.getFirst("accept"),
+                        headers.getFirst("anthropic-version"),
                         JSON.readTree(exchange.getRequestBody().readAllBytes())));
                 boolean streaming = path.endsWith("/invoke-with-response-stream");
-                byte[] body = streaming
-                        ? (corrupt.get() ? damaged : stream)
-                        : bytes(path.endsWith("/count-tokens") ? "{\"inputTokens\":37}" : CLAUDE_REPLY);
+                int status = 200;
+                byte[] body;
+                if (streaming) {
+                    body = corrupt.get() ? damaged : stream;
+                } else if (path.endsWith("/count-tokens")) {
+                    status = runtimeCountStatus.get();
+                    beforeCountReply.get().run();
+                    body = bytes(status == 200 ? "{\"inputTokens\":37}" : "{\"message\":\"Runtime rejection\"}");
+                } else if (path.endsWith("/count_tokens")) {
+                    body = bytes("{\"input_tokens\":41}");
+                } else {
+                    body = bytes(CLAUDE_REPLY);
+                }
                 exchange.getResponseHeaders()
                         .set("Content-Type", streaming ? BedrockEventStream.CONTENT_TYPE : "application/json");
-                exchange.sendResponseHeaders(200, body.length);
+                exchange.sendResponseHeaders(status, body.length);
                 exchange.getResponseBody().write(body);
             }
         });
@@ -433,14 +466,13 @@ class BedrockLlmTest {
                                     model.id(),
                                     0,
                                     new LlmQuotaStore.Limits(null, 1L, 1L, 1L));
-                    var counted = gateway.post(
-                            messages + "/count_tokens",
-                            bearer,
+                    String countRoute = messages + "/count_tokens";
+                    String countBody =
                             """
-                        {"model":"claude","thinking":{"type":"enabled","budget_tokens":1024},
+                        {"model":"claude","thinking":{"type":"enabled","budget_tokens":1024,"display":"omitted"},
                          "messages":[{"role":"user","content":"count only"}]}
-                        """,
-                            headers);
+                        """;
+                    var counted = gateway.post(countRoute, bearer, countBody, headers);
                     assertEquals(200, counted.statusCode(), counted.body());
                     assertEquals(
                             37,
@@ -472,6 +504,64 @@ class BedrockLlmTest {
                     var blocked = gateway.post(messages, bearer, CLAUDE_REQUEST.formatted(false), headers);
                     assertEquals(429, blocked.statusCode(), blocked.body());
                     assertTrue(wire.isEmpty());
+
+                    for (int status : List.of(400, 404)) {
+                        runtimeCountStatus.set(status);
+                        var fallback = gateway.post(countRoute, bearer, countBody, headers);
+                        assertEquals(200, fallback.statusCode(), fallback.body());
+                        assertEquals(
+                                41,
+                                JSON.readTree(fallback.body())
+                                        .path("input_tokens")
+                                        .intValue());
+                        assertSigned(wire.remove(), CLAUDE_MODEL + "/count-tokens", false);
+                        var mantle = wire.remove();
+                        assertEquals("/fixture/anthropic/v1/messages/count_tokens", mantle.path());
+                        assertTrue(mantle.authorization().contains("/us-east-1/bedrock-mantle/aws4_request,"));
+                        assertTrue(mantle.authorization().contains("SignedHeaders=accept;anthropic-version;"));
+                        assertEquals(SESSION, mantle.session());
+                        assertEquals(AnthropicMessages.VERSION, mantle.anthropicVersion());
+                        assertEquals(CLAUDE_MODEL, mantle.body().path("model").textValue());
+                        assertEquals(
+                                "count only",
+                                mantle.body().at("/messages/0/content").textValue());
+                        assertFalse(mantle.body().path("thinking").has("display"));
+                        assertFalse(mantle.body().has("max_tokens"));
+                        assertTrue(wire.isEmpty());
+                        var diagnostics = usage.diagnostics(
+                                team,
+                                fallback.headers()
+                                        .firstValue("x-clever-request-id")
+                                        .orElseThrow());
+                        assertEquals(1, diagnostics.size());
+                        assertEquals("COUNT", diagnostics.getFirst().operation());
+                        assertNull(diagnostics.getFirst().totalTokens());
+                    }
+
+                    runtimeCountStatus.set(429);
+                    var throttled = gateway.post(countRoute, bearer, countBody, headers);
+                    assertEquals(429, throttled.statusCode(), throttled.body());
+                    assertSigned(wire.remove(), CLAUDE_MODEL + "/count-tokens", false);
+                    assertTrue(wire.isEmpty());
+
+                    runtimeCountStatus.set(400);
+                    beforeCountReply.set(() -> {
+                        try {
+                            registry.updateProvider(cloud, true, CREDENTIAL.replace(SESSION, "rotated-session-token"));
+                        } catch (java.sql.SQLException ex) {
+                            throw new IllegalStateException(ex);
+                        }
+                    });
+                    var stale = gateway.post(countRoute, bearer, countBody, headers);
+                    assertEquals(403, stale.statusCode(), stale.body());
+                    assertSigned(wire.remove(), CLAUDE_MODEL + "/count-tokens", false);
+                    assertTrue(wire.isEmpty());
+                    beforeCountReply.set(() -> {});
+                    var fresh = gateway.post(countRoute, bearer, countBody, headers);
+                    assertEquals(200, fresh.statusCode(), fresh.body());
+                    assertEquals("rotated-session-token", wire.remove().session());
+                    assertEquals("rotated-session-token", wire.remove().session());
+                    assertTrue(wire.isEmpty());
                 }
             }
         } finally {
@@ -479,7 +569,8 @@ class BedrockLlmTest {
         }
     }
 
-    private record ClaudeCall(String path, String authorization, String session, String accept, JsonNode body) {}
+    private record ClaudeCall(
+            String path, String authorization, String session, String accept, String anthropicVersion, JsonNode body) {}
 
     private static void assertSigned(ClaudeCall call, String path, boolean stream) {
         assertEquals(CLAUDE_PATH + path, call.path());

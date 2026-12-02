@@ -36,6 +36,7 @@ final class OpenAiResponses {
             "reasoning");
     private static final Set<String> ROLES = Set.of("developer", "system", "user", "assistant");
     private static final Set<String> MESSAGE = Set.of("id", "type", "role", "content", "status");
+    private static final Set<String> INPUT_IMAGE = Set.of("type", "image_url", "detail");
     private static final Set<String> FUNCTION = Set.of("id", "type", "name", "call_id", "arguments", "status");
     private static final Set<String> RESULT = Set.of("id", "type", "call_id", "output", "status");
     private static final Set<String> REASONING_ITEM = Set.of("id", "type", "status", "content", "summary");
@@ -218,6 +219,12 @@ final class OpenAiResponses {
         return false;
     }
 
+    static boolean hasImages(JsonNode input) {
+        for (var item : input)
+            for (var part : item.path("content")) if (matches(part.path("type"), "input_image")) return true;
+        return false;
+    }
+
     private static boolean inputMessage(JsonNode item) {
         var type = item.path("type");
         var role = item.path("role");
@@ -234,6 +241,10 @@ final class OpenAiResponses {
             if (matches(part.path("type"), "input_text")
                     && part.path("text").isTextual()
                     && fields(part, Set.of("type", "text"))) continue;
+            if (matches(role, "user")
+                    && matches(part.path("type"), "input_image")
+                    && fields(part, INPUT_IMAGE)
+                    && OpenAiChatContent.validImageUrl(part.path("image_url"), part.get("detail"), true)) continue;
             if (!matches(role, "assistant") || partType(part) == null || !partValue(part)) return false;
         }
         return true;

@@ -67,17 +67,20 @@ final class OpenAiChatContent {
     }
 
     private static boolean validImage(JsonNode image) {
-        if (!image.isObject()
-                || !IMAGE_URL.containsAll(image.propertyNames())
-                || !image.path("url").isTextual()) return false;
-        var detail = image.get("detail");
-        if (detail != null && (!detail.isTextual() || !DETAILS.contains(detail.textValue()))) return false;
+        return image.isObject()
+                && IMAGE_URL.containsAll(image.propertyNames())
+                && validImageUrl(image.path("url"), image.get("detail"), false);
+    }
 
-        String url = image.get("url").textValue();
+    static boolean validImageUrl(JsonNode value, JsonNode detail, boolean inlineOnly) {
+        if (!value.isTextual() || detail != null && (!detail.isTextual() || !DETAILS.contains(detail.textValue())))
+            return false;
+
+        String url = value.textValue();
         for (String prefix : DATA_PREFIXES) {
             if (url.startsWith(prefix)) return validBase64(url, prefix.length());
         }
-        return https(url);
+        return !inlineOnly && https(url);
     }
 
     /** Parse syntax only. The provider owns any image retrieval and decoding. */

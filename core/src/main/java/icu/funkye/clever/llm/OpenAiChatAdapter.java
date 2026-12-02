@@ -582,7 +582,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             LlmUsageStore.Key key,
             String credential,
             long deadline,
-            LlmCallerStore.Recheck recheck)
+            LlmCallerStore.Recheck recheck,
+            UpstreamTargetPolicy targets)
             throws Exception {
         var usage = count ? beginCount(key, credential, model) : begin(key, credential, model, input.stream());
         ApacheLlmTransport.Request request;
@@ -598,9 +599,24 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             finishFailure(usage, abort, e, deadline);
             throw e;
         }
-        return count
-                ? relayCount(request, abort, deadline, usage, aws ? "inputTokens" : "input_tokens")
-                : relayMessages(input, model, request, abort, deadline, usage, aws);
+        if (!count) return relayMessages(input, model, request, abort, deadline, usage, aws);
+        if (!aws) return relayCount(request, abort, deadline, usage);
+        try {
+            var response = boundedResponse(request, abort, remaining(deadline), usage);
+            if (response.statusCode() == 400 || response.statusCode() == 404) {
+                var fallback = bedrock.prepareMantleCount(input, model, base, secret, deadline, abort, targets);
+                if (fallback != null) {
+                    if (fallback.body().length > maxRequestBytes) throw Failure.tooLarge();
+                    recheck.run();
+                    response = boundedResponse(fallback, abort, remaining(deadline), usage);
+                    return finishCount(response, usage, "input_tokens");
+                }
+            }
+            return finishCount(response, usage, "inputTokens");
+        } catch (Exception e) {
+            finishFailure(usage, abort, e);
+            throw e;
+        }
     }
 
     private GatewayResponse relayMessages(
@@ -673,7 +689,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 deadline,
                 true,
                 input.options().beta());
-        return relayCount(request, abort, deadline, beginCount(key, credential, model), "input_tokens");
+        return relayCount(request, abort, deadline, beginCount(key, credential, model));
     }
 
     private LlmUsageAttempt beginCount(LlmUsageStore.Key key, String credential, LlmRegistry.Model model) {
@@ -683,24 +699,24 @@ public final class OpenAiChatAdapter implements AutoCloseable {
     }
 
     private GatewayResponse relayCount(
-            ApacheLlmTransport.Request request,
-            RequestAbortSignal abort,
-            long deadline,
-            LlmUsageAttempt usage,
-            String countField)
+            ApacheLlmTransport.Request request, RequestAbortSignal abort, long deadline, LlmUsageAttempt usage)
             throws IOException, InterruptedException {
         try {
-            var response = boundedResponse(request, abort, remaining(deadline), usage);
-            checkStatus(response.statusCode(), response.headers(), response.body());
-            var types = response.headers().allValues("content-type");
-            if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
-            var result = OpenAiApi.json(200, AnthropicMessages.countResponse(response.body(), countField));
-            if (usage != null) usage.finish(SUCCESS, null, null);
-            return result;
+            return finishCount(boundedResponse(request, abort, remaining(deadline), usage), usage, "input_tokens");
         } catch (IOException | InterruptedException | RuntimeException e) {
             finishFailure(usage, abort, e);
             throw e;
         }
+    }
+
+    private static GatewayResponse finishCount(
+            ApacheLlmTransport.Response response, LlmUsageAttempt usage, String field) throws HttpTimeoutException {
+        checkStatus(response.statusCode(), response.headers(), response.body());
+        var types = response.headers().allValues("content-type");
+        if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
+        var result = OpenAiApi.json(200, AnthropicMessages.countResponse(response.body(), field));
+        if (usage != null) usage.finish(SUCCESS, null, null);
+        return result;
     }
 
     int maxResponseBytes() {
@@ -923,6 +939,43 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 ? null
                 : LlmUsageAttempt.begin(
                         usageStore, key, credential, model, streaming, timeout.toMillis() + 1000L, metrics);
+    }
+
+    GatewayResponse invokeGoogleGemini(
+            GeminiGenerateContent.Request input,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline,
+            LlmCallerStore.Recheck recheck)
+            throws Exception {
+        var request = GoogleGemini.prepare(input, model.providerModel(), base, secret);
+        remaining(deadline);
+        var usage = begin(key, credential, model, input.stream());
+        try {
+            recheck.run();
+            remaining(deadline);
+            if (abort.isAborted()) throw new IOException("Request aborted");
+        } catch (Exception e) {
+            finishFailure(usage, abort, e, deadline);
+            throw e;
+        }
+        if (input.stream()) return streams.openGoogleGemini(request, abort, usage, deadline);
+        try {
+            var upstream = boundedResponse(request, abort, remaining(deadline), usage);
+            checkStatus(upstream.statusCode(), upstream.headers(), upstream.body());
+            var types = upstream.headers().allValues("content-type");
+            if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
+            var counts = GoogleGemini.response(upstream.body(), usage);
+            if (usage != null) usage.finish(SUCCESS, counts, null);
+            return GatewayResponse.of(200, "application/json", upstream.body()).withNoStore();
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            finishFailure(usage, abort, e, deadline);
+            throw e;
+        }
     }
 
     NativeLlmProvider nativeProvider(String adapter) {

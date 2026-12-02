@@ -31,7 +31,7 @@ test('registry pages check team scope and retain only display metadata', () => {
 test('native cloud providers restrict aliases to supported model capabilities', () => {
   const supported = [
     'chat', 'gemini_generate', 'video', 'realtime', 'passthrough', 'chat_audio_input', 'chat_audio_output', 'embeddings', 'responses',
-    'responses_bridge', 'responses_state', 'rerank', 'speech', 'image_generation',
+    'responses_bridge', 'responses_auto', 'responses_state', 'rerank', 'speech', 'image_generation',
     'image_editing', 'transcription', 'translation', 'completions', 'files', 'batch', 'fine_tuning', 'decisions',
   ];
   for (const capability of ['files', 'batch', 'fine_tuning']) assert.ok(supportsModelCapability('openai', capability));
@@ -52,11 +52,11 @@ test('native cloud providers restrict aliases to supported model capabilities', 
   for (const adapter of ['bedrock', 'vertex']) {
     assert.ok(providerAdapters.includes(adapter));
     assert.deepEqual(supported.filter(capability => supportsModelCapability(adapter, capability)),
-      adapter === 'vertex' ? ['chat', 'gemini_generate', 'embeddings', 'responses_bridge'] : ['chat', 'embeddings', 'responses_bridge', 'rerank']);
+      adapter === 'vertex' ? ['chat', 'gemini_generate', 'embeddings', 'responses_bridge', 'responses_auto'] : ['chat', 'embeddings', 'responses_bridge', 'responses_auto', 'rerank']);
   }
-  assert.deepEqual(supported.filter(capability => supportsModelCapability('anthropic', capability)), ['chat', 'responses_bridge']);
+  assert.deepEqual(supported.filter(capability => supportsModelCapability('anthropic', capability)), ['chat', 'responses_bridge', 'responses_auto']);
   assert.deepEqual(supported.filter(capability => supportsModelCapability('azure-openai', capability)),
-    ['chat', 'realtime', 'chat_audio_input', 'chat_audio_output', 'embeddings', 'responses_bridge', 'speech',
+    ['chat', 'realtime', 'chat_audio_input', 'chat_audio_output', 'embeddings', 'responses_bridge', 'responses_auto', 'speech',
       'image_generation', 'image_editing', 'transcription', 'translation', 'files', 'batch', 'fine_tuning']);
   assert.ok(providerAdapters.includes('azure-cohere'));
   assert.deepEqual(supported.filter(capability => supportsModelCapability('azure-cohere', capability)),

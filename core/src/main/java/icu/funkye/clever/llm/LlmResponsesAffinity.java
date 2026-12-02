@@ -140,11 +140,10 @@ final class LlmResponsesAffinity {
     }
 
     private static String context(LlmRegistry.Route route, String callerId, boolean legacy) {
-        return (legacy ? "clever/llm/responses/1:" : "clever/llm/responses/2:")
-                + JSON.createArrayNode()
-                        .add(route.teamId())
-                        .add(route.modelId())
-                        .add(callerId);
+        var scope =
+                JSON.createArrayNode().add(route.teamId()).add(route.modelId()).add(callerId);
+        if (route.wildcard()) scope.add(route.alias());
+        return (legacy ? "clever/llm/responses/1:" : "clever/llm/responses/2:") + scope;
     }
 
     static OpenAiApi.Failure notFound() {

@@ -182,6 +182,28 @@ class LlmExactChatCacheTest {
         assertThat(cacheWithSizeLimit.get(first)).isNull();
     }
 
+    @Test
+    void promotesOnlyTheServedVersionAndKeepsItsExpiry() {
+        var now = new AtomicLong(0);
+        var cache = new LlmExactChatCache(4, 8192, now::get);
+        var source = key(REQUEST);
+        var paraphrase = key(REQUEST.replace("hello", "paraphrase"));
+        var response = GatewayResponse.json(200, RESPONSE);
+
+        cache.put(source, response, 1);
+        var old = cache.read(source);
+        cache.put(source, response, 2);
+        cache.promote(source, paraphrase, old);
+        assertThat(cache.get(paraphrase)).isNull();
+
+        now.addAndGet(TimeUnit.SECONDS.toNanos(1));
+        cache.promote(source, paraphrase, cache.read(source));
+        assertThat(cache.get(paraphrase)).isNotNull();
+        now.addAndGet(TimeUnit.SECONDS.toNanos(1));
+        assertThat(cache.get(source)).isNull();
+        assertThat(cache.get(paraphrase)).isNull();
+    }
+
     private static LlmExactChatCache.Key key(String json) {
         return LlmExactChatCache.key(
                 OpenAiChatJson.request(json.getBytes(StandardCharsets.UTF_8)), "caller-a", List.of(PRIMARY, BACKUP), 9);

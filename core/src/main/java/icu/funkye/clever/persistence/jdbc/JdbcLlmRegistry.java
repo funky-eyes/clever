@@ -18,6 +18,8 @@ import icu.funkye.clever.llm.LlmRoutingSignal;
 import icu.funkye.clever.llm.LlmRoutingTags;
 import icu.funkye.clever.llm.LlmSemanticChatCache;
 import icu.funkye.clever.llm.LlmSemanticRouting;
+import icu.funkye.clever.llm.LlmTargetTimeouts;
+import icu.funkye.clever.llm.LlmWildcardAlias;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import tools.jackson.core.StreamReadFeature;
@@ -83,13 +85,14 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     private static final String ELIGIBLE = " WHERE m.team_id=? AND " + MODEL_ENABLED + " AND p.enabled=TRUE"
             + " AND p.secret_enc IS NOT NULL AND ("
             + " (p.adapter='openai' AND COALESCE(s.capability,m.capability) NOT IN ('video','fun_asr')) OR"
-            + " (p.adapter='anthropic' AND COALESCE(s.capability,m.capability) IN ('chat','responses_bridge')) OR"
+            + " (p.adapter='anthropic' AND COALESCE(s.capability,m.capability) IN ('chat','responses_bridge','responses_auto')) OR"
             + " (p.adapter='azure-openai' AND COALESCE(s.capability,m.capability) IN "
             + "('chat','chat_audio_input','chat_audio_output','embeddings','realtime','speech','transcription',"
-            + "'translation','image_generation','image_editing','responses_bridge','files','batch','fine_tuning')) OR"
+            + "'translation','image_generation','image_editing','responses_bridge','responses_auto','files','batch','fine_tuning')) OR"
             + " (p.adapter='azure-cohere' AND COALESCE(s.capability,m.capability) IN ('embeddings','rerank')) OR"
-            + " (p.adapter='bedrock' AND COALESCE(s.capability,m.capability) IN ('chat','embeddings','rerank','responses_bridge')) OR"
-            + " (p.adapter='vertex' AND COALESCE(s.capability,m.capability) IN ('chat','embeddings','gemini_generate','responses_bridge')) OR"
+            + " (p.adapter='bedrock' AND COALESCE(s.capability,m.capability) IN ('chat','embeddings','rerank','responses_bridge','responses_auto')) OR"
+            + " (p.adapter='vertex' AND COALESCE(s.capability,m.capability) IN ('chat','embeddings','gemini_generate','responses_bridge','responses_auto')) OR"
+            + " (p.adapter='google' AND COALESCE(s.capability,m.capability)='gemini_generate') OR"
             + " (p.adapter IN ('zhipuai','runwayml','alibaba','volcengine') AND COALESCE(s.capability,m.capability)='video') OR"
             + " (p.adapter IN ('alibaba','alibaba-cn') AND COALESCE(s.capability,m.capability)='fun_asr') OR"
             + " (p.adapter IN ('cohere','jina') AND COALESCE(s.capability,m.capability)='rerank'))";
@@ -115,19 +118,31 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             "SELECT m.id," + MODEL_VERSION + ",p.id,p.version,p.base_url,m.team_id,m.name,p.adapter,";
     private static final String ROUTE_CAPABILITY = ",COALESCE(s.capability,m.capability)";
     private static final String ROUTE_TAGS = ",CASE WHEN s.id IS NULL THEN m.routing_tags ELSE s.routing_tags END";
+    private static final String ATTEMPT_TIMEOUTS =
+            ",CASE WHEN s.id IS NULL THEN m.attempt_timeouts ELSE s.attempt_timeouts END";
     private static final String PRIMARY_DEPLOYMENT = ",COALESCE(s.provider_model,m.provider_model)";
     private static final String ROUTE_PRIMARY =
             ROUTE_COLUMNS + "0 AS priority," + ROUTING_STRATEGY + "," + PRIMARY_WEIGHT + "," + RETRY_POLICY
                     + HEALTH_COLUMNS + PRIMARY_DEPLOYMENT + ROUTE_CAPABILITY + "," + PRIMARY_PRIORITY_TIER
-                    + " AS priority_tier" + ROUTE_TAGS + PRIMARY + ROUTE_HEALTH + BY_ALIAS;
+                    + " AS priority_tier" + ROUTE_TAGS + ATTEMPT_TIMEOUTS + PRIMARY + ROUTE_HEALTH + BY_ALIAS;
     private static final String ROUTE_BACKUP =
             ROUTE_COLUMNS + "f.priority AS priority," + ROUTING_STRATEGY + ",f.target_weight," + RETRY_POLICY
-                    + HEALTH_COLUMNS + ",f.provider_model" + ROUTE_CAPABILITY + ",f.priority_tier" + ROUTE_TAGS + BACKUP
+                    + HEALTH_COLUMNS + ",f.provider_model" + ROUTE_CAPABILITY + ",f.priority_tier" + ROUTE_TAGS
+                    + ATTEMPT_TIMEOUTS + BACKUP
                     + ROUTE_HEALTH + BY_ALIAS;
     private static final String ROUTE_ORDER = " ORDER BY priority_tier DESC,priority";
     private static final String ROUTES = ROUTE_PRIMARY + " UNION ALL " + ROUTE_BACKUP + ROUTE_ORDER;
     private static final String GRANTED_ROUTES =
             ROUTE_PRIMARY + GRANTED + " UNION ALL " + ROUTE_BACKUP + GRANTED + ROUTE_ORDER;
+    private static final String WILDCARD_REGISTRATIONS =
+            """
+            SELECT name FROM clever_llm_model
+            WHERE team_id=? AND POSITION('*' IN name)>0 AND CHAR_LENGTH(?)>=CHAR_LENGTH(name)-1
+              AND LEFT(?,POSITION('*' IN name)-1)=LEFT(name,POSITION('*' IN name)-1)
+              AND RIGHT(?,CHAR_LENGTH(name)-POSITION('*' IN name))=RIGHT(name,CHAR_LENGTH(name)-POSITION('*' IN name))
+            ORDER BY CHAR_LENGTH(name) DESC,name
+            """;
+    private static final String CONCRETE_ALIAS = " AND m.name NOT LIKE '%*%'";
     private static final String VERIFY_COLUMNS = "SELECT m.id,m.team_id,m.name,p.id,";
     private static final String VERIFY_META =
             ",m.enabled," + MODEL_VERSION + ",COALESCE(s.capability,m.capability),p.adapter,p.secret_enc,p.base_url,"
@@ -504,11 +519,22 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     }
 
     private static Model readModelProjection(ResultSet row) throws SQLException {
-        return readModel(row, row.getString(9), row.getString(10), Map.of(), null, Map.of(), null);
+        return readModel(
+                row,
+                row.getString(3),
+                row.getString(5),
+                row.getString(9),
+                row.getString(10),
+                Map.of(),
+                null,
+                Map.of(),
+                null);
     }
 
     private static Model readModel(
             ResultSet row,
+            String name,
+            String providerModel,
             String catalogModelId,
             String cachePolicy,
             Map<String, String> tags,
@@ -519,9 +545,9 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
         return new Model(
                 row.getString(1),
                 row.getString(2),
-                row.getString(3),
+                name,
                 row.getString(4),
-                row.getString(5),
+                providerModel,
                 row.getBoolean(6),
                 row.getLong(7),
                 Capability.fromWireName(row.getString(8)),
@@ -682,13 +708,42 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     }
 
     private List<Route> loadRoutes(String tokenId, String team, String alias) throws SQLException {
-        try (var c = db.getConnection();
-                var ps = c.prepareStatement(tokenId == null ? ROUTES : GRANTED_ROUTES)) {
+        try (var c = db.getConnection()) {
+            var exact = loadRegisteredRoutes(c, tokenId, team, alias, alias, null);
+            if (!exact.isEmpty() || !LlmWildcardAlias.concrete(alias)) return exact;
+            String registration = registrationFor(c, team, alias);
+            if (registration == null || registration.equals(alias)) return List.of();
+            return loadRegisteredRoutes(
+                    c, tokenId, team, alias, registration, LlmWildcardAlias.capture(registration, alias));
+        }
+    }
+
+    private static String registrationFor(Connection c, String team, String alias) throws SQLException {
+        // Ineligible exact rows also shadow patterns. Select before testing grants or provider eligibility.
+        try (var s = prepare(c, "SELECT name FROM clever_llm_model WHERE team_id=? AND name=?", team, alias);
+                var r = s.executeQuery()) {
+            if (r.next() && alias.equals(r.getString(1))) return alias;
+        }
+        try (var s = prepare(c, WILDCARD_REGISTRATIONS, team, alias, alias, alias);
+                var r = s.executeQuery()) {
+            while (r.next()) {
+                String pattern = r.getString(1);
+                // Java's case-sensitive check is authoritative across database collations.
+                if (LlmWildcardAlias.capture(pattern, alias) != null) return pattern;
+            }
+        }
+        return null;
+    }
+
+    private static List<Route> loadRegisteredRoutes(
+            Connection c, String tokenId, String team, String alias, String registration, String capture)
+            throws SQLException {
+        try (var ps = c.prepareStatement(tokenId == null ? ROUTES : GRANTED_ROUTES)) {
             int i = 1;
             long now = Instant.now().getEpochSecond();
             for (int branch = 0; branch < 2; branch++) {
                 ps.setString(i++, team);
-                ps.setString(i++, alias);
+                ps.setString(i++, registration);
                 if (tokenId != null) {
                     ps.setString(i++, tokenId);
                     ps.setLong(i++, now);
@@ -698,7 +753,17 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             try (var rows = ps.executeQuery()) {
                 var result = new java.util.ArrayList<Route>(1 + MAX_FALLBACKS);
                 while (rows.next()) {
-                    if (team.equals(rows.getString(6)) && alias.equals(rows.getString(7)))
+                    if (team.equals(rows.getString(6)) && registration.equals(rows.getString(7))) {
+                        String deployment = rows.getString(18);
+                        var capability = Capability.fromWireName(rows.getString(19));
+                        String adapter = rows.getString(8);
+                        if (capture != null) {
+                            if (rows.getInt(9) != 0 || capability == Capability.PASSTHROUGH) continue;
+                            deployment = LlmWildcardAlias.upstream(deployment, capture);
+                            if (deployment == null
+                                    || deployment.isBlank()
+                                    || !LlmRegistry.supportsModel(adapter, capability, deployment)) continue;
+                        }
                         result.add(new Route(
                                 team,
                                 alias,
@@ -708,15 +773,18 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                                 rows.getLong(4),
                                 rows.getString(5),
                                 rows.getInt(9),
-                                rows.getString(8),
+                                adapter,
                                 RoutingStrategy.fromWireName(rows.getString(10)),
                                 rows.getInt(11),
                                 retryPolicy(rows.getString(12)),
                                 readHealth(rows),
-                                rows.getString(18),
-                                Capability.fromWireName(rows.getString(19)),
+                                deployment,
+                                capability,
                                 rows.getInt(20),
-                                routingTags(rows.getString(21))));
+                                routingTags(rows.getString(21)),
+                                registration,
+                                attemptTimeouts(rows.getString(22)).select(rows.getInt(9), rows.getString(3))));
+                    }
                 }
                 return result;
             }
@@ -795,19 +863,18 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
         boolean member =
                 localTokenOwner != null && !"bootstrap".equals(localTokenOwner) && !PLATFORM.equals(selected.teamId());
         try (Connection c = db.getConnection();
-                var ps = c.prepareStatement(
-                        verificationQuery(c, selected.priority() == 0, tokenId != null, account != null, member))) {
+                var ps = verification(c, selected, tokenId != null, account != null, member)) {
             int index = 1;
             if (member) ps.setString(index++, localTokenOwner);
             ps.setString(index++, selected.teamId());
-            ps.setString(index++, selected.alias());
+            ps.setString(index++, selected.registrationAlias());
             ps.setString(index++, selected.modelId());
             ps.setLong(index++, selected.modelVersion());
             ps.setString(index++, selected.providerId());
             ps.setLong(index++, selected.providerVersion());
             if (tokenId != null) bindGrant(ps, index, tokenId);
             try (var rows = ps.executeQuery()) {
-                if (!rows.next()) throw new Conflict();
+                if (!rows.next() || !selected.registrationAlias().equals(rows.getString(3))) throw new Conflict();
                 if (!selected.baseUrl().equals(rows.getString(11))) throw new Conflict();
                 adapter = rows.getString(9);
                 boolean platformAccount =
@@ -826,8 +893,17 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 }
                 String memberId = rows.getString(16);
                 if (member && !localTokenOwner.equals(memberId)) memberId = null;
+                String deployment = rows.getString(5);
+                if (selected.wildcard()) {
+                    String capture = LlmWildcardAlias.capture(selected.registrationAlias(), selected.alias());
+                    if (capture == null) throw new Conflict();
+                    deployment = LlmWildcardAlias.upstream(deployment, capture);
+                    if (deployment == null || deployment.isBlank()) throw new Conflict();
+                }
                 model = readModel(
                         rows,
+                        selected.alias(),
+                        deployment,
                         null,
                         rows.getString(12),
                         LlmResourceTags.fromStorage(rows.getString(13)),
@@ -836,15 +912,31 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                         memberId);
                 if (selected.providerModel() != null
                         && !selected.providerModel().equals(model.providerModel())) throw new Conflict();
-                if (!selected.teamId().equals(model.teamId())
-                        || !selected.alias().equals(model.name())) throw new Conflict();
+                if (!selected.teamId().equals(model.teamId())) throw new Conflict();
                 if (!selected.adapter().equals(adapter)
                         || !LlmRegistry.supportsModel(adapter, model.capability(), model.providerModel()))
                     throw new Conflict();
                 if (secret == null) throw new Conflict();
             }
+            if (selected.wildcard()) c.rollback();
         }
         return dispatch.send(model, adapter, endpoint, secret);
+    }
+
+    private static PreparedStatement verification(
+            Connection c, Route selected, boolean granted, boolean account, boolean member) throws SQLException {
+        if (selected.wildcard()) {
+            if (selected.priority() != 0
+                    || selected.capability() == Capability.PASSTHROUGH
+                    || selected.providerModel() == null
+                    || !LlmWildcardAlias.concrete(selected.alias())) throw new Conflict();
+            // Read name shadowing and the granting registration in the same authoritative snapshot.
+            c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+            c.setAutoCommit(false);
+            if (!selected.registrationAlias().equals(registrationFor(c, selected.teamId(), selected.alias())))
+                throw new Conflict();
+        }
+        return c.prepareStatement(verificationQuery(c, selected.priority() == 0, granted, account, member));
     }
 
     private static String verificationQuery(
@@ -869,8 +961,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     @Override
     public List<Alias> discover(String tokenId, String team) throws SQLException {
         return query(
-                "SELECT m.id,m.name " + PRIMARY + ELIGIBLE + GRANTED + " UNION SELECT m.id,m.name " + BACKUP + ELIGIBLE
-                        + GRANTED + " ORDER BY 2",
+                "SELECT m.id,m.name " + PRIMARY + ELIGIBLE + CONCRETE_ALIAS + GRANTED + " UNION SELECT m.id,m.name "
+                        + BACKUP + ELIGIBLE + CONCRETE_ALIAS + GRANTED + " ORDER BY 2",
                 row -> new Alias(row.getString(1), row.getString(2)),
                 team,
                 tokenId,
@@ -996,7 +1088,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                        CASE WHEN s.id IS NULL THEN m.retry_policy ELSE s.retry_policy END,
                        CASE WHEN s.id IS NULL THEN m.health_policy ELSE s.health_policy END,
                        COALESCE(s.primary_priority_tier,m.primary_priority_tier), f.priority_tier,
-                       CASE WHEN s.id IS NULL THEN m.routing_tags ELSE s.routing_tags END
+                       CASE WHEN s.id IS NULL THEN m.routing_tags ELSE s.routing_tags END,
+                       CASE WHEN s.id IS NULL THEN m.attempt_timeouts ELSE s.attempt_timeouts END
                 FROM clever_llm_model m
                   LEFT JOIN clever_llm_model s ON s.id=m.catalog_model_id
                   LEFT JOIN clever_llm_fallback f ON COALESCE(s.team_id,m.team_id)=f.team_id
@@ -1013,13 +1106,22 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             var health = healthPolicy(r.getString(8));
             int primaryPriorityTier = r.getInt(9);
             var routingTags = routingTags(r.getString(11));
+            var timeouts = attemptTimeouts(r.getString(12));
             var targets = new java.util.ArrayList<Target>(MAX_FALLBACKS);
             do {
                 if (r.getString(2) != null)
                     targets.add(new Target(r.getString(2), r.getString(3), r.getInt(4), r.getInt(10)));
             } while (r.next());
             return new Fallbacks(
-                    version, targets, strategy, primaryWeight, retry, health, primaryPriorityTier, routingTags);
+                    version,
+                    targets,
+                    strategy,
+                    primaryWeight,
+                    retry,
+                    health,
+                    primaryPriorityTier,
+                    routingTags,
+                    timeouts);
         }
     }
 
@@ -1028,6 +1130,14 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             return LlmRoutingTags.fromStorage(value);
         } catch (RuntimeException failure) {
             throw new SQLException("Invalid persisted LLM routing tags", failure);
+        }
+    }
+
+    private static LlmTargetTimeouts.Policy attemptTimeouts(String value) throws SQLException {
+        try {
+            return LlmTargetTimeouts.Policy.fromStorage(value);
+        } catch (RuntimeException failure) {
+            throw new SQLException("Invalid persisted LLM target timeouts", failure);
         }
     }
 
@@ -1056,13 +1166,14 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             try {
                 try (var s = prepare(
                                 c,
-                                "SELECT provider_id FROM clever_llm_model WHERE team_id=? AND id=? AND version=?"
+                                "SELECT provider_id,name FROM clever_llm_model WHERE team_id=? AND id=? AND version=?"
                                         + " AND catalog_model_id IS NULL FOR UPDATE",
                                 team,
                                 modelId,
                                 policy.version());
                         var r = s.executeQuery()) {
                     if (!r.next()) throw new Conflict();
+                    if (!targets.isEmpty() && LlmWildcardAlias.wildcard(r.getString(2))) throw new Conflict();
                     String primary = r.getString(1);
                     if (targets.stream().anyMatch(t -> primary.equals(t.providerId()))) throw new Conflict();
                 }
@@ -1094,7 +1205,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                         """
                         UPDATE clever_llm_model
                         SET version=version+1,routing_strategy=?,primary_weight=?,retry_policy=?,health_policy=?,
-                            primary_priority_tier=?,routing_tags=?
+                            primary_priority_tier=?,routing_tags=?,attempt_timeouts=?
                         WHERE team_id=? AND id=?
                         """,
                         policy.strategy().wireName(),
@@ -1107,6 +1218,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                                 : policy.healthPolicy().toJson().toString(),
                         policy.primaryPriorityTier(),
                         policy.routingTags().toStorage(),
+                        policy.timeouts().toStorage(),
                         team,
                         modelId)) {
                     s.executeUpdate();

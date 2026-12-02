@@ -250,9 +250,17 @@ class LlmChatExtensionsHttpTest {
         assertThat(refresh.headers().firstValue("x-clever-cache")).contains("bypass");
         assertThat(fixture.embeddingCalls).hasValue(++embeddingCalls);
         assertThat(answer(gateway.post(CHAT, caller, cached))).isEqualTo(refreshed);
-        var semanticHit = gateway.post(CHAT, caller, prompt("unique paraphrase"));
+        String paraphrase = prompt("unique paraphrase");
+        var readOnly = gateway.post(CHAT, caller, paraphrase, Map.of("Cache-Control", List.of("no-store")));
+        assertThat(readOnly.headers().firstValue("x-clever-cache")).contains("semantic-hit");
+        var semanticHit = gateway.post(CHAT, caller, paraphrase);
         assertThat(semanticHit.headers().firstValue("x-clever-cache")).contains("semantic-hit");
         assertThat(answer(semanticHit)).isEqualTo(refreshed);
+        assertThat(fixture.embeddingCalls).hasValue(embeddingCalls + 2);
+        var promoted = gateway.post(CHAT, caller, paraphrase);
+        assertThat(promoted.headers().firstValue("x-clever-cache")).contains("hit");
+        assertThat(answer(promoted)).isEqualTo(refreshed);
+        assertThat(fixture.embeddingCalls).hasValue(embeddingCalls + 2);
         assertThat(fixture.chatCalls).hasValue(chatCalls);
 
         String unrelated = prompt("new uncached topic");
