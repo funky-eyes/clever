@@ -173,7 +173,7 @@ class LlmUsageContractTest {
             assertThat(reader.aggregate("other", "caller-a", "model-a").total()).isNull();
             var recent = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
             long recentStarted = System.currentTimeMillis();
-            assertThat(writer.begin(recent, "caller-a", model, false, recentStarted))
+            assertThat(writer.begin(recent, "caller-a", model, true, recentStarted))
                     .isTrue();
             assertThat(reader.finish(recent, SUCCESS, counts, 52L, 31L)).isTrue();
             try (var c = db.getConnection();
@@ -194,7 +194,7 @@ class LlmUsageContractTest {
                             "provider-a",
                             "vendor-model",
                             null,
-                            false,
+                            true,
                             recentStarted,
                             "SUCCESS",
                             "provider_reported",
@@ -294,7 +294,7 @@ class LlmUsageContractTest {
                 "chat",
                 "failover",
                 200,
-                "completed",
+                LlmUsageStore.GUARDED_STREAM_PENDING,
                 List.of(new LlmUsageStore.RouteSkip("primary", "target_cooldown")),
                 List.of(new LlmUsageStore.RouteAttemptFailure(1, "upstream_rate_limited")));
         writer.saveExplanation(
@@ -306,6 +306,21 @@ class LlmUsageContractTest {
         assertThat(reader.explanation(team, requestId, null, UUID.randomUUID().toString()))
                 .isNull();
         assertThat(reader.explanation("other", requestId, identityKey, null)).isNull();
+
+        var attempts = reader.explanationAttempts(team, requestId);
+        assertThat(attempts).extracting(LlmUsageStore.Attempt::outcome).containsExactly("SUCCESS");
+        reader.finishGuardedStreamExplanation(
+                LlmRegistry.PLATFORM, requestId, LlmUsageStore.GuardedStreamOutcome.BLOCKED);
+        assertThat(writer.explanation(team, requestId, identityKey, null)).isEqualTo(explanation);
+
+        reader.finishGuardedStreamExplanation(team, requestId, LlmUsageStore.GuardedStreamOutcome.BLOCKED);
+        var blocked = writer.explanation(team, requestId, identityKey, null);
+        assertThat(blocked.reason()).isEqualTo("guardrail_blocked");
+        assertThat(blocked).usingRecursiveComparison().ignoringFields("reason").isEqualTo(explanation);
+        writer.finishGuardedStreamExplanation(team, requestId, LlmUsageStore.GuardedStreamOutcome.COMPLETED);
+        assertThat(reader.explanation(team, requestId, identityKey, null)).isEqualTo(blocked);
+        assertThat(reader.explanationAttempts(team, requestId)).isEqualTo(attempts);
+
         try (var c = db.getConnection();
                 var update = c.prepareStatement(
                         "UPDATE clever_llm_route_explanation SET recorded_ms=0 WHERE request_id=?")) {

@@ -119,6 +119,24 @@ public interface LlmUsageStore {
 
     record RouteAttemptFailure(int ordinal, String reason) {}
 
+    String GUARDED_STREAM_PENDING = "stream_guardrail_pending";
+
+    enum GuardedStreamOutcome {
+        COMPLETED("completed"),
+        BLOCKED("guardrail_blocked"),
+        UNAVAILABLE("guardrail_unavailable");
+
+        private final String reason;
+
+        GuardedStreamOutcome(String reason) {
+            this.reason = reason;
+        }
+
+        public String reason() {
+            return reason;
+        }
+    }
+
     record RouteExplanation(
             String alias,
             String strategy,
@@ -136,6 +154,9 @@ public interface LlmUsageStore {
     record ExplanationOwner(String scope, String callerId, String identityKey, boolean localToken) {}
 
     default void saveExplanation(String requestId, ExplanationOwner owner, RouteExplanation explanation)
+            throws SQLException {}
+
+    default void finishGuardedStreamExplanation(String scope, String requestId, GuardedStreamOutcome outcome)
             throws SQLException {}
 
     /** With no owner filters, the request must already have operator authorization for the exact scope. */
