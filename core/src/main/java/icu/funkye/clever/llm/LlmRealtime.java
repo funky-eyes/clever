@@ -236,7 +236,9 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
             Map<String, String> headers = azureTarget
                     ? azure.authorize(base, secret, Duration.ofNanos(authBudget), request.requestAborted())
                             .headers()
-                    : Map.of("Authorization", "Bearer " + secret);
+                    : "realtime=v1".equals(request.header("openai-beta"))
+                            ? Map.of("Authorization", "Bearer " + secret, "OpenAI-Beta", "realtime=v1")
+                            : Map.of("Authorization", "Bearer " + secret);
             callers.dispatch(caller, route, (fresh, current, wire, endpoint, providerSecret) -> {
                 session.verifyBinding(current, wire, endpoint, providerSecret);
                 long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());

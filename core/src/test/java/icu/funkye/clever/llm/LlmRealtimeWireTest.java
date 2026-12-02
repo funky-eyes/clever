@@ -149,6 +149,42 @@ class LlmRealtimeWireTest {
         assertThat(usage.observe(done("resp-c", "null"))).isTrue();
     }
 
+    @Test
+    void transcriptionUsesDistinctAudioPartsAndSharesTheBoundedLedger() {
+        var usage = new LlmRealtimeWire.Usage();
+        String tokens = "{\"type\":\"tokens\",\"input_tokens\":3,\"output_tokens\":2,\"total_tokens\":5}";
+        String duration = "{\"type\":\"duration\",\"seconds\":2.3}";
+        assertThat(usage.observe(transcription("item", 0, duration))).isTrue();
+        assertThat(usage.counts()).isNull();
+        assertThat(usage.observe(transcription("item", -1, tokens))).isFalse();
+        assertThat(usage.observe(transcription("item", 0, "{\"type\":\"tokens\"}")))
+                .isFalse();
+        assertThat(usage.observe(transcription("item", 0, tokens))).isTrue();
+        assertThat(usage.observe(transcription("item", 0, tokens))).isTrue();
+        assertThat(usage.observe(transcription("item", 1, tokens))).isTrue();
+        assertThat(usage.observe(done(
+                        "item",
+                        "{\"input_tokens\":4,\"output_tokens\":1,\"total_tokens\":5,"
+                                + "\"input_token_details\":{\"cached_tokens\":2}}")))
+                .isTrue();
+        assertThat(usage.counts()).isEqualTo(new LlmUsageStore.Counts(10L, 5L, 2L, 15L));
+        for (int index = 2; index < 511; index++) {
+            assertThat(usage.observe(transcription("item", index, tokens))).isTrue();
+        }
+        assertThat(usage.hasCapacity()).isFalse();
+        assertThat(usage.observe(transcription("item", 511, tokens))).isFalse();
+        assertThat(usage.observe(transcription("item", 510, tokens))).isTrue();
+    }
+
+    private static tools.jackson.databind.node.ObjectNode transcription(String item, int index, String usage) {
+        return LlmRealtimeWire.event(
+                """
+                {"type":"conversation.item.input_audio_transcription.completed","item_id":"%s",
+                "content_index":%d,"usage":%s}
+                """
+                        .formatted(item, index, usage));
+    }
+
     private static tools.jackson.databind.node.ObjectNode done(String id, String usage) {
         return LlmRealtimeWire.event(
                 "{\"type\":\"response.done\",\"response\":{\"id\":\"" + id + "\",\"usage\":" + usage + "}}");

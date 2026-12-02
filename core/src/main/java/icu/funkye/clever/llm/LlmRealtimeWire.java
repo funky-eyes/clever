@@ -14,7 +14,7 @@ import java.util.regex.Pattern;
 
 final class LlmRealtimeWire {
     private static final Pattern MODEL = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
-    private static final Pattern RESPONSE_ID = Pattern.compile("[A-Za-z0-9_-]{1,128}");
+    private static final Pattern EVENT_ITEM_ID = Pattern.compile("[A-Za-z0-9_-]{1,128}");
     private static final Set<String> CLIENT_EVENTS = Set.of(
             "session.update",
             "input_audio_buffer.append",
@@ -26,8 +26,8 @@ final class LlmRealtimeWire {
             "conversation.item.delete",
             "response.create",
             "response.cancel");
-    private static final int MAX_RESPONSES = 512;
-    private static final long MAX_RESPONSE_TOKENS = Integer.MAX_VALUE;
+    private static final int MAX_COMPLETIONS = 512;
+    private static final long MAX_EVENT_TOKENS = Integer.MAX_VALUE;
     private static final String AZURE_PREVIEW_VERSION = "2024-10-01-preview";
 
     private LlmRealtimeWire() {}
@@ -152,9 +152,11 @@ final class LlmRealtimeWire {
         return text;
     }
 
-    /** Bounded session ledger. A supplier response ID contributes usage at most once. */
+    /** Bounded session ledger. A response or transcribed audio part contributes usage once. */
     static final class Usage {
-        private final Set<String> done = new HashSet<>();
+        private record Completion(String id, int contentIndex) {}
+
+        private final Set<Completion> done = new HashSet<>();
         private long input;
         private long output;
         private long cached;
@@ -163,26 +165,39 @@ final class LlmRealtimeWire {
         private boolean complete = true;
 
         synchronized boolean observe(ObjectNode event) {
-            if (!"response.done".equals(event.path("type").stringValue(null))) return true;
+            String type = event.path("type").stringValue(null);
+            if ("conversation.item.input_audio_transcription.completed".equals(type)) {
+                var usage = event.path("usage");
+                // Some ASR models report seconds. A duration is not a token count.
+                if (!"tokens".equals(usage.path("type").stringValue(null))) return true;
+                String itemId = event.path("item_id").stringValue(null);
+                var index = event.path("content_index");
+                if (!validId(itemId) || !index.isIntegralNumber() || !index.canConvertToInt() || index.intValue() < 0)
+                    return false;
+                return record(new Completion(itemId, index.intValue()), usage, true);
+            }
+            if (!"response.done".equals(type)) return true;
             var response = event.path("response");
             String id = response.path("id").stringValue(null);
-            if (id == null || !RESPONSE_ID.matcher(id).matches()) return false;
-            if (done.contains(id)) return true;
-            if (done.size() >= MAX_RESPONSES) return false;
-            var usage = response.path("usage");
+            return validId(id) && record(new Completion(id, -1), response.path("usage"), false);
+        }
+
+        private boolean record(Completion completion, JsonNode usage, boolean transcription) {
+            if (done.contains(completion)) return true;
+            if (!hasCapacity()) return false;
             if (usage.isMissingNode() || usage.isNull()) {
                 complete = false;
-                done.add(id);
+                done.add(completion);
                 return true;
             }
             long in = token(usage.path("input_tokens"));
             long out = token(usage.path("output_tokens"));
             long total = token(usage.path("total_tokens"));
             var cache = usage.path("input_token_details").path("cached_tokens");
-            boolean absentCache = cache.isNull() || cache.isMissingNode();
-            long hit = absentCache ? 0 : token(cache);
+            boolean absentCache = !transcription && (cache.isNull() || cache.isMissingNode());
+            long hit = transcription || absentCache ? 0 : token(cache);
             if (in < 0 || out < 0 || total != in + out || hit < 0 || hit > in) return false;
-            done.add(id);
+            done.add(completion);
             input += in;
             output += out;
             cached += hit;
@@ -191,8 +206,12 @@ final class LlmRealtimeWire {
             return true;
         }
 
+        private static boolean validId(String id) {
+            return id != null && EVENT_ITEM_ID.matcher(id).matches();
+        }
+
         synchronized boolean hasCapacity() {
-            return done.size() < MAX_RESPONSES;
+            return done.size() < MAX_COMPLETIONS;
         }
 
         synchronized LlmUsageStore.Counts counts() {
@@ -205,7 +224,7 @@ final class LlmRealtimeWire {
             return value.isIntegralNumber()
                             && value.canConvertToLong()
                             && value.longValue() >= 0
-                            && value.longValue() <= MAX_RESPONSE_TOKENS
+                            && value.longValue() <= MAX_EVENT_TOKENS
                     ? value.longValue()
                     : -1;
         }
