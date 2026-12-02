@@ -89,6 +89,10 @@ cross-report candidate SHA, version, Maven/npm input digest and shaded JAR diges
 4. Run focused Maven/JUnit tests locally on GraalVM JDK 25 when available. The automatic **GraalVM 25 JVM and Native Static Checks** workflow runs the full JVM test suite once. **Storage Matrix** alone tests real PostgreSQL/MySQL contracts.
 5. **Do not run `native-image`, `mvn -Pnative package`, or `./scripts/build-native.sh` on routine development commits or on PR/main auto triggers.** Preserve this separation when editing workflows.
 
+## Pull request coverage gate
+
+- Merge a PR only when `codecov/project` passes and the PR's overall JVM unit-test coverage meets or exceeds the current target branch's coverage, as measured by the same JaCoCo suite and scope. Verify that the comparison uses the current PR head and the latest coverage report for the target branch head. Missing, pending, failed, or stale coverage results block merging until a valid comparison confirms no decrease.
+
 ## GA-only binary evidence
 
 - The standalone **JVM Release Candidate** workflow verifies and retains the exact GraalVM 25 shaded JAR after version freeze, MySQL/QUIC/HTTP3/MCP acceptance and independent SHA-256/provenance validation; it must not compile Native Image. See `docs/jvm-ga.md`.
