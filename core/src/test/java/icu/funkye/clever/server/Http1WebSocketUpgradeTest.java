@@ -11,10 +11,12 @@ import icu.funkye.clever.routing.WebSocketEndpoint;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelInitializer;
+import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.handler.codec.http.HttpServerCodec;
+import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import io.netty.handler.ssl.ApplicationProtocolConfig;
 import io.netty.handler.ssl.ApplicationProtocolNames;
 import io.netty.handler.ssl.SslContext;
@@ -40,6 +42,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.security.cert.CertificateFactory;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
@@ -241,6 +244,53 @@ class Http1WebSocketUpgradeTest {
             get(socket.sendClose(1000, ""));
             assertThat(get(events.closed)).isEqualTo(1000);
             assertThat(get(sessionClose)).isEqualTo(1000);
+        }
+    }
+
+    @Test
+    void drainsFramesFromOneReadInOrderBeforeResumingReads() {
+        var channel = new EmbeddedChannel();
+        var bridge = new WebSocketBridge(channel);
+        var messages = new ArrayList<String>();
+        var firstSend = new CompletableFuture<Void>();
+        var secondSend = new CompletableFuture<Void>();
+        try {
+            channel.pipeline().addLast(bridge);
+            bridge.attach(new WebSocketEndpoint.Session() {
+                public void connected() {}
+
+                public CompletionStage<Void> text(String message) {
+                    messages.add(message);
+                    return switch (message) {
+                        case "first" -> firstSend;
+                        case "second" -> secondSend;
+                        default -> CompletableFuture.completedStage(null);
+                    };
+                }
+
+                public CompletionStage<Void> binary(byte[] message) {
+                    return CompletableFuture.failedStage(new AssertionError("unexpected binary frame"));
+                }
+
+                public void close(int status, String reason) {}
+            });
+            bridge.connected();
+            channel.writeInbound(
+                    new TextWebSocketFrame("first"), new TextWebSocketFrame("second"), new TextWebSocketFrame("third"));
+            assertThat(messages).containsExactly("first");
+            assertThat(channel.config().isAutoRead()).isFalse();
+
+            firstSend.complete(null);
+            channel.runPendingTasks();
+            assertThat(messages).containsExactly("first", "second");
+            assertThat(channel.config().isAutoRead()).isFalse();
+
+            secondSend.complete(null);
+            channel.runPendingTasks();
+            assertThat(messages).containsExactly("first", "second", "third");
+            assertThat(channel.config().isAutoRead()).isTrue();
+        } finally {
+            channel.finishAndReleaseAll();
         }
     }
 
