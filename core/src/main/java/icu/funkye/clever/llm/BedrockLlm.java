@@ -13,6 +13,7 @@ import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -40,6 +41,30 @@ final class BedrockLlm implements NativeLlmProvider {
     private static final String AWS_PREFIX = "bedrock-runtime.";
     private static final String AWS_SUFFIX = ".amazonaws.com";
     private static final String CHINA_SUFFIX = ".amazonaws.com.cn";
+    private static final Pattern CLAUDE_FAMILY =
+            Pattern.compile("^anthropic\\.claude-(?:(?:opus|sonnet|haiku)-)?([0-9]{1,2})-([0-9]{1,2})(?:-|:|$)");
+    private static final Map<String, String> ANTHROPIC_CONTEXT_BETAS = Map.of(
+            "compact_20260112", "compact-2026-01-12",
+            "clear_tool_uses_20250919", "context-management-2025-06-27");
+    private static final Set<String> ANTHROPIC_BETAS = Set.of(
+            "claude-code-20250219",
+            "compact-2026-01-12",
+            "computer-use-2025-01-24",
+            "computer-use-2025-11-24",
+            "context-1m-2025-08-07",
+            "context-management-2025-06-27",
+            "dev-full-thinking-2025-05-14",
+            "effort-2025-11-24",
+            "fine-grained-tool-streaming-2025-05-14",
+            "interleaved-thinking-2025-05-14",
+            "mid-conversation-output-config-2026-07-01",
+            "mid-conversation-tool-changes-2026-07-01",
+            "output-128k-2025-02-19",
+            "structured-outputs-2025-11-13",
+            "thinking-token-count-2026-05-13",
+            "token-efficient-tools-2025-02-19",
+            "tool-examples-2025-10-29",
+            "tool-search-tool-2025-10-19");
     private final Clock clock;
 
     private record Credential(String region, String access, String secret, String session) {
@@ -202,6 +227,96 @@ final class BedrockLlm implements NativeLlmProvider {
         body.remove("model");
         body.put("api_version", 2);
         return signedRequest(model.providerModel(), base, secret, deadline, abort, body, "invoke", false);
+    }
+
+    static boolean supportsAnthropic(AnthropicMessages.Request input, String model) {
+        if (!supportsModel(LlmRegistry.Capability.CHAT, model) || AnthropicMessages.hasRemoteImage(input)) return false;
+        if (anthropicId(model) == null) return false;
+        for (var edit : input.body().path("context_management").path("edits")) {
+            if (!ANTHROPIC_CONTEXT_BETAS.containsKey(edit.path("type").textValue())) return false;
+        }
+        return true;
+    }
+
+    private static String anthropicId(String model) {
+        String tail = model.substring(model.lastIndexOf('/') + 1);
+        int prefix = tail.indexOf("anthropic.claude-");
+        return prefix == 0 || prefix > 0 && tail.charAt(prefix - 1) == '.' ? tail.substring(prefix) : null;
+    }
+
+    private static boolean requiresEffortBeta(String anthropicId) {
+        var family = CLAUDE_FAMILY.matcher(anthropicId);
+        if (!family.find()) return true;
+        int major = Integer.parseInt(family.group(1));
+        int minor = Integer.parseInt(family.group(2));
+        return major < 4 || major == 4 && minor < 6;
+    }
+
+    ApacheLlmTransport.Request prepareAnthropic(
+            AnthropicMessages.Request input,
+            boolean count,
+            LlmRegistry.Model model,
+            URI base,
+            String secret,
+            long deadline,
+            RequestAbortSignal abort)
+            throws InterruptedIOException, HttpTimeoutException {
+        if (!supportsAnthropic(input, model.providerModel()))
+            throw Failure.invalid("model", "The configured Bedrock Claude model does not support this request.");
+        var body = input.body().deepCopy();
+        body.remove(java.util.List.of("model", "stream", "cache_control"));
+        body.put("anthropic_version", "bedrock-2023-05-31");
+        var betas = new java.util.TreeSet<String>();
+        if (!count && input.options().beta() != null) {
+            for (String token : input.options().beta().split(",")) {
+                String beta = token.strip();
+                if ("advanced-tool-use-2025-11-20".equals(beta)) beta = "tool-search-tool-2025-10-19";
+                if (ANTHROPIC_BETAS.contains(beta)) betas.add(beta);
+            }
+        }
+        String baseModel = anthropicId(model.providerModel());
+        for (var edit : body.path("context_management").path("edits")) {
+            betas.add(ANTHROPIC_CONTEXT_BETAS.get(edit.path("type").textValue()));
+        }
+        if (body.path("output_config").has("effort") && requiresEffortBeta(baseModel)) {
+            betas.add("effort-2025-11-24");
+        }
+        if (!betas.isEmpty()) {
+            var upstreamBetas = body.putArray("anthropic_beta");
+            betas.forEach(upstreamBetas::add);
+        }
+        if (count) {
+            for (var message : body.path("messages")) {
+                if (message.path("content").isTextual()) {
+                    String text = message.path("content").textValue();
+                    ((ObjectNode) message)
+                            .putArray("content")
+                            .addObject()
+                            .put("type", "text")
+                            .put("text", text);
+                }
+            }
+            body.put(
+                    "max_tokens",
+                    Math.max(
+                            1024L,
+                            1 + body.path("thinking").path("budget_tokens").asLong(0)));
+            var countBody = JSON.createObjectNode();
+            countBody
+                    .putObject("input")
+                    .putObject("invokeModel")
+                    .put("body", java.util.Base64.getEncoder().encodeToString(JSON.writeValueAsBytes(body)));
+            return signedRequest(baseModel, base, secret, deadline, abort, countBody, "count-tokens", false);
+        }
+        return signedRequest(
+                model.providerModel(),
+                base,
+                secret,
+                deadline,
+                abort,
+                body,
+                input.stream() ? "invoke-with-response-stream" : "invoke",
+                input.stream());
     }
 
     private ApacheLlmTransport.Request signedRequest(

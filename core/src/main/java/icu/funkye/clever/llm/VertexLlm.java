@@ -87,23 +87,7 @@ final class VertexLlm implements NativeLlmProvider {
     }
 
     static boolean supportsAnthropic(AnthropicMessages.Request input, String model) {
-        if (!claudeModel(model)) return false;
-        for (var message : input.body().path("messages")) {
-            for (var block : message.path("content")) {
-                if (remoteImage(block)) return false;
-                if (OpenAiChatJson.textEquals(block.path("type"), "tool_result")) {
-                    for (var part : block.path("content")) {
-                        if (remoteImage(part)) return false;
-                    }
-                }
-            }
-        }
-        return true;
-    }
-
-    private static boolean remoteImage(JsonNode block) {
-        return OpenAiChatJson.textEquals(block.path("type"), "image")
-                && OpenAiChatJson.textEquals(block.path("source").path("type"), "url");
+        return claudeModel(model) && !AnthropicMessages.hasRemoteImage(input);
     }
 
     ApacheLlmTransport.Request prepareAnthropic(

@@ -101,9 +101,13 @@ final class AnthropicMessages {
     }
 
     static ObjectNode countResponse(byte[] bytes) {
+        return countResponse(bytes, "input_tokens");
+    }
+
+    static ObjectNode countResponse(byte[] bytes, String field) {
         var body = OpenAiChatJson.object(bytes);
         if (body == null) throw Failure.provider();
-        var tokens = body.path("input_tokens");
+        var tokens = body.path(field);
         if (!tokens.isIntegralNumber() || !tokens.canConvertToLong() || tokens.longValue() < 0)
             throw Failure.provider();
         return JSON.createObjectNode().put("input_tokens", tokens.longValue());
@@ -219,6 +223,25 @@ final class AnthropicMessages {
                 && block.path("text").isTextual()
                 && Set.of("type", "text", "cache_control").containsAll(block.propertyNames())
                 && cacheControl(block);
+    }
+
+    static boolean hasRemoteImage(Request input) {
+        for (var message : input.body().path("messages")) {
+            for (var block : message.path("content")) {
+                if (remoteImage(block)) return true;
+                if (textEquals(block.path("type"), "tool_result")) {
+                    for (var part : block.path("content")) {
+                        if (remoteImage(part)) return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean remoteImage(JsonNode block) {
+        return textEquals(block.path("type"), "image")
+                && textEquals(block.path("source").path("type"), "url");
     }
 
     private static boolean imageBlock(JsonNode block) {

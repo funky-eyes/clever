@@ -567,12 +567,14 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 deadline,
                 true,
                 input.options().beta());
-        return relayMessages(input, model, request, abort, deadline, begin(key, credential, model, input.stream()));
+        return relayMessages(
+                input, model, request, abort, deadline, begin(key, credential, model, input.stream()), false);
     }
 
-    GatewayResponse messagesOnVertex(
+    GatewayResponse messagesOnCloud(
             AnthropicMessages.Request input,
             boolean count,
+            boolean aws,
             LlmRegistry.Model model,
             URI base,
             String secret,
@@ -582,12 +584,12 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             long deadline,
             LlmCallerStore.Recheck recheck)
             throws Exception {
-        if (!VertexLlm.supportsAnthropic(input, model.providerModel()))
-            throw Failure.invalid("model", "The configured Vertex Claude model does not support this request.");
         var usage = count ? beginCount(key, credential, model) : begin(key, credential, model, input.stream());
         ApacheLlmTransport.Request request;
         try {
-            request = vertex.prepareAnthropic(input, count, model, base, secret, http, deadline, abort, recheck);
+            request = aws
+                    ? bedrock.prepareAnthropic(input, count, model, base, secret, deadline, abort)
+                    : vertex.prepareAnthropic(input, count, model, base, secret, http, deadline, abort, recheck);
             if (request.body().length > maxRequestBytes) throw Failure.tooLarge();
             recheck.run();
             remaining(deadline);
@@ -597,8 +599,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             throw e;
         }
         return count
-                ? relayCount(request, abort, deadline, usage)
-                : relayMessages(input, model, request, abort, deadline, usage);
+                ? relayCount(request, abort, deadline, usage, aws ? "inputTokens" : "input_tokens")
+                : relayMessages(input, model, request, abort, deadline, usage, aws);
     }
 
     private GatewayResponse relayMessages(
@@ -607,7 +609,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             ApacheLlmTransport.Request request,
             RequestAbortSignal abort,
             long deadline,
-            LlmUsageAttempt usage)
+            LlmUsageAttempt usage,
+            boolean aws)
             throws IOException, InterruptedException {
         if (input.stream())
             return streams.openMessages(
@@ -617,7 +620,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                     abort,
                     usage,
                     deadline,
-                    input.options().enabled());
+                    input.options().enabled(),
+                    aws);
         try {
             var response = boundedResponse(request, abort, remaining(deadline), usage);
             checkStatus(response.statusCode(), response.headers(), response.body());
@@ -669,7 +673,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 deadline,
                 true,
                 input.options().beta());
-        return relayCount(request, abort, deadline, beginCount(key, credential, model));
+        return relayCount(request, abort, deadline, beginCount(key, credential, model), "input_tokens");
     }
 
     private LlmUsageAttempt beginCount(LlmUsageStore.Key key, String credential, LlmRegistry.Model model) {
@@ -679,14 +683,18 @@ public final class OpenAiChatAdapter implements AutoCloseable {
     }
 
     private GatewayResponse relayCount(
-            ApacheLlmTransport.Request request, RequestAbortSignal abort, long deadline, LlmUsageAttempt usage)
+            ApacheLlmTransport.Request request,
+            RequestAbortSignal abort,
+            long deadline,
+            LlmUsageAttempt usage,
+            String countField)
             throws IOException, InterruptedException {
         try {
             var response = boundedResponse(request, abort, remaining(deadline), usage);
             checkStatus(response.statusCode(), response.headers(), response.body());
             var types = response.headers().allValues("content-type");
             if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
-            var result = OpenAiApi.json(200, AnthropicMessages.countResponse(response.body()));
+            var result = OpenAiApi.json(200, AnthropicMessages.countResponse(response.body(), countField));
             if (usage != null) usage.finish(SUCCESS, null, null);
             return result;
         } catch (IOException | InterruptedException | RuntimeException e) {

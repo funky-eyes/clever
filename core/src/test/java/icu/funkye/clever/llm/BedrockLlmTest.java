@@ -1,10 +1,31 @@
 package icu.funkye.clever.llm;
 
 import com.sun.net.httpserver.HttpServer;
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.auth.ApiTokenRecord;
+import icu.funkye.clever.auth.AuthService;
+import icu.funkye.clever.auth.LocalJwtService;
+import icu.funkye.clever.auth.SessionTokenService;
+import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.llm.OpenAiApi.Failure;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.persistence.JdbcSchemaMigrator;
+import icu.funkye.clever.persistence.StandardDatabaseDialect;
+import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
+import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
+import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
 import icu.funkye.clever.routing.RequestAbortSignal;
+import icu.funkye.clever.routing.Router;
+import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.server.NettyHttp1TestServer;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayOutputStream;
@@ -20,6 +41,12 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.CRC32;
 
@@ -28,6 +55,25 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class BedrockLlmTest {
     private static final String MODEL = "anthropic.claude-3-haiku-20240307-v1:0";
+    private static final String CLAUDE_MODEL = "anthropic.claude-sonnet-4-6";
+    private static final String CLAUDE_PATH = "/fixture/model/";
+    private static final String CLAUDE_REQUEST =
+            """
+            {"model":"claude","stream":%b,"max_tokens":2048,"thinking":{"type":"enabled","budget_tokens":1024,"display":"omitted"},
+             "tools":[{"name":"lookup","input_schema":{"type":"object"}}],"messages":[
+              {"role":"user","content":"first"},
+              {"role":"assistant","content":[
+                {"type":"thinking","thinking":"Previous thought.","signature":"previous-signature"},
+                {"type":"tool_use","id":"toolu_before","name":"lookup","input":{"id":2}}]},
+              {"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_before","content":"found"}]}]}
+            """;
+    private static final String CLAUDE_REPLY =
+            """
+            {"type":"message","id":"msg_fixture","role":"assistant","model":"private-claude","stop_reason":"tool_use",
+             "content":[{"type":"thinking","thinking":"Fixture thought.","signature":"new-signature"},
+                        {"type":"tool_use","id":"toolu_new","name":"lookup","input":{"id":3}}],
+             "usage":{"input_tokens":10,"output_tokens":3}}
+            """;
     private static final String TITAN = "amazon.titan-embed-text-v2:0";
     private static final String COHERE = "cohere.embed-multilingual-v3";
     private static final String ACCESS = "AKIAIOSFODNN7EXAMPLE";
@@ -247,6 +293,235 @@ class BedrockLlmTest {
         } finally {
             server.stop(0);
         }
+    }
+
+    @Test
+    void exposesSignedBedrockClaudeMessagesAndCountsThroughThePublicRoutes() throws Exception {
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        var wire = new ConcurrentLinkedQueue<ClaudeCall>();
+        var corrupt = new AtomicBoolean();
+        byte[] stream = claudeStream();
+        byte[] damaged = stream.clone();
+        damaged[15] ^= 1;
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext(CLAUDE_PATH, exchange -> {
+            try (exchange) {
+                var path = exchange.getRequestURI().getRawPath();
+                var headers = exchange.getRequestHeaders();
+                wire.add(new ClaudeCall(
+                        path,
+                        headers.getFirst("authorization"),
+                        headers.getFirst("x-amz-security-token"),
+                        headers.getFirst("accept"),
+                        JSON.readTree(exchange.getRequestBody().readAllBytes())));
+                boolean streaming = path.endsWith("/invoke-with-response-stream");
+                byte[] body = streaming
+                        ? (corrupt.get() ? damaged : stream)
+                        : bytes(path.endsWith("/count-tokens") ? "{\"inputTokens\":37}" : CLAUDE_REPLY);
+                exchange.getResponseHeaders()
+                        .set("Content-Type", streaming ? BedrockEventStream.CONTENT_TYPE : "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        try (var db = new HikariDataSource(config);
+                var http = new ApacheLlmTransport(2, BUDGET)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var identities = new JdbcIdentityStore(db);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("bedrock-owner", null, null, "hash", false, List.of());
+            var team = identities
+                    .createTeam("bedrock-claude", "", owner.id(), List.of())
+                    .id();
+            var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+            var registry = new JdbcLlmRegistry(db, cipher);
+            var cloud = new LlmRegistry.Provider(
+                    UUID.randomUUID().toString(),
+                    team,
+                    "bedrock",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/fixture",
+                    "bedrock",
+                    true,
+                    true,
+                    0);
+            registry.createProvider(cloud, CREDENTIAL);
+            var model = new LlmRegistry.Model(
+                    UUID.randomUUID().toString(),
+                    team,
+                    "claude",
+                    cloud.id(),
+                    "us." + CLAUDE_MODEL,
+                    true,
+                    0,
+                    LlmRegistry.Capability.CHAT);
+            registry.createModel(model);
+            var jwt = new LocalJwtService(Optional.of("bedrock-claude-test-signing-key-32"));
+            var auth = new AuthService(
+                    CleverConfig.fromSystem(),
+                    jwt,
+                    new JdbcApiTokenStore(db),
+                    identities,
+                    new SessionTokenService(new JdbcSessionTokenStore(db)));
+            long now = Instant.now().getEpochSecond();
+            var token = new ApiTokenRecord(
+                    UUID.randomUUID().toString(),
+                    owner.id(),
+                    "bedrock-claude-caller",
+                    Set.of("llm.invoke"),
+                    Set.of(team),
+                    false,
+                    now,
+                    now + 3600,
+                    null);
+            registry.issue(token, Set.of(model.id()));
+            var usage = new JdbcLlmUsageStore(db);
+            var router = new Router();
+            try (var adapter =
+                    new OpenAiChatAdapter(http, BUDGET, 65536, 65536, PlatformRuntimeMetrics.disabled(), usage)) {
+                var targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+                new OpenAiApi(new LlmCallerAccess(auth, registry, targets), adapter, 65536).register(router);
+                String bearer = jwt.issueApiToken(token);
+                String messages = "/v1/messages";
+                var headers = Map.of("anthropic-beta", List.of("interleaved-thinking-2025-05-14,unknown-2025-01-01"));
+                try (var gateway = new NettyHttp1TestServer(router)) {
+                    var forbidden = gateway.post(
+                            messages,
+                            bearer,
+                            """
+                        {"model":"claude","max_tokens":100,"messages":[{"role":"user","content":[
+                         {"type":"image","source":{"type":"url","url":"https://example.invalid/image.png"}}]}]}
+                        """);
+                    assertEquals(403, forbidden.statusCode());
+                    assertTrue(wire.isEmpty());
+
+                    var buffered = gateway.post(messages, bearer, CLAUDE_REQUEST.formatted(false), headers);
+                    assertEquals(200, buffered.statusCode(), buffered.body());
+                    var reply = JSON.readTree(buffered.body());
+                    assertEquals("claude", reply.path("model").textValue());
+                    assertEquals(
+                            "new-signature", reply.at("/content/0/signature").textValue());
+                    assertEquals("toolu_new", reply.at("/content/1/id").textValue());
+                    assertEquals(3, reply.at("/content/1/input/id").intValue());
+                    assertClaudeCall(wire.remove(), "us." + CLAUDE_MODEL + "/invoke", false);
+                    var bufferedId =
+                            buffered.headers().firstValue("x-clever-request-id").orElseThrow();
+                    assertEquals(
+                            13L, usage.diagnostics(team, bufferedId).getFirst().totalTokens());
+
+                    var streamed = gateway.post(messages, bearer, CLAUDE_REQUEST.formatted(true), headers);
+                    assertEquals(200, streamed.statusCode(), streamed.body());
+                    assertTrue(streamed.body().contains("event: message_stop"), streamed.body());
+                    assertTrue(streamed.body().contains("new-signature"));
+                    assertTrue(streamed.body().contains("input_json_delta"));
+                    assertTrue(streamed.body().contains("toolu_new"));
+                    assertTrue(streamed.body().contains("\"model\":\"claude\""));
+                    assertFalse(streamed.body().contains("private-claude"));
+                    assertFalse(streamed.body().contains("event: error"));
+                    assertClaudeCall(wire.remove(), "us." + CLAUDE_MODEL + "/invoke-with-response-stream", true);
+                    corrupt.set(true);
+                    var broken = gateway.post(messages, bearer, CLAUDE_REQUEST.formatted(true), headers);
+                    assertEquals(502, broken.statusCode(), broken.body());
+                    assertClaudeCall(wire.remove(), "us." + CLAUDE_MODEL + "/invoke-with-response-stream", true);
+
+                    new JdbcLlmQuotaStore(db)
+                            .replace(
+                                    team,
+                                    LlmQuotaStore.Scope.MODEL,
+                                    model.id(),
+                                    0,
+                                    new LlmQuotaStore.Limits(null, 1L, 1L, 1L));
+                    var counted = gateway.post(
+                            messages + "/count_tokens",
+                            bearer,
+                            """
+                        {"model":"claude","thinking":{"type":"enabled","budget_tokens":1024},
+                         "messages":[{"role":"user","content":"count only"}]}
+                        """,
+                            headers);
+                    assertEquals(200, counted.statusCode(), counted.body());
+                    assertEquals(
+                            37,
+                            JSON.readTree(counted.body()).path("input_tokens").intValue());
+                    ClaudeCall count = wire.remove();
+                    assertSigned(count, CLAUDE_MODEL + "/count-tokens", false);
+                    var invoke = JSON.readTree(Base64.getDecoder()
+                            .decode(count.body().at("/input/invokeModel/body").textValue()));
+                    assertEquals(
+                            "bedrock-2023-05-31",
+                            invoke.path("anthropic_version").textValue());
+                    assertEquals(
+                            "count only",
+                            invoke.at("/messages/0/content/0/text").textValue());
+                    assertEquals(1025, invoke.path("max_tokens").intValue());
+                    assertFalse(invoke.has("anthropic_beta"));
+                    assertFalse(invoke.has("model"));
+                    assertFalse(invoke.has("stream"));
+                    var countId =
+                            counted.headers().firstValue("x-clever-request-id").orElseThrow();
+                    var estimate = usage.diagnostics(team, countId).getFirst();
+                    assertEquals("COUNT", estimate.operation());
+                    assertEquals("SUCCESS", estimate.outcome());
+                    assertNull(estimate.inputTokens());
+                    assertNull(estimate.totalTokens());
+                    var firstInference = gateway.post(messages, bearer, CLAUDE_REQUEST.formatted(false), headers);
+                    assertEquals(200, firstInference.statusCode(), firstInference.body());
+                    assertClaudeCall(wire.remove(), "us." + CLAUDE_MODEL + "/invoke", false);
+                    var blocked = gateway.post(messages, bearer, CLAUDE_REQUEST.formatted(false), headers);
+                    assertEquals(429, blocked.statusCode(), blocked.body());
+                    assertTrue(wire.isEmpty());
+                }
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private record ClaudeCall(String path, String authorization, String session, String accept, JsonNode body) {}
+
+    private static void assertSigned(ClaudeCall call, String path, boolean stream) {
+        assertEquals(CLAUDE_PATH + path, call.path());
+        assertTrue(call.authorization().startsWith("AWS4-HMAC-SHA256 Credential=" + ACCESS + "/"));
+        assertEquals(SESSION, call.session());
+        assertEquals(stream ? BedrockEventStream.CONTENT_TYPE : "application/json", call.accept());
+    }
+
+    private static void assertClaudeCall(ClaudeCall call, String path, boolean stream) {
+        assertSigned(call, path, stream);
+        var body = call.body();
+        assertEquals("bedrock-2023-05-31", body.path("anthropic_version").textValue());
+        assertEquals(1, body.path("anthropic_beta").size());
+        assertEquals(
+                "interleaved-thinking-2025-05-14", body.at("/anthropic_beta/0").textValue());
+        assertEquals(
+                "previous-signature", body.at("/messages/1/content/0/signature").textValue());
+        assertEquals(
+                "toolu_before", body.at("/messages/2/content/0/tool_use_id").textValue());
+        assertEquals(1024, body.at("/thinking/budget_tokens").intValue());
+        assertEquals("omitted", body.at("/thinking/display").textValue());
+        assertFalse(body.has("model"));
+        assertFalse(body.has("stream"));
+    }
+
+    private static byte[] claudeStream() throws Exception {
+        var result = new ByteArrayOutputStream();
+        for (String payload : List.of(
+                "{\"type\":\"message_start\",\"message\":{\"type\":\"message\",\"id\":\"msg_fixture\",\"role\":\"assistant\",\"model\":\"private-claude\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":10,\"output_tokens\":0}}}",
+                "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}}",
+                "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Fixture thought.\"}}",
+                "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"new-signature\"}}",
+                "{\"type\":\"content_block_stop\",\"index\":0}",
+                "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_new\",\"name\":\"lookup\",\"input\":{}}}",
+                "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{}\"}}",
+                "{\"type\":\"content_block_stop\",\"index\":1}",
+                "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":3}}",
+                "{\"type\":\"message_stop\"}")) {
+            var part = JSON.createObjectNode().put("bytes", Base64.getEncoder().encodeToString(bytes(payload)));
+            result.write(event("chunk", part.toString()));
+        }
+        return result.toByteArray();
     }
 
     @Test

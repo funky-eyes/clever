@@ -413,6 +413,8 @@ public final class OpenAiApi {
                     route -> "anthropic".equals(route.adapter())
                             || ("vertex".equals(route.adapter())
                                     && VertexLlm.supportsAnthropic(nativeInput, route.providerModel()))
+                            || ("bedrock".equals(route.adapter())
+                                    && BedrockLlm.supportsAnthropic(nativeInput, route.providerModel()))
                             || (translated != null && LlmRegistry.openAiChatWire(route.adapter())),
                     "protocol_incompatible");
         if (plainChat && OpenAiChatLogprobs.requested(body) && OpenAiChatLogprobs.incompatible(chatPolicy)) {
@@ -861,10 +863,11 @@ public final class OpenAiApi {
                 var outboundMessages = nativeInput == null || outboundBody == body
                         ? nativeInput
                         : headroomMessages(outboundBody, nativeInput.options());
-                if (outboundMessages != null && "vertex".equals(wire)) {
-                    return adapter.messagesOnVertex(
+                if (outboundMessages != null && ("vertex".equals(wire) || "bedrock".equals(wire))) {
+                    return adapter.messagesOnCloud(
                             outboundMessages,
                             anthropic == AnthropicAction.COUNT,
+                            "bedrock".equals(wire),
                             model,
                             base,
                             secret,
