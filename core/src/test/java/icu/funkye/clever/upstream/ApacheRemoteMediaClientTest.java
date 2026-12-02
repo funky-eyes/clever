@@ -172,6 +172,7 @@ class ApacheRemoteMediaClientTest {
         var azureKey = new AtomicReference<String>();
         var vertexBearer = new AtomicReference<String>();
         var claudeKey = new AtomicReference<String>();
+        var bedrockAuthorization = new AtomicReference<String>();
         var tokenCalls = new AtomicInteger();
         upstream.createContext("/token", exchange -> {
             try (exchange) {
@@ -221,6 +222,14 @@ class ApacheRemoteMediaClientTest {
                              "usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}
                             """;
                 }
+                if (exchange.getRequestURI().getPath().endsWith("/converse")) {
+                    bedrockAuthorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                    body =
+                            """
+                            {"output":{"message":{"role":"assistant","content":[{"text":"Read with Converse"}]}},
+                             "stopReason":"end_turn","usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5}}
+                            """;
+                }
                 byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().add("Content-Type", "application/json");
                 exchange.sendResponseHeaders(200, bytes.length);
@@ -263,6 +272,8 @@ class ApacheRemoteMediaClientTest {
                     url + "/claude",
                     "claude-pdf",
                     LlmRegistry.Capability.RESPONSES_BRIDGE);
+            var nova = bedrockModel(registry, team, url, "nova-pdf", "us.amazon.nova-lite-v1:0");
+            var micro = bedrockModel(registry, team, url, "micro-pdf", "amazon.nova-micro-v1:0");
             long now = Instant.now().getEpochSecond();
             var jwt = new LocalJwtService(Optional.of("remote-images-acceptance-test-key"));
             var caller = new ApiTokenRecord(
@@ -276,7 +287,9 @@ class ApacheRemoteMediaClientTest {
                             nativePdf.id(),
                             chatPdf.id(),
                             vertexAudio.id(),
-                            claudePdf.id()));
+                            claudePdf.id(),
+                            nova.id(),
+                            micro.id()));
             var other = new ApiTokenRecord(
                     id(), owner.id(), "other", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
             registry.issue(other, Set.of(bridgeModel.id()));
@@ -439,6 +452,51 @@ class ApacheRemoteMediaClientTest {
                         .isEqualTo(document);
                 assertThat(fixture.calls).hasValue(12);
                 assertThat(calls).hasValue(11);
+                String novaRequest = fileRequest(nova.name(), pdfUrl);
+                var unauthorized = gateway.post(endpoint, jwt.issueApiToken(other), novaRequest);
+                assertThat(unauthorized.statusCode()).isEqualTo(403);
+                assertThat(disabled.post(endpoint, bearer, novaRequest).statusCode())
+                        .isEqualTo(400);
+                assertThat(gateway.post(endpoint, bearer, fileRequest(micro.name(), pdfUrl))
+                                .statusCode())
+                        .isEqualTo(400);
+                assertThat(gateway.post(
+                                        endpoint,
+                                        bearer,
+                                        novaRequest.replace("\"filename\"", "\"detail\":\"high\",\"filename\""))
+                                .statusCode())
+                        .isEqualTo(400);
+                assertThat(fixture.calls).hasValue(12);
+                assertThat(calls).hasValue(11);
+                var bedrockPdf = gateway.post(endpoint, bearer, novaRequest);
+                assertThat(bedrockPdf.statusCode()).as(bedrockPdf.body()).isEqualTo(200);
+                assertThat(bedrockPdf.body()).contains("Read with Converse");
+                assertThat(adapterUsage(
+                                db,
+                                team,
+                                bedrockPdf
+                                        .headers()
+                                        .firstValue("x-clever-request-id")
+                                        .orElseThrow()))
+                        .isEqualTo(1);
+                var blocks = JSON.readTree(received.get()).at("/messages/0/content");
+                assertThat(blocks.at("/0/document/format").stringValue(null)).isEqualTo("pdf");
+                assertThat(blocks.at("/0/document/name").stringValue(null)).isEqualTo("Document 1");
+                assertThat(blocks.at("/0/document/source/bytes").stringValue(null))
+                        .isEqualTo("JVBERi0xLjcK");
+                assertThat(blocks.at("/1/text").stringValue(null)).isEqualTo(".");
+                assertThat(received.get()).doesNotContain(pdfUrl, "manual.pdf", "citations");
+                assertThat(bedrockAuthorization.get()).startsWith("AWS4-HMAC-SHA256 ");
+                assertThat(fixture.receivedCredential.get()).isFalse();
+                assertThat(fixture.calls).hasValue(13);
+                assertThat(calls).hasValue(12);
+
+                String pdf = "{\"type\":\"input_file\",\"file_data\":\"data:application/pdf;base64,JVBERi0xLjcK\"}";
+                String tooMany = "{\"model\":\"nova-pdf\",\"input\":[{\"role\":\"user\",\"content\":["
+                        + (pdf + ",").repeat(4) + pdf + "]},{\"role\":\"user\",\"content\":[" + pdf + "]}]}";
+                assertThat(gateway.post(endpoint, bearer, tooMany).statusCode()).isEqualTo(400);
+                assertThat(fixture.calls).hasValue(13);
+                assertThat(calls).hasValue(12);
             }
         } finally {
             upstream.stop(0);
@@ -503,6 +561,21 @@ class ApacheRemoteMediaClientTest {
                     {"type":"input_file","file_id":"%s"}]}]}
                 """
                 .formatted(alias, url);
+    }
+
+    private static LlmRegistry.Model bedrockModel(
+            JdbcLlmRegistry registry, String team, String origin, String alias, String modelId) throws Exception {
+        String secret =
+                """
+                {"region":"us-east-1","access_key_id":"AKIATESTTESTTESTTEST",
+                 "secret_access_key":"1234567890123456789012345678901234567890"}
+                """;
+        var provider = new LlmRegistry.Provider(id(), team, alias, origin + "/bedrock", "bedrock", true, true, 0);
+        registry.createProvider(provider, secret);
+        var model = new LlmRegistry.Model(
+                id(), team, alias, provider.id(), modelId, true, 0, LlmRegistry.Capability.RESPONSES_AUTO);
+        registry.createModel(model);
+        return model;
     }
 
     private static LlmRegistry.Model vertexModel(JdbcLlmRegistry registry, String team, String origin)

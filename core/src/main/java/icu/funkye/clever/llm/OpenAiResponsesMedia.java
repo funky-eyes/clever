@@ -78,6 +78,8 @@ final class OpenAiResponsesMedia {
             if (remoteAudio) return false;
             if (pdf && "anthropic".equals(adapter))
                 return bridge && !audio && !pdfDetail && fileIds.isEmpty() && model.startsWith("claude-");
+            if (pdf && "bedrock".equals(adapter))
+                return bridge && !audio && !pdfDetail && fileIds.isEmpty() && BedrockLlm.supportsConversePdf(model);
             if (remoteParts > 0 && !LlmRegistry.openAiChatWire(adapter)) return false;
             if (audio)
                 return bridge

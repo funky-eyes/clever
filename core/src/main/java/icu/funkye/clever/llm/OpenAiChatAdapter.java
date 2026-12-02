@@ -118,9 +118,12 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             LlmCallerStore.Recheck recheck)
             throws Exception {
         boolean anthropic = "anthropic".equals(wire);
+        var cloudBridge = bridge ? nativeProvider(wire) : null;
+        boolean cloudPdf =
+                cloudBridge == bedrock && input.media().pdf() && BedrockLlm.supportsConversePdf(model.providerModel());
         if (downloads == null
                 || usageStore == null
-                || !LlmRegistry.openAiChatWire(wire) && !(bridge && (anthropic || VertexLlm.ADAPTER.equals(wire))))
+                || !LlmRegistry.openAiChatWire(wire) && !(bridge && (anthropic || cloudBridge == vertex || cloudPdf)))
             throw Failure.provider();
         var media = new MediaUsage(key, begin(key, credential, model, input.stream()), recheck);
         try {
@@ -129,9 +132,9 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             if (abort.isAborted()) throw new IOException("Request aborted");
             return ScopedValue.where(MEDIA_USAGE, media).call(() -> {
                 if (!bridge) return respond(hydrated, model, base, secret, abort, key, credential, deadline, ids);
-                if (VertexLlm.ADAPTER.equals(wire))
+                if (cloudBridge != null)
                     return invokeNative(
-                            vertex,
+                            cloudBridge,
                             OpenAiResponsesChatBridge.request(hydrated, acceptsEffort),
                             null,
                             model,

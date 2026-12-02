@@ -217,6 +217,8 @@ class OpenAiResponsesCloudBridgeContractTest {
                     0,
                     LlmRegistry.Capability.CHAT);
             registry.createModel(bedrockChat);
+            var bedrockPdf = saveModel(
+                    registry, team, "bedrock-pdf", bedrock.providerId(), "us.anthropic.claude-haiku-4-5-20251001-v1:0");
             var claudeProvider = new LlmRegistry.Provider(
                     UUID.randomUUID().toString(),
                     team,
@@ -267,7 +269,8 @@ class OpenAiResponsesCloudBridgeContractTest {
                             autoAudio.id(),
                             azureAudio.id(),
                             datedAudio.id(),
-                            claude.id()));
+                            claude.id(),
+                            bedrockPdf.id()));
             var router = new Router();
             var targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
             new OpenAiApi(new LlmCallerAccess(auth, registry, targets), adapter, 65536).register(router);
@@ -315,6 +318,27 @@ class OpenAiResponsesCloudBridgeContractTest {
                 verifyMixedResponses(gateway, bearer, route, fixture);
                 verifyInlineImages(gateway, bearer, route, fixture);
                 verifyInlineAudioAndPdf(gateway, bearer, route, fixture);
+                var pdfStream = gateway.post(
+                        route,
+                        bearer,
+                        """
+                        {"model":"bedrock-pdf","stream":true,"input":[{"role":"user","content":[
+                          {"type":"input_text","text":"Summarize the PDF"},
+                          {"type":"input_file","file_data":"data:application/pdf;base64,JVBERi0xLjcK"}]}]}
+                        """);
+                assertThat(pdfStream.statusCode()).as(pdfStream.body()).isEqualTo(200);
+                assertThat(pdfStream.body())
+                        .contains("event: response.completed", ANSWER)
+                        .doesNotContain("event: error");
+                var pdfCall = fixture.calls.remove();
+                assertThat(pdfCall.path()).endsWith("/converse-stream");
+                assertThat(pdfCall.body().at("/messages/0/content/0/text").stringValue(null))
+                        .isEqualTo("Summarize the PDF");
+                assertThat(pdfCall.body()
+                                .at("/messages/0/content/1/document/source/bytes")
+                                .stringValue(null))
+                        .isEqualTo("JVBERi0xLjcK");
+
                 verifySurfaceOverrides(
                         gateway,
                         bearer,
