@@ -392,6 +392,29 @@ public interface LlmRegistry {
         return "openai".equals(adapter) || AzureOpenAi.ADAPTER.equals(adapter);
     }
 
+    enum CacheBackend {
+        MEMORY("memory"),
+        REDIS("redis");
+
+        private final String wireName;
+
+        CacheBackend(String wireName) {
+            this.wireName = wireName;
+        }
+
+        public String wireName() {
+            return wireName;
+        }
+
+        public static CacheBackend fromWireName(String value) {
+            return switch (value) {
+                case "memory" -> MEMORY;
+                case "redis" -> REDIS;
+                default -> throw new IllegalArgumentException("Unsupported Chat cache backend");
+            };
+        }
+    }
+
     record ChatPolicy(
             long version,
             LlmChatGuardrails.Policy guardrails,
@@ -401,7 +424,8 @@ public interface LlmRegistry {
             LlmSemanticChatCache.Settings semanticCache,
             LlmSemanticRouting.Settings semanticRouting,
             LlmChatEnsemble.Settings ensemble,
-            LlmHeadroom.Policy headroom) {
+            LlmHeadroom.Policy headroom,
+            CacheBackend cacheBackend) {
         public static final int MAX_CACHE_TTL_SECONDS = 3600;
         public static final ChatPolicy DISABLED = new ChatPolicy(0, null, 0);
 
@@ -448,7 +472,31 @@ public interface LlmRegistry {
                     null);
         }
 
+        public ChatPolicy(
+                long version,
+                LlmChatGuardrails.Policy guardrails,
+                int cacheTtlSeconds,
+                LlmExternalChatInspector.Config externalGuardrails,
+                String inspectorCredential,
+                LlmSemanticChatCache.Settings semanticCache,
+                LlmSemanticRouting.Settings semanticRouting,
+                LlmChatEnsemble.Settings ensemble,
+                LlmHeadroom.Policy headroom) {
+            this(
+                    version,
+                    guardrails,
+                    cacheTtlSeconds,
+                    externalGuardrails,
+                    inspectorCredential,
+                    semanticCache,
+                    semanticRouting,
+                    ensemble,
+                    headroom,
+                    CacheBackend.MEMORY);
+        }
+
         public ChatPolicy {
+            java.util.Objects.requireNonNull(cacheBackend);
             if (version < 0
                     || cacheTtlSeconds < 0
                     || cacheTtlSeconds > MAX_CACHE_TTL_SECONDS

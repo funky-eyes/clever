@@ -955,6 +955,7 @@ public final class LlmManagementApi {
                 "version",
                 "guardrails",
                 "cache_ttl_seconds",
+                "cache_backend",
                 "external_guardrails",
                 "semantic_cache",
                 "semantic_routing",
@@ -962,6 +963,8 @@ public final class LlmManagementApi {
                 "headroom");
         var guardrails = input.get("guardrails");
         var ttl = input.path("cache_ttl_seconds");
+        var backend = input.get("cache_backend");
+        if (backend != null && !backend.isTextual()) throw new BadInput("Expected memory or redis for cache_backend");
         if (guardrails == null || !ttl.isIntegralNumber() || !ttl.canConvertToInt())
             throw new BadInput("Expected guardrails and an integer cache TTL");
         String team = model.teamId();
@@ -988,7 +991,10 @@ public final class LlmManagementApi {
                     semanticChatPolicy(input.get("semantic_cache"), current, team, ttl.intValue()),
                     semanticRouting,
                     ensemble,
-                    headroomPolicy(input.get("headroom"), current.headroom()));
+                    headroomPolicy(input.get("headroom"), current.headroom()),
+                    backend == null
+                            ? current.cacheBackend()
+                            : LlmRegistry.CacheBackend.fromWireName(backend.textValue()));
         } catch (IllegalArgumentException invalid) {
             throw new BadInput("Invalid Chat policy");
         }
@@ -1144,7 +1150,8 @@ public final class LlmManagementApi {
     private static ObjectNode chatPolicyView(LlmRegistry.ChatPolicy policy) {
         var value = JSON.createObjectNode()
                 .put("version", policy.version())
-                .put("cache_ttl_seconds", policy.cacheTtlSeconds());
+                .put("cache_ttl_seconds", policy.cacheTtlSeconds())
+                .put("cache_backend", policy.cacheBackend().wireName());
         if (policy.headroom() != null)
             value.set(
                     "headroom",

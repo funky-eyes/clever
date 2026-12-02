@@ -29,6 +29,7 @@ final class ApplicationLifecycle implements AutoCloseable {
         RATE_LIMIT_CACHE,
         LLM_BUDGET_NOTIFIER,
         LLM_EXPLANATION_CLEANUP,
+        LLM_REDIS_CACHE,
         LLM_HTTP,
         DATA_PLANE_AUDIT,
         TELEMETRY,

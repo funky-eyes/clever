@@ -21,7 +21,7 @@ import static icu.funkye.clever.llm.OpenAiChatJson.nonempty;
 import static icu.funkye.clever.llm.OpenAiChatJson.textEquals;
 import static icu.funkye.clever.llm.OpenAiChatJson.whole;
 
-/** Process-local reuse of complete, normalized text completions. Authorization and inspection belong to the caller. */
+/** Reuse of complete, normalized text completions. Authorization and inspection belong to the caller. */
 final class LlmExactChatCache {
     static final int MAX_TTL_SECONDS = 3_600;
     private static final int MAX_ENTRIES = 512;
@@ -59,16 +59,30 @@ final class LlmExactChatCache {
     private final int maxEntries;
     private final int maxBytes;
     private final LongSupplier ticker;
+    private final LlmRedisReplyStore redis;
     private long bytes;
 
     LlmExactChatCache() {
-        this(MAX_ENTRIES, MAX_BYTES, System::nanoTime);
+        this(null);
+    }
+
+    LlmExactChatCache(LlmRedisReplyStore redis) {
+        this(MAX_ENTRIES, MAX_BYTES, System::nanoTime, redis);
     }
 
     LlmExactChatCache(int maxEntries, int maxBytes, LongSupplier ticker) {
+        this(maxEntries, maxBytes, ticker, null);
+    }
+
+    private LlmExactChatCache(int maxEntries, int maxBytes, LongSupplier ticker, LlmRedisReplyStore redis) {
         this.maxEntries = maxEntries;
         this.maxBytes = maxBytes;
         this.ticker = ticker;
+        this.redis = redis;
+    }
+
+    boolean available(LlmRegistry.CacheBackend backend) {
+        return backend == LlmRegistry.CacheBackend.MEMORY || redis != null;
     }
 
     static Key key(ObjectNode request, String credentialId, List<LlmRegistry.Route> routes, long policyRevision) {
@@ -142,16 +156,29 @@ final class LlmExactChatCache {
         return hit == null ? null : hit.response();
     }
 
+    GatewayResponse get(Key key, LlmRegistry.CacheBackend backend) {
+        if (backend == LlmRegistry.CacheBackend.MEMORY) return get(key);
+        if (key == null || redis == null) return null;
+        byte[] cached = redis.get(key, MAX_ENTRY_BYTES);
+        if (cached == null) return null;
+        var body = replay(cached);
+        return body != null && reusable(body) ? OpenAiApi.json(200, body) : null;
+    }
+
     Hit read(Key key) {
         if (key == null) return null;
         var entry = lookup(key);
         if (entry == null) return null;
-        // The original provider ID and headers must not be replayed to a new request.
-        ObjectNode body = OpenAiChatJson.object(entry.replay());
+        var body = replay(entry.replay());
+        return body == null ? null : new Hit(OpenAiApi.json(200, body), entry);
+    }
+
+    private static ObjectNode replay(byte[] entry) {
+        // Each replay gets a fresh public response identity and no provider headers.
+        ObjectNode body = OpenAiChatJson.object(entry);
         if (body == null) return null;
-        body.put("id", "chatcmpl-" + UUID.randomUUID())
+        return body.put("id", "chatcmpl-" + UUID.randomUUID())
                 .put("created", Instant.now().getEpochSecond());
-        return new Hit(OpenAiApi.json(200, body), entry);
     }
 
     synchronized void promote(Key matched, Key requested, Hit served) {
@@ -167,7 +194,12 @@ final class LlmExactChatCache {
     }
 
     boolean put(Key key, GatewayResponse response, int ttlSeconds) {
+        return put(key, response, ttlSeconds, LlmRegistry.CacheBackend.MEMORY);
+    }
+
+    boolean put(Key key, GatewayResponse response, int ttlSeconds, LlmRegistry.CacheBackend backend) {
         if (key == null
+                || !available(backend)
                 || ttlSeconds < 1
                 || ttlSeconds > MAX_TTL_SECONDS
                 || response.streaming()
@@ -175,11 +207,12 @@ final class LlmExactChatCache {
                 || !JsonContentType.matches(response.headers().get("content-type"))) return false;
         byte[] body = response.body();
         if (body.length > MAX_ENTRY_BYTES || body.length > maxBytes) return false;
-        var replay = reusable(body);
-        if (replay == null) return false;
+        var replay = OpenAiChatJson.object(body);
+        if (replay == null || !reusable(replay)) return false;
         replay.remove(List.of("id", "created"));
         byte[] encoded = JSON.writeValueAsBytes(replay);
         if (maxEntries < 1 || encoded.length > maxBytes) return false;
+        if (backend == LlmRegistry.CacheBackend.REDIS) return redis.put(key, encoded, ttlSeconds);
         save(key, new Entry(encoded, ticker.getAsLong() + TimeUnit.SECONDS.toNanos(ttlSeconds)));
         return true;
     }
@@ -193,16 +226,14 @@ final class LlmExactChatCache {
         }
     }
 
-    private static ObjectNode reusable(byte[] body) {
-        var parsed = OpenAiChatJson.object(body);
-        if (parsed == null
-                || !RESPONSE_FIELDS.containsAll(parsed.propertyNames())
+    private static boolean reusable(ObjectNode parsed) {
+        if (!RESPONSE_FIELDS.containsAll(parsed.propertyNames())
                 || !textEquals(parsed.path("object"), "chat.completion")
                 || !nonempty(parsed.path("id"))
                 || !nonempty(parsed.path("model"))
-                || !whole(parsed.path("created"))) return null;
+                || !whole(parsed.path("created"))) return false;
         var choices = parsed.path("choices");
-        if (!choices.isArray() || choices.size() != 1) return null;
+        if (!choices.isArray() || choices.size() != 1) return false;
         var choice = choices.get(0);
         var index = choice.path("index");
         var message = choice.path("message");
@@ -212,19 +243,19 @@ final class LlmExactChatCache {
                 || !textEquals(choice.path("finish_reason"), "stop")
                 || !MESSAGE_FIELDS.containsAll(message.propertyNames())
                 || !textEquals(message.path("role"), "assistant")
-                || !nonempty(message.path("content"))) return null;
+                || !nonempty(message.path("content"))) return false;
         if (parsed.has("usage")) {
             // The adapter already normalized reported usage. Decline payloads outside that contract.
             var copy = JSON.createObjectNode();
             try {
                 OpenAiChatJson.copyUsage(parsed.get("usage"), copy);
             } catch (OpenAiApi.Failure invalid) {
-                return null;
+                return false;
             }
             if (!copy.get("usage")
                     .equals((left, right) -> left.toString().compareTo(right.toString()), parsed.get("usage")))
-                return null;
+                return false;
         }
-        return parsed;
+        return true;
     }
 }

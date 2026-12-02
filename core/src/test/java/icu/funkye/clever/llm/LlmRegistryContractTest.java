@@ -763,6 +763,7 @@ public class LlmRegistryContractTest {
         var defaults = call(router, "GET", item, session, "", 200);
         assertThat(defaults.path("version").asLong()).isZero();
         assertThat(defaults.path("cache_ttl_seconds").asInt()).isZero();
+        assertThat(defaults.path("cache_backend").asText()).isEqualTo("memory");
         assertThat(defaults.get("guardrails").isNull()).isTrue();
         call(router, "GET", item, null, "", 401);
         call(router, "GET", item, viewerSession, "", 403);
@@ -789,16 +790,23 @@ public class LlmRegistryContractTest {
                 change.replace("\"literal\":", "\"literal\":\"duplicate\",\"literal\":"),
                 400);
         assertThat(reader.chatPolicy(team, modelId)).isEqualTo(LlmRegistry.ChatPolicy.DISABLED);
-        var saved = call(router, "PUT", item, policyManager, change, 200);
+        String redis = change.replace("\"version\":0", "\"version\":0,\"cache_backend\":\"redis\"");
+        call(router, "PUT", item, session, redis.replace("\"redis\"", "\"other\""), 400);
+        call(router, "PUT", item, session, redis.replace("\"redis\"", "null"), 400);
+        var saved = call(router, "PUT", item, policyManager, redis, 200);
         assertThat(saved.path("version").asLong()).isEqualTo(1);
         assertThat(saved.path("cache_ttl_seconds").asInt()).isEqualTo(30);
+        assertThat(saved.path("cache_backend").asText()).isEqualTo("redis");
         assertThat(saved.at("/guardrails/rules/0/literal").asText()).isEqualTo("私密内容");
-        assertThat(reader.chatPolicy(team, modelId))
-                .isEqualTo(new LlmRegistry.ChatPolicy(1, LlmChatGuardrails.Policy.parse(saved.path("guardrails")), 30));
-        call(router, "PUT", item, session, change, 409);
+        var shared = reader.chatPolicy(team, modelId);
+        assertThat(shared.guardrails()).isEqualTo(LlmChatGuardrails.Policy.parse(saved.path("guardrails")));
+        assertThat(shared.cacheBackend()).isEqualTo(LlmRegistry.CacheBackend.REDIS);
+        call(router, "PUT", item, session, redis, 409);
         assertThat(call(router, "GET", item, session, "", 200)).isEqualTo(saved);
-        call(router, "PUT", item, session, "{\"version\":1,\"guardrails\":null,\"cache_ttl_seconds\":0}", 200);
-        assertThat(reader.chatPolicy(team, modelId)).isEqualTo(new LlmRegistry.ChatPolicy(2, null, 0));
+        var retained =
+                call(router, "PUT", item, session, "{\"version\":1,\"guardrails\":null,\"cache_ttl_seconds\":0}", 200);
+        assertThat(retained.path("cache_backend").asText()).isEqualTo("redis");
+        assertThat(reader.chatPolicy(team, modelId).cacheBackend()).isEqualTo(LlmRegistry.CacheBackend.REDIS);
 
         var start = new CyclicBarrier(2);
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
@@ -815,7 +823,13 @@ public class LlmRegistryContractTest {
                 .as("retrying the observed stale version cannot overwrite the committed policy")
                 .isInstanceOf(LlmRegistry.Conflict.class);
         assertThat(reader.chatPolicy(team, modelId)).isEqualTo(winner);
-        call(router, "PUT", item, session, "{\"version\":3,\"guardrails\":null,\"cache_ttl_seconds\":0}", 200);
+        call(
+                router,
+                "PUT",
+                item,
+                session,
+                "{\"version\":3,\"guardrails\":null,\"cache_ttl_seconds\":0,\"cache_backend\":\"memory\"}",
+                200);
     }
 
     private static void exerciseExtendedChatPolicy(

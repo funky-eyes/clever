@@ -33,7 +33,7 @@ public final class OpenAiApi {
     private final LlmTargetSelection targetSelection = new LlmTargetSelection();
     private final LlmChatGuardrails guardrails;
     private final LlmHeadroom headroom;
-    private final LlmExactChatCache chatCache = new LlmExactChatCache();
+    private final LlmExactChatCache chatCache;
     private final LlmSemanticChatCache semanticCache = new LlmSemanticChatCache();
     private final LlmSemanticProbe semanticProbe;
     private final LlmSemanticRouting semanticRouting;
@@ -84,6 +84,19 @@ public final class OpenAiApi {
             SecretCipher secretCipher,
             TelemetryTracer telemetry,
             LlmChatGuardrails guardrails) {
+        this(callers, adapter, maxRequestBytes, maxUploadBytes, secretCipher, telemetry, guardrails, null);
+    }
+
+    public OpenAiApi(
+            LlmCallerAccess callers,
+            OpenAiChatAdapter adapter,
+            int maxRequestBytes,
+            int maxUploadBytes,
+            SecretCipher secretCipher,
+            TelemetryTracer telemetry,
+            LlmChatGuardrails guardrails,
+            LlmRedisReplyStore redis) {
+        this.chatCache = new LlmExactChatCache(redis);
         this.callers = callers;
         this.guardrails = guardrails;
         this.headroom = adapter.headroom(callers.targetPolicy());
@@ -546,7 +559,9 @@ public final class OpenAiApi {
                 deadline,
                 abort,
                 guardRevision);
+        var cacheBackend = chatPolicy.cacheBackend();
         var cacheKey = chatPolicy.cacheTtlSeconds() > 0
+                        && chatCache.available(cacheBackend)
                         && !audioOutput
                         && chatPolicy.semanticRouting() == null
                         && chatPolicy.ensemble() == null
@@ -622,7 +637,9 @@ public final class OpenAiApi {
             routes = List.of(routingDecision.route());
         }
         var cacheControl = LlmCacheControl.parse(request.headerValues("cache-control"));
-        var cached = cacheControl.read() ? chatCache.get(cacheKey) : null;
+        var cached = cacheControl.read() && !abort.isAborted() && deadline - System.nanoTime() > 0
+                ? chatCache.get(cacheKey, cacheBackend)
+                : null;
         if (cached != null) {
             var hit = serveChatCache(
                     caller,
@@ -638,7 +655,10 @@ public final class OpenAiApi {
                     guardRevision);
             if (hit != null) return projectGemini(gemini, hit);
         }
-        var semanticAttempt = cached == null && cacheKey != null && (cacheControl.read() || cacheControl.write())
+        var semanticAttempt = cacheBackend == LlmRegistry.CacheBackend.MEMORY
+                        && cached == null
+                        && cacheKey != null
+                        && (cacheControl.read() || cacheControl.write())
                 ? semanticProbe.lookup(
                         caller, cacheRoutes, chatPolicy, body, requestId, abort, deadline, guardRevision::run)
                 : null;
@@ -1260,18 +1280,21 @@ public final class OpenAiApi {
                         abort,
                         guardRevision);
                 if (!response.streaming() && chatPolicy.externalGuardrails() != null) guardRevision.run();
-                if (cacheControl.write()
+                boolean cachedReply = cacheControl.write()
                         && inspected.reusable()
                         && !abort.isAborted()
-                        && chatCache.put(cacheKey, inspected.response(), chatPolicy.cacheTtlSeconds())) {
+                        && (cacheBackend == LlmRegistry.CacheBackend.MEMORY || deadline - System.nanoTime() > 0)
+                        && chatCache.put(cacheKey, inspected.response(), chatPolicy.cacheTtlSeconds(), cacheBackend);
+                if (cachedReply && cacheBackend == LlmRegistry.CacheBackend.MEMORY) {
                     if (embedding != null)
                         semanticCache.put(
                                 embedding.query(), embedding.vector(), cacheKey, chatPolicy.cacheTtlSeconds());
                     else if (!cacheControl.read()) semanticCache.remove(cacheKey);
                 }
-                var result = cacheKey == null || cacheControl.read()
-                        ? inspected.response()
-                        : chatCacheStatus(inspected.response(), "bypass");
+                var result = inspected.response();
+                if (cacheKey != null && !cacheControl.read()) result = chatCacheStatus(result, "bypass");
+                else if (cachedReply && cacheBackend == LlmRegistry.CacheBackend.REDIS)
+                    result = chatCacheStatus(result, "miss");
                 return projectGemini(gemini, result);
             } catch (Exception e) {
                 response.abortStream();
@@ -1642,7 +1665,8 @@ public final class OpenAiApi {
     }
 
     private void requireCurrentChatPolicy(LlmRegistry.Route route, LlmRegistry.ChatPolicy policy) throws SQLException {
-        if (callers.chatPolicy(route).version() != policy.version()) {
+        var current = callers.chatPolicy(route);
+        if (current.version() != policy.version() || current.cacheBackend() != policy.cacheBackend()) {
             throw new Failure(
                     409,
                     "invalid_request_error",

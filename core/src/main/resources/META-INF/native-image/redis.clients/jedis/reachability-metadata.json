@@ -1,0 +1,8 @@
+{
+  "resources" : [ {
+    "condition" : {
+      "typeReached" : "redis.clients.jedis.JedisMetaInfo"
+    },
+    "glob" : "redis/clients/jedis/pom.properties"
+  } ]
+}

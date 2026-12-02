@@ -339,7 +339,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 """
                 SELECT team_id,id,chat_policy_version,chat_guardrails,chat_cache_ttl_seconds,
                        chat_external_guardrails,chat_inspector_secret_enc,chat_semantic_cache,
-                       chat_semantic_routing,chat_ensemble,chat_headroom,chat_headroom_secret_enc
+                       chat_semantic_routing,chat_ensemble,chat_headroom,chat_headroom_secret_enc,chat_cache_backend
                 FROM clever_llm_model WHERE team_id=? AND id=?
                 """,
                 row -> {
@@ -376,7 +376,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                                 ensembleJson == null
                                         ? null
                                         : LlmChatEnsemble.Settings.parse(CHAT_GUARDRAILS.readValue(ensembleJson)),
-                                readHeadroom(team, modelId, row.getString(11), row.getString(12)));
+                                readHeadroom(team, modelId, row.getString(11), row.getString(12)),
+                                CacheBackend.fromWireName(row.getString(13)));
                     } catch (RuntimeException invalid) {
                         throw new SQLException("Invalid stored Chat policy");
                     }
@@ -410,7 +411,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 policy.semanticCache(),
                 policy.semanticRouting(),
                 policy.ensemble(),
-                policy.headroom());
+                policy.headroom(),
+                policy.cacheBackend());
         String sealed = saved.inspectorCredential() == null
                 ? null
                 : cipher.seal(inspectorContext(team, modelId, saved.externalGuardrails()), saved.inspectorCredential());
@@ -476,7 +478,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 UPDATE clever_llm_model
                 SET chat_policy_version=?,chat_guardrails=?,chat_cache_ttl_seconds=?,
                     chat_external_guardrails=?,chat_inspector_secret_enc=?,chat_semantic_cache=?,
-                    chat_semantic_routing=?,chat_ensemble=?,chat_headroom=?,chat_headroom_secret_enc=?
+                    chat_semantic_routing=?,chat_ensemble=?,chat_headroom=?,chat_headroom_secret_enc=?,chat_cache_backend=?
                 WHERE team_id=? AND id=? AND chat_policy_version=?
                 """,
                 saved.version(),
@@ -497,6 +499,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                         ? null
                         : saved.headroom().config().toJson().toString(),
                 sealedHeadroom,
+                saved.cacheBackend().wireName(),
                 team,
                 modelId,
                 expectedVersion)) {

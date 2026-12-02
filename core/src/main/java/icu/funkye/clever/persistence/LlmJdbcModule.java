@@ -179,6 +179,14 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                         connection -> JdbcSchemaMigrator.ensureColumn(
                                 connection, "clever_llm_model", "passthrough_match", "TEXT")),
                 new JdbcMigration(
+                        38,
+                        "LLM Chat cache backend",
+                        connection -> JdbcSchemaMigrator.ensureColumn(
+                                connection,
+                                "clever_llm_model",
+                                "chat_cache_backend",
+                                "VARCHAR(12) NOT NULL DEFAULT 'memory'")),
+                new JdbcMigration(
                         39,
                         "LLM per-target Responses surfaces",
                         connection -> JdbcSchemaMigrator.ensureColumn(
