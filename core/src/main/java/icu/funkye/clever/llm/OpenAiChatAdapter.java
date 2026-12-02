@@ -108,7 +108,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             return streams.openResponsesFromChat(
                     request, model.name(), input, tools, abort, usage, deadline, anthropic);
         try {
-            var result = buffered(request, abort, model.name(), remaining(deadline), tools, anthropic, usage, null);
+            var result =
+                    buffered(request, abort, model.name(), remaining(deadline), tools, anthropic, usage, null, false);
             var output = OpenAiResponsesChatBridge.response(result, model.name(), input);
             var response = OpenAiApi.json(200, output.body());
             if (response.body().length > maxResponseBytes) throw Failure.provider();
@@ -907,6 +908,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         var tools = OpenAiTools.selection(body);
         var format = body.path("audio").path("format");
         String audioFormat = format.isTextual() ? format.textValue() : null;
+        boolean logprobs = !anthropic && !messagesOutput && OpenAiChatLogprobs.requested(body);
         if (usage != null && streaming && !anthropic && audioFormat == null)
             usage.expectChat(body, model.providerModel(), azure);
         if (streaming) {
@@ -922,11 +924,12 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                             tools,
                             anthropic,
                             azure,
-                            audioFormat != null);
+                            audioFormat != null,
+                            logprobs);
         }
         try {
-            var result =
-                    buffered(request, abort, model.name(), remaining(deadline), tools, anthropic, usage, audioFormat);
+            var result = buffered(
+                    request, abort, model.name(), remaining(deadline), tools, anthropic, usage, audioFormat, logprobs);
             var response = OpenAiApi.json(200, messagesOutput ? OpenAiAnthropicBridge.response(result) : result);
             if ((messagesOutput || audioFormat != null) && response.body().length > maxResponseBytes)
                 throw Failure.provider();
@@ -955,7 +958,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             OpenAiTools.Selection tools,
             boolean anthropic,
             LlmUsageAttempt usage,
-            String audioFormat)
+            String audioFormat,
+            boolean logprobs)
             throws IOException, InterruptedException {
         var response = boundedResponse(request, abort, budget, usage);
         checkStatus(response.statusCode(), response.headers(), response.body());
@@ -963,7 +967,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
         return anthropic
                 ? OpenAiChatJson.response(AnthropicChat.response(response.body()), alias, tools)
-                : OpenAiChatJson.response(OpenAiChatJson.object(response.body()), alias, tools, audioFormat);
+                : OpenAiChatJson.response(OpenAiChatJson.object(response.body()), alias, tools, audioFormat, logprobs);
     }
 
     @Override

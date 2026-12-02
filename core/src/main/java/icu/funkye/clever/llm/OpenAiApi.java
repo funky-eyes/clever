@@ -386,13 +386,22 @@ public final class OpenAiApi {
                     route -> "anthropic".equals(route.adapter())
                             || (translated != null && LlmRegistry.openAiChatWire(route.adapter())),
                     "protocol_incompatible");
+        if (plainChat && OpenAiChatLogprobs.requested(body) && OpenAiChatLogprobs.incompatible(chatPolicy)) {
+            caller.current();
+            throw Failure.invalid("logprobs", "The model's Chat policy does not support token log probabilities.");
+        }
         String openAiParameter = chat ? openAiChatParameter(body) : null;
         if (openAiParameter != null) {
             routes =
                     trace.filter(routes, route -> LlmRegistry.openAiChatWire(route.adapter()), "protocol_incompatible");
             if (routes.isEmpty()) {
                 caller.current();
-                String option = "response_format".equals(openAiParameter) ? "structured output" : "reasoning controls";
+                String option =
+                        switch (openAiParameter) {
+                            case "response_format" -> "structured output";
+                            case "logprobs" -> "token log probabilities";
+                            default -> "reasoning controls";
+                        };
                 throw Failure.invalid(openAiParameter, "The model alias has no target for " + option + ".");
             }
         }
@@ -1139,6 +1148,7 @@ public final class OpenAiApi {
         if (OpenAiChatJson.textEquals(format, "json_object") || OpenAiChatJson.textEquals(format, "json_schema"))
             return "response_format";
         if (body.has("reasoning_effort")) return "reasoning_effort";
+        if (OpenAiChatLogprobs.requested(body)) return "logprobs";
         for (var message : body.path("messages")) {
             if (message.has("reasoning_content")) return "messages";
         }
