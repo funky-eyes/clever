@@ -13,12 +13,31 @@ import threading
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from llm_tool_output_fixture import VARIANTS, fixture_text, observe_tool_text
 from smoke_llm_openai_sdk import api, gateway
 
 ALIAS = "team-claude"
 TEXT = "Clever Claude fixture complete"
+MISSING_EVIDENCE_TEXT = "Clever Claude fixture evidence missing"
 CONTENTS = "Clever local tool result: 你好"
 FIXTURE_TOOL_ID = "toolu_clever_cli"
+
+
+def correlated_tool_text(results):
+    if len(results) != 1:
+        return None
+    result = results[0]
+    if result.get("tool_use_id") != FIXTURE_TOOL_ID or result.get("is_error", False) is not False:
+        return None
+    content = result.get("content")
+    if isinstance(content, str):
+        return content or None
+    if isinstance(content, list) and content and all(
+        isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str)
+        for part in content
+    ):
+        return "\n".join(part["text"] for part in content) or None
+    return None
 
 
 class Provider(BaseHTTPRequestHandler):
@@ -65,8 +84,14 @@ class Provider(BaseHTTPRequestHandler):
             model="private-claude-model", content=[], stop_reason=None, stop_sequence=None,
             usage=dict(input_tokens=7, output_tokens=0)))
         if results:
+            final_text = TEXT
+            if self.server.observe_tool_result is not None:
+                text = correlated_tool_text(results)
+                self.server.observation = self.server.observe_tool_result(text) if text is not None else None
+                if self.server.observation is None or not self.server.observation["evidence_preserved"]:
+                    final_text = MISSING_EVIDENCE_TEXT
             event("content_block_start", index=0, content_block=dict(type="text", text=""))
-            event("content_block_delta", index=0, delta=dict(type="text_delta", text=TEXT))
+            event("content_block_delta", index=0, delta=dict(type="text_delta", text=final_text))
             event("content_block_stop", index=0)
             stop = "end_turn"
         else:
@@ -84,12 +109,19 @@ class Provider(BaseHTTPRequestHandler):
         event("message_stop")
 
 
-def run(jar, executable):
+def run(jar, executable, tool_output_variant=None):
     with tempfile.TemporaryDirectory(prefix="clever-claude-code-") as temp, \
             ThreadingHTTPServer(("127.0.0.1", 0), Provider) as provider:
         root = Path(temp)
-        fixture = root / "fixture.txt"
-        fixture.write_text(CONTENTS, encoding="utf-8")
+        provider.observe_tool_result = None
+        provider.observation = None
+        if tool_output_variant is None:
+            fixture = root / "fixture.txt"
+            fixture.write_text(CONTENTS, encoding="utf-8")
+        else:
+            fixture = root / "fixture.log"
+            fixture.write_text(fixture_text(tool_output_variant), encoding="utf-8")
+            provider.observe_tool_result = observe_tool_text
         provider.fixture = fixture
         provider.key = secrets.token_urlsafe(24)
         provider.calls = []
@@ -131,7 +163,9 @@ def run(jar, executable):
             )
             events = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
             final = next((event for event in reversed(events) if event["type"] == "result"), {})
-            assert result.returncode == 0 and final.get("result") == TEXT, (
+            expected_evidence = tool_output_variant != "missing-fact"
+            expected_text = TEXT if expected_evidence else MISSING_EVIDENCE_TEXT
+            assert result.returncode == 0 and final.get("result") == expected_text, (
                 result.returncode, final.get("subtype"), provider.calls and provider.calls[-1][0])
             assert any(event["type"] == "stream_event" for event in events)
             assert any(event["type"] == "stream_event" and event["event"]["type"] == "message_stop"
@@ -142,6 +176,12 @@ def run(jar, executable):
                 assert path == "/v1/messages?beta=true" and payload["stream"] is True
                 assert payload["model"] == "private-claude-model" and correct_key and not caller_auth
                 assert betas and "claude-code-" in betas[0] and version == "2023-06-01"
+            if tool_output_variant is not None:
+                assert provider.observation is not None, "Missing correlated plain-text Read result"
+                assert provider.observation["evidence_preserved"] is expected_evidence
+                print(json.dumps(dict(client="claude-code", variant=tool_output_variant,
+                                      task_success=final.get("result") == TEXT, **provider.observation)))
+                return
             history = calls[-1][1]["messages"]
             returned = [block for message in history if isinstance(message["content"], list)
                         for block in message["content"] if block.get("tool_use_id") == FIXTURE_TOOL_ID]
@@ -191,5 +231,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("jar", type=Path)
     parser.add_argument("--claude", default="claude")
+    parser.add_argument("--tool-output-variant", choices=VARIANTS,
+                        help="observe synthetic Read output through the loopback fixture")
     args = parser.parse_args()
-    run(args.jar.resolve(), args.claude)
+    run(args.jar.resolve(), args.claude, args.tool_output_variant)
