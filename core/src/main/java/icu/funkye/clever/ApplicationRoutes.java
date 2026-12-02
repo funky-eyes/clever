@@ -41,10 +41,12 @@ import icu.funkye.clever.grpc.GrpcMcpToolProvider;
 import icu.funkye.clever.grpc.GrpcReflectionClient;
 import icu.funkye.clever.grpc.GrpcReflectionService;
 import icu.funkye.clever.grpc.GrpcServiceStore;
+import icu.funkye.clever.llm.LlmBackgroundHealth;
 import icu.funkye.clever.llm.LlmBudgetNotifier;
 import icu.funkye.clever.llm.LlmCallerAccess;
 import icu.funkye.clever.llm.LlmCallerStore;
 import icu.funkye.clever.llm.LlmChatGuardrails;
+import icu.funkye.clever.llm.LlmDatadogUsageExporter;
 import icu.funkye.clever.llm.LlmExternalChatInspector;
 import icu.funkye.clever.llm.LlmFileStore;
 import icu.funkye.clever.llm.LlmJobStore;
@@ -86,6 +88,7 @@ import icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotLoader;
 import icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotStoreDomain;
 import icu.funkye.clever.persistence.jdbc.JdbcGovernanceSnapshotLoader;
 import icu.funkye.clever.persistence.jdbc.JdbcGovernanceSnapshotStoreDomain;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
 import icu.funkye.clever.persistence.jdbc.JdbcPluginSnapshotStoreDomain;
 import icu.funkye.clever.plugins.A2AAgentPluginBindingApi;
 import icu.funkye.clever.plugins.A2AAgentPluginBindingStore;
@@ -131,6 +134,7 @@ final class ApplicationRoutes {
             Router router,
             DirectProxyMrtrCleanupService directMrtrCleanup,
             LlmBudgetNotifier budgetNotifier,
+            LlmBackgroundHealth backgroundHealth,
             LlmRequestExplanationCleanup explanationCleanup,
             WebSocketEndpoint realtime) {}
 
@@ -506,6 +510,7 @@ final class ApplicationRoutes {
                             : virtualToolRouter.handle(request));
         }
         LlmBudgetNotifier budgetNotifier = null;
+        LlmBackgroundHealth backgroundHealth = null;
         LlmRequestExplanationCleanup explanationCleanup = null;
         WebSocketEndpoint realtime = null;
         LlmCallerStore llm = stores.find(LlmCallerStore.class).orElse(null);
@@ -517,6 +522,10 @@ final class ApplicationRoutes {
                     ApplicationLifecycle.Resource.LLM_HTTP,
                     new ApacheLlmTransport(core.apacheHttp(), config.upstreamConnectTimeout()));
             var usage = stores.require(LlmUsageStore.class);
+            if (usage instanceof JdbcLlmUsageStore jdbcUsage) {
+                var datadog = LlmDatadogUsageExporter.fromSystem(client, jdbcUsage);
+                if (datadog != null) lifecycle.own(ApplicationLifecycle.Resource.LLM_DATADOG_USAGE, datadog);
+            }
             explanationCleanup = lifecycle.own(
                     ApplicationLifecycle.Resource.LLM_EXPLANATION_CLEANUP, new LlmRequestExplanationCleanup(usage));
             budgetNotifier = LlmBudgetNotifier.fromSystem(usage.spend(), client, targets);
@@ -532,12 +541,16 @@ final class ApplicationRoutes {
                             config.upstreamMaxResponseBytes(),
                             platformMetrics,
                             usage));
+            var registry = stores.find(LlmRegistry.class).orElse(null);
+            backgroundHealth = LlmBackgroundHealth.fromSystem(registry, llm, adapter, targets);
+            if (backgroundHealth != null)
+                lifecycle.own(ApplicationLifecycle.Resource.LLM_BACKGROUND_HEALTH, backgroundHealth);
             var callers = LlmCallerAccess.fromSystem(
                     auth,
                     llm,
                     targets,
                     oidcCallers,
-                    stores.find(LlmRegistry.class).orElse(null),
+                    registry,
                     stores.find(LlmProviderAccountStore.class).orElse(null));
             realtime = lifecycle.own(
                     ApplicationLifecycle.Resource.LLM_REALTIME,
@@ -569,7 +582,7 @@ final class ApplicationRoutes {
         GrpcReflectionService grpcReflection =
                 registerManagement(router, core, identity, gateway, plugins, invocationSnapshots);
         registerConfiguration(router, core, identity, gateway, grpcReflection);
-        return new Routes(router, directMrtrCleanup, budgetNotifier, explanationCleanup, realtime);
+        return new Routes(router, directMrtrCleanup, budgetNotifier, backgroundHealth, explanationCleanup, realtime);
     }
 
     record ProductionSnapshot(

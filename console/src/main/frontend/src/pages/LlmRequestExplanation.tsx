@@ -19,6 +19,7 @@ const reasons: Readonly<Record<string, MessageKey>> = {
   upstream_connect_failed: 'llmExplainConnectFailed', protocol_incompatible: 'llmExplainProtocol',
   session_target_mismatch: 'llmExplainBinding', target_cooldown: 'llmExplainTargetCooldown',
   target_recovery_in_progress: 'llmExplainTargetRecovery', target_health_unavailable: 'llmExplainTargetHealth',
+  target_background_unhealthy: 'llmExplainTargetUnhealthy',
   provider_account_unavailable: 'llmExplainAccountUnavailable',
   target_quota_exceeded: 'llmExplainQuota', quota_exceeded: 'llmExplainRequestQuota',
   cache_hit: 'llmExplainCache', semantic_cache_hit: 'llmExplainCache',

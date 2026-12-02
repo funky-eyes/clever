@@ -12,14 +12,17 @@ import java.util.UUID;
 /** The model row serializes observations. Recovery admission only updates the matching state row. */
 final class JdbcLlmHealthStore implements LlmHealthStore {
     private final DataSource db;
+    private final JdbcLlmBackgroundHealth background;
 
     JdbcLlmHealthStore(DataSource db) {
         this.db = db;
+        this.background = new JdbcLlmBackgroundHealth(db);
     }
 
     @Override
     public Permit acquire(Target target, long leaseMillis) throws SQLException {
         try (var c = db.getConnection()) {
+            if (JdbcLlmBackgroundHealth.blocked(c, target)) return null;
             var reading = read(c, target, false);
             if (reading == null || !reading.state().matches(target)) return new Permit(target, 0, null);
             var state = reading.state();
@@ -60,6 +63,22 @@ final class JdbcLlmHealthStore implements LlmHealthStore {
                 throw e;
             }
         }
+    }
+
+    @Override
+    public BackgroundPermit claimBackground(Target target) throws SQLException {
+        return background.claim(target);
+    }
+
+    @Override
+    public boolean backgroundLeaseCurrent(BackgroundPermit permit) throws SQLException {
+        return background.canDispatch(permit);
+    }
+
+    @Override
+    public void observeBackground(BackgroundPermit permit, BackgroundOutcome outcome, Integer status)
+            throws SQLException {
+        background.finish(permit, outcome, status);
     }
 
     private static void update(Connection c, Permit permit, Outcome outcome) throws SQLException {
@@ -126,7 +145,7 @@ final class JdbcLlmHealthStore implements LlmHealthStore {
         }
     }
 
-    private static long databaseTime(Connection c) throws SQLException {
+    static long databaseTime(Connection c) throws SQLException {
         try (var statement = c.createStatement();
                 var rows = statement.executeQuery("SELECT CURRENT_TIMESTAMP(3)")) {
             if (!rows.next()) throw new SQLException("Missing database time");

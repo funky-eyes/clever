@@ -105,20 +105,25 @@ final class LlmUsageAttempt {
         var route = ROUTE.isBound() ? ROUTE.get() : null;
         try {
             long started = System.currentTimeMillis();
-            boolean admitted = route != null
-                    ? store.beginRouted(
-                            key,
-                            credential,
-                            model,
-                            stream,
-                            started,
-                            leaseMillis,
-                            countOnly,
-                            route.observation(),
-                            route.accountId())
-                    : countOnly
-                            ? store.beginCount(key, credential, model, started, leaseMillis)
-                            : store.begin(key, credential, model, stream, started, leaseMillis);
+            boolean admitted;
+            if (route != null) {
+                var result = store.beginRoutedAdmission(
+                        key,
+                        credential,
+                        model,
+                        stream,
+                        started,
+                        leaseMillis,
+                        countOnly,
+                        route.observation(),
+                        route.accountId());
+                admitted = result.admitted();
+                if (admitted) LlmRateLimitHeaders.admitted(result.requests());
+            } else {
+                admitted = countOnly
+                        ? store.beginCount(key, credential, model, started, leaseMillis)
+                        : store.begin(key, credential, model, stream, started, leaseMillis);
+            }
             if (!admitted) throw unavailable();
         } catch (SQLException e) {
             throw unavailable();
@@ -167,7 +172,7 @@ final class LlmUsageAttempt {
         return route.telemetry().startDetachedClientSpan(operation, dimensions);
     }
 
-    private static boolean traceModel(String value) {
+    static boolean traceModel(String value) {
         return value != null
                 && !value.contains("://")
                 && TRACE_MODEL.matcher(value).matches();

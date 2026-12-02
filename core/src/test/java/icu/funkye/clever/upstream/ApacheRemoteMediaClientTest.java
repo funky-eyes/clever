@@ -373,6 +373,7 @@ class ApacheRemoteMediaClientTest {
         var azureKey = new AtomicReference<String>();
         var modelAuthorization = new AtomicReference<String>();
         var vertexBearer = new AtomicReference<String>();
+        var claudeKey = new AtomicReference<String>();
         var tokenCalls = new AtomicInteger();
         upstream.createContext("/token", exchange -> {
             try (exchange) {
@@ -406,6 +407,15 @@ class ApacheRemoteMediaClientTest {
                          "choices":[{"index":0,"message":{"role":"assistant","content":"Seen"},"finish_reason":"stop"}],
                          "usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}
                         """;
+                if (exchange.getRequestURI().getPath().endsWith("/messages")) {
+                    claudeKey.set(exchange.getRequestHeaders().getFirst("x-api-key"));
+                    body =
+                            """
+                            {"id":"msg_claude","type":"message","role":"assistant","model":"claude-sonnet-4-6",
+                             "content":[{"type":"text","text":"Read the PDF"}],"stop_reason":"end_turn",
+                             "usage":{"input_tokens":3,"output_tokens":2}}
+                            """;
+                }
                 if (exchange.getRequestURI().getPath().endsWith(":generateContent")) {
                     vertexBearer.set(exchange.getRequestHeaders().getFirst("Authorization"));
                     body =
@@ -449,6 +459,13 @@ class ApacheRemoteMediaClientTest {
             var chatPdf = model(
                     registry, team, "openai", url + "/pdf-chat", "pdf-chat", LlmRegistry.Capability.RESPONSES_BRIDGE);
             var vertexAudio = vertexModel(registry, team, url);
+            var claudePdf = model(
+                    registry,
+                    team,
+                    "anthropic",
+                    url + "/claude",
+                    "claude-pdf",
+                    LlmRegistry.Capability.RESPONSES_BRIDGE);
             long now = Instant.now().getEpochSecond();
             var jwt = new LocalJwtService(Optional.of("remote-images-acceptance-test-key"));
             var caller = new ApiTokenRecord(
@@ -461,7 +478,8 @@ class ApacheRemoteMediaClientTest {
                             azureModel.id(),
                             nativePdf.id(),
                             chatPdf.id(),
-                            vertexAudio.id()));
+                            vertexAudio.id(),
+                            claudePdf.id()));
             var other = new ApiTokenRecord(
                     id(), owner.id(), "other", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
             registry.issue(other, Set.of(bridgeModel.id()));
@@ -599,6 +617,32 @@ class ApacheRemoteMediaClientTest {
                 assertThat(fixture.calls).hasValue(11);
                 assertThat(calls).hasValue(9);
 
+                var claude = gateway.post(endpoint, bearer, fileRequest(claudePdf.name(), pdfUrl));
+                assertThat(claude.statusCode()).as(claude.body()).isEqualTo(200);
+                assertThat(claude.body()).contains("Read the PDF");
+                var document = JSON.readTree(received.get()).at("/messages/0/content/0");
+                assertThat(document.path("type").stringValue(null)).isEqualTo("document");
+                assertThat(document.at("/source/media_type").stringValue(null)).isEqualTo("application/pdf");
+                assertThat(document.at("/source/data").stringValue(null)).isEqualTo("JVBERi0xLjcK");
+                assertThat(claudeKey).hasValue("provider-credential");
+                assertThat(fixture.receivedCredential.get()).isFalse();
+                assertThat(fixture.calls).hasValue(12);
+                assertThat(calls).hasValue(10);
+
+                var inlineClaudePdf = gateway.post(
+                        endpoint,
+                        bearer,
+                        fileRequest(claudePdf.name(), pdfUrl)
+                                .replace("file_id", "file_data")
+                                .replace(pdfUrl, "data:application/pdf;base64,JVBERi0xLjcK"));
+                assertThat(inlineClaudePdf.statusCode())
+                        .as(inlineClaudePdf.body())
+                        .isEqualTo(200);
+                assertThat(JSON.readTree(received.get()).at("/messages/0/content/0"))
+                        .isEqualTo(document);
+                assertThat(fixture.calls).hasValue(12);
+                assertThat(calls).hasValue(11);
+
                 String imagePart = "{\"type\":\"input_image\",\"image_url\":\"" + mediaUrl + "\"}";
                 String fiveImages = "{\"model\":\"chat-response\",\"input\":[{\"role\":\"user\",\"content\":["
                         + (imagePart + ",").repeat(4) + imagePart + "]}]}";
@@ -617,14 +661,14 @@ class ApacheRemoteMediaClientTest {
                 String nearLimit = paddedInput.replace("PADDING", "x".repeat(4096 - paddedInput.length() - 20));
                 assertThat(gateway.post(endpoint, bearer, nearLimit).statusCode())
                         .isEqualTo(413);
-                assertThat(fixture.calls).hasValue(11);
-                assertThat(calls).hasValue(9);
+                assertThat(fixture.calls).hasValue(12);
+                assertThat(calls).hasValue(11);
                 var invalidImage = gateway.post(
                         endpoint, bearer, imageRequest(bridgeModel.name(), fixture.url("localhost", "/invalid")));
                 assertThat(invalidImage.statusCode()).isEqualTo(502);
                 assertThat(invalidImage.body()).contains("remote_image_unavailable");
-                assertThat(fixture.calls).hasValue(12);
-                assertThat(calls).hasValue(9);
+                assertThat(fixture.calls).hasValue(13);
+                assertThat(calls).hasValue(11);
 
                 var bridgeProvider =
                         registry.provider(team, bridgeModel.providerId()).orElseThrow();
@@ -643,14 +687,14 @@ class ApacheRemoteMediaClientTest {
                 assertThat(new JdbcLlmUsageStore(db).diagnostics(team, audited))
                         .singleElement()
                         .satisfies(attempt -> assertThat(attempt.outcome()).isEqualTo("UPSTREAM_ERROR"));
-                assertThat(fixture.calls).hasValue(13);
-                assertThat(calls).hasValue(9);
+                assertThat(fixture.calls).hasValue(14);
+                assertThat(calls).hasValue(11);
                 var retried = gateway.post(endpoint, bearer, imageRequest(bridgeModel.name(), mediaUrl));
                 assertThat(retried.statusCode()).as(retried.body()).isEqualTo(200);
                 assertThat(modelAuthorization).hasValue("Bearer rotated-fixture-credential");
                 assertThat(fixture.receivedCredential.get()).isFalse();
-                assertThat(fixture.calls).hasValue(14);
-                assertThat(calls).hasValue(10);
+                assertThat(fixture.calls).hasValue(15);
+                assertThat(calls).hasValue(12);
             }
         } finally {
             upstream.stop(0);
@@ -754,7 +798,8 @@ class ApacheRemoteMediaClientTest {
             throws Exception {
         var provider = new LlmRegistry.Provider(id(), team, alias, base, adapter, true, true, 0);
         registry.createProvider(provider, "provider-credential");
-        String providerModel = alias.startsWith("pdf-") ? "gpt-4o" : "fixture";
+        String providerModel =
+                "anthropic".equals(adapter) ? "claude-sonnet-4-6" : alias.startsWith("pdf-") ? "gpt-4o" : "fixture";
         var model = new LlmRegistry.Model(id(), team, alias, provider.id(), providerModel, true, 0, capability);
         registry.createModel(model);
         return model;

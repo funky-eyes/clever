@@ -199,19 +199,20 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
         }
     }
 
-    // Negative means admit, zero means wait for a live lease, positive is a known window reset.
-    static long waitSeconds(
-            Connection c, String team, Scope scope, String id, Window w, long now, boolean meteredTokens)
+    // A zero wait on a concurrency refusal means the slot release time is unknown.
+    static Refusal refusal(Connection c, String team, Scope scope, String id, Window w, long now, boolean meteredTokens)
             throws SQLException {
-        if (w == null) return -1;
+        if (w == null) return null;
         var l = w.limits();
         if (meteredTokens && w.day() == now / DAY && exhausted(w.dayTokens(), l.dailyTokens()))
-            return (DAY - now % DAY + 999) / 1000;
-        if (w.minute() == now / MINUTE
-                && ((l.rpm() != null && w.requests() >= l.rpm())
-                        || (meteredTokens && exhausted(w.minuteTokens(), l.tpm()))))
-            return (MINUTE - now % MINUTE + 999) / 1000;
-        if (l.concurrency() == null) return -1;
+            return new Refusal(Dimension.DAILY_TOKENS, l.dailyTokens(), reset(now, DAY));
+        if (w.minute() == now / MINUTE) {
+            if (l.rpm() != null && w.requests() >= l.rpm())
+                return new Refusal(Dimension.RPM, l.rpm(), reset(now, MINUTE));
+            if (meteredTokens && exhausted(w.minuteTokens(), l.tpm()))
+                return new Refusal(Dimension.TPM, l.tpm(), reset(now, MINUTE));
+        }
+        if (l.concurrency() == null) return null;
         String column =
                 switch (scope) {
                     case CALLER -> "caller";
@@ -226,9 +227,20 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
             s.setLong(3, now);
             try (var r = s.executeQuery()) {
                 r.next();
-                return r.getLong(1) >= l.concurrency() ? 0 : -1;
+                return r.getLong(1) >= l.concurrency() ? new Refusal(Dimension.CONCURRENCY, l.concurrency(), 0) : null;
             }
         }
+    }
+
+    static RequestWindow requestWindow(Window window, long now) {
+        if (window == null || window.limits().rpm() == null) return null;
+        long limit = window.limits().rpm();
+        long reserved = window.minute() == now / MINUTE ? window.requests() + 1 : 1;
+        return new RequestWindow(limit, limit - reserved, reset(now, MINUTE));
+    }
+
+    private static long reset(long now, long window) {
+        return (window - now % window + 999) / 1000;
     }
 
     private static boolean exhausted(BigDecimal used, Long limit) {

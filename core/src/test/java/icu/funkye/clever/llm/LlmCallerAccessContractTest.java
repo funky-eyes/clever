@@ -412,6 +412,41 @@ class LlmCallerAccessContractTest {
                 assertThat(registry.targetHealth(team, "chat", 4))
                         .extracting(LlmHealthStore.Status::phase)
                         .containsOnly(LlmHealthStore.Phase.HEALTHY);
+                var checked = model(team, enabled.id(), "background-check");
+                registry.createModel(checked);
+                var background = new LlmHealthPolicy(2, 1000, new LlmHealthPolicy.Background(60, 3));
+                registry.replaceFallbacks(
+                        team,
+                        checked.id(),
+                        new LlmRegistry.Fallbacks(
+                                0,
+                                List.of(),
+                                LlmRegistry.RoutingStrategy.FAILOVER,
+                                1,
+                                LlmRetryPolicy.DEFAULT,
+                                background));
+                var probe = replicaRegistry.dueBackgroundHealthTargets(4).stream()
+                        .filter(route -> checked.id().equals(route.modelId()))
+                        .findFirst()
+                        .orElseThrow()
+                        .health()
+                        .target();
+                var active = grants.healthStore().claimBackground(probe);
+                assertThat(active).isNotNull();
+                assertThat(grantReader.healthStore().claimBackground(probe)).isNull();
+                assertThat(grantReader.healthStore().backgroundLeaseCurrent(active))
+                        .isTrue();
+                grantReader.healthStore().observeBackground(active, LlmHealthStore.BackgroundOutcome.FAILURE, 503);
+                assertThat(replicaRegistry.targetHealth(team, checked.name(), 1))
+                        .singleElement()
+                        .satisfies(result -> {
+                            assertThat(result.phase()).isEqualTo(LlmHealthStore.Phase.UNHEALTHY);
+                            assertThat(result.background().statusCode()).isEqualTo(503);
+                        });
+                assertThat(grants.healthStore().acquire(probe, 5000)).isNull();
+                assertThat(grantReader.healthStore().backgroundLeaseCurrent(active))
+                        .isFalse();
+                registry.deleteModel(team, checked.id(), 1);
                 registry.deleteModel(team, model.id(), 4);
                 registry.deleteProvider(team, standby.id(), 0);
                 registry.createModel(model(team, enabled.id(), "chat"));

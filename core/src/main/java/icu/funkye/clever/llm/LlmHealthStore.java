@@ -10,10 +10,11 @@ public interface LlmHealthStore {
         HEALTHY,
         COOLDOWN,
         RECOVERY_DUE,
-        RECOVERING;
+        RECOVERING,
+        UNHEALTHY;
 
         public boolean blocked() {
-            return this == COOLDOWN || this == RECOVERING;
+            return this == COOLDOWN || this == RECOVERING || this == UNHEALTHY;
         }
 
         public static Phase from(long now, long cooldownUntil, long recoveryUntil) {
@@ -23,9 +24,28 @@ public interface LlmHealthStore {
         }
     }
 
-    record Status(String providerId, Phase phase) {}
+    record BackgroundStatus(Integer statusCode, long checkedAt) {}
 
-    record Candidate(Target target, Phase phase) {}
+    record Status(String providerId, Phase phase, BackgroundStatus background) {
+        public Status(String providerId, Phase phase) {
+            this(providerId, phase, null);
+        }
+    }
+
+    record Candidate(Target target, Phase phase, BackgroundStatus background) {
+        public Candidate(Target target, Phase phase) {
+            this(target, phase, null);
+        }
+    }
+
+    record BackgroundPermit(Target target, String leaseId) {}
+
+    enum BackgroundOutcome {
+        SUCCESS,
+        FAILURE,
+        IGNORED,
+        SKIPPED
+    }
 
     record Permit(Target target, long generation, String recoveryId) {}
 
@@ -39,4 +59,15 @@ public interface LlmHealthStore {
     Permit acquire(Target target, long leaseMillis) throws SQLException;
 
     void observe(Permit permit, Outcome outcome) throws SQLException;
+
+    default BackgroundPermit claimBackground(Target target) throws SQLException {
+        return null;
+    }
+
+    default boolean backgroundLeaseCurrent(BackgroundPermit permit) throws SQLException {
+        return false;
+    }
+
+    default void observeBackground(BackgroundPermit permit, BackgroundOutcome outcome, Integer status)
+            throws SQLException {}
 }

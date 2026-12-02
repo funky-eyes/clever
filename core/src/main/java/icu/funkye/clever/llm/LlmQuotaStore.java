@@ -42,10 +42,22 @@ public interface LlmQuotaStore {
 
     void deletePolicy(String team, String id, long expected) throws SQLException;
 
+    enum Dimension {
+        RPM,
+        TPM,
+        DAILY_TOKENS,
+        CONCURRENCY
+    }
+
+    record Refusal(Dimension dimension, long limit, long waitSeconds) {}
+
+    record RequestWindow(long limit, long remaining, long resetSeconds) {}
+
     final class Exceeded extends RuntimeException {
         private final long retryAfter;
 
         private final boolean targetOnly;
+        private final Refusal refusal;
 
         public boolean targetOnly() {
             return targetOnly;
@@ -56,9 +68,18 @@ public interface LlmQuotaStore {
         }
 
         public Exceeded(long retryAfter, boolean targetOnly) {
+            this(retryAfter, targetOnly, null);
+        }
+
+        public Exceeded(long retryAfter, boolean targetOnly, Refusal refusal) {
             super("LLM quota exceeded", null, false, false);
             this.retryAfter = retryAfter;
             this.targetOnly = targetOnly;
+            this.refusal = refusal;
+        }
+
+        public Refusal refusal() {
+            return refusal;
         }
 
         public long retryAfter() {

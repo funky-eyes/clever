@@ -3,6 +3,7 @@ package icu.funkye.clever.llm;
 import icu.funkye.clever.llm.OpenAiApi.Failure;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.exc.JsonNodeException;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
@@ -38,6 +39,30 @@ final class OpenAiRerank {
                 case "return_documents", "documents" -> JINA.equals(adapter);
                 case null, default -> true;
             };
+        }
+    }
+
+    static ObjectNode guardrailInput(Request input) {
+        var view = OpenAiChatJson.JSON.createObjectNode();
+        var messages = view.putArray("messages");
+        messages.addObject().set("content", input.body().get("query"));
+        for (var document : input.body().path("documents")) {
+            messages.addObject().set("content", document.isObject() ? document.get("text") : document);
+        }
+        return view;
+    }
+
+    static void applyGuardrailInput(Request input, ObjectNode view) {
+        var messages = view.path("messages");
+        var query = messages.get(0).get("content");
+        if (!text(query, MAX_QUERY_LENGTH)) throw Failure.tooLarge();
+        input.body().set("query", query);
+        var documents = (ArrayNode) input.body().get("documents");
+        for (int i = 0; i < documents.size(); i++) {
+            var content = messages.get(i + 1).get("content");
+            if (!text(content, MAX_DOCUMENT_LENGTH)) throw Failure.tooLarge();
+            if (documents.get(i) instanceof ObjectNode document) document.set("text", content);
+            else documents.set(i, content);
         }
     }
 
@@ -193,7 +218,7 @@ final class OpenAiRerank {
         return Double.isFinite(score) && score >= 0 && score <= 1;
     }
 
-    private static LlmUsageStore.Counts counts(JsonNode response) {
+    static LlmUsageStore.Counts counts(JsonNode response) {
         var usage = response.path("usage");
         var prompt = usage.path("prompt_tokens");
         var input = usage.path("input_tokens");

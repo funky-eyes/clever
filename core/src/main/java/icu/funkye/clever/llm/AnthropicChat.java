@@ -143,6 +143,19 @@ final class AnthropicChat {
                 output.addObject().put("type", "text").set("text", part.path("text"));
                 continue;
             }
+            if (textEquals(part.path("type"), "file")) {
+                String data = part.path("file").path("file_data").stringValue(null);
+                String prefix = "data:application/pdf;base64,";
+                if (data == null || !data.startsWith(prefix) || !OpenAiChatContent.validBase64(data, prefix.length()))
+                    throw Failure.invalid("input", "Claude requires an inline Base64 PDF document.");
+                output.addObject()
+                        .put("type", "document")
+                        .putObject("source")
+                        .put("type", "base64")
+                        .put("media_type", "application/pdf")
+                        .put("data", data.substring(prefix.length()));
+                continue;
+            }
             String url = part.path("image_url").path("url").textValue();
             var image = output.addObject().put("type", "image").putObject("source");
             if (url.startsWith("data:")) {

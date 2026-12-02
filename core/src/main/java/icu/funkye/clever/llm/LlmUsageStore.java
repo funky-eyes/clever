@@ -74,6 +74,28 @@ public interface LlmUsageStore {
         return beginRouted(key, credentialId, model, streaming, startedMillis, leaseMillis, countOnly, attempt);
     }
 
+    record Admission(boolean admitted, LlmQuotaStore.RequestWindow requests) {
+        public static final Admission ADMITTED = new Admission(true, null);
+        public static final Admission DUPLICATE = new Admission(false, null);
+    }
+
+    default Admission beginRoutedAdmission(
+            Key key,
+            String credentialId,
+            LlmRegistry.Model model,
+            boolean streaming,
+            long startedMillis,
+            long leaseMillis,
+            boolean countOnly,
+            LlmRoutingSignal.Attempt attempt,
+            String accountId)
+            throws SQLException {
+        return beginRouted(
+                        key, credentialId, model, streaming, startedMillis, leaseMillis, countOnly, attempt, accountId)
+                ? Admission.ADMITTED
+                : Admission.DUPLICATE;
+    }
+
     boolean finish(Key key, LlmStreamOutcome outcome, Counts counts, long durationNanos, Long firstContentNanos)
             throws SQLException;
 

@@ -604,6 +604,20 @@ public final class OpenAiApi {
             callers.recheck(caller, chatRoute);
         var abort = request.requestAborted();
         LlmExternalChatInspector.BeforeDispatch guardRevision = () -> recheckChatPolicy(caller, chatRoute, chatPolicy);
+        var rerankPolicy = rerank == null ? LlmRegistry.ChatPolicy.DISABLED : callers.chatPolicy(generationRoute);
+        if (rerankPolicy.guardrails() != null || rerankPolicy.externalGuardrails() != null) {
+            recheckChatPolicy(caller, generationRoute, rerankPolicy);
+            var view = OpenAiRerank.guardrailInput(rerank);
+            guardrails.inspectInput(
+                    rerankPolicy.guardrails(),
+                    rerankPolicy.externalGuardrails(),
+                    rerankPolicy.inspectorCredential(),
+                    view,
+                    deadline,
+                    abort,
+                    () -> recheckChatPolicy(caller, generationRoute, rerankPolicy));
+            OpenAiRerank.applyGuardrailInput(rerank, view);
+        }
         boolean inputMatched = guardrails.inspectInput(
                 chatPolicy.guardrails(),
                 chatPolicy.externalGuardrails(),
@@ -633,6 +647,10 @@ public final class OpenAiApi {
                 routes,
                 route -> route.health() == null || route.health().phase() != LlmHealthStore.Phase.RECOVERING,
                 "target_recovery_in_progress");
+        routes = trace.filter(
+                routes,
+                route -> route.health() == null || route.health().phase() != LlmHealthStore.Phase.UNHEALTHY,
+                "target_background_unhealthy");
         if (routes.isEmpty() && chatPolicy.semanticRouting() == null) {
             trace.strategy(cacheRoutes.getFirst().strategy().wireName());
             caller.current();
@@ -1006,6 +1024,16 @@ public final class OpenAiApi {
                     return adapter.generateImage(
                             image, model, provider, abort, dispatchKey, credentialId, attemptDeadline);
                 }
+                LlmCallerStore.Recheck currentProvider = () -> callers.dispatchAccount(
+                        caller, route, account, (freshCredential, freshModel, freshWire, freshBase, freshSecret) -> {
+                            if (rerank != null) requireCurrentChatPolicy(route, rerankPolicy);
+                            else if (chat || headroomPolicy != null) requireCurrentChatPolicy(route, generationPolicy);
+                            if (!wire.equals(freshWire)
+                                    || !secret.equals(freshSecret)
+                                    || !base.equals(freshBase)
+                                    || !model.equals(freshModel)) throw new LlmCallerAccess.Denied();
+                            return null;
+                        });
                 if (AzureCohere.ADAPTER.equals(wire)) {
                     return adapter.invokeAzureCohere(
                             rerank,
@@ -1017,7 +1045,9 @@ public final class OpenAiApi {
                             dispatchKey,
                             credentialId,
                             attemptDeadline,
-                            nativeRecheck(caller, route, model, wire, base, secret, chatPolicy, chat));
+                            rerank == null
+                                    ? nativeRecheck(caller, route, model, wire, base, secret, chatPolicy, chat)
+                                    : currentProvider);
                 }
                 if (rerank != null)
                     return adapter.rerank(
@@ -1029,16 +1059,8 @@ public final class OpenAiApi {
                             request.requestAborted(),
                             dispatchKey,
                             credentialId,
-                            attemptDeadline);
-                LlmCallerStore.Recheck currentProvider = () -> callers.dispatchAccount(
-                        caller, route, account, (freshCredential, freshModel, freshWire, freshBase, freshSecret) -> {
-                            if (chat || headroomPolicy != null) requireCurrentChatPolicy(route, generationPolicy);
-                            if (!wire.equals(freshWire)
-                                    || !secret.equals(freshSecret)
-                                    || !base.equals(freshBase)
-                                    || !model.equals(freshModel)) throw new LlmCallerAccess.Denied();
-                            return null;
-                        });
+                            attemptDeadline,
+                            currentProvider);
                 if (responses != null && responses.media().remoteParts() > 0) {
                     var ids = responseIds(stored, binding, route, account, credentialId);
                     var verifyCurrentProvider = (LlmCallerStore.Recheck) () -> {
@@ -1111,7 +1133,7 @@ public final class OpenAiApi {
                             attemptDeadline,
                             "anthropic".equals(wire),
                             acceptsEffort,
-                            responseFileFence);
+                            responseFileFence == null && responses.media().pdf() ? currentProvider : responseFileFence);
                 }
                 var outboundMessages = nativeInput == null
                         ? null
@@ -1283,15 +1305,17 @@ public final class OpenAiApi {
                             new LlmRoutingSignal.Attempt(kind, route.providerVersion(), lease, priceVersion, fallback);
                     var budget = route.timeouts().budget(deadline, streaming);
                     var requestDispatch = send.bind(payload, dispatchKey);
-                    return budget.call(() -> LlmUsageAttempt.withRoute(
-                            observation,
-                            telemetry,
-                            route.adapter(),
-                            account == null ? null : account.id(),
-                            () -> healthAttempt == null
-                                    ? callers.dispatchAccount(caller, route, account, requestDispatch)
-                                    : healthAttempt.execute(
-                                            () -> callers.dispatchAccount(caller, route, account, requestDispatch))));
+                    return LlmRateLimitHeaders.capture(
+                            plainChat && caller.localTokenOwner() != null,
+                            () -> budget.call(() -> LlmUsageAttempt.withRoute(
+                                    observation,
+                                    telemetry,
+                                    route.adapter(),
+                                    account == null ? null : account.id(),
+                                    () -> healthAttempt == null
+                                            ? callers.dispatchAccount(caller, route, account, requestDispatch)
+                                            : healthAttempt.execute(() -> callers.dispatchAccount(
+                                                    caller, route, account, requestDispatch)))));
                 } catch (IOException | Failure failure) {
                     trace.attemptFailure(dispatchKey.attempt(), failure);
                     if (account != null && failure instanceof Failure throttle && throttle.upstreamStatus == 429) {
@@ -1988,11 +2012,8 @@ public final class OpenAiApi {
                 return error(503, "server_error", "budget_price_unavailable", null, e.getMessage())
                         .withNoStore();
             } catch (LlmQuotaStore.Exceeded e) {
-                var response = error(429, "rate_limit_error", "quota_exceeded", null, "LLM quota exceeded.");
-                if (e.retryAfter() == 0) return response;
-                var headers = new java.util.HashMap<>(response.headers());
-                headers.put("retry-after", Long.toString(e.retryAfter()));
-                return response.withHeaders(headers);
+                return LlmRateLimitHeaders.rejected(
+                        error(429, "rate_limit_error", "quota_exceeded", null, "LLM quota exceeded."), e);
             } catch (Failure e) {
                 var response = error(e.status, e.type, e.code, e.param, e.getMessage());
                 if (e.upstreamStatus == 429) LlmRequestExplanation.failure(LlmRequestExplanation.throttleReason(e));

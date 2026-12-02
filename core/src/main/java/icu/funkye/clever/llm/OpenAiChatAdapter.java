@@ -117,9 +117,10 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             OpenAiResponses.NativeIds ids,
             LlmCallerStore.Recheck recheck)
             throws Exception {
+        boolean anthropic = "anthropic".equals(wire);
         if (downloads == null
                 || usageStore == null
-                || !LlmRegistry.openAiChatWire(wire) && !(bridge && VertexLlm.ADAPTER.equals(wire)))
+                || !LlmRegistry.openAiChatWire(wire) && !(bridge && (anthropic || VertexLlm.ADAPTER.equals(wire))))
             throw Failure.provider();
         var media = new MediaUsage(key, begin(key, credential, model, input.stream()), recheck);
         try {
@@ -157,7 +158,17 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                             recheck,
                             hydrated);
                 return respondFromChat(
-                        hydrated, model, base, secret, abort, key, credential, deadline, false, acceptsEffort, null);
+                        hydrated,
+                        model,
+                        base,
+                        secret,
+                        abort,
+                        key,
+                        credential,
+                        deadline,
+                        anthropic,
+                        acceptsEffort,
+                        null);
             });
         } catch (Exception failure) {
             if (!media.claimed) finishFailure(media.attempt, abort, failure, deadline);
@@ -204,7 +215,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 anthropic);
         if (MEDIA_USAGE.isBound()) MEDIA_USAGE.get().recheck.run();
         var usage = begin(key, credential, model, input.stream());
-        verifyResponsesFiles(beforeSend, usage, abort);
+        verifyBeforeSend(beforeSend, usage, abort);
         return completeResponsesFromChat(input, chat, model, request, abort, deadline, anthropic, false, usage);
     }
 
@@ -286,10 +297,15 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         var upstream = OpenAiChatJson.JSON.createObjectNode().setAll(input.body());
         upstream.put("model", model.providerModel());
         if (ids.upstreamPrevious() != null) upstream.put("previous_response_id", ids.upstreamPrevious());
-        var request = upstreamRequest(endpoint(base, "responses"), payload(upstream), secret, input.stream(), deadline);
+        var request = upstreamRequest(
+                endpoint(base, "responses"),
+                payload(model.requestParameters().responses(upstream)),
+                secret,
+                input.stream(),
+                deadline);
         if (MEDIA_USAGE.isBound()) MEDIA_USAGE.get().recheck.run();
         var usage = begin(key, credential, model, input.stream());
-        verifyResponsesFiles(beforeSend, usage, abort);
+        verifyBeforeSend(beforeSend, usage, abort);
         if (input.stream()) return streams.openResponses(request, model.name(), input, abort, usage, deadline, ids);
         try {
             var response = boundedResponse(request, abort, remaining(deadline), usage);
@@ -312,7 +328,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         }
     }
 
-    private static void verifyResponsesFiles(
+    private static void verifyBeforeSend(
             LlmCallerStore.Recheck beforeSend, LlmUsageAttempt usage, RequestAbortSignal abort) throws Exception {
         if (beforeSend == null) return;
         try {
@@ -663,8 +679,9 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             RequestAbortSignal abort,
             LlmUsageStore.Key key,
             String credential,
-            long deadline)
-            throws IOException, InterruptedException {
+            long deadline,
+            LlmCallerStore.Recheck beforeSend)
+            throws Exception {
         if (!input.supportedBy(wire))
             throw Failure.invalid(input.nativeOption(), "The target does not support this rerank option.");
         var body = modelPayload(input.body(), model);
@@ -673,14 +690,10 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 ? bedrock.prepareRerank(input, model, base, secret, deadline, abort)
                 : upstreamRequest(OpenAiRerank.endpoint(base, wire), payload(body), secret, false, deadline);
         if (request.body().length > maxRequestBytes) throw Failure.tooLarge();
+        var usage = begin(key, credential, model, false);
+        verifyBeforeSend(beforeSend, usage, abort);
         return bufferedJsonResponse(
-                request,
-                bytes -> OpenAiRerank.response(bytes, model.name(), input),
-                model,
-                abort,
-                key,
-                credential,
-                deadline);
+                request, bytes -> OpenAiRerank.response(bytes, model.name(), input), abort, deadline, usage);
     }
 
     GatewayResponse decide(
@@ -741,7 +754,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         upstream.put("model", model.providerModel());
         var request = upstreamRequest(
                 endpoint(base, input.options().endpoint("messages")),
-                payload(AnthropicPromptCache.apply(upstream, model)),
+                payload(model.requestParameters().messages(AnthropicPromptCache.apply(upstream, model))),
                 secret,
                 input.stream(),
                 deadline,
@@ -934,6 +947,34 @@ public final class OpenAiChatAdapter implements AutoCloseable {
 
     OpenAiFiles files(LlmCallerAccess callers, LlmFileStore store, int maxUploadBytes) {
         return new OpenAiFiles(callers, store, http, timeout, maxUploadBytes, maxResponseBytes, streams, azure);
+    }
+
+    record BackgroundResponse(int status, boolean valid) {}
+
+    BackgroundResponse backgroundProbe(LlmRegistry.Model model, URI base, String secret, Duration requestedBudget)
+            throws IOException, InterruptedException {
+        var budget = requestedBudget.compareTo(timeout) < 0 ? requestedBudget : timeout;
+        long deadline = System.nanoTime() + budget.toNanos();
+        var target = endpoint(base, "chat/completions");
+        String tokenField =
+                "api.openai.com".equalsIgnoreCase(target.getHost()) ? "max_completion_tokens" : "max_tokens";
+        var body = OpenAiChatJson.JSON
+                .createObjectNode()
+                .put("model", model.name())
+                .put(tokenField, 8);
+        body.putArray("messages").addObject().put("role", "user").put("content", "Respond with OK.");
+        var request = upstreamRequest(target, chatPayload(body, model, target, false, false), secret, false, deadline);
+        var result =
+                http.send(request, remaining(deadline), Math.min(maxResponseBytes, 64 * 1024), RequestAbortSignal.NONE);
+        if (result.statusCode() >= 200 && result.statusCode() < 300) {
+            try {
+                OpenAiChatJson.response(result.body(), model.name(), null);
+                return new BackgroundResponse(result.statusCode(), true);
+            } catch (Failure invalid) {
+                return new BackgroundResponse(result.statusCode(), false);
+            }
+        }
+        return new BackgroundResponse(result.statusCode(), false);
     }
 
     static URI endpoint(URI base, String path) {
@@ -1370,7 +1411,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         ApacheLlmTransport.Request request;
         try {
             var authorization = azure.authorizeCohere(secret, remaining(deadline), abort);
-            if (authorization.exchanged()) afterExchange.run();
+            if (authorization.exchanged() || rerank != null) afterExchange.run();
             remaining(deadline);
             if (abort.isAborted()) throw new IOException("Request aborted");
             var headers = new java.util.HashMap<>(authorization.headers());
@@ -1401,7 +1442,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 anthropic ? AnthropicChat.request(body, model.providerModel(), target) : modelPayload(body, model);
         if (requestUsage) upstream.putObject("stream_options").put("include_usage", true);
         else upstream.remove("stream_options");
-        return payload(anthropic ? AnthropicPromptCache.apply(upstream, model) : upstream);
+        return payload(model.requestParameters()
+                .chat(anthropic ? AnthropicPromptCache.apply(upstream, model) : upstream, anthropic));
     }
 
     private GatewayResponse complete(

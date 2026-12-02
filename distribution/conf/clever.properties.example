@@ -443,6 +443,9 @@ clever.snapshot.outage.max.age.ms=3600000
 # Maximum streamed MP4 bytes (1 through 268435456). Default: 33554432. Environment: CLEVER_LLM_VIDEO_MAX_DOWNLOAD_BYTES.
 # clever.llm.video.max.download.bytes=
 
+# Enable background health probes for opted-in Chat aliases. Default: false. Environment: CLEVER_LLM_BACKGROUND_HEALTH_ENABLED.
+# clever.llm.background.health.enabled=
+
 # === LLM source address and response cache ===
 # Explicitly trusted LLM proxy addresses and CIDRs, comma separated. Unset by default. Environment: CLEVER_LLM_TRUSTED_PROXY_CIDRS.
 # clever.llm.trusted.proxy.cidrs=
@@ -473,6 +476,12 @@ clever.snapshot.outage.max.age.ms=3600000
 # clever.llm.budget.webhook.url=
 # Optional bearer credential. Environment: CLEVER_LLM_BUDGET_WEBHOOK_BEARER.
 # clever.llm.budget.webhook.bearer=
+# Optional Datadog site for settled LLM usage metadata. Unset by default. Environment: CLEVER_LLM_DATADOG_SITE.
+# clever.llm.datadog.site=datadoghq.com
+# Service name on Datadog logs. Default: clever. Environment: CLEVER_LLM_DATADOG_SERVICE.
+# clever.llm.datadog.service=clever
+# Supply the Datadog usage key from the deployment's secret source. Environment: CLEVER_LLM_DATADOG_API_KEY.
+# clever.llm.datadog.api.key=
 # Legacy env-only MCP h2c switch: CLEVER_MCP_TOOL_CALL_TRANSPORT=apache-h2c. Prefer the hostname list below.
 # Direct cleartext HTTP/2 prior-knowledge MCP and Local Tool hostnames, comma separated. Environment: CLEVER_UPSTREAM_H2C_HOSTS.
 # clever.upstream.h2c.hosts=

@@ -76,6 +76,8 @@ final class OpenAiResponsesMedia {
                 return (model.startsWith("gemini-2.5-") || model.startsWith("gemini-3."))
                         && VertexLlm.supportsModel(LlmRegistry.Capability.RESPONSES_BRIDGE, model);
             if (remoteAudio) return false;
+            if (pdf && "anthropic".equals(adapter))
+                return bridge && !audio && !pdfDetail && fileIds.isEmpty() && model.startsWith("claude-");
             if (remoteParts > 0 && !LlmRegistry.openAiChatWire(adapter)) return false;
             if (audio)
                 return bridge

@@ -14,6 +14,7 @@ import icu.funkye.clever.llm.LlmHealthStore;
 import icu.funkye.clever.llm.LlmModelNetworks;
 import icu.funkye.clever.llm.LlmPassthroughMatch;
 import icu.funkye.clever.llm.LlmProviderAccountStore;
+import icu.funkye.clever.llm.LlmProviderParameters;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmResourceTags;
 import icu.funkye.clever.llm.LlmResponsesSurface;
@@ -57,7 +58,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             .with(StreamReadFeature.STRICT_DUPLICATE_DETECTION);
     private static final String PROVIDER =
             """
-            SELECT p.id,p.team_id,p.name,p.base_url,p.adapter,p.enabled,(p.secret_enc IS NOT NULL),p.version,p.resource_tags
+            SELECT p.id,p.team_id,p.name,p.base_url,p.adapter,p.enabled,(p.secret_enc IS NOT NULL),p.version,p.resource_tags,p.request_parameters
             FROM clever_llm_provider p WHERE
             """;
     static final String TEAM_PROVIDER =
@@ -121,6 +122,9 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     private static final String ROUTE_HEALTH = " LEFT JOIN clever_llm_target_health h"
             + " ON h.model_id=COALESCE(s.id,m.id) AND h.provider_id=p.id"
             + " AND h.model_version=" + MODEL_VERSION + " AND h.provider_version=p.version";
+    private static final String BACKGROUND_HEALTH = " LEFT JOIN clever_llm_background_health b"
+            + " ON b.model_id=COALESCE(s.id,m.id) AND b.provider_id=p.id"
+            + " AND b.model_version=" + MODEL_VERSION + " AND b.provider_version=p.version";
     private static final String ROUTE_COLUMNS =
             "SELECT m.id," + MODEL_VERSION + ",p.id,p.version,p.base_url,m.team_id,m.name,p.adapter,";
     private static final String ROUTE_CAPABILITY = ",COALESCE(s.capability,m.capability)";
@@ -139,12 +143,13 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             + PRIMARY_WEIGHT + "," + RETRY_POLICY
             + HEALTH_COLUMNS + PRIMARY_DEPLOYMENT + ROUTE_CAPABILITY + "," + PRIMARY_PRIORITY_TIER
             + " AS priority_tier" + ROUTE_TAGS + ATTEMPT_TIMEOUTS + MODEL_NETWORKS + PRIMARY_TARGET_NETWORKS
-            + RESPONSES_SURFACES + EFFORT_MAPPINGS
-            + PRIMARY + ROUTE_HEALTH + BY_ALIAS;
+            + RESPONSES_SURFACES + EFFORT_MAPPINGS + ",b.unhealthy_until,b.checked_at,b.status_code"
+            + PRIMARY + ROUTE_HEALTH + BACKGROUND_HEALTH + BY_ALIAS;
     private static final String ROUTE_BACKUP = ROUTE_COLUMNS + "f.priority AS priority," + ROUTING_STRATEGY
             + ",f.target_weight," + RETRY_POLICY
             + HEALTH_COLUMNS + ",f.provider_model" + ROUTE_CAPABILITY + ",f.priority_tier" + ROUTE_TAGS
-            + ATTEMPT_TIMEOUTS + MODEL_NETWORKS + BACKUP_TARGET_NETWORKS + RESPONSES_SURFACES + EFFORT_MAPPINGS + BACKUP
+            + ATTEMPT_TIMEOUTS + MODEL_NETWORKS + BACKUP_TARGET_NETWORKS + RESPONSES_SURFACES + EFFORT_MAPPINGS
+            + ",NULL,NULL,NULL" + BACKUP
             + ROUTE_HEALTH + BY_ALIAS;
     private static final String ROUTE_ORDER = " ORDER BY priority_tier DESC,priority";
     private static final String ROUTES = ROUTE_PRIMARY + " UNION ALL " + ROUTE_BACKUP + ROUTE_ORDER;
@@ -164,7 +169,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             ",m.enabled," + MODEL_VERSION + ",COALESCE(s.capability,m.capability),p.adapter,p.secret_enc,p.base_url,"
                     + PROMPT_CACHE + ",p.resource_tags,p.team_id,p.primary_account_tags";
     private static final String VERSIONS = " AND m.id=? AND " + MODEL_VERSION + "=? AND p.id=? AND p.version=?";
-    private static final int VERIFIED_ACCOUNT_FIRST_COLUMN = 20;
+    private static final int VERIFIED_ACCOUNT_FIRST_COLUMN = 21;
     private static final String VERIFIED_MEMBER =
             """
             ,(SELECT tm.user_id FROM clever_team_member tm JOIN clever_user owner ON owner.id=tm.user_id
@@ -218,7 +223,18 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 row.getBoolean(6),
                 row.getBoolean(7),
                 row.getLong(8),
-                LlmResourceTags.fromStorage(row.getString(9)));
+                LlmResourceTags.fromStorage(row.getString(9)),
+                providerParameters(row.getString(10), row.getString(5)));
+    }
+
+    private static LlmProviderParameters providerParameters(String value, String adapter) throws SQLException {
+        try {
+            var parameters = LlmProviderParameters.fromStorage(value);
+            parameters.requireAdapter(adapter);
+            return parameters;
+        } catch (RuntimeException invalid) {
+            throw new SQLException("Invalid stored provider request parameters");
+        }
     }
 
     @Override
@@ -230,8 +246,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 try (var s = prepare(
                         c,
                         """
-                        INSERT INTO clever_llm_provider(id,team_id,name,base_url,adapter,enabled,secret_enc,version,resource_tags)
-                        VALUES(?,?,?,?,?,?,?,0,?)
+                        INSERT INTO clever_llm_provider(id,team_id,name,base_url,adapter,enabled,secret_enc,version,resource_tags,request_parameters)
+                        VALUES(?,?,?,?,?,?,?,0,?,?)
                         """,
                         p.id(),
                         p.teamId(),
@@ -240,7 +256,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                         p.adapter(),
                         p.enabled(),
                         cipher.encrypt(secret),
-                        LlmResourceTags.toStorage(p.tags()))) {
+                        LlmResourceTags.toStorage(p.tags()),
+                        p.requestParameters().toStorage())) {
                     s.executeUpdate();
                 }
                 c.commit();
@@ -257,7 +274,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
         if (replaceSecret) {
             write(
                     """
-                    UPDATE clever_llm_provider SET name=?,base_url=?,enabled=?,secret_enc=?,resource_tags=?,version=version+1
+                    UPDATE clever_llm_provider SET name=?,base_url=?,enabled=?,secret_enc=?,resource_tags=?,request_parameters=?,version=version+1
                     WHERE team_id=? AND id=? AND version=?
                     """,
                     p.name(),
@@ -265,6 +282,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                     p.enabled(),
                     cipher.encrypt(secret),
                     LlmResourceTags.toStorage(p.tags()),
+                    p.requestParameters().toStorage(),
                     p.teamId(),
                     p.id(),
                     p.version());
@@ -272,13 +290,14 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             // A retained credential may only be sent to its original configured endpoint.
             write(
                     """
-                    UPDATE clever_llm_provider SET name=?,base_url=CASE WHEN secret_enc IS NULL THEN ? ELSE base_url END,enabled=?,resource_tags=?,version=version+1
+                    UPDATE clever_llm_provider SET name=?,base_url=CASE WHEN secret_enc IS NULL THEN ? ELSE base_url END,enabled=?,resource_tags=?,request_parameters=?,version=version+1
                     WHERE team_id=? AND id=? AND version=? AND (base_url=? OR secret_enc IS NULL)
                     """,
                     p.name(),
                     p.baseUrl(),
                     p.enabled(),
                     LlmResourceTags.toStorage(p.tags()),
+                    p.requestParameters().toStorage(),
                     p.teamId(),
                     p.id(),
                     p.version(),
@@ -549,7 +568,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 Map.of(),
                 null,
                 LlmModelNetworks.fromStorage(row.getString(11), row.getString(12)),
-                LlmPassthroughMatch.fromStorage(row.getString(13)));
+                LlmPassthroughMatch.fromStorage(row.getString(13)),
+                LlmProviderParameters.NONE);
     }
 
     private static Model readModel(
@@ -563,7 +583,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             Map<String, String> accountTags,
             String memberId,
             LlmModelNetworks networks,
-            LlmPassthroughMatch passthroughMatch)
+            LlmPassthroughMatch passthroughMatch,
+            LlmProviderParameters requestParameters)
             throws SQLException {
         return new Model(
                 row.getString(1),
@@ -581,7 +602,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 accountTags,
                 memberId,
                 networks,
-                passthroughMatch);
+                passthroughMatch,
+                requestParameters);
     }
 
     private static String cacheValue(Model model) {
@@ -759,8 +781,26 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
         return loadRoutes(null, team, alias).stream()
                 .filter(route -> route.modelVersion() == modelVersion && route.health() != null)
                 .map(route -> new LlmHealthStore.Status(
-                        route.providerId(), route.health().phase()))
+                        route.providerId(),
+                        route.health().phase(),
+                        route.health().background()))
                 .toList();
+    }
+
+    @Override
+    public List<Route> dueBackgroundHealthTargets(int limit) throws SQLException {
+        if (limit < 1 || limit > 4) throw new IllegalArgumentException("Invalid background health batch size");
+        var due = new ArrayList<Route>(limit);
+        for (var target : new JdbcLlmBackgroundHealth(db).due(limit)) {
+            for (var route : loadRoutes(null, target.team(), target.alias())) {
+                if (route.priority() == 0
+                        && route.capability() == Capability.CHAT
+                        && route.adapter().equals("openai")
+                        && route.health() != null
+                        && route.health().target().policy().background() != null) due.add(route);
+            }
+        }
+        return due;
     }
 
     private List<Route> loadRoutes(String tokenId, String team, String alias) throws SQLException {
@@ -862,8 +902,18 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
         if (policy == null) return null;
         var target =
                 new LlmHealthStore.Target(row.getString(14), row.getLong(2), row.getString(3), row.getLong(4), policy);
-        var phase = LlmHealthStore.Phase.from(row.getTimestamp(17).getTime(), row.getLong(15), row.getLong(16));
-        return new LlmHealthStore.Candidate(target, phase);
+        long now = row.getTimestamp(17).getTime();
+        var phase = LlmHealthStore.Phase.from(now, row.getLong(15), row.getLong(16));
+        LlmHealthStore.BackgroundStatus background = null;
+        if (policy.background() != null) {
+            if (phase != LlmHealthStore.Phase.COOLDOWN && row.getLong(28) > now) phase = LlmHealthStore.Phase.UNHEALTHY;
+            long checked = row.getLong(29);
+            if (!row.wasNull()) {
+                int status = row.getInt(30);
+                background = new LlmHealthStore.BackgroundStatus(row.wasNull() ? null : status, checked);
+            }
+        }
+        return new LlmHealthStore.Candidate(target, phase, background);
     }
 
     @Override
@@ -971,7 +1021,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                         accountTags,
                         memberId,
                         LlmModelNetworks.fromStorage(rows.getString(17), rows.getString(18), rows.getString(19)),
-                        null);
+                        LlmPassthroughMatch.fromStorage(rows.getString("verified_passthrough_match")),
+                        providerParameters(rows.getString(20), adapter));
                 if (selected.providerModel() != null
                         && !selected.providerModel().equals(model.providerModel())) throw new Conflict();
                 if (!selected.teamId().equals(model.teamId())) throw new Conflict();
@@ -1009,7 +1060,9 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 + (member ? VERIFIED_MEMBER : ",NULL")
                 + MODEL_NETWORKS
                 + (primary ? PRIMARY_TARGET_NETWORKS : BACKUP_TARGET_NETWORKS)
+                + ",p.request_parameters"
                 + (account ? "," + JdbcLlmProviderAccountStore.snapshotColumns(c) : "")
+                + "," + PASSTHROUGH_MATCH + " AS verified_passthrough_match"
                 + (primary ? PRIMARY : BACKUP)
                 + (account ? JdbcLlmProviderAccountStore.SNAPSHOT_JOINS : "")
                 + BY_ALIAS
@@ -1364,7 +1417,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
         }
     }
 
-    private static PreparedStatement prepare(Connection c, String sql, Object... args) throws SQLException {
+    static PreparedStatement prepare(Connection c, String sql, Object... args) throws SQLException {
         PreparedStatement ps = c.prepareStatement(sql);
         try {
             for (int i = 0; i < args.length; i++) ps.setObject(i + 1, args[i]);

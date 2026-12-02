@@ -179,6 +179,7 @@ class LlmConditionalQuotaHttpTest {
                 assertThat(Long.parseLong(
                                 refused.headers().firstValue("retry-after").orElseThrow()))
                         .isPositive();
+                assertThat(refused.headers().firstValue("x-ratelimit-scope")).isEmpty();
                 assertThat(primaryHits).hasValue(1);
                 assertThat(backupHits).hasValue(2);
                 assertThat(usage.aggregate(team, credential.jti(), model.id()).attempts())
@@ -205,6 +206,187 @@ class LlmConditionalQuotaHttpTest {
         } finally {
             upstream.stop(0);
         }
+    }
+
+    @Test
+    @Timeout(30)
+    void quotaHeadersDescribeTheCommittedCallerWindowAndTheActualRefusal() throws Exception {
+        var hits = new AtomicInteger();
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            upstream.setExecutor(workers);
+            upstream.createContext("/primary" + CHAT, exchange -> {
+                try (exchange) {
+                    hits.incrementAndGet();
+                    var body = JSON.readTree(exchange.getRequestBody().readAllBytes());
+                    String text = body.path("messages").path(0).path("content").textValue();
+                    if ("hold".equals(text)) {
+                        entered.countDown();
+                        if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("fixture timed out");
+                    }
+                    exchange.getResponseHeaders().set("X-RateLimit-Scope", "provider-private");
+                    exchange.getResponseHeaders().set("X-RateLimit-Limit-Requests", "999");
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    int status = "throttle".equals(text) ? 429 : 200;
+                    exchange.sendResponseHeaders(status, COMPLETION.length);
+                    exchange.getResponseBody().write(COMPLETION);
+                } catch (InterruptedException stop) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            upstream.start();
+            var cfg = new HikariConfig();
+            cfg.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+            cfg.setUsername("sa");
+            try (var db = new HikariDataSource(cfg);
+                    var replica = new HikariDataSource(cfg);
+                    var transport = new ApacheLlmTransport(4, TIMEOUT)) {
+                new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+                var identities = new JdbcIdentityStore(db);
+                identities.ensureBuiltInRoles();
+                var owner = identities.createUser("quota-owner", null, null, "hash", false, List.of());
+                var team = identities
+                        .createTeam("quota-team", "", owner.id(), List.of())
+                        .id();
+                var registry = new JdbcLlmRegistry(db, CIPHER);
+                var quotas = new JdbcLlmQuotaStore(db);
+                var target = provider(
+                        registry,
+                        team,
+                        "primary",
+                        "http://127.0.0.1:" + upstream.getAddress().getPort());
+                var model = new LlmRegistry.Model(id(), team, "chat", target.id(), "native", true, 0);
+                registry.createModel(model);
+                quotas.replace(
+                        team,
+                        LlmQuotaStore.Scope.MODEL,
+                        model.id(),
+                        0,
+                        new LlmQuotaStore.Limits(20L, null, null, null));
+                String rpm =
+                        caller(registry, quotas, owner.id(), model, new LlmQuotaStore.Limits(2L, null, null, null));
+                String tpm =
+                        caller(registry, quotas, owner.id(), model, new LlmQuotaStore.Limits(null, null, 1L, null));
+                String concurrency =
+                        caller(registry, quotas, owner.id(), model, new LlmQuotaStore.Limits(null, 1L, null, null));
+                String uncapped = caller(registry, quotas, owner.id(), model, null);
+                var usage = new JdbcLlmUsageStore(db);
+                var otherUsage = new JdbcLlmUsageStore(replica);
+                try (var primary = adapter(transport, usage);
+                        var secondary = adapter(transport, otherUsage);
+                        var a = gateway(db, usage, primary);
+                        var b = gateway(replica, otherUsage, secondary)) {
+                    // Keep the fixed UTC window from changing during these short loopback bursts.
+                    long remaining = 60_000 - System.currentTimeMillis() % 60_000;
+                    if (remaining < 5_000) Thread.sleep(remaining + 30);
+                    var left = workers.submit(() -> a.post(CHAT, rpm, PROMPT));
+                    var right = workers.submit(() -> b.post(CHAT, rpm, PROMPT));
+                    var first = left.get(8, TimeUnit.SECONDS);
+                    var second = right.get(8, TimeUnit.SECONDS);
+                    for (var accepted : List.of(first, second)) {
+                        assertThat(accepted.statusCode()).isEqualTo(200);
+                        assertThat(accepted.headers().firstValue("x-ratelimit-limit-requests"))
+                                .contains("2");
+                        assertThat(accepted.headers().firstValue("x-ratelimit-limit"))
+                                .isEmpty();
+                        assertThat(accepted.headers().firstValue("x-ratelimit-scope"))
+                                .isEmpty();
+                        assertThat(Long.parseLong(header(accepted, "x-ratelimit-reset-requests")))
+                                .isBetween(1L, 60L);
+                        assertThat(accepted.headers().firstValue("cache-control"))
+                                .contains("no-store");
+                    }
+                    assertThat(List.of(
+                                    header(first, "x-ratelimit-remaining-requests"),
+                                    header(second, "x-ratelimit-remaining-requests")))
+                            .containsExactlyInAnyOrder("1", "0");
+                    expectRefusal(a.post(CHAT, rpm, PROMPT), "rpm", 2, 60);
+                    assertThat(hits.get()).isEqualTo(2);
+
+                    assertThat(a.post(CHAT, tpm, PROMPT).statusCode()).isEqualTo(200);
+                    expectRefusal(b.post(CHAT, tpm, PROMPT), "tpm", 1, 60);
+                    assertThat(hits.get()).isEqualTo(3);
+
+                    var held = workers.submit(() -> a.post(CHAT, concurrency, PROMPT.replace("hello", "hold")));
+                    assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+                    assertThat(expectRefusal(b.post(CHAT, concurrency, PROMPT), "concurrency", 1, 60))
+                            .isEqualTo(60);
+                    assertThat(hits.get()).isEqualTo(4);
+                    release.countDown();
+                    assertThat(held.get(8, TimeUnit.SECONDS).statusCode()).isEqualTo(200);
+                    assertThat(b.post(CHAT, concurrency, PROMPT).statusCode()).isEqualTo(200);
+
+                    var sharedOnly = a.post(CHAT, uncapped, PROMPT);
+                    assertThat(sharedOnly.statusCode()).isEqualTo(200);
+                    assertThat(sharedOnly.headers().firstValue("x-ratelimit-limit-requests"))
+                            .isEmpty();
+                    var providerRefusal = b.post(CHAT, uncapped, PROMPT.replace("hello", "throttle"));
+                    assertThat(providerRefusal.statusCode()).isEqualTo(429);
+                    assertThat(providerRefusal.headers().firstValue("x-ratelimit-scope"))
+                            .isEmpty();
+                    assertThat(providerRefusal.headers().firstValue("x-ratelimit-limit"))
+                            .isEmpty();
+
+                    registry.replaceChatPolicy(team, model.id(), new LlmRegistry.ChatPolicy(0, null, 60));
+                    String cachedCaller = caller(
+                            registry, quotas, owner.id(), model, new LlmQuotaStore.Limits(10L, null, null, null));
+                    var cold = a.post(CHAT, cachedCaller, PROMPT);
+                    assertThat(cold.statusCode()).isEqualTo(200);
+                    assertThat(header(cold, "x-ratelimit-remaining-requests")).isEqualTo("9");
+                    var replay = a.post(CHAT, cachedCaller, PROMPT);
+                    assertThat(replay.statusCode()).isEqualTo(200);
+                    assertThat(header(replay, "x-clever-cache")).isEqualTo("hit");
+                    assertThat(replay.headers().firstValue("x-ratelimit-remaining-requests"))
+                            .isEmpty();
+                } finally {
+                    release.countDown();
+                }
+            } finally {
+                upstream.stop(0);
+            }
+        }
+    }
+
+    private static String caller(
+            JdbcLlmRegistry registry,
+            JdbcLlmQuotaStore quotas,
+            String owner,
+            LlmRegistry.Model model,
+            LlmQuotaStore.Limits limits)
+            throws Exception {
+        long now = Instant.now().getEpochSecond();
+        var credential = new ApiTokenRecord(
+                id(),
+                owner,
+                "quota-" + id(),
+                Set.of("llm.invoke"),
+                Set.of(model.teamId()),
+                false,
+                now,
+                now + 3600,
+                null);
+        registry.issue(credential, Set.of(model.id()));
+        if (limits != null) quotas.replace(model.teamId(), LlmQuotaStore.Scope.CALLER, credential.jti(), 0, limits);
+        return JWT.issueApiToken(credential);
+    }
+
+    private static String header(HttpResponse<?> response, String name) {
+        return response.headers().firstValue(name).orElseThrow();
+    }
+
+    private static long expectRefusal(HttpResponse<String> response, String scope, long limit, long maxReset) {
+        assertThat(json(response, 429).path("error").path("code").asText()).isEqualTo("quota_exceeded");
+        assertThat(header(response, "x-ratelimit-scope")).isEqualTo(scope);
+        assertThat(header(response, "x-ratelimit-limit")).isEqualTo(Long.toString(limit));
+        assertThat(header(response, "x-ratelimit-remaining")).isEqualTo("0");
+        assertThat(response.headers().firstValue("x-ratelimit-limit-requests")).isEmpty();
+        String wait = header(response, "x-ratelimit-reset");
+        assertThat(header(response, "retry-after")).isEqualTo(wait);
+        long seconds = Long.parseLong(wait);
+        assertThat(seconds).isBetween(1L, maxReset);
+        return seconds;
     }
 
     private static LlmRegistry.Provider provider(JdbcLlmRegistry registry, String team, String name, String endpoint)
