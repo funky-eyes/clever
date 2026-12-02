@@ -96,27 +96,43 @@ class LlmProviderAccountStoreContractTest {
             identities.ensureBuiltInRoles();
             String suffix = id().substring(0, 12);
             var owner = identities.createUser("fence-owner-" + suffix, null, null, "hash", true, List.of());
-            String team = identities.createTeam("fence-team-" + suffix, "", owner.id(), List.of()).id();
+            String team = identities
+                    .createTeam("fence-team-" + suffix, "", owner.id(), List.of())
+                    .id();
             String provider = id(), model = id(), platform = LlmRegistry.PLATFORM;
             String endpoint = "http://127.0.0.1:6011/v1";
             String alias = "fenced-" + suffix;
-            registry.createProvider(new LlmRegistry.Provider(
-                    provider, platform, alias, endpoint, "openai", true, true, 0), PRIMARY);
+            registry.createProvider(
+                    new LlmRegistry.Provider(provider, platform, alias, endpoint, "openai", true, true, 0), PRIMARY);
             registry.createModel(new LlmRegistry.Model(model, platform, alias, provider, "wire", true, 0));
             registry.grantModel(model, team);
             var granted = registry.models(team, "", 10).getFirst();
             long now = Instant.now().getEpochSecond();
-            var token = new ApiTokenRecord(id(), owner.id(), "fenced", Set.of("llm.invoke"), Set.of(team), false,
-                    now, now + 3600, null);
+            var token = new ApiTokenRecord(
+                    id(), owner.id(), "fenced", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
             registry.issue(token, Set.of(granted.id()));
             var jwt = new LocalJwtService(Optional.of("local-test-only-signing-key-for-account-fence"));
-            var auth = new AuthService(CleverConfig.fromSystem(), jwt, new JdbcApiTokenStore(writer), identities,
+            var auth = new AuthService(
+                    CleverConfig.fromSystem(),
+                    jwt,
+                    new JdbcApiTokenStore(writer),
+                    identities,
                     new SessionTokenService(new JdbcSessionTokenStore(writer)));
-            var caller = auth.verifyApiCaller(new GatewayRequest("GET", "/v1/models", null,
-                    Map.of("authorization", List.of("Bearer " + jwt.issueApiToken(token))), new byte[0], null));
+            var caller = auth.verifyApiCaller(new GatewayRequest(
+                    "GET",
+                    "/v1/models",
+                    null,
+                    Map.of("authorization", List.of("Bearer " + jwt.issueApiToken(token))),
+                    new byte[0],
+                    null));
             var readRegistry = new JdbcLlmRegistry(reader, cipher);
-            var access = new LlmCallerAccess(auth, readRegistry, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
-                    LlmOidcCallers.disabled(), readRegistry, accountReader);
+            var access = new LlmCallerAccess(
+                    auth,
+                    readRegistry,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
+                    LlmOidcCallers.disabled(),
+                    readRegistry,
+                    accountReader);
             var route = registry.resolveGranted(token.jti(), team, alias);
             accountWriter.replaceSecondary(provider, 0, 0, true, true, SECONDARY);
             var selected = accountReader.plan(route).choices().getLast();
@@ -128,8 +144,8 @@ class LlmProviderAccountStoreContractTest {
             };
             assertThat(access.dispatchAccount(caller, route, selected, send)).isEqualTo(SECONDARY);
 
-            beforeAccountRead.set(() -> accountWriter.replaceSecondary(
-                    provider, 0, selected.version(), true, true, ROTATED));
+            beforeAccountRead.set(
+                    () -> accountWriter.replaceSecondary(provider, 0, selected.version(), true, true, ROTATED));
             assertThatThrownBy(() -> access.dispatchAccount(caller, route, selected, send))
                     .isInstanceOf(LlmProviderAccountStore.Unavailable.class);
             var replacement = accountReader.plan(route).choices().getLast();
@@ -144,11 +160,13 @@ class LlmProviderAccountStoreContractTest {
     }
 
     private static Connection observeAccountRead(
-            Connection connection, AtomicReference<LlmCallerStore.Recheck> beforeAccountRead,
+            Connection connection,
+            AtomicReference<LlmCallerStore.Recheck> beforeAccountRead,
             AtomicReference<String> verificationSql) {
-        return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[] {Connection.class},
-                (proxy, method, args) -> {
-                    if ("prepareStatement".equals(method.getName()) && args[0] instanceof String sql
+        return (Connection) Proxy.newProxyInstance(
+                Connection.class.getClassLoader(), new Class<?>[] {Connection.class}, (proxy, method, args) -> {
+                    if ("prepareStatement".equals(method.getName())
+                            && args[0] instanceof String sql
                             && sql.contains("LEFT JOIN clever_llm_provider_account a")) {
                         var mutation = beforeAccountRead.getAndSet(null);
                         if (mutation != null) {

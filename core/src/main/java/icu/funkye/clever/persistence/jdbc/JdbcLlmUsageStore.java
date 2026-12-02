@@ -40,6 +40,8 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
     private static final long DIAGNOSTICS_WINDOW_MILLIS = Duration.ofHours(24).toMillis();
     // The primary and two fallback targets can each run one attempt and two same-target retries.
     private static final int MAX_DIAGNOSTIC_ATTEMPTS = 9;
+    // A semantic lookup can occupy slot one before the bounded inference attempts.
+    private static final int MAX_EXPLANATION_ATTEMPTS = MAX_DIAGNOSTIC_ATTEMPTS + 1;
 
     private static final String INSERT =
             """
@@ -475,6 +477,15 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
 
     @Override
     public List<Attempt> diagnostics(String scope, String requestId) throws SQLException {
+        return diagnostics(scope, requestId, MAX_DIAGNOSTIC_ATTEMPTS);
+    }
+
+    @Override
+    public List<Attempt> explanationAttempts(String scope, String requestId) throws SQLException {
+        return diagnostics(scope, requestId, MAX_EXPLANATION_ATTEMPTS);
+    }
+
+    private List<Attempt> diagnostics(String scope, String requestId, int limit) throws SQLException {
         try (var c = db.getConnection();
                 var s = c.prepareStatement(
                         """
@@ -486,10 +497,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                           AND COALESCE(route_started_ms,started_ms) >= (%s)-%d
                         ORDER BY attempt_no LIMIT %d
                         """
-                                .formatted(
-                                        JdbcLlmQuotaStore.clockMillis(c),
-                                        DIAGNOSTICS_WINDOW_MILLIS,
-                                        MAX_DIAGNOSTIC_ATTEMPTS))) {
+                                .formatted(JdbcLlmQuotaStore.clockMillis(c), DIAGNOSTICS_WINDOW_MILLIS, limit))) {
             s.setString(1, requestId);
             s.setString(2, scope);
             try (var r = s.executeQuery()) {

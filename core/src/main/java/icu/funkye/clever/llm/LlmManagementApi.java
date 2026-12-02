@@ -156,7 +156,7 @@ public final class LlmManagementApi {
         var explanation = usage.explanation(scope, id, identityKey, operator ? null : sessionSubject);
         if (explanation == null) {
             if (operator) {
-                var attempts = usage.diagnostics(scope, id);
+                var attempts = usage.explanationAttempts(scope, id);
                 if (!attempts.isEmpty()) {
                     var historical = result.putObject("explanation")
                             .put("alias", attempts.getFirst().alias())
@@ -188,7 +188,7 @@ public final class LlmManagementApi {
         }
         boolean streaming = "stream_opened".equals(explanation.reason());
         if (operator || streaming) {
-            var attempts = usage.diagnostics(scope, id);
+            var attempts = usage.explanationAttempts(scope, id);
             var last = attempts.isEmpty() ? null : attempts.getLast();
             if (streaming && last != null)
                 view.put("attempt_outcome", last.outcome().toLowerCase(Locale.ROOT));

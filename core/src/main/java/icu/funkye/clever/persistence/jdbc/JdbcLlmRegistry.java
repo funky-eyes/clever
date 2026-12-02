@@ -695,7 +695,11 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     }
 
     private <T> T dispatchVerified(
-            String tokenId, Route selected, URI endpoint, LlmProviderAccountStore.Selection account, Dispatch<T> dispatch)
+            String tokenId,
+            Route selected,
+            URI endpoint,
+            LlmProviderAccountStore.Selection account,
+            Dispatch<T> dispatch)
             throws Exception {
         // Verify the exact grant, registration and selected credential from one statement after DNS and caller checks.
         // Release the JDBC connection before transport I/O.
@@ -703,8 +707,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
         String adapter;
         String secret;
         try (Connection c = db.getConnection();
-                var ps = c.prepareStatement(verificationQuery(c, selected.priority() == 0, tokenId != null,
-                        account != null))) {
+                var ps = c.prepareStatement(
+                        verificationQuery(c, selected.priority() == 0, tokenId != null, account != null))) {
             ps.setString(1, selected.teamId());
             ps.setString(2, selected.alias());
             ps.setString(3, selected.modelId());
@@ -736,10 +740,15 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
 
     private static String verificationQuery(Connection c, boolean primary, boolean granted, boolean account)
             throws SQLException {
-        return VERIFY_COLUMNS + (primary ? "COALESCE(s.provider_model,m.provider_model)" : "f.provider_model")
-                + VERIFY_META + (account ? "," + JdbcLlmProviderAccountStore.snapshotColumns(c) : "")
-                + (primary ? PRIMARY : BACKUP) + (account ? JdbcLlmProviderAccountStore.SNAPSHOT_JOINS : "")
-                + BY_ALIAS + VERSIONS + (granted ? GRANTED : "");
+        return VERIFY_COLUMNS
+                + (primary ? "COALESCE(s.provider_model,m.provider_model)" : "f.provider_model")
+                + VERIFY_META
+                + (account ? "," + JdbcLlmProviderAccountStore.snapshotColumns(c) : "")
+                + (primary ? PRIMARY : BACKUP)
+                + (account ? JdbcLlmProviderAccountStore.SNAPSHOT_JOINS : "")
+                + BY_ALIAS
+                + VERSIONS
+                + (granted ? GRANTED : "");
     }
 
     private static void bindGrant(PreparedStatement ps, int index, String tokenId) throws SQLException {

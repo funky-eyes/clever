@@ -101,7 +101,7 @@ Set **Retry policy** in the same routing editor or send a `retry_policy` object 
 }
 ```
 
-- `max_fallbacks` allows 0–2 additional targets in routing order and defaults to 2. `same_target_retries` allows 0–2 repeats before advancing and defaults to 0. Together the maximum is nine admitted attempts.
+- `max_fallbacks` allows 0–2 additional targets in routing order and defaults to 2. `same_target_retries` allows 0–2 repeats before advancing and defaults to 0. Together they allow up to nine admitted inference attempts. A semantic lookup can add a separate attempt before inference.
 - `delay_ms` adds a fixed 0–5,000 ms wait before each retry or failover and defaults to 0. `retryable_statuses` defaults to `[429]` and accepts any distinct subset of upstream 429, 503 and 529. An empty array limits retries to connection-establishment failures.
 - `max_retry_after_ms` caps the accepted upstream `Retry-After` delay at 0–5,000 ms. Zero ignores hints. Otherwise a valid single delta-seconds or HTTP-date hint can extend the fixed delay. A hint exceeding the cap or remaining deadline ends the request with the upstream error. Invalid or repeated header values are ignored.
 
@@ -717,7 +717,7 @@ answer = response.parse()
 
 In the console, open **LLM gateway → Explain routing** in the team or platform workspace and paste the ID. The explanation shows the strategy, known skips and final outcome. A stream that is still open shows a pending outcome. A team member can see the summary for their own local caller token. Operators with `llm.manage` in the exact team or platform scope can also see selected target identifiers and the attempt timeline. Use `GET /teams/{team}/llm/usage/explain?request_id=<id>` or `GET /llm/usage/explain?request_id=<id>` for the same console view. With the original active inference credential, use `GET /v1/request-explanations?request_id=<id>` to get the caller summary.
 
-Operators can still use `GET /teams/{team}/llm/usage/attempts?request_id=<id>` or its platform equivalent for at most nine admitted attempts in order. These endpoints require `llm.manage` in the specified scope. An unknown or unauthorized ID produces an empty result. Older requests can have retained attempts without recorded routing decisions. The explanations and attempt lookups use a 24-hour window and `Cache-Control: no-store`. Expiration leaves accounting rows and aggregate usage intact.
+The explanation timeline includes up to ten admitted attempts when a semantic lookup precedes inference. Operators can still use `GET /teams/{team}/llm/usage/attempts?request_id=<id>` or its platform equivalent for at most nine admitted attempts in order. These endpoints require `llm.manage` in the specified scope. An unknown or unauthorized ID produces an empty result. Older requests can have retained attempts without recorded routing decisions. The explanations and attempt lookups use a 24-hour window and `Cache-Control: no-store`. Expiration leaves accounting rows and aggregate usage intact.
 
 Each row shows the public alias, configured model sent to the selected provider, provider ID, fallback flag, operation, streaming flag, start in epoch milliseconds, outcome, usage state and available token counts. Duration and time to first accepted content are in nanoseconds. A same-target retry keeps its target's fallback flag. A legacy row can have an unknown operation or fallback flag, represented by JSON `null`. A pending attempt or an attempt that ended before content has no first-content time.
 

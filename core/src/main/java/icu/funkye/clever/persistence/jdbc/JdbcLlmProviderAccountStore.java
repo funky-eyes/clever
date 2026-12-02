@@ -19,7 +19,8 @@ import java.util.UUID;
 
 /** The provider row serializes account administration and observations against provider edits. */
 public final class JdbcLlmProviderAccountStore implements LlmProviderAccountStore {
-    static final String SNAPSHOT_JOINS = " " + """
+    static final String SNAPSHOT_JOINS = " "
+            + """
             LEFT JOIN clever_llm_provider_account a ON a.provider_id=p.id
             LEFT JOIN clever_llm_provider_account_limit lp
               ON lp.provider_id=p.id AND lp.account_id=p.id AND lp.version=p.version
@@ -77,12 +78,16 @@ public final class JdbcLlmProviderAccountStore implements LlmProviderAccountStor
         return checkedSecret(readSnapshot(rows, first), route, selection, cipher);
     }
 
-    private static String checkedSecret(Snapshot current, LlmRegistry.Route route, Selection selection, SecretCipher cipher) {
+    private static String checkedSecret(
+            Snapshot current, LlmRegistry.Route route, Selection selection, SecretCipher cipher) {
         if (!matches(current, route) || !current.platform() || !validSelection(current, selection))
             throw new Unavailable();
         var limit = selection.primary() ? current.primaryLimit() : current.secondaryLimit();
         if (current.pooled() && remaining(limit, current.now()) != 0) throw new Unavailable();
-        String verified = cipher.decrypt(selection.primary() ? current.primarySecret() : current.secondary().secret());
+        String verified = cipher.decrypt(
+                selection.primary()
+                        ? current.primarySecret()
+                        : current.secondary().secret());
         if (verified == null) throw new Unavailable();
         return verified;
     }
@@ -266,12 +271,13 @@ public final class JdbcLlmProviderAccountStore implements LlmProviderAccountStor
                 a.id,a.version,a.enabled,a.secret_enc,a.bound_adapter,a.bound_base_url,
                 lp.cooldown_until_ms,lp.last_rate_limit_at_ms,lp.rate_limit_count,lp.last_reason,
                 ls.cooldown_until_ms,ls.last_rate_limit_at_ms,ls.rate_limit_count,ls.last_reason,%s
-                """.formatted(JdbcLlmQuotaStore.clockMillis(c));
+                """
+                .formatted(JdbcLlmQuotaStore.clockMillis(c));
     }
 
     private static Snapshot snapshot(Connection c, String id) throws SQLException {
-        try (var s = c.prepareStatement("SELECT " + snapshotColumns(c) + " FROM clever_llm_provider p"
-                + SNAPSHOT_JOINS + " WHERE p.id=?")) {
+        try (var s = c.prepareStatement(
+                "SELECT " + snapshotColumns(c) + " FROM clever_llm_provider p" + SNAPSHOT_JOINS + " WHERE p.id=?")) {
             s.setString(1, id);
             try (var r = s.executeQuery()) {
                 return r.next() ? readSnapshot(r, 1) : null;
@@ -283,11 +289,24 @@ public final class JdbcLlmProviderAccountStore implements LlmProviderAccountStor
         String secondaryId = rows.getString(first + 7);
         var secondary = secondaryId == null
                 ? null
-                : new Secondary(secondaryId, rows.getLong(first + 8), rows.getBoolean(first + 9),
-                        rows.getString(first + 10), rows.getString(first + 11), rows.getString(first + 12));
-        return new Snapshot(rows.getString(first), rows.getString(first + 1), rows.getLong(first + 2),
-                rows.getString(first + 3), rows.getString(first + 4), rows.getBoolean(first + 5),
-                rows.getString(first + 6), secondary, limit(rows, first + 13), limit(rows, first + 17),
+                : new Secondary(
+                        secondaryId,
+                        rows.getLong(first + 8),
+                        rows.getBoolean(first + 9),
+                        rows.getString(first + 10),
+                        rows.getString(first + 11),
+                        rows.getString(first + 12));
+        return new Snapshot(
+                rows.getString(first),
+                rows.getString(first + 1),
+                rows.getLong(first + 2),
+                rows.getString(first + 3),
+                rows.getString(first + 4),
+                rows.getBoolean(first + 5),
+                rows.getString(first + 6),
+                secondary,
+                limit(rows, first + 13),
+                limit(rows, first + 17),
                 rows.getLong(first + 21));
     }
 

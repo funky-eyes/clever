@@ -73,6 +73,54 @@ class LlmAttemptDiagnosticsTest {
     private static final int LIMIT = 64 * 1024;
 
     @Test
+    void streamingExplanationIncludesFinalInferenceAttemptAfterSemanticLookup() throws Exception {
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        try (var db = new HikariDataSource(config)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var usage = new JdbcLlmUsageStore(db);
+            String scope = LlmRegistry.PLATFORM;
+            String requestId = UUID.randomUUID().toString();
+            String provider = UUID.randomUUID().toString();
+            var embedding = new LlmRegistry.Model(
+                    UUID.randomUUID().toString(), scope, "embed", provider, "embedding-model", true, 0);
+            var chat =
+                    new LlmRegistry.Model(UUID.randomUUID().toString(), scope, "chat", provider, "chat-model", true, 0);
+            String callerId = UUID.randomUUID().toString();
+            String identityKey = "a".repeat(64);
+            long start = System.currentTimeMillis();
+            for (int ordinal = 1; ordinal <= 10; ordinal++) {
+                var key = new LlmUsageStore.Key(requestId, ordinal);
+                boolean semanticLookup = ordinal == 1;
+                assertThat(usage.begin(key, callerId, semanticLookup ? embedding : chat, !semanticLookup, start))
+                        .isTrue();
+                var outcome = semanticLookup || ordinal == 10
+                        ? PlatformRuntimeMetrics.LlmStreamOutcome.SUCCESS
+                        : PlatformRuntimeMetrics.LlmStreamOutcome.UPSTREAM_ERROR;
+                assertThat(usage.finish(key, outcome, null, 1_000, null)).isTrue();
+            }
+            usage.saveExplanation(
+                    requestId,
+                    new LlmUsageStore.ExplanationOwner(scope, callerId, identityKey, false),
+                    new LlmUsageStore.RouteExplanation("chat", "failover", 200, "stream_opened", List.of(), List.of()));
+
+            var callerResponse = LlmManagementApi.explain(usage, scope, requestId, false, identityKey, null);
+            var caller = OpenAiChatJson.JSON.readTree(callerResponse.body()).path("explanation");
+            assertThat(caller.path("attempt_outcome").asText()).isEqualTo("success");
+            assertThat(caller.has("attempts")).isFalse();
+            var operatorResponse = LlmManagementApi.explain(usage, scope, requestId, true, null, null);
+            var operator = OpenAiChatJson.JSON.readTree(operatorResponse.body()).path("explanation");
+            assertThat(operator.path("attempts").size()).isEqualTo(10);
+            var finalAttempt = operator.path("attempts").path(9);
+            assertThat(finalAttempt.path("attempt").intValue()).isEqualTo(10);
+            assertThat(finalAttempt.path("outcome").asText()).isEqualTo("success");
+            assertThat(usage.diagnostics(scope, requestId)).hasSize(9);
+            assertThat(usage.diagnostics(scope, requestId).getLast().ordinal()).isEqualTo(9);
+        }
+    }
+
+    @Test
     void correlatesRealSseFallbackAndExportsOnlySafeAttemptDataEvenIfExporterHandoffFails() throws Exception {
         var collector = new LinkedBlockingQueue<String>();
         var upstreamCalls = new LinkedBlockingQueue<UpstreamCall>();
