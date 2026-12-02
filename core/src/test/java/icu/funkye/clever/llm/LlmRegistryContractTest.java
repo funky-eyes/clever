@@ -1,5 +1,6 @@
 package icu.funkye.clever.llm;
 
+import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -36,6 +37,7 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import javax.sql.DataSource;
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -1075,25 +1077,18 @@ public class LlmRegistryContractTest {
             throws Exception {
         var primaryCalls = new AtomicInteger();
         var backupCalls = new AtomicInteger();
+        var primaryAvailable = new java.util.concurrent.atomic.AtomicBoolean();
         upstream.createContext("/tags-a/v1/chat/completions", exchange -> {
             try (exchange) {
                 primaryCalls.incrementAndGet();
-                exchange.sendResponseHeaders(429, -1);
+                if (primaryAvailable.get()) taggedReply(exchange, "premium-answer");
+                else exchange.sendResponseHeaders(429, -1);
             }
         });
         upstream.createContext("/tags-b/v1/chat/completions", exchange -> {
             try (exchange) {
                 backupCalls.incrementAndGet();
-                byte[] reply =
-                        """
-                        {"id":"tagged","object":"chat.completion","created":1,"model":"internal",
-                         "choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],
-                         "usage":{"prompt_tokens":1,"completion_tokens":0,"total_tokens":1}}
-                        """
-                                .getBytes(StandardCharsets.UTF_8);
-                exchange.getResponseHeaders().set("Content-Type", "application/json");
-                exchange.sendResponseHeaders(200, reply.length);
-                exchange.getResponseBody().write(reply);
+                taggedReply(exchange, "default-answer");
             }
         });
         String root = "/teams/" + team + "/llm/";
@@ -1214,6 +1209,71 @@ public class LlmRegistryContractTest {
                     .isEqualTo(200);
         assertThat(primaryCalls).hasValue(primaryBefore);
         assertThat(backupCalls).hasValue(4);
+
+        fallback.put("version", 2).putArray("primary_tags").add("premium");
+        backupTarget.putArray("tags").add("default");
+        call(router, "PUT", fallbackPath, owner, fallback.toString(), 200);
+        policy = call(router, "GET", fallbackPath, owner, "", 200);
+        assertThat(policy.path("primary_tags").get(0).textValue()).isEqualTo("premium");
+        assertThat(policy.path("targets").get(0).path("tags").get(0).textValue())
+                .isEqualTo("default");
+        String path = "/v1/chat/completions";
+        assertThat(netty.post(path, token, chat, Map.of("X-AISIX-Routing-Tags", List.of("unknown", "premium")))
+                        .statusCode())
+                .isEqualTo(429);
+        assertThat(primaryCalls).hasValue(primaryBefore + 1);
+        assertThat(backupCalls).hasValue(4);
+        assertThat(netty.post(path, token, chat, Map.of("X-AISIX-Routing-Tags", List.of("unknown")))
+                        .statusCode())
+                .isEqualTo(200);
+        assertThat(netty.post(path, token, chat).statusCode()).isEqualTo(200);
+        assertThat(backupCalls).hasValue(6);
+
+        fallback.put("version", 3);
+        backupTarget.putNull("tags");
+        call(router, "PUT", fallbackPath, owner, fallback.toString(), 200);
+        assertThat(netty.post(path, token, chat, Map.of("X-AISIX-Routing-Tags", List.of("unknown")))
+                        .statusCode())
+                .isEqualTo(400);
+        assertThat(primaryCalls).hasValue(primaryBefore + 1);
+        assertThat(backupCalls).hasValue(6);
+
+        fallback.put("version", 4).put("strategy", "failover");
+        backupTarget.putArray("tags").add("default");
+        call(router, "PUT", fallbackPath, owner, fallback.toString(), 200);
+        call(
+                router,
+                "PUT",
+                root + "models/" + modelId + "/chat-policy",
+                owner,
+                "{\"version\":0,\"guardrails\":null,\"cache_ttl_seconds\":60}",
+                200);
+        primaryAvailable.set(true);
+        assertThat(netty.post(path, token, chat).body()).contains("default-answer");
+        var premium = Map.of("X-AISIX-Routing-Tags", List.of("premium"));
+        assertThat(netty.post(path, token, chat, premium).body()).contains("premium-answer");
+        var defaultCached = netty.post(path, token, chat);
+        assertThat(defaultCached.body()).contains("default-answer");
+        assertThat(defaultCached.headers().firstValue("x-clever-cache")).contains("hit");
+        var premiumCached = netty.post(path, token, chat, premium);
+        assertThat(premiumCached.body()).contains("premium-answer");
+        assertThat(premiumCached.headers().firstValue("x-clever-cache")).contains("hit");
+        assertThat(primaryCalls).hasValue(primaryBefore + 2);
+        assertThat(backupCalls).hasValue(7);
+    }
+
+    private static void taggedReply(HttpExchange exchange, String answer) throws IOException {
+        byte[] reply =
+                """
+                {"id":"tagged","object":"chat.completion","created":1,"model":"internal",
+                 "choices":[{"index":0,"message":{"role":"assistant","content":"%s"},"finish_reason":"stop"}],
+                 "usage":{"prompt_tokens":1,"completion_tokens":0,"total_tokens":1}}
+                """
+                        .formatted(answer)
+                        .getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "application/json");
+        exchange.sendResponseHeaders(200, reply.length);
+        exchange.getResponseBody().write(reply);
     }
 
     private static void exerciseChatAudio(

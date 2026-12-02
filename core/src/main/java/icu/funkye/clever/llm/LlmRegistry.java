@@ -467,11 +467,50 @@ public interface LlmRegistry {
             LlmHealthStore.Candidate health,
             String providerModel,
             Capability capability,
-            int priorityTier) {
+            int priorityTier,
+            LlmRoutingTags routingTags) {
         public Route {
+            java.util.Objects.requireNonNull(routingTags);
             java.util.Objects.requireNonNull(strategy);
             java.util.Objects.requireNonNull(retryPolicy);
             requireWeight(weight);
+        }
+
+        public Route(
+                String teamId,
+                String alias,
+                String modelId,
+                long modelVersion,
+                String providerId,
+                long providerVersion,
+                String baseUrl,
+                int priority,
+                String adapter,
+                RoutingStrategy strategy,
+                int weight,
+                LlmRetryPolicy retryPolicy,
+                LlmHealthStore.Candidate health,
+                String providerModel,
+                Capability capability,
+                int priorityTier) {
+            this(
+                    teamId,
+                    alias,
+                    modelId,
+                    modelVersion,
+                    providerId,
+                    providerVersion,
+                    baseUrl,
+                    priority,
+                    adapter,
+                    strategy,
+                    weight,
+                    retryPolicy,
+                    health,
+                    providerModel,
+                    capability,
+                    priorityTier,
+                    LlmRoutingTags.EMPTY);
         }
 
         public Route(
@@ -680,12 +719,33 @@ public interface LlmRegistry {
             int primaryWeight,
             LlmRetryPolicy retryPolicy,
             LlmHealthPolicy healthPolicy,
-            int primaryPriorityTier) {
+            int primaryPriorityTier,
+            LlmRoutingTags routingTags) {
         public Fallbacks {
+            java.util.Objects.requireNonNull(routingTags);
             targets = List.copyOf(targets);
             java.util.Objects.requireNonNull(strategy);
             requireWeight(primaryWeight);
             java.util.Objects.requireNonNull(retryPolicy);
+        }
+
+        public Fallbacks(
+                long version,
+                List<Target> targets,
+                RoutingStrategy strategy,
+                int primaryWeight,
+                LlmRetryPolicy retryPolicy,
+                LlmHealthPolicy healthPolicy,
+                int primaryPriorityTier) {
+            this(
+                    version,
+                    targets,
+                    strategy,
+                    primaryWeight,
+                    retryPolicy,
+                    healthPolicy,
+                    primaryPriorityTier,
+                    LlmRoutingTags.EMPTY);
         }
 
         public Fallbacks(
@@ -736,7 +796,8 @@ public interface LlmRegistry {
                         current.primaryWeight(),
                         current.retryPolicy(),
                         current.healthPolicy(),
-                        current.primaryPriorityTier()));
+                        current.primaryPriorityTier(),
+                        current.routingTags()));
     }
 
     Route resolve(String team, String alias) throws SQLException;

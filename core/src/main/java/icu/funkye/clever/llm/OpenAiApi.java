@@ -357,9 +357,17 @@ public final class OpenAiApi {
                     null,
                     "Stored Responses are temporarily unavailable.");
         var binding = previousId == null ? null : affinity.open(previousId, routes.getFirst(), caller.credentialId());
+        List<String> requestedTags = requestRoutingTags(request);
         if (binding != null) {
             routes = trace.filter(routes, binding::matches, "session_target_mismatch");
             if (routes.isEmpty()) throw LlmResponsesAffinity.notFound();
+        } else {
+            routes = trace.filter(
+                    routes, routes.getFirst().routingTags().selection(requestedTags), "routing_tag_mismatch");
+            if (routes.isEmpty()) {
+                caller.current();
+                throw Failure.invalid(null, "No available routing target matches the request tags.");
+            }
         }
         var responsesChat = responses != null && aliasCapability == LlmRegistry.Capability.RESPONSES_BRIDGE
                 ? OpenAiResponsesChatBridge.request(responses)
@@ -526,7 +534,17 @@ public final class OpenAiApi {
         var cached = cacheControl.read() ? chatCache.get(cacheKey) : null;
         if (cached != null) {
             var hit = serveChatCache(
-                    caller, chatRoute, chatPolicy, body, cacheKey, cached, "hit", deadline, abort, guardRevision);
+                    caller,
+                    chatRoute,
+                    chatPolicy,
+                    body,
+                    requestedTags,
+                    cacheKey,
+                    cached,
+                    "hit",
+                    deadline,
+                    abort,
+                    guardRevision);
             if (hit != null) return hit;
         }
         var semanticAttempt = cached == null && cacheKey != null && (cacheControl.read() || cacheControl.write())
@@ -548,6 +566,7 @@ public final class OpenAiApi {
                             chatRoute,
                             chatPolicy,
                             body,
+                            requestedTags,
                             cacheKey,
                             similar,
                             "semantic-hit",
@@ -1403,6 +1422,7 @@ public final class OpenAiApi {
             LlmRegistry.Route route,
             LlmRegistry.ChatPolicy policy,
             ObjectNode body,
+            List<String> requestedTags,
             LlmExactChatCache.Key requestKey,
             GatewayResponse cached,
             String hit,
@@ -1411,8 +1431,11 @@ public final class OpenAiApi {
             LlmExternalChatInspector.BeforeDispatch guardRevision)
             throws Exception {
         callers.recheck(caller, route);
-        var currentKey = LlmExactChatCache.key(
-                body, caller.cacheIdentity(), callers.candidates(caller, route.alias()), policy.version());
+        var current = callers.candidates(caller, route.alias());
+        var eligible = current.stream()
+                .filter(current.getFirst().routingTags().selection(requestedTags))
+                .toList();
+        var currentKey = LlmExactChatCache.key(body, caller.cacheIdentity(), eligible, policy.version());
         if (!requestKey.equals(currentKey)) throw new LlmCallerAccess.Denied();
         requireCurrentChatPolicy(route, policy);
         if (abort.isAborted()) throw new IOException("Request aborted");
@@ -1429,6 +1452,14 @@ public final class OpenAiApi {
         if (policy.externalGuardrails() != null) guardRevision.run();
         if (abort.isAborted()) throw new IOException("Request aborted");
         return chatCacheStatus(inspected.response(), hit);
+    }
+
+    private static List<String> requestRoutingTags(GatewayRequest request) {
+        try {
+            return LlmRoutingTags.headers(request.headerValues(LlmRoutingTags.HEADER));
+        } catch (IllegalArgumentException invalid) {
+            throw Failure.invalid(null, invalid.getMessage());
+        }
     }
 
     private static GatewayResponse chatCacheStatus(GatewayResponse response, String status) {

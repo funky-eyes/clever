@@ -148,7 +148,12 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                             connection, "clever_llm_model", "primary_priority_tier", "INTEGER NOT NULL DEFAULT 0");
                     JdbcSchemaMigrator.ensureColumn(
                             connection, "clever_llm_fallback", "priority_tier", "INTEGER NOT NULL DEFAULT 0");
-                }));
+                }),
+                new JdbcMigration(
+                        33,
+                        "LLM routing tags",
+                        connection -> JdbcSchemaMigrator.ensureColumn(
+                                connection, "clever_llm_model", "routing_tags", "TEXT")));
     }
 
     private static void createJobs(Connection connection) throws SQLException {
