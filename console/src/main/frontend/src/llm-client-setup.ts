@@ -5,7 +5,7 @@ export type LlmClient = 'claude-code' | 'codex';
 export function clientForAlias(model: Model, provider?: Provider): LlmClient | undefined {
   if (model.team_id === null || !model.enabled) return undefined;
   if (model.capability === 'chat' && provider?.adapter === 'anthropic' && provider.enabled) return 'claude-code';
-  if (['responses', 'responses_bridge', 'responses_state'].includes(model.capability)) return 'codex';
+  if (['responses', 'responses_bridge', 'responses_auto', 'responses_state'].includes(model.capability)) return 'codex';
   return undefined;
 }
 

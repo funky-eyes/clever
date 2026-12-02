@@ -51,6 +51,7 @@ public interface LlmRegistry {
         EMBEDDINGS("embeddings"),
         RESPONSES("responses"),
         RESPONSES_BRIDGE("responses_bridge"),
+        RESPONSES_AUTO("responses_auto"),
         RESPONSES_STATE("responses_state"),
         DECISIONS("decisions"),
         FILES("files"),
@@ -108,6 +109,7 @@ public interface LlmRegistry {
                 case "embeddings" -> EMBEDDINGS;
                 case "responses" -> RESPONSES;
                 case "responses_bridge" -> RESPONSES_BRIDGE;
+                case "responses_auto" -> RESPONSES_AUTO;
                 case "responses_state" -> RESPONSES_STATE;
                 case "decisions" -> DECISIONS;
                 case "files" -> FILES;
@@ -237,6 +239,7 @@ public interface LlmRegistry {
     }
 
     static boolean supports(String adapter, Capability capability) {
+        if (capability == Capability.RESPONSES_AUTO) return supports(adapter, Capability.RESPONSES_BRIDGE);
         if (capability == Capability.FUN_ASR) return LlmFunAsrWire.supports(adapter);
         if (LlmFunAsrWire.CHINA_ADAPTER.equals(adapter)) return false;
         if (OpenAiRerank.COHERE.equals(adapter) || OpenAiRerank.JINA.equals(adapter))
@@ -280,6 +283,8 @@ public interface LlmRegistry {
     }
 
     static boolean supportsModel(String adapter, Capability capability, String providerModel) {
+        if (capability == Capability.RESPONSES_AUTO)
+            return supportsModel(adapter, Capability.RESPONSES_BRIDGE, providerModel);
         if (!supports(adapter, capability)) return false;
         if (capability == Capability.PASSTHROUGH) return LlmPassthrough.validOperation(providerModel);
         if (capability == Capability.FUN_ASR) return LlmFunAsrWire.model(providerModel);

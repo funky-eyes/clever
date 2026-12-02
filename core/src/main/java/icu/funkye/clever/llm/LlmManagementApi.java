@@ -1109,7 +1109,9 @@ public final class LlmManagementApi {
     }
 
     private static boolean responsesPolicy(LlmRegistry.Capability capability) {
-        return capability == LlmRegistry.Capability.RESPONSES || capability == LlmRegistry.Capability.RESPONSES_BRIDGE;
+        return capability == LlmRegistry.Capability.RESPONSES
+                || capability == LlmRegistry.Capability.RESPONSES_BRIDGE
+                || capability == LlmRegistry.Capability.RESPONSES_AUTO;
     }
 
     private static ObjectNode chatPolicyView(LlmRegistry.ChatPolicy policy) {

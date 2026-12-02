@@ -313,7 +313,7 @@ public final class OpenAiApi {
                     case SPEECH -> speech.body();
                     case IMAGE_GENERATION -> image.body();
                     case AUDIO_TRANSCRIPTION, AUDIO_TRANSLATION, IMAGE_EDITING -> null;
-                    case RESPONSES, RESPONSES_BRIDGE, RESPONSES_STATE -> responses.body();
+                    case RESPONSES, RESPONSES_BRIDGE, RESPONSES_AUTO, RESPONSES_STATE -> responses.body();
                     case COMPLETIONS -> completions.body();
                     case FILES, BATCH, FINE_TUNING, VIDEO, REALTIME, FUN_ASR, PASSTHROUGH ->
                         throw new IllegalStateException("Capability uses a dedicated route");
@@ -343,7 +343,9 @@ public final class OpenAiApi {
         boolean stateful =
                 responses != null && routes.getFirst().capability() == LlmRegistry.Capability.RESPONSES_STATE;
         if (responses != null) {
-            if (responses.bridgeTools() != null && aliasCapability != LlmRegistry.Capability.RESPONSES_BRIDGE)
+            if (responses.bridgeTools() != null
+                    && aliasCapability != LlmRegistry.Capability.RESPONSES_BRIDGE
+                    && aliasCapability != LlmRegistry.Capability.RESPONSES_AUTO)
                 throw Failure.invalid("tools", "Client-executed Responses tools require a Chat bridge model alias.");
             OpenAiResponses.configure(responses, stateful);
         }
@@ -369,9 +371,20 @@ public final class OpenAiApi {
                 throw Failure.invalid(null, "No available routing target matches the request tags.");
             }
         }
-        var responsesChat = responses != null && aliasCapability == LlmRegistry.Capability.RESPONSES_BRIDGE
-                ? OpenAiResponsesChatBridge.request(responses)
-                : null;
+        ObjectNode bridgeBody = null;
+        if (responses != null
+                && routes.stream().anyMatch(route -> responsesBridge(route.capability(), route.adapter(), responses))) {
+            try {
+                bridgeBody = OpenAiResponsesChatBridge.request(responses);
+            } catch (Failure incompatible) {
+                routes = trace.filter(
+                        routes,
+                        route -> !responsesBridge(route.capability(), route.adapter(), responses),
+                        "protocol_incompatible");
+                if (routes.isEmpty()) throw incompatible;
+            }
+        }
+        var responsesChat = bridgeBody;
         boolean plainChat = nativeInput == null && capability == LlmRegistry.Capability.CHAT;
         boolean chat = plainChat || capability == LlmRegistry.Capability.GEMINI_GENERATE;
         var chatRoute = chat ? routes.getFirst() : null;
@@ -440,7 +453,10 @@ public final class OpenAiApi {
         if (chat || embeddings != null || responsesChat != null) {
             var targetBody = responsesChat == null ? body : responsesChat;
             routes = trace.filter(
-                    routes, route -> supportsNativeRequest(route, targetBody, embeddings), "protocol_incompatible");
+                    routes,
+                    route -> (responses != null && !responsesBridge(route.capability(), route.adapter(), responses))
+                            || supportsNativeRequest(route, targetBody, embeddings),
+                    "protocol_incompatible");
             if (routes.isEmpty()) {
                 caller.current();
                 throw Failure.invalid("model", "No configured provider supports this request.");
@@ -701,7 +717,7 @@ public final class OpenAiApi {
                         case MESSAGES ->
                             "anthropic".equals(route.adapter())
                                     && !nativeInput.options().enabled();
-                        case RESPONSES -> route.capability() == LlmRegistry.Capability.RESPONSES;
+                        case RESPONSES -> !responsesBridge(route.capability(), route.adapter(), responses);
                     };
             LlmExternalChatInspector.BeforeDispatch headroomRevision = () -> {
                 try {
@@ -753,13 +769,20 @@ public final class OpenAiApi {
             }
             HeadroomSend send = (outboundBody, dispatchKey) -> (credentialId, model, wire, base, secret) -> {
                 if (chat || headroomPolicy != null) requireCurrentChatPolicy(route, generationPolicy);
-                boolean bridge = responses != null && model.capability() == LlmRegistry.Capability.RESPONSES_BRIDGE;
+                boolean bridge = responsesBridge(model.capability(), wire, responses);
+                boolean autoResponses =
+                        responses != null && model.capability() == LlmRegistry.Capability.RESPONSES_AUTO;
                 boolean verifiedStateful =
                         responses != null && model.capability() == LlmRegistry.Capability.RESPONSES_STATE;
                 boolean audioIn = plainChat && model.capability() == LlmRegistry.Capability.CHAT_AUDIO_INPUT;
                 boolean audioOut = plainChat && model.capability() == LlmRegistry.Capability.CHAT_AUDIO_OUTPUT;
                 if (verifiedStateful != stateful
-                        || !(bridge || stateful || audioIn || audioOut || model.capability() == capability)
+                        || !(bridge
+                                || autoResponses
+                                || stateful
+                                || audioIn
+                                || audioOut
+                                || model.capability() == capability)
                         || !LlmRegistry.supports(wire, model.capability())
                         || audioInput && !audioIn
                         || audioOutput && !audioOut) throw new LlmCallerAccess.Denied();
@@ -1280,6 +1303,14 @@ public final class OpenAiApi {
         GatewayResponse run(ObjectNode body, LlmUsageStore.Key key, LlmHealthAttempt health) throws Exception;
     }
 
+    private static boolean responsesBridge(
+            LlmRegistry.Capability capability, String adapter, OpenAiResponses.Request responses) {
+        return responses != null
+                && (capability == LlmRegistry.Capability.RESPONSES_BRIDGE
+                        || capability == LlmRegistry.Capability.RESPONSES_AUTO
+                                && (!"openai".equals(adapter) || responses.bridgeTools() != null));
+    }
+
     private boolean supportsNativeRequest(
             LlmRegistry.Route route, ObjectNode body, OpenAiEmbeddings.Request embeddings) {
         if (embeddings != null) {
@@ -1506,7 +1537,7 @@ public final class OpenAiApi {
             case IMAGE_EDITING -> LlmRoutingSignal.Kind.IMAGE_EDITING;
             case AUDIO_TRANSCRIPTION -> LlmRoutingSignal.Kind.TRANSCRIPTION;
             case AUDIO_TRANSLATION -> LlmRoutingSignal.Kind.TRANSLATION;
-            case RESPONSES, RESPONSES_BRIDGE, RESPONSES_STATE -> LlmRoutingSignal.Kind.RESPONSES;
+            case RESPONSES, RESPONSES_BRIDGE, RESPONSES_AUTO, RESPONSES_STATE -> LlmRoutingSignal.Kind.RESPONSES;
         };
     }
 
