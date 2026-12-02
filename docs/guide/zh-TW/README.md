@@ -319,6 +319,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 為 OpenAI 相容供應商建立「檔案」別名並授權給呼叫端。上傳時以 `X-Clever-Model` 指定別名，再用傳回的檔案 ID 查詢中繼資料、下載或刪除檔案。[檔案 API](../../llm-registry.md#files)
 
+在同一供應商上授予呼叫端批次處理或微調別名，以及檔案別名。上傳資料集後，用公開的檔案 ID 建立工作，再以工作 ID 查詢最新狀態。[批次處理與微調](../../llm-registry.md#batch-and-fine-tuning-jobs)
+
 設定向量模型別名時，將**模型能力**設為**向量嵌入**，並授權呼叫權杖使用該別名。SDK 可呼叫 `client.embeddings.create(model="search-embedding", input=["第一篇", "第二篇"])`。用量依權杖、別名和實際供應商彙整。 [Embeddings API](../../llm-registry.md#embeddings)
 
 將模型能力設為**重新排序**，選擇提供相容 `/rerank` 端點的供應商，並將別名授權給呼叫權杖。請求包含查詢、文字文件清單及選填的 `top_n`。結果使用原始索引識別排序後的文件。 [Rerank API](../../llm-registry.md#rerank)

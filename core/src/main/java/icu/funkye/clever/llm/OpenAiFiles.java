@@ -216,8 +216,10 @@ final class OpenAiFiles {
                     "file_provider_changed",
                     null,
                     "The original file provider configuration has changed.");
-        return callers.dispatch(
-                caller, route, (credential, model, adapter, base, secret) -> operation.run(entry, base, secret));
+        return callers.dispatch(caller, route, (credential, model, adapter, base, secret) -> {
+            if (!store.originVisible(team, credential, entry.id())) throw notFound();
+            return operation.run(entry, base, secret);
+        });
     }
 
     private static void requireNoQuery(GatewayRequest request) {
@@ -244,7 +246,7 @@ final class OpenAiFiles {
                 base, path, secret, "GET", NO_BODY, null, content ? "application/octet-stream" : "application/json");
     }
 
-    private static ApacheLlmTransport.Request outgoing(
+    static ApacheLlmTransport.Request outgoing(
             URI base, String path, String secret, String method, byte[] body, ContentType type, String accept) {
         if (secret == null || secret.isEmpty() || !secret.chars().allMatch(c -> c >= 33 && c <= 126))
             throw Failure.provider();

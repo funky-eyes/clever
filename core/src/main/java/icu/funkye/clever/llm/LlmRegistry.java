@@ -31,6 +31,8 @@ public interface LlmRegistry {
         RESPONSES_STATE("responses_state"),
         DECISIONS("decisions"),
         FILES("files"),
+        BATCH("batch"),
+        FINE_TUNING("fine_tuning"),
         RERANK("rerank"),
         SPEECH("speech"),
         IMAGE_GENERATION("image_generation"),
@@ -53,6 +55,8 @@ public interface LlmRegistry {
             return switch (this) {
                 case DECISIONS,
                         FILES,
+                        BATCH,
+                        FINE_TUNING,
                         RERANK,
                         SPEECH,
                         IMAGE_GENERATION,
@@ -74,6 +78,8 @@ public interface LlmRegistry {
                 case "responses_state" -> RESPONSES_STATE;
                 case "decisions" -> DECISIONS;
                 case "files" -> FILES;
+                case "batch" -> BATCH;
+                case "fine_tuning" -> FINE_TUNING;
                 case "rerank" -> RERANK;
                 case "speech" -> SPEECH;
                 case "image_generation" -> IMAGE_GENERATION;

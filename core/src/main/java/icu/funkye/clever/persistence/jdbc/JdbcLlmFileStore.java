@@ -27,7 +27,7 @@ public final class JdbcLlmFileStore implements LlmFileStore {
                 AND p.id=COALESCE(s.provider_id,m.provider_id) AND p.id=f.provider_id AND p.version=f.provider_version
              JOIN clever_llm_token_model g ON g.team_id=m.team_id AND g.model_id=m.id
              JOIN clever_api_token t ON t.jti=g.token_id
-             WHERE f.team_id=? AND g.token_id=? AND t.revoked_at IS NULL AND t.suspended=FALSE AND t.expires_at>?
+             WHERE f.team_id=? AND f.output_deleted=FALSE AND g.token_id=? AND t.revoked_at IS NULL AND t.suspended=FALSE AND t.expires_at>?
                AND (f.expires_at IS NULL OR f.expires_at>?)
                AND m.enabled=TRUE AND (s.id IS NULL OR s.enabled=TRUE) AND p.enabled=TRUE AND p.secret_enc IS NOT NULL
                AND p.adapter='openai' AND COALESCE(s.capability,m.capability)='files'
@@ -40,12 +40,41 @@ public final class JdbcLlmFileStore implements LlmFileStore {
 
     @Override
     public void insert(Entry file) throws SQLException {
-        try (var c = db.getConnection();
-                var s = c.prepareStatement(
-                        """
+        try (var c = db.getConnection()) {
+            insert(c, file, null);
+        }
+    }
+
+    static void bindGenerated(Connection c, String jobId, Entry file) throws SQLException {
+        try (var s = c.prepareStatement(
+                "SELECT id,team_id,alias_name,model_id,provider_version,upstream_id,source_job_id,purpose "
+                        + "FROM clever_llm_file WHERE provider_id=? AND upstream_id_hash=?")) {
+            s.setString(1, file.providerId());
+            s.setString(2, StableKeyHash.sha256(file.upstreamId()));
+            try (var row = s.executeQuery()) {
+                if (row.next()) {
+                    if (file.id().equals(row.getString(1))
+                            && file.teamId().equals(row.getString(2))
+                            && file.alias().equals(row.getString(3))
+                            && file.modelId().equals(row.getString(4))
+                            && file.providerVersion() == row.getLong(5)
+                            && file.upstreamId().equals(row.getString(6))
+                            && jobId.equals(row.getString(7))
+                            && file.purpose().equals(row.getString(8))) return;
+                    throw new SQLException("Provider file is already bound to another resource");
+                }
+            }
+        }
+        insert(c, file, jobId);
+    }
+
+    private static void insert(Connection c, Entry file, String jobId) throws SQLException {
+        try (var s = c.prepareStatement(
+                """
                         INSERT INTO clever_llm_file
                         (id,team_id,alias_name,model_id,provider_id,provider_version,upstream_id,filename,purpose,
-                         size_bytes,created_at,file_status,expires_at,upstream_id_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                         size_bytes,created_at,file_status,expires_at,upstream_id_hash,source_job_id)
+                         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                         """)) {
             s.setString(1, file.id());
             s.setString(2, file.teamId());
@@ -61,6 +90,7 @@ public final class JdbcLlmFileStore implements LlmFileStore {
             s.setString(12, file.status());
             s.setObject(13, file.expiresAt(), java.sql.Types.BIGINT);
             s.setString(14, StableKeyHash.sha256(file.upstreamId()));
+            s.setString(15, jobId);
             s.executeUpdate();
         }
     }
@@ -68,13 +98,33 @@ public final class JdbcLlmFileStore implements LlmFileStore {
     @Override
     public Optional<Entry> find(String teamId, String id) throws SQLException {
         try (var c = db.getConnection();
-                var s = c.prepareStatement(COLUMNS + " WHERE f.team_id=? AND f.id=?")) {
+                var s = c.prepareStatement(COLUMNS + " WHERE f.team_id=? AND f.id=? AND f.output_deleted=FALSE")) {
             s.setString(1, teamId);
             s.setString(2, id);
             try (var rows = s.executeQuery()) {
                 if (!rows.next()) return Optional.empty();
                 var file = read(rows);
                 return id.equals(file.id()) && teamId.equals(file.teamId()) ? Optional.of(file) : Optional.empty();
+            }
+        }
+    }
+
+    private static String originClause(Connection c) throws SQLException {
+        return " AND (f.source_job_id IS NULL OR EXISTS (" + JdbcLlmJobStore.visible(c, true) + "))";
+    }
+
+    @Override
+    public boolean originVisible(String teamId, String callerId, String id) throws SQLException {
+        try (var c = db.getConnection();
+                var s = c.prepareStatement(
+                        "SELECT f.team_id,f.id FROM clever_llm_file f WHERE f.team_id=? AND f.id=? AND f.output_deleted=FALSE"
+                                + originClause(c))) {
+            s.setString(1, teamId);
+            s.setString(2, id);
+            s.setString(3, callerId);
+            s.setLong(4, Instant.now().getEpochSecond());
+            try (var row = s.executeQuery()) {
+                return row.next() && teamId.equals(row.getString(1)) && id.equals(row.getString(2));
             }
         }
     }
@@ -90,7 +140,7 @@ public final class JdbcLlmFileStore implements LlmFileStore {
             String sameAlias = "MySQL".equals(c.getMetaData().getDatabaseProductName())
                     ? " AND CAST(m.name AS BINARY)=CAST(f.alias_name AS BINARY)"
                     : " AND m.name=f.alias_name";
-            String visible = VISIBLE + sameAlias + (purpose == null ? "" : " AND f.purpose=?");
+            String visible = VISIBLE + sameAlias + originClause(c) + (purpose == null ? "" : " AND f.purpose=?");
             Entry cursor = after == null ? null : cursor(c, visible, teamId, callerId, purpose, after);
             String boundary = cursor == null
                     ? ""
@@ -136,9 +186,11 @@ public final class JdbcLlmFileStore implements LlmFileStore {
         long now = Instant.now().getEpochSecond();
         s.setLong(3, now);
         s.setLong(4, now);
-        if (purpose == null) return 5;
-        s.setString(5, purpose);
-        return 6;
+        s.setString(5, callerId);
+        s.setLong(6, now);
+        if (purpose == null) return 7;
+        s.setString(7, purpose);
+        return 8;
     }
 
     private static Entry read(ResultSet rows) throws SQLException {
@@ -161,10 +213,17 @@ public final class JdbcLlmFileStore implements LlmFileStore {
     @Override
     public boolean remove(String teamId, String id) throws SQLException {
         try (var c = db.getConnection();
-                var s = c.prepareStatement("DELETE FROM clever_llm_file WHERE team_id=? AND id=?")) {
-            s.setString(1, teamId);
-            s.setString(2, id);
-            return s.executeUpdate() == 1;
+                var output = c.prepareStatement(
+                        "UPDATE clever_llm_file SET output_deleted=TRUE WHERE team_id=? AND id=? AND source_job_id IS NOT NULL AND output_deleted=FALSE");
+                var upload = c.prepareStatement(
+                        "DELETE FROM clever_llm_file WHERE team_id=? AND id=? AND source_job_id IS NULL")) {
+            // Retain the generated file's identity so later polls cannot resurrect a deleted output.
+            output.setString(1, teamId);
+            output.setString(2, id);
+            if (output.executeUpdate() == 1) return true;
+            upload.setString(1, teamId);
+            upload.setString(2, id);
+            return upload.executeUpdate() == 1;
         }
     }
 }

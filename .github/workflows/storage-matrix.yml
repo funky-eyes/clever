@@ -79,7 +79,7 @@ jobs:
       - name: Run real PostgreSQL and MySQL acceptance tests
         run: |
           mvn -B -ntp -pl core -am \
-            -Dtest=JdbcCrossDatabaseIntegrationTest,JdbcServerAssociationDeltaCrossDatabaseTest,VersionedDeleteCrossDatabaseTest,WorkloadVersionedIssueCrossDatabaseTest,JdbcCredentialFenceCrossDatabaseTest,LlmRegistryContractTest#postgres+mysql,LlmCallerAccessContractTest#postgres+mysql,LlmUsageContractTest#postgres+mysql,LlmQuotaContractTest#postgres+mysql,LlmConditionalQuotaContractTest#postgres+mysql,LlmFileStoreContractTest#postgres+mysql,JdbcLoginProtectionCrossDatabaseTest,JdbcPasswordResetCrossDatabaseTest,JdbcSessionTokenCrossDatabaseTest,JdbcTaskOutboxCrossDatabaseTest,JdbcDirectMrtrCrossDatabaseTest,JdbcDirectMrtrRealUpgradeCrossDatabaseTest \
+            -Dtest=JdbcCrossDatabaseIntegrationTest,JdbcServerAssociationDeltaCrossDatabaseTest,VersionedDeleteCrossDatabaseTest,WorkloadVersionedIssueCrossDatabaseTest,JdbcCredentialFenceCrossDatabaseTest,LlmRegistryContractTest#postgres+mysql,LlmCallerAccessContractTest#postgres+mysql,LlmUsageContractTest#postgres+mysql,LlmQuotaContractTest#postgres+mysql,LlmConditionalQuotaContractTest#postgres+mysql,LlmFileStoreContractTest#postgres+mysql,LlmJobStoreContractTest#postgres+mysql,JdbcLoginProtectionCrossDatabaseTest,JdbcPasswordResetCrossDatabaseTest,JdbcSessionTokenCrossDatabaseTest,JdbcTaskOutboxCrossDatabaseTest,JdbcDirectMrtrCrossDatabaseTest,JdbcDirectMrtrRealUpgradeCrossDatabaseTest \
             -Dsurefire.failIfNoSpecifiedTests=false \
             test
 
@@ -213,6 +213,16 @@ jobs:
           docker exec "${{ job.services.postgres.id }}" createdb -U clever clever_files_acceptance
           trap 'docker exec "${{ job.services.postgres.id }}" dropdb -U clever clever_files_acceptance' EXIT
           "$CLEVER_SMOKE_PYTHON" scripts/smoke_llm_files.py core/target/clever-core-*.jar postgres
+
+      - name: Verify batch and fine-tuning jobs across two replicas
+        env:
+          CLEVER_TEST_POSTGRES_URL: jdbc:postgresql://127.0.0.1:5432/clever_jobs_acceptance
+        run: |
+          set -euo pipefail
+          docker exec "${{ job.services.postgres.id }}" createdb -U clever clever_jobs_acceptance
+          trap 'docker exec "${{ job.services.postgres.id }}" dropdb -U clever clever_jobs_acceptance' EXIT
+          "$CLEVER_SMOKE_PYTHON" scripts/smoke_llm_batch_jobs.py core/target/clever-core-*.jar postgres
+          "$CLEVER_SMOKE_PYTHON" scripts/smoke_llm_fine_tuning_jobs.py core/target/clever-core-*.jar postgres
 
       - name: Exercise LLM image edits and audio uploads with the OpenAI SDK
         run: |

@@ -319,6 +319,8 @@ OpenAI 호환 공급자에 결정 모델 별칭을 등록하고 호출자에게 
 
 OpenAI 호환 공급자에 파일 별칭을 만들고 호출자에게 권한을 부여합니다. 업로드할 때 `X-Clever-Model`로 별칭을 지정하고 반환된 파일 ID로 메타데이터 조회, 다운로드 또는 삭제를 수행합니다. [파일 API](../../llm-registry.md#files)
 
+동일한 공급자의 배치 또는 미세 조정 별칭과 파일 별칭을 호출자에게 부여합니다. 데이터 세트를 업로드하고 공개 파일 ID로 작업을 만든 다음 작업 ID로 최신 상태를 조회합니다. [비동기 작업](../../llm-registry.md#batch-and-fine-tuning-jobs)
+
 임베딩 모델 별칭을 설정할 때 모델 기능을 **Embeddings**로 지정하고 호출 토큰에 해당 별칭을 부여합니다. SDK에서 `client.embeddings.create(model="search-embedding", input=["문서 1", "문서 2"])`를 호출합니다. 사용량은 토큰, 별칭, 실제 사용한 공급자별로 집계합니다. [Embeddings API](../../llm-registry.md#embeddings)
 
 모델 기능을 **Rerank**로 설정하고 호환되는 `/rerank` 엔드포인트를 제공하는 공급자를 선택한 다음 호출 토큰에 별칭을 부여합니다. 쿼리, 텍스트 문서 목록 및 선택 사항인 `top_n`을 보냅니다. 결과는 원본 문서의 인덱스로 표시됩니다. [Rerank API](../../llm-registry.md#rerank)

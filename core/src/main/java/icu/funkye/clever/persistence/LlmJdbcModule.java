@@ -2,10 +2,12 @@ package icu.funkye.clever.persistence;
 
 import icu.funkye.clever.llm.LlmCallerStore;
 import icu.funkye.clever.llm.LlmFileStore;
+import icu.funkye.clever.llm.LlmJobStore;
 import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmUsageStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmFileStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmJobStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
@@ -26,6 +28,7 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
         var registry = new JdbcLlmRegistry(context.dataSource(), context.secretCipher());
         stores.add(LlmRegistry.class, registry);
         stores.add(LlmFileStore.class, new JdbcLlmFileStore(context.dataSource()));
+        stores.add(LlmJobStore.class, new JdbcLlmJobStore(context.dataSource()));
         stores.add(LlmQuotaStore.class, new JdbcLlmQuotaStore(context.dataSource()));
         stores.add(LlmCallerStore.class, registry);
         stores.add(LlmUsageStore.class, new JdbcLlmUsageStore(context.dataSource()));
@@ -119,7 +122,45 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                                         : "ALTER TABLE clever_llm_model ALTER COLUMN capability SET DATA TYPE VARCHAR(24)");
                     }
                 }),
-                new JdbcMigration(22, "Provider-backed LLM file ownership", LlmJdbcModule::createFiles));
+                new JdbcMigration(22, "Provider-backed LLM file ownership", LlmJdbcModule::createFiles),
+                new JdbcMigration(23, "Provider-backed LLM job ownership and usage", LlmJdbcModule::createJobs));
+    }
+
+    private static void createJobs(Connection connection) throws SQLException {
+        try (var statement = connection.createStatement()) {
+            statement.executeUpdate(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_job (
+                      id VARCHAR(64) PRIMARY KEY, kind VARCHAR(24) NOT NULL, team_id VARCHAR(36) NOT NULL,
+                      caller_id VARCHAR(64) NOT NULL, alias_name VARCHAR(128) NOT NULL, model_id VARCHAR(36) NOT NULL,
+                      provider_id VARCHAR(36) NOT NULL, provider_version BIGINT NOT NULL, provider_model VARCHAR(255) NOT NULL,
+                      upstream_id VARCHAR(255) NOT NULL, upstream_id_hash CHAR(64) NOT NULL, created_at BIGINT NOT NULL,
+                      revision BIGINT NOT NULL, public_snapshot TEXT NOT NULL, job_status VARCHAR(32) NOT NULL,
+                      terminal BOOLEAN NOT NULL, input_tokens BIGINT, output_tokens BIGINT, trained_tokens BIGINT,
+                      trained_model VARCHAR(512),
+                      UNIQUE(provider_id,kind,upstream_id_hash),
+                      FOREIGN KEY(team_id) REFERENCES clever_llm_scope(id) ON DELETE CASCADE)
+                    """);
+            statement.executeUpdate(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_job_input (
+                      job_id VARCHAR(64) NOT NULL, field_name VARCHAR(32) NOT NULL, public_id VARCHAR(64) NOT NULL,
+                      upstream_id VARCHAR(255) NOT NULL, alias_name VARCHAR(128) NOT NULL, model_id VARCHAR(36) NOT NULL,
+                      PRIMARY KEY(job_id,field_name),
+                      FOREIGN KEY(job_id) REFERENCES clever_llm_job(id) ON DELETE CASCADE)
+                    """);
+            statement.executeUpdate(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_job_event (
+                      job_id VARCHAR(64) NOT NULL, public_id VARCHAR(96) NOT NULL, native_id VARCHAR(255) NOT NULL,
+                      PRIMARY KEY(job_id,public_id), FOREIGN KEY(job_id) REFERENCES clever_llm_job(id) ON DELETE CASCADE)
+                    """);
+        }
+        JdbcSchemaMigrator.ensureIndex(
+                connection, "idx_llm_job_page", "clever_llm_job", false, "team_id", "kind", "created_at", "id");
+        JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_file", "source_job_id", "VARCHAR(64)");
+        JdbcSchemaMigrator.ensureColumn(
+                connection, "clever_llm_file", "output_deleted", "BOOLEAN DEFAULT FALSE NOT NULL");
     }
 
     private static void createFiles(Connection connection) throws SQLException {

@@ -883,6 +883,29 @@ client.files.delete(uploaded.id)
 
 Use `GET /v1/files/{id}` for current provider metadata. List pages use stored upload metadata and accept `after`, `limit`, `order` and `purpose`. Files with a recorded expiry disappear from the list when they expire. File IDs work across replicas sharing the registry. Callers within the same tenant need the current alias grant. Updating the owning provider increments its version and invalidates existing handles, including after credential rotation. Delete files before rotating a provider if you need Clever to remove their upstream content. Uploads, including multipart overhead, are bounded by `CLEVER_MAX_REQUEST_BYTES`. Downloads are bounded by `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES` and the recorded file size. If the provider accepts an upload and Clever cannot persist the ownership record, the provider may retain a file without a public handle. Check the provider inventory before retrying an upload with an uncertain outcome.
 
+## Batch and fine-tuning jobs
+
+Create a `batch` or `fine_tuning` model alias on an OpenAI-compatible provider and set its provider model to the model that will perform the work. Grant the caller both the job alias and a `files` alias on the same provider. Upload each input file under that Files alias. Use purpose `batch` for batch input and `fine-tune` for training and validation datasets.
+
+```python
+batch = client.batches.create(input_file_id=batch_file.id,
+                              endpoint="/v1/chat/completions", completion_window="24h",
+                              extra_headers={"X-Clever-Model": "nightly-batch"})
+batch = client.batches.retrieve(batch.id)
+if batch.output_file_id:
+    result_bytes = client.files.content(batch.output_file_id).read()
+
+job = client.fine_tuning.jobs.create(model="support-supervised", training_file=train_file.id)
+for event in client.fine_tuning.jobs.list_events(fine_tuning_job_id=job.id, limit=20):
+    print(event.created_at, event.level, event.message)
+```
+
+Each UTF-8 JSONL file can contain up to 1,000 records and 1 MiB. Batch supports text Chat Completions and text Embeddings. Each row needs a unique `custom_id`, method `POST`, the selected endpoint in `url`, and the alias's configured **provider model** in `body.model`. The gateway checks every row against that target before submitting the file. Streaming, tools and remote media inputs are unsupported. The batch selector is optional for a caller with exactly one eligible batch alias. Fine-tuning supports supervised text chat. Each example ends with an assistant message. Optional validation files follow the same rules. Job-scoped event IDs and pagination cursors are stable across replicas sharing the database. Events expose levels, times, recognized lifecycle messages and numeric training metrics.
+
+The two collections are `/v1/batches` and `/v1/fine_tuning/jobs`. Create with `POST`, list with `GET`, retrieve with `GET /{id}`, and cancel with `POST /{id}/cancel`. Use `GET /{id}/events` on the fine-tuning collection. List pages accept `limit` from 1 through 100 and a public `after` cursor. The job list shows the last observed state. Retrieve a running job for a fresh provider observation. A terminal observation is stored once across replicas. The caller needs the original job and input file alias grants in the owning team, including for cached terminal reads. The public job stays bound to the original provider revision and provider model. A provider change invalidates the handle. Complete or cancel active jobs before rotating that provider. After an uncertain create, reconcile with the provider before submitting again.
+
+The job ledger (`clever_llm_job`) attributes the work to its creating credential, team, alias and provider. Terminal batch input/output tokens and fine-tuning trained tokens come from the provider. Missing values remain unknown. Repeated polls and cancellations preserve the first terminal accounting record. Use the provider invoice for monetary charges. Synchronous inference pricing, quota admission and spend reports do not cover these asynchronous jobs. Authorize their dedicated aliases accordingly. Fine-tuning success returns a job-scoped model handle. To serve that model, an operator registers the ledger's private `trained_model` on the owning provider as a separate inference alias and grants it to callers. Generated result files have public Files handles. When the provider has already removed a newly reported artifact, the terminal state and usage remain available with that artifact omitted. Listing, reading and deleting them require the original job and input file grants.
+
 ## Console acceptance
 
 On a disposable PostgreSQL database, set `CLEVER_TEST_POSTGRES_URL`, `CLEVER_TEST_POSTGRES_USER` and `CLEVER_TEST_POSTGRES_PASSWORD`. Use the shaded JVM JAR containing the compiled console, GraalVM JDK 25, Node.js, the OpenAI Python SDK, and Playwright with Chromium installed. From a clean package build, run the following command.

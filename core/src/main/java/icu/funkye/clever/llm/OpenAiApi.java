@@ -99,6 +99,22 @@ public final class OpenAiApi {
     }
 
     public void register(Router router, LlmFileStore fileStore) {
+        register(router, fileStore, null);
+    }
+
+    public void register(Router router, LlmFileStore fileStore, LlmJobStore jobStore) {
+        if (fileStore != null && jobStore != null) {
+            for (var capability : java.util.List.of(LlmRegistry.Capability.BATCH, LlmRegistry.Capability.FINE_TUNING)) {
+                var jobs = adapter.jobs(callers, fileStore, jobStore, capability);
+                String path = "/v1/" + jobs.path();
+                router.post(path, correlated(guarded(jobs::create)));
+                router.get(path, correlated(guarded(jobs::list)));
+                router.get(path + "/{id}", correlated(guarded(jobs::get)));
+                router.post(path + "/{id}/cancel", correlated(guarded(jobs::cancel)));
+                if (capability == LlmRegistry.Capability.FINE_TUNING)
+                    router.get(path + "/{id}/events", correlated(guarded(jobs::events)));
+            }
+        }
         if (fileStore != null) {
             var files = adapter.files(callers, fileStore, maxUploadBytes);
             router.post("/v1/files", correlated(guarded(files::upload)));
@@ -231,7 +247,8 @@ public final class OpenAiApi {
                     case AUDIO_TRANSCRIPTION, AUDIO_TRANSLATION, IMAGE_EDITING -> null;
                     case RESPONSES, RESPONSES_BRIDGE, RESPONSES_STATE -> responses.body();
                     case COMPLETIONS -> completions.body();
-                    case FILES -> throw new IllegalStateException("Files use a dedicated route");
+                    case FILES, BATCH, FINE_TUNING ->
+                        throw new IllegalStateException("Capability uses a dedicated route");
                 };
         String alias =
                 switch (capability) {
@@ -891,7 +908,7 @@ public final class OpenAiApi {
             case CHAT, CHAT_AUDIO_INPUT, CHAT_AUDIO_OUTPUT -> LlmRoutingSignal.Kind.CHAT;
             case EMBEDDINGS -> LlmRoutingSignal.Kind.EMBEDDINGS;
             case COMPLETIONS -> LlmRoutingSignal.Kind.COMPLETIONS;
-            case FILES -> throw new IllegalStateException("Files use a dedicated route");
+            case FILES, BATCH, FINE_TUNING -> throw new IllegalStateException("Capability uses a dedicated route");
             case DECISIONS -> LlmRoutingSignal.Kind.DECISIONS;
             case RERANK -> LlmRoutingSignal.Kind.RERANK;
             case SPEECH -> LlmRoutingSignal.Kind.SPEECH;
