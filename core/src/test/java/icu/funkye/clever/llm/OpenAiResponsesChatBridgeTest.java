@@ -224,6 +224,60 @@ class OpenAiResponsesChatBridgeTest {
     }
 
     @Test
+    void projectsProviderReasoningInBufferedAndStreamingResponses() {
+        var request = OpenAiResponses.request(
+                bytes("""
+                {"model":"bridge","input":"Question"}
+                """));
+        var completion = OpenAiChatJson.object(
+                bytes(
+                        """
+                {"object":"chat.completion","id":"private","model":"vendor","created":1,
+                 "choices":[{"index":0,"message":{"role":"assistant","content":"Answer",
+                    "reasoning_content":"First, then second."},"finish_reason":"stop"}],
+                 "usage":{"prompt_tokens":5,"completion_tokens":4,"total_tokens":9,
+                          "completion_tokens_details":{"reasoning_tokens":3}}}
+                """));
+        var validated = OpenAiChatJson.response(completion, "bridge", OpenAiTools.Selection.NONE);
+        var buffered =
+                OpenAiResponsesChatBridge.response(validated, "bridge", request).body();
+        assertThat(buffered.at("/output/0/type").textValue()).isEqualTo("reasoning");
+        assertThat(buffered.at("/output/0/content/0/text").textValue()).isEqualTo("First, then second.");
+        assertThat(buffered.at("/output/1/content/0/text").textValue()).isEqualTo("Answer");
+
+        var events = new OpenAiResponseEvents("bridge", request, null);
+        var bridge = new OpenAiResponsesChatEvents("bridge", OpenAiTools.Selection.NONE, events, null, 4096, false);
+        var frames = new ArrayList<JsonNode>();
+        String template =
+                """
+                {"object":"chat.completion.chunk","id":"private","created":1,"model":"vendor",
+                 "choices":[{"index":0,"delta":%s,"finish_reason":%s}]%s}
+                """;
+        var packets = List.of(
+                template.formatted("{\"reasoning_content\":\"First, \"}", "null", ""),
+                template.formatted(
+                        "{\"reasoning_content\":\"then second.\",\"content\":\"Answer\"}",
+                        "\"stop\"",
+                        ",\"usage\":" + completion.path("usage")),
+                "[DONE]");
+        for (String packet : packets) {
+            for (byte[] frame = bridge.project(bytes(packet)); frame != null; frame = bridge.pending())
+                frames.add(event(frame));
+        }
+        assertThat(frames.stream()
+                        .filter(frame -> "response.reasoning_text.delta"
+                                .equals(frame.path("type").textValue()))
+                        .map(frame -> frame.path("delta").textValue()))
+                .containsExactly("First, ", "then second.");
+        var streamed = frames.getLast().path("response");
+        assertThat(streamed.at("/output/0/content")).isEqualTo(buffered.at("/output/0/content"));
+        assertThat(streamed.at("/output/1/content")).isEqualTo(buffered.at("/output/1/content"));
+        assertThat(streamed.path("usage").toString())
+                .isEqualTo(buffered.path("usage").toString());
+        assertThat(events.counts.total()).isEqualTo(9);
+    }
+
+    @Test
     void translatesLiteDeclarationsAndReplayOverRealJsonAndSse() throws Exception {
         String body =
                 """

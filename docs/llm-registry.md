@@ -723,6 +723,8 @@ The stream emits Responses events as Chat chunks arrive. It completes only after
 
 Select **Responses API with automatic provider routing** (`responses_auto`) to combine native and translated targets in a stateless alias. Ordinary requests use native Responses on OpenAI-compatible targets and bridge through Chat on Anthropic, Azure OpenAI, Bedrock and Vertex. Requests using client-executed tool extensions use the bridge. A request requiring native reasoning history or effort can use a native target, while an incompatible translated target is removed before dispatch. Retries select the protocol for the target actually attempted. User messages may include `input_image` with a Base64 JPEG, PNG, WebP or GIF data URL, within the ordinary request size limit. Native Responses receives the image part. The Chat bridge converts it to an image block before applying the target adapter's media support. Image-bearing Responses skip Headroom. [AISIX Responses routing](https://docs.api7.ai/ai-gateway/endpoints/responses-api#provider-behavior)
 
+Chat adapters that report `reasoning_content` return it as a bounded `reasoning` item, with matching SSE events. Any provider-reported reasoning token count remains a breakdown of output tokens.
+
 Run `python3 scripts/smoke_llm_responses_bridge.py --jar <shaded-jar>` to verify both adapters through two JVMs and the console. Use the same disposable PostgreSQL variables as the native probe. The script also uses Node.js with Playwright and Chromium. Set `CLEVER_PLAYWRIGHT_MODULE` or `CLEVER_CHROMIUM_EXECUTABLE` if using an existing installation.
 
 ### Azure OpenAI provider

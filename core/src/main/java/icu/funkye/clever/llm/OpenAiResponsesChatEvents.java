@@ -101,6 +101,7 @@ final class OpenAiResponsesChatEvents {
         var choice = chunk.path("choices").path(0);
         var delta = choice.path("delta");
         if (attempt != null && !delta.isMissingNode()) attempt.observedChat(delta);
+        text("reasoning_text", delta.path("reasoning_content"));
         text("output_text", delta.path("content"));
         text("refusal", delta.path("refusal"));
         for (var call : delta.path("tool_calls")) {
@@ -122,18 +123,21 @@ final class OpenAiResponsesChatEvents {
         if (!value.isTextual() || value.textValue().isEmpty()) return;
         if (!type.equals(textType)) {
             closeText("completed");
-            text = add(message());
+            text = add("reasoning_text".equals(type) ? reasoning() : message());
             textType = type;
             event("response.content_part.added", text).put("content_index", 0).set("part", part(type, ""));
         }
-        append(text, value.textValue(), charLimit);
+        append(
+                text,
+                value.textValue(),
+                "reasoning_text".equals(type) ? OpenAiResponses.MAX_REASONING_CHARS : charLimit);
         event("response." + type + ".delta", text).put("content_index", 0).set("delta", value);
     }
 
     private void closeText(String status) {
         if (text == null) return;
         String value = text.value().toString();
-        String key = "output_text".equals(textType) ? "text" : "refusal";
+        String key = "refusal".equals(textType) ? "refusal" : "text";
         event("response." + textType + ".done", text).put("content_index", 0).put(key, value);
         var part = part(textType, value);
         event("response.content_part.done", text).put("content_index", 0).set("part", part);

@@ -114,6 +114,12 @@ final class OpenAiResponsesChatBridge {
         var output = (ArrayNode) body.get("output");
         String finish = choice.path("finish_reason").textValue();
         String status = status(finish);
+        var reasoningText = message.path("reasoning_content");
+        if (reasoningText.isTextual() && !reasoningText.textValue().isEmpty()) {
+            var item = reasoning().put("status", status);
+            item.withArrayProperty("content").add(part("reasoning_text", reasoningText.textValue()));
+            output.add(item);
+        }
         var parts = JSON.createArrayNode();
         if (message.path("content").isTextual()
                 && !message.path("content").textValue().isEmpty())
@@ -183,10 +189,23 @@ final class OpenAiResponsesChatBridge {
         return message;
     }
 
+    static ObjectNode reasoning() {
+        var item = JSON.createObjectNode()
+                .put("id", id("rs_"))
+                .put("type", "reasoning")
+                .put("status", "in_progress");
+        item.putArray("summary");
+        item.putArray("content");
+        return item;
+    }
+
     static ObjectNode part(String type, String text) {
         var part = JSON.createObjectNode().put("type", type);
-        if ("output_text".equals(type)) part.put("text", text).putArray("annotations");
-        else part.put("refusal", text);
+        if ("refusal".equals(type)) part.put("refusal", text);
+        else {
+            part.put("text", text);
+            if ("output_text".equals(type)) part.putArray("annotations");
+        }
         return part;
     }
 
