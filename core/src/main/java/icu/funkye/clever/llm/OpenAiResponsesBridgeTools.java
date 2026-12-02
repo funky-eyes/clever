@@ -35,11 +35,20 @@ final class OpenAiResponsesBridgeTools {
     private final Map<String, Tool> tools;
     private final JsonNode originalTools;
     private final JsonNode originalChoice;
+    private final JsonNode nativeInput;
+    private final boolean nativeWire;
 
-    private OpenAiResponsesBridgeTools(Map<String, Tool> tools, JsonNode originalTools, JsonNode originalChoice) {
+    private OpenAiResponsesBridgeTools(
+            Map<String, Tool> tools,
+            JsonNode originalTools,
+            JsonNode originalChoice,
+            JsonNode nativeInput,
+            boolean nativeWire) {
         this.tools = Map.copyOf(tools);
         this.originalTools = originalTools;
         this.originalChoice = originalChoice;
+        this.nativeInput = nativeInput;
+        this.nativeWire = nativeWire;
     }
 
     static OpenAiResponsesBridgeTools normalize(ObjectNode body) {
@@ -96,7 +105,121 @@ final class OpenAiResponsesBridgeTools {
                 body.putObject("tool_choice").put("type", "function").put("name", selected);
             }
         }
-        return new OpenAiResponsesBridgeTools(active, definitions, choice);
+        var nativeInput = nativeSubset(input, definitions, choice, active) ? input : null;
+        return new OpenAiResponsesBridgeTools(active, definitions, choice, nativeInput, false);
+    }
+
+    private static boolean nativeSubset(
+            JsonNode input, JsonNode definitions, JsonNode choice, Map<String, Tool> active) {
+        if (!input.isArray()
+                || active.values().stream().anyMatch(tool -> tool.kind() == Kind.SEARCH || tool.deferred()))
+            return false;
+        if (choice != null && choice.isObject()) {
+            String kind = choice.path("type").stringValue("");
+            if (!Set.of("function", "custom").contains(kind)) return false;
+            var selected = active.get(callable(choice));
+            if (selected == null || selected.kind() != ("custom".equals(kind) ? Kind.CUSTOM : Kind.FUNCTION))
+                return false;
+        }
+        int count = definitions == null ? 0 : nativeDeclarations(definitions);
+        if (count < 0) return false;
+        boolean additional = false;
+        for (var item : input) {
+            switch (item.path("type").stringValue("message")) {
+                case "additional_tools" -> {
+                    int next = nativeDeclarations(item.path("tools"));
+                    if (next < 0) return false;
+                    count += next;
+                    additional |= next > 0;
+                }
+                case "custom_tool_call", "custom_tool_call_output" -> {
+                    if (item.has("status")
+                            || OpenAiResponses.matches(item.path("type"), "custom_tool_call_output")
+                                    && !item.path("output").isTextual()) return false;
+                }
+                case "message" -> {
+                    // Native Lite reuses the validated input. Media can require a target-specific projection.
+                    for (var part : item.path("content"))
+                        if (!Set.of("input_text", "output_text", "refusal")
+                                .contains(part.path("type").stringValue(""))) return false;
+                }
+                case "function_call", "function_call_output", "reasoning" -> {}
+                default -> {
+                    return false;
+                }
+            }
+        }
+        return additional && count == active.size();
+    }
+
+    private static int nativeDeclarations(JsonNode declarations) {
+        int count = 0;
+        for (var tool : declarations) {
+            if (OpenAiResponses.matches(tool.path("type"), "namespace")) {
+                int nested = nativeDeclarations(tool.path("tools"));
+                if (nested < 0) return -1;
+                count += nested;
+            } else {
+                var format = tool.path("format");
+                if (OpenAiResponses.matches(format.path("type"), "grammar")
+                        && !Set.of("lark", "regex")
+                                .contains(format.path("syntax").stringValue(""))) return -1;
+                count++;
+            }
+        }
+        return count;
+    }
+
+    boolean canUseNative() {
+        return nativeInput != null;
+    }
+
+    boolean nativeWire() {
+        return nativeWire;
+    }
+
+    OpenAiResponses.Request nativeRequest(OpenAiResponses.Request request) {
+        if (!canUseNative()) throw invalidInput();
+        var body = JSON.createObjectNode().setAll(request.body());
+        body.set("input", nativeInput);
+        restore(body, "tools", originalTools);
+        restore(body, "tool_choice", originalChoice);
+        return new OpenAiResponses.Request(
+                body,
+                request.stream(),
+                request.tools(),
+                new OpenAiResponsesBridgeTools(tools, originalTools, originalChoice, nativeInput, true),
+                request.media(),
+                request.originalEffort());
+    }
+
+    private static void restore(ObjectNode body, String key, JsonNode value) {
+        if (value == null) body.remove(key);
+        else body.set(key, value);
+    }
+
+    Tool nativeTool(JsonNode item, OpenAiResponses.Selection selection) {
+        var name = item.path("name");
+        var namespace = item.path("namespace");
+        var async = item.path("async");
+        var caller = item.path("caller");
+        if (!OpenAiResponses.name(name)
+                || !absent(namespace) && !OpenAiResponses.name(namespace)
+                || !async.isMissingNode() && (!async.isBoolean() || async.booleanValue())
+                || !absent(caller)
+                        && (!fields(caller, Set.of("type")) || !OpenAiResponses.matches(caller.path("type"), "direct")))
+            throw Failure.provider();
+        String scope = namespace.stringValue(null);
+        String wireName = scope == null ? name.textValue() : scope + "__" + name.textValue();
+        var declared = tools.get(wireName);
+        if (declared == null
+                || !selection.names().contains(wireName)
+                || !name.textValue().equals(declared.name())
+                || !java.util.Objects.equals(scope, declared.namespace())
+                || declared.kind()
+                        != (OpenAiResponses.matches(item.path("type"), "function_call") ? Kind.FUNCTION : Kind.CUSTOM))
+            throw Failure.provider();
+        return declared;
     }
 
     private static boolean hasExtensions(JsonNode definitions, JsonNode choice, JsonNode input) {

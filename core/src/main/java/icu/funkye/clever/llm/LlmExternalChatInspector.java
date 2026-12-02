@@ -1,5 +1,6 @@
 package icu.funkye.clever.llm;
 
+import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.routing.JsonContentType;
 import icu.funkye.clever.routing.RequestAbortSignal;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
@@ -26,16 +27,18 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 
 import static icu.funkye.clever.llm.LlmChatGuardrails.Action;
 import static icu.funkye.clever.llm.LlmChatGuardrails.Direction;
 import static icu.funkye.clever.llm.LlmChatGuardrails.Mode;
 
-/** Bounded Presidio Analyzer HTTP client for already-projected Chat text. */
+/** Bounded external inspection of already-projected inference text. */
 public final class LlmExternalChatInspector {
     static final int MAX_IN_FLIGHT = 16;
     static final int MAX_TEXT_FIELDS = 16;
@@ -43,6 +46,8 @@ public final class LlmExternalChatInspector {
     private static final int MAX_RESPONSE_BYTES = 64 * 1024;
     private static final int MAX_SPANS = 128;
     private static final int MAX_ENTITIES = 32;
+    private static final String MODERATION_ENDPOINT = "https://api.openai.com/v1/moderations";
+    private static final String MODERATION_MODEL = "omni-moderation-latest";
     private static final Pattern LANGUAGE = Pattern.compile("[a-z]{2}");
     private static final Pattern ENTITY = Pattern.compile("[A-Z][A-Z0-9_]{0,63}");
     private static final Pattern BEARER = Pattern.compile("[A-Za-z0-9._~+/-]++=*+");
@@ -51,8 +56,16 @@ public final class LlmExternalChatInspector {
             .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
             .with(StreamReadFeature.STRICT_DUPLICATE_DETECTION);
-    private static final Set<String> FIELDS =
+    private static final Set<String> PRESIDIO_FIELDS =
             Set.of("endpoint", "direction", "mode", "action", "language", "entities", "timeout_ms");
+
+    private static final Set<String> MODERATION_FIELDS =
+            Set.of("backend", "direction", "mode", "action", "timeout_ms", "fail_open");
+
+    public enum Backend {
+        PRESIDIO,
+        OPENAI_MODERATION
+    }
 
     public record Config(
             String endpoint,
@@ -61,35 +74,77 @@ public final class LlmExternalChatInspector {
             Action action,
             String language,
             List<String> entities,
-            int timeoutMs) {
+            int timeoutMs,
+            Backend backend,
+            boolean failOpen) {
+        public Config(
+                String endpoint,
+                Direction direction,
+                Mode mode,
+                Action action,
+                String language,
+                List<String> entities,
+                int timeoutMs) {
+            this(endpoint, direction, mode, action, language, entities, timeoutMs, Backend.PRESIDIO, false);
+        }
+
         public Config {
-            validateEndpoint(endpoint);
             if (direction == null
                     || mode == null
                     || action == null
-                    || language == null
-                    || !LANGUAGE.matcher(language).matches()
-                    || entities == null
-                    || entities.isEmpty()
-                    || entities.size() > MAX_ENTITIES
+                    || backend == null
                     || timeoutMs < 50
                     || timeoutMs > 2000) throw invalidConfig();
-            var unique = new HashSet<String>();
-            for (var entity : entities) {
-                if (entity == null || !ENTITY.matcher(entity).matches() || !unique.add(entity)) throw invalidConfig();
+            if (backend == Backend.OPENAI_MODERATION) {
+                if (!MODERATION_ENDPOINT.equals(endpoint)
+                        || direction != Direction.INPUT
+                        || action != Action.BLOCK
+                        || language != null
+                        || !List.of().equals(entities)) throw invalidConfig();
+            } else {
+                validateEndpoint(endpoint);
+                if (failOpen
+                        || language == null
+                        || !LANGUAGE.matcher(language).matches()
+                        || entities == null
+                        || entities.isEmpty()
+                        || entities.size() > MAX_ENTITIES) throw invalidConfig();
+                var unique = new HashSet<String>();
+                for (var entity : entities) {
+                    if (entity == null || !ENTITY.matcher(entity).matches() || !unique.add(entity))
+                        throw invalidConfig();
+                }
             }
             entities = List.copyOf(entities);
         }
 
+        public boolean requiresCredential() {
+            return backend == Backend.OPENAI_MODERATION;
+        }
+
         public static Config parse(JsonNode input) {
-            if (input == null || !input.isObject() || !input.propertyNames().equals(FIELDS)) throw invalidConfig();
-            var entities = input.path("entities");
+            if (input == null || !input.isObject()) throw invalidConfig();
             var timeout = input.path("timeout_ms");
-            if (!entities.isArray()
-                    || entities.isEmpty()
-                    || entities.size() > MAX_ENTITIES
-                    || !timeout.isIntegralNumber()
-                    || !timeout.canConvertToInt()) throw invalidConfig();
+            if (!timeout.isIntegralNumber() || !timeout.canConvertToInt()) throw invalidConfig();
+            if (input.has("backend")) {
+                if (!"openai_moderation".equals(string(input, "backend"))
+                        || !MODERATION_FIELDS.containsAll(input.propertyNames())) throw invalidConfig();
+                var failOpen = input.get("fail_open");
+                if (failOpen != null && !failOpen.isBoolean()) throw invalidConfig();
+                return new Config(
+                        MODERATION_ENDPOINT,
+                        wireValue(input, "direction", Direction.values()),
+                        wireValue(input, "mode", Mode.values()),
+                        wireValue(input, "action", Action.values()),
+                        null,
+                        List.of(),
+                        timeout.intValue(),
+                        Backend.OPENAI_MODERATION,
+                        failOpen != null && failOpen.booleanValue());
+            }
+            if (!input.propertyNames().equals(PRESIDIO_FIELDS)) throw invalidConfig();
+            var entities = input.path("entities");
+            if (!entities.isArray() || entities.isEmpty() || entities.size() > MAX_ENTITIES) throw invalidConfig();
             var names = new ArrayList<String>(entities.size());
             for (var entity : entities) {
                 if (!entity.isString()) throw invalidConfig();
@@ -108,12 +163,13 @@ public final class LlmExternalChatInspector {
         public ObjectNode toJson() {
             var node = OpenAiChatJson.JSON
                     .createObjectNode()
-                    .put("endpoint", endpoint)
                     .put("direction", wire(direction))
                     .put("mode", wire(mode))
                     .put("action", wire(action))
-                    .put("language", language)
                     .put("timeout_ms", timeoutMs);
+            if (backend == Backend.OPENAI_MODERATION)
+                return node.put("backend", wire(backend)).put("fail_open", failOpen);
+            node.put("endpoint", endpoint).put("language", language);
             var array = node.putArray("entities");
             entities.forEach(array::add);
             return node;
@@ -132,10 +188,24 @@ public final class LlmExternalChatInspector {
     private final Semaphore inFlight = new Semaphore(MAX_IN_FLIGHT);
     private final ApacheLlmTransport http;
     private final UpstreamTargetPolicy targets;
+    private final String moderationEndpoint;
 
     public LlmExternalChatInspector(ApacheLlmTransport http, UpstreamTargetPolicy targets) {
+        this(http, targets, URI.create(MODERATION_ENDPOINT));
+    }
+
+    // Package-local test injection. Management policy cannot set an endpoint for this backend.
+    LlmExternalChatInspector(ApacheLlmTransport http, UpstreamTargetPolicy targets, URI moderationEndpoint) {
         this.http = Objects.requireNonNull(http);
         this.targets = Objects.requireNonNull(targets);
+        if (!MODERATION_ENDPOINT.equals(moderationEndpoint.toString())
+                && !("http".equals(moderationEndpoint.getScheme())
+                        && "127.0.0.1".equals(moderationEndpoint.getHost())
+                        && moderationEndpoint.getUserInfo() == null
+                        && moderationEndpoint.getRawQuery() == null
+                        && moderationEndpoint.getRawFragment() == null
+                        && "/v1/moderations".equals(moderationEndpoint.getRawPath()))) throw invalidConfig();
+        this.moderationEndpoint = moderationEndpoint.toString();
     }
 
     public static void validateCredential(String credential) {
@@ -155,7 +225,7 @@ public final class LlmExternalChatInspector {
         long now = System.nanoTime();
         long budget = Math.min(deadline - now, TimeUnit.MILLISECONDS.toNanos(config.timeoutMs()));
         if (budget <= 0 || abort.isAborted() || !inFlight.tryAcquire()) throw new Unavailable();
-        var phase = new InspectionPhase(now + budget, abort, new CompletableFuture<>());
+        var phase = new InspectionPhase(now + budget, abort, new CompletableFuture<>(), new AtomicBoolean());
         var task = new FutureTask<>(() -> inspectFields(config, credential, texts, phase, check));
         try {
             Thread.startVirtualThread(() -> {
@@ -186,9 +256,12 @@ public final class LlmExternalChatInspector {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new Unavailable();
+        } catch (ExecutionException failure) {
+            if (failure.getCause() instanceof AuthorizationCheckFailed denied) throw denied.response;
+            throw new Unavailable(phase.authorizedModeration().get());
         } catch (Exception failure) {
             // Policy, DNS, authorization and transport errors may contain operator values.
-            throw new Unavailable();
+            throw new Unavailable(phase.authorizedModeration().get());
         } finally {
             cancel.run();
         }
@@ -200,6 +273,10 @@ public final class LlmExternalChatInspector {
         phase.remaining();
         validateCredential(credential);
         validateTexts(texts);
+        if (config.backend() == Backend.OPENAI_MODERATION) {
+            if (credential == null) throw new Unavailable();
+            return moderate(credential, texts, phase, check);
+        }
         var results = new ArrayList<BitSet>(texts.size());
         for (var text : texts) {
             phase.remaining();
@@ -225,7 +302,70 @@ public final class LlmExternalChatInspector {
         return results;
     }
 
-    private record InspectionPhase(long deadline, RequestAbortSignal request, CompletableFuture<Void> cancelled)
+    private List<BitSet> moderate(String credential, List<String> texts, InspectionPhase phase, BeforeDispatch check)
+            throws Exception {
+        var target = targets.validate(moderationEndpoint);
+        var payload = OpenAiChatJson.JSON.createObjectNode().put("model", MODERATION_MODEL);
+        if (texts.size() == 1) payload.put("input", texts.getFirst());
+        else texts.forEach(payload.putArray("input")::add);
+        var request = new ApacheLlmTransport.Request(
+                target,
+                Map.of("Accept", "application/json", "Authorization", "Bearer " + credential),
+                OpenAiChatJson.JSON.writeValueAsBytes(payload));
+        checkModerationAuthority(phase, check);
+        var response = http.send(request, phase.remaining(), MAX_RESPONSE_BYTES, phase);
+        checkModerationAuthority(phase, check);
+        var parsed = responseJson(response);
+        var verdicts = parsed == null ? null : parsed.get("results");
+        if (parsed == null
+                || !parsed.isObject()
+                || verdicts == null
+                || !verdicts.isArray()
+                || verdicts.size() != texts.size()) throw new Unavailable();
+        var results = new ArrayList<BitSet>(texts.size());
+        for (int i = 0; i < texts.size(); i++) {
+            var verdict = verdicts.get(i);
+            var flagged = verdict.get("flagged");
+            if (!verdict.isObject() || flagged == null || !flagged.isBoolean()) throw new Unavailable();
+            var decision = new BitSet();
+            if (flagged.booleanValue()) decision.set(0, texts.get(i).length());
+            results.add(decision);
+        }
+        return results;
+    }
+
+    private static void checkModerationAuthority(InspectionPhase phase, BeforeDispatch check) {
+        phase.authorizedModeration().set(false);
+        phase.remaining();
+        try {
+            check.run();
+        } catch (LlmCallerAccess.Denied | LlmRegistry.Conflict | OpenAiApi.Failure stale) {
+            throw new AuthorizationCheckFailed(stale);
+        } catch (AuthenticationException stale) {
+            throw new AuthorizationCheckFailed(new OpenAiApi.Failure(
+                    401, "authentication_error", "invalid_api_key", null, "A valid Clever API token is required."));
+        } catch (Exception unavailable) {
+            throw new AuthorizationCheckFailed(new OpenAiApi.Failure(
+                    503, "server_error", "service_unavailable", null, "Guardrail authorization is unavailable."));
+        }
+        phase.remaining();
+        phase.authorizedModeration().set(true);
+    }
+
+    private static final class AuthorizationCheckFailed extends RuntimeException {
+        private final RuntimeException response;
+
+        private AuthorizationCheckFailed(RuntimeException response) {
+            super(null, null, false, false);
+            this.response = response;
+        }
+    }
+
+    private record InspectionPhase(
+            long deadline,
+            RequestAbortSignal request,
+            CompletableFuture<Void> cancelled,
+            AtomicBoolean authorizedModeration)
             implements RequestAbortSignal {
         @Override
         public boolean isAborted() {
@@ -254,15 +394,18 @@ public final class LlmExternalChatInspector {
         }
     }
 
-    private static BitSet spans(ApacheLlmTransport.Response response, Config config, String text) throws Exception {
+    private static JsonNode responseJson(ApacheLlmTransport.Response response) throws Exception {
         var types = response.headers().allValues("content-type");
         if (response.statusCode() != 200 || types.size() != 1 || !JsonContentType.matches(types.getFirst()))
             throw new Unavailable();
-        JsonNode result;
         try (var reader =
                 new InputStreamReader(new ByteArrayInputStream(response.body()), StandardCharsets.UTF_8.newDecoder())) {
-            result = READER.readValue(reader);
+            return READER.readValue(reader);
         }
+    }
+
+    private static BitSet spans(ApacheLlmTransport.Response response, Config config, String text) throws Exception {
+        var result = responseJson(response);
         if (result == null || !result.isArray() || result.size() > MAX_SPANS) throw new Unavailable();
 
         // Presidio reports Python string offsets. Preserve UTF-16 surrogate pairs when applying them in Java.
@@ -334,8 +477,19 @@ public final class LlmExternalChatInspector {
     }
 
     static final class Unavailable extends RuntimeException {
+        private final boolean failOpenAllowed;
+
         Unavailable() {
+            this(false);
+        }
+
+        Unavailable(boolean failOpenAllowed) {
             super(null, null, false, false);
+            this.failOpenAllowed = failOpenAllowed;
+        }
+
+        boolean failOpenAllowed() {
+            return failOpenAllowed;
         }
     }
 }

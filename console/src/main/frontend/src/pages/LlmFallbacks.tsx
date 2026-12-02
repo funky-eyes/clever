@@ -37,6 +37,7 @@ const healthLabels = {
   cooldown: 'llmHealthCooldown',
   recovery_due: 'llmHealthRecoveryDue',
   recovering: 'llmHealthRecovering',
+  unhealthy: 'llmHealthUnhealthy',
 } as const;
 type TargetHealth = { provider_id: string; status: keyof typeof healthLabels };
 type RoutingFields = {

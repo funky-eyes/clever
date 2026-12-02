@@ -12,8 +12,28 @@ import java.util.regex.Pattern;
 
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 
-/** Inbound selector for a granted, fixed-provider native operation. */
-public record LlmPassthroughMatch(String pathPrefix, List<String> hosts) {
+/** Inbound selector and optional usage policy for a granted, fixed-provider native operation. */
+public record LlmPassthroughMatch(
+        String pathPrefix, List<String> hosts, List<String> queryParameters, BufferedUsage bufferedUsage) {
+    public enum BufferedUsage {
+        RERANK("rerank"),
+        DASHSCOPE_NATIVE("dashscope_native");
+
+        final String wire;
+
+        BufferedUsage(String wire) {
+            this.wire = wire;
+        }
+
+        static BufferedUsage parse(JsonNode value) {
+            if (value == null) return null;
+            if (value.isTextual()) {
+                for (var mode : values()) if (mode.wire.equals(value.textValue())) return mode;
+            }
+            throw new IllegalArgumentException("Expected rerank or dashscope_native buffered usage");
+        }
+    }
+
     private static final Pattern DOMAIN_LABEL = Pattern.compile("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?");
     private static final Set<String> RESERVED = Set.of(
             "",
@@ -52,8 +72,8 @@ public record LlmPassthroughMatch(String pathPrefix, List<String> hosts) {
     public LlmPassthroughMatch {
         if (pathPrefix != null && (!acceptsPath(pathPrefix) || pathPrefix.endsWith("/")))
             throw new IllegalArgumentException("Expected a canonical, non-reserved passthrough path prefix");
-        if (hosts == null || hosts.size() > 8 || pathPrefix == null && hosts.isEmpty())
-            throw new IllegalArgumentException("Expected a path prefix or up to eight passthrough hosts");
+        if (hosts == null || hosts.size() > 8 || pathPrefix == null && hosts.isEmpty() && bufferedUsage == null)
+            throw new IllegalArgumentException("Expected a path prefix, passthrough hosts or buffered usage");
         var normalized = new ArrayList<String>(hosts.size());
         var seen = new HashSet<String>();
         for (String pattern : hosts) {
@@ -66,10 +86,27 @@ public record LlmPassthroughMatch(String pathPrefix, List<String> hosts) {
             normalized.add(host);
         }
         hosts = List.copyOf(normalized);
+        if (queryParameters == null
+                || !queryParameters.isEmpty() && pathPrefix == null && hosts.isEmpty()
+                || queryParameters.size() > 16
+                || queryParameters.stream().anyMatch(name -> !LlmPassthroughWire.validQueryName(name))
+                || Set.copyOf(queryParameters).size() != queryParameters.size())
+            throw new IllegalArgumentException("Expected distinct safe passthrough query parameter names");
+        queryParameters = List.copyOf(queryParameters);
+    }
+
+    public LlmPassthroughMatch(String pathPrefix, List<String> hosts, List<String> queryParameters) {
+        this(pathPrefix, hosts, queryParameters, null);
+    }
+
+    public LlmPassthroughMatch(String pathPrefix, List<String> hosts) {
+        this(pathPrefix, hosts, List.of());
     }
 
     public static LlmPassthroughMatch parse(JsonNode input) {
-        if (!input.isObject() || !Set.of("path_prefix", "hosts").containsAll(input.propertyNames()))
+        if (!input.isObject()
+                || !Set.of("path_prefix", "hosts", "query_parameters", "buffered_usage")
+                        .containsAll(input.propertyNames()))
             throw new IllegalArgumentException("Invalid passthrough match");
         var prefix = input.get("path_prefix");
         if (prefix != null && !prefix.isTextual())
@@ -84,7 +121,21 @@ public record LlmPassthroughMatch(String pathPrefix, List<String> hosts) {
                 hosts.add(value.textValue());
             }
         }
-        return new LlmPassthroughMatch(prefix == null ? null : prefix.textValue(), hosts);
+        var parameters = new ArrayList<String>();
+        var query = input.get("query_parameters");
+        if (query != null) {
+            if (!query.isArray() || query.size() > 16)
+                throw new IllegalArgumentException("Expected up to 16 permitted query parameters");
+            for (var parameter : query) {
+                if (!parameter.isTextual()) throw new IllegalArgumentException("Expected a query parameter name");
+                parameters.add(parameter.textValue());
+            }
+        }
+        return new LlmPassthroughMatch(
+                prefix == null ? null : prefix.textValue(),
+                hosts,
+                parameters,
+                BufferedUsage.parse(input.get("buffered_usage")));
     }
 
     public static LlmPassthroughMatch fromStorage(String value) {
@@ -98,6 +149,8 @@ public record LlmPassthroughMatch(String pathPrefix, List<String> hosts) {
             var entries = value.putArray("hosts");
             hosts.forEach(entries::add);
         }
+        if (!queryParameters.isEmpty()) queryParameters.forEach(value.putArray("query_parameters")::add);
+        if (bufferedUsage != null) value.put("buffered_usage", bufferedUsage.wire);
         return value;
     }
 
@@ -132,6 +185,7 @@ public record LlmPassthroughMatch(String pathPrefix, List<String> hosts) {
     }
 
     public boolean matches(String host, String path) {
+        if (pathPrefix == null && hosts.isEmpty()) return false;
         boolean pathMatch = pathPrefix == null || path.equals(pathPrefix) || path.startsWith(pathPrefix + "/");
         if (!pathMatch || hosts.isEmpty()) return pathMatch;
         if (host == null) return false;

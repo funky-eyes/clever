@@ -49,6 +49,8 @@ final class LlmExactChatCache {
 
     record Hit(GatewayResponse response, Entry entry) {}
 
+    record SharedHit(GatewayResponse response, LlmRedisReplyStore.Snapshot entry) {}
+
     private record Entry(byte[] replay, long expiresAt) {
         boolean expired(long now) {
             return now - expiresAt >= 0;
@@ -159,9 +161,24 @@ final class LlmExactChatCache {
     GatewayResponse get(Key key, LlmRegistry.CacheBackend backend) {
         if (backend == LlmRegistry.CacheBackend.MEMORY) return get(key);
         if (key == null || redis == null) return null;
-        byte[] cached = redis.get(key, MAX_ENTRY_BYTES);
-        if (cached == null) return null;
-        var body = replay(cached);
+        return sharedReplay(redis.get(key, MAX_ENTRY_BYTES));
+    }
+
+    SharedHit readShared(Key key) {
+        if (redis == null || key == null) return null;
+        var snapshot = redis.snapshot(key, MAX_ENTRY_BYTES);
+        if (snapshot == null) return null;
+        var response = sharedReplay(snapshot.value());
+        return response == null ? null : new SharedHit(response, snapshot);
+    }
+
+    void promoteShared(Key matched, Key requested, SharedHit served) {
+        if (redis != null) redis.promote(matched, requested, served.entry());
+    }
+
+    private static GatewayResponse sharedReplay(byte[] value) {
+        if (value == null) return null;
+        var body = replay(value);
         return body != null && reusable(body) ? OpenAiApi.json(200, body) : null;
     }
 

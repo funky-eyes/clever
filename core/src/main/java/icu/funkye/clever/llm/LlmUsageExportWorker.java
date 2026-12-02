@@ -1,0 +1,122 @@
+package icu.funkye.clever.llm;
+
+import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
+import icu.funkye.clever.routing.RequestAbortSignal;
+import icu.funkye.clever.upstream.ApacheLlmTransport;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.zip.GZIPOutputStream;
+
+/** Delivers a bounded, independent stream of committed LLM usage to one configured sink. */
+final class LlmUsageExportWorker implements AutoCloseable {
+    private static final Logger LOG = LoggerFactory.getLogger(LlmUsageExportWorker.class);
+    static final int QUEUE_CAPACITY = 1024;
+    private static final int BATCH_SIZE = 64;
+    private static final int RESPONSE_LIMIT = 8192;
+    private static final Duration DELIVERY_TIME = Duration.ofSeconds(2);
+    private static final Duration CLOSE_TIME = Duration.ofSeconds(3);
+    private static final long WARN_INTERVAL = Duration.ofMinutes(1).toNanos();
+
+    interface Wire {
+        ApacheLlmTransport.Request request(List<JdbcLlmUsageStore.SettledUsage> events) throws IOException;
+    }
+
+    private final String name;
+    private final ApacheLlmTransport transport;
+    private final JdbcLlmUsageStore usage;
+    private final Wire wire;
+    private final ArrayBlockingQueue<LlmUsageStore.Key> pending;
+    private final Thread worker;
+    private final Runnable detach;
+    private volatile boolean running = true;
+    private volatile boolean cancelled;
+    private final AtomicBoolean overflow = new AtomicBoolean();
+    private long lastWarning;
+
+    LlmUsageExportWorker(String name, ApacheLlmTransport transport, JdbcLlmUsageStore usage, int capacity, Wire wire) {
+        this.name = name;
+        this.transport = java.util.Objects.requireNonNull(transport);
+        this.usage = java.util.Objects.requireNonNull(usage);
+        this.wire = wire;
+        pending = new ArrayBlockingQueue<>(capacity);
+        worker = Thread.ofVirtual().name("clever-llm-usage-export-" + name).start(this::run);
+        detach = usage.observeSettledUsage(this::record);
+    }
+
+    static byte[] gzip(byte[] raw) throws IOException {
+        var compressed = new ByteArrayOutputStream();
+        try (var stream = new GZIPOutputStream(compressed)) {
+            stream.write(raw);
+        }
+        return compressed.toByteArray();
+    }
+
+    private void record(LlmUsageStore.Key key) {
+        if (running && !pending.offer(key)) overflow.set(true);
+    }
+
+    private void run() {
+        var keys = new ArrayList<LlmUsageStore.Key>(BATCH_SIZE);
+        try {
+            while ((running || !pending.isEmpty()) && !Thread.currentThread().isInterrupted()) {
+                var first = pending.poll(250, TimeUnit.MILLISECONDS);
+                if (first == null) continue;
+                keys.add(first);
+                pending.drainTo(keys, BATCH_SIZE - 1);
+                if (overflow.getAndSet(false)) reportFailure();
+                try {
+                    deliver(keys);
+                } catch (SQLException | IOException | RuntimeException unavailable) {
+                    reportFailure();
+                } finally {
+                    keys.clear();
+                }
+            }
+        } catch (InterruptedException stopping) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private void deliver(List<LlmUsageStore.Key> keys) throws SQLException, IOException, InterruptedException {
+        var events = usage.settledUsage(keys);
+        if (events.isEmpty() || cancelled) return;
+        var outgoing = wire.request(events);
+        if (cancelled) return;
+        var reply = transport.send(outgoing, DELIVERY_TIME, RESPONSE_LIMIT, RequestAbortSignal.NONE);
+        if (reply.statusCode() < 200 || reply.statusCode() >= 300) reportFailure();
+    }
+
+    private void reportFailure() {
+        long now = System.nanoTime();
+        if (lastWarning != 0 && now - lastWarning < WARN_INTERVAL) return;
+        lastWarning = now;
+        LOG.warn("{} LLM usage events could not be delivered", name);
+    }
+
+    @Override
+    public void close() throws InterruptedException {
+        running = false;
+        detach.run();
+        try {
+            if (!worker.join(CLOSE_TIME)) {
+                cancelled = true;
+                worker.interrupt();
+                worker.join(Duration.ofMillis(250));
+            }
+        } finally {
+            cancelled = true;
+            worker.interrupt();
+            pending.clear();
+        }
+    }
+}

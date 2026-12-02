@@ -89,6 +89,13 @@ final class OpenAiResponses {
     }
 
     static Request readRequest(byte[] bytes) {
+        return readRequest(bytes, (url, kind) -> false);
+    }
+
+    static Request readRequest(
+            byte[] bytes,
+            java.util.function.BiPredicate<String, icu.funkye.clever.upstream.ApacheRemoteMediaClient.Kind>
+                    allowRemote) {
         var body = OpenAiChatJson.object(bytes);
         if (body == null) throw Failure.invalid(null, "Expected a single UTF-8 JSON object.");
         if (!FIELDS.containsAll(body.propertyNames()))
@@ -117,7 +124,7 @@ final class OpenAiResponses {
             throw Failure.invalid("input", "Expected text or up to 128 input items.");
         var bridgeTools = OpenAiResponsesBridgeTools.normalize(body);
         var media = !previous.isTextual() || body.has("input")
-                ? validateInput(body.path("input"), previous.isTextual())
+                ? validateInput(body.path("input"), previous.isTextual(), allowRemote)
                 : OpenAiResponsesMedia.Input.EMPTY;
         var tools = selection(body);
         return new Request(body, body.path("stream").asBoolean(false), tools, bridgeTools, media, effort);
@@ -149,16 +156,16 @@ final class OpenAiResponses {
             throw Failure.invalid("include", "Unsupported Responses include option.");
 
         var reasoning = body.remove("reasoning");
-        if (reasoning == null) return;
+        if (reasoning == null || reasoning.isNull()) return;
         var summary = reasoning.path("summary");
         var effort = reasoning.path("effort");
+        boolean unset = absent(effort) || matches(effort, "");
         if (!fields(reasoning, REASONING_HINTS)
                 || !(summary.isMissingNode() || matches(summary, "auto") || matches(summary, "none"))
-                || !(effort.isMissingNode() || effort.isTextual() && REASONING_EFFORTS.contains(effort.textValue())))
+                || !(unset || effort.isTextual() && REASONING_EFFORTS.contains(effort.textValue())))
             throw Failure.invalid("reasoning", "Unsupported Responses reasoning option.");
         // The function-only client profile uses none as a local hint. MiniMax Flash rejects it on the wire.
-        if (effort.isTextual() && !matches(effort, "none"))
-            body.putObject("reasoning").set("effort", effort);
+        if (!unset && !matches(effort, "none")) body.putObject("reasoning").set("effort", effort);
     }
 
     static void configure(Request request, boolean stateful) {
@@ -179,10 +186,14 @@ final class OpenAiResponses {
         if (!(n >= 0 && n <= max)) throw Failure.invalid(key, "Expected a number in range.");
     }
 
-    private static OpenAiResponsesMedia.Input validateInput(JsonNode input, boolean continuation) {
+    private static OpenAiResponsesMedia.Input validateInput(
+            JsonNode input,
+            boolean continuation,
+            java.util.function.BiPredicate<String, icu.funkye.clever.upstream.ApacheRemoteMediaClient.Kind>
+                    allowRemote) {
         if (text(input, Integer.MAX_VALUE)) return OpenAiResponsesMedia.Input.EMPTY;
         if (!array(input) || input.isEmpty()) throw Failure.invalid("input", "Expected text or up to 128 input items.");
-        var media = new OpenAiResponsesMedia.Validation();
+        var media = new OpenAiResponsesMedia.Validation(allowRemote);
         Set<String> calls = null;
         Set<String> answered = null;
         for (var item : input) {
@@ -351,15 +362,15 @@ final class OpenAiResponses {
         Set<String> calls = null;
         int functionCount = 0;
         for (var item : items) {
-            var clean = item(item, request.tools());
+            var clean = item(item, request, "completed".equals(status) ? status : "incomplete");
             if (!ids.add(clean.get("id").textValue())) throw Failure.provider();
             if ("completed".equals(status) && !matches(clean.path("status"), "completed")) throw Failure.provider();
-            if (matches(clean.path("type"), "function_call")) {
+            if (matches(clean.path("type"), "function_call") || matches(clean.path("type"), "custom_tool_call")) {
                 if (calls == null) calls = new HashSet<>();
                 if (++functionCount > request.tools().limit()
                         || !calls.add(clean.get("call_id").textValue())) throw Failure.provider();
             }
-            output.add(clean);
+            output.add(keepNativeCustomShape(item, clean));
         }
         if ("completed".equals(status) && request.tools().required() && functionCount == 0) throw Failure.provider();
         if ("incomplete".equals(status)) {
@@ -372,6 +383,40 @@ final class OpenAiResponses {
         }
         LlmUsageStore.Counts counts = usage(source.path("usage"), body);
         return new Response(body, counts);
+    }
+
+    static ObjectNode keepNativeCustomShape(JsonNode source, ObjectNode item) {
+        if (matches(item.path("type"), "custom_tool_call") && !source.has("status")) item.remove("status");
+        return item;
+    }
+
+    static ObjectNode item(JsonNode item, Request request, String defaultStatus) {
+        var tools = request.bridgeTools();
+        if (tools == null
+                || !tools.nativeWire()
+                || !(matches(item.path("type"), "function_call") || matches(item.path("type"), "custom_tool_call")))
+            return item(item, request.tools());
+        var declared = tools.nativeTool(item, request.tools());
+        String type = item.path("type").textValue();
+        String field = "custom_tool_call".equals(type) ? "input" : "arguments";
+        var payload = item.path(field);
+        var statusField = item.path("status");
+        String status = statusField.isMissingNode() ? defaultStatus : statusField.stringValue(null);
+        if (!id(item.path("id"))
+                || !id(item.path("call_id"))
+                || status == null
+                || !ITEM_STATUSES.contains(status)
+                || !payload.isTextual()
+                || payload.textValue().length() > MAX_ARGUMENT_CHARS) throw Failure.provider();
+        var result = JSON.createObjectNode()
+                .put("type", type)
+                .put("id", item.path("id").textValue())
+                .put("call_id", item.path("call_id").textValue())
+                .put("status", status)
+                .put("name", declared.name())
+                .put(field, payload.textValue());
+        if (declared.namespace() != null) result.put("namespace", declared.namespace());
+        return result;
     }
 
     static ObjectNode item(JsonNode item, Selection selection) {

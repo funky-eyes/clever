@@ -13,7 +13,10 @@ const actions = { block: 'llmGuardrailBlock', redact: 'llmGuardrailRedact' } as 
 const defaultRule = { direction: 'input', action: 'block', literal: '' } as const;
 
 const credentialModes = { keep: 'llmKeep', replace: 'llmReplace', clear: 'llmClear' } as const;
+const externalBackends = { presidio: 'llmPresidioBackend', openai_moderation: 'llmModerationBackend' } as const;
+const moderationEndpoint = 'https://api.openai.com/v1/moderations';
 const defaultExternal = {
+  backend: 'presidio', fail_open: false,
   endpoint: '', direction: 'input', mode: 'monitor', action: 'redact', language: 'en', entities: [], timeout_ms: 500,
 } as const;
 const entityPattern = /^[A-Z][A-Z0-9_]{0,63}$/;
@@ -33,7 +36,7 @@ type ClassifierType = 'gemini_decision' | 'jev';
 const routingFailures = { default: 'llmChatRoutingUseDefault', error: 'llmChatRoutingReturnError' } as const;
 const validId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,36}$/.test(value);
 
-type External = {
+type PresidioExternal = {
   endpoint: string;
   direction: keyof typeof directions;
   mode: keyof typeof modes;
@@ -42,6 +45,18 @@ type External = {
   entities: string[];
   timeout_ms: number;
 };
+type ModerationExternal = {
+  backend: 'openai_moderation';
+  mode: keyof typeof modes;
+  direction: 'input';
+  action: 'block';
+  timeout_ms: number;
+  fail_open: boolean;
+};
+type External = PresidioExternal & { backend: keyof typeof externalBackends; fail_open: boolean };
+type WireExternal = (PresidioExternal | ModerationExternal) & { has_credential: boolean };
+const moderation = (value: WireExternal): value is ModerationExternal & { has_credential: boolean } =>
+  'backend' in value && value.backend === 'openai_moderation';
 type Headroom = { api_base: string; timeout_ms: number; fail_open: boolean; ccr_retrieval?: boolean };
 type Semantic = { embedding_model_id: string; threshold: number };
 type SemanticRouting = {
@@ -59,7 +74,7 @@ type Policy = {
   version: number;
   guardrails: { mode: keyof typeof modes; rules: GuardrailRule[] } | null;
   cache_ttl_seconds: number;
-  external_guardrails?: (External & { has_credential: boolean }) | null;
+  external_guardrails?: WireExternal | null;
   headroom?: (Headroom & { has_credential: boolean }) | null;
   semantic_cache?: Semantic | null;
   semantic_routing?: SemanticRouting | null;
@@ -114,12 +129,19 @@ function policyView(raw: unknown, invalid: string): Policy {
         && rule.literal.length > 0 && rule.literal.length <= MAX_LITERAL_LENGTH))))
     throw new Error(invalid);
   const external = value.external_guardrails;
-  if (external != null && (typeof external.endpoint !== 'string' || external.endpoint.length > 2048
-    || !Object.hasOwn(directions, external.direction) || !Object.hasOwn(modes, external.mode)
-    || !Object.hasOwn(actions, external.action) || !/^[a-z]{2}$/.test(external.language)
-    || !Array.isArray(external.entities) || !validEntities(external.entities)
-    || !Number.isInteger(external.timeout_ms) || external.timeout_ms < 50 || external.timeout_ms > 2000
-    || typeof external.has_credential !== 'boolean')) throw new Error(invalid);
+  if (external != null) {
+    if (typeof external !== 'object') throw new Error(invalid);
+    const common = Object.hasOwn(modes, external.mode)
+      && Number.isInteger(external.timeout_ms) && external.timeout_ms >= 50 && external.timeout_ms <= 2000
+      && typeof external.has_credential === 'boolean';
+    const valid = moderation(external)
+      ? external.direction === 'input' && external.action === 'block'
+        && typeof external.fail_open === 'boolean' && external.has_credential
+      : !('backend' in external) && typeof external.endpoint === 'string' && external.endpoint.length <= 2048
+        && Object.hasOwn(directions, external.direction) && Object.hasOwn(actions, external.action)
+        && /^[a-z]{2}$/.test(external.language) && Array.isArray(external.entities) && validEntities(external.entities);
+    if (!common || !valid) throw new Error(invalid);
+  }
   const headroom = value.headroom;
   if (headroom != null && (typeof headroom.api_base !== 'string' || !headroom.api_base || headroom.api_base.length > 2048
     || !Number.isInteger(headroom.timeout_ms) || headroom.timeout_ms < 1 || headroom.timeout_ms > 60000
@@ -179,6 +201,8 @@ export function LlmChatPolicy({
   const [form] = Form.useForm<Fields>();
   const guardrailsEnabled = Form.useWatch('guardrails_enabled', form);
   const externalEnabled = Form.useWatch('externalEnabled', form);
+  const externalBackend = Form.useWatch(['external', 'backend'], form);
+  const moderationEnabled = externalBackend === 'openai_moderation';
   const credentialMode = Form.useWatch('inspectorCredentialMode', form);
   const headroomEnabled = Form.useWatch('headroomEnabled', form);
   const headroomCredentialMode = Form.useWatch('headroomCredentialMode', form);
@@ -229,7 +253,9 @@ export function LlmChatPolicy({
       if (controller.signal.aborted) return;
       const value = policyView(raw, t('llmInvalidResponse'));
       const external = value.external_guardrails;
-      setExternalEndpointWithCredential(external?.has_credential ? external.endpoint : undefined);
+      setExternalEndpointWithCredential(external?.has_credential
+        ? (moderation(external) ? moderationEndpoint : external.endpoint)
+        : undefined);
       const headroom = value.headroom;
       setHeadroomBaseWithCredential(headroom?.has_credential ? headroom.api_base : undefined);
       form.setFieldsValue({
@@ -238,10 +264,14 @@ export function LlmChatPolicy({
         rules: value.guardrails?.rules ?? [],
         cache_ttl_seconds: value.cache_ttl_seconds,
         externalEnabled: !!external,
-        external: external ? {
-          endpoint: external.endpoint, direction: external.direction, mode: external.mode, action: external.action,
-          language: external.language, entities: external.entities, timeout_ms: external.timeout_ms,
-        } : { ...defaultExternal, entities: [] },
+        external: external
+          ? moderation(external)
+            ? { ...defaultExternal, backend: external.backend, mode: external.mode,
+              timeout_ms: external.timeout_ms, fail_open: external.fail_open, entities: [] }
+            : { backend: 'presidio', fail_open: false, endpoint: external.endpoint,
+              direction: external.direction, mode: external.mode, action: external.action,
+              language: external.language, entities: external.entities, timeout_ms: external.timeout_ms }
+          : { ...defaultExternal, entities: [] },
         inspectorCredentialMode: 'keep',
         inspectorCredential: undefined,
         headroomEnabled: !!headroom,
@@ -310,8 +340,16 @@ export function LlmChatPolicy({
       setError(t('llmGuardrailRequireRule'));
       return;
     }
+    const configuredExternal = values.external ?? defaultExternal;
+    const useModeration = configuredExternal.backend === 'openai_moderation';
+    const externalEndpoint = useModeration ? moderationEndpoint : configuredExternal.endpoint;
+    if (values.externalEnabled && useModeration && values.inspectorCredentialMode !== 'replace'
+      && (values.inspectorCredentialMode !== 'keep' || externalEndpointWithCredential !== moderationEndpoint)) {
+      setError(t('llmModerationRequiresCredential'));
+      return;
+    }
     if (values.externalEnabled && externalEndpointWithCredential
-      && values.external.endpoint !== externalEndpointWithCredential && values.inspectorCredentialMode === 'keep') {
+      && externalEndpoint !== externalEndpointWithCredential && values.inspectorCredentialMode === 'keep') {
       setError(t('llmExternalEndpointCredential'));
       return;
     }
@@ -327,8 +365,11 @@ export function LlmChatPolicy({
     saving.current = true;
     setBusy(true);
     setError('');
+    const { endpoint, direction, mode, action, language, entities, timeout_ms, fail_open } = configuredExternal;
     const external = !values.externalEnabled ? null : {
-      ...values.external,
+      ...(useModeration
+        ? { backend: 'openai_moderation', direction: 'input', mode, action: 'block', timeout_ms, fail_open: !!fail_open }
+        : { endpoint, direction, mode, action, language, entities, timeout_ms }),
       ...(values.inspectorCredentialMode === 'replace' ? { credential: values.inspectorCredential } : {}),
       ...(values.inspectorCredentialMode === 'clear' ? { credential: null } : {}),
     };
@@ -430,36 +471,45 @@ export function LlmChatPolicy({
         <Switch />
       </Form.Item>
       {!headroomOnly && externalEnabled && <>
-        <Form.Item name={['external', 'endpoint']} label={t('llmPresidioEndpoint')}
-          rules={[{ required: true, whitespace: true }]}>
-          <Input maxLength={2048} placeholder="https://presidio.example/analyze" />
+        <Form.Item name={['external', 'backend']} label={t('llmExternalGuardrailBackend')} rules={[{ required: true }]}>
+          <Select options={options(externalBackends)} />
         </Form.Item>
-        <Form.Item name={['external', 'direction']} label={t('llmGuardrailDirection')} rules={[{ required: true }]}>
-          <Select options={options(directions)} />
-        </Form.Item>
+        {!moderationEnabled && <>
+          <Form.Item name={['external', 'endpoint']} label={t('llmPresidioEndpoint')}
+            rules={[{ required: true, whitespace: true }]}>
+            <Input maxLength={2048} placeholder="https://presidio.example/analyze" />
+          </Form.Item>
+          <Form.Item name={['external', 'direction']} label={t('llmGuardrailDirection')} rules={[{ required: true }]}>
+            <Select options={options(directions)} />
+          </Form.Item>
+          <Form.Item name={['external', 'action']} label={t('llmGuardrailAction')} rules={[{ required: true }]}>
+            <Select options={options(actions)} />
+          </Form.Item>
+          <Form.Item name={['external', 'language']} label={t('llmPresidioLanguage')}
+            rules={[{ required: true, pattern: /^[a-z]{2}$/, message: t('llmPresidioLanguageInvalid') }]}>
+            <Input maxLength={2} />
+          </Form.Item>
+          <Form.Item name={['external', 'entities']} label={t('llmPresidioEntities')}
+            rules={[{ validator: async (_, value: unknown[]) => {
+              if (!Array.isArray(value) || !validEntities(value)) throw new Error(t('llmPresidioEntitiesInvalid'));
+            } }]}>
+            <Select mode="tags" placeholder="EMAIL_ADDRESS" tokenSeparators={[',']} maxCount={32} open={false} />
+          </Form.Item>
+        </>}
         <Form.Item name={['external', 'mode']} label={t('llmGuardrailMode')} rules={[{ required: true }]}>
           <Select options={options(modes)} />
         </Form.Item>
-        <Form.Item name={['external', 'action']} label={t('llmGuardrailAction')} rules={[{ required: true }]}>
-          <Select options={options(actions)} />
-        </Form.Item>
-        <Form.Item name={['external', 'language']} label={t('llmPresidioLanguage')}
-          rules={[{ required: true, pattern: /^[a-z]{2}$/, message: t('llmPresidioLanguageInvalid') }]}>
-          <Input maxLength={2} />
-        </Form.Item>
-        <Form.Item name={['external', 'entities']} label={t('llmPresidioEntities')}
-          rules={[{ validator: async (_, value: unknown[]) => {
-            if (!Array.isArray(value) || !validEntities(value)) throw new Error(t('llmPresidioEntitiesInvalid'));
-          } }]}>
-          <Select mode="tags" placeholder="EMAIL_ADDRESS" tokenSeparators={[',']} maxCount={32} open={false} />
-        </Form.Item>
+        {moderationEnabled &&
+          <Form.Item name={['external', 'fail_open']} label={t('llmModerationFailOpen')} valuePropName="checked">
+            <Switch />
+          </Form.Item>}
         <Form.Item name={['external', 'timeout_ms']} label={t('llmPresidioTimeout')}
           rules={[{ required: true, type: 'integer', min: 50, max: 2000 }]}>
           <InputNumber min={50} max={2000} precision={0} />
         </Form.Item>
         <Form.Item name="inspectorCredentialMode" label={t('llmPresidioCredential')}
           extra={externalEndpointWithCredential ? t('llmStored') : t('llmEmpty')}>
-          <Select options={options(credentialModes)} />
+          <Select options={options(credentialModes).filter(option => !moderationEnabled || option.value !== 'clear')} />
         </Form.Item>
         {credentialMode === 'replace' &&
           <Form.Item name="inspectorCredential" label={t('llmPresidioReplacementCredential')} preserve={false}

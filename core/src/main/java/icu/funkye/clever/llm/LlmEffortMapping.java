@@ -3,23 +3,36 @@ package icu.funkye.clever.llm;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 import static icu.funkye.clever.llm.OpenAiChatJson.textEquals;
 
-/** An exact, nonrecursive mapping applied to the verified target's outgoing request. */
+/** A single effort lookup applied to the verified target's outgoing request. */
 public record LlmEffortMapping(Map<String, String> entries) {
     private static final Set<String> EFFORTS = Set.of("none", "minimal", "low", "medium", "high", "xhigh", "max");
+    private static final Map<String, Integer> THINKING_BUDGETS =
+            Map.of("low", 1024, "medium", 2048, "high", 4096, "xhigh", 8192, "max", 16384);
+    private static final Pattern CLAUDE_FAMILY =
+            Pattern.compile("(?:^|[./:])claude-(?:(?:haiku|sonnet|opus)-)?([0-9]{1,2})(?:-([0-9]{1,2}))?(?=[-@.]|$)");
     static final LlmEffortMapping DEFAULT = new LlmEffortMapping(Map.of());
 
     public LlmEffortMapping {
-        entries = Map.copyOf(entries);
-        if (!EFFORTS.containsAll(entries.keySet()) || !EFFORTS.containsAll(entries.values())) throw invalid();
+        entries = Collections.unmodifiableMap(new LinkedHashMap<>(entries));
+        for (var entry : entries.entrySet()) {
+            var key = entry.getKey();
+            var value = entry.getValue();
+            if (key == null
+                    || !("".equals(key) || "*".equals(key) || EFFORTS.contains(key))
+                    || (value == null ? key.isEmpty() : !EFFORTS.contains(value))) throw invalid();
+        }
     }
 
     boolean isEmpty() {
@@ -28,10 +41,10 @@ public record LlmEffortMapping(Map<String, String> entries) {
 
     static LlmEffortMapping read(JsonNode input, LlmEffortMapping previous) {
         if (input == null) return previous;
-        if (!input.isObject() || input.size() > EFFORTS.size()) throw invalid();
+        if (!input.isObject() || input.size() > EFFORTS.size() + 2) throw invalid();
         var result = new LinkedHashMap<String, String>();
         input.properties().forEach(entry -> {
-            if (!entry.getValue().isTextual()) throw invalid();
+            if (!entry.getValue().isTextual() && !entry.getValue().isNull()) throw invalid();
             result.put(entry.getKey(), entry.getValue().textValue());
         });
         return new LlmEffortMapping(result);
@@ -46,27 +59,31 @@ public record LlmEffortMapping(Map<String, String> entries) {
     }
 
     boolean allowsResponsesBridge(String wire, OpenAiResponses.Request request) {
-        return LlmRegistry.openAiChatWire(wire)
-                && request.originalEffort() != null
-                && entries.containsKey(request.originalEffort());
+        var rule = ruleFor(request.originalEffort());
+        return rule != null && (entries.get(rule) == null || LlmRegistry.openAiChatWire(wire));
     }
 
     ObjectNode chat(ObjectNode request) {
         var effort = request.path("reasoning_effort");
-        var mapped = mapped(effort);
-        return mapped == null || textEquals(effort, mapped)
-                ? request
-                : request.deepCopy().put("reasoning_effort", mapped);
+        var rule = ruleFor(effort);
+        if (rule == null) return request;
+        var mapped = entries.get(rule);
+        if (mapped != null && textEquals(effort, mapped)) return request;
+        var outbound = request.deepCopy();
+        if (mapped == null) outbound.remove("reasoning_effort");
+        else outbound.put("reasoning_effort", mapped);
+        return outbound;
     }
 
     OpenAiResponses.Request responses(OpenAiResponses.Request request) {
-        if (request.originalEffort() == null) return request;
-        var mapped = entries.get(request.originalEffort());
-        var original = request.body().path("reasoning").path("effort");
-        if (mapped == null || textEquals(original, mapped) || original.isMissingNode() && "none".equals(mapped))
-            return request;
-        var body = request.body().deepCopy();
-        body.putObject("reasoning").put("effort", mapped);
+        var rule = ruleFor(request.originalEffort());
+        if (rule == null) return request;
+        var mapped = entries.get(rule);
+        if ("none".equals(request.originalEffort())
+                && "none".equals(mapped)
+                && request.body().path("reasoning").path("effort").isMissingNode()) return request;
+        var body = nested(request.body(), "reasoning", mapped);
+        if (body == request.body()) return request;
         return new OpenAiResponses.Request(
                 body,
                 request.stream(),
@@ -76,26 +93,69 @@ public record LlmEffortMapping(Map<String, String> entries) {
                 request.originalEffort());
     }
 
-    AnthropicMessages.Request messages(AnthropicMessages.Request request) {
+    AnthropicMessages.Request messages(AnthropicMessages.Request request, String model) {
         var input = request.body();
-        if (textEquals(input.path("thinking").path("type"), "disabled")) return request;
-        var body = nested(input, "output_config");
+        var rule = ruleFor(input.path("output_config").path("effort"));
+        if (rule == null) return request;
+        var mapped = entries.get(rule);
+        if (mapped != null && textEquals(input.path("thinking").path("type"), "disabled")) return request;
+        var body = rule.isEmpty() && legacyClaude(model)
+                ? withThinkingBudget(input, mapped)
+                : nested(input, "output_config", mapped);
         if (body == input) return request;
         AnthropicRequestOptions.validateBody(body);
         return new AnthropicMessages.Request(body, request.stream(), request.outputTools(), request.options());
     }
 
-    private ObjectNode nested(ObjectNode body, String parent) {
+    private static ObjectNode nested(ObjectNode body, String parent, String mapped) {
         var effort = body.path(parent).path("effort");
-        var mapped = mapped(effort);
-        if (mapped == null || textEquals(effort, mapped)) return body;
+        if (mapped == null ? effort.isMissingNode() : textEquals(effort, mapped)) return body;
         var result = body.deepCopy();
-        ((ObjectNode) result.get(parent)).put("effort", mapped);
+        if (mapped == null) {
+            var config = (ObjectNode) result.get(parent);
+            config.remove("effort");
+            if (config.isEmpty()) result.remove(parent);
+        } else if (result.get(parent) instanceof ObjectNode config) {
+            config.put("effort", mapped);
+        } else {
+            result.putObject(parent).put("effort", mapped);
+        }
         return result;
     }
 
-    private String mapped(JsonNode effort) {
-        return effort.isTextual() ? entries.get(effort.textValue()) : null;
+    private String ruleFor(JsonNode effort) {
+        return effort.isTextual() || effort.isMissingNode() || effort.isNull()
+                ? ruleFor(effort.stringValue(null))
+                : null;
+    }
+
+    private String ruleFor(String effort) {
+        var key = effort == null ? "" : effort;
+        if (entries.containsKey(key)) return key;
+        return !key.isEmpty() && entries.containsKey("*") ? "*" : null;
+    }
+
+    private static boolean legacyClaude(String model) {
+        var name = model.toLowerCase(Locale.ROOT);
+        var family = CLAUDE_FAMILY.matcher(name);
+        if (!family.find()) return false;
+        int major = Integer.parseInt(family.group(1));
+        int minor = family.group(2) == null ? 0 : Integer.parseInt(family.group(2));
+        return major < 4 || major == 4 && (minor < 5 || minor == 5 && !name.contains("opus"));
+    }
+
+    private static ObjectNode withThinkingBudget(ObjectNode body, String mapped) {
+        if (body.has("thinking")) return body;
+        var budget = THINKING_BUDGETS.get(mapped);
+        if (budget == null) return body;
+        var max = body.path("max_tokens");
+        if (max.isIntegralNumber()) {
+            if (max.intValue() <= 1024) return body;
+            budget = Math.min(budget, max.intValue() - 1);
+        }
+        var result = body.deepCopy();
+        result.putObject("thinking").put("type", "enabled").put("budget_tokens", budget);
+        return result;
     }
 
     public record Policy(LlmEffortMapping primary, Map<String, LlmEffortMapping> targets) {

@@ -21,9 +21,24 @@ public interface LlmRegistry {
             boolean enabled,
             boolean hasSecret,
             long version,
-            Map<String, String> tags) {
+            Map<String, String> tags,
+            LlmProviderParameters requestParameters) {
         public Provider {
             tags = LlmResourceTags.immutable(tags);
+            java.util.Objects.requireNonNull(requestParameters).requireAdapter(adapter);
+        }
+
+        public Provider(
+                String id,
+                String teamId,
+                String name,
+                String baseUrl,
+                String adapter,
+                boolean enabled,
+                boolean hasSecret,
+                long version,
+                Map<String, String> tags) {
+            this(id, teamId, name, baseUrl, adapter, enabled, hasSecret, version, tags, LlmProviderParameters.NONE);
         }
 
         public Provider(
@@ -153,11 +168,50 @@ public interface LlmRegistry {
             Map<String, String> selectedAccountTags,
             String selectedMemberId,
             LlmModelNetworks networks,
-            LlmPassthroughMatch passthroughMatch) {
+            LlmPassthroughMatch passthroughMatch,
+            LlmProviderParameters requestParameters) {
         public Model {
             java.util.Objects.requireNonNull(networks);
+            java.util.Objects.requireNonNull(requestParameters);
             selectedProviderTags = LlmResourceTags.immutable(selectedProviderTags);
             selectedAccountTags = LlmResourceTags.immutable(selectedAccountTags);
+        }
+
+        public Model(
+                String id,
+                String teamId,
+                String name,
+                String providerId,
+                String providerModel,
+                boolean enabled,
+                long version,
+                Capability capability,
+                String catalogModelId,
+                AnthropicPromptCache anthropicPromptCache,
+                Map<String, String> selectedProviderTags,
+                String selectedAccountId,
+                Map<String, String> selectedAccountTags,
+                String selectedMemberId,
+                LlmModelNetworks networks,
+                LlmPassthroughMatch passthroughMatch) {
+            this(
+                    id,
+                    teamId,
+                    name,
+                    providerId,
+                    providerModel,
+                    enabled,
+                    version,
+                    capability,
+                    catalogModelId,
+                    anthropicPromptCache,
+                    selectedProviderTags,
+                    selectedAccountId,
+                    selectedAccountTags,
+                    selectedMemberId,
+                    networks,
+                    passthroughMatch,
+                    LlmProviderParameters.NONE);
         }
 
         public Model(
@@ -334,7 +388,8 @@ public interface LlmRegistry {
         if (capability == Capability.VIDEO || videoAdapter) return capability == Capability.VIDEO && videoAdapter;
         if (capability == Capability.REALTIME) return openAiChatWire(adapter);
         if (capability == Capability.PASSTHROUGH) return "openai".equals(adapter);
-        if (GoogleGemini.ADAPTER.equals(adapter)) return capability == Capability.GEMINI_GENERATE;
+        if (GoogleGemini.ADAPTER.equals(adapter))
+            return capability == Capability.GEMINI_GENERATE || capability == Capability.EMBEDDINGS;
         if (capability == Capability.GEMINI_GENERATE) return "openai".equals(adapter) || "vertex".equals(adapter);
         if (capability == Capability.CHAT_AUDIO_INPUT || capability == Capability.CHAT_AUDIO_OUTPUT)
             return openAiChatWire(adapter);
@@ -508,6 +563,8 @@ public interface LlmRegistry {
                 throw new IllegalArgumentException("Select a single Chat routing mode");
             if (ensemble != null && headroom != null)
                 throw new IllegalArgumentException("Headroom requires direct Chat routing.");
+            if (externalGuardrails != null && externalGuardrails.requiresCredential() && inspectorCredential == null)
+                throw new IllegalArgumentException("OpenAI Moderation requires a credential");
             LlmExternalChatInspector.validateCredential(inspectorCredential);
         }
 
@@ -1108,6 +1165,10 @@ public interface LlmRegistry {
     Fallbacks fallbacks(String team, String modelId) throws SQLException;
 
     void replaceFallbacks(String team, String modelId, Fallbacks policy) throws SQLException;
+
+    default List<Route> dueBackgroundHealthTargets(int limit) throws SQLException {
+        return List.of();
+    }
 
     default List<LlmHealthStore.Status> targetHealth(String team, String alias, long modelVersion) throws SQLException {
         return List.of();

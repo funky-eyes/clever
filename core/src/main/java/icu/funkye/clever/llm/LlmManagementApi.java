@@ -909,10 +909,15 @@ public final class LlmManagementApi {
                 var entry = registry.model(team(r), id(r)).orElseThrow();
                 var targetHealth = result.putArray("target_health");
                 for (var target : registry.targetHealth(team(r), entry.name(), current.version())) {
-                    targetHealth
+                    var state = targetHealth
                             .addObject()
                             .put("provider_id", target.providerId())
                             .put("status", target.phase().name().toLowerCase(java.util.Locale.ROOT));
+                    if (target.background() != null) {
+                        state.put("last_check_at_ms", target.background().checkedAt());
+                        if (target.background().statusCode() != null)
+                            state.put("last_check_status", target.background().statusCode());
+                    }
                 }
             }
             var items = result.putArray("targets");
@@ -947,6 +952,8 @@ public final class LlmManagementApi {
 
     private GatewayResponse purgeChatCache(GatewayRequest request) throws SQLException {
         var model = requireChatModel(request);
+        if (model.capability() == LlmRegistry.Capability.RERANK)
+            throw new BadInput("Response caching is unavailable for rerank aliases");
         long expected = version(body(request, "version"), false);
         var current = registry.chatPolicy(model.teamId(), model.id());
         if (expected != current.version()) throw new LlmRegistry.Conflict();
@@ -1011,6 +1018,21 @@ public final class LlmManagementApi {
                         || policy.semanticRouting() != null
                         || policy.ensemble() != null))
             throw new BadInput("Only Headroom is supported for this model alias");
+        if (model.capability() == LlmRegistry.Capability.RERANK) {
+            if (policy.cacheTtlSeconds() != 0
+                    || policy.semanticCache() != null
+                    || policy.semanticRouting() != null
+                    || policy.ensemble() != null
+                    || policy.headroom() != null
+                    || policy.cacheBackend() != LlmRegistry.CacheBackend.MEMORY
+                    || policy.guardrails() != null
+                            && policy.guardrails().rules().stream()
+                                    .anyMatch(rule -> rule.direction() != LlmChatGuardrails.Direction.INPUT)
+                    || policy.externalGuardrails() != null
+                            && policy.externalGuardrails().direction() != LlmChatGuardrails.Direction.INPUT)
+                throw new BadInput("Only input guardrails are supported for this rerank alias");
+            return json(200, chatPolicyView(registry.replaceChatPolicy(model, policy)));
+        }
         var routing = semanticInput == null ? null : policy.semanticRouting();
         var ensemble = ensembleInput == null ? null : policy.ensemble();
         if (routing == null && ensemble == null)
@@ -1071,15 +1093,18 @@ public final class LlmManagementApi {
         var credential = configJson.remove("credential");
         var config = LlmExternalChatInspector.Config.parse(configJson);
         boolean changedEndpoint = current.externalGuardrails() == null
+                || current.externalGuardrails().backend() != config.backend()
                 || !current.externalGuardrails().endpoint().equals(config.endpoint());
         if (changedEndpoint) {
             if (current.inspectorCredential() != null && credential == null)
                 throw new BadInput(
                         "Changing the external guardrail endpoint requires a replacement credential or explicit clear");
-            try {
-                targets.validate(config.endpoint());
-            } catch (RuntimeException invalid) {
-                throw new BadInput("Invalid or disallowed external guardrail endpoint");
+            if (config.backend() == LlmExternalChatInspector.Backend.PRESIDIO) {
+                try {
+                    targets.validate(config.endpoint());
+                } catch (RuntimeException invalid) {
+                    throw new BadInput("Invalid or disallowed external guardrail endpoint");
+                }
             }
         }
         if (credential != null && !credential.isNull() && !credential.isTextual())
@@ -1142,8 +1167,9 @@ public final class LlmManagementApi {
                 && model.capability() != LlmRegistry.Capability.CHAT_AUDIO_INPUT
                 && model.capability() != LlmRegistry.Capability.CHAT_AUDIO_OUTPUT
                 && model.capability() != LlmRegistry.Capability.GEMINI_GENERATE
+                && model.capability() != LlmRegistry.Capability.RERANK
                 && !responsesPolicy(model.capability()))
-            throw new BadInput("This policy requires a Chat or stateless Responses model alias");
+            throw new BadInput("This policy requires a Chat, rerank or stateless Responses model alias");
         return model;
     }
 
@@ -1226,6 +1252,15 @@ public final class LlmManagementApi {
         }
         requirePrimaryOnlyRouting(
                 model.capability(), input.isEmpty(), strategy, primaryWeight, primaryPriority, retry, health);
+        if (health != null && health.background() != null) {
+            var primary = registry.provider(team(r), model.providerId()).orElseThrow(LlmRegistry.Conflict::new);
+            if (LlmRegistry.PLATFORM.equals(model.teamId())
+                    || model.capability() != LlmRegistry.Capability.CHAT
+                    || !"openai".equals(primary.adapter())
+                    || LlmWildcardAlias.wildcard(model.name())
+                    || model.providerModel().contains("*"))
+                throw new BadInput("Background health requires a concrete team OpenAI Chat model");
+        }
         var primaryTimeouts = targetTimeouts(b, "primary_", current.timeouts().primary());
         var primaryNetworks = modelNetworks(b.get("primary_allowed_cidrs"), current.primaryNetworks());
         var targets = new java.util.ArrayList<LlmRegistry.Target>(input.size());
@@ -1344,7 +1379,8 @@ public final class LlmManagementApi {
                 };
         if (!supported) throw new BadInput("Effort mapping is unsupported for this alias capability and provider");
         if (!LlmRegistry.openAiChatWire(adapter)
-                && !AnthropicRequestOptions.EFFORT.containsAll(mapping.entries().values()))
+                && mapping.entries().values().stream()
+                        .anyMatch(value -> value != null && !AnthropicRequestOptions.EFFORT.contains(value)))
             throw new BadInput("Mapped outputs must be valid Anthropic Messages efforts");
     }
 
@@ -1514,7 +1550,8 @@ public final class LlmManagementApi {
 
     private GatewayResponse saveProvider(GatewayRequest r) throws Exception {
         boolean create = id(r) == null;
-        ObjectNode b = body(r, "name", "base_url", "adapter", "enabled", "secret", "version", "tags");
+        ObjectNode b =
+                body(r, "name", "base_url", "adapter", "enabled", "secret", "version", "tags", "request_parameters");
         LlmRegistry.Provider old =
                 create ? null : registry.provider(team(r), id(r)).orElseThrow();
         long version = version(b, create);
@@ -1539,8 +1576,13 @@ public final class LlmManagementApi {
             throw new BadInput("Changing base_url requires a replacement secret or an explicit clear");
         boolean hasSecret = replace ? secret != null : !create && old.hasSecret();
         Map<String, String> tags;
+        LlmProviderParameters requestParameters;
         try {
             tags = b.has("tags") ? LlmResourceTags.read(b.get("tags")) : create ? Map.of() : old.tags();
+            requestParameters = b.has("request_parameters")
+                    ? LlmProviderParameters.read(b.get("request_parameters"))
+                    : create ? LlmProviderParameters.NONE : old.requestParameters();
+            requestParameters.requireAdapter(adapter);
         } catch (IllegalArgumentException e) {
             throw new BadInput(e.getMessage());
         }
@@ -1553,7 +1595,8 @@ public final class LlmManagementApi {
                 enabled(b, create || old.enabled()),
                 hasSecret,
                 version,
-                tags);
+                tags,
+                requestParameters);
         if (create) registry.createProvider(p, secret);
         else registry.updateProvider(p, replace, secret);
         return json(create ? 201 : 200, view(p, team(r)).put("version", create ? 0 : version + 1));
@@ -1650,6 +1693,8 @@ public final class LlmManagementApi {
         }
         if (match != null && capability != LlmRegistry.Capability.PASSTHROUGH)
             throw new BadInput("A passthrough match requires a passthrough model capability");
+        if (match != null && match.bufferedUsage() != null && !upstream.startsWith("POST "))
+            throw new BadInput("Buffered passthrough usage requires a POST operation");
         if (!create && !old.providerId().equals(provider) && old.capability() == capability) {
             var routing = registry.fallbacks(team(r), old.id());
             requireEffortMapping(routing.effortMappings().primary(), capability, selected.adapter());
@@ -1756,6 +1801,8 @@ public final class LlmManagementApi {
             var tags = view.putObject("tags");
             p.tags().forEach(tags::put);
         }
+        if (!shared && !LlmProviderParameters.NONE.equals(p.requestParameters()))
+            view.set("request_parameters", p.requestParameters().toJson());
         return shared ? view.put("shared", true) : view;
     }
 

@@ -150,6 +150,12 @@ public final class ApacheAsyncHttpTransport implements AutoCloseable {
                 true);
     }
 
+    static ApacheAsyncHttpTransport directPinned(
+            ApacheHttpRuntime runtime, Duration connectTimeout, SSLContext sslContext, Lookup lookup) {
+        return new ApacheAsyncHttpTransport(
+                runtime, false, connectTimeout, sslContext, null, host -> false, lookup, true);
+    }
+
     private ApacheAsyncHttpTransport(
             ApacheHttpRuntime runtime,
             boolean ownsRuntime,
