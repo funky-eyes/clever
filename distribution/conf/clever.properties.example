@@ -480,7 +480,8 @@ clever.snapshot.outage.max.age.ms=3600000
 # clever.llm.datadog.site=datadoghq.com
 # Service name on Datadog logs. Default: clever. Environment: CLEVER_LLM_DATADOG_SERVICE.
 # clever.llm.datadog.service=clever
-# Supply CLEVER_LLM_DATADOG_API_KEY from the deployment's secret source.
+# Supply the Datadog usage key from the deployment's secret source. Environment: CLEVER_LLM_DATADOG_API_KEY.
+# clever.llm.datadog.api.key=
 # Legacy env-only MCP h2c switch: CLEVER_MCP_TOOL_CALL_TRANSPORT=apache-h2c. Prefer the hostname list below.
 # Direct cleartext HTTP/2 prior-knowledge MCP and Local Tool hostnames, comma separated. Environment: CLEVER_UPSTREAM_H2C_HOSTS.
 # clever.upstream.h2c.hosts=
