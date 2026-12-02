@@ -10,6 +10,7 @@ import icu.funkye.clever.routing.JsonContentType;
 import icu.funkye.clever.routing.RequestAbortSignal;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.upstream.ApacheRemoteImageClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -32,6 +33,7 @@ public final class OpenAiApi {
     private final OpenAiChatAdapter adapter;
     private final LlmTargetSelection targetSelection = new LlmTargetSelection();
     private final LlmChatGuardrails guardrails;
+    private final ApacheRemoteImageClient remoteImages;
     private final LlmHeadroom headroom;
     private final LlmExactChatCache chatCache;
     private final LlmSemanticChatCache semanticCache = new LlmSemanticChatCache();
@@ -84,7 +86,7 @@ public final class OpenAiApi {
             SecretCipher secretCipher,
             TelemetryTracer telemetry,
             LlmChatGuardrails guardrails) {
-        this(callers, adapter, maxRequestBytes, maxUploadBytes, secretCipher, telemetry, guardrails, null);
+        this(callers, adapter, maxRequestBytes, maxUploadBytes, secretCipher, telemetry, guardrails, null, null);
     }
 
     public OpenAiApi(
@@ -96,7 +98,42 @@ public final class OpenAiApi {
             TelemetryTracer telemetry,
             LlmChatGuardrails guardrails,
             LlmRedisReplyStore redis) {
+        this(callers, adapter, maxRequestBytes, maxUploadBytes, secretCipher, telemetry, guardrails, redis, null);
+    }
+
+    public OpenAiApi(
+            LlmCallerAccess callers,
+            OpenAiChatAdapter adapter,
+            int maxRequestBytes,
+            int maxUploadBytes,
+            SecretCipher secretCipher,
+            TelemetryTracer telemetry,
+            LlmChatGuardrails guardrails,
+            ApacheRemoteImageClient remoteImages) {
+        this(
+                callers,
+                adapter,
+                maxRequestBytes,
+                maxUploadBytes,
+                secretCipher,
+                telemetry,
+                guardrails,
+                null,
+                remoteImages);
+    }
+
+    public OpenAiApi(
+            LlmCallerAccess callers,
+            OpenAiChatAdapter adapter,
+            int maxRequestBytes,
+            int maxUploadBytes,
+            SecretCipher secretCipher,
+            TelemetryTracer telemetry,
+            LlmChatGuardrails guardrails,
+            LlmRedisReplyStore redis,
+            ApacheRemoteImageClient remoteImages) {
         this.chatCache = new LlmExactChatCache(redis);
+        this.remoteImages = remoteImages;
         this.callers = callers;
         this.guardrails = guardrails;
         this.headroom = adapter.headroom(callers.targetPolicy());
@@ -328,8 +365,9 @@ public final class OpenAiApi {
                 ? OpenAiDecisions.request(request.body(), systemOne)
                 : null;
         var rerank = capability == LlmRegistry.Capability.RERANK ? OpenAiRerank.request(request.body()) : null;
-        var responses =
-                capability == LlmRegistry.Capability.RESPONSES ? OpenAiResponses.readRequest(request.body()) : null;
+        var responses = capability == LlmRegistry.Capability.RESPONSES
+                ? OpenAiResponses.readRequest(request.body(), url -> remoteImages != null && remoteImages.allows(url))
+                : null;
         var completions =
                 capability == LlmRegistry.Capability.COMPLETIONS ? OpenAiTextCompletions.request(request.body()) : null;
         ObjectNode initial =
@@ -381,7 +419,9 @@ public final class OpenAiApi {
                     && aliasCapability != LlmRegistry.Capability.RESPONSES_AUTO)
                 throw Failure.invalid("tools", "Client-executed Responses tools require a Chat bridge model alias.");
             OpenAiResponses.configure(responses, stateful);
-            if (responses.media().audio() || responses.media().pdf()) {
+            if (responses.media().audio()
+                    || responses.media().pdf()
+                    || responses.media().remoteImages() > 0) {
                 routes = trace.filter(
                         routes,
                         route -> responses
@@ -981,6 +1021,30 @@ public final class OpenAiApi {
                                     || !model.equals(freshModel)) throw new LlmCallerAccess.Denied();
                             return null;
                         });
+                if (responses != null && responses.media().remoteImages() > 0) {
+                    var ids = responseIds(stored, binding, route, account, credentialId);
+                    var verifyCurrentProvider = (LlmCallerStore.Recheck) () -> {
+                        currentProvider.run();
+                        if (binding != null) affinity.current(binding);
+                        if (responseFileFence != null) responseFileFence.run();
+                    };
+                    var mediaInput = effort.responses(responses);
+                    return adapter.respondWithRemoteImages(
+                            responseFiles == null ? mediaInput : responseFiles.project(mediaInput),
+                            remoteImages,
+                            model,
+                            wire,
+                            base,
+                            secret,
+                            abort,
+                            dispatchKey,
+                            credentialId,
+                            attemptDeadline,
+                            bridge,
+                            effort.allowsResponsesBridge(wire, responses),
+                            ids,
+                            verifyCurrentProvider);
+                }
                 var nativeProvider = adapter.nativeProvider(wire);
                 if (bridge) {
                     var outboundResponses = effort.responses(
@@ -1141,18 +1205,7 @@ public final class OpenAiApi {
                         : effort.responses(
                                 outboundBody == body ? responses : headroomResponses(outboundBody, responses));
                 if (responses != null) {
-                    var ids = !stored && binding == null
-                            ? OpenAiResponses.NativeIds.UNCHANGED
-                            : new OpenAiResponses.NativeIds(
-                                    binding == null ? null : binding.upstreamId(),
-                                    stored
-                                            ? id -> affinity.issue(
-                                                    route,
-                                                    credentialId,
-                                                    id,
-                                                    account == null ? null : account.id(),
-                                                    account == null ? 0 : account.version())
-                                            : java.util.function.UnaryOperator.identity());
+                    var ids = responseIds(stored, binding, route, account, credentialId);
                     return adapter.respond(
                             responseFiles == null ? outboundResponses : responseFiles.project(outboundResponses),
                             model,
@@ -1485,6 +1538,26 @@ public final class OpenAiApi {
     @FunctionalInterface
     private interface HeadroomDispatch {
         GatewayResponse run(ObjectNode body, LlmUsageStore.Key key, LlmHealthAttempt health) throws Exception;
+    }
+
+    private OpenAiResponses.NativeIds responseIds(
+            boolean stored,
+            LlmResponsesAffinity.Binding binding,
+            LlmRegistry.Route route,
+            LlmProviderAccountStore.Selection account,
+            String credentialId) {
+        return !stored && binding == null
+                ? OpenAiResponses.NativeIds.UNCHANGED
+                : new OpenAiResponses.NativeIds(
+                        binding == null ? null : binding.upstreamId(),
+                        stored
+                                ? id -> affinity.issue(
+                                        route,
+                                        credentialId,
+                                        id,
+                                        account == null ? null : account.id(),
+                                        account == null ? 0 : account.version())
+                                : java.util.function.UnaryOperator.identity());
     }
 
     private static boolean responsesBridge(

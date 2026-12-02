@@ -6,6 +6,7 @@ import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.JsonContentType;
 import icu.funkye.clever.routing.RequestAbortSignal;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
+import icu.funkye.clever.upstream.ApacheRemoteImageClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -20,6 +21,21 @@ import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOu
 
 /** One managed OpenAI-compatible upstream attempt. Caller headers and provider error bodies stay on their own side. */
 public final class OpenAiChatAdapter implements AutoCloseable {
+    private static final ScopedValue<MediaUsage> MEDIA_USAGE = ScopedValue.newInstance();
+
+    private static final class MediaUsage {
+        final LlmUsageStore.Key key;
+        final LlmUsageAttempt attempt;
+        final LlmCallerStore.Recheck recheck;
+        boolean claimed;
+
+        MediaUsage(LlmUsageStore.Key key, LlmUsageAttempt attempt, LlmCallerStore.Recheck recheck) {
+            this.key = key;
+            this.attempt = attempt;
+            this.recheck = recheck;
+        }
+    }
+
     private final icu.funkye.clever.observability.PlatformRuntimeMetrics metrics;
     private final LlmUsageStore usageStore;
     private final OpenAiStreams streams;
@@ -85,6 +101,53 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         return usageStore;
     }
 
+    GatewayResponse respondWithRemoteImages(
+            OpenAiResponses.Request input,
+            ApacheRemoteImageClient images,
+            LlmRegistry.Model model,
+            String wire,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline,
+            boolean bridge,
+            boolean acceptsEffort,
+            OpenAiResponses.NativeIds ids,
+            LlmCallerStore.Recheck recheck)
+            throws Exception {
+        if (images == null || usageStore == null || !LlmRegistry.openAiChatWire(wire)) throw Failure.provider();
+        var media = new MediaUsage(key, begin(key, credential, model, input.stream()), recheck);
+        try {
+            var hydrated = OpenAiResponsesMedia.hydrate(input, images, maxRequestBytes, deadline, abort, recheck);
+            recheck.run();
+            if (abort.isAborted()) throw new IOException("Request aborted");
+            return ScopedValue.where(MEDIA_USAGE, media).call(() -> {
+                if (!bridge) return respond(hydrated, model, base, secret, abort, key, credential, deadline, ids);
+                if (AzureOpenAi.ADAPTER.equals(wire))
+                    return invokeAzure(
+                            OpenAiResponsesChatBridge.request(hydrated, acceptsEffort),
+                            null,
+                            model,
+                            base,
+                            secret,
+                            abort,
+                            key,
+                            credential,
+                            deadline,
+                            false,
+                            recheck,
+                            hydrated);
+                return respondFromChat(
+                        hydrated, model, base, secret, abort, key, credential, deadline, false, acceptsEffort, null);
+            });
+        } catch (Exception failure) {
+            if (!media.claimed) finishFailure(media.attempt, abort, failure, deadline);
+            throw failure;
+        }
+    }
+
     GatewayResponse respondFromChat(
             OpenAiResponses.Request input,
             LlmRegistry.Model model,
@@ -123,6 +186,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 deadline,
                 anthropic);
         var usage = begin(key, credential, model, input.stream());
+        if (MEDIA_USAGE.isBound()) MEDIA_USAGE.get().recheck.run();
         verifyResponsesFiles(beforeSend, usage, abort);
         return completeResponsesFromChat(input, chat, model, request, abort, deadline, anthropic, false, usage);
     }
@@ -206,10 +270,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         upstream.put("model", model.providerModel());
         if (ids.upstreamPrevious() != null) upstream.put("previous_response_id", ids.upstreamPrevious());
         var request = upstreamRequest(endpoint(base, "responses"), payload(upstream), secret, input.stream(), deadline);
-        var usage = usageStore == null
-                ? null
-                : LlmUsageAttempt.begin(
-                        usageStore, key, credential, model, input.stream(), timeout.toMillis() + 1000L, metrics);
+        if (MEDIA_USAGE.isBound()) MEDIA_USAGE.get().recheck.run();
+        var usage = begin(key, credential, model, input.stream());
         verifyResponsesFiles(beforeSend, usage, abort);
         if (input.stream()) return streams.openResponses(request, model.name(), input, abort, usage, deadline, ids);
         try {
@@ -993,6 +1055,13 @@ public final class OpenAiChatAdapter implements AutoCloseable {
 
     private LlmUsageAttempt begin(
             LlmUsageStore.Key key, String credential, LlmRegistry.Model model, boolean streaming) {
+        if (MEDIA_USAGE.isBound()) {
+            var media = MEDIA_USAGE.get();
+            if (media.claimed || !media.key.equals(key))
+                throw new IllegalStateException("Invalid remote image admission");
+            media.claimed = true;
+            return media.attempt;
+        }
         return usageStore == null
                 ? null
                 : LlmUsageAttempt.begin(
@@ -1201,7 +1270,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         ApacheLlmTransport.Request request;
         try {
             var authorization = azure.authorize(base, secret, remaining(deadline), abort);
-            if (authorization.exchanged()) afterExchange.run();
+            if (authorization.exchanged() || MEDIA_USAGE.isBound()) afterExchange.run();
             remaining(deadline);
             if (abort.isAborted()) throw new IOException("Request aborted");
             var headers = new java.util.HashMap<>(authorization.headers());

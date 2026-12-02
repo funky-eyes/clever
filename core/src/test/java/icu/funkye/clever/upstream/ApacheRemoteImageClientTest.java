@@ -1,0 +1,401 @@
+package icu.funkye.clever.upstream;
+
+import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.HttpsConfigurator;
+import com.sun.net.httpserver.HttpsServer;
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.auth.ApiTokenRecord;
+import icu.funkye.clever.auth.AuthService;
+import icu.funkye.clever.auth.LocalJwtService;
+import icu.funkye.clever.auth.SessionTokenService;
+import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.llm.LlmCallerAccess;
+import icu.funkye.clever.llm.LlmChatGuardrails;
+import icu.funkye.clever.llm.LlmQuotaStore;
+import icu.funkye.clever.llm.LlmRegistry;
+import icu.funkye.clever.llm.OpenAiApi;
+import icu.funkye.clever.llm.OpenAiChatAdapter;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.observability.TelemetryTracer;
+import icu.funkye.clever.persistence.JdbcSchemaMigrator;
+import icu.funkye.clever.persistence.StandardDatabaseDialect;
+import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
+import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
+import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
+import icu.funkye.clever.routing.RequestAbortSignal;
+import icu.funkye.clever.routing.Router;
+import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.server.NettyHttp1TestServer;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
+
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManagerFactory;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyFactory;
+import java.security.KeyStore;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateFactory;
+import java.security.spec.PKCS8EncodedKeySpec;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class ApacheRemoteImageClientTest {
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final Duration TIMEOUT = Duration.ofSeconds(5);
+    private static final String PNG =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aPxQAAAAASUVORK5CYII=";
+    private static final byte[] IMAGE = Base64.getDecoder().decode(PNG);
+    private static final String CERT = "/icu/funkye/clever/localcatalog/tls/dns-cert.pem";
+    private static final String KEY = "/icu/funkye/clever/localcatalog/tls/dns-key.pem";
+
+    @Test
+    void validatesLogicalTlsHostAndNeverUsesCredentialsRedirectsOrUnboundedBodies() throws Exception {
+        try (var fixture = new ImageServer();
+                var runtime = new ApacheHttpRuntime(1);
+                var client = client(runtime, fixture, Set.of("localhost", "wrong.test"))) {
+            var approved = new AtomicInteger();
+            var image = client.fetch(
+                    fixture.url("localhost", "/image"),
+                    deadline(),
+                    128,
+                    RequestAbortSignal.NONE,
+                    approved::incrementAndGet);
+            assertThat(image.type()).isEqualTo("image/png");
+            assertThat(image.bytes()).isEqualTo(IMAGE);
+            assertThat(fixture.host.get()).isEqualTo("localhost:" + fixture.port());
+            assertThat(fixture.receivedCredential.get()).isFalse();
+            assertThat(fixture.lookups).hasValue(1);
+            assertThat(approved).hasValue(1);
+
+            assertThatThrownBy(() -> client.fetch(
+                            fixture.url("wrong.test", "/image"),
+                            deadline(),
+                            128,
+                            RequestAbortSignal.NONE,
+                            approved::incrementAndGet))
+                    .isInstanceOf(IOException.class);
+            assertThat(fixture.calls).hasValue(1);
+            assertThat(approved).hasValue(1);
+
+            assertThatThrownBy(() -> client.fetch(
+                            fixture.url("localhost", "/redirect"),
+                            deadline(),
+                            128,
+                            RequestAbortSignal.NONE,
+                            approved::incrementAndGet))
+                    .isInstanceOf(IOException.class);
+            assertThat(fixture.calls).hasValue(2);
+            assertThatThrownBy(() -> client.fetch(
+                            fixture.url("localhost", "/oversize"),
+                            deadline(),
+                            128,
+                            RequestAbortSignal.NONE,
+                            approved::incrementAndGet))
+                    .isInstanceOf(IOException.class);
+            assertThatThrownBy(() -> client.fetch(
+                            fixture.url("localhost", "/invalid"),
+                            deadline(),
+                            128,
+                            RequestAbortSignal.NONE,
+                            approved::incrementAndGet))
+                    .isInstanceOf(IOException.class);
+            assertThat(fixture.calls).hasValue(4);
+            var stale = new IllegalStateException("test provider changed");
+            assertThatThrownBy(() -> client.fetch(
+                            fixture.url("localhost", "/image"), deadline(), 128, RequestAbortSignal.NONE, () -> {
+                                throw stale;
+                            }))
+                    .isSameAs(stale);
+            assertThat(fixture.calls).hasValue(4);
+            fixture.resolvedAddress.set(InetAddress.getByAddress(new byte[] {127, 0, 0, 2}));
+            assertThatThrownBy(() -> client.fetch(
+                            fixture.url("localhost", "/image"),
+                            deadline(),
+                            128,
+                            RequestAbortSignal.NONE,
+                            approved::incrementAndGet))
+                    .isInstanceOf(IOException.class);
+            assertThat(fixture.calls).hasValue(4);
+            assertThat(client.allows(fixture.url("localhost", "/image?credential=ignored")))
+                    .isFalse();
+            assertThat(client.allows(fixture.url("localhost", "/image").replace("https:", "http:")))
+                    .isFalse();
+            assertThatThrownBy(() -> new UpstreamTargetPolicy(Set.of(), false).resolveHostPort("localhost", 443))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    void fetchesOnlyAfterResponsesGrantAndQuotaThenInlinesOnBothWires() throws Exception {
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var calls = new AtomicInteger();
+        var received = new AtomicReference<String>();
+        upstream.createContext("/", exchange -> {
+            try (exchange) {
+                calls.incrementAndGet();
+                received.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                String body = exchange.getRequestURI().getPath().endsWith("/responses")
+                        ? """
+                        {"id":"resp_fixture","object":"response","created_at":1,"model":"fixture","status":"completed",
+                         "output":[{"type":"message","id":"msg_fixture","status":"completed","role":"assistant",
+                            "content":[{"type":"output_text","text":"Seen"}]}],
+                         "usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}}
+                        """
+                        : """
+                        {"id":"chat_fixture","object":"chat.completion","created":1,"model":"fixture",
+                         "choices":[{"index":0,"message":{"role":"assistant","content":"Seen"},"finish_reason":"stop"}],
+                         "usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}
+                        """;
+                byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            }
+        });
+        upstream.start();
+        try (var db = new HikariDataSource(config);
+                var fixture = new ImageServer();
+                var runtime = new ApacheHttpRuntime(2);
+                var images = client(runtime, fixture, Set.of("localhost"));
+                var transport = new ApacheLlmTransport(runtime, TIMEOUT);
+                var adapter = new OpenAiChatAdapter(
+                        transport, TIMEOUT, 4096, 4096, PlatformRuntimeMetrics.disabled(), new JdbcLlmUsageStore(db))) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var identities = new JdbcIdentityStore(db);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("image-owner", null, null, "hash", false, List.of());
+            String team = identities
+                    .createTeam("image-team", "", owner.id(), List.of())
+                    .id();
+            var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+            var registry = new JdbcLlmRegistry(db, cipher);
+            String url = "http://127.0.0.1:" + upstream.getAddress().getPort();
+            var nativeModel =
+                    model(registry, team, url + "/native", "native-response", LlmRegistry.Capability.RESPONSES);
+            var bridgeModel =
+                    model(registry, team, url + "/chat", "chat-response", LlmRegistry.Capability.RESPONSES_BRIDGE);
+            long now = Instant.now().getEpochSecond();
+            var jwt = new LocalJwtService(Optional.of("remote-images-acceptance-test-key"));
+            var caller = new ApiTokenRecord(
+                    id(), owner.id(), "authorized", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
+            registry.issue(caller, Set.of(nativeModel.id(), bridgeModel.id()));
+            var other = new ApiTokenRecord(
+                    id(), owner.id(), "other", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
+            registry.issue(other, Set.of(bridgeModel.id()));
+            var auth = new AuthService(
+                    CleverConfig.fromSystem(),
+                    jwt,
+                    new JdbcApiTokenStore(db),
+                    identities,
+                    new SessionTokenService(new JdbcSessionTokenStore(db)));
+            var access = new LlmCallerAccess(auth, registry, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            var disabledRouter = new Router();
+            new OpenAiApi(access, adapter, 4096).register(disabledRouter);
+            var router = new Router();
+            new OpenAiApi(
+                            access,
+                            adapter,
+                            4096,
+                            4096,
+                            null,
+                            TelemetryTracer.disabled(),
+                            new LlmChatGuardrails(),
+                            images)
+                    .register(router);
+            String bearer = jwt.issueApiToken(caller);
+            String mediaUrl = fixture.url("localhost", "/image");
+            try (var disabled = new NettyHttp1TestServer(disabledRouter);
+                    var gateway = new NettyHttp1TestServer(router)) {
+                String endpoint = "/v1/responses";
+                String nativeInput = imageRequest(nativeModel.name(), mediaUrl);
+                assertThat(disabled.post(endpoint, bearer, nativeInput).statusCode())
+                        .isEqualTo(400);
+                assertThat(gateway.post(endpoint, jwt.issueApiToken(other), nativeInput)
+                                .statusCode())
+                        .isEqualTo(403);
+                assertThat(fixture.calls).hasValue(0);
+                assertThat(calls).hasValue(0);
+                var quota = new JdbcLlmQuotaStore(db);
+                quota.replace(
+                        team,
+                        LlmQuotaStore.Scope.TARGET,
+                        nativeModel.providerId(),
+                        0,
+                        new LlmQuotaStore.Limits(null, null, null, 1L));
+                for (var model : List.of(nativeModel, bridgeModel)) {
+                    var response = gateway.post(
+                            endpoint,
+                            bearer,
+                            imageRequest(model.name(), mediaUrl),
+                            Map.of("cookie", List.of("private-caller-cookie")));
+                    assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+                    assertThat(received.get())
+                            .contains("data:image/png;base64," + PNG)
+                            .doesNotContain(mediaUrl);
+                    assertThat(adapterUsage(
+                                    db,
+                                    team,
+                                    response.headers()
+                                            .firstValue("x-clever-request-id")
+                                            .orElseThrow()))
+                            .isEqualTo(1);
+                }
+                assertThat(fixture.receivedCredential.get()).isFalse();
+                assertThat(gateway.post(endpoint, bearer, nativeInput).statusCode())
+                        .isEqualTo(429);
+                assertThat(fixture.calls).hasValue(2);
+                assertThat(calls).hasValue(2);
+            }
+        } finally {
+            upstream.stop(0);
+        }
+    }
+
+    private static int adapterUsage(HikariDataSource db, String team, String key) throws Exception {
+        return new JdbcLlmUsageStore(db).diagnostics(team, key).size();
+    }
+
+    private static ApacheRemoteImageClient client(ApacheHttpRuntime runtime, ImageServer server, Set<String> hosts)
+            throws Exception {
+        return new ApacheRemoteImageClient(
+                runtime,
+                TIMEOUT,
+                hosts,
+                tls(false),
+                host -> {
+                    server.lookups.incrementAndGet();
+                    return server.resolvedAddress.get();
+                },
+                true);
+    }
+
+    private static String imageRequest(String alias, String url) {
+        return """
+                {"model":"%s","input":[{"role":"user","content":[{"type":"input_image","image_url":"%s"}]}]}
+                """
+                .formatted(alias, url);
+    }
+
+    private static LlmRegistry.Model model(
+            JdbcLlmRegistry registry, String team, String base, String alias, LlmRegistry.Capability capability)
+            throws Exception {
+        var provider = new LlmRegistry.Provider(id(), team, alias, base, "openai", true, true, 0);
+        registry.createProvider(provider, "provider-credential");
+        var model = new LlmRegistry.Model(id(), team, alias, provider.id(), "fixture", true, 0, capability);
+        registry.createModel(model);
+        return model;
+    }
+
+    private static SSLContext tls(boolean server) throws Exception {
+        Certificate cert;
+        try (var input = ApacheRemoteImageClientTest.class.getResourceAsStream(CERT)) {
+            cert = CertificateFactory.getInstance("X.509").generateCertificate(input);
+        }
+        var store = KeyStore.getInstance(KeyStore.getDefaultType());
+        store.load(null);
+        var tls = SSLContext.getInstance("TLS");
+        if (server) {
+            var password = new char[0];
+            byte[] encoded;
+            try (var input = ApacheRemoteImageClientTest.class.getResourceAsStream(KEY)) {
+                String pem = new String(input.readAllBytes(), StandardCharsets.US_ASCII);
+                encoded = Base64.getMimeDecoder()
+                        .decode(pem.replace("-----BEGIN PRIVATE KEY-----", "")
+                                .replace("-----END PRIVATE KEY-----", ""));
+            }
+            var key = KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(encoded));
+            store.setKeyEntry("fixture", key, password, new Certificate[] {cert});
+            var managers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+            managers.init(store, password);
+            tls.init(managers.getKeyManagers(), null, null);
+        } else {
+            store.setCertificateEntry("fixture", cert);
+            var managers = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+            managers.init(store);
+            tls.init(null, managers.getTrustManagers(), null);
+        }
+        return tls;
+    }
+
+    private static final class ImageServer implements AutoCloseable {
+        private final HttpsServer server;
+        private final AtomicInteger calls = new AtomicInteger();
+        private final AtomicInteger lookups = new AtomicInteger();
+        private final AtomicReference<InetAddress> resolvedAddress = new AtomicReference<>();
+        private final AtomicReference<String> host = new AtomicReference<>();
+        private final AtomicReference<Boolean> receivedCredential = new AtomicReference<>(false);
+
+        ImageServer() throws Exception {
+            resolvedAddress.set(InetAddress.getByAddress(new byte[] {127, 0, 0, 1}));
+            server = HttpsServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.setHttpsConfigurator(new HttpsConfigurator(tls(true)));
+            server.createContext("/", exchange -> {
+                try (exchange) {
+                    calls.incrementAndGet();
+                    var headers = exchange.getRequestHeaders();
+                    host.set(headers.getFirst("host"));
+                    if (headers.getFirst("authorization") != null
+                            || headers.getFirst("cookie") != null
+                            || headers.getFirst("api-key") != null) receivedCredential.set(true);
+                    var path = exchange.getRequestURI().getPath();
+                    if ("/redirect".equals(path)) {
+                        exchange.getResponseHeaders().add("Location", "/image");
+                        exchange.sendResponseHeaders(302, -1);
+                        return;
+                    }
+                    byte[] body = "/oversize".equals(path)
+                            ? new byte[256]
+                            : "/invalid".equals(path) ? new byte[] {0, 1, 2} : IMAGE;
+                    exchange.getResponseHeaders().add("Content-Type", "image/png");
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                }
+            });
+            server.start();
+        }
+
+        int port() {
+            return server.getAddress().getPort();
+        }
+
+        String url(String name, String path) {
+            return "https://" + name + ":" + port() + path;
+        }
+
+        @Override
+        public void close() {
+            server.stop(0);
+        }
+    }
+
+    private static long deadline() {
+        return System.nanoTime() + TIMEOUT.toNanos();
+    }
+
+    private static String id() {
+        return UUID.randomUUID().toString();
+    }
+}

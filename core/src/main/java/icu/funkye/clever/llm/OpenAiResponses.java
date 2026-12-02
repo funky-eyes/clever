@@ -89,6 +89,10 @@ final class OpenAiResponses {
     }
 
     static Request readRequest(byte[] bytes) {
+        return readRequest(bytes, url -> false);
+    }
+
+    static Request readRequest(byte[] bytes, java.util.function.Predicate<String> allowRemote) {
         var body = OpenAiChatJson.object(bytes);
         if (body == null) throw Failure.invalid(null, "Expected a single UTF-8 JSON object.");
         if (!FIELDS.containsAll(body.propertyNames()))
@@ -117,7 +121,7 @@ final class OpenAiResponses {
             throw Failure.invalid("input", "Expected text or up to 128 input items.");
         var bridgeTools = OpenAiResponsesBridgeTools.normalize(body);
         var media = !previous.isTextual() || body.has("input")
-                ? validateInput(body.path("input"), previous.isTextual())
+                ? validateInput(body.path("input"), previous.isTextual(), allowRemote)
                 : OpenAiResponsesMedia.Input.EMPTY;
         var tools = selection(body);
         return new Request(body, body.path("stream").asBoolean(false), tools, bridgeTools, media, effort);
@@ -179,10 +183,11 @@ final class OpenAiResponses {
         if (!(n >= 0 && n <= max)) throw Failure.invalid(key, "Expected a number in range.");
     }
 
-    private static OpenAiResponsesMedia.Input validateInput(JsonNode input, boolean continuation) {
+    private static OpenAiResponsesMedia.Input validateInput(
+            JsonNode input, boolean continuation, java.util.function.Predicate<String> allowRemote) {
         if (text(input, Integer.MAX_VALUE)) return OpenAiResponsesMedia.Input.EMPTY;
         if (!array(input) || input.isEmpty()) throw Failure.invalid("input", "Expected text or up to 128 input items.");
-        var media = new OpenAiResponsesMedia.Validation();
+        var media = new OpenAiResponsesMedia.Validation(allowRemote);
         Set<String> calls = null;
         Set<String> answered = null;
         for (var item : input) {

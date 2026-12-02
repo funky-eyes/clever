@@ -1,15 +1,20 @@
 package icu.funkye.clever.llm;
 
 import icu.funkye.clever.llm.OpenAiApi.Failure;
+import icu.funkye.clever.routing.RequestAbortSignal;
+import icu.funkye.clever.upstream.ApacheRemoteImageClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.io.IOException;
 import java.net.URI;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
@@ -17,6 +22,9 @@ import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 /** Validates inline media before model selection. Decoding and interpretation belong to the upstream model. */
 final class OpenAiResponsesMedia {
     private static final int MAX_INLINE_PARTS = 16;
+    private static final int MAX_REMOTE_IMAGES = 4;
+    private static final int MAX_REMOTE_IMAGE_BYTES = 512 * 1024;
+    private static final long REMOTE_BUDGET_NANOS = Duration.ofSeconds(3).toNanos();
     private static final String PDF_PREFIX = "data:application/pdf;base64,";
     private static final Set<String> PDF_FIELDS = Set.of("type", "file_data", "filename", "detail");
     private static final Set<String> PDF_HANDLE = Set.of("type", "file_id", "detail");
@@ -33,14 +41,21 @@ final class OpenAiResponsesMedia {
     private OpenAiResponsesMedia() {}
 
     record Input(
-            boolean image, boolean audio, boolean pdf, boolean pdfDetail, List<String> fileIds, long inlinePdfBytes) {
-        static final Input EMPTY = new Input(false, false, false, false, List.of(), 0);
+            boolean image,
+            boolean audio,
+            boolean pdf,
+            boolean pdfDetail,
+            List<String> fileIds,
+            long inlinePdfBytes,
+            int remoteImages) {
+        static final Input EMPTY = new Input(false, false, false, false, List.of(), 0, 0);
 
         boolean any() {
             return image || audio || pdf;
         }
 
         boolean supports(String adapter, String model, String baseUrl, boolean bridge) {
+            if (remoteImages > 0 && !LlmRegistry.openAiChatWire(adapter)) return false;
             if (audio)
                 return bridge
                         && !image
@@ -68,14 +83,25 @@ final class OpenAiResponsesMedia {
         private int inlineParts;
         private final List<String> fileIds = new ArrayList<>();
         private long inlinePdfBytes;
+        private int remoteImages;
+        private final Predicate<String> allowRemote;
+
+        Validation(Predicate<String> allowRemote) {
+            this.allowRemote = allowRemote;
+        }
 
         boolean inputPart(JsonNode part) {
             if (!(part instanceof ObjectNode object)) return false;
             switch (part.path("type").asText("")) {
                 case "input_image" -> {
+                    var url = part.path("image_url");
                     if (!Set.of("type", "image_url", "detail").containsAll(part.propertyNames())
-                            || !OpenAiChatContent.validImageUrl(part.path("image_url"), part.get("detail"), true))
-                        return false;
+                            || !OpenAiChatContent.validImageUrl(url, part.get("detail"), false)) return false;
+                    if (OpenAiChatContent.https(url.textValue())) {
+                        if (!allowRemote.test(url.textValue()) || ++remoteImages > MAX_REMOTE_IMAGES)
+                            throw Failure.invalid(
+                                    "input", "Remote image URL is not allowed or there are too many remote images.");
+                    }
                     image = true;
                     return true;
                 }
@@ -118,8 +144,63 @@ final class OpenAiResponsesMedia {
         }
 
         Input result() {
-            return new Input(image, audio, pdf, pdfDetail, List.copyOf(fileIds), inlinePdfBytes);
+            return new Input(image, audio, pdf, pdfDetail, List.copyOf(fileIds), inlinePdfBytes, remoteImages);
         }
+    }
+
+    static OpenAiResponses.Request hydrate(
+            OpenAiResponses.Request request,
+            ApacheRemoteImageClient images,
+            int requestLimit,
+            long requestDeadline,
+            RequestAbortSignal abort,
+            LlmCallerStore.Recheck recheck)
+            throws Exception {
+        var body = request.body().deepCopy();
+        int bytes = JSON.writeValueAsBytes(body).length;
+        long deadline = System.nanoTime() + REMOTE_BUDGET_NANOS;
+        if (requestDeadline - deadline < 0) deadline = requestDeadline;
+        for (var message : body.path("input")) {
+            for (var part : message.path("content")) {
+                if (!(part instanceof ObjectNode object)
+                        || !"input_image".equals(part.path("type").stringValue(null))) continue;
+                var url = part.path("image_url").stringValue("");
+                if (!OpenAiChatContent.https(url)) continue;
+                int allowance = Math.min(MAX_REMOTE_IMAGE_BYTES, (requestLimit - bytes - 64) / 4 * 3);
+                if (allowance <= 0) throw Failure.tooLarge();
+                ApacheRemoteImageClient.Image fetched;
+                try {
+                    fetched = images.fetch(url, deadline, allowance, abort, recheck::run);
+                } catch (IOException e) {
+                    throw new Failure(
+                            502,
+                            "server_error",
+                            "remote_image_unavailable",
+                            "input",
+                            "The remote image could not be downloaded.");
+                }
+                String inline = "data:" + fetched.type() + ";base64,"
+                        + Base64.getEncoder().encodeToString(fetched.bytes());
+                object.put("image_url", inline);
+                bytes += inline.length();
+            }
+        }
+        if (JSON.writeValueAsBytes(body).length > requestLimit) throw Failure.tooLarge();
+        var media = request.media();
+        return new OpenAiResponses.Request(
+                body,
+                request.stream(),
+                request.tools(),
+                request.bridgeTools(),
+                new Input(
+                        media.image(),
+                        media.audio(),
+                        media.pdf(),
+                        media.pdfDetail(),
+                        media.fileIds(),
+                        media.inlinePdfBytes(),
+                        0),
+                request.originalEffort());
     }
 
     private static JsonNode audioPayload(JsonNode part) {

@@ -739,6 +739,12 @@ Chat adapters that report `reasoning_content` return it as a bounded `reasoning`
 
 Run `python3 scripts/smoke_llm_responses_bridge.py --jar <shaded-jar>` to verify both adapters through two JVMs and the console. Use the same disposable PostgreSQL variables as the native probe. The script also uses Node.js with Playwright and Chromium. Set `CLEVER_PLAYWRIGHT_MODULE` or `CLEVER_CHROMIUM_EXECUTABLE` if using an existing installation.
 
+#### Remote images
+
+Set `CLEVER_LLM_RESPONSES_REMOTE_IMAGE_HOSTS` on each gateway replica to opt in to fetching remote `input_image` URLs. The setting is empty by default and accepts a comma-separated list of exact DNS hostnames. Image URLs must use HTTPS on port 443, with public DNS addresses and no credentials, query or fragment. Clever downloads images directly without forwarding caller headers or following redirects. It uses the selected validated address with the original hostname for TLS and converts the result to an inline image before sending the model request.
+
+OpenAI-compatible native and Chat targets and Azure OpenAI Chat targets support this path. Access to the selected alias and its quota must allow the attempt before Clever downloads an image. A request can contain up to four remote PNG, JPEG, WebP or GIF images. Each download is limited to 512 KiB. Downloads share a three-second deadline bounded by the request deadline, and the encoded payload still has to fit the normal request limit. Remote images skip Headroom.
+
 #### Inline audio and PDFs
 
 User messages can include an `input_audio` part containing `input_audio: {"data":"<Base64>","format":"wav"}`. The format can also be `mp3`. Use a bridge or automatic alias backed by a documented Chat audio model ID, such as `gpt-audio-1.5` or `gpt-audio-mini`. Azure OpenAI audio targets use `?api-version=v1` on the resource URL and a deployment named for a supported audio model. Audio inputs can accompany text and produce a text response. [OpenAI Chat audio](https://developers.openai.com/api/docs/guides/audio-chat-completions) · [Azure Chat audio](https://learn.microsoft.com/en-us/azure/foundry/openai/audio-completions-quickstart)
