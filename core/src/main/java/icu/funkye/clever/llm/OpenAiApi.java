@@ -342,7 +342,11 @@ public final class OpenAiApi {
         if (responses != null && body.hasNonNull("previous_response_id")) callers.recheck(caller, routes.getFirst());
         boolean stateful =
                 responses != null && routes.getFirst().capability() == LlmRegistry.Capability.RESPONSES_STATE;
-        if (responses != null) OpenAiResponses.configure(responses, stateful);
+        if (responses != null) {
+            if (responses.bridgeTools() != null && aliasCapability != LlmRegistry.Capability.RESPONSES_BRIDGE)
+                throw Failure.invalid("tools", "Client-executed Responses tools require a Chat bridge model alias.");
+            OpenAiResponses.configure(responses, stateful);
+        }
         boolean stored = stateful && body.path("store").booleanValue();
         String previousId = stateful ? body.path("previous_response_id").stringValue(null) : null;
         if ((stored || previousId != null) && (affinity == null || !affinity.available()))
@@ -878,8 +882,9 @@ public final class OpenAiApi {
                             dispatchKey,
                             credentialId,
                             deadline);
-                var outboundResponses =
-                        responses == null || outboundBody == body ? responses : headroomResponses(outboundBody);
+                var outboundResponses = responses == null || outboundBody == body
+                        ? responses
+                        : headroomResponses(outboundBody, responses);
                 if (bridge)
                     return adapter.respondFromChat(
                             outboundResponses,
@@ -1187,9 +1192,11 @@ public final class OpenAiApi {
         }
     }
 
-    private static OpenAiResponses.Request headroomResponses(ObjectNode body) {
+    private static OpenAiResponses.Request headroomResponses(ObjectNode body, OpenAiResponses.Request original) {
         try {
-            return OpenAiResponses.request(OpenAiChatJson.JSON.writeValueAsBytes(body));
+            var compressed = OpenAiResponses.request(OpenAiChatJson.JSON.writeValueAsBytes(body));
+            return new OpenAiResponses.Request(
+                    compressed.body(), compressed.stream(), compressed.tools(), original.bridgeTools());
         } catch (Failure invalid) {
             throw LlmHeadroom.error();
         }

@@ -68,8 +68,13 @@ final class OpenAiResponsesChatEvents {
     }
 
     byte[] pending() {
-        var event = queue.pollFirst();
-        return event == null ? null : events.projectNode(event);
+        var projected = events.bridgePending();
+        if (projected != null) return projected;
+        for (ObjectNode event; (event = queue.pollFirst()) != null; ) {
+            byte[] frame = events.projectNode(event);
+            if (frame != null) return frame;
+        }
+        return null;
     }
 
     private void accept(ObjectNode chunk) {
