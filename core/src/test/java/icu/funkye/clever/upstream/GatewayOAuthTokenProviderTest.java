@@ -1023,6 +1023,13 @@ class GatewayOAuthTokenProviderTest {
                 .isEqualTo("first");
         assertThat(store.clientFindCalls).hasValue(1);
         assertThat(store.clientFindThread.get().isVirtual()).isTrue();
+        var lease = new AtomicReference<GatewayOAuthCredentialCache.Lease>();
+        assertThat(resolver.resolve(gateway, config, false, null, lease::set)
+                        .path("client_id")
+                        .asText())
+                .isEqualTo("first");
+        assertThat(lease.get()).isNotNull();
+        lease.get().check();
         store.saveRegisteredClient(registeredClient(issuer, "replacement", now));
         assertThat(resolver.resolve(gateway, config, false, null)
                         .path("client_id")
@@ -1031,6 +1038,11 @@ class GatewayOAuthTokenProviderTest {
         assertThat(resolver.resolve(gateway, config, false).path("client_id").asText())
                 .isEqualTo("replacement");
         resolver.invalidateRegisteredClient("g1", issuer);
+        try {
+            assertThatThrownBy(() -> lease.get().check()).isInstanceOf(McpServiceException.class);
+        } finally {
+            lease.get().close();
+        }
         assertThat(resolver.resolve(gateway, config, false, null)
                         .path("client_id")
                         .asText())
