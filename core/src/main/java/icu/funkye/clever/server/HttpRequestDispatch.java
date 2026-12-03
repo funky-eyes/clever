@@ -104,11 +104,13 @@ final class HttpRequestDispatch {
         }
         RouteMatch route = router.lookup(request.method(), request.path());
         if (route == null) {
+            Router.markLlmHandlerStarted();
             GatewayResponse fallback = internal ? null : router.handleFallback(request);
             if (fallback != null) return router.afterHttp(request, fallback);
             GatewayResponse missing = GatewayResponse.problem(404, "route_not_found", "Not Found", "No route matched");
             return internal ? missing : router.afterHttp(request, missing);
         }
+        Router.markLlmHandlerStarted();
         GatewayResponse response = route.handler()
                 .handle(
                         route.pathParams().isEmpty() && request.pathParams().isEmpty()

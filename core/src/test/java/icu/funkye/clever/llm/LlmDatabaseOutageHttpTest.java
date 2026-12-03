@@ -4,9 +4,11 @@ import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.*;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.persistence.JdbcStorageBackend;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmCompositeSnapshotLoader;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
+import icu.funkye.clever.plugins.*;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.server.NettyHttp1TestServer;
@@ -28,16 +30,305 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** Real TCP gateway and H2 database shutdown/restart; not a PostgreSQL/MySQL substitute. */
 class LlmDatabaseOutageHttpTest {
+    @Test
+    void httpHooksUseLlmPolicySnapshotDuringOutageAndFenceChanges(@TempDir Path directory) throws Exception {
+        try (var database = new FileDatabaseProcess(directory)) {
+            database.start();
+            String url =
+                    "jdbc:h2:tcp://127.0.0.1:" + database.port + "/plugin-outage;MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+            verifyPluginOutage(
+                    LlmSnapshotCallerTest.config(url), () -> database.checkpoint(url), database::stop, database::start);
+        }
+    }
+
+    @FunctionalInterface
+    interface OutageAction {
+        void run() throws Exception;
+    }
+
+    static void verifyPluginOutage(
+            CleverConfig config, OutageAction checkpoint, OutageAction stop, OutageAction restart) throws Exception {
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        var jwt = new LocalJwtService(Optional.of("test-only-llm-plugin-snapshot-signing-key"));
+        var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var upstreamCalls = new AtomicInteger();
+        var hold = new AtomicBoolean();
+        var arrived = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        upstream.createContext("/v1/chat/completions", exchange -> {
+            try (exchange) {
+                upstreamCalls.incrementAndGet();
+                if (hold.get()) {
+                    arrived.countDown();
+                    try {
+                        if (!release.await(10, TimeUnit.SECONDS)) throw new IOException("Held upstream timed out");
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException(interrupted);
+                    }
+                }
+                byte[] body =
+                        "{\"id\":\"one\",\"object\":\"chat.completion\",\"created\":1,\"model\":\"upstream\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":1,\"total_tokens\":3}}"
+                                .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        upstream.start();
+        try (var backend = new JdbcStorageBackend(config, cipher)) {
+            var stores = backend.stores();
+            var identities = stores.require(IdentityStore.class);
+            identities.ensureBuiltInRoles();
+            var owner =
+                    identities.createUser("plugin-owner-" + UUID.randomUUID(), null, null, "hash", false, List.of());
+            var team = identities
+                    .createTeam("plugin-team-" + UUID.randomUUID(), "", owner.id(), List.of())
+                    .id();
+            var registry = stores.require(LlmRegistry.class);
+            registry.createProvider(
+                    new LlmRegistry.Provider(
+                            "plugin-provider",
+                            team,
+                            "provider",
+                            "http://127.0.0.1:" + upstream.getAddress().getPort() + "/v1",
+                            "openai",
+                            true,
+                            true,
+                            0),
+                    "secret");
+            registry.createModel(
+                    new LlmRegistry.Model("plugin-model", team, "chat", "plugin-provider", "upstream", true, 0));
+            long now = Instant.now().getEpochSecond();
+            var token = new ApiTokenRecord(
+                    "plugin-caller",
+                    owner.id(),
+                    "caller",
+                    Set.of("llm.invoke"),
+                    Set.of(team),
+                    false,
+                    now,
+                    now + 3600,
+                    null);
+            stores.require(LlmCallerStore.class).issue(token, Set.of("plugin-model"));
+            var runtime = stores.require(PluginRuntimeStore.class);
+            runtime.setGloballyEnabled(false, "test");
+            var borrowedOnRequest = new AtomicInteger();
+            var trackedRuntime = (PluginRuntimeStore) java.lang.reflect.Proxy.newProxyInstance(
+                    PluginRuntimeStore.class.getClassLoader(),
+                    new Class<?>[] {PluginRuntimeStore.class},
+                    (proxy, method, args) -> {
+                        if (method.getName().equals("snapshot")) borrowedOnRequest.incrementAndGet();
+                        try {
+                            return method.invoke(runtime, args);
+                        } catch (java.lang.reflect.InvocationTargetException error) {
+                            throw error.getCause();
+                        }
+                    });
+            var pre = new AtomicInteger();
+            var post = new AtomicInteger();
+            var mutate = new AtomicBoolean();
+            var selected = new java.util.concurrent.atomic.AtomicReference<
+                    BoundedSnapshot<JdbcLlmCompositeSnapshotLoader.Snapshot>>();
+            var plugin = new CleverPlugin() {
+                public String name() {
+                    return "llm-http-snapshot-test";
+                }
+
+                public Set<PluginHook> hooks() {
+                    return Set.of(PluginHook.HTTP_PRE_REQUEST, PluginHook.HTTP_POST_REQUEST);
+                }
+
+                public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
+                    pre.incrementAndGet();
+                    if (mutate.get()) {
+                        var current = selected.get().get();
+                        try {
+                            runtime.setGloballyEnabled(false, "test");
+                            awaitSnapshot(selected.get(), current);
+                        } catch (Exception failure) {
+                            throw new IllegalStateException(failure);
+                        }
+                    }
+                    var headers = context.headers();
+                    headers.put("X-Goog-API-Key", "forged-by-plugin");
+                    return PluginDecision.allow(headers);
+                }
+
+                public PluginDecision onHttpPostRequest(HttpPostRequestContext context) {
+                    post.incrementAndGet();
+                    return PluginDecision.allow(context.responseHeaders());
+                }
+            };
+            var loader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
+            var durable = (JdbcLlmUsageStore) stores.require(LlmUsageStore.class);
+            try (var snapshot = new BoundedSnapshot<>(
+                            loader::load,
+                            Duration.ofMillis(100),
+                            Duration.ofSeconds(5),
+                            JdbcLlmCompositeSnapshotLoader.Snapshot::sameData,
+                            Duration.ofSeconds(40));
+                    var pipeline = new PluginPipeline(
+                            new PluginRegistry(true, List.of(plugin), trackedRuntime),
+                            new PluginExecutionSettings(Duration.ofSeconds(2), Duration.ofSeconds(4), 4));
+                    var prices = new LlmPriceSnapshot(durable);
+                    var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled());
+                    var async = new LlmAsyncUsageStore(durable, queue, prices);
+                    var transport = new ApacheLlmTransport(2, Duration.ofSeconds(3));
+                    var adapter = new OpenAiChatAdapter(
+                            transport, Duration.ofSeconds(5), 65536, 65536, PlatformRuntimeMetrics.disabled(), async)) {
+                selected.set(snapshot);
+                snapshot.start();
+                awaitSnapshot(snapshot, null);
+                var auth = new AuthService(
+                        CleverConfig.fromSystem(),
+                        jwt,
+                        stores.require(ApiTokenStore.class),
+                        identities,
+                        new SessionTokenService(stores.require(SessionTokenStore.class)));
+                var targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+                var callers = LlmCallerAccess.fromSystemWithSnapshot(
+                        auth,
+                        stores.require(LlmCallerStore.class),
+                        targets,
+                        LlmOidcCallers.disabled(),
+                        registry,
+                        stores.require(LlmProviderAccountStore.class),
+                        snapshot::get,
+                        async);
+                var router = new Router(PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), pipeline);
+                LlmHttpPluginSnapshot.configure(router, pipeline, snapshot::get);
+                new OpenAiApi(callers, adapter, 65536).register(router);
+                try (var gateway = new NettyHttp1TestServer(router)) {
+                    String bearer = jwt.issueApiToken(token);
+                    String chat = "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}";
+                    assertThat(gateway.post("/v1/chat/completions", bearer, chat)
+                                    .statusCode())
+                            .isEqualTo(200);
+                    assertThat(pre).hasValue(0);
+                    assertThat(post).hasValue(0);
+                    assertThat(borrowedOnRequest).hasValue(0);
+                    checkpoint.run();
+                    stop.run();
+                    long failureDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+                    while (snapshot.refreshFailures() == 0 && System.nanoTime() < failureDeadline) Thread.sleep(25);
+                    assertThat(snapshot.refreshFailures()).isPositive();
+                    assertThat(gateway.get("/v1/models", bearer).statusCode()).isEqualTo(200);
+                    assertThat(gateway.post("/v1/chat/completions", bearer, chat)
+                                    .statusCode())
+                            .isEqualTo(200);
+                    for (String path : List.of("/v1/embeddings", "/v1/audio/speech", "/v1/images/generations")) {
+                        assertThat(gateway.post(path, bearer, "{}").statusCode())
+                                .isNotEqualTo(503);
+                    }
+                    assertThat(gateway.get("/v1/request-explanations?request_id=" + UUID.randomUUID(), bearer)
+                                    .statusCode())
+                            .isNotEqualTo(503);
+                    assertThat(pre).hasValue(0);
+                    assertThat(post).hasValue(0);
+                    assertThat(borrowedOnRequest).hasValue(0);
+                    restart.run();
+                    runtime.setGloballyEnabled(true, "test");
+                    long ready = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                    while (System.nanoTime() < ready
+                            && !Boolean.TRUE.equals(
+                                    snapshot.get().pluginRuntime().globallyEnabled())) Thread.sleep(25);
+                    assertThat(snapshot.get().pluginRuntime().globallyEnabled()).isTrue();
+                    assertThat(gateway.post("/v1/chat/completions", bearer, chat)
+                                    .statusCode())
+                            .isEqualTo(200);
+                    assertThat(pre).hasValue(1);
+                    assertThat(post).hasValue(1);
+                    var geminiBody = "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"hello\"}]}]}";
+                    var gemini = gateway.post(
+                            "/v1beta/models/chat:generateContent",
+                            null,
+                            geminiBody,
+                            Map.of("X-Goog-API-Key", List.of(bearer)));
+                    // The key authenticated, then the chat-only model rejects the Gemini capability.
+                    assertThat(gemini.statusCode()).as(gemini.body()).isEqualTo(403);
+                    int sentAfterGemini = upstreamCalls.get();
+                    assertThat(gateway.post(
+                                            "/v1beta/models/chat:generateContent",
+                                            null,
+                                            geminiBody,
+                                            Map.of("X-Goog-API-Key", List.of(bearer, bearer)))
+                                    .statusCode())
+                            .isEqualTo(401);
+                    assertThat(gateway.post("/v1beta/models/chat:generateContent", null, geminiBody)
+                                    .statusCode())
+                            .isEqualTo(401);
+                    assertThat(upstreamCalls).hasValue(sentAfterGemini);
+                    assertThat(pre).hasValue(4);
+                    assertThat(post).hasValue(4);
+                    assertThat(gateway.post("/v1/chat/completions", bearer, chat, Map.of("Origin", List.of("null")))
+                                    .statusCode())
+                            .isEqualTo(403);
+                    assertThat(pre).hasValue(4);
+                    assertThat(post).hasValue(5);
+                    int sent = upstreamCalls.get();
+                    mutate.set(true);
+                    assertThat(gateway.post("/v1/chat/completions", bearer, chat)
+                                    .statusCode())
+                            .isEqualTo(503);
+                    assertThat(upstreamCalls).hasValue(sent);
+                    assertThat(borrowedOnRequest).hasValue(0);
+                    mutate.set(false);
+                    runtime.setGloballyEnabled(true, "test");
+                    long enabledDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                    while (System.nanoTime() < enabledDeadline
+                            && !Boolean.TRUE.equals(
+                                    snapshot.get().pluginRuntime().globallyEnabled())) Thread.sleep(25);
+                    assertThat(snapshot.get().pluginRuntime().globallyEnabled()).isTrue();
+                    hold.set(true);
+                    var inflight = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                        try {
+                            return gateway.post("/v1/chat/completions", bearer, chat);
+                        } catch (Exception failure) {
+                            throw new java.util.concurrent.CompletionException(failure);
+                        }
+                    });
+                    assertThat(arrived.await(5, TimeUnit.SECONDS)).isTrue();
+                    runtime.setGloballyEnabled(false, "test");
+                    long disabledDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                    while (System.nanoTime() < disabledDeadline
+                            && !Boolean.FALSE.equals(
+                                    snapshot.get().pluginRuntime().globallyEnabled())) Thread.sleep(25);
+                    assertThat(snapshot.get().pluginRuntime().globallyEnabled()).isFalse();
+                    release.countDown();
+                    var unknown = inflight.get(10, TimeUnit.SECONDS);
+                    assertThat(unknown.statusCode()).isEqualTo(409);
+                    assertThat(unknown.body()).contains("\"outcome\":\"unknown\"", "\"retryable\":false");
+                    assertThat(unknown.headers().firstValue("x-should-retry")).contains("false");
+                    assertThat(unknown.headers().firstValue("cache-control")).contains("no-store");
+                    assertThat(upstreamCalls).hasValue(sent + 1);
+                    long settledDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                    while (System.nanoTime() < settledDeadline
+                            && durable.aggregate(team, token.jti(), "plugin-model")
+                                            .attempts()
+                                    < sent + 1) Thread.sleep(25);
+                    assertThat(durable.aggregate(team, token.jti(), "plugin-model")
+                                    .attempts())
+                            .isEqualTo(sent + 1);
+                }
+            }
+        } finally {
+            upstream.stop(0);
+        }
+    }
+
     @Test
     void warmChatSurvivesDatabaseStopAndFlushesAfterRestart(@TempDir Path directory) throws Exception {
         Server database = Server.createTcpServer("-tcpPort", "0", "-baseDir", directory.toString(), "-ifNotExists")

@@ -83,7 +83,8 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
 
     @Override
     public OpenResult open(GatewayRequest request, Peer client) {
-        if (request.query() != null) return reject(400, "invalid_request", "Fun-ASR selects its model in run-task");
+        if (request.query() != null && !request.query().isEmpty())
+            return reject(400, "invalid_request", "Fun-ASR selects its model in run-task");
         try {
             callers.verify(request);
         } catch (AuthenticationStoreUnavailableException unavailable) {
@@ -127,6 +128,7 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
 
     private final class Connection implements Session {
         private final GatewayRequest request;
+        private final icu.funkye.clever.routing.Router.McpHttpSnapshot httpPolicy;
         private final Peer client;
         private final long opened = System.nanoTime();
         private final Set<String> taskIds = new HashSet<>();
@@ -134,15 +136,24 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
         private volatile long lastActivity = opened;
         private volatile Task active;
         private volatile boolean ended;
+        private boolean connected;
         private volatile ScheduledFuture<?> watchdog;
 
         private Connection(GatewayRequest request, Peer client) {
             this.request = request;
+            this.httpPolicy = icu.funkye.clever.routing.Router.selectedLlmHttpSnapshot();
             this.client = client;
         }
 
         @Override
         public void connected() {
+            synchronized (this) {
+                if (ended) {
+                    client.close(1001, "Gateway shutdown");
+                    return;
+                }
+                connected = true;
+            }
             long interval = Math.max(1, Math.min(1_000, idle.toMillis()));
             watchdog = loops.next().scheduleWithFixedDelay(this::checkTime, interval, interval, TimeUnit.MILLISECONDS);
             if (ended) watchdog.cancel(false);
@@ -248,16 +259,18 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
 
         private void end(int status, String reason, LlmStreamOutcome outcome) {
             Task current;
+            boolean closePeer;
             synchronized (this) {
                 if (ended) return;
                 ended = true;
                 current = active;
                 active = null;
+                closePeer = connected;
             }
             var timer = watchdog;
             if (timer != null) timer.cancel(false);
             if (current != null) current.finish(outcome);
-            client.close(status, reason);
+            if (closePeer) client.close(status, reason);
             synchronized (sessions) {
                 sessions.remove(this);
                 slots.release();
@@ -309,7 +322,7 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
         }
 
         private CompletionStage<Void> start() throws Exception {
-            caller = callers.verify(connection.request);
+            caller = callers.verify(connection.request, connection.httpPolicy);
             route = callers.candidates(caller, command.alias()).stream()
                     .filter(candidate -> candidate.priority() == 0
                             && candidate.capability() == LlmRegistry.Capability.FUN_ASR

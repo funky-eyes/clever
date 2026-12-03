@@ -24,10 +24,18 @@ public final class Router {
         EXTENSION,
         CANCELLATION,
         LOCAL_READ,
+        LLM,
         OTHER
     }
 
-    public record McpHttpSelection(McpHttpSnapshot snapshot, McpMessageKind classification) {}
+    public record McpHttpSelection(
+            McpHttpSnapshot snapshot,
+            McpMessageKind classification,
+            java.util.concurrent.atomic.AtomicBoolean actionStarted) {
+        public McpHttpSelection(McpHttpSnapshot snapshot, McpMessageKind classification) {
+            this(snapshot, classification, new java.util.concurrent.atomic.AtomicBoolean());
+        }
+    }
 
     /** A selected domain and generation, checked against that same domain throughout dispatch. */
     public record McpHttpSnapshot(
@@ -41,7 +49,7 @@ public final class Router {
             Objects.requireNonNull(current);
         }
 
-        void requireCurrent() {
+        public void requireCurrent() {
             if (current.get() != generation) throw new SnapshotUnavailableException();
         }
     }
@@ -50,6 +58,9 @@ public final class Router {
             "host",
             "origin",
             "authorization",
+            "x-api-key",
+            "x-goog-api-key",
+            "sec-websocket-protocol",
             "clever-workload-authorization",
             "mcp-session-id",
             "mcp-protocol-version",
@@ -71,6 +82,7 @@ public final class Router {
     private final java.util.function.Predicate<GatewayRequest> internalRequest;
     private final Supplier<PluginRuntimeStore.Snapshot> a2aPluginSnapshot;
     private BiFunction<GatewayRequest, Boolean, McpHttpSelection> mcpHttpSnapshot;
+    private BiFunction<GatewayRequest, Boolean, McpHttpSelection> llmHttpSnapshot;
 
     public Router() {
         this(PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), PluginPipeline.disabled());
@@ -122,12 +134,19 @@ public final class Router {
         mcpHttpSnapshot = Objects.requireNonNull(selector);
     }
 
+    /** Install before the server starts; LLM selection uses its own composite snapshot. */
+    public void configureLlmHttpSnapshot(BiFunction<GatewayRequest, Boolean, McpHttpSelection> selector) {
+        if (llmHttpSnapshot != null) throw new IllegalStateException("LLM HTTP snapshot already configured");
+        llmHttpSnapshot = Objects.requireNonNull(selector);
+    }
+
     public GatewayResponse withMcpHttpSnapshot(
             GatewayRequest request, GatewayResponse rejected, Callable<GatewayResponse> action) throws Exception {
-        if (mcpHttpSnapshot == null) return action.call();
+        var selector = isLlmHttpCandidate(request) ? llmHttpSnapshot : mcpHttpSnapshot;
+        if (selector == null) return action.call();
         McpHttpSelection selection;
         try {
-            selection = mcpHttpSnapshot.apply(request, rejected != null);
+            selection = selector.apply(request, rejected != null);
         } catch (SnapshotUnavailableException unavailable) {
             return rejected != null ? rejected : mcpSnapshotUnavailable();
         }
@@ -137,11 +156,20 @@ public final class Router {
             return ScopedValue.where(MCP_HTTP_SELECTION, selection).call(() -> {
                 if (selected != null) selected.requireCurrent();
                 GatewayResponse response = action.call();
-                if (selected != null) selected.requireCurrent();
+                try {
+                    if (selected != null) selected.requireCurrent();
+                } catch (SnapshotUnavailableException stale) {
+                    if (selection.classification() == McpMessageKind.LLM && response != null) response.abortStream();
+                    throw stale;
+                }
                 return response;
             });
         } catch (SnapshotUnavailableException unavailable) {
-            return rejected != null ? rejected : mcpSnapshotUnavailable();
+            if (rejected != null) return rejected;
+            return selection.classification() == McpMessageKind.LLM
+                            && selection.actionStarted().get()
+                    ? llmOutcomeUnknown()
+                    : mcpSnapshotUnavailable();
         }
     }
 
@@ -151,6 +179,107 @@ public final class Router {
 
     public static McpMessageKind mcpMessageKind() {
         return MCP_HTTP_SELECTION.isBound() ? MCP_HTTP_SELECTION.get().classification() : null;
+    }
+
+    /** Once handling begins, a later policy change may have followed a side effect. */
+    public static void markLlmHandlerStarted() {
+        if (MCP_HTTP_SELECTION.isBound() && MCP_HTTP_SELECTION.get().classification() == McpMessageKind.LLM)
+            MCP_HTTP_SELECTION.get().actionStarted().set(true);
+    }
+
+    public static GatewayResponse llmOutcomeUnknown() {
+        return GatewayResponse.json(
+                        409, "{\"error\":{\"code\":\"policy_changed\",\"outcome\":\"unknown\",\"retryable\":false}}")
+                .withHeaders(Map.of("content-type", "application/json; charset=utf-8", "x-should-retry", "false"))
+                .withNoStore();
+    }
+
+    /** Apply the same policy to WebSocket setup; discard a session if the selected generation changes. */
+    public <T> T withLlmHttpSnapshot(
+            GatewayRequest request,
+            Callable<T> action,
+            java.util.function.Consumer<T> discard,
+            java.util.function.Function<Boolean, T> unavailable)
+            throws Exception {
+        if (llmHttpSnapshot == null || !isLlmHttpEndpoint(request)) return action.call();
+        McpHttpSelection selection = null;
+        try {
+            selection = llmHttpSnapshot.apply(request, false);
+            if (selection == null || selection.snapshot() == null) return action.call();
+            var selected = selection.snapshot();
+            var bound = selection;
+            return ScopedValue.where(MCP_HTTP_SELECTION, bound).call(() -> {
+                selected.requireCurrent();
+                T result = action.call();
+                try {
+                    selected.requireCurrent();
+                } catch (SnapshotUnavailableException stale) {
+                    discard.accept(result);
+                    throw stale;
+                }
+                return result;
+            });
+        } catch (SnapshotUnavailableException stale) {
+            return unavailable.apply(
+                    selection != null && selection.actionStarted().get());
+        }
+    }
+
+    /** The caller captures this lease so pre-dispatch checks work on transport threads too. */
+    public static McpHttpSnapshot selectedLlmHttpSnapshot() {
+        if (!MCP_HTTP_SELECTION.isBound() || MCP_HTTP_SELECTION.get().classification() != McpMessageKind.LLM)
+            return null;
+        return MCP_HTTP_SELECTION.get().snapshot();
+    }
+
+    public static boolean isLlmHttpEndpoint(GatewayRequest request) {
+        String path = RequestPathSemantics.normalizeForRouting(request.path());
+        if (SetHolder.LLM_PATHS.contains(path)) return true;
+        return path.startsWith("/v1/models/")
+                || path.startsWith("/v1beta/models/")
+                || path.startsWith("/v1/passthrough/")
+                || path.startsWith("/v1/files/")
+                || path.startsWith("/v1/videos/")
+                || path.startsWith("/v1/batches/")
+                || path.startsWith("/v1/fine_tuning/jobs/");
+    }
+
+    private boolean isLlmHttpCandidate(GatewayRequest request) {
+        if (isLlmHttpEndpoint(request)) return true;
+        if (llmHttpSnapshot == null || fallback == null || isMcpHttpEndpoint(request)) return false;
+        String normalized = RequestPathSemantics.normalizeForRouting(request.path());
+        // This is the same all-method path fence used by handleFallback: an existing
+        // management route never becomes an LLM mounted passthrough candidate.
+        for (Route route : routes) {
+            if (route.pattern.match(normalized) != null) return false;
+        }
+        return true;
+    }
+
+    private static final class SetHolder {
+        private static final java.util.Set<String> LLM_PATHS = java.util.Set.of(
+                "/v1/models",
+                "/v1/request-explanations",
+                "/v1/realtime",
+                "/api-ws/v1/inference",
+                "/v1/chat/completions",
+                "/v1/completions",
+                "/v1/embeddings",
+                "/v1/audio/speech",
+                "/v1/audio/transcriptions",
+                "/v1/audio/translations",
+                "/v1/images/generations",
+                "/v1/images/edits",
+                "/v1/decisions",
+                "/v1/systemone",
+                "/v1/rerank",
+                "/v1/responses",
+                "/v1/messages",
+                "/v1/messages/count_tokens",
+                "/v1/files",
+                "/v1/videos",
+                "/v1/batches",
+                "/v1/fine_tuning/jobs");
     }
 
     public static boolean isMcpHttpEndpoint(GatewayRequest request) {
@@ -175,8 +304,12 @@ public final class Router {
 
     public GatewayRequest beforeHttp(GatewayRequest request) {
         if (hasSelectedMcpHttpSnapshot()) {
-            MCP_HTTP_SELECTION.get().snapshot().requireCurrent();
-            return request;
+            var selected = MCP_HTTP_SELECTION.get().snapshot();
+            selected.requireCurrent();
+            if (selected.enabledRejectedHooks() == null) return request;
+            var transformed = httpPlugins.beforeHttp(request, selected.enabledRejectedHooks());
+            selected.requireCurrent();
+            return transformed == request ? request : restoreRequestIntegrityHeaders(request, transformed);
         }
         GatewayRequest transformed;
         try {
@@ -205,7 +338,10 @@ public final class Router {
                         : httpPlugins.afterHttp(request, response);
             }
         } catch (SnapshotUnavailableException unavailable) {
-            if (hasSelectedMcpHttpSnapshot()) throw unavailable;
+            if (hasSelectedMcpHttpSnapshot()) {
+                if (mcpMessageKind() == McpMessageKind.LLM) response.abortStream();
+                throw unavailable;
+            }
             transformed = response;
         }
         // A post-response plugin may add ordinary headers, but must never

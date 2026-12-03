@@ -651,6 +651,9 @@ final class ApplicationRoutes {
                     ApplicationLifecycle.Resource.LLM_HTTP,
                     new ApacheLlmTransport(core.apacheHttp(), config.upstreamConnectTimeout()));
             var llmSnapshot = openLlmSnapshot(stores, lifecycle);
+            if (llmSnapshot != null && pluginPipeline.hasInstalledPlugins()) {
+                icu.funkye.clever.llm.LlmHttpPluginSnapshot.configure(router, pluginPipeline, llmSnapshot::get);
+            }
             var durableUsage = stores.require(LlmUsageStore.class);
             LlmUsageStore usage = durableUsage;
             if (durableUsage instanceof JdbcLlmUsageStore jdbcUsage) {

@@ -689,7 +689,9 @@ public final class PluginPipeline implements AutoCloseable {
             "authorization",
             "proxy-authorization",
             "cookie",
-            "x-api-key");
+            "x-api-key",
+            "x-goog-api-key",
+            "sec-websocket-protocol");
     private static final Set<String> HTTP_RESPONSE_PROTECTED = Set.of(
             "content-length",
             "transfer-encoding",
