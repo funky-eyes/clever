@@ -153,6 +153,17 @@ class LlmDataPlaneJdbcIsolationTest {
                     "caller", "bootstrap", "caller", Set.of("llm.invoke"), Set.of(team), true, now, now + 3600, null);
             stores.require(LlmCallerStore.class)
                     .issue(token, Set.of(response.id(), filesModel.id(), realtimeModel.id(), funModel.id()));
+            var humanToken = new ApiTokenRecord(
+                    "human-caller",
+                    owner.id(),
+                    "human",
+                    Set.of("llm.invoke"),
+                    Set.of(team),
+                    false,
+                    now,
+                    now + 3600,
+                    null);
+            stores.require(LlmCallerStore.class).issue(humanToken, Set.of(realtimeModel.id()));
             String handle = "file-" + UUID.randomUUID().toString().replace("-", "");
             stores.require(LlmFileStore.class)
                     .insert(new LlmFileStore.Entry(
@@ -509,11 +520,43 @@ class LlmDataPlaneJdbcIsolationTest {
                     assertThat(realtimeSupplier.inbound.poll(1, TimeUnit.SECONDS))
                             .isNull();
                     revokedSocket.abort();
+                    until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                    do {
+                        settled = inspector.aggregate(team, token.jti(), realtimeModel.id());
+                        if (settled.attempts() == 3 && settled.pending() == 0) break;
+                        Thread.sleep(25);
+                    } while (System.nanoTime() < until);
+                    assertThat(settled.attempts()).isEqualTo(3);
+                    assertThat(settled.pending()).isZero();
                     assertThat(tracker.background).hasPositiveValue();
                     assertThat(tracker.disallowed)
                             .as("request and event-loop JDBC borrows")
                             .isEmpty();
                     tracker.monitor.set(false);
+
+                    // Human delegation intentionally consults JDBC; test it separately from the
+                    // bootstrap request-thread isolation assertion above.
+                    String humanBearer = jwt.issueApiToken(humanToken);
+                    var humanEvents = new LinkedBlockingQueue<String>();
+                    var humanClosed = new CompletableFuture<Integer>();
+                    var humanSocket = openRealtime(client, realtimeUri, humanBearer, humanEvents, humanClosed);
+                    assertThat(realtimeSupplier.opened.poll(5, TimeUnit.SECONDS))
+                            .isNotNull();
+                    assertThat(humanEvents.poll(5, TimeUnit.SECONDS)).contains("session.created");
+                    assertThat(stores.require(ApiTokenStore.class)
+                                    .revoke(
+                                            humanToken.jti(),
+                                            humanToken.subject(),
+                                            false,
+                                            Instant.now().getEpochSecond()))
+                            .isTrue();
+                    humanSocket.sendText("{\"type\":\"response.create\"}", true).get(5, TimeUnit.SECONDS);
+                    assertThat(humanClosed.get(5, TimeUnit.SECONDS)).isEqualTo(1008);
+                    assertThat(realtimeSupplier.disconnected.poll(5, TimeUnit.SECONDS))
+                            .isNotNull();
+                    assertThat(realtimeSupplier.inbound.poll(1, TimeUnit.SECONDS))
+                            .isNull();
+                    humanSocket.abort();
                 }
             }
         } finally {

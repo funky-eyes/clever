@@ -88,6 +88,11 @@ public final class PluginPipeline implements AutoCloseable {
         return executor != null;
     }
 
+    /** Hook declarations are immutable and can be inspected without a runtime-store read. */
+    public boolean hasInstalledHttpHooks() {
+        return registry.hasInstalledHttpHooks();
+    }
+
     /** Resolve this pipeline's effective global state from a previously loaded snapshot, without store access. */
     public boolean globallyEnabled(PluginRuntimeStore.Snapshot snapshot) {
         return registry.globallyEnabled(snapshot);

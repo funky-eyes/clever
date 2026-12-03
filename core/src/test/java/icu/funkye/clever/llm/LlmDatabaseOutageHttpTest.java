@@ -214,19 +214,21 @@ class LlmDatabaseOutageHttpTest {
                 try (var gateway = new NettyHttp1TestServer(router)) {
                     String bearer = jwt.issueApiToken(token);
                     String chat = "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}";
-                    var gateEntered = new java.util.concurrent.CountDownLatch(1);
+                    var gateEntered = new java.util.concurrent.CountDownLatch(4);
                     var releaseGate = new java.util.concurrent.CountDownLatch(1);
-                    assertThat(queue.submit(() -> {
-                                gateEntered.countDown();
-                                try {
-                                    if (!releaseGate.await(30, TimeUnit.SECONDS))
-                                        throw new java.sql.SQLException("test queue gate timed out");
-                                } catch (InterruptedException interrupted) {
-                                    Thread.currentThread().interrupt();
-                                    throw new java.sql.SQLException("test queue gate interrupted", interrupted);
-                                }
-                            }))
-                            .isTrue();
+                    for (int worker = 0; worker < 4; worker++) {
+                        assertThat(queue.submitLocal("test-queue-gate-" + worker, () -> {
+                                    gateEntered.countDown();
+                                    try {
+                                        if (!releaseGate.await(30, TimeUnit.SECONDS))
+                                            throw new java.sql.SQLException("test queue gate timed out");
+                                    } catch (InterruptedException interrupted) {
+                                        Thread.currentThread().interrupt();
+                                        throw new java.sql.SQLException("test queue gate interrupted", interrupted);
+                                    }
+                                }))
+                                .isTrue();
+                    }
                     var warmIds = new java.util.HashSet<String>();
                     try {
                         assertThat(gateEntered.await(5, TimeUnit.SECONDS)).isTrue();
@@ -245,7 +247,7 @@ class LlmDatabaseOutageHttpTest {
                         }
                         assertThat(warmIds).hasSize(12);
                         assertThat(upstreamCalls).hasValue(12);
-                        assertThat(queue.queued()).isGreaterThanOrEqualTo(13);
+                        assertThat(queue.queued()).isGreaterThanOrEqualTo(16);
                         for (String id : warmIds)
                             assertThat(durable.diagnostics(team, id)).isEmpty();
                         // A database checkpoint alone cannot include an asynchronously queued record.
@@ -583,9 +585,9 @@ class LlmDatabaseOutageHttpTest {
 
     @Test
     void warmVideoSurvivesDatabaseStopAndReplaysBindings(@TempDir Path directory) throws Exception {
-        Server database = Server.createTcpServer("-tcpPort", "0", "-baseDir", directory.toString(), "-ifNotExists")
-                .start();
-        int port = database.getPort();
+        var database = new FileDatabaseProcess(directory);
+        database.start();
+        int port = database.port;
         String url = "jdbc:h2:tcp://127.0.0.1:" + port + "/video;MODE=MySQL;DATABASE_TO_LOWER=TRUE";
         var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
         var jwt = new LocalJwtService(Optional.of("test-only-video-tcp-outage-signing-key"));
@@ -692,6 +694,7 @@ class LlmDatabaseOutageHttpTest {
                 new OpenAiApi(access, adapter, 65536).register(router, null, durableJobs, targets, local);
                 try (var gateway = new NettyHttp1TestServer(router)) {
                     String bearer = jwt.issueApiToken(token);
+                    database.checkpoint(url);
                     database.stop();
                     long failureDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
                     while (System.nanoTime() < failureDeadline
@@ -733,13 +736,7 @@ class LlmDatabaseOutageHttpTest {
                     } finally {
                         heldReservations.forEach(LlmResourceWriteQueue.Reservation::close);
                     }
-                    database = Server.createTcpServer(
-                                    "-tcpPort",
-                                    Integer.toString(port),
-                                    "-baseDir",
-                                    directory.toString(),
-                                    "-ifNotExists")
-                            .start();
+                    database.start();
                     long recovery = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
                     while (System.nanoTime() < recovery) {
                         try {
@@ -784,8 +781,8 @@ class LlmDatabaseOutageHttpTest {
                 }
             }
         } finally {
-            database.stop();
-            assertThat(database.isRunning(false)).isFalse();
+            database.close();
+            assertThat(database.isRunning()).isFalse();
         }
     }
 

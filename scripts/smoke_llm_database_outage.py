@@ -29,6 +29,18 @@ class HeldProvider(Provider):
         super().do_POST()
 
 
+def assert_policy_changed(error):
+    assert error.status_code == 409 and error.code == "policy_changed", error
+    body = error.response.json()
+    assert body == {"error": {"code": "policy_changed", "outcome": "unknown", "retryable": False}}, body
+    assert body["error"]["retryable"] is False
+    assert error.response.headers.get("x-should-retry") == "false"
+    assert error.response.headers.get("content-type") == "application/json; charset=utf-8"
+    assert "no-store" in {
+        value.strip().lower() for value in error.response.headers.get("cache-control", "").split(",")
+    }
+
+
 def verify(jar, engine, container):
     prefix = "POSTGRES" if engine == "postgresql" else "MYSQL"
     settings = {
@@ -39,7 +51,11 @@ def verify(jar, engine, container):
         "CLEVER_JWT_SECRET": secrets.token_urlsafe(48),
         "CLEVER_ENCRYPTION_KEY": base64.b64encode(os.urandom(32)).decode(),
         "CLEVER_BOOTSTRAP_ADMIN_PASSWORD": secrets.token_urlsafe(32),
+        "CLEVER_MANAGEMENT_BOOTSTRAP_TOKEN": secrets.token_urlsafe(32),
         "CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS": "250",
+        # This restart scenario explicitly allocates time for database recovery. The default
+        # retry budget is lower; its exhaustion and drop behavior is tested separately.
+        "CLEVER_LLM_USAGE_WRITE_MAX_RETRIES": "120",
         "CLEVER_UPSTREAM_REQUEST_TIMEOUT_MS": "20000",
     }
     if engine == "mysql":
@@ -55,11 +71,19 @@ def verify(jar, engine, container):
         stack.callback(upstream.shutdown)
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         base, session, process = stack.enter_context(gateway(jar, root, settings))
-        token = setup(base, session, f"http://127.0.0.1:{upstream.server_port}/v1/", secrets.token_urlsafe(32),
-                      team_name="outage-" + secrets.token_hex(5))
-        team, = token["token"]["teams"]
+        human_token = setup(base, session, f"http://127.0.0.1:{upstream.server_port}/v1/", secrets.token_urlsafe(32),
+                            team_name="outage-" + secrets.token_hex(5))
+        team, = human_token["token"]["teams"]
+        status, token = api(base, "POST", "/tokens", {
+            "name": "outage-bootstrap", "team_id": team, "permissions": ["llm.invoke"],
+            "allowed_model_ids": human_token["token"]["allowed_model_ids"],
+        }, bearer=settings["CLEVER_MANAGEMENT_BOOTSTRAP_TOKEN"])
+        assert status == 201, (status, token)
+        assert token["token"]["subject"] == "bootstrap"
         client = stack.enter_context(OpenAI(base_url=base + "/v1", api_key=token["access_token"], max_retries=0,
                                            timeout=5))
+        human_client = stack.enter_context(OpenAI(base_url=base + "/v1", api_key=human_token["access_token"],
+                                                 max_retries=0, timeout=20))
         args = {"model": "chat", "messages": [{"role": "user", "content": "outage"}]}
 
         deadline = time.monotonic() + 15
@@ -79,6 +103,15 @@ def verify(jar, engine, container):
             # Exceed the normal snapshot age while retaining the configured outage window.
             time.sleep(6)
             before = len(upstream.calls)
+            # Human-delegated tokens require the live authorization store even with a warm snapshot.
+            # The pool can wait 10 seconds before reporting that the database is unavailable.
+            try:
+                human_client.chat.completions.create(**args)
+            except APIStatusError as error:
+                assert error.status_code == 503, (error.status_code, error.code)
+            else:
+                raise AssertionError(f"{engine}: human-delegated token was accepted during the outage")
+            assert len(upstream.calls) == before, f"{engine}: human request dispatched during the outage"
             requests = []
             for _ in range(2):
                 response = client.chat.completions.with_raw_response.create(**args)
@@ -110,8 +143,9 @@ def verify(jar, engine, container):
         assert not pending, f"{engine}: deferred settlements did not recover"
 
         # Force revocation after the provider has received a request but before its reply.
-        # Once the snapshot observes revocation, the already-sent request may return 401;
-        # a new request must be rejected without dispatch.
+        # Once revocation is observed, an already-sent request is either rejected as 401
+        # or reported as a non-retryable unknown outcome if its HTTP policy changed.
+        # A new request must be rejected without dispatch.
         before = len(upstream.calls)
         upstream.hold.set()
         with ThreadPoolExecutor(max_workers=1) as executor:
@@ -136,7 +170,10 @@ def verify(jar, engine, container):
             try:
                 inflight.result(timeout=10)
             except APIStatusError as error:
-                assert (error.status_code, error.code) == (401, "invalid_api_key")
+                if error.status_code == 409:
+                    assert_policy_changed(error)
+                else:
+                    assert (error.status_code, error.code) == (401, "invalid_api_key")
             else:
                 raise AssertionError(f"{engine}: response after observed revocation was accepted")
         assert len(upstream.calls) == before + 1, f"{engine}: held request dispatch count changed"

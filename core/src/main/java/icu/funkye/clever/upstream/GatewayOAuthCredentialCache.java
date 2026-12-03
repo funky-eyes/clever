@@ -44,6 +44,7 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
     private static final class Cell<T> {
         final AtomicBoolean invalidated = new AtomicBoolean();
         final AtomicBoolean nonBlockingFlight = new AtomicBoolean();
+        final AtomicBoolean forcedRefreshPending = new AtomicBoolean();
         volatile long nonBlockingRetryAt;
         final java.util.concurrent.atomic.AtomicLong forcedRefreshAt = new java.util.concurrent.atomic.AtomicLong();
         volatile boolean confirmedMissing;
@@ -97,8 +98,7 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
         try {
             return findInCell(key, cell);
         } finally {
-            cell.readers.decrementAndGet();
-            requestTrim();
+            releaseReader(key, cell);
         }
     }
 
@@ -119,8 +119,7 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
         try {
             return findInCellNonBlocking(key, cell);
         } finally {
-            cell.readers.decrementAndGet();
-            requestTrim();
+            releaseReader(key, cell);
         }
     }
 
@@ -134,6 +133,7 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
         if ((previous != 0 && now - previous < 0)
                 || !cell.forcedRefreshAt.compareAndSet(
                         previous, now + Duration.ofSeconds(1).toNanos())) return;
+        cell.forcedRefreshPending.set(true);
         scheduleNonBlocking(key, cell, now);
     }
 
@@ -154,8 +154,7 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
             return Optional.of(new Pinned<>(expected, lease));
         } finally {
             if (!transferred) {
-                cell.readers.decrementAndGet();
-                requestTrim();
+                releaseReader(key, cell);
             }
         }
     }
@@ -196,7 +195,7 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
         }
         Optional<Snapshot<T>> loaded;
         try {
-            loaded = load(key, cell).get();
+            loaded = loadForMiss(key, cell, current).get();
         } catch (InterruptedException interrupted) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthCredentialCache.java:152", interrupted);
@@ -256,14 +255,24 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
     }
 
     private void scheduleNonBlocking(Key key, Cell<T> cell, long now) {
+        // Hold a reader until completion so trim cannot detach a scheduled refresh.
+        if (!retainExisting(key, cell)) return;
         if ((cell.nonBlockingRetryAt != 0 && now - cell.nonBlockingRetryAt < 0)
-                || !cell.nonBlockingFlight.compareAndSet(false, true)) return;
+                || !cell.nonBlockingFlight.compareAndSet(false, true)) {
+            releaseReader(key, cell);
+            return;
+        }
         if (!nonBlockingLoads.tryAcquire()) {
             cell.nonBlockingFlight.set(false);
+            releaseReader(key, cell);
             return;
         }
         try {
-            load(key, cell).whenComplete((value, failure) -> {
+            boolean forced = cell.forcedRefreshPending.getAndSet(false);
+            boolean[] started = new boolean[1];
+            CompletableFuture<Optional<Snapshot<T>>> loading = load(key, cell, started);
+            if (forced && !started[0]) cell.forcedRefreshPending.set(true);
+            loading.whenComplete((value, failure) -> {
                 cell.confirmedMissing = failure == null && value.isEmpty();
                 // Retry failed/empty reads at most once per second, while preserving the configured freshness bound.
                 cell.nonBlockingRetryAt = failure != null || cell.confirmedMissing
@@ -272,11 +281,29 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
                         : 0;
                 cell.nonBlockingFlight.set(false);
                 nonBlockingLoads.release();
+                try {
+                    if (failure == null && value.isPresent() && cell.forcedRefreshPending.get())
+                        scheduleNonBlocking(key, cell, System.nanoTime());
+                } finally {
+                    releaseReader(key, cell);
+                }
             });
         } catch (RuntimeException | Error failure) {
             cell.nonBlockingFlight.set(false);
             nonBlockingLoads.release();
+            releaseReader(key, cell);
             throw failure;
+        }
+    }
+
+    private boolean retainExisting(Key key, Cell<T> cell) {
+        for (; ; ) {
+            int readers = cell.readers.get();
+            if (readers < 0) return false;
+            if (!cell.readers.compareAndSet(readers, readers + 1)) continue;
+            if (cells.get(key) == cell && !cell.invalidated.get()) return true;
+            cell.readers.decrementAndGet();
+            return false;
         }
     }
 
@@ -303,8 +330,7 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
             @Override
             public void close() {
                 if (closed.compareAndSet(false, true)) {
-                    pinned.readers.decrementAndGet();
-                    requestTrim();
+                    releaseReader(key, pinned);
                 }
             }
         };
@@ -379,8 +405,30 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
     }
 
     private CompletableFuture<Optional<Snapshot<T>>> load(Key key, Cell<T> cell) {
+        return load(key, cell, null, null, false);
+    }
+
+    private CompletableFuture<Optional<Snapshot<T>>> load(Key key, Cell<T> cell, boolean[] newFlight) {
+        return load(key, cell, newFlight, null, false);
+    }
+
+    private CompletableFuture<Optional<Snapshot<T>>> loadForMiss(Key key, Cell<T> cell, Snapshot<T> previous) {
+        return load(key, cell, null, previous, true);
+    }
+
+    private CompletableFuture<Optional<Snapshot<T>>> load(
+            Key key, Cell<T> cell, boolean[] newFlight, Snapshot<T> previous, boolean reuseFresh) {
         for (; ; ) {
             State<T> observed = cell.state.get();
+            Snapshot<T> latest = observed.snapshot();
+            // A different load may have published a fresh snapshot after findInCell
+            // observed its miss but before this thread reached the single-flight CAS.
+            if (reuseFresh
+                    && latest != previous
+                    && latest != null
+                    && !cell.invalidated.get()
+                    && System.nanoTime() - latest.startedNanos() < maxAgeNanos)
+                return CompletableFuture.completedFuture(Optional.of(latest));
             CompletableFuture<Optional<Snapshot<T>>> existing = observed.loading();
             if (existing != null) return existing;
             var created = new CompletableFuture<Optional<Snapshot<T>>>();
@@ -389,6 +437,7 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
                     new State<>(
                             observed.snapshot(), created, observed.storeUnavailable(), observed.databaseUnavailable())))
                 continue;
+            if (newFlight != null) newFlight[0] = true;
             try {
                 Thread.ofVirtual().name("clever-oauth-credential-load").start(() -> {
                     long started = System.nanoTime();
@@ -405,7 +454,7 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
                         if (boundedRead && System.nanoTime() - started >= maxAgeNanos) {
                             throw new IllegalStateException("OAuth credential load exceeded cache freshness");
                         }
-                        publishLoad(cell, created, loaded.orElse(null), false);
+                        publishLoad(key, cell, created, loaded.orElse(null));
                         created.complete(loaded);
                     } catch (Throwable failure) {
                         icu.funkye.clever.logging.CaughtExceptionLogger.error(
@@ -415,6 +464,7 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
                             if (storeReadCompleted) markLoadAvailable(cell, created);
                             else markLoadUnavailable(cell, created, failure);
                         }
+                        finishLoad(key, cell, created);
                         created.completeExceptionally(failure);
                     } finally {
                         finishLoad(key, cell, created);
@@ -424,19 +474,24 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
             } catch (RuntimeException | Error failure) {
                 icu.funkye.clever.logging.CaughtExceptionLogger.error(
                         "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthCredentialCache.java:292", failure);
-                created.completeExceptionally(failure);
                 finishLoad(key, cell, created);
+                created.completeExceptionally(failure);
             }
             return created;
         }
     }
 
     private void publishLoad(
-            Cell<T> cell, CompletableFuture<Optional<Snapshot<T>>> loading, Snapshot<T> snapshot, boolean unavailable) {
+            Key key, Cell<T> cell, CompletableFuture<Optional<Snapshot<T>>> loading, Snapshot<T> snapshot) {
         while (true) {
             State<T> current = cell.state.get();
             if (current.loading() != loading) return;
-            if (cell.state.compareAndSet(current, new State<>(snapshot, loading, unavailable, false))) return;
+            // Publish and clear the flight together: a caller that observes the new
+            // snapshot must never reuse this load for a subsequent forced refresh.
+            if (cell.state.compareAndSet(current, new State<>(snapshot, null, false, false))) {
+                removeEmptyIfIdle(key, cell);
+                return;
+            }
         }
     }
 
@@ -484,16 +539,32 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
         while (true) {
             State<T> current = cell.state.get();
             if (current.loading() != loading) return;
-            // Keep the completed flight installed while removing an empty cell so a new flight
-            // cannot be detached from the map by the previous flight's cleanup.
-            if (current.snapshot() == null
-                    && !cell.nonBlockingFlight.get()
-                    && (cell.nonBlockingRetryAt == 0 || cell.nonBlockingRetryAt - System.nanoTime() <= 0))
-                cells.remove(key, cell);
             if (cell.state.compareAndSet(
                     current,
-                    new State<>(current.snapshot(), null, current.storeUnavailable(), current.databaseUnavailable())))
+                    new State<>(current.snapshot(), null, current.storeUnavailable(), current.databaseUnavailable()))) {
+                removeEmptyIfIdle(key, cell);
                 return;
+            }
+        }
+    }
+
+    private void releaseReader(Key key, Cell<T> cell) {
+        if (cell.readers.decrementAndGet() == 0) removeEmptyIfIdle(key, cell);
+        requestTrim();
+    }
+
+    private void removeEmptyIfIdle(Key key, Cell<T> cell) {
+        if (!cell.readers.compareAndSet(0, -1)) return;
+        boolean removed = false;
+        try {
+            State<T> state = cell.state.get();
+            if (state.snapshot() == null
+                    && state.loading() == null
+                    && !cell.nonBlockingFlight.get()
+                    && (cell.nonBlockingRetryAt == 0 || cell.nonBlockingRetryAt - System.nanoTime() <= 0))
+                removed = cells.remove(key, cell);
+        } finally {
+            if (!removed) cell.readers.compareAndSet(-1, 0);
         }
     }
 
@@ -530,7 +601,8 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
             if (candidate.readers.compareAndSet(0, -1)) {
                 boolean removed = false;
                 try {
-                    if (candidate.state.get().loading() == null) removed = cells.remove(entry.getKey(), candidate);
+                    if (candidate.state.get().loading() == null && !candidate.nonBlockingFlight.get())
+                        removed = cells.remove(entry.getKey(), candidate);
                 } finally {
                     if (!removed) candidate.readers.compareAndSet(-1, 0);
                 }
