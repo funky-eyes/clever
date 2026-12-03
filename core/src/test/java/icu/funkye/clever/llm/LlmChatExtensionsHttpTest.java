@@ -279,6 +279,16 @@ class LlmChatExtensionsHttpTest {
 
     @Test
     @Timeout(45)
+    void sharesChatResponsesInJvmSuite() throws Exception {
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        config.setMaximumPoolSize(4);
+        sharedCache(StandardDatabaseDialect.H2, config);
+    }
+
+    @Test
+    @Timeout(45)
     void postgres() throws Exception {
         sharedCache(StandardDatabaseDialect.POSTGRESQL, "POSTGRES");
     }
@@ -298,7 +308,10 @@ class LlmChatExtensionsHttpTest {
         config.setUsername(System.getenv(prefix + "USER"));
         config.setPassword(System.getenv(prefix + "PASSWORD"));
         config.setMaximumPoolSize(4);
+        sharedCache(dialect, config);
+    }
 
+    private void sharedCache(StandardDatabaseDialect dialect, HikariConfig config) throws Exception {
         try (var db = new HikariDataSource(config);
                 var firstCacheDb = new CacheDataSource(config);
                 var secondCacheDb = new CacheDataSource(config);
@@ -306,6 +319,17 @@ class LlmChatExtensionsHttpTest {
                 var transport = new ApacheLlmTransport(2, TIMEOUT);
                 var adapter = new OpenAiChatAdapter(transport, TIMEOUT, LIMIT, LIMIT)) {
             new JdbcSchemaMigrator(db, dialect).migrate();
+            if (dialect == StandardDatabaseDialect.H2) {
+                try (var c = db.getConnection();
+                        var statement = c.createStatement()) {
+                    statement.execute(
+                            """
+                            CREATE TABLE clever_llm_chat_cache (
+                              slot INTEGER PRIMARY KEY, digest VARCHAR(64), generation VARCHAR(36),
+                              expires_at BIGINT, reply BLOB, partition_digest VARCHAR(64), embedding BLOB)
+                            """);
+                }
+            }
             var identities = new JdbcIdentityStore(db);
             identities.ensureBuiltInRoles();
             var owner = identities.createUser("cache-owner-" + id(), null, null, "hash", false, List.of());
@@ -328,8 +352,12 @@ class LlmChatExtensionsHttpTest {
                     new SessionTokenService(new JdbcSessionTokenStore(db)));
             var targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
 
-            var firstCache = sharedStore(firstCacheDb, dialect, cipher);
-            var secondCache = sharedStore(secondCacheDb, dialect, cipher);
+            var firstCache = dialect == StandardDatabaseDialect.H2
+                    ? new LlmJdbcChatCache(firstCacheDb, true)
+                    : sharedStore(firstCacheDb, dialect, cipher);
+            var secondCache = dialect == StandardDatabaseDialect.H2
+                    ? new LlmJdbcChatCache(secondCacheDb, true)
+                    : sharedStore(secondCacheDb, dialect, cipher);
             try (var a = withCache(new LlmCallerAccess(auth, registry, targets), adapter, firstCache);
                     var b = withCache(
                             new LlmCallerAccess(auth, new JdbcLlmRegistry(db, cipher), targets),
