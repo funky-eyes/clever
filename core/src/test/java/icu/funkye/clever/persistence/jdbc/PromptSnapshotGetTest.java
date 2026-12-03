@@ -51,6 +51,58 @@ class PromptSnapshotGetTest {
             JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
+    void listSnapshotExposesOnlyProvenLocalPromptLookupWithoutChangingLegacyHashHandling() throws Exception {
+        var ds = new JdbcDataSource();
+        ds.setURL("jdbc:h2:mem:prompt_list_lookup_" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
+        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2).migrate();
+        var local = new JdbcLocalCatalogStore(ds, SecretCipher.fromBase64(Optional.empty()));
+        long now = System.currentTimeMillis();
+        local.createPrompt(new LocalPromptRecord(
+                "p",
+                "hello",
+                "hello",
+                null,
+                "Hello",
+                JSON.createArrayNode(),
+                JSON.createArrayNode(),
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                now,
+                now,
+                1));
+        var current = listView(ds);
+        assertThat(current.supportsLocalOnlyPromptGet()).isTrue();
+        assertThat(current.findLocalOnlyPromptByName("hello"))
+                .contains(local.findPromptByName("hello").orElseThrow());
+        assertThat(current.findLocalOnlyPromptByName("HELLO")).isEmpty();
+        assertThatThrownBy(() -> current.findLocalPromptByName("hello"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Resource/Prompt snapshot lookup unavailable");
+
+        try (var connection = ds.getConnection();
+                var statement = connection.prepareStatement(
+                        "UPDATE clever_local_prompt SET name_hash=UPPER(name_hash) WHERE id=?")) {
+            statement.setString(1, "p");
+            assertThat(statement.executeUpdate()).isOne();
+        }
+        var noncanonical = listView(ds);
+        assertThat(noncanonical.listLocalPrompts(true)).hasSize(1);
+        assertThat(noncanonical.supportsLocalOnlyPromptGet()).isFalse();
+        assertThatThrownBy(() -> noncanonical.findLocalOnlyPromptByName("hello"))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    private static JdbcResourcePromptSnapshot listView(JdbcDataSource ds) throws Exception {
+        try (var connection = ds.getConnection()) {
+            connection.setAutoCommit(false);
+            connection.setTransactionIsolation(java.sql.Connection.TRANSACTION_SERIALIZABLE);
+            return JdbcResourcePromptSnapshot.loadLists(connection, true);
+        }
+    }
+
+    @Test
     void localPromptValidatesInputsAndFencesPluginHooksWithoutDatabaseReads() throws Exception {
         var ds = new JdbcDataSource();
         ds.setURL("jdbc:h2:mem:prompt_snapshot_get_" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");

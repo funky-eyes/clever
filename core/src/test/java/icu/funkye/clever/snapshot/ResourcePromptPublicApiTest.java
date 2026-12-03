@@ -41,6 +41,8 @@ class ResourcePromptPublicApiTest {
                         "getLocalResource",
                         "findLocalPromptByName",
                         "getLocalPrompt",
+                        "supportsLocalOnlyPromptGet",
+                        "findLocalOnlyPromptByName",
                         "hasLocalCatalog");
         assertThat(JdbcCompositeSnapshotLoader.class.getMethod(
                         "forVerifiedResourcePrompts", StoreRegistry.class, SecretCipher.class))

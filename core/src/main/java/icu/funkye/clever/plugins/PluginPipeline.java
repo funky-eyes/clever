@@ -88,6 +88,11 @@ public final class PluginPipeline implements AutoCloseable {
         return executor != null;
     }
 
+    /** Resolve this pipeline's effective global state from a previously loaded snapshot, without store access. */
+    public boolean globallyEnabled(PluginRuntimeStore.Snapshot snapshot) {
+        return registry.globallyEnabled(snapshot);
+    }
+
     /** Execute policy-only MCP request hooks after protocol validation and before business dispatch. */
     public void beforeMcp(String method, boolean notification, Principal principal, String serverId, String audience)
             throws PluginExecutionException {

@@ -46,6 +46,7 @@ public final class JdbcResourcePromptSnapshot {
     private final Map<String, Local<LocalPromptRecord>> localPromptsById;
     private final boolean localCatalog;
     private final boolean lookupsAvailable;
+    private final Map<String, Local<LocalPromptRecord>> localOnlyPrompts;
 
     private JdbcResourcePromptSnapshot(
             List<Federated<ResourceRecord>> resources,
@@ -72,6 +73,11 @@ public final class JdbcResourcePromptSnapshot {
         this.promptsByHash = lookupsAvailable ? byHash(promptIdOrder, promptsById, Federated::hash) : Map.of();
         this.localResourcesByHash = lookupsAvailable ? localByHash(localResources) : Map.of();
         this.localPromptsByHash = lookupsAvailable ? localByHash(localPrompts) : Map.of();
+        // List snapshots must continue to accept historical noncanonical hashes. A
+        // separate narrow lookup is safe only when there are no federated prompts
+        // and every local hash is canonical and unique.
+        this.localOnlyPrompts =
+                !lookupsAvailable && localCatalog && prompts.isEmpty() ? canonicalLocalPrompts(localPrompts) : null;
     }
 
     static JdbcResourcePromptSnapshot load(Connection connection, boolean localCatalog) throws Exception {
@@ -193,6 +199,20 @@ public final class JdbcResourcePromptSnapshot {
                 .map(Federated::value)
                 .map(JdbcResourcePromptSnapshot::copy)
                 .toList();
+    }
+
+    /** Whether this list generation proves a local-only prompt lookup is SQL-compatible. */
+    public boolean supportsLocalOnlyPromptGet() {
+        return localOnlyPrompts != null;
+    }
+
+    /** Restricted local-only lookup; the normal list snapshot lookup contract remains unchanged. */
+    public Optional<LocalPromptRecord> findLocalOnlyPromptByName(String name) {
+        if (localOnlyPrompts == null) throw new IllegalStateException("Local-only Prompt lookup unavailable");
+        return Optional.ofNullable(localOnlyPrompts.get(StableKeyHash.sha256(name)))
+                .map(Local::value)
+                .filter(value -> value.name().equals(name))
+                .map(JdbcResourcePromptSnapshot::copy);
     }
 
     public List<LocalResourceRecord> listLocalResources(boolean includeInactive) {
@@ -453,6 +473,20 @@ public final class JdbcResourcePromptSnapshot {
         for (Local<T> entry : entries) {
             if (result.putIfAbsent(entry.hash(), entry) != null)
                 throw new IllegalStateException("Ambiguous local catalog hash");
+        }
+        return Map.copyOf(result);
+    }
+
+    private static Map<String, Local<LocalPromptRecord>> canonicalLocalPrompts(List<Local<LocalPromptRecord>> entries) {
+        var result = new LinkedHashMap<String, Local<LocalPromptRecord>>();
+        for (var entry : entries) {
+            String value = entry.hash();
+            if (value == null || value.length() != 64) return null;
+            for (int i = 0; i < value.length(); i++) {
+                char c = value.charAt(i);
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return null;
+            }
+            if (result.putIfAbsent(value, entry) != null) return null;
         }
         return Map.copyOf(result);
     }
