@@ -1,0 +1,206 @@
+package icu.funkye.clever.llm;
+
+import icu.funkye.clever.auth.ApiTokenRecord;
+import icu.funkye.clever.auth.ApiTokenStore;
+import icu.funkye.clever.auth.IdentityStore;
+import icu.funkye.clever.persistence.JdbcStorageBackend;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmCompositeSnapshotLoader;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmResourceSnapshotLoader;
+import icu.funkye.clever.security.SecretCipher;
+import org.junit.jupiter.api.Test;
+
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.*;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class LlmLocalJobStoreTest {
+    @Test
+    void pendingOwnershipIsHiddenAndJobAndEventsRecoverWithoutRequestThreadJdbc() throws Exception {
+        String url = "jdbc:h2:mem:job-overlay-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        try (var backend = new JdbcStorageBackend(LlmSnapshotCallerTest.config(url), cipher)) {
+            var stores = backend.stores();
+            var identities = stores.require(IdentityStore.class);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("owner", null, null, "hash", false, List.of());
+            String team =
+                    identities.createTeam("team", "", owner.id(), List.of()).id();
+            var registry = stores.require(LlmRegistry.class);
+            registry.createProvider(
+                    new LlmRegistry.Provider(
+                            "provider", team, "provider", "http://127.0.0.1:1234/v1", "openai", true, true, 0),
+                    "secret");
+            registry.createModel(new LlmRegistry.Model(
+                    "files", team, "files", "provider", "native", true, 0, LlmRegistry.Capability.FILES));
+            registry.createModel(new LlmRegistry.Model(
+                    "job", team, "job", "provider", "native", true, 0, LlmRegistry.Capability.FINE_TUNING));
+            long now = Instant.now().getEpochSecond();
+            var token = new ApiTokenRecord(
+                    "caller", owner.id(), "caller", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
+            stores.require(LlmCallerStore.class).issue(token, Set.of("files", "job"));
+            var durableFiles = stores.require(LlmFileStore.class);
+            var input = new LlmFileStore.Entry(
+                    "file-input",
+                    team,
+                    "files",
+                    "files",
+                    "provider",
+                    0,
+                    "native-input",
+                    "input.jsonl",
+                    "fine-tune",
+                    10,
+                    now,
+                    "processed",
+                    null);
+            durableFiles.insert(input);
+            var jobInput = new LlmJobStore.Input(input.id(), input.upstreamId(), input.alias(), input.modelId());
+            var entry = new LlmJobStore.Entry(
+                    "job-id",
+                    "fine_tuning",
+                    team,
+                    token.jti(),
+                    "job",
+                    "job",
+                    "provider",
+                    0,
+                    "native",
+                    "native-job",
+                    Map.of("training_file", jobInput),
+                    now,
+                    0,
+                    new LlmJobStore.Snapshot("{}", "queued", false, null, null, null, null));
+            var output = new LlmFileStore.Entry(
+                    "file-output",
+                    team,
+                    "files",
+                    "files",
+                    "provider",
+                    0,
+                    "native-output",
+                    "output.jsonl",
+                    "fine-tune-results",
+                    10,
+                    now,
+                    "processed",
+                    null);
+            var loader = JdbcLlmResourceSnapshotLoader.forVerifiedStores(stores);
+            var resources = new AtomicReference<>(loader.load());
+            var stale = resources.get();
+            var authLoader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
+            var auth = new AtomicReference<>(authLoader.load());
+            var durable = stores.require(LlmJobStore.class);
+            var unavailable = new AtomicBoolean(true);
+            var unknownCommit = new AtomicBoolean(true);
+            var guarded = (LlmJobStore) Proxy.newProxyInstance(
+                    getClass().getClassLoader(), new Class<?>[] {LlmJobStore.class}, (proxy, method, args) -> {
+                        if (!Thread.currentThread().getName().equals("clever-llm-resource-writes"))
+                            throw new AssertionError("Request thread used JDBC");
+                        if (unavailable.get()) throw new SQLException("database outage", "08006");
+                        try {
+                            Object result = method.invoke(durable, args);
+                            if (method.getName().equals("insert") && unknownCommit.getAndSet(false))
+                                throw new SQLException("unknown outcome", "08006");
+                            return result;
+                        } catch (InvocationTargetException failure) {
+                            throw failure.getCause();
+                        }
+                    });
+            try (var queue = new LlmResourceWriteQueue(1, Duration.ofSeconds(5))) {
+                var local = new LlmLocalJobStore(guarded, durableFiles, queue, resources::get, auth::get);
+                try (var ticket = local.reserve()) {
+                    local.insert(entry, List.of(), ticket);
+                }
+                assertThat(local.findBound(team, entry.kind(), entry.id())).isEmpty();
+                assertThat(local.find(team, token.jti(), entry.kind(), entry.id()))
+                        .isEmpty();
+                assertThat(local.reserve()).isNull();
+                unavailable.set(false);
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+                while (local.find(team, token.jti(), entry.kind(), entry.id()).isEmpty()
+                        && System.nanoTime() < deadline) Thread.sleep(25);
+                assertThat(local.find(team, token.jti(), entry.kind(), entry.id()))
+                        .contains(entry);
+                assertThat(unknownCommit).isFalse();
+                resources.set(loader.load());
+                unavailable.set(true);
+                var event = Map.of("event-public", "event-native");
+                try (var ticket = reserve(local, deadline)) {
+                    local.rememberEvents(team, entry.id(), event, ticket);
+                }
+                assertThat(local.eventCursor(team, entry.id(), "event-public")).contains("event-native");
+                assertThat(local.reserve()).isNull();
+                unavailable.set(false);
+                try (var ticket = reserve(local, deadline)) {
+                    var completed = new LlmJobStore.Snapshot("{}", "succeeded", true, null, null, 5L, "trained");
+                    assertThat(local.update(entry, completed, List.of(output), ticket)
+                                    .snapshot()
+                                    .terminal())
+                            .isTrue();
+                }
+                while (System.nanoTime() < deadline
+                        && durable.findBound(team, entry.kind(), entry.id())
+                                .map(e -> !e.snapshot().terminal())
+                                .orElse(true)) Thread.sleep(25);
+                assertThat(durable.findBound(team, entry.kind(), entry.id())
+                                .orElseThrow()
+                                .snapshot()
+                                .terminal())
+                        .isTrue();
+                assertThat(durable.eventCursor(team, entry.id(), "event-public"))
+                        .contains("event-native");
+                assertThat(durableFiles.find(team, output.id())).contains(output);
+                resources.set(loader.load());
+                assertThat(local.knowsOutput(team, entry.id(), output.id(), output.upstreamId()))
+                        .isTrue();
+                // Another replica may have persisted the same native identifier after this snapshot.
+                resources.set(stale);
+                var duplicate = new LlmJobStore.Entry(
+                        "job-duplicate",
+                        entry.kind(),
+                        team,
+                        entry.callerId(),
+                        entry.alias(),
+                        entry.modelId(),
+                        entry.providerId(),
+                        entry.providerVersion(),
+                        entry.providerModel(),
+                        entry.upstreamId(),
+                        entry.inputs(),
+                        entry.createdAt(),
+                        0,
+                        entry.snapshot());
+                try (var ticket = reserve(local, deadline)) {
+                    local.insert(duplicate, List.of(), ticket);
+                }
+                try (var ticket = reserve(local, deadline)) {
+                    assertThat(ticket).isNotNull();
+                }
+                assertThat(local.findBound(team, duplicate.kind(), duplicate.id()))
+                        .isEmpty();
+                assertThat(durable.findBound(team, duplicate.kind(), duplicate.id()))
+                        .isEmpty();
+                resources.set(loader.load());
+                stores.require(ApiTokenStore.class).revoke(token.jti(), owner.id(), false, now + 1);
+                auth.set(authLoader.load());
+                assertThat(local.find(team, token.jti(), entry.kind(), entry.id()))
+                        .isEmpty();
+            }
+        }
+    }
+
+    private static LlmResourceWriteQueue.Reservation reserve(LlmLocalJobStore local, long deadline) throws Exception {
+        LlmResourceWriteQueue.Reservation ticket;
+        while ((ticket = local.reserve()) == null && System.nanoTime() < deadline) Thread.sleep(25);
+        assertThat(ticket).isNotNull();
+        return ticket;
+    }
+}

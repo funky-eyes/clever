@@ -66,6 +66,11 @@ public interface LlmJobStore {
         throw new UnsupportedOperationException();
     }
 
+    /** Background-only conflict check for a provider job identifier. */
+    default boolean hasJobBinding(String kind, String providerId, String upstreamId) throws SQLException {
+        throw new UnsupportedOperationException();
+    }
+
     Optional<Entry> find(String teamId, String callerId, String kind, String id) throws SQLException;
 
     /** Newest first. A cursor must itself be currently visible to this caller for this kind. */

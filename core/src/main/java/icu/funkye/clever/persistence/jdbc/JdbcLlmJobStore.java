@@ -56,6 +56,20 @@ public final class JdbcLlmJobStore implements LlmJobStore {
     }
 
     @Override
+    public boolean hasJobBinding(String kind, String providerId, String upstreamId) throws SQLException {
+        try (var connection = db.getConnection();
+                var statement = connection.prepareStatement(
+                        "SELECT id FROM clever_llm_job WHERE provider_id=? AND kind=? AND upstream_id_hash=?")) {
+            statement.setString(1, providerId);
+            statement.setString(2, kind);
+            statement.setString(3, StableKeyHash.sha256(upstreamId));
+            try (var rows = statement.executeQuery()) {
+                return rows.next();
+            }
+        }
+    }
+
+    @Override
     public void insert(Entry job, List<LlmFileStore.Entry> outputs) throws SQLException {
         try (var c = db.getConnection()) {
             c.setAutoCommit(false);

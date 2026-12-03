@@ -585,6 +585,7 @@ final class ApplicationRoutes {
             var jobStore = stores.find(LlmJobStore.class).orElse(null);
             var fileStore = stores.find(LlmFileStore.class).orElse(null);
             LlmJobStore videoStore = jobStore;
+            LlmJobStore dataPlaneJobs = jobStore;
             LlmFileStore dataPlaneFiles = fileStore;
             if (llmSnapshot != null && jobStore != null) {
                 var videoLoader =
@@ -618,6 +619,8 @@ final class ApplicationRoutes {
                     fileSnapshot.start();
                     dataPlaneFiles = new icu.funkye.clever.llm.LlmLocalFileStore(
                             fileStore, resourceQueue, fileSnapshot::get, llmSnapshot::get);
+                    dataPlaneJobs = new icu.funkye.clever.llm.LlmLocalJobStore(
+                            jobStore, fileStore, resourceQueue, fileSnapshot::get, llmSnapshot::get);
                 }
             }
             backgroundHealth = LlmBackgroundHealth.fromSystem(registry, callers.healthStore(), adapter, targets);
@@ -639,7 +642,7 @@ final class ApplicationRoutes {
                             new LlmChatGuardrails(new LlmExternalChatInspector(client, targets)),
                             sharedChatCache,
                             remoteMedia)
-                    .register(router, dataPlaneFiles, jobStore, targets, videoStore);
+                    .register(router, dataPlaneFiles, dataPlaneJobs, targets, videoStore);
         }
         McpSnapshotAccess invocationSnapshots = productionSnapshot == null
                 ? null
@@ -776,13 +779,21 @@ final class ApplicationRoutes {
 
     private static BoundedSnapshot<JdbcLlmCompositeSnapshotLoader.Snapshot> openLlmSnapshot(
             icu.funkye.clever.persistence.StoreRegistry stores, ApplicationLifecycle lifecycle) throws Exception {
-        var settings = ProductionSnapshotSettings.fromSystem();
-        if (!settings.enabled()) return null;
+        return openLlmSnapshot(stores, lifecycle, ProductionSnapshotSettings.fromSystem());
+    }
+
+    static BoundedSnapshot<JdbcLlmCompositeSnapshotLoader.Snapshot> openLlmSnapshot(
+            icu.funkye.clever.persistence.StoreRegistry stores,
+            ApplicationLifecycle lifecycle,
+            ProductionSnapshotSettings settings)
+            throws Exception {
+        boolean jdbc = stores.find(LlmUsageStore.class).orElse(null) instanceof JdbcLlmUsageStore;
+        if (!settings.enabled() && !jdbc) return null;
         JdbcLlmCompositeSnapshotLoader loader;
         try {
             loader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
         } catch (IllegalStateException unsupported) {
-            if (settings.explicit()) throw unsupported;
+            if (jdbc || settings.explicit()) throw unsupported;
             LOG.warn("Production LLM snapshot is unavailable for this storage backend; using established routes");
             return null;
         }

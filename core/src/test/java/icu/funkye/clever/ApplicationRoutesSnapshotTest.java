@@ -56,6 +56,38 @@ class ApplicationRoutesSnapshotTest {
             JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
+    void jdbcLlmSnapshotRemainsRequiredWhenMcpSnapshotsAreDisabled() throws Exception {
+        String url = "jdbc:h2:mem:llm-snapshot-required-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        var disabled =
+                icu.funkye.clever.snapshot.ProductionSnapshotSettings.from(Map.of("CLEVER_SNAPSHOT_ENABLED", "false"));
+        try (var lifecycle = new ApplicationLifecycle()) {
+            var core = ApplicationComponents.openCore(lifecycle, config(url));
+            var snapshot = ApplicationRoutes.openLlmSnapshot(core.stores(), lifecycle, disabled);
+            assertThat(snapshot).isNotNull();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (true) {
+                try {
+                    assertThat(snapshot.get()).isNotNull();
+                    break;
+                } catch (icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException waiting) {
+                    if (System.nanoTime() >= deadline) throw waiting;
+                    Thread.sleep(25);
+                }
+            }
+        }
+        var missingAuthority = icu.funkye.clever.persistence.StoreRegistry.builder()
+                .add(
+                        icu.funkye.clever.llm.LlmUsageStore.class,
+                        new icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore(new org.h2.jdbcx.JdbcDataSource()))
+                .build();
+        try (var lifecycle = new ApplicationLifecycle()) {
+            org.assertj.core.api.Assertions.assertThatThrownBy(
+                            () -> ApplicationRoutes.openLlmSnapshot(missingAuthority, lifecycle, disabled))
+                    .isInstanceOf(IllegalStateException.class);
+        }
+    }
+
+    @Test
     void directA2aInvocationsUseTheSnapshotDuringDatabaseOutageAndObserveRevocation() throws Exception {
         String rawUrl = "jdbc:h2:mem:direct-a2a-routes-" + UUID.randomUUID()
                 + ";MODE=MySQL;IGNORECASE=TRUE;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1";
