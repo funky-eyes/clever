@@ -2078,6 +2078,7 @@ class ApplicationRoutesSnapshotTest {
                         var preHttpCalls = new AtomicInteger();
                         var postHttpCalls = new AtomicInteger();
                         var httpPreGate = new AtomicReference<Gate>();
+                        var httpPostGate = new AtomicReference<Gate>();
                         var plugin = new CleverPlugin() {
                             @Override
                             public String name() {
@@ -2112,6 +2113,17 @@ class ApplicationRoutesSnapshotTest {
                             @Override
                             public PluginDecision onHttpPostRequest(HttpPostRequestContext context) {
                                 postHttpCalls.incrementAndGet();
+                                Gate gate = httpPostGate.getAndSet(null);
+                                if (gate != null) {
+                                    gate.reached.countDown();
+                                    try {
+                                        if (!gate.resume.await(10, TimeUnit.SECONDS))
+                                            throw new IllegalStateException("HTTP post-plugin gate timeout");
+                                    } catch (InterruptedException interrupted) {
+                                        Thread.currentThread().interrupt();
+                                        throw new IllegalStateException(interrupted);
+                                    }
+                                }
                                 return PluginDecision.allow(
                                         context.responseHeaders().put("x-direct-http-hook", "active"));
                             }
@@ -2248,6 +2260,55 @@ class ApplicationRoutesSnapshotTest {
                                 }
                                 assertThat(observedEnabled)
                                         .as("enabled HTTP policy became current")
+                                        .isTrue();
+
+                                var postGate = new Gate();
+                                httpPostGate.set(postGate);
+                                int beforePostRequest = calls.get();
+                                try (var threads = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                                    var stale = threads.submit(() -> post(netty, "/mcp", bearer, "tools/list", id));
+                                    assertThat(postGate.reached.await(5, TimeUnit.SECONDS))
+                                            .isTrue();
+                                    assertThat(calls).hasValue(beforePostRequest + 1);
+                                    originalPlugins.pluginRuntimeStore().setGloballyEnabled(false, "test");
+                                    deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+                                    boolean observedDisabledAfterDispatch = false;
+                                    while (System.nanoTime() < deadline) {
+                                        int before = preHttpCalls.get();
+                                        var probe = post(netty, "/mcp", bearer, "tools/list", id);
+                                        if (probe.statusCode() == 200 && preHttpCalls.get() == before) {
+                                            observedDisabledAfterDispatch = true;
+                                            break;
+                                        }
+                                        Thread.sleep(50);
+                                    }
+                                    assertThat(observedDisabledAfterDispatch)
+                                            .as("disabled HTTP policy became current after upstream response")
+                                            .isTrue();
+                                    int beforeRelease = calls.get();
+                                    postGate.resume.countDown();
+                                    var response = stale.get(5, TimeUnit.SECONDS);
+                                    assertThat(response.statusCode()).isEqualTo(503);
+                                    assertThat(response.headers().firstValue("x-direct-http-hook"))
+                                            .isEmpty();
+                                    assertThat(calls).hasValue(beforeRelease);
+                                } finally {
+                                    postGate.resume.countDown();
+                                }
+                                originalPlugins.pluginRuntimeStore().setGloballyEnabled(true, "test");
+                                deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+                                observedEnabled = false;
+                                while (System.nanoTime() < deadline) {
+                                    int before = preHttpCalls.get();
+                                    var probe = post(netty, "/mcp", bearer, "tools/list", id);
+                                    if (probe.statusCode() == 200 && preHttpCalls.get() > before) {
+                                        observedEnabled = true;
+                                        break;
+                                    }
+                                    Thread.sleep(50);
+                                }
+                                assertThat(observedEnabled)
+                                        .as("HTTP policy restored after post-hook test")
                                         .isTrue();
                             }
                             if (flags != 0) {
