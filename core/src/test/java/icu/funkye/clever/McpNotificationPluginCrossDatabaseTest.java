@@ -84,7 +84,7 @@ class McpNotificationPluginCrossDatabaseTest {
                 String credential = identity.sessions()
                         .issue(identity.jwt(), user.id(), null, user.version(), now, now + 3600)
                         .token();
-                String serverId = "notification-" + UUID.randomUUID();
+                String serverId = UUID.randomUUID().toString();
                 core.serverStore()
                         .create(new ServerRecord(
                                 serverId,
