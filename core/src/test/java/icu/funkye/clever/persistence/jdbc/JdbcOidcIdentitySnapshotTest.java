@@ -186,15 +186,36 @@ class JdbcOidcIdentitySnapshotTest {
                     .isInstanceOf(AuthenticationException.class)
                     .hasMessageContaining("User unavailable");
 
-            try (Connection connection = ds.getConnection();
-                    var update = connection.prepareStatement(
-                            "UPDATE clever_external_identity SET identity_hash=UPPER(identity_hash) WHERE user_id=?")) {
-                update.setString(1, user.id());
-                assertThat(update.executeUpdate()).isEqualTo(1);
-            }
             try (Connection connection = ds.getConnection()) {
-                assertThatThrownBy(() -> JdbcOidcIdentitySnapshot.load(connection))
-                        .hasMessageContaining("Invalid OIDC snapshot hash");
+                String originalHash;
+                try (var query = connection.prepareStatement(
+                        "SELECT identity_hash FROM clever_external_identity WHERE user_id=?")) {
+                    query.setString(1, user.id());
+                    try (var rows = query.executeQuery()) {
+                        assertThat(rows.next()).isTrue();
+                        originalHash = rows.getString(1);
+                        assertThat(rows.next()).isFalse();
+                    }
+                }
+                try {
+                    try (var update = connection.prepareStatement(
+                            "UPDATE clever_external_identity SET identity_hash=UPPER(identity_hash) WHERE user_id=?")) {
+                        update.setString(1, user.id());
+                        assertThat(update.executeUpdate()).isEqualTo(1);
+                    }
+                    try (Connection reader = ds.getConnection()) {
+                        assertThatThrownBy(() -> JdbcOidcIdentitySnapshot.load(reader))
+                                .hasMessageContaining("Invalid OIDC snapshot hash");
+                    }
+                } finally {
+                    try (var restore = connection.prepareStatement(
+                            "UPDATE clever_external_identity SET identity_hash=? WHERE user_id=?")) {
+                        restore.setString(1, originalHash);
+                        restore.setString(2, user.id());
+                        assertThat(restore.executeUpdate()).isEqualTo(1);
+                    }
+                }
+                assertThat(JdbcOidcIdentitySnapshot.load(connection)).isNotNull();
             }
         }
     }
