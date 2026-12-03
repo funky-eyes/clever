@@ -114,11 +114,11 @@ class LlmDatabaseOutageHttpTest {
             long now = Instant.now().getEpochSecond();
             var token = new ApiTokenRecord(
                     "plugin-caller",
-                    owner.id(),
+                    "bootstrap",
                     "caller",
                     Set.of("llm.invoke"),
                     Set.of(team),
-                    false,
+                    true,
                     now,
                     now + 3600,
                     null);
@@ -193,7 +193,7 @@ class LlmDatabaseOutageHttpTest {
                 snapshot.start();
                 awaitSnapshot(snapshot, null);
                 var auth = new AuthService(
-                        CleverConfig.fromSystem(),
+                        LlmDataPlaneJdbcIsolationTest.bootstrapConfig(),
                         jwt,
                         stores.require(ApiTokenStore.class),
                         identities,
