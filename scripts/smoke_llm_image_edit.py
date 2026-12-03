@@ -16,7 +16,7 @@ from zlib import compress, crc32
 import httpx
 from openai import APIStatusError, OpenAI
 
-from smoke_llm_openai_sdk import api, expect_error, gateway, wait_caller_snapshots
+from smoke_llm_openai_sdk import api, expect_error, gateway, wait_attempt_diagnostics, wait_caller_snapshots
 
 
 PATH = "/v1/images/edits"
@@ -197,9 +197,7 @@ def run(jar):
                     for provider in ("primary", "backup"):
                         check_call(server, captured[-1], provider, [("image", *FRONT)])
                     request_id = raw.headers["x-clever-request-id"]
-                    status, diagnostics = api(base, "GET", root + "usage/attempts?request_id=" + request_id, bearer=session)
-                    assert status == 200
-                    first, fallback = diagnostics["attempts"]
+                    first, fallback = wait_attempt_diagnostics(base, session, root, request_id, 2)
                     assert first["outcome"] == "upstream_error" and first["fallback"] is False
                     assert fallback["outcome"] == "success" and fallback["fallback"] is True
                     assert fallback["tokens"]["total"] == 42
