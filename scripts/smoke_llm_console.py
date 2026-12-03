@@ -70,6 +70,22 @@ def denied(call, status, code):
         raise AssertionError("Expected denial")
 
 
+def await_models(client, expected, timeout=20):
+    """Observe the caller grant on the serving replica before any inference is sent."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            actual = [model.id for model in client.models.list().data]
+            if actual == expected:
+                return
+        except APIStatusError as error:
+            if error.status_code not in (401, 403, 503):
+                raise
+        if time.monotonic() >= deadline:
+            raise AssertionError("Caller grant did not reach the serving replica")
+        time.sleep(0.1)
+
+
 def verify(jar):
     settings = {
         "CLEVER_DB_DIALECT": "postgresql",
@@ -103,7 +119,10 @@ def verify(jar):
             key=secrets.token_urlsafe(32),
         )
         with OpenAI(base_url=second + "/v1", api_key=platform_key["token"], max_retries=0) as platform_client:
-            assert [m.id for m in platform_client.models.list().data] == ["shared-chat"]
+            # The browser committed quota before issuing this token. The replica's
+            # composite snapshot can expose its grant only after observing that quota.
+            await_models(platform_client, ["shared-chat"])
+            assert len(server.calls) == 0
             response = platform_client.chat.completions.create(
                 model="shared-chat", messages=[{"role": "user", "content": "platform acceptance"}]
             )
@@ -197,9 +216,9 @@ def verify(jar):
         client = stack.enter_context(
             OpenAI(base_url=second + "/v1", api_key=issued["token"], max_retries=0)
         )
-        # Configuration updates propagate to each replica through bounded snapshots.
-        time.sleep(5)
-        assert [m.id for m in client.models.list().data] == ["chat"]
+        # The team quota and pricing were committed before this token was issued.
+        await_models(client, ["chat"])
+        assert len(server.calls) == 0
         args = {
             "model": "chat",
             "messages": [{"role": "user", "content": "acceptance"}],
