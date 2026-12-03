@@ -283,7 +283,8 @@ final class SnapshotMcpRouter implements GatewayHandler {
         } catch (SnapshotUnavailableException unavailable) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/SnapshotMcpRouter.java:127", unavailable);
-            return cached.handle(request);
+            // A later snapshot may already have recovered. Never skip the failed routing proof.
+            return icu.funkye.clever.routing.Router.mcpSnapshotUnavailable();
         }
         if (!snapshot) return legacyOrUnavailable(request);
         String method = request.header("mcp-method");
@@ -312,8 +313,8 @@ final class SnapshotMcpRouter implements GatewayHandler {
         } catch (SnapshotUnavailableException unavailable) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/SnapshotMcpRouter.java:141", unavailable);
-            // The snapshot-aware handler returns 503; never downgrade stale state to JDBC.
-            return cached.handle(request);
+            // Do not retry selection in the handler after the original policy proof failed.
+            return icu.funkye.clever.routing.Router.mcpSnapshotUnavailable();
         }
         return safe ? cached.handle(request) : legacyOrUnavailable(request);
     }
@@ -344,7 +345,8 @@ final class SnapshotMcpRouter implements GatewayHandler {
                 : classified == icu.funkye.clever.routing.Router.McpMessageKind.CANCELLATION;
     }
 
-    private boolean useSnapshot(GatewayRequest request) {
+    // Shared by HTTP hook selection so both stages use exactly the same routing qualification.
+    boolean useSnapshot(GatewayRequest request) {
         List<String> methods = request.headerValues("mcp-method");
         if (methods.size() > 1) return false;
         String method = methods.isEmpty() ? "notifications/cancelled" : methods.getFirst();

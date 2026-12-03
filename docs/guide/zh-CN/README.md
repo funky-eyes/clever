@@ -144,7 +144,7 @@ OIDC 签名密钥及发现地址默认缓存 600 秒，可用 `CLEVER_OIDC_JWKS_
 
 Direct Proxy 的 `tools/call` 应用 Tool 前置插件，并在转发前校验插件处理后的参数；完成结果和 Task 结果应用 Tool 后置插件。多轮交互令牌仍绑定客户端原始参数。
 
-在满足快照条件时，根路径 Direct Proxy 的开放上游 `tools/list` 和 `tools/call` 使用内存快照；关闭按用户凭据覆盖时，静态 Bearer 和 API Key 上游也可使用快照。撤权和配置变更适用上述生产快照的正常有效期和故障续用规则。超过适用期限后拒绝请求。已发送的请求无法撤回。启用 Tasks、MRTR 或 OAuth 上游时仍使用原有路径；Vault 凭据查询仍可能产生网络请求。
+在满足快照条件时，根路径 Direct Proxy 的开放上游 `tools/list` 和 `tools/call` 使用内存快照；关闭按用户凭据覆盖时，静态 Bearer 和 API Key 上游也可使用快照。撤权和配置变更适用上述生产快照的正常有效期和故障续用规则。超过适用期限后拒绝请求。已发送的请求无法撤回。启用 Tasks 或 MRTR 后，符合条件的 `tools/list` 仍可使用快照；`tools/call`、任务和交互续传仍使用原有路径。OAuth 上游仍使用原有路径；Vault 凭据查询仍可能产生网络请求。 根路径符合条件的 `tools/list` 使用非 API Token 凭据时，已安装的 HTTP 插件使用同一策略快照；其他 Direct Proxy HTTP 处理仍可能同步读取数据库。 启用 Tasks 或 MRTR 时，人类委托的 API Token 的列表请求仍需实时读取数据库以重验权限。
 
 根路径 `/mcp` 的 Direct Proxy `input_required` **默认关闭**。仅在使用持久化 JDBC、已配置 `CLEVER_ENCRYPTION_KEY`，并显式设置 `CLEVER_DIRECT_PROXY_ENABLED=true` 与 `CLEVER_DIRECT_PROXY_MRTR_ENABLED=true` 时启用。异步 Tasks 使用独立开关。上游续传状态在数据库中加密保存，客户端只能拿到有效期两分钟的一次性本地不透明令牌；每轮交互生成新令牌，并绑定原始 Tool 参数、身份、Gateway 版本及请求方法。令牌领取后如遇上游失败或 OAuth 401，**不会自动重试**，应重新发起 Tool 交互。上游未同时返回非空的 `requestState` 与 `inputRequests` 时拒绝续传。此功能不开放给 Virtual Server 或 AppBridge 路由。
 

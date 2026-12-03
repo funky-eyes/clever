@@ -360,8 +360,8 @@ final class ApplicationRoutes {
             };
             java.util.function.Predicate<GatewayRequest> directSafe = request -> {
                 if (!directProxySettings.enabled()
-                        || directProxySettings.tasksEnabled()
-                        || directProxySettings.mrtrEnabled()) {
+                        || ((directProxySettings.tasksEnabled() || directProxySettings.mrtrEnabled())
+                                && !"tools/list".equals(request.header("mcp-method")))) {
                     return false;
                 }
                 final String id;
@@ -374,6 +374,20 @@ final class ApplicationRoutes {
                 }
                 if (id == null) return false;
                 var generation = productionSnapshot.snapshot().get();
+                // Human-delegated API tokens require the durable per-request owner and grant fence.
+                // This applies to the newly eligible listing path; other credentials may use snapshots.
+                if (directProxySettings.tasksEnabled() || directProxySettings.mrtrEnabled()) {
+                    try {
+                        if (snapshotAccess.current(request).principal().credentialType()
+                                == icu.funkye.clever.auth.CredentialType.API_TOKEN) return false;
+                    } catch (icu.funkye.clever.auth.AuthenticationException invalidOrUnseen) {
+                        return false;
+                    } catch (icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException unavailable) {
+                        throw unavailable;
+                    } catch (Exception unavailable) {
+                        throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+                    }
+                }
                 var target = generation.catalog().getGateway(id);
                 // Remote Tool names are dynamic. Use the snapshot only when this team's
                 // complete lack of bindings was proved using the database's equality rules.
@@ -592,8 +606,48 @@ final class ApplicationRoutes {
                                     pluginPipeline.globallyEnabled(policy.runtime()) ? policy.runtime() : null),
                             null);
                 }
-                if (!request.headerValues(GatewayDirectProxySelector.HEADER).isEmpty()
-                        || request.headerValues("mcp-method").size() > 1
+                // Direct tools/list can use the same runtime policy as the MCP dispatcher, but only
+                // after proving that this exact request qualifies for the snapshot route.
+                if (!request.headerValues(GatewayDirectProxySelector.HEADER).isEmpty()) {
+                    if (!"/mcp".equals(request.path())
+                            || request.headerValues("mcp-method").size() != 1
+                            || !"tools/list".equals(request.header("mcp-method"))
+                            || !rootToolRouter.usesLocalCredential(request)) return null;
+                    var generation = productionSnapshot.snapshot().get();
+                    if (!rootToolRouter.useSnapshot(request)) return null;
+                    if (productionSnapshot.snapshot().get() != generation)
+                        throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+                    final McpSnapshotAccess.View caller;
+                    try {
+                        caller = snapshotAccess.current(request);
+                    } catch (icu.funkye.clever.auth.AuthenticationException invalidOrPending) {
+                        return null;
+                    } catch (icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException unavailable) {
+                        throw unavailable;
+                    } catch (Exception unavailable) {
+                        throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+                    }
+                    // Keep delegated tokens on their established durable authentication path.
+                    if (caller.principal().credentialType() == icu.funkye.clever.auth.CredentialType.API_TOKEN)
+                        return null;
+                    if (caller.snapshot() != generation
+                            || productionSnapshot.snapshot().get() != generation)
+                        throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+                    var policy = generation.pluginPolicy();
+                    if (policy == null
+                            || !policy.capabilities().runtime()
+                            || policy.runtime() == null
+                            || !bindingIndependentPolicySafe.getAsBoolean()) return null;
+                    if (productionSnapshot.snapshot().get() != generation)
+                        throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+                    return new Router.McpHttpSelection(
+                            new Router.McpHttpSnapshot(
+                                    generation,
+                                    productionSnapshot.snapshot()::get,
+                                    pluginPipeline.globallyEnabled(policy.runtime()) ? policy.runtime() : null),
+                            Router.McpMessageKind.OTHER);
+                }
+                if (request.headerValues("mcp-method").size() > 1
                         || (config.oidcIssuer().isPresent() && !rootToolRouter.usesLocalCredential(request)))
                     return null;
                 var kind = classifyHttpCandidate(request, McpGatewayHandler::classifyHttpCandidate);

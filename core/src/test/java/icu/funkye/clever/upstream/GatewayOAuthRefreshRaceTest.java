@@ -268,9 +268,17 @@ class GatewayOAuthRefreshRaceTest {
                     10);
             try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
                 executor.submit(() -> cache.find("gateway", "user"));
+                Object heldKey = null;
+                Object heldCell = null;
                 try {
                     assertThat(firstRead.await(5, TimeUnit.SECONDS)).isTrue();
-                    Object cell = currentCell(cache);
+                    var entry = cacheEntry(cache);
+                    heldKey = entry.getKey();
+                    var acquire = GatewayOAuthCredentialCache.class.getDeclaredMethod("acquire", heldKey.getClass());
+                    acquire.setAccessible(true);
+                    heldCell = acquire.invoke(cache, heldKey);
+                    Object cell = heldCell;
+                    assertThat(cell).isSameAs(entry.getValue());
                     currentLoad(cache).whenComplete((value, failure) -> {
                         completion.countDown();
                         try {
@@ -294,6 +302,12 @@ class GatewayOAuthRefreshRaceTest {
                 } finally {
                     releaseRead.countDown();
                     releaseCompletion.countDown();
+                    if (heldCell != null) {
+                        var release = GatewayOAuthCredentialCache.class.getDeclaredMethod(
+                                "releaseReader", heldKey.getClass(), heldCell.getClass());
+                        release.setAccessible(true);
+                        release.invoke(cache, heldKey, heldCell);
+                    }
                 }
             }
         }

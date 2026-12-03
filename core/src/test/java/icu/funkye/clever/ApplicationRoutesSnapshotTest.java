@@ -49,6 +49,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Logger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Exercises the actual production route assembly through Netty using an instrumented JDBC driver. */
 class ApplicationRoutesSnapshotTest {
@@ -2194,6 +2195,722 @@ class ApplicationRoutesSnapshotTest {
     }
 
     @Test
+    void directProxyListSnapshotsRemainAvailableWithTaskAndMrtrSettings(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+        var database = org.h2.tools.Server.createTcpServer(
+                        "-tcpPort", "0", "-baseDir", directory.toString(), "-ifNotExists")
+                .start();
+        try {
+            String url = "jdbc:h2:tcp://127.0.0.1:" + database.getPort() + "/direct;MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+            verifyDirectProxyListSnapshots(url, "h2", "sa", "", true, false);
+        } finally {
+            database.stop();
+        }
+    }
+
+    @Test
+    void directProxyListSnapshotPostgres() throws Exception {
+        verifyExternalDirectProxyList("POSTGRES", "postgresql");
+    }
+
+    @Test
+    void directProxyListSnapshotMysql() throws Exception {
+        verifyExternalDirectProxyList("MYSQL", "mysql");
+    }
+
+    @Test
+    void directProxyListHttpPluginsUseSnapshotWithAllTaskSettings(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+        var database = org.h2.tools.Server.createTcpServer(
+                        "-tcpPort", "0", "-baseDir", directory.toString(), "-ifNotExists")
+                .start();
+        try {
+            String url = "jdbc:h2:tcp://127.0.0.1:" + database.getPort() + "/direct;MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+            verifyDirectProxyListSnapshots(url, "h2", "sa", "", true, true);
+        } finally {
+            database.stop();
+        }
+    }
+
+    @Test
+    void directProxyListHttpPluginPostgres() throws Exception {
+        verifyExternalDirectProxyList("POSTGRES", "postgresql", true);
+    }
+
+    @Test
+    void directProxyListHttpPluginMysql() throws Exception {
+        verifyExternalDirectProxyList("MYSQL", "mysql", true);
+    }
+
+    @Test
+    void directHttpPluginFixtureRestoresAbsentAndExistingOverridesAfterFailure() throws Exception {
+        for (boolean existing : List.of(false, true)) {
+            String url = "jdbc:h2:mem:plugin-restore-" + UUID.randomUUID();
+            String pluginName = "direct-http-snapshot-test";
+            try (var anchor = DriverManager.getConnection(url, "sa", "");
+                    var ddl = anchor.createStatement()) {
+                ddl.execute(
+                        "CREATE TABLE clever_plugin_runtime_global (runtime_key VARCHAR(32) PRIMARY KEY, globally_enabled BOOLEAN NOT NULL, updated_at BIGINT NOT NULL, updated_by VARCHAR(255) NOT NULL)");
+                ddl.execute(
+                        "CREATE TABLE clever_plugin_runtime_mode (plugin_name VARCHAR(255) PRIMARY KEY, mode VARCHAR(32) NOT NULL, updated_at BIGINT NOT NULL, updated_by VARCHAR(255) NOT NULL)");
+                if (existing) {
+                    ddl.execute("INSERT INTO clever_plugin_runtime_global VALUES('global',FALSE,123,'prior-global')");
+                    ddl.execute(
+                            "INSERT INTO clever_plugin_runtime_mode VALUES('direct-http-snapshot-test','DISABLED',456,'prior-mode')");
+                }
+                var before = PluginRuntimeFixture.capture(url, "sa", "", pluginName);
+                assertThatThrownBy(() -> {
+                            try (var ignored = PluginRuntimeFixture.capture(url, "sa", "", pluginName);
+                                    var change = anchor.createStatement()) {
+                                change.execute("DELETE FROM clever_plugin_runtime_global");
+                                change.execute("DELETE FROM clever_plugin_runtime_mode");
+                                change.execute(
+                                        "INSERT INTO clever_plugin_runtime_global VALUES('global',TRUE,789,'test')");
+                                change.execute(
+                                        "INSERT INTO clever_plugin_runtime_mode VALUES('direct-http-snapshot-test','ENFORCE',987,'test')");
+                                throw new IllegalStateException("simulate assertion failure");
+                            }
+                        })
+                        .isInstanceOf(IllegalStateException.class);
+                var after = PluginRuntimeFixture.capture(url, "sa", "", pluginName);
+                assertThat(after.global).isEqualTo(before.global);
+                assertThat(after.mode).isEqualTo(before.mode);
+            }
+        }
+    }
+
+    private static void verifyExternalDirectProxyList(String database, String dialect) throws Exception {
+        verifyExternalDirectProxyList(database, dialect, false);
+    }
+
+    private static void verifyExternalDirectProxyList(String database, String dialect, boolean httpPlugin)
+            throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue("true".equals(System.getenv("CLEVER_SNAPSHOT_ISOLATED_DB")));
+        String prefix = "CLEVER_TEST_" + database + "_";
+        String url = System.getenv(prefix + "URL");
+        org.junit.jupiter.api.Assumptions.assumeTrue(url != null && !url.isBlank());
+        verifyDirectProxyListSnapshots(
+                url, dialect, System.getenv(prefix + "USER"), System.getenv(prefix + "PASSWORD"), false, httpPlugin);
+    }
+
+    private static void verifyDirectProxyListSnapshots(
+            String targetUrl, String dialect, String username, String password, boolean allSettings, boolean httpPlugin)
+            throws Exception {
+        String jdbcScheme = dialect.equals("h2") ? "jdbc:h2:tcp:" : "jdbc:";
+        java.net.URI target = java.net.URI.create(targetUrl.substring(jdbcScheme.length()));
+        int port = target.getPort() >= 0 ? target.getPort() : (dialect.equals("postgresql") ? 5432 : 3306);
+        try (var proxy = new SnapshotDatabaseProxy(target.getHost(), port)) {
+            String proxied = jdbcScheme + (dialect.equals("h2") ? "" : target.getScheme() + ":")
+                    + "//127.0.0.1:" + proxy.port() + target.getRawPath()
+                    + (target.getRawQuery() == null ? "" : "?" + target.getRawQuery());
+            var driver = new ProbeDriver(proxied);
+            DriverManager.registerDriver(driver);
+            try {
+                for (int flags : allSettings ? List.of(0, 1, 2, 3) : List.of(3)) {
+                    boolean taskEnabled = (flags & 1) != 0;
+                    boolean mrtrEnabled = (flags & 2) != 0;
+                    var calls = new AtomicInteger();
+                    HttpServer upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+                    upstream.createContext("/mcp", exchange -> {
+                        try (exchange) {
+                            calls.incrementAndGet();
+                            var req = JSON.readTree(exchange.getRequestBody());
+                            var response = JSON.createObjectNode().put("jsonrpc", "2.0");
+                            response.set("id", req.get("id"));
+                            var result = response.putObject("result").put("resultType", "complete");
+                            if ("tools/list".equals(req.path("method").asText())) {
+                                result.put("ttlMs", 0).put("cacheScope", "private");
+                                result.putArray("tools")
+                                        .addObject()
+                                        .put("name", "echo")
+                                        .putObject("inputSchema")
+                                        .put("type", "object");
+                            } else {
+                                result.putArray("content")
+                                        .addObject()
+                                        .put("type", "text")
+                                        .put("text", "ok");
+                            }
+                            byte[] body = JSON.writeValueAsBytes(response);
+                            exchange.getResponseHeaders().set("Content-Type", "application/json");
+                            exchange.sendResponseHeaders(200, body.length);
+                            exchange.getResponseBody().write(body);
+                        }
+                    });
+                    upstream.start();
+                    var priorPluginRuntime = new AtomicReference<PluginRuntimeFixture>();
+                    try (var lifecycle = new ApplicationLifecycle();
+                            AutoCloseable restorePluginRuntime = () -> {
+                                var previous = priorPluginRuntime.get();
+                                if (previous != null) previous.close();
+                            }) {
+                        var core = ApplicationComponents.openCore(
+                                lifecycle, config("jdbc:clever-probe:" + proxied, dialect, username, password));
+                        var pool = icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotStoreDomain.verify(
+                                        core.stores())
+                                .primary()
+                                .unwrap(com.zaxxer.hikari.HikariDataSource.class);
+                        // Shorten the legacy plugin/authentication path during an actual outage;
+                        // the production pool uses a 10-second acquisition timeout.
+                        if (httpPlugin) pool.setConnectionTimeout(1000);
+                        pool.setMetricsTrackerFactory((name, stats) -> new com.zaxxer.hikari.metrics.IMetricsTracker() {
+                            @Override
+                            public void recordConnectionAcquiredNanos(long elapsed) {
+                                if (driver.measuring.get()
+                                        && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
+                                        && !Thread.currentThread().getName().equals("clever-data-plane-audit")
+                                        && !Thread.currentThread().getName().equals("clever-llm-price-snapshot"))
+                                    driver.borrows.incrementAndGet();
+                            }
+                        });
+                        String suffix = UUID.randomUUID().toString();
+                        var identity = ApplicationComponents.openIdentity(core, lifecycle);
+                        var user = identity.identities()
+                                .createUser("direct-" + suffix, null, null, "hash", true, List.of());
+                        long now = Instant.now().getEpochSecond();
+                        var token = new ApiTokenRecord(
+                                UUID.randomUUID().toString(),
+                                user.id(),
+                                "direct-list",
+                                Set.of("tools.read", "tools.execute"),
+                                Set.of(),
+                                false,
+                                now,
+                                now + 3600,
+                                null);
+                        identity.tokenStore().create(token);
+                        var outageToken = new ApiTokenRecord(
+                                UUID.randomUUID().toString(),
+                                user.id(),
+                                "direct-outage",
+                                Set.of("tools.read", "tools.execute"),
+                                Set.of(),
+                                false,
+                                now,
+                                now + 3600,
+                                null);
+                        identity.tokenStore().create(outageToken);
+                        String outageBearer = identity.jwt().issueApiToken(outageToken);
+                        String humanBearer = identity.jwt().issueApiToken(token);
+                        var session = identity.sessions()
+                                .issue(identity.jwt(), user.id(), null, user.version(), now, now + 3600);
+                        String bearer = session.token();
+                        String id = suffix;
+                        core.store()
+                                .createGateway(new GatewayRecord(
+                                        id,
+                                        id,
+                                        "http://127.0.0.1:"
+                                                + upstream.getAddress().getPort() + "/mcp",
+                                        "streamable-http",
+                                        "open",
+                                        null,
+                                        true,
+                                        Visibility.PUBLIC,
+                                        null,
+                                        null,
+                                        Map.of(),
+                                        List.of(),
+                                        1L,
+                                        1L,
+                                        1L,
+                                        0,
+                                        0,
+                                        0,
+                                        icu.funkye.clever.registry.GatewayMode.DIRECT_PROXY));
+                        var gateway = ApplicationComponents.openGateway(core, identity, lifecycle);
+                        var originalPlugins = ApplicationComponents.openPlugins(core, gateway, lifecycle);
+                        var preHttpCalls = new AtomicInteger();
+                        var postHttpCalls = new AtomicInteger();
+                        var httpPreGate = new AtomicReference<Gate>();
+                        var httpPostGate = new AtomicReference<Gate>();
+                        var plugin = new CleverPlugin() {
+                            @Override
+                            public String name() {
+                                return "direct-http-snapshot-test";
+                            }
+
+                            @Override
+                            public Set<PluginHook> hooks() {
+                                return Set.of(PluginHook.HTTP_PRE_REQUEST, PluginHook.HTTP_POST_REQUEST);
+                            }
+
+                            @Override
+                            public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
+                                preHttpCalls.incrementAndGet();
+                                Gate gate = httpPreGate.getAndSet(null);
+                                if (gate != null) {
+                                    gate.reached.countDown();
+                                    try {
+                                        if (!gate.resume.await(10, TimeUnit.SECONDS))
+                                            throw new IllegalStateException("HTTP plugin gate timeout");
+                                    } catch (InterruptedException interrupted) {
+                                        Thread.currentThread().interrupt();
+                                        throw new IllegalStateException(interrupted);
+                                    }
+                                }
+                                return PluginDecision.allow(context.headers()
+                                        .put("authorization", "Bearer forged")
+                                        .put("mcp-method", "tools/call")
+                                        .put("x-context-forge-gateway-id", "forged"));
+                            }
+
+                            @Override
+                            public PluginDecision onHttpPostRequest(HttpPostRequestContext context) {
+                                postHttpCalls.incrementAndGet();
+                                Gate gate = httpPostGate.getAndSet(null);
+                                if (gate != null) {
+                                    gate.reached.countDown();
+                                    try {
+                                        if (!gate.resume.await(10, TimeUnit.SECONDS))
+                                            throw new IllegalStateException("HTTP post-plugin gate timeout");
+                                    } catch (InterruptedException interrupted) {
+                                        Thread.currentThread().interrupt();
+                                        throw new IllegalStateException(interrupted);
+                                    }
+                                }
+                                return PluginDecision.allow(
+                                        context.responseHeaders().put("x-direct-http-hook", "active"));
+                            }
+                        };
+                        PluginPipeline testPipeline = null;
+                        var plugins = originalPlugins;
+                        if (httpPlugin) {
+                            // The matrix shares a database across classes; restore both original rows even on failure.
+                            priorPluginRuntime.set(
+                                    PluginRuntimeFixture.capture(targetUrl, username, password, plugin.name()));
+                            originalPlugins.pluginRuntimeStore().setGloballyEnabled(true, "test");
+                            originalPlugins
+                                    .pluginRuntimeStore()
+                                    .setPluginMode(plugin.name(), PluginMode.ENFORCE, "test");
+                            var registry =
+                                    new PluginRegistry(true, List.of(plugin), originalPlugins.pluginRuntimeStore());
+                            testPipeline = new PluginPipeline(
+                                    registry,
+                                    new PluginExecutionSettings(java.time.Duration.ofSeconds(10), 0),
+                                    originalPlugins.toolPluginBindings(),
+                                    originalPlugins.a2aPluginBindings());
+                            plugins = new ApplicationComponents.Plugins(
+                                    originalPlugins.pluginRuntimeStore(),
+                                    registry,
+                                    originalPlugins.toolPluginBindings(),
+                                    originalPlugins.a2aPluginBindings(),
+                                    testPipeline,
+                                    originalPlugins.mcpAppsPolicy(),
+                                    originalPlugins.appBridgeCleanup(),
+                                    originalPlugins.appBridgeSessionService());
+                        }
+                        var router = ApplicationRoutes.create(
+                                        core,
+                                        identity,
+                                        gateway,
+                                        plugins,
+                                        lifecycle,
+                                        new icu.funkye.clever.mcp.DirectProxySettings(true, taskEnabled, mrtrEnabled))
+                                .router();
+                        var pipelineToClose = testPipeline;
+                        try (pipelineToClose;
+                                var netty = new NettyHttp1TestServer(router)) {
+                            int beforeRefresh = driver.refreshCommits.get();
+                            awaitRefreshes(driver, beforeRefresh + 2);
+                            driver.executions.set(0);
+                            driver.borrows.set(0);
+                            driver.measuring.set(true);
+                            var list = post(netty, "/mcp", bearer, "tools/list", id);
+                            driver.measuring.set(false);
+                            assertThat(JSON.readTree(list.body()).path("result").path("tools"))
+                                    .as(list.body())
+                                    .hasSize(1);
+                            assertThat(driver.executions)
+                                    .as("list must not execute SQL, flags=%s", flags)
+                                    .hasValue(0);
+                            assertThat(driver.borrows)
+                                    .as("list must not borrow JDBC, flags=%s", flags)
+                                    .hasValue(0);
+                            if (httpPlugin) {
+                                assertThat(preHttpCalls).hasValue(1);
+                                assertThat(postHttpCalls).hasValue(1);
+                                assertThat(list.headers().firstValue("x-direct-http-hook"))
+                                        .contains("active");
+                            }
+                            driver.executions.set(0);
+                            driver.measuring.set(true);
+                            var call = post(netty, "/mcp", bearer, "tools/call", id);
+                            driver.measuring.set(false);
+                            assertThat(JSON.readTree(call.body()).has("result"))
+                                    .as(call.body())
+                                    .isTrue();
+                            if (flags != 0)
+                                assertThat(driver.executions.get())
+                                        .as("call keeps JDBC path")
+                                        .isPositive();
+                            else if (!httpPlugin) assertThat(driver.executions).hasValue(0);
+                            int beforeSpoof = calls.get();
+                            var spoof = netty.post(
+                                    "/mcp",
+                                    bearer,
+                                    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{},\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"}}}",
+                                    Map.of(
+                                            "Accept",
+                                            List.of("application/json, text/event-stream"),
+                                            "Mcp-Protocol-Version",
+                                            List.of("2026-07-28"),
+                                            "Mcp-Method",
+                                            List.of("tools/list"),
+                                            "Mcp-Name",
+                                            List.of("echo"),
+                                            "X-Context-Forge-Gateway-Id",
+                                            List.of(id)));
+                            assertThat(spoof.statusCode()).isEqualTo(400);
+                            assertThat(spoof.body()).contains("Mcp-Method header must match JSON-RPC method");
+                            assertThat(calls).hasValue(beforeSpoof);
+                            if (httpPlugin && flags == 0) {
+                                int beforePre = preHttpCalls.get();
+                                int beforePost = postHttpCalls.get();
+                                int beforeHuman = calls.get();
+                                driver.executions.set(0);
+                                driver.measuring.set(true);
+                                var human = post(netty, "/mcp", humanBearer, "tools/list", id);
+                                driver.measuring.set(false);
+                                assertThat(JSON.readTree(human.body())
+                                                .path("result")
+                                                .path("tools"))
+                                        .as(human.body())
+                                        .hasSize(1);
+                                assertThat(driver.executions.get())
+                                        .as("human API token still revalidates its owner and grants")
+                                        .isPositive();
+                                assertThat(preHttpCalls).hasValue(beforePre + 1);
+                                assertThat(postHttpCalls).hasValue(beforePost + 1);
+                                assertThat(calls).hasValue(beforeHuman + 1);
+                            }
+                            if (httpPlugin && flags == 3) {
+                                int beforeMissing = calls.get();
+                                var missing = post(netty, "/mcp", bearer, "tools/list", "missing-gateway");
+                                assertThat(JSON.readTree(missing.body())
+                                                .path("error")
+                                                .path("code")
+                                                .asInt())
+                                        .as(missing.body())
+                                        .isEqualTo(-32601);
+                                assertThat(calls).hasValue(beforeMissing);
+
+                                int beforeScoped = calls.get();
+                                var scoped = post(netty, "/servers/missing/mcp", bearer, "tools/list", id);
+                                assertThat(scoped.statusCode()).isBetween(400, 499);
+                                assertThat(calls).hasValue(beforeScoped);
+
+                                var listingBody = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\","
+                                        + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"}}}";
+                                var directHeaders = Map.of(
+                                        "Accept", List.of("application/json, text/event-stream"),
+                                        "Mcp-Protocol-Version", List.of("2026-07-28"),
+                                        "X-Context-Forge-Gateway-Id", List.of(id));
+                                int beforeNoMethod = calls.get();
+                                var noMethod = netty.post("/mcp", bearer, listingBody, directHeaders);
+                                assertThat(noMethod.statusCode())
+                                        .as(noMethod.body())
+                                        .isEqualTo(400);
+                                assertThat(noMethod.body()).contains("Mcp-Method header must match JSON-RPC method");
+                                assertThat(calls).hasValue(beforeNoMethod);
+
+                                var duplicateHeaders = new java.util.LinkedHashMap<>(directHeaders);
+                                duplicateHeaders.put("Mcp-Method", List.of("tools/list", "tools/list"));
+                                int beforeDuplicate = calls.get();
+                                var duplicate = netty.post("/mcp", bearer, listingBody, duplicateHeaders);
+                                assertThat(duplicate.statusCode()).isBetween(400, 499);
+                                assertThat(calls).hasValue(beforeDuplicate);
+
+                                var untrustedHeaders = new java.util.LinkedHashMap<>(directHeaders);
+                                untrustedHeaders.put("Mcp-Method", List.of("tools/list"));
+                                int beforeUntrusted = calls.get();
+                                var untrusted =
+                                        netty.post("/mcp", "invalid-external-token", listingBody, untrustedHeaders);
+                                assertThat(untrusted.statusCode()).isEqualTo(401);
+                                assertThat(calls).hasValue(beforeUntrusted);
+
+                                var gate = new Gate();
+                                httpPreGate.set(gate);
+                                try (var threads = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                                    var stale = threads.submit(() -> post(netty, "/mcp", bearer, "tools/list", id));
+                                    assertThat(gate.reached.await(5, TimeUnit.SECONDS))
+                                            .isTrue();
+                                    originalPlugins.pluginRuntimeStore().setGloballyEnabled(false, "test");
+                                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+                                    boolean observedDisabled = false;
+                                    while (System.nanoTime() < deadline) {
+                                        int before = preHttpCalls.get();
+                                        var probe = post(netty, "/mcp", bearer, "tools/list", id);
+                                        if (probe.statusCode() == 200 && preHttpCalls.get() == before) {
+                                            observedDisabled = true;
+                                            break;
+                                        }
+                                        Thread.sleep(50);
+                                    }
+                                    assertThat(observedDisabled)
+                                            .as("disabled HTTP policy became current")
+                                            .isTrue();
+                                    int beforeStaleDispatch = calls.get();
+                                    gate.resume.countDown();
+                                    assertThat(stale.get(5, TimeUnit.SECONDS).statusCode())
+                                            .isEqualTo(503);
+                                    assertThat(calls).hasValue(beforeStaleDispatch);
+                                } finally {
+                                    gate.resume.countDown();
+                                }
+                                originalPlugins.pluginRuntimeStore().setGloballyEnabled(true, "test");
+                                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+                                boolean observedEnabled = false;
+                                while (System.nanoTime() < deadline) {
+                                    int before = preHttpCalls.get();
+                                    var probe = post(netty, "/mcp", bearer, "tools/list", id);
+                                    if (probe.statusCode() == 200 && preHttpCalls.get() > before) {
+                                        observedEnabled = true;
+                                        break;
+                                    }
+                                    Thread.sleep(50);
+                                }
+                                assertThat(observedEnabled)
+                                        .as("enabled HTTP policy became current")
+                                        .isTrue();
+
+                                var postGate = new Gate();
+                                httpPostGate.set(postGate);
+                                int beforePostRequest = calls.get();
+                                try (var threads = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                                    var stale = threads.submit(() -> post(netty, "/mcp", bearer, "tools/list", id));
+                                    assertThat(postGate.reached.await(5, TimeUnit.SECONDS))
+                                            .isTrue();
+                                    assertThat(calls).hasValue(beforePostRequest + 1);
+                                    originalPlugins.pluginRuntimeStore().setGloballyEnabled(false, "test");
+                                    deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+                                    boolean observedDisabledAfterDispatch = false;
+                                    while (System.nanoTime() < deadline) {
+                                        int before = preHttpCalls.get();
+                                        var probe = post(netty, "/mcp", bearer, "tools/list", id);
+                                        if (probe.statusCode() == 200 && preHttpCalls.get() == before) {
+                                            observedDisabledAfterDispatch = true;
+                                            break;
+                                        }
+                                        Thread.sleep(50);
+                                    }
+                                    assertThat(observedDisabledAfterDispatch)
+                                            .as("disabled HTTP policy became current after upstream response")
+                                            .isTrue();
+                                    int beforeRelease = calls.get();
+                                    postGate.resume.countDown();
+                                    var response = stale.get(5, TimeUnit.SECONDS);
+                                    assertThat(response.statusCode()).isEqualTo(503);
+                                    assertThat(response.headers().firstValue("x-direct-http-hook"))
+                                            .isEmpty();
+                                    assertThat(calls).hasValue(beforeRelease);
+                                } finally {
+                                    postGate.resume.countDown();
+                                }
+                                originalPlugins.pluginRuntimeStore().setGloballyEnabled(true, "test");
+                                deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+                                observedEnabled = false;
+                                while (System.nanoTime() < deadline) {
+                                    int before = preHttpCalls.get();
+                                    var probe = post(netty, "/mcp", bearer, "tools/list", id);
+                                    if (probe.statusCode() == 200 && preHttpCalls.get() > before) {
+                                        observedEnabled = true;
+                                        break;
+                                    }
+                                    Thread.sleep(50);
+                                }
+                                assertThat(observedEnabled)
+                                        .as("HTTP policy restored after post-hook test")
+                                        .isTrue();
+                            }
+                            if (flags != 0) {
+                                driver.executions.set(0);
+                                driver.measuring.set(true);
+                                var humanList = post(netty, "/mcp", humanBearer, "tools/list", id);
+                                driver.measuring.set(false);
+                                assertThat(JSON.readTree(humanList.body())
+                                                .path("result")
+                                                .path("tools"))
+                                        .as(humanList.body())
+                                        .hasSize(1);
+                                assertThat(driver.executions.get())
+                                        .as("human API token uses durable authorization")
+                                        .isPositive();
+                                if (flags == 3) {
+                                    driver.pauseRefresh.set(true);
+                                    assertThat(driver.refreshReached.await(5, TimeUnit.SECONDS))
+                                            .isTrue();
+                                }
+                                try {
+                                    if (flags == 3) {
+                                        try (var c = pool.getConnection();
+                                                var update = c.prepareStatement(
+                                                        "UPDATE clever_user SET enabled=? WHERE id=?")) {
+                                            update.setBoolean(1, false);
+                                            update.setString(2, user.id());
+                                            assertThat(update.executeUpdate()).isOne();
+                                        }
+                                        int beforeDisabled = calls.get();
+                                        assertThat(post(netty, "/mcp", humanBearer, "tools/list", id)
+                                                        .statusCode())
+                                                .isEqualTo(401);
+                                        assertThat(calls).hasValue(beforeDisabled);
+                                        try (var c = pool.getConnection();
+                                                var update = c.prepareStatement(
+                                                        "UPDATE clever_user SET enabled=? WHERE id=?")) {
+                                            update.setBoolean(1, true);
+                                            update.setString(2, user.id());
+                                            assertThat(update.executeUpdate()).isOne();
+                                        }
+                                    }
+                                    assertThat(identity.tokenStore().revoke(token.jti(), user.id(), false, now + 1))
+                                            .isTrue();
+                                    int beforeHumanRevoked = calls.get();
+                                    assertThat(post(netty, "/mcp", humanBearer, "tools/list", id)
+                                                    .statusCode())
+                                            .isEqualTo(401);
+                                    assertThat(calls).hasValue(beforeHumanRevoked);
+                                } finally {
+                                    if (flags == 3) {
+                                        driver.pauseRefresh.set(false);
+                                        driver.resumeRefresh.countDown();
+                                    }
+                                }
+                            }
+                            if (flags == 3) {
+                                assertThat(JSON.readTree(post(netty, "/mcp", outageBearer, "tools/list", id)
+                                                        .body())
+                                                .path("result")
+                                                .path("tools"))
+                                        .hasSize(1);
+                                proxy.disconnect();
+                                try {
+                                    Thread.sleep(5500);
+                                    int beforeUnavailableHuman = calls.get();
+                                    assertThat(post(netty, "/mcp", outageBearer, "tools/list", id)
+                                                    .statusCode())
+                                            .as("valid human API token fails closed when the database is unavailable")
+                                            .isEqualTo(503);
+                                    assertThat(calls).hasValue(beforeUnavailableHuman);
+                                    driver.executions.set(0);
+                                    driver.borrows.set(0);
+                                    int preBeforeOutage = preHttpCalls.get();
+                                    int postBeforeOutage = postHttpCalls.get();
+                                    driver.measuring.set(true);
+                                    var outage = post(netty, "/mcp", bearer, "tools/list", id);
+                                    driver.measuring.set(false);
+                                    assertThat(JSON.readTree(outage.body())
+                                                    .path("result")
+                                                    .path("tools"))
+                                            .as(outage.body())
+                                            .hasSize(1);
+                                    assertThat(driver.executions).hasValue(0);
+                                    assertThat(driver.borrows).hasValue(0);
+                                    if (httpPlugin) {
+                                        assertThat(preHttpCalls).hasValue(preBeforeOutage + 1);
+                                        assertThat(postHttpCalls).hasValue(postBeforeOutage + 1);
+                                        assertThat(outage.headers().firstValue("x-direct-http-hook"))
+                                                .contains("active");
+                                    }
+                                } finally {
+                                    driver.measuring.set(false);
+                                    proxy.reconnect();
+                                }
+                                // A stale-but-valid snapshot can answer before the pool reconnects.
+                                // Verify a real new database connection before testing durable revocation.
+                                long poolDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                                boolean databaseRecovered = false;
+                                while (System.nanoTime() < poolDeadline) {
+                                    try (var recoveredConnection = pool.getConnection()) {
+                                        databaseRecovered = recoveredConnection.isValid(2);
+                                        if (databaseRecovered) break;
+                                    } catch (SQLException unavailable) {
+                                        Thread.sleep(100);
+                                    }
+                                }
+                                assertThat(databaseRecovered)
+                                        .as("database connection after reconnect")
+                                        .isTrue();
+                                // A successful refresh of another snapshot is not proof that this
+                                // production snapshot recovered. Require the same direct listing to
+                                // succeed again before testing revocation.
+                                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                                java.net.http.HttpResponse<String> recovered;
+                                do {
+                                    recovered = post(netty, "/mcp", bearer, "tools/list", id);
+                                    if (recovered.statusCode() == 200
+                                            && JSON.readTree(recovered.body()).has("result")) break;
+                                    assertThat(recovered.statusCode())
+                                            .as(recovered.body())
+                                            .isEqualTo(503);
+                                    Thread.sleep(100);
+                                } while (System.nanoTime() < deadline);
+                                assertThat(JSON.readTree(recovered.body())
+                                                .path("result")
+                                                .path("tools"))
+                                        .as("direct listing recovers: %s", recovered.body())
+                                        .hasSize(1);
+                                if (httpPlugin) {
+                                    assertThat(core.store().deleteGateway(id)).isTrue();
+                                    deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                                    boolean deletionObserved = false;
+                                    while (System.nanoTime() < deadline) {
+                                        int beforeDeleted = calls.get();
+                                        var deleted = post(netty, "/mcp", bearer, "tools/list", id);
+                                        if (JSON.readTree(deleted.body())
+                                                        .path("error")
+                                                        .path("code")
+                                                        .asInt()
+                                                == -32601) {
+                                            assertThat(calls).hasValue(beforeDeleted);
+                                            deletionObserved = true;
+                                            break;
+                                        }
+                                        Thread.sleep(100);
+                                    }
+                                    assertThat(deletionObserved)
+                                            .as("deleted direct gateway becomes unavailable after refresh")
+                                            .isTrue();
+                                    int beforeDeletedRetry = calls.get();
+                                    var deletedRetry = post(netty, "/mcp", bearer, "tools/list", id);
+                                    assertThat(JSON.readTree(deletedRetry.body())
+                                                    .path("error")
+                                                    .path("code")
+                                                    .asInt())
+                                            .isEqualTo(-32601);
+                                    assertThat(calls).hasValue(beforeDeletedRetry);
+                                }
+                                identity.sessions().revokeActive(identity.jwt().verify(session.token()));
+                                deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                                java.net.http.HttpResponse<String> revoked;
+                                do {
+                                    int beforeRevoked = calls.get();
+                                    revoked = post(netty, "/mcp", bearer, "tools/list", id);
+                                    if (revoked.statusCode() == 401) {
+                                        assertThat(calls).hasValue(beforeRevoked);
+                                        break;
+                                    }
+                                    assertThat(revoked.statusCode())
+                                            .as(revoked.body())
+                                            .isIn(200, 503);
+                                    Thread.sleep(100);
+                                } while (System.nanoTime() < deadline);
+                                assertThat(revoked.statusCode())
+                                        .as("session revocation after snapshot recovery")
+                                        .isEqualTo(401);
+                            }
+                        }
+                    } finally {
+                        upstream.stop(0);
+                    }
+                }
+            } finally {
+                DriverManager.deregisterDriver(driver);
+            }
+        }
+    }
+
+    @Test
     void productionRoutesUseSnapshotsAndFailClosedUntilRefreshRecovers() throws Exception {
         String rawUrl = "jdbc:h2:mem:application-routes-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1";
@@ -2569,6 +3286,12 @@ class ApplicationRoutesSnapshotTest {
                 assertThat(driver.refreshReached.await(5, TimeUnit.SECONDS)).isTrue();
                 try (var netty = new NettyHttp1TestServer(routes.router())) {
                     assertThat(post(netty, session, "tools/list").statusCode()).isEqualTo(503);
+                    int beforeDirectUnavailable = upstreamCalls.get();
+                    assertThat(post(netty, "/mcp", session, "tools/list", "direct-g")
+                                    .statusCode())
+                            .as("direct listing must fail closed before the first snapshot loads")
+                            .isEqualTo(503);
+                    assertThat(upstreamCalls).hasValue(beforeDirectUnavailable);
                     for (String path : List.of("/mcp", "/servers/route-s/mcp")) {
                         assertThat(cancelNotification(netty, path, session, false)
                                         .statusCode())
@@ -2585,6 +3308,12 @@ class ApplicationRoutesSnapshotTest {
                     assertThat(deniedHuman.statusCode()).as(deniedHuman.body()).isEqualTo(503);
                     assertThat(upstreamCalls).hasValue(beforeHumanFailure);
                     String forgedSession = session.substring(0, session.lastIndexOf('.') + 1) + "AA";
+                    int beforeForgedDirect = upstreamCalls.get();
+                    assertThat(post(netty, "/mcp", forgedSession, "tools/list", "direct-g")
+                                    .statusCode())
+                            .as("direct listing rejects a forged local credential")
+                            .isEqualTo(401);
+                    assertThat(upstreamCalls).hasValue(beforeForgedDirect);
                     for (String path : List.of("/mcp", "/servers/route-s/mcp")) {
                         driver.executions.set(0);
                         driver.commits.set(0);
@@ -3559,6 +4288,100 @@ class ApplicationRoutesSnapshotTest {
         }
     }
 
+    private static final class PluginRuntimeFixture implements AutoCloseable {
+        private record Global(boolean enabled, long updatedAt, String updatedBy) {}
+
+        private record Mode(String name, String mode, long updatedAt, String updatedBy) {}
+
+        private final String url;
+        private final String user;
+        private final String password;
+        private final String pluginName;
+        private final Global global;
+        private final Mode mode;
+
+        private PluginRuntimeFixture(
+                String url, String user, String password, String pluginName, Global global, Mode mode) {
+            this.url = url;
+            this.user = user;
+            this.password = password;
+            this.pluginName = pluginName;
+            this.global = global;
+            this.mode = mode;
+        }
+
+        static PluginRuntimeFixture capture(String url, String user, String password, String pluginName)
+                throws SQLException {
+            try (var connection = DriverManager.getConnection(url, user, password)) {
+                Global global = null;
+                try (var statement = connection.prepareStatement(
+                        "SELECT globally_enabled,updated_at,updated_by FROM clever_plugin_runtime_global WHERE runtime_key=?")) {
+                    statement.setString(1, "global");
+                    try (var rows = statement.executeQuery()) {
+                        if (rows.next()) global = new Global(rows.getBoolean(1), rows.getLong(2), rows.getString(3));
+                    }
+                }
+                Mode mode = null;
+                try (var statement = connection.prepareStatement(
+                        "SELECT plugin_name,mode,updated_at,updated_by FROM clever_plugin_runtime_mode WHERE plugin_name=?")) {
+                    statement.setString(1, pluginName);
+                    try (var rows = statement.executeQuery()) {
+                        if (rows.next())
+                            mode = new Mode(rows.getString(1), rows.getString(2), rows.getLong(3), rows.getString(4));
+                    }
+                }
+                return new PluginRuntimeFixture(url, user, password, pluginName, global, mode);
+            }
+        }
+
+        @Override
+        public void close() throws SQLException {
+            // Use the unproxied disposable database so cleanup still works if the test fails mid-disconnect.
+            try (var connection = DriverManager.getConnection(url, user, password)) {
+                connection.setAutoCommit(false);
+                try {
+                    try (var delete = connection.prepareStatement(
+                            "DELETE FROM clever_plugin_runtime_global WHERE runtime_key=?")) {
+                        delete.setString(1, "global");
+                        delete.executeUpdate();
+                    }
+                    if (global != null) {
+                        try (var insert = connection.prepareStatement(
+                                "INSERT INTO clever_plugin_runtime_global(runtime_key,globally_enabled,updated_at,updated_by) VALUES(?,?,?,?)")) {
+                            insert.setString(1, "global");
+                            insert.setBoolean(2, global.enabled());
+                            insert.setLong(3, global.updatedAt());
+                            insert.setString(4, global.updatedBy());
+                            insert.executeUpdate();
+                        }
+                    }
+                    try (var delete =
+                            connection.prepareStatement("DELETE FROM clever_plugin_runtime_mode WHERE plugin_name=?")) {
+                        delete.setString(1, pluginName);
+                        delete.executeUpdate();
+                    }
+                    if (mode != null) {
+                        try (var insert = connection.prepareStatement(
+                                "INSERT INTO clever_plugin_runtime_mode(plugin_name,mode,updated_at,updated_by) VALUES(?,?,?,?)")) {
+                            insert.setString(1, mode.name());
+                            insert.setString(2, mode.mode());
+                            insert.setLong(3, mode.updatedAt());
+                            insert.setString(4, mode.updatedBy());
+                            insert.executeUpdate();
+                        }
+                    }
+                    connection.commit();
+                } catch (SQLException failure) {
+                    connection.rollback();
+                    throw failure;
+                }
+            }
+            var restored = capture(url, user, password, pluginName);
+            if (!java.util.Objects.equals(global, restored.global) || !java.util.Objects.equals(mode, restored.mode))
+                throw new SQLException("Plugin runtime fixture did not restore its original state");
+        }
+    }
+
     private static final class Gate {
         final CountDownLatch reached = new CountDownLatch(1);
         final CountDownLatch resume = new CountDownLatch(1);
@@ -3703,6 +4526,10 @@ class ApplicationRoutesSnapshotTest {
     }
 
     private static CleverConfig config(String url) throws Exception {
+        return config(url, "h2", "sa", "");
+    }
+
+    private static CleverConfig config(String url, String dialect, String user, String password) throws Exception {
         var defaults = CleverConfig.fromSystem();
         var components = CleverConfig.class.getRecordComponents();
         Class<?>[] types = new Class<?>[components.length];
@@ -3711,9 +4538,9 @@ class ApplicationRoutesSnapshotTest {
             types[i] = components[i].getType();
             values[i] = switch (components[i].getName()) {
                 case "databaseUrl" -> url;
-                case "databaseDialect" -> "h2";
-                case "databaseUser" -> "sa";
-                case "databasePassword" -> "";
+                case "databaseDialect" -> dialect;
+                case "databaseUser" -> user;
+                case "databasePassword" -> password;
                 case "databaseMaxPoolSize" -> 8;
                 case "storageBackend" -> "jdbc";
                 case "authRequired" -> true;

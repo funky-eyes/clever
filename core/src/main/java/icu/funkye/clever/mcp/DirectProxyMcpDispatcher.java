@@ -125,7 +125,7 @@ public final class DirectProxyMcpDispatcher {
     }
 
     public ArrayNode listTools(GatewayRequest request, boolean scoped, McpSnapshotAccess.View view) throws Exception {
-        Target target = resolve(request, "tools.read", scoped, view);
+        Target target = resolve(request, "tools.read", scoped, view, true);
         return fetchTools(target, request, "tools.read");
     }
 
@@ -500,6 +500,12 @@ public final class DirectProxyMcpDispatcher {
 
     private Target resolve(GatewayRequest request, String permission, boolean scoped, McpSnapshotAccess.View view)
             throws Exception {
+        return resolve(request, permission, scoped, view, false);
+    }
+
+    private Target resolve(
+            GatewayRequest request, String permission, boolean scoped, McpSnapshotAccess.View view, boolean listOnly)
+            throws Exception {
         if (!enabled || upstream == null || registry == null) {
             throw new McpServiceException(-32601, "Direct Proxy is disabled");
         }
@@ -507,7 +513,7 @@ public final class DirectProxyMcpDispatcher {
             throw new IllegalStateException("Direct-proxy snapshot view is required");
         }
         if (view != null) {
-            if (snapshotAccess == null || tasks != null || mrtr != null) {
+            if (snapshotAccess == null || (!listOnly && (tasks != null || mrtr != null))) {
                 throw new McpServiceException(-32003, "Direct-proxy snapshot is unavailable");
             }
             var current = snapshotAccess.current(request);

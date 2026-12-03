@@ -13,12 +13,14 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 CHECKOUT = "d23441a48e516b6c34aea4fa41551a30e30af803"
+CACHE = "0400d5f644dc74513175e3cd8d07132dd4860809"
 UPLOAD = "b7c566a772e6b6bfb58ed0dc250532a479d7789f"
 DOWNLOAD = "37930b1c2abaa49bbe596cd826c3c89aef350131"
 GRAALVM = "27b360dbb857524eaf0b4c4cef364d38e5b4f173"
 CODECOV = "303a32d7a59b442fa8d48b6a1cc6825c09c847a5"
 EXPECTED_ACTIONS = {
     "actions/checkout": CHECKOUT,
+    "actions/cache": CACHE,
     "actions/upload-artifact": UPLOAD,
     "actions/download-artifact": DOWNLOAD,
     "graalvm/setup-graalvm": GRAALVM,
