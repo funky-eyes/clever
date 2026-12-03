@@ -14,7 +14,8 @@ public record GatewayOAuthToken(
         List<String> scopes,
         long createdAt,
         long updatedAt,
-        String endpointBinding) {
+        String endpointBinding,
+        String storageRevision) {
 
     public GatewayOAuthToken {
         if (gatewayId == null || gatewayId.isBlank()) throw new IllegalArgumentException("gatewayId is required");
@@ -28,6 +29,34 @@ public record GatewayOAuthToken(
     @Override
     public String toString() {
         return "GatewayOAuthToken[redacted]";
+    }
+
+    /** A newly obtained credential has no durable revision until it has been persisted and read back. */
+    public GatewayOAuthToken(
+            String gatewayId,
+            String userId,
+            String issuer,
+            String accessToken,
+            String refreshToken,
+            String tokenType,
+            Long expiresAt,
+            List<String> scopes,
+            long createdAt,
+            long updatedAt,
+            String endpointBinding) {
+        this(
+                gatewayId,
+                userId,
+                issuer,
+                accessToken,
+                refreshToken,
+                tokenType,
+                expiresAt,
+                scopes,
+                createdAt,
+                updatedAt,
+                endpointBinding,
+                null);
     }
 
     /** Legacy records lack a verified endpoint binding and require reauthorization before use. */

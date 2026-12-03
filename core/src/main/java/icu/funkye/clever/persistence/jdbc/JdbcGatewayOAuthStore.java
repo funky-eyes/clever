@@ -190,6 +190,53 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
     }
 
     @Override
+    public boolean deleteTokenIfCurrent(GatewayOAuthToken expected) throws Exception {
+        requireAvailable();
+        if (expected == null
+                || expected.storageRevision() == null
+                || expected.storageRevision().isBlank()) return false;
+        try (Connection c = dataSource.getConnection()) {
+            boolean oldAutoCommit = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try {
+                String encoded;
+                try (PreparedStatement ps = c.prepareStatement("SELECT access_token_enc FROM clever_oauth_token "
+                        + "WHERE gateway_id=? AND user_id=? FOR UPDATE")) {
+                    ps.setString(1, expected.gatewayId());
+                    ps.setString(2, expected.userId());
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (!rs.next()) {
+                            c.commit();
+                            return false;
+                        }
+                        encoded = rs.getString(1);
+                    }
+                }
+                if (!MessageDigest.isEqual(
+                        tokenRevision(encoded).getBytes(StandardCharsets.US_ASCII),
+                        expected.storageRevision().getBytes(StandardCharsets.US_ASCII))) {
+                    c.commit();
+                    return false;
+                }
+                try (PreparedStatement ps =
+                        c.prepareStatement("DELETE FROM clever_oauth_token WHERE gateway_id=? AND user_id=?")) {
+                    ps.setString(1, expected.gatewayId());
+                    ps.setString(2, expected.userId());
+                    if (ps.executeUpdate() != 1)
+                        throw new SQLException("OAuth credential disappeared during fenced invalidation");
+                }
+                c.commit();
+                return true;
+            } catch (Exception e) {
+                c.rollback();
+                throw e;
+            } finally {
+                c.setAutoCommit(oldAutoCommit);
+            }
+        }
+    }
+
+    @Override
     public boolean tryAcquireRefreshLease(
             String gatewayId, String userId, String leaseId, long nowEpochSeconds, long leaseUntilEpochSeconds)
             throws Exception {
@@ -1135,18 +1182,25 @@ public final class JdbcGatewayOAuthStore implements GatewayOAuthStore {
     }
 
     private GatewayOAuthToken readToken(ResultSet rs) throws Exception {
+        String accessEnvelope = rs.getString("access_token_enc");
         return new GatewayOAuthToken(
                 rs.getString("gateway_id"),
                 rs.getString("user_id"),
                 rs.getString("issuer"),
-                secretCipher.decrypt(rs.getString("access_token_enc")),
+                secretCipher.decrypt(accessEnvelope),
                 decryptNullable(rs.getString("refresh_token_enc")),
                 rs.getString("token_type"),
                 nullableLong(rs, "expires_at"),
                 scopes(rs.getString("scopes_json")),
                 rs.getLong("created_at"),
                 rs.getLong("updated_at"),
-                rs.getString("endpoint_binding"));
+                rs.getString("endpoint_binding"),
+                tokenRevision(accessEnvelope));
+    }
+
+    private static String tokenRevision(String envelope) throws Exception {
+        return HexFormat.of()
+                .formatHex(MessageDigest.getInstance("SHA-256").digest(envelope.getBytes(StandardCharsets.UTF_8)));
     }
 
     private GatewayOAuthState readState(ResultSet rs) throws Exception {
