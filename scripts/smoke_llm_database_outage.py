@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from http.server import ThreadingHTTPServer
 import os
@@ -19,6 +20,15 @@ from openai import APIStatusError, OpenAI
 from smoke_llm_openai_sdk import Provider, api, gateway, setup
 
 
+class HeldProvider(Provider):
+    def do_POST(self):
+        if self.server.hold.is_set():
+            self.server.arrived.set()
+            if not self.server.release.wait(15):
+                raise TimeoutError("Held provider response was not released")
+        super().do_POST()
+
+
 def verify(jar, engine, container):
     prefix = "POSTGRES" if engine == "postgresql" else "MYSQL"
     settings = {
@@ -30,14 +40,17 @@ def verify(jar, engine, container):
         "CLEVER_ENCRYPTION_KEY": base64.b64encode(os.urandom(32)).decode(),
         "CLEVER_BOOTSTRAP_ADMIN_PASSWORD": secrets.token_urlsafe(32),
         "CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS": "250",
-        "CLEVER_UPSTREAM_REQUEST_TIMEOUT_MS": "3000",
+        "CLEVER_UPSTREAM_REQUEST_TIMEOUT_MS": "20000",
     }
     if engine == "mysql":
         settings["CLEVER_MYSQL_DRIVER_JAR"] = os.environ["CLEVER_MYSQL_DRIVER_JAR"]
 
     with ExitStack() as stack:
-        upstream = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Provider))
+        upstream = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), HeldProvider))
         upstream.calls = []
+        upstream.hold = threading.Event()
+        upstream.arrived = threading.Event()
+        upstream.release = threading.Event()
         threading.Thread(target=upstream.serve_forever, daemon=True).start()
         stack.callback(upstream.shutdown)
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
@@ -96,22 +109,46 @@ def verify(jar, engine, container):
                 time.sleep(0.25)
         assert not pending, f"{engine}: deferred settlements did not recover"
 
-        status, _ = api(base, "DELETE", "/tokens/" + token["token"]["id"], bearer=session)
-        assert status == 204
-        deadline = time.monotonic() + 15
-        while True:
+        # Force revocation after the provider has received a request but before its reply.
+        # Once the snapshot observes revocation, the already-sent request may return 401;
+        # a new request must be rejected without dispatch.
+        before = len(upstream.calls)
+        upstream.hold.set()
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            inflight = executor.submit(client.with_options(timeout=25).chat.completions.create, **args)
+            try:
+                assert upstream.arrived.wait(10), f"{engine}: provider did not receive the held request"
+                status, _ = api(base, "DELETE", "/tokens/" + token["token"]["id"], bearer=session)
+                assert status == 204
+                deadline = time.monotonic() + 10
+                while True:
+                    status, result = api(base, "GET", "/v1/models", bearer=token["access_token"])
+                    if status == 401:
+                        assert result["error"]["code"] == "invalid_api_key"
+                        break
+                    assert status in (200, 503), (status, result)
+                    if time.monotonic() >= deadline:
+                        raise AssertionError(f"{engine}: revoked caller remained usable")
+                    time.sleep(0.1)
+            finally:
+                upstream.hold.clear()
+                upstream.release.set()
+            try:
+                inflight.result(timeout=10)
+            except APIStatusError as error:
+                assert (error.status_code, error.code) == (401, "invalid_api_key")
+            else:
+                raise AssertionError(f"{engine}: response after observed revocation was accepted")
+        assert len(upstream.calls) == before + 1, f"{engine}: held request dispatch count changed"
+        for _ in range(2):
             before = len(upstream.calls)
             try:
                 client.chat.completions.create(**args)
             except APIStatusError as error:
-                if error.status_code == 401:
-                    assert len(upstream.calls) == before
-                    break
-                if error.status_code != 503:
-                    raise
-            if time.monotonic() >= deadline:
-                raise AssertionError(f"{engine}: revoked caller remained usable")
-            time.sleep(0.1)
+                assert (error.status_code, error.code) == (401, "invalid_api_key")
+            else:
+                raise AssertionError(f"{engine}: revoked caller was accepted")
+            assert len(upstream.calls) == before, f"{engine}: request sent after revocation was observed"
         print(f"PASS {engine}: database restart, outage requests, async settlement and revocation")
 
 
