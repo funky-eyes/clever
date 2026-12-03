@@ -29,6 +29,7 @@ import java.util.function.BiConsumer;
 
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.SUCCESS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class JdbcLlmAccountingConcurrencyTest {
@@ -68,6 +69,7 @@ class JdbcLlmAccountingConcurrencyTest {
         cfg.setPassword(password);
         try (var db = new HikariDataSource(cfg)) {
             new JdbcSchemaMigrator(db, dialect).migrate();
+            checkScopeInitialization(db);
             String team = new JdbcIdentityStore(db)
                     .createTeam("accounting-" + UUID.randomUUID(), "", null, List.of())
                     .id();
@@ -128,6 +130,122 @@ class JdbcLlmAccountingConcurrencyTest {
                     0,
                     new LlmQuotaStore.Limits(100L, 100L, 1000L, 10000L));
             checkWindowOrder(db, quota, LlmRegistry.PLATFORM, platformModel);
+        }
+    }
+
+    private void checkScopeInitialization(DataSource db) throws Exception {
+        var identities = new JdbcIdentityStore(db);
+        String team = identities
+                .createTeam("new-scope-" + UUID.randomUUID(), "", null, List.of())
+                .id();
+        var model = transientModel(team);
+        var bothReady = new CountDownLatch(2);
+        var proceed = new CountDownLatch(1);
+        BiConsumer<String, String> hook = (sql, phase) -> {
+            if (phase.equals("before") && sql.equals("SELECT id FROM clever_team WHERE id=? FOR UPDATE")) {
+                bothReady.countDown();
+                await(proceed);
+            }
+        };
+        var store = new JdbcLlmUsageStore(wrap(db, hook));
+        var first = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        var second = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var a = pool.submit(() -> {
+                recordWithoutQuota(store, first, model);
+                return true;
+            });
+            var b = pool.submit(() -> {
+                recordWithoutQuota(store, second, model);
+                return true;
+            });
+            try {
+                assertThat(bothReady.await(5, TimeUnit.SECONDS)).isTrue();
+                proceed.countDown();
+                assertThat(a.get(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(b.get(5, TimeUnit.SECONDS)).isTrue();
+            } finally {
+                proceed.countDown();
+            }
+        }
+        assertRows(db, "clever_llm_scope", "id", team, 1);
+        assertRows(db, "clever_llm_usage", "team_id", team, 2);
+        for (boolean initialized : List.of(false, true)) {
+            String deleted = identities
+                    .createTeam("deleted-scope-" + UUID.randomUUID(), "", null, List.of())
+                    .id();
+            var entered = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            BiConsumer<String, String> deletionHook = (sql, phase) -> {
+                boolean point = initialized
+                        ? phase.equals("after") && sql.startsWith("SELECT 1 FROM clever_llm_usage WHERE")
+                        : phase.equals("before") && sql.equals("SELECT id FROM clever_team WHERE id=? FOR UPDATE");
+                if (point) {
+                    entered.countDown();
+                    await(release);
+                }
+            };
+            var deletedStore = new JdbcLlmUsageStore(wrap(db, deletionHook));
+            var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+            try (var pool = Executors.newSingleThreadExecutor()) {
+                var pending = pool.submit(() -> {
+                    recordWithoutQuota(deletedStore, key, transientModel(deleted));
+                    return true;
+                });
+                try {
+                    assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+                    try (var c = db.getConnection();
+                            var s = c.prepareStatement("DELETE FROM clever_team WHERE id=?")) {
+                        s.setString(1, deleted);
+                        assertThat(s.executeUpdate()).isOne();
+                    }
+                    release.countDown();
+                    assertThatThrownBy(() -> pending.get(5, TimeUnit.SECONDS))
+                            .isInstanceOf(java.util.concurrent.ExecutionException.class)
+                            .satisfies(e -> assertThat(e.getCause())
+                                    .isInstanceOf(
+                                            initialized ? SQLException.class : java.util.NoSuchElementException.class));
+                } finally {
+                    release.countDown();
+                }
+            }
+            assertRows(db, "clever_llm_scope", "id", deleted, 0);
+            assertRows(db, "clever_llm_usage", "team_id", deleted, 0);
+            assertRows(db, "clever_llm_spend", "team_id", deleted, 0);
+        }
+    }
+
+    private static LlmRegistry.Model transientModel(String team) {
+        return new LlmRegistry.Model(
+                UUID.randomUUID().toString(), team, "chat", UUID.randomUUID().toString(), "vendor", true, 0);
+    }
+
+    private static void recordWithoutQuota(JdbcLlmUsageStore store, LlmUsageStore.Key key, LlmRegistry.Model model)
+            throws SQLException {
+        store.recordDeferred(
+                key,
+                "caller",
+                model,
+                false,
+                System.currentTimeMillis(),
+                60_000,
+                false,
+                null,
+                null,
+                null,
+                List.of(),
+                List.of());
+    }
+
+    private static void assertRows(DataSource db, String table, String column, String id, int expected)
+            throws SQLException {
+        try (var c = db.getConnection();
+                var s = c.prepareStatement("SELECT COUNT(*) FROM " + table + " WHERE " + column + "=?")) {
+            s.setString(1, id);
+            try (var r = s.executeQuery()) {
+                assertThat(r.next()).isTrue();
+                assertThat(r.getInt(1)).isEqualTo(expected);
+            }
         }
     }
 

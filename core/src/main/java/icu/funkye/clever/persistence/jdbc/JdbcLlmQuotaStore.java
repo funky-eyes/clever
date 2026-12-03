@@ -273,8 +273,8 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
         if (window == null) return false;
         long minute = Math.max(window.minute(), now / MINUTE);
         long day = Math.max(window.day(), now / DAY);
-        boolean sameMinute = started / MINUTE == minute;
-        boolean sameDay = started / DAY == day;
+        boolean sameMinute = started / MINUTE == now / MINUTE && now / MINUTE == minute;
+        boolean sameDay = started / DAY == now / DAY && now / DAY == day;
         long requests = window.minute() == minute ? window.requests() : 0;
         BigDecimal minuteTokens = window.minute() == minute ? window.minuteTokens() : BigDecimal.ZERO;
         BigDecimal dayTokens = window.day() == day ? window.dayTokens() : BigDecimal.ZERO;
