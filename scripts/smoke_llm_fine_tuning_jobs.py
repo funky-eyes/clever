@@ -8,7 +8,7 @@ import secrets
 import time
 from urllib.parse import parse_qs, urlsplit
 
-from openai import OpenAI
+from openai import APIStatusError, OpenAI
 
 from smoke_llm_batch_jobs import job_gateways
 from smoke_llm_files import Provider as FileProvider, denied
@@ -117,14 +117,27 @@ def verify(jar, engine):
         _, _, foreign_issue = tenant()
         foreign = client(second, foreign_issue("documents", PUBLIC_MODEL))
 
-        def await_jobs(client, *, present=(), absent=(), statuses=None):
+        def await_jobs(client, *, present=(), absent=(), statuses=None, allow_policy_transition=False):
             baseline = len(upstream.calls)
             deadline = time.monotonic() + 15
+            visible = {}
             while True:
-                visible = {item.id: item.status for item in client.fine_tuning.jobs.list(limit=100)}
-                if (set(present) <= visible.keys() and set(absent).isdisjoint(visible)
-                        and all(visible.get(key) == value for key, value in (statuses or {}).items())):
-                    break
+                try:
+                    visible = {item.id: item.status for item in client.fine_tuning.jobs.list(limit=100)}
+                except APIStatusError as error:
+                    if not allow_policy_transition:
+                        raise
+                    # This list is local and read-only; a new read may observe revocation
+                    # only after verifying the fenced attempt sent nothing upstream.
+                    assert (error.status_code, error.code) == (409, "policy_changed")
+                    body = error.response.json()["error"]
+                    assert body["outcome"] == "unknown" and body["retryable"] is False
+                    assert error.response.headers.get("x-should-retry") == "false"
+                    assert len(upstream.calls) == baseline
+                else:
+                    if (set(present) <= visible.keys() and set(absent).isdisjoint(visible)
+                            and all(visible.get(key) == value for key, value in (statuses or {}).items())):
+                        break
                 assert time.monotonic() < deadline, (present, absent, statuses, visible)
                 time.sleep(0.1)
             assert len(upstream.calls) == baseline
@@ -242,8 +255,8 @@ def verify(jar, engine):
         new_key = secrets.token_urlsafe(30)
         manage("PUT", provider_path, {"version": 0, "secret": new_key}, 200)
         upstream.key = new_key
-        await_jobs(a, absent=(main.id, additional.id, failed_job.id, live.id))
-        await_jobs(b, absent=(main.id, additional.id, failed_job.id, live.id))
+        await_jobs(a, absent=(main.id, additional.id, failed_job.id, live.id), allow_policy_transition=True)
+        await_jobs(b, absent=(main.id, additional.id, failed_job.id, live.id), allow_policy_transition=True)
         for operation in (b.fine_tuning.jobs.retrieve, b.fine_tuning.jobs.cancel, b.fine_tuning.jobs.list_events):
             denied(lambda: operation(live.id), 403, 404, 409)
         assert list(a.fine_tuning.jobs.list(limit=1)) == [] and len(upstream.calls) == before
