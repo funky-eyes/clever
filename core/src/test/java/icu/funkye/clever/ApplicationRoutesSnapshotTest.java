@@ -2548,6 +2548,7 @@ class ApplicationRoutesSnapshotTest {
                         assertThat(update.executeUpdate()).isEqualTo(1);
                     }
                     awaitRefreshes(driver, cancelRefresh + 2);
+                    awaitDisabledServer(netty, session);
                     cancelGate.resume.countDown();
                     assertThat(cancellation.get(10, TimeUnit.SECONDS).statusCode())
                             .isEqualTo(503);
@@ -2820,6 +2821,18 @@ class ApplicationRoutesSnapshotTest {
                                 driver.borrows.set(0);
                                 driver.measuring.set(true);
                                 var listed = post(netty, path, credential, method);
+                                long stableDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+                                while (listed.statusCode() == 200
+                                        && JSON.readTree(listed.body())
+                                                        .path("error")
+                                                        .path("code")
+                                                        .asInt()
+                                                == -32003
+                                        && System.nanoTime() < stableDeadline) {
+                                    // A list is safe to retry after a generation change rejects it.
+                                    Thread.sleep(25);
+                                    listed = post(netty, path, credential, method);
+                                }
                                 driver.measuring.set(false);
                                 assertThat(listed.statusCode())
                                         .as(listed.body())
@@ -3127,6 +3140,7 @@ class ApplicationRoutesSnapshotTest {
                         assertThat(update.executeUpdate()).isEqualTo(1);
                     }
                     awaitRefreshes(driver, retryRefresh + 2);
+                    awaitDisabledServer(netty, session);
                     retryGate.resume.countDown();
                     var retryResponse = revokedBeforeRetry.get(10, TimeUnit.SECONDS);
                     var retryError = JSON.readTree(retryResponse.body()).path("error");
@@ -3177,6 +3191,7 @@ class ApplicationRoutesSnapshotTest {
                         assertThat(update.executeUpdate()).isEqualTo(1);
                     }
                     awaitRefreshes(driver, postRefresh + 2);
+                    awaitDisabledServer(netty, session);
                     postGate.resume.countDown();
                     var revokedResponse = revokedDuringPost.get(10, TimeUnit.SECONDS);
                     var revokedError = JSON.readTree(revokedResponse.body()).path("error");
@@ -3227,6 +3242,19 @@ class ApplicationRoutesSnapshotTest {
     private static final class Gate {
         final CountDownLatch reached = new CountDownLatch(1);
         final CountDownLatch resume = new CountDownLatch(1);
+    }
+
+    private static void awaitDisabledServer(NettyHttp1TestServer netty, String credential) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+        while (true) {
+            var response = cancelNotification(netty, "/servers/route-s/mcp", credential);
+            if (response.statusCode() == 404) return;
+            assertThat(response.statusCode()).as(response.body()).isIn(202, 503);
+            assertThat(System.nanoTime())
+                    .as("server disable observed in the request snapshot")
+                    .isLessThan(deadline);
+            Thread.sleep(25);
+        }
     }
 
     private static void awaitRefreshes(ProbeDriver driver, int expected) throws Exception {
