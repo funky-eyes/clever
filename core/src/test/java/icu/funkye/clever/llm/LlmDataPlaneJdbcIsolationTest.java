@@ -276,7 +276,7 @@ class LlmDataPlaneJdbcIsolationTest {
                                 Duration.ofSeconds(3),
                                 Duration.ofMinutes(1),
                                 Duration.ofMinutes(1),
-                                Duration.ofSeconds(5),
+                                Duration.ofMinutes(1),
                                 1,
                                 new AzureOpenAi(transport));
                         var gateway = new CleverServer(
@@ -445,6 +445,70 @@ class LlmDataPlaneJdbcIsolationTest {
                         assertThat(closedAfterUpgrade.get(5, TimeUnit.SECONDS)).isEqualTo(1001);
                         closingSocket.abort();
                     }
+                    var realtimeUri = URI.create("ws://127.0.0.1:" + port + "/v1/realtime?model=realtime");
+                    var policyEvents = new LinkedBlockingQueue<String>();
+                    var policyClosed = new CompletableFuture<Integer>();
+                    var policySocket = openRealtime(client, realtimeUri, bearer, policyEvents, policyClosed);
+                    assertThat(realtimeSupplier.opened.poll(5, TimeUnit.SECONDS))
+                            .isNotNull();
+                    assertThat(policyEvents.poll(5, TimeUnit.SECONDS)).contains("session.created");
+                    stores.require(PluginRuntimeStore.class).setGloballyEnabled(true, "test");
+                    awaitPluginState(snapshot, true);
+                    policySocket
+                            .sendText("{\"type\":\"response.create\"}", true)
+                            .get(5, TimeUnit.SECONDS);
+                    assertThat(policyClosed.get(5, TimeUnit.SECONDS)).isEqualTo(1011);
+                    assertThat(realtimeSupplier.disconnected.poll(5, TimeUnit.SECONDS))
+                            .isNotNull();
+                    assertThat(realtimeSupplier.inbound.poll(1, TimeUnit.SECONDS))
+                            .isNull();
+                    policySocket.abort();
+                    until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                    do {
+                        settled = inspector.aggregate(team, token.jti(), realtimeModel.id());
+                        if (settled.attempts() == 2 && settled.pending() == 0) break;
+                        Thread.sleep(25);
+                    } while (System.nanoTime() < until);
+                    assertThat(settled.attempts()).isEqualTo(2);
+                    assertThat(settled.pending()).isZero();
+                    stores.require(PluginRuntimeStore.class).setGloballyEnabled(false, "test");
+                    awaitPluginState(snapshot, false);
+
+                    var revokeEvents = new LinkedBlockingQueue<String>();
+                    var revokedClosed = new CompletableFuture<Integer>();
+                    var revokedSocket = openRealtime(client, realtimeUri, bearer, revokeEvents, revokedClosed);
+                    assertThat(realtimeSupplier.opened.poll(5, TimeUnit.SECONDS))
+                            .isNotNull();
+                    assertThat(revokeEvents.poll(5, TimeUnit.SECONDS)).contains("session.created");
+                    assertThat(stores.require(ApiTokenStore.class)
+                                    .revoke(
+                                            token.jti(),
+                                            token.subject(),
+                                            false,
+                                            Instant.now().getEpochSecond()))
+                            .isTrue();
+                    var models = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/v1/models"))
+                            .header("Authorization", "Bearer " + bearer)
+                            .GET()
+                            .build();
+                    long revokeDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                    int modelStatus;
+                    do {
+                        modelStatus = client.send(models, HttpResponse.BodyHandlers.ofString())
+                                .statusCode();
+                        if (modelStatus == 401) break;
+                        Thread.sleep(25);
+                    } while (System.nanoTime() < revokeDeadline);
+                    assertThat(modelStatus).isEqualTo(401);
+                    revokedSocket
+                            .sendText("{\"type\":\"response.create\"}", true)
+                            .get(5, TimeUnit.SECONDS);
+                    assertThat(revokedClosed.get(5, TimeUnit.SECONDS)).isEqualTo(1008);
+                    assertThat(realtimeSupplier.disconnected.poll(5, TimeUnit.SECONDS))
+                            .isNotNull();
+                    assertThat(realtimeSupplier.inbound.poll(1, TimeUnit.SECONDS))
+                            .isNull();
+                    revokedSocket.abort();
                     assertThat(tracker.background).hasPositiveValue();
                     assertThat(tracker.disallowed)
                             .as("request and event-loop JDBC borrows")
@@ -455,6 +519,34 @@ class LlmDataPlaneJdbcIsolationTest {
         } finally {
             upstream.stop(0);
         }
+    }
+
+    private static WebSocket openRealtime(
+            HttpClient client,
+            URI uri,
+            String bearer,
+            LinkedBlockingQueue<String> events,
+            CompletableFuture<Integer> closed)
+            throws Exception {
+        return client.newWebSocketBuilder()
+                .header("Authorization", "Bearer " + bearer)
+                .buildAsync(uri, new WebSocket.Listener() {
+                    public void onOpen(WebSocket socket) {
+                        socket.request(1);
+                    }
+
+                    public CompletionStage<?> onText(WebSocket socket, CharSequence data, boolean last) {
+                        events.add(data.toString());
+                        socket.request(1);
+                        return CompletableFuture.completedFuture(null);
+                    }
+
+                    public CompletionStage<?> onClose(WebSocket socket, int status, String reason) {
+                        closed.complete(status);
+                        return CompletableFuture.completedFuture(null);
+                    }
+                })
+                .get(10, TimeUnit.SECONDS);
     }
 
     private static void awaitPluginState(

@@ -200,8 +200,9 @@ public final class LlmCallerAccess {
         }
 
         ApiTokenRecord current() throws AuthenticationException {
-            if (httpPolicy != null) httpPolicy.requireCurrent();
+            // Surface an observed revocation before rejecting a changed policy generation.
             var current = identity.current();
+            if (httpPolicy != null) httpPolicy.requireCurrent();
             if (snapshot != null && snapshots.get() != snapshot)
                 throw new BoundedSnapshot.SnapshotUnavailableException();
             return current;
