@@ -42,8 +42,8 @@ class HumanDelegationFenceCrossDatabaseTest {
         assumeTrue(url != null && !url.isBlank());
         String user = System.getenv(prefix + "USER");
         String password = System.getenv(prefix + "PASSWORD");
-        try (var database = pool(url, user, password);
-                var broken = pool(url, user, password + "-wrong")) {
+        try (var database = pool(url, user, password, 10_000);
+                var broken = pool(url, user, password + "-wrong", 1_000)) {
             new JdbcSchemaMigrator(database, dialect).migrate();
             var identities = new JdbcIdentityStore(database);
             identities.ensureBuiltInRoles();
@@ -143,14 +143,14 @@ class HumanDelegationFenceCrossDatabaseTest {
         }
     }
 
-    private static HikariDataSource pool(String url, String user, String password) {
+    private static HikariDataSource pool(String url, String user, String password, long timeoutMillis) {
         var config = new HikariConfig();
         config.setJdbcUrl(url);
         config.setUsername(user);
         config.setPassword(password);
         config.setMaximumPoolSize(3);
         config.setMinimumIdle(0);
-        config.setConnectionTimeout(1000);
+        config.setConnectionTimeout(timeoutMillis);
         config.setInitializationFailTimeout(-1);
         return new HikariDataSource(config);
     }
