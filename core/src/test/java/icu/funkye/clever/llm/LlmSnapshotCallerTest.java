@@ -30,6 +30,51 @@ import static org.assertj.core.api.Assertions.*;
 
 class LlmSnapshotCallerTest {
     @Test
+    void backgroundHealthRetainsConfiguredTargetsWithoutCallerGrants() throws Exception {
+        String url = "jdbc:h2:mem:llm-ungranted-health-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        try (var backend = new JdbcStorageBackend(config(url), cipher)) {
+            var stores = backend.stores();
+            var identities = stores.require(IdentityStore.class);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("owner", null, null, "hash", false, List.of());
+            String team =
+                    identities.createTeam("team", "", owner.id(), List.of()).id();
+            var registry = stores.require(LlmRegistry.class);
+            registry.createProvider(
+                    new LlmRegistry.Provider(
+                            "provider", team, "provider", "http://127.0.0.1:1234/v1", "openai", true, true, 0),
+                    "secret");
+            registry.createModel(new LlmRegistry.Model("model", team, "chat", "provider", "upstream", true, 0));
+            var policy = new LlmHealthPolicy(2, 3000, new LlmHealthPolicy.Background(60, 4));
+            registry.replaceFallbacks(
+                    team,
+                    "model",
+                    new LlmRegistry.Fallbacks(
+                            0, List.of(), LlmRegistry.RoutingStrategy.FAILOVER, 1, LlmRetryPolicy.DEFAULT, policy));
+            var loader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
+            var original = loader.load();
+            var target = original.routes().healthTargets().stream()
+                    .filter(value -> value.modelId().equals("model"))
+                    .findFirst()
+                    .orElseThrow();
+            var local = new LlmLocalHealthStore();
+            local.retainTargets(original.routes().healthTargets());
+            assertThat(local.claimBackground(target)).isNotNull();
+            try (var connection = java.sql.DriverManager.getConnection(url, "sa", "");
+                    var change = connection.prepareStatement("UPDATE clever_llm_provider SET base_url=? WHERE id=?")) {
+                change.setString(1, "http://127.0.0.1:5678/v1");
+                change.setString(2, "provider");
+                assertThat(change.executeUpdate()).isOne();
+            }
+            var refreshed = loader.load();
+            assertThat(refreshed.sameData(original)).isFalse();
+            assertThat(refreshed.routes().changedHealthTargets(original.routes()))
+                    .contains(target);
+        }
+    }
+
+    @Test
     void accountCooldownIsImmediateWhileItsDatabaseWriteWaitsInBackground() throws Exception {
         String url = "jdbc:h2:mem:llm-limit-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
         var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));

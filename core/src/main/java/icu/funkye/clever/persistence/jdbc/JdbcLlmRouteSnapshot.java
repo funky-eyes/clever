@@ -25,6 +25,7 @@ public final class JdbcLlmRouteSnapshot {
     private final Map<String, JdbcLlmProviderAccountStore.AccountState> accounts;
     private final Map<String, List<String>> registrations;
     private final Map<String, List<LlmCallerStore.PassthroughMount>> mounts;
+    private final Map<LlmHealthStore.Target, HealthBinding> backgroundHealth;
 
     private JdbcLlmRouteSnapshot(
             Map<Key, List<LlmRegistry.Route>> routes,
@@ -32,13 +33,15 @@ public final class JdbcLlmRouteSnapshot {
             Map<Key, LlmRegistry.ChatPolicy> policies,
             Map<String, JdbcLlmProviderAccountStore.AccountState> accounts,
             Map<String, List<String>> registrations,
-            Map<String, List<LlmCallerStore.PassthroughMount>> mounts) {
+            Map<String, List<LlmCallerStore.PassthroughMount>> mounts,
+            Map<LlmHealthStore.Target, HealthBinding> backgroundHealth) {
         this.routes = Map.copyOf(routes);
         this.credentials = Map.copyOf(credentials);
         this.policies = Map.copyOf(policies);
         this.accounts = Map.copyOf(accounts);
         this.registrations = Map.copyOf(registrations);
         this.mounts = Map.copyOf(mounts);
+        this.backgroundHealth = Map.copyOf(backgroundHealth);
     }
 
     static JdbcLlmRouteSnapshot load(Connection connection, JdbcLlmRegistry registry) throws SQLException {
@@ -91,7 +94,19 @@ public final class JdbcLlmRouteSnapshot {
                                 connection, key.teamId(), selected.getFirst().modelId()));
             }
         }
-        return new JdbcLlmRouteSnapshot(routes, credentials, policies, accounts, registrations, mounts);
+        var backgroundHealth = new LinkedHashMap<LlmHealthStore.Target, HealthBinding>();
+        for (var configured : JdbcLlmBackgroundHealth.configured(connection)) {
+            for (var route : JdbcLlmRegistry.loadRoutes(connection, null, configured.team(), configured.alias())) {
+                if (route.priority() != 0
+                        || route.health() == null
+                        || route.health().target().policy().background() == null) continue;
+                var captured = registry.captureRoute(connection, route);
+                var account = registry.captureAccounts(connection, route);
+                backgroundHealth.put(route.health().target(), new HealthBinding(captured, account, route.baseUrl()));
+            }
+        }
+        return new JdbcLlmRouteSnapshot(
+                routes, credentials, policies, accounts, registrations, mounts, backgroundHealth);
     }
 
     boolean sameData(JdbcLlmRouteSnapshot other) {
@@ -101,7 +116,10 @@ public final class JdbcLlmRouteSnapshot {
                 || !mounts.equals(other.mounts)
                 || !policies.equals(other.policies)
                 || !credentials.keySet().equals(other.credentials.keySet())
-                || !accounts.keySet().equals(other.accounts.keySet())) return false;
+                || !accounts.keySet().equals(other.accounts.keySet())
+                || !backgroundHealth.keySet().equals(other.backgroundHealth.keySet())) return false;
+        for (var entry : backgroundHealth.entrySet())
+            if (!entry.getValue().sameData(other.backgroundHealth.get(entry.getKey()))) return false;
         for (var entry : accounts.entrySet()) {
             if (!entry.getValue().sameData(other.accounts.get(entry.getKey()))) return false;
         }
@@ -117,16 +135,17 @@ public final class JdbcLlmRouteSnapshot {
     }
 
     private record HealthBinding(
-            JdbcLlmRegistry.CapturedRoute route, JdbcLlmProviderAccountStore.AccountState account) {
+            JdbcLlmRegistry.CapturedRoute route, JdbcLlmProviderAccountStore.AccountState account, String baseUrl) {
         boolean sameData(HealthBinding other) {
             return other != null
                     && route.sameData(other.route)
+                    && baseUrl.equals(other.baseUrl)
                     && (account == null ? other.account == null : account.sameData(other.account));
         }
     }
 
     private Map<LlmHealthStore.Target, HealthBinding> healthBindings() {
-        var result = new LinkedHashMap<LlmHealthStore.Target, HealthBinding>();
+        var result = new LinkedHashMap<LlmHealthStore.Target, HealthBinding>(backgroundHealth);
         for (var entry : routes.entrySet()) {
             var captured = credentials.get(entry.getKey());
             for (int i = 0; i < entry.getValue().size(); i++) {
@@ -134,7 +153,7 @@ public final class JdbcLlmRouteSnapshot {
                 if (route.health() != null)
                     result.putIfAbsent(
                             route.health().target(),
-                            new HealthBinding(captured.get(i), accounts.get(route.providerId())));
+                            new HealthBinding(captured.get(i), accounts.get(route.providerId()), route.baseUrl()));
             }
         }
         return result;

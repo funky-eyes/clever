@@ -7,10 +7,12 @@ import icu.funkye.clever.auth.IdentityStore;
 import icu.funkye.clever.auth.LocalJwtService.TokenClaims;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.llm.LlmCallerStore;
+import icu.funkye.clever.llm.LlmHealthPolicy;
 import icu.funkye.clever.llm.LlmJobStore;
 import icu.funkye.clever.llm.LlmQuotaPolicy;
 import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
+import icu.funkye.clever.llm.LlmRetryPolicy;
 import icu.funkye.clever.llm.LlmSpendStore;
 import icu.funkye.clever.llm.LlmUsageStore;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
@@ -67,6 +69,31 @@ class JdbcLlmCompositeSnapshotCrossDatabaseTest {
                     providerId, team, "provider", "http://127.0.0.1:1234/v1", "openai", true, true, 0);
             registry.createProvider(provider, "old-secret");
             registry.createModel(new LlmRegistry.Model(modelId, team, "chat", providerId, "upstream", true, 0));
+            String backgroundProvider = UUID.randomUUID().toString();
+            String backgroundModel = UUID.randomUUID().toString();
+            registry.createProvider(
+                    new LlmRegistry.Provider(
+                            backgroundProvider,
+                            team,
+                            "background",
+                            "http://127.0.0.1:1234/v1",
+                            "openai",
+                            true,
+                            true,
+                            0),
+                    "background-secret");
+            registry.createModel(new LlmRegistry.Model(
+                    backgroundModel, team, "background", backgroundProvider, "upstream", true, 0));
+            registry.replaceFallbacks(
+                    team,
+                    backgroundModel,
+                    new LlmRegistry.Fallbacks(
+                            0,
+                            List.of(),
+                            LlmRegistry.RoutingStrategy.FAILOVER,
+                            1,
+                            LlmRetryPolicy.DEFAULT,
+                            new LlmHealthPolicy(2, 3000, new LlmHealthPolicy.Background(60, 4))));
             long now = Instant.now().getEpochSecond();
             var token = new ApiTokenRecord(
                     UUID.randomUUID().toString(),
@@ -133,6 +160,8 @@ class JdbcLlmCompositeSnapshotCrossDatabaseTest {
             var secondLoader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(second.stores());
             var firstGeneration = firstLoader.load();
             var secondGeneration = secondLoader.load();
+            assertThat(firstGeneration.routes().healthTargets())
+                    .anyMatch(target -> target.modelId().equals(backgroundModel));
             assertThat(firstGeneration.authentication().apiToken(claims, now, false))
                     .isEqualTo(token);
             assertThat(firstGeneration.routes().resolve(token.jti(), team, "chat"))
