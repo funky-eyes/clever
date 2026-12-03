@@ -256,13 +256,30 @@ final class SnapshotMcpRouter implements GatewayHandler {
         return selected;
     }
 
+    /** Carries an already verified authentication rejection through the predicate boundary. */
+    static final class AuthenticationRejected extends RuntimeException {
+        final icu.funkye.clever.auth.AuthenticationException failure;
+
+        AuthenticationRejected(icu.funkye.clever.auth.AuthenticationException failure) {
+            this.failure = failure;
+        }
+    }
+
     @Override
     public GatewayResponse handle(GatewayRequest request) throws Exception {
+        if (icu.funkye.clever.routing.Router.mcpMessageKind()
+                == icu.funkye.clever.routing.Router.McpMessageKind.LOCAL_AUTH_REJECTED)
+            return icu.funkye.clever.routing.Router.mcpAuthenticationRejected();
+        // A legacy HTTP hook selection cannot switch to a snapshot after the hook runs.
+        if (icu.funkye.clever.routing.Router.mcpMessageKind()
+                == icu.funkye.clever.routing.Router.McpMessageKind.LOCAL_LEGACY) return legacy.handle(request);
         if (promptAccess != null && mayBeExtensionNotification(request) && isExtensionNotification(request)) {
             if (!request.headerValues(GatewayDirectProxySelector.HEADER).isEmpty()) return legacyOrUnavailable(request);
             boolean eligible;
             try {
                 eligible = !oidcConfigured || usesLocalCredential(request) || oidcSafe.test(request);
+            } catch (AuthenticationRejected rejected) {
+                return ScopedValue.where(PROMPT_FAILURE, rejected.failure).call(() -> cached.handle(request));
             } catch (SnapshotUnavailableException unavailable) {
                 return ScopedValue.where(PROMPT_FAILURE, unavailable).call(() -> cached.handle(request));
             }
@@ -280,6 +297,8 @@ final class SnapshotMcpRouter implements GatewayHandler {
         boolean snapshot;
         try {
             snapshot = useSnapshot(request);
+        } catch (AuthenticationRejected rejected) {
+            return ScopedValue.where(PROMPT_FAILURE, rejected.failure).call(() -> cached.handle(request));
         } catch (SnapshotUnavailableException unavailable) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/SnapshotMcpRouter.java:127", unavailable);

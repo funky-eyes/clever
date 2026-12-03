@@ -24,6 +24,8 @@ public final class Router {
         EXTENSION,
         CANCELLATION,
         LOCAL_READ,
+        LOCAL_LEGACY,
+        LOCAL_AUTH_REJECTED,
         LLM,
         OTHER
     }
@@ -175,6 +177,18 @@ public final class Router {
 
     public static boolean hasSelectedMcpHttpSnapshot() {
         return MCP_HTTP_SELECTION.isBound() && MCP_HTTP_SELECTION.get().snapshot() != null;
+    }
+
+    /** Return a stable challenge after a snapshot-authenticated local fetch is rejected. */
+    public static GatewayResponse mcpAuthenticationRejected() {
+        return new GatewayResponse(
+                401,
+                Map.of(
+                        "content-type",
+                        "application/json; charset=utf-8",
+                        "www-authenticate",
+                        "Bearer realm=\"clever-mcp\""),
+                "{\"detail\":\"Unauthorized\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     public static McpMessageKind mcpMessageKind() {

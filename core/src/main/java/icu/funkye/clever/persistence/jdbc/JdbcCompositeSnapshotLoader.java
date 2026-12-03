@@ -99,11 +99,25 @@ public final class JdbcCompositeSnapshotLoader {
     /** An independent coherent generation for list requests; exact lookups remain unavailable. */
     public static JdbcCompositeSnapshotLoader forVerifiedResourcePromptLists(
             StoreRegistry stores, SecretCipher cipher) {
+        return forVerifiedResourcePromptLists(stores, cipher, false);
+    }
+
+    /** Load OIDC candidates in the same transaction as the local catalog and policy. */
+    public static JdbcCompositeSnapshotLoader forVerifiedResourcePromptLists(
+            StoreRegistry stores, SecretCipher cipher, boolean includeOidcCandidates) {
         var domain = JdbcCompositeSnapshotStoreDomain.verify(stores);
         var plugins = JdbcPluginSnapshotStoreDomain.verify(stores, domain.primary());
         var governance = JdbcGovernanceSnapshotStoreDomain.verify(stores, domain.primary());
         return new JdbcCompositeSnapshotLoader(
-                domain.primary(), cipher, domain.capabilities(), domain.workload(), plugins, governance, true, true);
+                domain.primary(),
+                cipher,
+                domain.capabilities(),
+                domain.workload(),
+                plugins,
+                governance,
+                true,
+                true,
+                includeOidcCandidates);
     }
 
     public JdbcCompositeSnapshotLoader(
