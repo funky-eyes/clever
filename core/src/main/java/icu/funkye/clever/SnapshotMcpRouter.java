@@ -35,6 +35,7 @@ final class SnapshotMcpRouter implements GatewayHandler {
     private final Predicate<GatewayRequest> oidcSafe;
     private final McpSnapshotAccess promptAccess;
     private final Predicate<McpSnapshotAccess.View> promptSafe;
+    private final Predicate<McpSnapshotAccess.View> resourceSafe;
 
     SnapshotMcpRouter(
             GatewayHandler cached,
@@ -140,6 +141,36 @@ final class SnapshotMcpRouter implements GatewayHandler {
             Predicate<GatewayRequest> oidcSafe,
             McpSnapshotAccess promptAccess,
             Predicate<McpSnapshotAccess.View> promptSafe) {
+        this(
+                cached,
+                legacy,
+                jwt,
+                oidcConfigured,
+                bootstrap,
+                policySafe,
+                bindingIndependentPolicySafe,
+                resourceLists,
+                directSafe,
+                oidcSafe,
+                promptAccess,
+                promptSafe,
+                ignored -> false);
+    }
+
+    SnapshotMcpRouter(
+            GatewayHandler cached,
+            GatewayHandler legacy,
+            LocalJwtService jwt,
+            boolean oidcConfigured,
+            Optional<String> bootstrap,
+            BooleanSupplier policySafe,
+            BooleanSupplier bindingIndependentPolicySafe,
+            boolean resourceLists,
+            Predicate<GatewayRequest> directSafe,
+            Predicate<GatewayRequest> oidcSafe,
+            McpSnapshotAccess promptAccess,
+            Predicate<McpSnapshotAccess.View> promptSafe,
+            Predicate<McpSnapshotAccess.View> resourceSafe) {
         this.cached = cached;
         this.legacy = legacy;
         this.jwt = jwt;
@@ -152,6 +183,7 @@ final class SnapshotMcpRouter implements GatewayHandler {
         this.oidcSafe = oidcSafe;
         this.promptAccess = promptAccess;
         this.promptSafe = promptSafe;
+        this.resourceSafe = resourceSafe;
     }
 
     /** Bind the initial authenticated selection to every subsequent access in the synchronous handler. */
@@ -178,7 +210,8 @@ final class SnapshotMcpRouter implements GatewayHandler {
             return cached.handle(request);
         }
         if (!snapshot) return legacy.handle(request);
-        if (resourceLists && "prompts/get".equals(request.header("mcp-method"))) {
+        String method = request.header("mcp-method");
+        if (resourceLists && ("prompts/get".equals(method) || "resources/read".equals(method))) {
             if (promptAccess == null) return legacy.handle(request);
             McpSnapshotAccess.View selected;
             try {
@@ -189,12 +222,12 @@ final class SnapshotMcpRouter implements GatewayHandler {
                 return ScopedValue.where(PROMPT_FAILURE, unavailableOrUnauthenticated)
                         .call(() -> cached.handle(request));
             }
-            if (!promptSafe.test(selected)) return legacy.handle(request);
+            if (!("prompts/get".equals(method) ? promptSafe : resourceSafe).test(selected))
+                return legacy.handle(request);
             return ScopedValue.where(PROMPT_VIEW, selected).call(() -> cached.handle(request));
         }
         boolean safe;
         try {
-            String method = request.header("mcp-method");
             boolean bindingIndependent = method == null
                     || "tools/list".equals(method)
                     || "server/discover".equals(method)
@@ -217,7 +250,8 @@ final class SnapshotMcpRouter implements GatewayHandler {
                 ? !(method.equals("resources/list")
                         || method.equals("resources/templates/list")
                         || method.equals("prompts/list")
-                        || method.equals("prompts/get"))
+                        || method.equals("prompts/get")
+                        || method.equals("resources/read"))
                 : !(method.equals("tools/list")
                         || method.equals("tools/call")
                         || method.equals("server/discover")

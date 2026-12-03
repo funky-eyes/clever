@@ -50,6 +50,91 @@ class ResourceSnapshotReadTest {
             JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
+    void listSnapshotOffersOnlyCanonicalLocalResourcesWithoutChangingPromptOrListBehavior() throws Exception {
+        var ds = new JdbcDataSource();
+        ds.setURL("jdbc:h2:mem:resource_local_lookup_" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
+        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2).migrate();
+        var cipher = SecretCipher.fromBase64(Optional.empty());
+        var local = new JdbcLocalCatalogStore(ds, cipher);
+        long now = System.currentTimeMillis();
+        local.createResource(resource("local", "test://local", now));
+        var snapshot = listView(ds);
+        assertThat(snapshot.supportsLocalOnlyResourceRead()).isTrue();
+        assertThat(snapshot.findLocalOnlyResourceByUri("test://local"))
+                .contains(local.findResourceByUri("test://local").orElseThrow());
+        assertThat(snapshot.findLocalOnlyResourceByUri("test://LOCAL")).isEmpty();
+        assertThatThrownBy(() -> snapshot.findLocalResourceByUri("test://local"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Resource/Prompt snapshot lookup unavailable");
+        assertThat(snapshot.supportsLocalOnlyPromptGet()).isTrue();
+
+        try (var connection = ds.getConnection();
+                var statement = connection.prepareStatement(
+                        "UPDATE clever_local_resource SET uri_hash=UPPER(uri_hash) WHERE id=?")) {
+            statement.setString(1, "local");
+            assertThat(statement.executeUpdate()).isOne();
+        }
+        var noncanonical = listView(ds);
+        assertThat(noncanonical.listLocalResources(true)).hasSize(1);
+        assertThat(noncanonical.supportsLocalOnlyResourceRead()).isFalse();
+        assertThat(noncanonical.supportsLocalOnlyPromptGet()).isTrue();
+        assertThatThrownBy(() -> noncanonical.findLocalOnlyResourceByUri("test://local"))
+                .isInstanceOf(IllegalStateException.class);
+
+        var registry = new JdbcRegistryStore(ds, cipher);
+        registry.createGateway(new GatewayRecord(
+                "g",
+                "gateway",
+                "https://example.invalid/mcp",
+                "streamable-http",
+                "open",
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                Map.of(),
+                List.of(),
+                now,
+                now,
+                1,
+                0,
+                0,
+                0));
+        registry.replaceSnapshot(
+                "g",
+                List.of(),
+                List.of(new ResourceRecord(
+                        "f",
+                        "g",
+                        "test://local",
+                        "f",
+                        null,
+                        "text/plain",
+                        null,
+                        true,
+                        Visibility.PUBLIC,
+                        null,
+                        null,
+                        now,
+                        now,
+                        1)),
+                List.of());
+        var federated = listView(ds);
+        assertThat(federated.supportsLocalOnlyResourceRead()).isFalse();
+        assertThat(federated.supportsLocalOnlyPromptGet()).isTrue();
+        assertThat(federated.listResources(true)).hasSize(1);
+    }
+
+    private static JdbcResourcePromptSnapshot listView(JdbcDataSource ds) throws Exception {
+        try (var connection = ds.getConnection()) {
+            connection.setAutoCommit(false);
+            connection.setTransactionIsolation(java.sql.Connection.TRANSACTION_SERIALIZABLE);
+            return JdbcResourcePromptSnapshot.loadLists(connection, true);
+        }
+    }
+
+    @Test
     void pluginRewritesAreReauthorizedAndPostFetchExpiryDoesNotReturnData() throws Exception {
         var ds = new JdbcDataSource();
         ds.setURL("jdbc:h2:mem:resource_snapshot_read_" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
