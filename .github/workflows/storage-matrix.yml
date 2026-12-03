@@ -101,7 +101,7 @@ jobs:
           docker exec "${{ job.services.mysql.id }}" mysql -uroot -pclever \
             -e 'CREATE DATABASE clever_snapshot_matrix'
           mvn -B -ntp -pl core -am -Dskip.installnodenpm -Dskip.npm \
-            '-Dtest=GatewayOAuthCredentialCacheCrossDatabaseTest#postgres+mysql,JdbcOAuthExchangeCleanupCrossDatabaseTest#postgres+mysql,JdbcCompositeSnapshotCrossDatabaseTest#postgres+mysql,JdbcDiscoverySnapshotCrossDatabaseTest#postgres+mysql,JdbcGovernanceSnapshotCrossDatabaseTest,JdbcPluginPolicySnapshotCrossDatabaseTest,JdbcJsonScopeCrossDatabaseTest,JdbcToolSnapshotHashContractTest#postgres+mysql,JdbcOidcIdentitySnapshotTest#postgres+mysql,JdbcResourcePromptContractTest#postgresContract+mysqlContract' \
+            '-Dtest=GatewayOAuthCredentialCacheCrossDatabaseTest#postgres+mysql,JdbcOAuthExchangeCleanupCrossDatabaseTest#postgres+mysql,JdbcCompositeSnapshotCrossDatabaseTest#postgres+mysql,JdbcLlmCompositeSnapshotCrossDatabaseTest#postgres+mysql,JdbcDiscoverySnapshotCrossDatabaseTest#postgres+mysql,JdbcGovernanceSnapshotCrossDatabaseTest,JdbcPluginPolicySnapshotCrossDatabaseTest,JdbcJsonScopeCrossDatabaseTest,JdbcToolSnapshotHashContractTest#postgres+mysql,JdbcOidcIdentitySnapshotTest#postgres+mysql,JdbcResourcePromptContractTest#postgresContract+mysqlContract' \
             -Dsurefire.failIfNoSpecifiedTests=false test
           python3 - <<'PY'
           from pathlib import Path
@@ -111,6 +111,7 @@ jobs:
               'GatewayOAuthCredentialCacheCrossDatabaseTest': {'postgres', 'mysql'},
               'JdbcOAuthExchangeCleanupCrossDatabaseTest': {'postgres', 'mysql'},
               'JdbcCompositeSnapshotCrossDatabaseTest': {'postgres', 'mysql'},
+              'JdbcLlmCompositeSnapshotCrossDatabaseTest': {'postgres', 'mysql'},
               'JdbcDiscoverySnapshotCrossDatabaseTest': {'postgres', 'mysql'},
               'JdbcGovernanceSnapshotCrossDatabaseTest': {
                   'postgresTransactionRetainsOneGeneration', 'mysqlTransactionRetainsOneGeneration',

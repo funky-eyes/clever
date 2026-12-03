@@ -1,0 +1,148 @@
+package icu.funkye.clever.persistence.jdbc;
+
+import icu.funkye.clever.auth.ApiTokenRecord;
+import icu.funkye.clever.auth.ApiTokenStore;
+import icu.funkye.clever.auth.AuthenticationException;
+import icu.funkye.clever.auth.IdentityStore;
+import icu.funkye.clever.auth.LocalJwtService.TokenClaims;
+import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.llm.LlmCallerStore;
+import icu.funkye.clever.llm.LlmRegistry;
+import icu.funkye.clever.persistence.JdbcStorageBackend;
+import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import org.junit.jupiter.api.Test;
+
+import java.time.Instant;
+import java.util.Base64;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+class JdbcLlmCompositeSnapshotCrossDatabaseTest {
+    @Test
+    void postgres() throws Exception {
+        verify("POSTGRES", "postgresql");
+    }
+
+    @Test
+    void mysql() throws Exception {
+        verify("MYSQL", "mysql");
+    }
+
+    private static void verify(String engine, String dialect) throws Exception {
+        assumeTrue("true".equals(System.getenv("CLEVER_SNAPSHOT_ISOLATED_DB")));
+        String prefix = "CLEVER_TEST_" + engine + "_";
+        String url = System.getenv(prefix + "URL");
+        assumeTrue(url != null && !url.isBlank());
+        var config = config(url, System.getenv(prefix + "USER"), System.getenv(prefix + "PASSWORD"), dialect);
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        try (var first = new JdbcStorageBackend(config, cipher);
+                var second = new JdbcStorageBackend(config, cipher)) {
+            var stores = first.stores();
+            var identities = stores.require(IdentityStore.class);
+            identities.ensureBuiltInRoles();
+            String suffix = UUID.randomUUID().toString();
+            var owner = identities.createUser("llm-snapshot-" + suffix, null, null, "hash", false, List.of());
+            String team = identities
+                    .createTeam("llm-snapshot-" + suffix, "", owner.id(), List.of())
+                    .id();
+            var registry = stores.require(LlmRegistry.class);
+            String providerId = UUID.randomUUID().toString();
+            String modelId = UUID.randomUUID().toString();
+            var provider = new LlmRegistry.Provider(
+                    providerId, team, "provider", "http://127.0.0.1:1234/v1", "openai", true, true, 0);
+            registry.createProvider(provider, "old-secret");
+            registry.createModel(new LlmRegistry.Model(modelId, team, "chat", providerId, "upstream", true, 0));
+            long now = Instant.now().getEpochSecond();
+            var token = new ApiTokenRecord(
+                    UUID.randomUUID().toString(),
+                    owner.id(),
+                    "caller",
+                    Set.of("llm.invoke"),
+                    Set.of(team),
+                    false,
+                    now,
+                    now + 3600,
+                    null);
+            stores.require(LlmCallerStore.class).issue(token, Set.of(modelId));
+            var claims = new TokenClaims(
+                    owner.id(), token.jti(), "api", token.permissions(), token.teams(), true, false, now, now + 3600);
+            var firstLoader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
+            var secondLoader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(second.stores());
+            var firstGeneration = firstLoader.load();
+            var secondGeneration = secondLoader.load();
+            assertThat(firstGeneration.authentication().apiToken(claims, now, false))
+                    .isEqualTo(token);
+            assertThat(firstGeneration.routes().resolve(token.jti(), team, "chat"))
+                    .hasSize(1);
+            assertThat(firstGeneration.sameData(secondGeneration)).isTrue();
+
+            second.stores().require(LlmRegistry.class).updateProvider(provider, true, "rotated-secret");
+            var refreshed = secondLoader.load();
+            assertThat(firstGeneration.sameData(refreshed)).isFalse();
+            var oldRoute =
+                    firstGeneration.routes().resolve(token.jti(), team, "chat").getFirst();
+            var freshRoute =
+                    refreshed.routes().resolve(token.jti(), team, "chat").getFirst();
+            var targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            assertThat(firstGeneration.<String>dispatch(
+                            token.jti(),
+                            oldRoute,
+                            null,
+                            owner.id(),
+                            targets,
+                            () -> {},
+                            (actual, adapter, endpoint, secret) -> secret))
+                    .isEqualTo("old-secret");
+            assertThat(refreshed.<String>dispatch(
+                            token.jti(),
+                            freshRoute,
+                            null,
+                            owner.id(),
+                            targets,
+                            () -> {},
+                            (actual, adapter, endpoint, secret) -> secret))
+                    .isEqualTo("rotated-secret");
+            assertThatThrownBy(() -> refreshed.dispatch(
+                            token.jti(),
+                            oldRoute,
+                            null,
+                            owner.id(),
+                            targets,
+                            () -> {},
+                            (actual, adapter, endpoint, secret) -> secret))
+                    .isInstanceOf(LlmRegistry.Conflict.class);
+
+            second.stores().require(ApiTokenStore.class).revoke(token.jti(), owner.id(), false, now + 1);
+            var revoked = firstLoader.load();
+            assertThat(revoked.routes().resolve(token.jti(), team, "chat")).isEmpty();
+            assertThatThrownBy(() -> revoked.authentication().apiToken(claims, now + 1, false))
+                    .isInstanceOf(AuthenticationException.class);
+        }
+    }
+
+    private static CleverConfig config(String url, String user, String password, String dialect) throws Exception {
+        var defaults = CleverConfig.fromSystem();
+        var components = CleverConfig.class.getRecordComponents();
+        Class<?>[] types = new Class<?>[components.length];
+        Object[] values = new Object[components.length];
+        for (int i = 0; i < components.length; i++) {
+            types[i] = components[i].getType();
+            values[i] = switch (components[i].getName()) {
+                case "databaseUrl" -> url;
+                case "databaseDialect" -> dialect;
+                case "databaseUser" -> user;
+                case "databasePassword" -> password;
+                case "databaseMaxPoolSize" -> 4;
+                default -> components[i].getAccessor().invoke(defaults);
+            };
+        }
+        return CleverConfig.class.getDeclaredConstructor(types).newInstance(values);
+    }
+}
