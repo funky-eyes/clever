@@ -780,7 +780,13 @@ def verify(jar):
             finally:
                 primary.before_reply = None
                 release.set()
-            assert pending.result(5).model == "chat"
+            try:
+                assert pending.result(5).model == "chat"
+            except APIError as error:
+                # Price refresh changes the coherent generation after dispatch. The
+                # result may be withheld, but accounting must retain the old price.
+                assert (error.status_code, error.code) == (503, "service_unavailable"), error
+            assert delta(before) == [1, 0, 0]
         peer = wait_spending(lambda value: value["estimated"] == "0.5")
         assert (peer["estimated"], peer["held"], peer["remaining"]) == ("0.5", "0", "0.5"), peer
 
