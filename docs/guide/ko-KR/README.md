@@ -323,7 +323,7 @@ OpenAI 호환 공급자에 파일 별칭을 만들고 호출자에게 권한을 
 
 동일한 공급자의 배치 또는 미세 조정 별칭과 파일 별칭을 호출자에게 부여합니다. 데이터 세트를 업로드하고 공개 파일 ID로 작업을 만든 다음 작업 ID로 최신 상태를 조회합니다. [비동기 작업](../../llm-registry.md#batch-and-fine-tuning-jobs)
 
-허용된 Zhipu AI 동영상 생성 별칭으로 텍스트를 제출하고 작업 상태를 조회한 뒤 MP4를 내려받습니다. Gemini GenerateContent 별칭은 Gemini SDK의 텍스트 생성 및 지원되는 함수 호출을 처리합니다. [동영상 작업](../../llm-registry.md#asynchronous-video-generation) · [Gemini API](../../llm-registry.md#gemini-generatecontent)
+허용된 Zhipu AI 동영상 생성 별칭으로 텍스트를 제출하고 작업 상태를 조회한 뒤 MP4를 내려받습니다. Gemini GenerateContent 별칭은 Gemini SDK의 텍스트 생성 및 지원되는 함수 호출을 처리합니다. [동영상 작업](../../llm-registry.md#asynchronous-video-generation) · [Gemini API](../../llm-registry.md#gemini-generatecontent) 프로덕션 스냅샷을 사용하면 동영상 작업 연결과 상태가 비동기로 저장됩니다. 요청을 보낸 노드는 저장 대기 중인 상태를 읽을 수 있으며 다른 노드에는 저장과 스냅샷 갱신 후 반영됩니다. 쓰기 큐가 가득 차면 업스트림 전송 전에 새 변경을 거부하며, 비정상 종료 시 미저장 연결이 유실될 수 있습니다. 요청 식별자를 검증할 수 없는 제공업체는 데이터베이스에서 연결을 확인한 뒤에만 동영상 작업을 조회하거나 내려받을 수 있습니다. 저장 중 같은 제공업체 작업 ID가 이미 연결된 것으로 확인되면 대기 중인 핸들은 무효화됩니다.
 
 권한이 부여된 Realtime 별칭으로 텍스트 및 오디오 WebSocket 세션을 시작합니다. 관리형 패스스루에서 공급자의 고정 HTTP 메서드와 경로를 호출자에게 허용할 수 있습니다. [Realtime WebSocket](../../llm-registry.md#realtime-websocket) · [관리형 패스스루](../../llm-registry.md#governed-passthrough)
 

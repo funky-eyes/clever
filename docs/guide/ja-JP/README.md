@@ -323,7 +323,7 @@ OpenAI 互換プロバイダーにファイル用のエイリアスを作成し�
 
 同じプロバイダーのバッチまたはファインチューニング用エイリアスとファイル用エイリアスを呼び出し元に付与します。データセットをアップロードし、公開ファイル ID でジョブを作成します。ジョブ ID で最新の状態を取得できます。[非同期ジョブ](../../llm-registry.md#batch-and-fine-tuning-jobs)
 
-認可された智譜 AI の動画生成エイリアスでテキストを送信し、ジョブの状態を確認して MP4 をダウンロードします。Gemini GenerateContent エイリアスでは Gemini SDK のテキスト生成と対応する関数呼び出しを利用できます。[動画ジョブ](../../llm-registry.md#asynchronous-video-generation) · [Gemini API](../../llm-registry.md#gemini-generatecontent)
+認可された智譜 AI の動画生成エイリアスでテキストを送信し、ジョブの状態を確認して MP4 をダウンロードします。Gemini GenerateContent エイリアスでは Gemini SDK のテキスト生成と対応する関数呼び出しを利用できます。[動画ジョブ](../../llm-registry.md#asynchronous-video-generation) · [Gemini API](../../llm-registry.md#gemini-generatecontent)本番スナップショットを使う場合、動画ジョブのひも付けと状態は非同期で保存されます。送信ノードでは未保存の状態を読めますが、他のノードには保存と更新の後に反映されます。書き込みキュー満杯時は上流への送信前に新しい変更を拒否し、異常終了時は未保存のひも付けが失われる場合があります。リクエスト識別子を検証できないプロバイダーでは、動画ジョブの照会やダウンロードにデータベースでのひも付け確認が必要です。保存時に同じプロバイダーのタスク ID が既にひも付いていると判明した場合、未保存のハンドルは無効になります。
 
 認可された Realtime エイリアスでテキストと音声の WebSocket セッションを開始できます。管理されたパススルーでは、プロバイダーの固定 HTTP メソッドとパスを呼び出し元に許可できます。[Realtime WebSocket](../../llm-registry.md#realtime-websocket) · [管理されたパススルー](../../llm-registry.md#governed-passthrough)
 

@@ -61,6 +61,11 @@ public interface LlmJobStore {
     /** Team-owned binding for subsequent grant/rotation checks. This lookup alone does not authorize delivery. */
     Optional<Entry> findBound(String teamId, String kind, String id) throws SQLException;
 
+    /** Background-only conflict check for a provider's video identifier. */
+    default boolean hasVideoBinding(String providerId, String upstreamId) throws SQLException {
+        throw new UnsupportedOperationException();
+    }
+
     Optional<Entry> find(String teamId, String callerId, String kind, String id) throws SQLException;
 
     /** Newest first. A cursor must itself be currently visible to this caller for this kind. */

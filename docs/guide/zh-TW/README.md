@@ -323,7 +323,7 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 在同一供應商上授予呼叫端批次處理或微調別名，以及檔案別名。上傳資料集後，用公開的檔案 ID 建立工作，再以工作 ID 查詢最新狀態。[批次處理與微調](../../llm-registry.md#batch-and-fine-tuning-jobs)
 
-使用已授權的智譜影片生成別名提交文字提示詞、查詢工作並下載 MP4。Gemini GenerateContent 別名支援 Gemini SDK 的文字生成和受支援的函式呼叫。[影片工作](../../llm-registry.md#asynchronous-video-generation) · [Gemini API](../../llm-registry.md#gemini-generatecontent)
+使用已授權的智譜影片生成別名提交文字提示詞、查詢工作並下載 MP4。Gemini GenerateContent 別名支援 Gemini SDK 的文字生成和受支援的函式呼叫。[影片工作](../../llm-registry.md#asynchronous-video-generation) · [Gemini API](../../llm-registry.md#gemini-generatecontent)啟用正式環境快照時，影片工作綁定與狀態會非同步寫入資料庫。提交節點可立即讀取待寫入狀態；其他節點須等候寫入和快照更新。寫入佇列已滿時會在呼叫上游前拒絕新變更；程序異常終止可能遺失尚未寫入的綁定。無法驗證請求識別碼的供應商，其影片工作須等資料庫確認綁定後才能查詢或下載。若背景寫入發現供應商工作 ID 已被綁定，待寫入的工作識別碼會失效。
 
 使用已授權的 Realtime 別名建立文字與音訊 WebSocket 工作階段。受控透傳可將供應商的固定 HTTP 方法和路徑授權給呼叫端。[Realtime WebSocket](../../llm-registry.md#realtime-websocket) · [受控透傳](../../llm-registry.md#governed-passthrough)
 

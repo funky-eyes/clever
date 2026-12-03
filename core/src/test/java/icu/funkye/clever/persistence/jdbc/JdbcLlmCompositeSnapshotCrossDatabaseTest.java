@@ -7,6 +7,7 @@ import icu.funkye.clever.auth.IdentityStore;
 import icu.funkye.clever.auth.LocalJwtService.TokenClaims;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.llm.LlmCallerStore;
+import icu.funkye.clever.llm.LlmJobStore;
 import icu.funkye.clever.llm.LlmQuotaPolicy;
 import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
@@ -22,6 +23,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -77,6 +79,24 @@ class JdbcLlmCompositeSnapshotCrossDatabaseTest {
                     now + 3600,
                     null);
             stores.require(LlmCallerStore.class).issue(token, Set.of(modelId));
+            var video = new LlmJobStore.Entry(
+                    UUID.randomUUID().toString(),
+                    "video",
+                    team,
+                    token.jti(),
+                    "chat",
+                    modelId,
+                    providerId,
+                    0,
+                    "upstream",
+                    UUID.randomUUID().toString(),
+                    Map.of(),
+                    now,
+                    0,
+                    new LlmJobStore.Snapshot("{}", "queued", false, null, null, null, null));
+            stores.require(LlmJobStore.class).insert(video);
+            assertThat(JdbcLlmVideoSnapshotLoader.forVerifiedStores(stores).load())
+                    .containsEntry(video.id(), video);
             stores.require(LlmQuotaStore.class)
                     .replace(
                             team, LlmQuotaStore.Scope.MODEL, modelId, 0, new LlmQuotaStore.Limits(3L, 2L, 100L, 1000L));

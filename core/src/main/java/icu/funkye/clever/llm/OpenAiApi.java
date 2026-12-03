@@ -152,6 +152,15 @@ public final class OpenAiApi {
     }
 
     public void register(Router router, LlmFileStore fileStore, LlmJobStore jobStore, UpstreamTargetPolicy targets) {
+        register(router, fileStore, jobStore, targets, jobStore);
+    }
+
+    public void register(
+            Router router,
+            LlmFileStore fileStore,
+            LlmJobStore jobStore,
+            UpstreamTargetPolicy targets,
+            LlmJobStore videoStore) {
         var nativeOperation = adapter.passthrough(callers, maxUploadBytes, telemetry);
         var passthrough = correlated(
                 guarded(request -> nativeOperation.invoke(request, new LlmUsageStore.Key(REQUEST_ID.get(), 1))));
@@ -170,8 +179,8 @@ public final class OpenAiApi {
                     null,
                     "Realtime requires an HTTP/1.1 WebSocket upgrade.");
         }));
-        if (jobStore != null && targets != null) {
-            var video = adapter.videoJobs(callers, jobStore, maxUploadBytes, targets, telemetry);
+        if (videoStore != null && targets != null) {
+            var video = adapter.videoJobs(callers, videoStore, maxUploadBytes, targets, telemetry);
             router.post(
                     "/v1/videos",
                     correlated(guarded(request -> video.create(request, new LlmUsageStore.Key(REQUEST_ID.get(), 1)))));

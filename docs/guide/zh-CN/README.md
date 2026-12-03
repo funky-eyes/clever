@@ -323,7 +323,7 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 在同一提供方上为调用方授予批处理或微调别名，以及文件别名。上传数据集后，用公开文件 ID 创建任务，按任务 ID 查询最新状态。[批处理和微调](../../llm-registry.md#batch-and-fine-tuning-jobs)
 
-用已授权的智谱视频生成别名提交文本提示词、查询任务并下载 MP4。Gemini GenerateContent 别名支持 Gemini SDK 的文本生成和受支持的函数调用。[视频任务](../../llm-registry.md#asynchronous-video-generation) · [Gemini API](../../llm-registry.md#gemini-generatecontent)
+用已授权的智谱视频生成别名提交文本提示词、查询任务并下载 MP4。Gemini GenerateContent 别名支持 Gemini SDK 的文本生成和受支持的函数调用。[视频任务](../../llm-registry.md#asynchronous-video-generation) · [Gemini API](../../llm-registry.md#gemini-generatecontent)启用生产快照时，视频任务绑定与状态异步写入数据库。提交节点可立即读取待写入的状态；其他节点需等待写入和快照刷新。写队列满时会在调用上游前拒绝新变更；进程异常终止可能丢失尚未落库的绑定。无法验证请求标识的供应商，其视频任务须等数据库确认绑定后才能查询或下载。若后台写入发现供应商任务 ID 已被绑定，待写入的任务句柄会失效。
 
 使用已授权的 Realtime 别名建立文本和音频 WebSocket 会话。受控透传可将供应商的固定 HTTP 方法和路径授权给调用方。[Realtime WebSocket](../../llm-registry.md#realtime-websocket) · [受控透传](../../llm-registry.md#governed-passthrough)
 

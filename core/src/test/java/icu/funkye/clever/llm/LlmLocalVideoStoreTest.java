@@ -1,0 +1,162 @@
+package icu.funkye.clever.llm;
+
+import icu.funkye.clever.auth.ApiTokenRecord;
+import icu.funkye.clever.auth.ApiTokenStore;
+import icu.funkye.clever.auth.IdentityStore;
+import icu.funkye.clever.persistence.JdbcStorageBackend;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmCompositeSnapshotLoader;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmVideoSnapshotLoader;
+import icu.funkye.clever.security.SecretCipher;
+import org.junit.jupiter.api.Test;
+
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class LlmLocalVideoStoreTest {
+    @Test
+    void videoBindingSurvivesOutageAndReplaysBeforeSnapshotReconciliation() throws Exception {
+        String url = "jdbc:h2:mem:video-snapshot-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        try (var backend = new JdbcStorageBackend(LlmSnapshotCallerTest.config(url), cipher)) {
+            var stores = backend.stores();
+            var identities = stores.require(IdentityStore.class);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("owner", null, null, "hash", false, List.of());
+            var team = identities.createTeam("team", "", owner.id(), List.of()).id();
+            var registry = stores.require(LlmRegistry.class);
+            registry.createProvider(
+                    new LlmRegistry.Provider(
+                            "provider", team, "provider", "http://127.0.0.1:1234/v1", "zhipuai", true, true, 0),
+                    "secret");
+            registry.createModel(new LlmRegistry.Model(
+                    "model", team, "video", "provider", "cogvideox-3", true, 0, LlmRegistry.Capability.VIDEO));
+            long now = Instant.now().getEpochSecond();
+            var token = new ApiTokenRecord(
+                    "caller", owner.id(), "caller", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
+            stores.require(LlmCallerStore.class).issue(token, Set.of("model"));
+            var authLoader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
+            var auth = new AtomicReference<>(authLoader.load());
+            var videoLoader = JdbcLlmVideoSnapshotLoader.forVerifiedStores(stores);
+            var videos = new AtomicReference<>(videoLoader.load());
+            var durable = stores.require(LlmJobStore.class);
+            var unavailable = new AtomicBoolean(true);
+            var unknownCommit = new AtomicBoolean(true);
+            var failed = new CountDownLatch(1);
+            var guarded = (LlmJobStore) Proxy.newProxyInstance(
+                    getClass().getClassLoader(), new Class<?>[] {LlmJobStore.class}, (proxy, method, args) -> {
+                        if (!Thread.currentThread().getName().equals("clever-llm-resource-writes"))
+                            throw new AssertionError("Request thread used the durable video store");
+                        if (unavailable.get()) {
+                            failed.countDown();
+                            throw new SQLException("test database outage", "08006");
+                        }
+                        try {
+                            Object result = method.invoke(durable, args);
+                            if (method.getName().equals("insert") && unknownCommit.getAndSet(false))
+                                throw new SQLException("test unknown commit outcome", "08006");
+                            return result;
+                        } catch (InvocationTargetException failure) {
+                            throw failure.getCause();
+                        }
+                    });
+            try (var queue = new LlmResourceWriteQueue(2, Duration.ofSeconds(5))) {
+                var local = new LlmLocalVideoStore(guarded, queue, videos::get, auth::get);
+                var start = new LlmJobStore.Snapshot("{}", "queued", false, null, null, null, null);
+                var entry = new LlmJobStore.Entry(
+                        "video-id",
+                        "video",
+                        team,
+                        token.jti(),
+                        "video",
+                        "model",
+                        "provider",
+                        0,
+                        "cogvideox-3",
+                        "native-id",
+                        Map.of(),
+                        now,
+                        0,
+                        start);
+                try (var ticket = local.reserve()) {
+                    local.insert(entry, ticket);
+                }
+                assertThat(failed.await(2, TimeUnit.SECONDS)).isTrue();
+                assertThat(local.bindingConfirmed(entry)).isFalse();
+                assertThat(local.find(team, token.jti(), "video", entry.id())).contains(entry);
+                assertThat(local.find(team, "foreign", "video", entry.id())).isEmpty();
+                var finished = new LlmJobStore.Snapshot("{}", "completed", true, null, null, null, null);
+                try (var ticket = local.reserve()) {
+                    assertThat(local.update(entry, finished, ticket).snapshot().terminal())
+                            .isTrue();
+                }
+                assertThat(local.reserve()).isNull();
+                unavailable.set(false);
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (System.nanoTime() < deadline
+                        && durable.findBound(team, "video", entry.id())
+                                .map(value -> !value.snapshot().terminal())
+                                .orElse(true)) Thread.sleep(25);
+                assertThat(durable.findBound(team, "video", entry.id())
+                                .orElseThrow()
+                                .snapshot()
+                                .terminal())
+                        .isTrue();
+                assertThat(unknownCommit).isFalse();
+                videos.set(videoLoader.load());
+                assertThat(local.findBound(team, "video", entry.id())
+                                .orElseThrow()
+                                .snapshot()
+                                .terminal())
+                        .isTrue();
+                assertThat(local.bindingConfirmed(entry)).isTrue();
+                var duplicate = new LlmJobStore.Entry(
+                        "video-other",
+                        "video",
+                        team,
+                        token.jti(),
+                        "video",
+                        "model",
+                        "provider",
+                        0,
+                        "cogvideox-3",
+                        "native-id",
+                        Map.of(),
+                        now,
+                        0,
+                        start);
+                try (var ticket = local.reserve()) {
+                    assertThatThrownBy(() -> local.insert(duplicate, ticket)).isInstanceOf(IllegalStateException.class);
+                }
+                // A second replica can have inserted the same provider ID after our snapshot.
+                videos.set(Map.of());
+                try (var ticket = local.reserve()) {
+                    local.insert(duplicate, ticket);
+                }
+                long conflictDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (System.nanoTime() < conflictDeadline
+                        && local.findBound(team, "video", duplicate.id()).isPresent()) Thread.sleep(25);
+                assertThat(local.findBound(team, "video", duplicate.id())).isEmpty();
+                assertThat(local.bindingConfirmed(duplicate)).isFalse();
+                stores.require(ApiTokenStore.class).revoke(token.jti(), owner.id(), false, now + 1);
+                auth.set(authLoader.load());
+                assertThat(local.find(team, token.jti(), "video", entry.id())).isEmpty();
+            }
+        }
+    }
+}

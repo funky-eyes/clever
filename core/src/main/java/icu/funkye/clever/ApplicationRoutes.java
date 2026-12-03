@@ -582,6 +582,27 @@ final class ApplicationRoutes {
                             llmSnapshot::get,
                             usage instanceof LlmAsyncUsageStore async ? async : null);
             managementLlmCallers = callers;
+            var jobStore = stores.find(LlmJobStore.class).orElse(null);
+            LlmJobStore videoStore = jobStore;
+            if (llmSnapshot != null && jobStore != null) {
+                var videoLoader =
+                        icu.funkye.clever.persistence.jdbc.JdbcLlmVideoSnapshotLoader.forVerifiedStores(stores);
+                var snapshotSettings = ProductionSnapshotSettings.fromSystem();
+                var videoSnapshot = lifecycle.own(
+                        ApplicationLifecycle.Resource.LLM_VIDEO_SNAPSHOT,
+                        new BoundedSnapshot<>(
+                                videoLoader::load,
+                                snapshotSettings.refreshInterval(),
+                                snapshotSettings.maxStaleness(),
+                                java.util.Map::equals,
+                                snapshotSettings.outageMaxAge()));
+                videoSnapshot.start();
+                var resourceQueue = lifecycle.own(
+                        ApplicationLifecycle.Resource.LLM_RESOURCE_WRITES,
+                        new icu.funkye.clever.llm.LlmResourceWriteQueue(8192, java.time.Duration.ofSeconds(10)));
+                videoStore = new icu.funkye.clever.llm.LlmLocalVideoStore(
+                        jobStore, resourceQueue, videoSnapshot::get, llmSnapshot::get);
+            }
             backgroundHealth = LlmBackgroundHealth.fromSystem(registry, callers.healthStore(), adapter, targets);
             if (backgroundHealth != null)
                 lifecycle.own(ApplicationLifecycle.Resource.LLM_BACKGROUND_HEALTH, backgroundHealth);
@@ -601,11 +622,7 @@ final class ApplicationRoutes {
                             new LlmChatGuardrails(new LlmExternalChatInspector(client, targets)),
                             sharedChatCache,
                             remoteMedia)
-                    .register(
-                            router,
-                            stores.find(LlmFileStore.class).orElse(null),
-                            stores.find(LlmJobStore.class).orElse(null),
-                            targets);
+                    .register(router, stores.find(LlmFileStore.class).orElse(null), jobStore, targets, videoStore);
         }
         McpSnapshotAccess invocationSnapshots = productionSnapshot == null
                 ? null
