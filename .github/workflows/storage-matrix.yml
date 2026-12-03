@@ -102,7 +102,7 @@ jobs:
           docker exec "${{ job.services.mysql.id }}" mysql -uroot -pclever \
             -e 'CREATE DATABASE clever_snapshot_matrix'
           mvn -B -ntp -pl core -am -Dskip.installnodenpm -Dskip.npm \
-            '-Dtest=GatewayOAuthCredentialCacheCrossDatabaseTest#postgres+mysql,JdbcOAuthExchangeCleanupCrossDatabaseTest#postgres+mysql,JdbcCompositeSnapshotCrossDatabaseTest#postgres+mysql,JdbcLlmCompositeSnapshotCrossDatabaseTest#postgres+mysql,JdbcDiscoverySnapshotCrossDatabaseTest#postgres+mysql,JdbcGovernanceSnapshotCrossDatabaseTest,JdbcPluginPolicySnapshotCrossDatabaseTest,JdbcJsonScopeCrossDatabaseTest,JdbcToolSnapshotHashContractTest#postgres+mysql,JdbcOidcIdentitySnapshotTest#postgres+mysql,JdbcResourcePromptContractTest#postgresContract+mysqlContract,ApplicationRoutesSnapshotTest#directProxyListSnapshotPostgres+directProxyListSnapshotMysql+directProxyListHttpPluginPostgres+directProxyListHttpPluginMysql' \
+            '-Dtest=GatewayOAuthCredentialCacheCrossDatabaseTest#postgres+mysql,JdbcOAuthExchangeCleanupCrossDatabaseTest#postgres+mysql,JdbcCompositeSnapshotCrossDatabaseTest#postgres+mysql,JdbcLlmCompositeSnapshotCrossDatabaseTest#postgres+mysql,HumanDelegationFenceCrossDatabaseTest#postgres+mysql,JdbcDiscoverySnapshotCrossDatabaseTest#postgres+mysql,JdbcGovernanceSnapshotCrossDatabaseTest,JdbcPluginPolicySnapshotCrossDatabaseTest,JdbcJsonScopeCrossDatabaseTest,JdbcToolSnapshotHashContractTest#postgres+mysql,JdbcOidcIdentitySnapshotTest#postgres+mysql,JdbcResourcePromptContractTest#postgresContract+mysqlContract,JdbcLlmAccountingConcurrencyTest#postgres+mysql,ApplicationRoutesSnapshotTest#directProxyListSnapshotPostgres+directProxyListSnapshotMysql+directProxyListHttpPluginPostgres+directProxyListHttpPluginMysql' \
             -Dsurefire.failIfNoSpecifiedTests=false test
           python3 - <<'PY'
           from pathlib import Path
@@ -113,6 +113,7 @@ jobs:
               'JdbcOAuthExchangeCleanupCrossDatabaseTest': {'postgres', 'mysql'},
               'JdbcCompositeSnapshotCrossDatabaseTest': {'postgres', 'mysql'},
               'JdbcLlmCompositeSnapshotCrossDatabaseTest': {'postgres', 'mysql'},
+              'HumanDelegationFenceCrossDatabaseTest': {'postgres', 'mysql'},
               'JdbcDiscoverySnapshotCrossDatabaseTest': {'postgres', 'mysql'},
               'JdbcGovernanceSnapshotCrossDatabaseTest': {
                   'postgresTransactionRetainsOneGeneration', 'mysqlTransactionRetainsOneGeneration',
@@ -127,6 +128,7 @@ jobs:
               'ApplicationRoutesSnapshotTest': {
                   'directProxyListSnapshotPostgres', 'directProxyListSnapshotMysql',
                   'directProxyListHttpPluginPostgres', 'directProxyListHttpPluginMysql'},
+              'JdbcLlmAccountingConcurrencyTest': {'postgres', 'mysql'},
           }
           reports = Path('core/target/surefire-reports')
           for name, methods in expected.items():
@@ -138,7 +140,7 @@ jobs:
                         if not any(case.find(tag) is not None for tag in ('skipped', 'failure', 'error'))}
               if passed != methods or len(cases) != len(methods):
                   raise SystemExit(f'{name}: expected {sorted(methods)}, passed {sorted(passed)}')
-          print(f'All {sum(len(methods) for methods in expected.values())} PostgreSQL/MySQL snapshot and OAuth cases ran and passed')
+          print(f'All {sum(map(len, expected.values()))} PostgreSQL/MySQL snapshot, OAuth and accounting cases ran and passed')
           PY
 
       # Only the database matrix performs packaged JVM runtime acceptance.

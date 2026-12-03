@@ -25,6 +25,8 @@ import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.sql.DriverManager;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -39,6 +41,9 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.*;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -48,6 +53,39 @@ import static org.assertj.core.api.Assertions.within;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class LlmUsageContractTest {
+    @Test
+    void rejectedAlternatePublisherDoesNotFailRequestsAndRecordsDrops() throws Exception {
+        var cfg = new HikariConfig();
+        cfg.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        cfg.setUsername("sa");
+        try (var db = new HikariDataSource(cfg)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var durable = new JdbcLlmUsageStore(db);
+            var metrics = new PlatformRuntimeMetrics();
+            var published = new ArrayList<LlmUsageEvent>();
+            try (var queue = new LlmUsageWriteQueue(metrics);
+                    var prices = new LlmPriceSnapshot(durable);
+                    var async = new LlmAsyncUsageStore(durable, queue, prices, event -> {
+                        published.add(event);
+                        if (event instanceof LlmUsageEvent.ExplanationFinished) throw new IllegalStateException();
+                        return false;
+                    })) {
+                var owner = new LlmUsageStore.ExplanationOwner("scope", "caller", "digest", true);
+                async.saveExplanation(
+                        "id",
+                        owner,
+                        new LlmUsageStore.RouteExplanation("alias", "ordered", 200, "pending", List.of(), List.of()));
+                async.finishGuardedStreamExplanation(owner, "id", LlmUsageStore.GuardedStreamOutcome.BLOCKED);
+                async.finishGuardedStreamExplanation("scope", "id", LlmUsageStore.GuardedStreamOutcome.BLOCKED);
+                async.finishGuardedStreamExplanation("scope", "unknown", LlmUsageStore.GuardedStreamOutcome.BLOCKED);
+                assertThat(published).hasSize(4);
+                assertThat(published.get(2)).isInstanceOf(LlmUsageEvent.LegacyExplanationFinished.class);
+                assertThat(published.get(3)).isInstanceOf(LlmUsageEvent.LegacyExplanationFinished.class);
+                assertThat(metrics.prometheus()).contains("clever_llm_usage_write_failures_total 4");
+            }
+        }
+    }
+
     @Test
     void h2() throws Exception {
         contract(
@@ -547,6 +585,108 @@ class LlmUsageContractTest {
         }
     }
 
+    /** Exercise the real driver's authentication failure without changing a shared database account. */
+    private static void verifyAuthenticationRecovery(
+            HikariDataSource writerDb, HikariDataSource readerDb, String url, String user, String password)
+            throws Exception {
+        var team = new JdbcIdentityStore(writerDb)
+                .createTeam("async-auth-" + UUID.randomUUID(), "", null, List.of())
+                .id();
+        var model = new LlmRegistry.Model(
+                UUID.randomUUID().toString(), team, "chat", "provider-a", "vendor-model", true, 1);
+        var callerThread = Thread.currentThread();
+        var callerBorrows = new AtomicInteger();
+        var connectionAttempts = new AtomicInteger();
+        var failed = new CountDownLatch(1);
+        var observed = new AtomicReference<SQLException>();
+        var invalidPassword = "invalid-" + UUID.randomUUID();
+        try (var switching = new HikariDataSource() {
+                    volatile boolean invalid = true;
+
+                    @Override
+                    public java.sql.Connection getConnection() throws SQLException {
+                        if (Thread.currentThread() == callerThread) callerBorrows.incrementAndGet();
+                        connectionAttempts.incrementAndGet();
+                        try {
+                            return DriverManager.getConnection(url, user, invalid ? invalidPassword : password);
+                        } catch (SQLException failure) {
+                            observed.compareAndSet(null, failure);
+                            failed.countDown();
+                            throw failure;
+                        }
+                    }
+                };
+                var prices = new LlmPriceSnapshot(new JdbcLlmUsageStore(writerDb));
+                var queue = new LlmUsageWriteQueue(
+                        PlatformRuntimeMetrics.disabled(), 8, java.time.Duration.ofSeconds(10))) {
+            var durable = new JdbcLlmUsageStore(switching);
+            try (var async = new LlmAsyncUsageStore(durable, queue, prices)) {
+                var first = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+                var second = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+                var counts = new LlmUsageStore.Counts(8, 3, 2L, 11);
+                long started = System.currentTimeMillis();
+                assertThat(async.begin(first, "caller", model, false, started)).isTrue();
+                assertThat(async.finish(first, SUCCESS, counts, 50, null)).isTrue();
+                assertThat(async.begin(second, "caller", model, false, started)).isTrue();
+                assertThat(async.finish(second, SUCCESS, counts, 50, null)).isTrue();
+                assertThat(failed.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(observed.get().getSQLState()).startsWith("28");
+                assertThat(callerBorrows.get()).isZero();
+                assertThat(queue.queued()).isEqualTo(2);
+                assertThat(new JdbcLlmUsageStore(readerDb)
+                                .aggregate(team, "caller", model.id())
+                                .attempts())
+                        .isZero();
+                // Repeat the first committed record to exercise idempotency after an ambiguous result.
+                assertThat(queue.submit(() -> {
+                            durable.recordDeferred(
+                                    first, "caller", model, false, started, 61_000, false, null, null, null);
+                            durable.finish(first, SUCCESS, counts, 50, null);
+                        }))
+                        .isTrue();
+                switching.invalid = false;
+                queue.close();
+                var aggregate = new JdbcLlmUsageStore(readerDb).aggregate(team, "caller", model.id());
+                assertThat(aggregate.attempts()).isEqualTo(2);
+                assertThat(aggregate.reported()).isEqualTo(2);
+                assertThat(aggregate.pending()).isZero();
+                assertThat(aggregate.input()).isEqualByComparingTo("16");
+                assertThat(callerBorrows.get()).isZero();
+            }
+            // Real PostgreSQL/MySQL authentication failure exhausts the per-message budget;
+            // later recovery cannot resurrect a discarded write.
+            switching.invalid = true;
+            connectionAttempts.set(0);
+            var discarded = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+            var next = new CountDownLatch(1);
+            var failureMetrics = new PlatformRuntimeMetrics();
+            try (var limited = new LlmUsageWriteQueue(
+                    failureMetrics, 2, java.time.Duration.ofSeconds(5), new LlmUsageWriteQueue.RetrySettings(3, 50))) {
+                assertThat(limited.submit(() -> durable.recordDeferred(
+                                discarded,
+                                "caller",
+                                model,
+                                false,
+                                System.currentTimeMillis(),
+                                61_000,
+                                false,
+                                null,
+                                null,
+                                null)))
+                        .isTrue();
+                assertThat(limited.submit(next::countDown)).isTrue();
+                assertThat(next.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(connectionAttempts).hasValue(4);
+                assertThat(failureMetrics.prometheus()).contains("clever_llm_usage_write_failures_total 1");
+            }
+            switching.invalid = false;
+            assertThat(new JdbcLlmUsageStore(readerDb)
+                            .aggregate(team, "caller", model.id())
+                            .attempts())
+                    .isEqualTo(2);
+        }
+    }
+
     private void contract(StandardDatabaseDialect dialect, String url, String user, String password) throws Exception {
         var cfg = new HikariConfig();
         cfg.setJdbcUrl(url);
@@ -557,6 +697,7 @@ class LlmUsageContractTest {
                 var replica = new HikariDataSource(cfg);
                 var threads = Executors.newVirtualThreadPerTaskExecutor()) {
             new JdbcSchemaMigrator(db, dialect).migrate();
+            if (dialect != StandardDatabaseDialect.H2) verifyAuthenticationRecovery(db, replica, url, user, password);
             verifyAsyncUsageAcrossPools(db, replica);
             String requestId = UUID.randomUUID().toString();
             var team = new JdbcIdentityStore(db)
@@ -802,10 +943,71 @@ class LlmUsageContractTest {
                 LlmUsageStore.GUARDED_STREAM_PENDING,
                 List.of(new LlmUsageStore.RouteSkip("primary", "target_cooldown")),
                 List.of(new LlmUsageStore.RouteAttemptFailure(1, "upstream_rate_limited")));
-        writer.saveExplanation(
-                requestId, new LlmUsageStore.ExplanationOwner(team, callerId, identityKey, true), explanation);
+        var explanationOwner = new LlmUsageStore.ExplanationOwner(team, callerId, identityKey, true);
+        // An early completion cannot create or modify a future explanation.
+        writer.finishGuardedStreamExplanation(explanationOwner, requestId, LlmUsageStore.GuardedStreamOutcome.BLOCKED);
+        writer.saveExplanation(requestId, explanationOwner, explanation);
+        // A retry after a lost commit response is accepted only for the identical owner and content.
+        reader.saveExplanation(requestId, explanationOwner, explanation);
+        assertThatThrownBy(() -> reader.saveExplanation(
+                        requestId,
+                        new LlmUsageStore.ExplanationOwner(
+                                team, UUID.randomUUID().toString(), identityKey, true),
+                        explanation))
+                .isInstanceOf(SQLException.class);
+        reader.finishGuardedStreamExplanation(
+                new LlmUsageStore.ExplanationOwner(team, UUID.randomUUID().toString(), identityKey, true),
+                requestId,
+                LlmUsageStore.GuardedStreamOutcome.BLOCKED);
+        reader.finishGuardedStreamExplanation(
+                new LlmUsageStore.ExplanationOwner(team, callerId, "2".repeat(64), true),
+                requestId,
+                LlmUsageStore.GuardedStreamOutcome.BLOCKED);
+        reader.finishGuardedStreamExplanation(
+                new LlmUsageStore.ExplanationOwner(team, callerId, identityKey, false),
+                requestId,
+                LlmUsageStore.GuardedStreamOutcome.BLOCKED);
+        assertThat(reader.explanation(team, requestId, identityKey, null)).isEqualTo(explanation);
+        assertThatThrownBy(() -> reader.saveExplanation(
+                        requestId,
+                        explanationOwner,
+                        new LlmUsageStore.RouteExplanation(
+                                "other",
+                                "failover",
+                                200,
+                                LlmUsageStore.GUARDED_STREAM_PENDING,
+                                explanation.skips(),
+                                explanation.attemptFailures())))
+                .isInstanceOf(SQLException.class);
         assertThat(reader.explanation(team, requestId, null, null)).isEqualTo(explanation);
         assertThat(reader.explanation(team, requestId, identityKey, null)).isEqualTo(explanation);
+        String legacyId = UUID.randomUUID().toString();
+        writer.saveExplanation(legacyId, explanationOwner, explanation);
+        var releaseLegacy = new CountDownLatch(1);
+        var legacyEntered = new CountDownLatch(1);
+        try (var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled());
+                var prices = new LlmPriceSnapshot((JdbcLlmUsageStore) writer);
+                var async = new LlmAsyncUsageStore((JdbcLlmUsageStore) writer, queue, prices)) {
+            queue.submitLocal(legacyId, () -> {
+                legacyEntered.countDown();
+                try {
+                    if (!releaseLegacy.await(5, TimeUnit.SECONDS)) throw new SQLException("timeout");
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new SQLException(interrupted);
+                }
+            });
+            assertThat(legacyEntered.await(5, TimeUnit.SECONDS)).isTrue();
+            // No owner is present in async's local cache; preserve scope-only durable behavior.
+            async.finishGuardedStreamExplanation(team, legacyId, LlmUsageStore.GuardedStreamOutcome.BLOCKED);
+            assertThat(reader.explanation(team, legacyId, identityKey, null)).isEqualTo(explanation);
+            releaseLegacy.countDown();
+            queue.close();
+            assertThat(reader.explanation(team, legacyId, identityKey, null).reason())
+                    .isEqualTo("guardrail_blocked");
+        } finally {
+            releaseLegacy.countDown();
+        }
         var owned = ((JdbcLlmUsageStore) reader).ownedExplanation(team, requestId, identityKey);
         assertThat(owned.value()).isEqualTo(explanation);
         assertThat(owned.remainingMillis())
@@ -824,7 +1026,7 @@ class LlmUsageContractTest {
                 LlmRegistry.PLATFORM, requestId, LlmUsageStore.GuardedStreamOutcome.BLOCKED);
         assertThat(writer.explanation(team, requestId, identityKey, null)).isEqualTo(explanation);
 
-        reader.finishGuardedStreamExplanation(team, requestId, LlmUsageStore.GuardedStreamOutcome.BLOCKED);
+        reader.finishGuardedStreamExplanation(explanationOwner, requestId, LlmUsageStore.GuardedStreamOutcome.BLOCKED);
         var blocked = writer.explanation(team, requestId, identityKey, null);
         assertThat(blocked.reason()).isEqualTo("guardrail_blocked");
         assertThat(blocked).usingRecursiveComparison().ignoringFields("reason").isEqualTo(explanation);

@@ -5,6 +5,7 @@ import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.audit.ManagementAuditSupport;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
+import icu.funkye.clever.auth.AuthenticationStoreUnavailableException;
 import icu.funkye.clever.auth.IdentityStore;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
@@ -189,6 +190,8 @@ public final class A2AManagementApi {
             GatewayResponse response;
             try {
                 response = delegate.handle(authenticated, snapshot);
+            } catch (AuthenticationStoreUnavailableException unavailable) {
+                response = error(503, "Authentication store unavailable");
             } catch (IllegalArgumentException e) {
                 icu.funkye.clever.logging.CaughtExceptionLogger.error(
                         "core/src/main/java/icu/funkye/clever/a2a/A2AManagementApi.java:164", e);
@@ -452,6 +455,8 @@ public final class A2AManagementApi {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/a2a/A2AManagementApi.java:407", changed);
             return error(409, changed.getMessage());
+        } catch (AuthenticationStoreUnavailableException unavailable) {
+            return error(503, "Authentication store unavailable");
         } catch (SnapshotUnavailableException unavailable) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error("A2A invoke dispatch snapshot", unavailable);
             return error(503, "Data-plane snapshot unavailable");
@@ -484,6 +489,8 @@ public final class A2AManagementApi {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/a2a/A2AManagementApi.java:431", changed);
             return jsonRpcError(409, -32003, changed.getMessage(), body == null ? null : body.get("id"));
+        } catch (AuthenticationStoreUnavailableException unavailable) {
+            return jsonRpcError(503, -32603, "Authentication store unavailable", body.get("id"));
         } catch (SnapshotUnavailableException unavailable) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error("A2A JSON-RPC dispatch snapshot", unavailable);
             return jsonRpcError(503, -32603, "Data-plane snapshot unavailable", body.get("id"));

@@ -458,8 +458,19 @@ class LlmDatabaseOutageHttpTest {
             registry.createModel(new LlmRegistry.Model("model", team, "chat", "provider", "upstream", true, 0));
             long now = Instant.now().getEpochSecond();
             var token = new ApiTokenRecord(
-                    "caller", owner.id(), "caller", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
+                    "caller", "bootstrap", "caller", Set.of("llm.invoke"), Set.of(team), true, now, now + 3600, null);
             stores.require(LlmCallerStore.class).issue(token, Set.of("model"));
+            var humanToken = new ApiTokenRecord(
+                    "human-caller",
+                    owner.id(),
+                    "human",
+                    Set.of("llm.invoke"),
+                    Set.of(team),
+                    false,
+                    now,
+                    now + 3600,
+                    null);
+            stores.require(LlmCallerStore.class).issue(humanToken, Set.of("model"));
             var durable = (JdbcLlmUsageStore) stores.require(LlmUsageStore.class);
             var loader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
             try (var snapshot = new BoundedSnapshot<>(
@@ -481,7 +492,7 @@ class LlmDatabaseOutageHttpTest {
                 snapshot.start();
                 awaitSnapshot(snapshot, null);
                 var auth = new AuthService(
-                        CleverConfig.fromSystem(),
+                        bootstrapConfig(),
                         jwt,
                         stores.require(ApiTokenStore.class),
                         identities,
@@ -512,6 +523,11 @@ class LlmDatabaseOutageHttpTest {
                     long failureDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
                     while (System.nanoTime() < failureDeadline && snapshot.refreshFailures() == 0) Thread.sleep(25);
                     assertThat(snapshot.refreshFailures()).isPositive();
+                    // Human delegation requires a live authorization store even when the snapshot remains warm.
+                    int beforeHuman = calls.get();
+                    var humanDuring = gateway.post("/v1/chat/completions", jwt.issueApiToken(humanToken), request);
+                    assertThat(humanDuring.statusCode()).as(humanDuring.body()).isEqualTo(503);
+                    assertThat(calls).hasValue(beforeHuman);
                     // The normal freshness bound is five seconds; exercise the longer outage window.
                     Thread.sleep(5200);
                     long begin = System.nanoTime();
@@ -546,7 +562,7 @@ class LlmDatabaseOutageHttpTest {
                     }
                     assertThat(durable.aggregate(team, token.jti(), "model").attempts())
                             .isEqualTo(2);
-                    stores.require(ApiTokenStore.class).revoke(token.jti(), owner.id(), false, now + 1);
+                    stores.require(ApiTokenStore.class).revoke(token.jti(), "bootstrap", false, now + 1);
                     awaitRevoked(snapshot, token.jti(), team, "chat");
                     int before = calls.get();
                     assertThat(gateway.post("/v1/chat/completions", bearer, request)
@@ -613,7 +629,7 @@ class LlmDatabaseOutageHttpTest {
                     LlmRegistry.Capability.VIDEO));
             long now = Instant.now().getEpochSecond();
             var token = new ApiTokenRecord(
-                    "caller", owner.id(), "caller", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
+                    "caller", "bootstrap", "caller", Set.of("llm.invoke"), Set.of(team), true, now, now + 3600, null);
             stores.require(LlmCallerStore.class).issue(token, Set.of("model", "native-model"));
             var loader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
             var videoLoader = icu.funkye.clever.persistence.jdbc.JdbcLlmVideoSnapshotLoader.forVerifiedStores(stores);
@@ -656,7 +672,7 @@ class LlmDatabaseOutageHttpTest {
                     }
                 }
                 var auth = new AuthService(
-                        CleverConfig.fromSystem(),
+                        bootstrapConfig(),
                         jwt,
                         stores.require(ApiTokenStore.class),
                         identities,
@@ -759,7 +775,7 @@ class LlmDatabaseOutageHttpTest {
                         nativeRead = gateway.get("/v1/videos/" + nativeId, bearer);
                     }
                     assertThat(nativeRead.statusCode()).as(nativeRead.body()).isEqualTo(200);
-                    stores.require(ApiTokenStore.class).revoke(token.jti(), owner.id(), false, now + 1);
+                    stores.require(ApiTokenStore.class).revoke(token.jti(), "bootstrap", false, now + 1);
                     awaitRevoked(snapshot, token.jti(), team, "video");
                     int before = upstream.calls.get();
                     assertThat(gateway.get("/v1/videos/" + id, bearer).statusCode())
@@ -799,7 +815,7 @@ class LlmDatabaseOutageHttpTest {
                     "model", team, "files", "provider", "native", true, 0, LlmRegistry.Capability.FILES));
             long now = Instant.now().getEpochSecond();
             var token = new ApiTokenRecord(
-                    "caller", owner.id(), "caller", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
+                    "caller", "bootstrap", "caller", Set.of("llm.invoke"), Set.of(team), true, now, now + 3600, null);
             stores.require(LlmCallerStore.class).issue(token, Set.of("model"));
             var loader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
             var resourceLoader =
@@ -843,7 +859,7 @@ class LlmDatabaseOutageHttpTest {
                     }
                 }
                 var auth = new AuthService(
-                        CleverConfig.fromSystem(),
+                        bootstrapConfig(),
                         jwt,
                         stores.require(ApiTokenStore.class),
                         identities,
@@ -935,7 +951,7 @@ class LlmDatabaseOutageHttpTest {
                         Thread.sleep(100);
                     }
                     assertThat(durableFiles.find(team, id)).isEmpty();
-                    stores.require(ApiTokenStore.class).revoke(token.jti(), owner.id(), false, now + 1);
+                    stores.require(ApiTokenStore.class).revoke(token.jti(), "bootstrap", false, now + 1);
                     awaitRevoked(snapshot, token.jti(), team, "files");
                     assertThat(gateway.get("/v1/files", bearer).statusCode()).isEqualTo(401);
                 }
@@ -944,6 +960,20 @@ class LlmDatabaseOutageHttpTest {
             database.close();
             assertThat(database.isRunning()).isFalse();
         }
+    }
+
+    private static CleverConfig bootstrapConfig() throws Exception {
+        CleverConfig defaults = CleverConfig.fromSystem();
+        var components = CleverConfig.class.getRecordComponents();
+        Class<?>[] types = new Class<?>[components.length];
+        Object[] values = new Object[components.length];
+        for (int i = 0; i < components.length; i++) {
+            types[i] = components[i].getType();
+            values[i] = components[i].getName().equals("managementBootstrapToken")
+                    ? Optional.of("outage-test-bootstrap")
+                    : components[i].getAccessor().invoke(defaults);
+        }
+        return CleverConfig.class.getDeclaredConstructor(types).newInstance(values);
     }
 
     /** A separate H2 process makes each outage a real database crash and file reopen. */

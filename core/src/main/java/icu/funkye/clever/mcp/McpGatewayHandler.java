@@ -3,6 +3,7 @@ package icu.funkye.clever.mcp;
 import icu.funkye.clever.CleverVersion;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
+import icu.funkye.clever.auth.AuthenticationStoreUnavailableException;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.plugins.PluginExecutionException;
@@ -433,6 +434,9 @@ public final class McpGatewayHandler implements GatewayHandler {
                     ? "tool_error"
                     : "success";
             return observed(method, outcome, started, GatewayResponse.json(200, response.toString()));
+        } catch (AuthenticationStoreUnavailableException e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error("MCP authentication store unavailable", e);
+            return observed(method, "internal_error", started, snapshotUnavailable());
         } catch (SnapshotUnavailableException e) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/mcp/McpGatewayHandler.java:403", e);
