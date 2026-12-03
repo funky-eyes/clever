@@ -7,6 +7,9 @@ import org.slf4j.LoggerFactory;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayDeque;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 /** A bounded FIFO for usage writes. Only its worker waits on JDBC. */
@@ -74,7 +77,7 @@ public final class LlmUsageWriteQueue implements AutoCloseable {
             while ((write = next()) != null && !Thread.currentThread().isInterrupted()) {
                 try {
                     write.persist();
-                } catch (SQLException failure) {
+                } catch (SQLException | RuntimeException failure) {
                     if (retryable(failure)) {
                         if (retryMillis == MIN_RETRY_MS)
                             LOG.warn("LLM usage writes are queued while storage is unavailable");
@@ -82,8 +85,6 @@ public final class LlmUsageWriteQueue implements AutoCloseable {
                         retryMillis = Math.min(MAX_RETRY_MS, retryMillis * 2);
                         continue;
                     }
-                    drop();
-                } catch (RuntimeException failure) {
                     drop();
                 }
                 synchronized (this) {
@@ -96,19 +97,39 @@ public final class LlmUsageWriteQueue implements AutoCloseable {
         }
     }
 
-    private static boolean retryable(SQLException failure) {
-        if (failure instanceof java.sql.SQLTransientException || failure instanceof java.sql.SQLRecoverableException)
-            return true;
-        String state = failure.getSQLState();
-        return state == null
-                || state.startsWith("08")
-                || "90067".equals(state)
-                || "90121".equals(state)
-                || state.startsWith("40")
-                || state.startsWith("53")
-                || state.startsWith("57")
-                || failure.getErrorCode() == 1205
-                || failure.getErrorCode() == 1213;
+    private static boolean retryable(Throwable failure) {
+        // Drivers and pools can wrap the original exception in either a cause or
+        // SQLException's next-exception chain. Bound traversal and guard cycles.
+        var pending = new ArrayDeque<Throwable>();
+        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        pending.add(failure);
+        while (!pending.isEmpty() && seen.size() < 128) {
+            var current = pending.removeFirst();
+            if (!seen.add(current)) continue;
+            if (current instanceof SQLException sql) {
+                var state = sql.getSQLState();
+                if (sql instanceof java.sql.SQLTransientException
+                        || sql instanceof java.sql.SQLRecoverableException
+                        || sql instanceof java.sql.SQLNonTransientConnectionException
+                        || sql instanceof java.sql.SQLInvalidAuthorizationSpecException
+                        || state == null
+                        || state.startsWith("08")
+                        || state.startsWith("28")
+                        || state.startsWith("3D")
+                        || "90067".equals(state)
+                        || "90121".equals(state)
+                        || state.startsWith("40")
+                        || state.startsWith("53")
+                        || state.startsWith("57")
+                        || sql.getErrorCode() == 1044
+                        || sql.getErrorCode() == 1045
+                        || sql.getErrorCode() == 1205
+                        || sql.getErrorCode() == 1213) return true;
+                if (sql.getNextException() != null) pending.addLast(sql.getNextException());
+            }
+            if (current.getCause() != null) pending.addLast(current.getCause());
+        }
+        return false;
     }
 
     @Override

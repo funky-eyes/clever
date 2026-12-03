@@ -25,6 +25,8 @@ import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.sql.DriverManager;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -39,6 +41,9 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.*;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -547,6 +552,75 @@ class LlmUsageContractTest {
         }
     }
 
+    /** Exercise the real driver's authentication failure without changing a shared database account. */
+    private static void verifyAuthenticationRecovery(
+            HikariDataSource writerDb, HikariDataSource readerDb, String url, String user, String password)
+            throws Exception {
+        var team = new JdbcIdentityStore(writerDb)
+                .createTeam("async-auth-" + UUID.randomUUID(), "", null, List.of())
+                .id();
+        var model = new LlmRegistry.Model(
+                UUID.randomUUID().toString(), team, "chat", "provider-a", "vendor-model", true, 1);
+        var callerThread = Thread.currentThread();
+        var callerBorrows = new AtomicInteger();
+        var failed = new CountDownLatch(1);
+        var observed = new AtomicReference<SQLException>();
+        var invalidPassword = "invalid-" + UUID.randomUUID();
+        try (var switching = new HikariDataSource() {
+                    volatile boolean invalid = true;
+
+                    @Override
+                    public java.sql.Connection getConnection() throws SQLException {
+                        if (Thread.currentThread() == callerThread) callerBorrows.incrementAndGet();
+                        try {
+                            return DriverManager.getConnection(url, user, invalid ? invalidPassword : password);
+                        } catch (SQLException failure) {
+                            observed.compareAndSet(null, failure);
+                            failed.countDown();
+                            throw failure;
+                        }
+                    }
+                };
+                var prices = new LlmPriceSnapshot(new JdbcLlmUsageStore(writerDb));
+                var queue = new LlmUsageWriteQueue(
+                        PlatformRuntimeMetrics.disabled(), 8, java.time.Duration.ofSeconds(10))) {
+            var durable = new JdbcLlmUsageStore(switching);
+            try (var async = new LlmAsyncUsageStore(durable, queue, prices)) {
+                var first = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+                var second = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+                var counts = new LlmUsageStore.Counts(8, 3, 2L, 11);
+                long started = System.currentTimeMillis();
+                assertThat(async.begin(first, "caller", model, false, started)).isTrue();
+                assertThat(async.finish(first, SUCCESS, counts, 50, null)).isTrue();
+                assertThat(async.begin(second, "caller", model, false, started)).isTrue();
+                assertThat(async.finish(second, SUCCESS, counts, 50, null)).isTrue();
+                assertThat(failed.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(observed.get().getSQLState()).startsWith("28");
+                assertThat(callerBorrows.get()).isZero();
+                assertThat(queue.queued()).isEqualTo(2);
+                assertThat(new JdbcLlmUsageStore(readerDb)
+                                .aggregate(team, "caller", model.id())
+                                .attempts())
+                        .isZero();
+                // Repeat the first committed record to exercise idempotency after an ambiguous result.
+                assertThat(queue.submit(() -> {
+                            durable.recordDeferred(
+                                    first, "caller", model, false, started, 61_000, false, null, null, null);
+                            durable.finish(first, SUCCESS, counts, 50, null);
+                        }))
+                        .isTrue();
+                switching.invalid = false;
+                queue.close();
+                var aggregate = new JdbcLlmUsageStore(readerDb).aggregate(team, "caller", model.id());
+                assertThat(aggregate.attempts()).isEqualTo(2);
+                assertThat(aggregate.reported()).isEqualTo(2);
+                assertThat(aggregate.pending()).isZero();
+                assertThat(aggregate.input()).isEqualByComparingTo("16");
+                assertThat(callerBorrows.get()).isZero();
+            }
+        }
+    }
+
     private void contract(StandardDatabaseDialect dialect, String url, String user, String password) throws Exception {
         var cfg = new HikariConfig();
         cfg.setJdbcUrl(url);
@@ -557,6 +631,7 @@ class LlmUsageContractTest {
                 var replica = new HikariDataSource(cfg);
                 var threads = Executors.newVirtualThreadPerTaskExecutor()) {
             new JdbcSchemaMigrator(db, dialect).migrate();
+            if (dialect != StandardDatabaseDialect.H2) verifyAuthenticationRecovery(db, replica, url, user, password);
             verifyAsyncUsageAcrossPools(db, replica);
             String requestId = UUID.randomUUID().toString();
             var team = new JdbcIdentityStore(db)

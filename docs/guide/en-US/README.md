@@ -369,6 +369,8 @@ In **Model aliases → Routing policy**, add up to two other team providers, ent
 
 In **Spend & budgets**, set upstream model rates, the per-attempt hold and the team's daily, calendar-week, monthly or quarterly limit. Estimated spend, live holds and uncertain holds are shown separately by currency. With production LLM snapshots, quota and budget admission uses the last loaded configuration and this process’s local reservations. Replicas do not enforce a single shared limit. Usage and quota counters are written asynchronously; a full queue or abrupt process termination can lose unpersisted records. JDBC backends always use LLM snapshots, even when MCP production snapshots are disabled; startup fails if the storage transaction domain cannot be verified.
 
+The usage queue retries database connection, authentication and other temporary failures in arrival order. Non-retryable SQL or runtime failures discard the affected write and increment `clever_llm_usage_write_failures_total`. The queue is memory-only; graceful shutdown waits at most 10 seconds for it to drain, so remaining writes can be lost.
+
 For a DashScope Fun-ASR model, set the audio rate per second. Clever uses the provider-reported duration to settle each WebSocket task, including partial usage reported before a disconnect. [Model pricing](../../llm-registry.md#spend-estimates-and-team-budgets)
 
 For function calling on `/v1/chat/completions`, declare `tools` and read the returned `tool_calls`. Validate arguments in the application before executing. Send the results as `tool` messages with their `tool_call_id`. [Function tool format](../../llm-registry.md#function-tools)

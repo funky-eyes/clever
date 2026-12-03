@@ -7,13 +7,18 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.SQLException;
+import java.sql.SQLInvalidAuthorizationSpecException;
+import java.sql.SQLNonTransientConnectionException;
 import java.sql.SQLTransientConnectionException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -100,6 +105,66 @@ class LlmUsageWriteQueueTest {
         online.set(true);
         queue.close();
         assertThat(values).isEqualTo(List.of(1, 2));
+    }
+
+    @Test
+    void authorizationAndWrappedConnectionFailuresRetainFifoUntilStorageRecovers() throws Exception {
+        var chained = new SQLException("pool wrapper", "42000");
+        chained.setNextException(new SQLException("authentication rejected", "28000"));
+        var caused = new SQLException("pool wrapper", "42000", new SQLException("authentication rejected", "28P01"));
+        var failures = List.<Throwable>of(
+                new SQLException("postgres authentication rejected", "28P01"),
+                new SQLException("mysql authentication rejected", "28000"),
+                new SQLInvalidAuthorizationSpecException("authentication rejected"),
+                new SQLNonTransientConnectionException("connection unavailable", "08001"),
+                new SQLException("database access denied", "42000", 1044),
+                chained,
+                caused,
+                new IllegalStateException("wrapper", new SQLException("authentication rejected", "28P01")));
+        for (var failure : failures) {
+            var online = new AtomicBoolean();
+            var firstAttempt = new CountDownLatch(1);
+            var secondWrite = new CountDownLatch(1);
+            var attempts = new AtomicInteger();
+            var values = new CopyOnWriteArrayList<Integer>();
+            try (var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled(), 4, Duration.ofSeconds(3))) {
+                assertThat(queue.submit(() -> {
+                            attempts.incrementAndGet();
+                            if (!online.get()) {
+                                firstAttempt.countDown();
+                                if (failure instanceof SQLException sql) throw sql;
+                                throw (RuntimeException) failure;
+                            }
+                            values.add(1);
+                        }))
+                        .isTrue();
+                assertThat(queue.submit(() -> {
+                            values.add(2);
+                            secondWrite.countDown();
+                        }))
+                        .isTrue();
+                assertThat(firstAttempt.await(2, TimeUnit.SECONDS)).isTrue();
+                assertThat(secondWrite.await(250, TimeUnit.MILLISECONDS)).isFalse();
+                assertThat(queue.queued()).isEqualTo(2);
+                online.set(true);
+                assertThat(secondWrite.await(3, TimeUnit.SECONDS)).isTrue();
+            }
+            assertThat(attempts.get()).isGreaterThanOrEqualTo(2);
+            assertThat(values).containsExactly(1, 2);
+        }
+    }
+
+    @Test
+    void permanentConstraintFailureDoesNotBlockSubsequentWrites() throws Exception {
+        var completed = new CountDownLatch(1);
+        try (var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled(), 4, Duration.ofSeconds(3))) {
+            assertThat(queue.submit(() -> {
+                        throw new SQLException("constraint violation", "23503");
+                    }))
+                    .isTrue();
+            assertThat(queue.submit(completed::countDown)).isTrue();
+            assertThat(completed.await(2, TimeUnit.SECONDS)).isTrue();
+        }
     }
 
     @Test

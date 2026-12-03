@@ -369,6 +369,8 @@ Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat
 
 在**费用与预算**中设置上游模型单价、每次尝试的预留金额和团队日限额，并按币种查看估算费用、进行中的预留和未确认的预留。 启用生产 LLM 快照后，配额和预算准入使用最近加载的配置及本进程的本地预留，不保证跨副本共享限额精确生效。用量和配额计数异步写入；队列满或进程异常终止时，尚未落库的记录可能丢失。JDBC 后端始终使用 LLM 快照，即使关闭 MCP 生产快照也不会回退到同步数据库记账；若无法验证存储的一致性域，启动会失败。
 
+用量队列按提交顺序重试数据库连接、认证及其他临时故障。不可重试的 SQL 或运行时错误会丢弃对应写入，并增加 `clever_llm_usage_write_failures_total`。队列仅保存在内存中；正常关闭最多等待 10 秒排空，剩余写入可能丢失。
+
 为 DashScope Fun-ASR 模型设置每秒音频单价。Clever 按供应商报告的时长结算每个 WebSocket 任务，包括断开前已报告的部分用量。[模型计价](../../llm-registry.md#spend-estimates-and-team-budgets)
 
 在 `/v1/chat/completions` 中通过 `tools` 声明函数，从返回的 `tool_calls` 读取调用。应用校验参数后自行执行，并用携带 `tool_call_id` 的 `tool` 消息提交结果。[函数调用格式](../../llm-registry.md#function-tools)
