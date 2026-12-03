@@ -2318,7 +2318,12 @@ class ApplicationRoutesSnapshotTest {
                             if (type == Connection.class
                                     && method.getName().equals("commit")
                                     && refresh
-                                    && !listRefreshThreads.contains(Thread.currentThread())) {
+                                    && java.util.Arrays.stream(
+                                                    Thread.currentThread().getStackTrace())
+                                            .anyMatch(
+                                                    frame -> frame.getClassName()
+                                                            .equals(
+                                                                    "icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotLoader"))) {
                                 refreshCommits.incrementAndGet();
                             }
                             if (value instanceof PreparedStatement statement)

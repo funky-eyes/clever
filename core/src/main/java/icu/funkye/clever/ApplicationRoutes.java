@@ -526,14 +526,17 @@ final class ApplicationRoutes {
             var client = lifecycle.own(
                     ApplicationLifecycle.Resource.LLM_HTTP,
                     new ApacheLlmTransport(core.apacheHttp(), config.upstreamConnectTimeout()));
+            var llmSnapshot = openLlmSnapshot(stores, lifecycle);
             var durableUsage = stores.require(LlmUsageStore.class);
             LlmUsageStore usage = durableUsage;
             if (durableUsage instanceof JdbcLlmUsageStore jdbcUsage) {
-                var queue = lifecycle.own(
-                        ApplicationLifecycle.Resource.LLM_USAGE_QUEUE, new LlmUsageWriteQueue(platformMetrics));
-                var prices = lifecycle.own(
-                        ApplicationLifecycle.Resource.LLM_PRICE_SNAPSHOT, new LlmPriceSnapshot(jdbcUsage));
-                usage = new LlmAsyncUsageStore(jdbcUsage, queue, prices);
+                if (llmSnapshot != null) {
+                    var queue = lifecycle.own(
+                            ApplicationLifecycle.Resource.LLM_USAGE_QUEUE, new LlmUsageWriteQueue(platformMetrics));
+                    var prices = lifecycle.own(
+                            ApplicationLifecycle.Resource.LLM_PRICE_SNAPSHOT, new LlmPriceSnapshot(jdbcUsage));
+                    usage = new LlmAsyncUsageStore(jdbcUsage, queue, prices);
+                }
                 var datadog = LlmDatadogUsageExporter.fromSystem(client, jdbcUsage);
                 if (datadog != null) lifecycle.own(ApplicationLifecycle.Resource.LLM_DATADOG_USAGE, datadog);
             }
@@ -557,7 +560,6 @@ final class ApplicationRoutes {
                             platformMetrics,
                             usage));
             var registry = stores.find(LlmRegistry.class).orElse(null);
-            var llmSnapshot = openLlmSnapshot(stores, lifecycle);
             var callers = llmSnapshot == null
                     ? LlmCallerAccess.fromSystem(
                             auth,
