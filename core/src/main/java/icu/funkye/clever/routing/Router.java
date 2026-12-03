@@ -44,6 +44,14 @@ public final class Router {
                     new java.util.concurrent.atomic.AtomicBoolean(),
                     new java.util.concurrent.atomic.AtomicReference<>());
         }
+
+        /** Preserve the previously published constructor for callers tracking handler start. */
+        public McpHttpSelection(
+                McpHttpSnapshot snapshot,
+                McpMessageKind classification,
+                java.util.concurrent.atomic.AtomicBoolean actionStarted) {
+            this(snapshot, classification, actionStarted, new java.util.concurrent.atomic.AtomicReference<>());
+        }
     }
 
     /** A selected domain and generation, checked against that same domain throughout dispatch. */

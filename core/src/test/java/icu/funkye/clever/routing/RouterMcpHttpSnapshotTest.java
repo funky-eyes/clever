@@ -26,6 +26,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class RouterMcpHttpSnapshotTest {
     @Test
+    void existingThreeArgumentSelectionKeepsTheSuppliedStartedFlag() {
+        var started = new AtomicBoolean();
+        var selection = new Router.McpHttpSelection(null, Router.McpMessageKind.LLM, started);
+        assertThat(selection.actionStarted()).isSameAs(started);
+        started.set(true);
+        assertThat(selection.actionStarted()).isTrue();
+        assertThat(selection.mcpRequestId().get()).isNull();
+    }
+
+    @Test
     void mountedFallbackFencesPolicyAndAbortsUnsentStreamWithoutAffectingRegisteredPaths() throws Exception {
         var generation = new AtomicReference<Object>(new Object());
         var unavailable = new AtomicBoolean();
