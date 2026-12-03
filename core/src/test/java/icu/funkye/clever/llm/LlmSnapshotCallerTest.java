@@ -5,6 +5,7 @@ import icu.funkye.clever.auth.*;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.persistence.JdbcStorageBackend;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmCompositeSnapshotLoader;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.snapshot.BoundedSnapshot;
@@ -17,12 +18,123 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.*;
 
 class LlmSnapshotCallerTest {
+    @Test
+    void accountCooldownIsImmediateWhileItsDatabaseWriteWaitsInBackground() throws Exception {
+        String url = "jdbc:h2:mem:llm-limit-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        var jwt = new LocalJwtService(Optional.of("test-only-llm-snapshot-caller-key"));
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        try (var backend = new JdbcStorageBackend(config(url), cipher)) {
+            var stores = backend.stores();
+            var identities = stores.require(IdentityStore.class);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("owner", null, null, "hash", true, List.of());
+            var team = identities.createTeam("team", "", owner.id(), List.of()).id();
+            var registry = stores.require(LlmRegistry.class);
+            registry.createProvider(
+                    new LlmRegistry.Provider(
+                            "provider",
+                            LlmRegistry.PLATFORM,
+                            "provider",
+                            "https://example.invalid/v1",
+                            "openai",
+                            true,
+                            true,
+                            0),
+                    "secret");
+            var model = new LlmRegistry.Model("model", LlmRegistry.PLATFORM, "chat", "provider", "upstream", true, 0);
+            registry.createModel(model);
+            registry.grantModel(model.id(), team);
+            var granted = registry.models(team, "", 10).getFirst();
+            var accounts = stores.require(LlmProviderAccountStore.class);
+            accounts.replaceSecondary("provider", 0, 0, true, true, "second");
+            long now = Instant.now().getEpochSecond();
+            var token = new ApiTokenRecord(
+                    "caller", owner.id(), "caller", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
+            stores.require(LlmCallerStore.class).issue(token, Set.of(granted.id()));
+            var loader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
+            var snapshot = new AtomicReference<>(loader.load());
+            var auth = new AuthService(
+                    CleverConfig.fromSystem(),
+                    jwt,
+                    stores.require(ApiTokenStore.class),
+                    identities,
+                    new SessionTokenService(stores.require(SessionTokenStore.class)));
+            var blocked = (LlmProviderAccountStore) java.lang.reflect.Proxy.newProxyInstance(
+                    getClass().getClassLoader(),
+                    new Class<?>[] {LlmProviderAccountStore.class},
+                    (proxy, method, args) -> {
+                        if (method.getName().equals("limited")) {
+                            entered.countDown();
+                            if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("test timeout");
+                        }
+                        try {
+                            return method.invoke(accounts, args);
+                        } catch (java.lang.reflect.InvocationTargetException failure) {
+                            throw failure.getCause();
+                        }
+                    });
+            var durable = (JdbcLlmUsageStore) stores.require(LlmUsageStore.class);
+            try (var prices = new LlmPriceSnapshot(durable);
+                    var queue =
+                            new LlmUsageWriteQueue(icu.funkye.clever.observability.PlatformRuntimeMetrics.disabled())) {
+                var access = LlmCallerAccess.fromSystemWithSnapshot(
+                        auth,
+                        stores.require(LlmCallerStore.class),
+                        new UpstreamTargetPolicy(Set.of(), false),
+                        LlmOidcCallers.disabled(),
+                        registry,
+                        blocked,
+                        snapshot::get,
+                        new LlmAsyncUsageStore(durable, queue, prices));
+                var request = new GatewayRequest(
+                        "GET",
+                        "/v1/models",
+                        null,
+                        Map.of("authorization", List.of("Bearer " + jwt.issueApiToken(token))),
+                        new byte[0],
+                        null);
+                var caller = access.verify(request);
+                var route = access.candidates(caller, "chat").getFirst();
+                var plan = access.providerAccounts(caller, route);
+                access.accountLimited(
+                        caller,
+                        route,
+                        plan.choices().getFirst(),
+                        OpenAiApi.Failure.rejectedByProvider(429, 10_000),
+                        true);
+                try {
+                    assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
+                    assertThat(access.providerAccounts(caller, route)
+                                    .choices()
+                                    .getFirst()
+                                    .cooldownRemainingMillis())
+                            .isGreaterThan(0);
+                    assertThat(access.providerAccounts(caller, route)
+                                    .choices()
+                                    .getLast()
+                                    .cooldownRemainingMillis())
+                            .isZero();
+                } finally {
+                    release.countDown();
+                }
+            }
+            assertThat(accounts.settings("provider").accounts().getFirst().rateLimitCount())
+                    .isOne();
+        } finally {
+            release.countDown();
+        }
+    }
+
     @Test
     void warmRequestsUseSnapshotAfterPoolClosesAndRejectStaleGeneration() throws Exception {
         String url = "jdbc:h2:mem:llm-caller-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";

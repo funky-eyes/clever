@@ -31,6 +31,7 @@ public final class LlmCallerAccess {
     private final java.util.function.Supplier<DataPlaneAuthenticationSnapshot> authenticationSnapshots;
     private java.util.function.Supplier<JdbcLlmCompositeSnapshotLoader.Snapshot> llmSnapshots;
     private LlmAsyncUsageStore asyncUsage;
+    private final LlmLocalAccountCooldowns accountCooldowns = new LlmLocalAccountCooldowns();
 
     public LlmCallerAccess(AuthService auth, LlmCallerStore store, UpstreamTargetPolicy targets) {
         this(auth, store, targets, LlmOidcCallers.disabled());
@@ -354,6 +355,7 @@ public final class LlmCallerAccess {
                 : providerAccounts == null || !LlmProviderAccountStore.supports(route.adapter())
                         ? new LlmProviderAccountStore.Plan(false, List.of())
                         : providerAccounts.plan(route);
+        if (caller.snapshot() != null) plan = accountCooldowns.apply(caller.snapshot(), route, plan);
         caller.current();
         return plan;
     }
@@ -382,6 +384,7 @@ public final class LlmCallerAccess {
     }
 
     void accountLimited(
+            Caller caller,
             LlmRegistry.Route route,
             LlmProviderAccountStore.Selection account,
             OpenAiApi.Failure failure,
@@ -389,7 +392,16 @@ public final class LlmCallerAccess {
             throws SQLException {
         if (account == null) return;
         long cooldown = pooled ? Math.clamp(failure.retryAfterMs, 1_000, 300_000) : 0;
-        providerAccounts.limited(route, account, cooldown, failure.quotaExhausted ? "quota_exhausted" : "rate_limited");
+        String reason = failure.quotaExhausted ? "quota_exhausted" : "rate_limited";
+        if (caller.snapshot() != null && asyncUsage != null) {
+            accountCooldowns.limited(caller.snapshot(), route, account, cooldown);
+            var generation = caller.snapshot();
+            asyncUsage.submitAccountLimit(() -> {
+                var current = llmSnapshots.get();
+                if (current.routes().sameAccountCredential(generation.routes(), route.providerId()))
+                    providerAccounts.limited(route, account, cooldown, reason);
+            });
+        } else providerAccounts.limited(route, account, cooldown, reason);
     }
 
     void recheck(Caller caller, LlmRegistry.Route route) throws AuthenticationException {

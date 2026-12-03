@@ -214,6 +214,13 @@ public final class JdbcLlmRouteSnapshot {
         return state == null ? new LlmProviderAccountStore.Plan(false, List.of()) : state.plan(route);
     }
 
+    /** Compare credential identity without exposing its encrypted or plaintext values. */
+    public boolean sameAccountCredential(JdbcLlmRouteSnapshot previous, String provider) {
+        if (previous == null) return false;
+        var account = accounts.get(provider);
+        return account != null && account.sameCredential(previous.accounts.get(provider));
+    }
+
     /**
      * The guard must recheck authentication and this generation after endpoint validation.
      * The caller supplies an owner only when it is an enabled member in that same generation.

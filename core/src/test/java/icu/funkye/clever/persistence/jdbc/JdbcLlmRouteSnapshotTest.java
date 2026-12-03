@@ -178,6 +178,11 @@ class JdbcLlmRouteSnapshotTest {
             try (var connection = db.getConnection()) {
                 snapshot = JdbcLlmRouteSnapshot.load(connection, registry);
             }
+            try (var connection = db.getConnection()) {
+                var unchanged = JdbcLlmRouteSnapshot.load(connection, registry);
+                assertThat(unchanged.sameAccountCredential(snapshot, provider.id()))
+                        .isTrue();
+            }
             var route = snapshot.exact(caller.jti(), team, "chat").getFirst();
             var accounts = snapshot.accounts(provider.id());
             var plan = accounts.plan(route);
@@ -205,6 +210,7 @@ class JdbcLlmRouteSnapshotTest {
             try (var connection = db.getConnection()) {
                 var newer = JdbcLlmRouteSnapshot.load(connection, registry);
                 assertThat(snapshot.sameData(newer)).isFalse();
+                assertThat(newer.sameAccountCredential(snapshot, provider.id())).isFalse();
                 var next = newer.accounts(provider.id());
                 assertThat(next.credential(route, next.plan(route).choices().getLast())
                                 .secret())

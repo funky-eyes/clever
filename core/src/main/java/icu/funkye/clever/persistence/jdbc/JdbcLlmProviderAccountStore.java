@@ -421,6 +421,20 @@ public final class JdbcLlmProviderAccountStore implements LlmProviderAccountStor
                     && Objects.equals(a.secondaryLimit(), b.secondaryLimit())
                     && a.primaryTags().equals(b.primaryTags());
         }
+
+        boolean sameCredential(AccountState other) {
+            if (other == null) return false;
+            var a = snapshot;
+            var b = other.snapshot;
+            return a.id().equals(b.id())
+                    && a.team().equals(b.team())
+                    && a.version() == b.version()
+                    && a.adapter().equals(b.adapter())
+                    && a.baseUrl().equals(b.baseUrl())
+                    && a.enabled() == b.enabled()
+                    && Objects.equals(a.primarySecret(), b.primarySecret())
+                    && Objects.equals(a.secondary(), b.secondary());
+        }
     }
 
     static AccountState capture(Connection connection, LlmRegistry.Route route, SecretCipher cipher)

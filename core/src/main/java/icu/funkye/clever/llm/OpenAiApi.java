@@ -1332,7 +1332,7 @@ public final class OpenAiApi {
                 } catch (IOException | Failure failure) {
                     trace.attemptFailure(dispatchKey.attempt(), failure);
                     if (account != null && failure instanceof Failure throttle && throttle.upstreamStatus == 429) {
-                        callers.accountLimited(route, account, throttle, accountPlan.pooled());
+                        callers.accountLimited(caller, route, account, throttle, accountPlan.pooled());
                     }
                     throw failure;
                 }

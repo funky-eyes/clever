@@ -125,6 +125,10 @@ public final class LlmAsyncUsageStore implements LlmUsageStore {
         return observations.read(routes, kind, streaming, pending, prices, System.currentTimeMillis());
     }
 
+    void submitAccountLimit(LlmUsageWriteQueue.Write write) {
+        queue.submit(write);
+    }
+
     @Override
     public boolean finish(Key key, LlmStreamOutcome outcome, Counts counts, long duration, Long first) {
         return finish(key, outcome, counts, duration, first, false);
