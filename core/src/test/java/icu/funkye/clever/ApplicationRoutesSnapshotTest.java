@@ -49,6 +49,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Logger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Exercises the actual production route assembly through Netty using an instrumented JDBC driver. */
 class ApplicationRoutesSnapshotTest {
@@ -2241,6 +2242,43 @@ class ApplicationRoutesSnapshotTest {
         verifyExternalDirectProxyList("MYSQL", "mysql", true);
     }
 
+    @Test
+    void directHttpPluginFixtureRestoresAbsentAndExistingOverridesAfterFailure() throws Exception {
+        for (boolean existing : List.of(false, true)) {
+            String url = "jdbc:h2:mem:plugin-restore-" + UUID.randomUUID();
+            String pluginName = "direct-http-snapshot-test";
+            try (var anchor = DriverManager.getConnection(url, "sa", "");
+                    var ddl = anchor.createStatement()) {
+                ddl.execute(
+                        "CREATE TABLE clever_plugin_runtime_global (runtime_key VARCHAR(32) PRIMARY KEY, globally_enabled BOOLEAN NOT NULL, updated_at BIGINT NOT NULL, updated_by VARCHAR(255) NOT NULL)");
+                ddl.execute(
+                        "CREATE TABLE clever_plugin_runtime_mode (plugin_name VARCHAR(255) PRIMARY KEY, mode VARCHAR(32) NOT NULL, updated_at BIGINT NOT NULL, updated_by VARCHAR(255) NOT NULL)");
+                if (existing) {
+                    ddl.execute("INSERT INTO clever_plugin_runtime_global VALUES('global',FALSE,123,'prior-global')");
+                    ddl.execute(
+                            "INSERT INTO clever_plugin_runtime_mode VALUES('direct-http-snapshot-test','DISABLED',456,'prior-mode')");
+                }
+                var before = PluginRuntimeFixture.capture(url, "sa", "", pluginName);
+                assertThatThrownBy(() -> {
+                            try (var ignored = PluginRuntimeFixture.capture(url, "sa", "", pluginName);
+                                    var change = anchor.createStatement()) {
+                                change.execute("DELETE FROM clever_plugin_runtime_global");
+                                change.execute("DELETE FROM clever_plugin_runtime_mode");
+                                change.execute(
+                                        "INSERT INTO clever_plugin_runtime_global VALUES('global',TRUE,789,'test')");
+                                change.execute(
+                                        "INSERT INTO clever_plugin_runtime_mode VALUES('direct-http-snapshot-test','ENFORCE',987,'test')");
+                                throw new IllegalStateException("simulate assertion failure");
+                            }
+                        })
+                        .isInstanceOf(IllegalStateException.class);
+                var after = PluginRuntimeFixture.capture(url, "sa", "", pluginName);
+                assertThat(after.global).isEqualTo(before.global);
+                assertThat(after.mode).isEqualTo(before.mode);
+            }
+        }
+    }
+
     private static void verifyExternalDirectProxyList(String database, String dialect) throws Exception {
         verifyExternalDirectProxyList(database, dialect, false);
     }
@@ -2300,7 +2338,12 @@ class ApplicationRoutesSnapshotTest {
                         }
                     });
                     upstream.start();
-                    try (var lifecycle = new ApplicationLifecycle()) {
+                    var priorPluginRuntime = new AtomicReference<PluginRuntimeFixture>();
+                    try (var lifecycle = new ApplicationLifecycle();
+                            AutoCloseable restorePluginRuntime = () -> {
+                                var previous = priorPluginRuntime.get();
+                                if (previous != null) previous.close();
+                            }) {
                         var core = ApplicationComponents.openCore(
                                 lifecycle, config("jdbc:clever-probe:" + proxied, dialect, username, password));
                         var pool = icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotStoreDomain.verify(
@@ -2433,6 +2476,9 @@ class ApplicationRoutesSnapshotTest {
                         PluginPipeline testPipeline = null;
                         var plugins = originalPlugins;
                         if (httpPlugin) {
+                            // The matrix shares a database across classes; restore both original rows even on failure.
+                            priorPluginRuntime.set(
+                                    PluginRuntimeFixture.capture(targetUrl, username, password, plugin.name()));
                             originalPlugins.pluginRuntimeStore().setGloballyEnabled(true, "test");
                             originalPlugins
                                     .pluginRuntimeStore()
@@ -4133,6 +4179,100 @@ class ApplicationRoutesSnapshotTest {
             resumeUpstream.countDown();
             upstream.stop(0);
             DriverManager.deregisterDriver(driver);
+        }
+    }
+
+    private static final class PluginRuntimeFixture implements AutoCloseable {
+        private record Global(boolean enabled, long updatedAt, String updatedBy) {}
+
+        private record Mode(String name, String mode, long updatedAt, String updatedBy) {}
+
+        private final String url;
+        private final String user;
+        private final String password;
+        private final String pluginName;
+        private final Global global;
+        private final Mode mode;
+
+        private PluginRuntimeFixture(
+                String url, String user, String password, String pluginName, Global global, Mode mode) {
+            this.url = url;
+            this.user = user;
+            this.password = password;
+            this.pluginName = pluginName;
+            this.global = global;
+            this.mode = mode;
+        }
+
+        static PluginRuntimeFixture capture(String url, String user, String password, String pluginName)
+                throws SQLException {
+            try (var connection = DriverManager.getConnection(url, user, password)) {
+                Global global = null;
+                try (var statement = connection.prepareStatement(
+                        "SELECT globally_enabled,updated_at,updated_by FROM clever_plugin_runtime_global WHERE runtime_key=?")) {
+                    statement.setString(1, "global");
+                    try (var rows = statement.executeQuery()) {
+                        if (rows.next()) global = new Global(rows.getBoolean(1), rows.getLong(2), rows.getString(3));
+                    }
+                }
+                Mode mode = null;
+                try (var statement = connection.prepareStatement(
+                        "SELECT plugin_name,mode,updated_at,updated_by FROM clever_plugin_runtime_mode WHERE plugin_name=?")) {
+                    statement.setString(1, pluginName);
+                    try (var rows = statement.executeQuery()) {
+                        if (rows.next())
+                            mode = new Mode(rows.getString(1), rows.getString(2), rows.getLong(3), rows.getString(4));
+                    }
+                }
+                return new PluginRuntimeFixture(url, user, password, pluginName, global, mode);
+            }
+        }
+
+        @Override
+        public void close() throws SQLException {
+            // Use the unproxied disposable database so cleanup still works if the test fails mid-disconnect.
+            try (var connection = DriverManager.getConnection(url, user, password)) {
+                connection.setAutoCommit(false);
+                try {
+                    try (var delete = connection.prepareStatement(
+                            "DELETE FROM clever_plugin_runtime_global WHERE runtime_key=?")) {
+                        delete.setString(1, "global");
+                        delete.executeUpdate();
+                    }
+                    if (global != null) {
+                        try (var insert = connection.prepareStatement(
+                                "INSERT INTO clever_plugin_runtime_global(runtime_key,globally_enabled,updated_at,updated_by) VALUES(?,?,?,?)")) {
+                            insert.setString(1, "global");
+                            insert.setBoolean(2, global.enabled());
+                            insert.setLong(3, global.updatedAt());
+                            insert.setString(4, global.updatedBy());
+                            insert.executeUpdate();
+                        }
+                    }
+                    try (var delete =
+                            connection.prepareStatement("DELETE FROM clever_plugin_runtime_mode WHERE plugin_name=?")) {
+                        delete.setString(1, pluginName);
+                        delete.executeUpdate();
+                    }
+                    if (mode != null) {
+                        try (var insert = connection.prepareStatement(
+                                "INSERT INTO clever_plugin_runtime_mode(plugin_name,mode,updated_at,updated_by) VALUES(?,?,?,?)")) {
+                            insert.setString(1, mode.name());
+                            insert.setString(2, mode.mode());
+                            insert.setLong(3, mode.updatedAt());
+                            insert.setString(4, mode.updatedBy());
+                            insert.executeUpdate();
+                        }
+                    }
+                    connection.commit();
+                } catch (SQLException failure) {
+                    connection.rollback();
+                    throw failure;
+                }
+            }
+            var restored = capture(url, user, password, pluginName);
+            if (!java.util.Objects.equals(global, restored.global) || !java.util.Objects.equals(mode, restored.mode))
+                throw new SQLException("Plugin runtime fixture did not restore its original state");
         }
     }
 
