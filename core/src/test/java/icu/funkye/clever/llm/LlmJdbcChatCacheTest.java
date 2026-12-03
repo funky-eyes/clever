@@ -57,6 +57,20 @@ class LlmJdbcChatCacheTest {
         assertThat(cache.put(FIRST, "reply".getBytes(), 60, null)).isFalse();
         assertThat(org.assertj.core.api.Assertions.catchThrowable(cache::purgeExpired))
                 .isInstanceOf(SQLException.class);
+        var postgres = new LlmJdbcChatCache(db, false);
+        var query = new LlmSemanticChatCache.Query(
+                new LlmSemanticChatCache.Namespace(
+                        FIRST, "model", 1, "provider", 1, "openai", "https://example.test", "embed"),
+                "hello");
+        var vector = LlmSemanticChatCache.vector(GatewayResponse.json(
+                200, "{\"object\":\"list\",\"data\":[{\"object\":\"embedding\",\"index\":0,\"embedding\":[1,0]}]}"));
+        assertThat(postgres.read(FIRST, 256)).isNull();
+        assertThat(postgres.put(FIRST, "reply".getBytes(), 60, new LlmSemanticProbe.Result(query, vector)))
+                .isFalse();
+        assertThat(postgres.find(query, vector, 0.99)).isNull();
+        var match = new LlmJdbcChatCache.Match(FIRST, "generation");
+        assertThat(postgres.read(match, 256)).isNull();
+        postgres.promote(match, SECOND, new LlmJdbcChatCache.Snapshot("reply".getBytes(), "generation", 100));
     }
 
     private static HikariDataSource database() {
