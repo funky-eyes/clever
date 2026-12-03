@@ -178,9 +178,19 @@ final class Http1WebSocketUpgrade extends SimpleChannelInboundHandler<FullHttpRe
             throws Exception {
         GatewayResponse rejection = guard.validate(original, scheme);
         if (rejection != null) return WebSocketEndpoint.OpenResult.reject(rejection);
+        return router.withLlmHttpSnapshot(
+                original,
+                () -> openValidated(original, bridge, offer),
+                Http1WebSocketUpgrade::abandon,
+                started -> WebSocketEndpoint.OpenResult.reject(
+                        started ? Router.llmOutcomeUnknown() : Router.mcpSnapshotUnavailable()));
+    }
+
+    private WebSocketEndpoint.OpenResult openValidated(
+            GatewayRequest original, WebSocketBridge bridge, HandshakeOffer offer) throws Exception {
         GatewayRequest request = router.beforeHttp(original);
         if (request != original) {
-            rejection = guard.validate(request, scheme);
+            GatewayResponse rejection = guard.validate(request, scheme);
             if (rejection != null) return WebSocketEndpoint.OpenResult.reject(rejection);
             // The validated wire target, framing and method define the transport session.
             if (!original.path().equals(request.path())
@@ -198,6 +208,8 @@ final class Http1WebSocketUpgrade extends SimpleChannelInboundHandler<FullHttpRe
             headers.put(HttpHeaderNames.AUTHORIZATION.toString(), List.of("Bearer " + offer.credential()));
         }
         if (offer.beta()) headers.put(BETA_HEADER, List.of(BETA_VALUE));
+        // Fun-ASR defers upstream dispatch until run-task after the handshake.
+        if (!FUN_ASR_PATH.equals(original.path())) Router.markLlmHandlerStarted();
         return endpoint.open(request.withHeaders(headers), bridge);
     }
 

@@ -29,6 +29,18 @@ class HeldProvider(Provider):
         super().do_POST()
 
 
+def assert_policy_changed(error):
+    assert error.status_code == 409 and error.code == "policy_changed", error
+    body = error.response.json()
+    assert body == {"error": {"code": "policy_changed", "outcome": "unknown", "retryable": False}}, body
+    assert body["error"]["retryable"] is False
+    assert error.response.headers.get("x-should-retry") == "false"
+    assert error.response.headers.get("content-type") == "application/json; charset=utf-8"
+    assert "no-store" in {
+        value.strip().lower() for value in error.response.headers.get("cache-control", "").split(",")
+    }
+
+
 def verify(jar, engine, container):
     prefix = "POSTGRES" if engine == "postgresql" else "MYSQL"
     settings = {
@@ -131,8 +143,9 @@ def verify(jar, engine, container):
         assert not pending, f"{engine}: deferred settlements did not recover"
 
         # Force revocation after the provider has received a request but before its reply.
-        # Once the snapshot observes revocation, the already-sent request may return 401;
-        # a new request must be rejected without dispatch.
+        # Once revocation is observed, an already-sent request is either rejected as 401
+        # or reported as a non-retryable unknown outcome if its HTTP policy changed.
+        # A new request must be rejected without dispatch.
         before = len(upstream.calls)
         upstream.hold.set()
         with ThreadPoolExecutor(max_workers=1) as executor:
@@ -157,7 +170,10 @@ def verify(jar, engine, container):
             try:
                 inflight.result(timeout=10)
             except APIStatusError as error:
-                assert (error.status_code, error.code) == (401, "invalid_api_key")
+                if error.status_code == 409:
+                    assert_policy_changed(error)
+                else:
+                    assert (error.status_code, error.code) == (401, "invalid_api_key")
             else:
                 raise AssertionError(f"{engine}: response after observed revocation was accepted")
         assert len(upstream.calls) == before + 1, f"{engine}: held request dispatch count changed"

@@ -32,6 +32,8 @@ class PluginPipelineHttpTest {
                 h.put("authorization", "Bearer forged");
                 h.put("cookie", "forged=1");
                 h.put("x-api-key", "forged");
+                h.put("X-Goog-Api-Key", "forged");
+                h.put("SEC-WebSocket-Protocol", "openai-insecure-api-key.forged");
                 h.put("x-vault-secret", "forged");
                 return PluginDecision.allow(h);
             }
@@ -44,6 +46,10 @@ class PluginPipelineHttpTest {
                     List.of("sid=client"),
                     "x-api-key",
                     List.of("client-key"),
+                    "X-Goog-Api-Key",
+                    List.of("gemini-one", "gemini-two"),
+                    "Sec-WebSocket-Protocol",
+                    List.of("realtime", "openai-insecure-api-key.client"),
                     "x-vault-secret",
                     List.of("vault"),
                     "x-drop",
@@ -56,8 +62,25 @@ class PluginPipelineHttpTest {
             assertThat(out.header("authorization")).isEqualTo("Bearer client");
             assertThat(out.header("cookie")).isEqualTo("sid=client");
             assertThat(out.header("x-api-key")).isEqualTo("client-key");
+            assertThat(out.headerValues("x-goog-api-key")).containsExactly("gemini-one", "gemini-two");
+            assertThat(out.headerValues("sec-websocket-protocol"))
+                    .containsExactly("realtime", "openai-insecure-api-key.client");
             assertThat(out.header("x-vault-secret")).isEqualTo("vault");
+            GatewayRequest absent = p.beforeHttp(request(Map.of("x-keep", List.of("client"))));
+            assertThat(absent.header("x-goog-api-key")).isNull();
+            assertThat(absent.header("sec-websocket-protocol")).isNull();
         }
+    }
+
+    @Test
+    void externalHttpHooksNeverReceiveGeminiOrWebSocketCredentials() {
+        var headers = tools.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+        headers.put("X-Goog-API-Key", "gemini-secret");
+        headers.put("SEC-WebSocket-Protocol", "openai-insecure-api-key.secret");
+        headers.put("x-ordinary", "visible");
+        var safe = PluginPipeline.safeExternalRequestHeaders(headers);
+        assertThat(safe.toString()).doesNotContain("gemini-secret", "openai-insecure-api-key", "secret");
+        assertThat(safe.get("x-ordinary").asText()).isEqualTo("visible");
     }
 
     @Test

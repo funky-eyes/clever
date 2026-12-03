@@ -26,6 +26,115 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class RouterMcpHttpSnapshotTest {
     @Test
+    void mountedFallbackFencesPolicyAndAbortsUnsentStreamWithoutAffectingRegisteredPaths() throws Exception {
+        var generation = new AtomicReference<Object>(new Object());
+        var unavailable = new AtomicBoolean();
+        var aborted = new AtomicInteger();
+        var calls = new AtomicInteger();
+        var plugin = new CleverPlugin() {
+            public String name() {
+                return "llm-mount";
+            }
+
+            public Set<PluginHook> hooks() {
+                return Set.of(PluginHook.HTTP_PRE_REQUEST);
+            }
+
+            public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
+                return PluginDecision.allow(context.headers());
+            }
+        };
+        try (var plugins = new PluginPipeline(
+                new PluginRegistry(false, List.of(plugin)), new PluginExecutionSettings(Duration.ofSeconds(1)))) {
+            var router = new Router(PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), plugins);
+            router.configureLlmHttpSnapshot((request, rejected) -> {
+                if (unavailable.get()) throw new SnapshotUnavailableException();
+                return new Router.McpHttpSelection(
+                        new Router.McpHttpSnapshot(generation.get(), generation::get), Router.McpMessageKind.LLM);
+            });
+            router.get("/v1/plugins", request -> GatewayResponse.json(200, "{}"));
+            router.fallback(request -> {
+                calls.incrementAndGet();
+                generation.set(new Object());
+                return GatewayResponse.stream(
+                        200,
+                        Map.of("x-provider-secret", "private"),
+                        output -> output.write("data: secret\n\n".getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                        aborted::incrementAndGet);
+            });
+            try (var netty = new NettyHttp1TestServer(router)) {
+                var result = netty.get("/mounted/provider", null);
+                assertThat(result.statusCode()).isEqualTo(409);
+                assertThat(result.body()).contains("\"outcome\":\"unknown\"", "\"retryable\":false");
+                assertThat(result.headers().firstValue("x-provider-secret")).isEmpty();
+                assertThat(result.headers().firstValue("x-should-retry")).contains("false");
+                assertThat(calls).hasValue(1);
+                assertThat(aborted).hasValue(1);
+                unavailable.set(true);
+                assertThat(netty.get("/unknown", null).statusCode()).isEqualTo(503);
+                assertThat(netty.get("/v1/plugins", null).statusCode()).isEqualTo(200);
+                assertThat(calls).hasValue(1);
+            }
+        }
+    }
+
+    @Test
+    void llmHttpHooksRespectDatabaseEnablementAndDoNotRepeatOnGenerationChange() throws Exception {
+        var pre = new AtomicInteger();
+        var post = new AtomicInteger();
+        var calls = new AtomicInteger();
+        var generation = new AtomicReference<Object>(new Object());
+        var change = new AtomicBoolean();
+        var plugin = new CleverPlugin() {
+            public String name() {
+                return "llm-http-test";
+            }
+
+            public Set<PluginHook> hooks() {
+                return Set.of(PluginHook.HTTP_PRE_REQUEST, PluginHook.HTTP_POST_REQUEST);
+            }
+
+            public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
+                pre.incrementAndGet();
+                if (change.get()) generation.set(new Object());
+                return PluginDecision.allow(context.headers());
+            }
+
+            public PluginDecision onHttpPostRequest(HttpPostRequestContext context) {
+                post.incrementAndGet();
+                return PluginDecision.allow(context.responseHeaders());
+            }
+        };
+        try (var plugins = new PluginPipeline(
+                new PluginRegistry(false, List.of(plugin)), new PluginExecutionSettings(Duration.ofSeconds(1)))) {
+            var router = new Router(PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), plugins);
+            var enabled = new icu.funkye.clever.plugins.PluginRuntimeStore.Snapshot(true, Map.of(), 1);
+            router.configureLlmHttpSnapshot((request, rejected) -> new Router.McpHttpSelection(
+                    new Router.McpHttpSnapshot(generation.get(), generation::get, enabled), Router.McpMessageKind.LLM));
+            router.get("/v1/models", request -> {
+                calls.incrementAndGet();
+                return GatewayResponse.json(200, "{}");
+            });
+            try (var netty = new NettyHttp1TestServer(router)) {
+                assertThat(netty.get("/v1/models", null).statusCode()).isEqualTo(200);
+                assertThat(pre).hasValue(1);
+                assertThat(post).hasValue(1);
+                assertThat(calls).hasValue(1);
+                var rejected = netty.get("/v1/models", null, Map.of("Origin", List.of("null")));
+                assertThat(rejected.statusCode()).isEqualTo(403);
+                assertThat(rejected.body()).contains("origin_not_allowed");
+                assertThat(pre).hasValue(1);
+                assertThat(post).hasValue(2);
+                change.set(true);
+                assertThat(netty.get("/v1/models", null).statusCode()).isEqualTo(503);
+                assertThat(pre).hasValue(2);
+                assertThat(post).hasValue(2);
+                assertThat(calls).hasValue(1);
+            }
+        }
+    }
+
+    @Test
     void realHttpPreservesRejectionAndFailsClosedAcrossDomainOrGenerationChanges() throws Exception {
         var pre = new AtomicInteger();
         var post = new AtomicInteger();

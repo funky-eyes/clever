@@ -6,6 +6,7 @@ import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmSpendStore;
 import icu.funkye.clever.llm.LlmUsageStore;
 import icu.funkye.clever.persistence.StoreRegistry;
+import icu.funkye.clever.plugins.PluginRuntimeStore;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 
 import javax.sql.DataSource;
@@ -19,7 +20,8 @@ public final class JdbcLlmCompositeSnapshotLoader {
             JdbcLlmRouteSnapshot routes,
             Map<JdbcLlmUsageStore.PriceKey, LlmSpendStore.Pricing> prices,
             JdbcLlmQuotaSnapshot quotas,
-            JdbcLlmBudgetSnapshot budgets) {
+            JdbcLlmBudgetSnapshot budgets,
+            PluginRuntimeStore.Snapshot pluginRuntime) {
         public Snapshot {
             prices = Map.copyOf(prices);
         }
@@ -45,17 +47,20 @@ public final class JdbcLlmCompositeSnapshotLoader {
                     && routes.sameData(other.routes)
                     && prices.equals(other.prices)
                     && quotas.sameConfiguration(other.quotas)
-                    && budgets.sameConfiguration(other.budgets);
+                    && budgets.sameConfiguration(other.budgets)
+                    && java.util.Objects.equals(pluginRuntime, other.pluginRuntime);
         }
     }
 
     private final DataSource primary;
     private final JdbcAuthenticationSnapshotLoader authentication;
     private final JdbcLlmRegistry registry;
+    private final boolean pluginRuntime;
 
-    private JdbcLlmCompositeSnapshotLoader(DataSource primary, JdbcLlmRegistry registry) {
+    private JdbcLlmCompositeSnapshotLoader(DataSource primary, JdbcLlmRegistry registry, boolean pluginRuntime) {
         this.primary = primary;
         this.registry = registry;
+        this.pluginRuntime = pluginRuntime;
         this.authentication = new JdbcAuthenticationSnapshotLoader(primary);
     }
 
@@ -73,7 +78,9 @@ public final class JdbcLlmCompositeSnapshotLoader {
                 || !usage.usesDataSource(primary)) {
             throw new IllegalStateException("LLM snapshot stores must share the verified JDBC transaction domain");
         }
-        return new JdbcLlmCompositeSnapshotLoader(primary, registry);
+        var runtime = stores.find(PluginRuntimeStore.class).orElse(null);
+        boolean pluginRuntime = runtime instanceof JdbcPluginRuntimeStore jdbc && jdbc.usesDataSource(primary);
+        return new JdbcLlmCompositeSnapshotLoader(primary, registry, pluginRuntime);
     }
 
     public Snapshot load() throws Exception {
@@ -93,7 +100,8 @@ public final class JdbcLlmCompositeSnapshotLoader {
                         JdbcLlmRouteSnapshot.load(connection, registry),
                         JdbcLlmUsageStore.loadPrices(connection),
                         JdbcLlmQuotaSnapshot.load(connection),
-                        JdbcLlmBudgetSnapshot.load(connection));
+                        JdbcLlmBudgetSnapshot.load(connection),
+                        pluginRuntime ? JdbcPluginRuntimeStore.snapshot(connection) : null);
                 connection.commit();
                 return result;
             } catch (Exception | Error failure) {
