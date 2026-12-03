@@ -102,13 +102,14 @@ final class LlmPassthrough {
                 request.query(),
                 mount == null ? java.util.List.of() : mount.match().queryParameters());
         var observation = new LlmRoutingSignal.Attempt(
-                LlmRoutingSignal.Kind.PASSTHROUGH,
-                route.providerVersion(),
-                timeout.toMillis() + 1000,
-                null,
-                false,
-                callers.snapshotPricing(caller, route),
-                callers.hasLlmSnapshot(caller));
+                        LlmRoutingSignal.Kind.PASSTHROUGH,
+                        route.providerVersion(),
+                        timeout.toMillis() + 1000,
+                        null,
+                        false,
+                        callers.snapshotPricing(caller, route),
+                        callers.hasLlmSnapshot(caller))
+                .withQuotas(callers.snapshotQuotas(caller));
         return LlmUsageAttempt.withRoute(
                 observation,
                 telemetry,

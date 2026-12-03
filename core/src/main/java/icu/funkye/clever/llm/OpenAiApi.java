@@ -1307,15 +1307,16 @@ public final class OpenAiApi {
                 try {
                     long lease = adapter.remaining(deadline).toMillis() + 1_000;
                     var observation = new LlmRoutingSignal.Attempt(
-                            kind,
-                            route.providerVersion(),
-                            lease,
-                            priceVersion,
-                            fallback,
-                            costRanked
-                                    ? signals.get(route.providerId()).price()
-                                    : callers.snapshotPricing(caller, route),
-                            costRanked || callers.hasLlmSnapshot(caller));
+                                    kind,
+                                    route.providerVersion(),
+                                    lease,
+                                    priceVersion,
+                                    fallback,
+                                    costRanked
+                                            ? signals.get(route.providerId()).price()
+                                            : callers.snapshotPricing(caller, route),
+                                    costRanked || callers.hasLlmSnapshot(caller))
+                            .withQuotas(callers.snapshotQuotas(caller));
                     var budget = route.timeouts().budget(deadline, streaming);
                     var requestDispatch = send.bind(payload, dispatchKey);
                     return LlmRateLimitHeaders.capture(
@@ -1723,13 +1724,14 @@ public final class OpenAiApi {
         if (abort.isAborted()) throw new IOException("Request aborted");
         long leaseMillis = adapter.remaining(deadline).toMillis() + 1_000;
         var observation = new LlmRoutingSignal.Attempt(
-                LlmRoutingSignal.Kind.CHAT,
-                route.providerVersion(),
-                leaseMillis,
-                null,
-                false,
-                callers.snapshotPricing(caller, route),
-                callers.hasLlmSnapshot(caller));
+                        LlmRoutingSignal.Kind.CHAT,
+                        route.providerVersion(),
+                        leaseMillis,
+                        null,
+                        false,
+                        callers.snapshotPricing(caller, route),
+                        callers.hasLlmSnapshot(caller))
+                .withQuotas(callers.snapshotQuotas(caller));
         LlmHealthAttempt health = null;
         if (route.health() != null) {
             var store = callers.healthStore();

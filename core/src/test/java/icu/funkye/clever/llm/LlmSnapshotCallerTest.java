@@ -55,6 +55,13 @@ class LlmSnapshotCallerTest {
             registry.createModel(model);
             registry.grantModel(model.id(), team);
             var granted = registry.models(team, "", 10).getFirst();
+            stores.require(LlmQuotaStore.class)
+                    .replace(
+                            team,
+                            LlmQuotaStore.Scope.MODEL,
+                            granted.id(),
+                            0,
+                            new LlmQuotaStore.Limits(1L, null, null, null));
             var accounts = stores.require(LlmProviderAccountStore.class);
             accounts.replaceSecondary("provider", 0, 0, true, true, "second");
             long now = Instant.now().getEpochSecond();
@@ -87,6 +94,7 @@ class LlmSnapshotCallerTest {
             try (var prices = new LlmPriceSnapshot(durable);
                     var queue =
                             new LlmUsageWriteQueue(icu.funkye.clever.observability.PlatformRuntimeMetrics.disabled())) {
+                var async = new LlmAsyncUsageStore(durable, queue, prices);
                 var access = LlmCallerAccess.fromSystemWithSnapshot(
                         auth,
                         stores.require(LlmCallerStore.class),
@@ -95,7 +103,7 @@ class LlmSnapshotCallerTest {
                         registry,
                         blocked,
                         snapshot::get,
-                        new LlmAsyncUsageStore(durable, queue, prices));
+                        async);
                 var request = new GatewayRequest(
                         "GET",
                         "/v1/models",
@@ -127,6 +135,32 @@ class LlmSnapshotCallerTest {
                 } finally {
                     release.countDown();
                 }
+                var attempt = new LlmRoutingSignal.Attempt(
+                                LlmRoutingSignal.Kind.CHAT, route.providerVersion(), 1000, null, false)
+                        .withQuotas(access.snapshotQuotas(caller));
+                var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+                long startedMillis = System.currentTimeMillis();
+                assertThat(async.beginRoutedAdmission(
+                                        key, token.jti(), granted, false, startedMillis, 1000, false, attempt, null)
+                                .admitted())
+                        .isTrue();
+                async.finish(
+                        key,
+                        icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.SUCCESS,
+                        new LlmUsageStore.Counts(1, 1, null, 2),
+                        10,
+                        null);
+                assertThatThrownBy(() -> async.beginRoutedAdmission(
+                                new LlmUsageStore.Key(UUID.randomUUID().toString(), 1),
+                                token.jti(),
+                                granted,
+                                false,
+                                startedMillis,
+                                1000,
+                                false,
+                                attempt,
+                                null))
+                        .isInstanceOf(LlmQuotaStore.Exceeded.class);
             }
             assertThat(accounts.settings("provider").accounts().getFirst().rateLimitCount())
                     .isOne();

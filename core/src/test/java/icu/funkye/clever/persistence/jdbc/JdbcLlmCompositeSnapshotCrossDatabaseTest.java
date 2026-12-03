@@ -7,6 +7,7 @@ import icu.funkye.clever.auth.IdentityStore;
 import icu.funkye.clever.auth.LocalJwtService.TokenClaims;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.llm.LlmCallerStore;
+import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.persistence.JdbcStorageBackend;
 import icu.funkye.clever.security.SecretCipher;
@@ -71,6 +72,9 @@ class JdbcLlmCompositeSnapshotCrossDatabaseTest {
                     now + 3600,
                     null);
             stores.require(LlmCallerStore.class).issue(token, Set.of(modelId));
+            stores.require(LlmQuotaStore.class)
+                    .replace(
+                            team, LlmQuotaStore.Scope.MODEL, modelId, 0, new LlmQuotaStore.Limits(3L, 2L, 100L, 1000L));
             var claims = new TokenClaims(
                     owner.id(), token.jti(), "api", token.permissions(), token.teams(), true, false, now, now + 3600);
             var firstLoader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
@@ -82,6 +86,13 @@ class JdbcLlmCompositeSnapshotCrossDatabaseTest {
             assertThat(firstGeneration.routes().resolve(token.jti(), team, "chat"))
                     .hasSize(1);
             assertThat(firstGeneration.sameData(secondGeneration)).isTrue();
+            assertThat(firstGeneration
+                            .quotas()
+                            .limits()
+                            .get(new JdbcLlmQuotaSnapshot.Key(team, LlmQuotaStore.Scope.MODEL, modelId))
+                            .limits()
+                            .rpm())
+                    .isEqualTo(3L);
 
             second.stores().require(LlmRegistry.class).updateProvider(provider, true, "rotated-secret");
             var refreshed = secondLoader.load();

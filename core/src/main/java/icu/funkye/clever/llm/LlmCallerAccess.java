@@ -310,6 +310,12 @@ public final class LlmCallerAccess {
         return caller.snapshot() != null;
     }
 
+    icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot snapshotQuotas(Caller caller)
+            throws AuthenticationException {
+        caller.current();
+        return caller.snapshot() == null ? null : caller.snapshot().quotas();
+    }
+
     LlmSpendStore.Pricing snapshotPricing(Caller caller, LlmRegistry.Route route) throws AuthenticationException {
         caller.current();
         return caller.snapshot() == null

@@ -293,13 +293,14 @@ final class LlmSemanticProbe {
             throws Exception {
         var lease = adapter.remaining(deadline).toMillis() + 1_000;
         var observation = new LlmRoutingSignal.Attempt(
-                kind,
-                route.providerVersion(),
-                lease,
-                null,
-                false,
-                callers.snapshotPricing(caller, route),
-                callers.hasLlmSnapshot(caller));
+                        kind,
+                        route.providerVersion(),
+                        lease,
+                        null,
+                        false,
+                        callers.snapshotPricing(caller, route),
+                        callers.hasLlmSnapshot(caller))
+                .withQuotas(callers.snapshotQuotas(caller));
         LlmHealthAttempt health = null;
         if (route.health() != null) {
             var healthStore = callers.healthStore();

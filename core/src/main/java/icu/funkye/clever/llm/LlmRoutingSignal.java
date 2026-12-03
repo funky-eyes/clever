@@ -29,7 +29,24 @@ public record LlmRoutingSignal(LlmSpendStore.Pricing price, Double latencyNanos,
             Long priceVersion,
             Boolean fallback,
             LlmSpendStore.Pricing selectedPrice,
-            boolean priceCaptured) {
+            boolean priceCaptured,
+            icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot quotas) {
+        public Attempt(
+                Kind kind,
+                long providerVersion,
+                long leaseMillis,
+                Long priceVersion,
+                Boolean fallback,
+                LlmSpendStore.Pricing selectedPrice,
+                boolean priceCaptured) {
+            this(kind, providerVersion, leaseMillis, priceVersion, fallback, selectedPrice, priceCaptured, null);
+        }
+
+        public Attempt withQuotas(icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot quotas) {
+            return new Attempt(
+                    kind, providerVersion, leaseMillis, priceVersion, fallback, selectedPrice, priceCaptured, quotas);
+        }
+
         public Attempt(
                 Kind kind,
                 long providerVersion,
@@ -37,15 +54,15 @@ public record LlmRoutingSignal(LlmSpendStore.Pricing price, Double latencyNanos,
                 Long priceVersion,
                 Boolean fallback,
                 LlmSpendStore.Pricing selectedPrice) {
-            this(kind, providerVersion, leaseMillis, priceVersion, fallback, selectedPrice, true);
+            this(kind, providerVersion, leaseMillis, priceVersion, fallback, selectedPrice, true, null);
         }
 
         public Attempt(Kind kind, long providerVersion, long leaseMillis, Long priceVersion, Boolean fallback) {
-            this(kind, providerVersion, leaseMillis, priceVersion, fallback, null, false);
+            this(kind, providerVersion, leaseMillis, priceVersion, fallback, null, false, null);
         }
 
         public Attempt(Kind kind, long providerVersion, long leaseMillis, Long priceVersion) {
-            this(kind, providerVersion, leaseMillis, priceVersion, null, null, false);
+            this(kind, providerVersion, leaseMillis, priceVersion, null, null, false, null);
         }
     }
 }

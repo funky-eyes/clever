@@ -29,6 +29,7 @@ public final class LlmAsyncUsageStore implements LlmUsageStore {
     private final Semaphore inFlight = new Semaphore(8192);
     private final ConcurrentHashMap<Key, Started> started = new ConcurrentHashMap<>();
     private final LlmLocalRoutingSignals observations = new LlmLocalRoutingSignals();
+    private final LlmLocalQuotaAdmission quotas = new LlmLocalQuotaAdmission();
 
     public LlmAsyncUsageStore(JdbcLlmUsageStore durable, LlmUsageWriteQueue queue, LlmPriceSnapshot prices) {
         this.durable = durable;
@@ -65,6 +66,17 @@ public final class LlmAsyncUsageStore implements LlmUsageStore {
             boolean countOnly,
             LlmRoutingSignal.Attempt route,
             String account) {
+        Admission admission = route == null || route.quotas() == null
+                ? Admission.ADMITTED
+                : quotas.begin(
+                        route.quotas(),
+                        key,
+                        credential,
+                        model,
+                        start,
+                        leaseMillis,
+                        !countOnly && route.kind() != LlmRoutingSignal.Kind.FUN_ASR);
+        if (!admission.admitted()) return admission;
         boolean accepted = remember(
                 key,
                 new Started(
@@ -79,7 +91,7 @@ public final class LlmAsyncUsageStore implements LlmUsageStore {
                         countOnly
                                 ? null
                                 : route != null && route.priceCaptured() ? route.selectedPrice() : prices.get(model)));
-        return accepted ? Admission.ADMITTED : Admission.DUPLICATE;
+        return accepted ? admission : Admission.DUPLICATE;
     }
 
     private boolean remember(Key key, Started value) {
@@ -156,6 +168,7 @@ public final class LlmAsyncUsageStore implements LlmUsageStore {
             boolean refundable,
             boolean audio) {
         var event = started.remove(key);
+        quotas.finish(key, counts);
         if (event == null) return true;
         inFlight.release();
         observations.completed(
