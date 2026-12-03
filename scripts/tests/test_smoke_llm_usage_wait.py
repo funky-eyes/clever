@@ -1,9 +1,12 @@
 """Exercise the read-only settlement barrier used by SDK smoke tests."""
 
 import importlib.util
+import json
 import sys
+import threading
 import types
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -81,6 +84,76 @@ class AttemptSettlementWaitTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 smoke.wait_attempt_diagnostics("peer", "session", ROOT, "invalid", 1)
         reader.assert_not_called()
+
+
+class CallerSnapshotWaitTest(unittest.TestCase):
+    policy_change = (409, {"error": {"code": "policy_changed", "outcome": "unknown", "retryable": False}},
+                     {"x-should-retry": "false"})
+
+    def test_only_read_only_discovery_is_repeated_after_exact_policy_change(self):
+        reader = Mock(side_effect=[self.policy_change, (200, {"data": [{"id": "chat"}]}, {})])
+        with patch.object(smoke, "api", reader), patch.object(smoke, "time", Clock()):
+            smoke.wait_caller_snapshots(("peer",), "credential", ("chat",))
+        self.assertEqual(reader.call_count, 2)
+        self.assertTrue(all(call.args == ("peer", "GET", "/v1/models")
+                            and call.kwargs == {"bearer": "credential", "include_headers": True}
+                            for call in reader.call_args_list))
+
+    def test_revocation_wait_repeats_only_the_same_read_only_discovery(self):
+        reader = Mock(side_effect=[self.policy_change, (401, {"detail": "unauthorized"}, {})])
+        with patch.object(smoke, "api", reader), patch.object(smoke, "time", Clock()):
+            smoke.wait_caller_revoked("peer", "credential")
+        self.assertEqual(reader.call_count, 2)
+        self.assertTrue(all(call.args == ("peer", "GET", "/v1/models") for call in reader.call_args_list))
+
+    def test_other_conflicts_and_missing_retry_header_fail(self):
+        for response in ((409, self.policy_change[1], {}),
+                         (409, self.policy_change[1], {"x-should-retry": "true"}),
+                         (400, self.policy_change[1], {"x-should-retry": "false"}),
+                         (409, {"error": {"code": "other"}}, {"x-should-retry": "false"}),
+                         (409, {"error": {"code": "policy_changed", "outcome": "unknown", "retryable": True}},
+                          {"x-should-retry": "false"})):
+            with self.subTest(response=response), patch.object(smoke, "api", return_value=response) as reader, \
+                    patch.object(smoke, "time", Clock()):
+                with self.assertRaises(AssertionError):
+                    smoke.wait_caller_snapshots(("peer",), "credential")
+                reader.assert_called_once()
+
+    def test_repeated_policy_changes_remain_bounded(self):
+        with patch.object(smoke, "api", return_value=self.policy_change), patch.object(smoke, "time", Clock()):
+            with self.assertRaises(AssertionError):
+                smoke.wait_caller_snapshots(("peer",), "credential")
+
+    def test_real_http_models_probe_handles_header_and_never_writes(self):
+        calls = []
+
+        class Probe(BaseHTTPRequestHandler):
+            def do_GET(self):
+                calls.append((self.command, self.path))
+                result = self_policy[1] if len(calls) == 1 else {"data": [{"id": "chat"}]}
+                payload = json.dumps(result).encode()
+                self.send_response(409 if len(calls) == 1 else 200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                if len(calls) == 1:
+                    self.send_header("X-Should-Retry", "false")
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *args):
+                pass
+
+        self_policy = self.policy_change
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Probe)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            smoke.wait_caller_snapshots((f"http://127.0.0.1:{server.server_port}",), "credential", ("chat",))
+            self.assertEqual(calls, [("GET", "/v1/models"), ("GET", "/v1/models")])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
 
 
 if __name__ == "__main__":
