@@ -156,11 +156,18 @@ def verify(jar, engine, container):
                 assert status == 204
                 deadline = time.monotonic() + 10
                 while True:
-                    status, result = api(base, "GET", "/v1/models", bearer=token["access_token"])
-                    if status == 401:
-                        assert result["error"]["code"] == "invalid_api_key"
-                        break
-                    assert status in (200, 503), (status, result)
+                    try:
+                        client.models.list()
+                    except APIStatusError as error:
+                        if error.status_code == 401:
+                            assert error.code == "invalid_api_key"
+                            break
+                        if error.status_code == 409:
+                            assert_policy_changed(error)
+                        else:
+                            assert error.status_code == 503, (error.status_code, error.code)
+                    # HeldProvider records the chat only after its response is released.
+                    assert len(upstream.calls) == before, f"{engine}: model lookup dispatched upstream"
                     if time.monotonic() >= deadline:
                         raise AssertionError(f"{engine}: revoked caller remained usable")
                     time.sleep(0.1)
