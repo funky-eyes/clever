@@ -51,6 +51,8 @@ public final class LlmJdbcUsageEventConsumer implements LlmUsageEventConsumer {
                 durable.saveExplanation(created.requestId(), created.owner(), created.explanation());
             case LlmUsageEvent.ExplanationFinished finished ->
                 durable.finishGuardedStreamExplanation(finished.owner(), finished.requestId(), finished.outcome());
+            case LlmUsageEvent.LegacyExplanationFinished finished ->
+                durable.finishGuardedStreamExplanation(finished.scope(), finished.requestId(), finished.outcome());
         }
     }
 }

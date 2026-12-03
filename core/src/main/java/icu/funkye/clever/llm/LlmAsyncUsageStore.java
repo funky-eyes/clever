@@ -305,6 +305,14 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
         publisher.publish(new LlmUsageEvent.ExplanationFinished(owner, requestId, outcome));
     }
 
+    /** The trusted legacy scope-only API retains its historical durable update semantics. */
+    @Override
+    public void finishGuardedStreamExplanation(String scope, String requestId, GuardedStreamOutcome outcome) {
+        var owner = callerExplanations.owner(scope, requestId);
+        if (owner != null) callerExplanations.finish(owner, requestId, outcome);
+        publisher.publish(new LlmUsageEvent.LegacyExplanationFinished(scope, requestId, outcome));
+    }
+
     LlmAsyncExplanationLookup.View callerExplanation(String scope, String requestId, String identityKey) {
         return callerExplanations.lookup(scope, requestId, identityKey);
     }

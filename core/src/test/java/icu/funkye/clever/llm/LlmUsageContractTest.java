@@ -62,9 +62,11 @@ class LlmUsageContractTest {
             new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
             var durable = new JdbcLlmUsageStore(db);
             var metrics = new PlatformRuntimeMetrics();
+            var published = new ArrayList<LlmUsageEvent>();
             try (var queue = new LlmUsageWriteQueue(metrics);
                     var prices = new LlmPriceSnapshot(durable);
                     var async = new LlmAsyncUsageStore(durable, queue, prices, event -> {
+                        published.add(event);
                         if (event instanceof LlmUsageEvent.ExplanationFinished) throw new IllegalStateException();
                         return false;
                     })) {
@@ -74,7 +76,12 @@ class LlmUsageContractTest {
                         owner,
                         new LlmUsageStore.RouteExplanation("alias", "ordered", 200, "pending", List.of(), List.of()));
                 async.finishGuardedStreamExplanation(owner, "id", LlmUsageStore.GuardedStreamOutcome.BLOCKED);
-                assertThat(metrics.prometheus()).contains("clever_llm_usage_write_failures_total 2");
+                async.finishGuardedStreamExplanation("scope", "id", LlmUsageStore.GuardedStreamOutcome.BLOCKED);
+                async.finishGuardedStreamExplanation("scope", "unknown", LlmUsageStore.GuardedStreamOutcome.BLOCKED);
+                assertThat(published).hasSize(4);
+                assertThat(published.get(2)).isInstanceOf(LlmUsageEvent.LegacyExplanationFinished.class);
+                assertThat(published.get(3)).isInstanceOf(LlmUsageEvent.LegacyExplanationFinished.class);
+                assertThat(metrics.prometheus()).contains("clever_llm_usage_write_failures_total 4");
             }
         }
     }
@@ -941,6 +948,33 @@ class LlmUsageContractTest {
                 .isInstanceOf(SQLException.class);
         assertThat(reader.explanation(team, requestId, null, null)).isEqualTo(explanation);
         assertThat(reader.explanation(team, requestId, identityKey, null)).isEqualTo(explanation);
+        String legacyId = UUID.randomUUID().toString();
+        writer.saveExplanation(legacyId, explanationOwner, explanation);
+        var releaseLegacy = new CountDownLatch(1);
+        var legacyEntered = new CountDownLatch(1);
+        try (var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled());
+                var prices = new LlmPriceSnapshot((JdbcLlmUsageStore) writer);
+                var async = new LlmAsyncUsageStore((JdbcLlmUsageStore) writer, queue, prices)) {
+            queue.submitLocal(legacyId, () -> {
+                legacyEntered.countDown();
+                try {
+                    if (!releaseLegacy.await(5, TimeUnit.SECONDS)) throw new SQLException("timeout");
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new SQLException(interrupted);
+                }
+            });
+            assertThat(legacyEntered.await(5, TimeUnit.SECONDS)).isTrue();
+            // No owner is present in async's local cache; preserve scope-only durable behavior.
+            async.finishGuardedStreamExplanation(team, legacyId, LlmUsageStore.GuardedStreamOutcome.BLOCKED);
+            assertThat(reader.explanation(team, legacyId, identityKey, null)).isEqualTo(explanation);
+            releaseLegacy.countDown();
+            queue.close();
+            assertThat(reader.explanation(team, legacyId, identityKey, null).reason())
+                    .isEqualTo("guardrail_blocked");
+        } finally {
+            releaseLegacy.countDown();
+        }
         var owned = ((JdbcLlmUsageStore) reader).ownedExplanation(team, requestId, identityKey);
         assertThat(owned.value()).isEqualTo(explanation);
         assertThat(owned.remainingMillis())

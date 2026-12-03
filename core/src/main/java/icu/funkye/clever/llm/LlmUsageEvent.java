@@ -81,4 +81,18 @@ public sealed interface LlmUsageEvent {
             return "LlmUsageEvent.ExplanationFinished[redacted]";
         }
     }
+    /** Compatibility with the trusted legacy scope-only Java API. */
+    record LegacyExplanationFinished(String scope, String requestId, LlmUsageStore.GuardedStreamOutcome outcome)
+            implements LlmUsageEvent {
+        public LegacyExplanationFinished {
+            Objects.requireNonNull(scope);
+            Objects.requireNonNull(requestId);
+            Objects.requireNonNull(outcome);
+        }
+
+        @Override
+        public String toString() {
+            return "LlmUsageEvent.LegacyExplanationFinished[redacted]";
+        }
+    }
 }

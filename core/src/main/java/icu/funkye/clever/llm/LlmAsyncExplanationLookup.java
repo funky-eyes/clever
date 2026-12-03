@@ -79,6 +79,11 @@ final class LlmAsyncExplanationLookup implements AutoCloseable {
         put(key, new Entry(new View(updated, entry.view().attempts()), entry.expiresAt(), System.nanoTime(), true));
     }
 
+    synchronized LlmUsageStore.ExplanationOwner owner(String scope, String id) {
+        var ownership = owners.get(new RequestKey(scope, id));
+        return ownership == null ? null : ownership.owner();
+    }
+
     synchronized View lookup(String scope, String id, String identity) {
         if (closed || identity == null) return null;
         var key = new Key(scope, id, identity);
