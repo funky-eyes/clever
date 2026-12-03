@@ -226,7 +226,7 @@ public final class Router {
                         "{\"jsonrpc\":\"2.0\",\"id\":" + id
                                 + ",\"error\":{\"code\":-32003,\"message\":\"Authorization changed during Tool execution; do not retry automatically\","
                                 + "\"data\":{\"outcome\":\"unknown\",\"retryable\":false}}}")
-                .withHeaders(Map.of("x-should-retry", "false"));
+                .withHeaders(Map.of("content-type", "application/json; charset=utf-8", "x-should-retry", "false"));
     }
 
     public static GatewayResponse llmOutcomeUnknown() {

@@ -648,13 +648,12 @@ final class ApplicationRoutes {
                             || productionSnapshot.snapshot().get() != generation)
                         throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
                     var policy = generation.pluginPolicy();
-                    if (policy == null
-                            || !policy.capabilities().runtime()
-                            || policy.runtime() == null
-                            || !("tools/call".equals(directMethod)
-                                    ? bindingSafe.getAsBoolean()
-                                    : bindingIndependentPolicySafe.getAsBoolean()))
+                    if (policy == null || !policy.capabilities().runtime() || policy.runtime() == null)
                         throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+                    if (!("tools/call".equals(directMethod)
+                            ? bindingSafe.getAsBoolean()
+                            : bindingIndependentPolicySafe.getAsBoolean()))
+                        return new Router.McpHttpSelection(null, Router.McpMessageKind.DIRECT_LEGACY);
                     if (productionSnapshot.snapshot().get() != generation)
                         throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
                     return new Router.McpHttpSelection(
