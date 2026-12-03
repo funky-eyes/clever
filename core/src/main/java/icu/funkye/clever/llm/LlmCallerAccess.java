@@ -411,7 +411,17 @@ public final class LlmCallerAccess {
                             account,
                             caller.localTokenOwner(),
                             targets,
-                            () -> recheck(caller, route),
+                            () -> {
+                                recheck(caller, route);
+                                var current = providerAccounts(caller, route);
+                                if (current.pooled()
+                                        && current.choices().stream()
+                                                .noneMatch(choice -> choice.id().equals(account.id())
+                                                        && choice.version() == account.version()
+                                                        && choice.primary() == account.primary()
+                                                        && choice.cooldownRemainingMillis() <= 0))
+                                    throw new LlmProviderAccountStore.Unavailable();
+                            },
                             guardedTransport);
         return store.dispatchGranted(
                 id, route, account, caller.localTokenOwner(), targets, () -> recheck(caller, route), guardedTransport);

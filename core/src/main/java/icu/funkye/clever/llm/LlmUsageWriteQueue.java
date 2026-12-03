@@ -58,6 +58,10 @@ public final class LlmUsageWriteQueue implements AutoCloseable {
         if (Long.bitCount(dropped) == 1) LOG.warn("LLM usage queue discarded {} writes", dropped);
     }
 
+    synchronized int queued() {
+        return pending.size();
+    }
+
     private synchronized Write next() throws InterruptedException {
         while (pending.isEmpty() && accepting) wait();
         return pending.peekFirst();
@@ -98,6 +102,8 @@ public final class LlmUsageWriteQueue implements AutoCloseable {
         String state = failure.getSQLState();
         return state == null
                 || state.startsWith("08")
+                || "90067".equals(state)
+                || "90121".equals(state)
                 || state.startsWith("40")
                 || state.startsWith("53")
                 || state.startsWith("57")

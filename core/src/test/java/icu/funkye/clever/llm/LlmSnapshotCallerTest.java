@@ -48,7 +48,7 @@ class LlmSnapshotCallerTest {
                             "provider",
                             LlmRegistry.PLATFORM,
                             "provider",
-                            "https://example.invalid/v1",
+                            "http://127.0.0.1:1234/v1",
                             "openai",
                             true,
                             true,
@@ -122,7 +122,7 @@ class LlmSnapshotCallerTest {
                 var access = LlmCallerAccess.fromSystemWithSnapshot(
                         auth,
                         stores.require(LlmCallerStore.class),
-                        new UpstreamTargetPolicy(Set.of(), false),
+                        new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
                         LlmOidcCallers.disabled(),
                         registry,
                         blocked,
@@ -156,6 +156,23 @@ class LlmSnapshotCallerTest {
                                     .getLast()
                                     .cooldownRemainingMillis())
                             .isZero();
+                    var outbound = new AtomicInteger();
+                    assertThatThrownBy(() -> access.dispatchAccount(
+                                    caller,
+                                    route,
+                                    plan.choices().getFirst(),
+                                    (id, model1, adapter1, endpoint, secret) -> {
+                                        outbound.incrementAndGet();
+                                        return 0;
+                                    }))
+                            .isInstanceOf(LlmProviderAccountStore.Unavailable.class);
+                    assertThat(outbound).hasValue(0);
+                    assertThat(access.<String>dispatchAccount(
+                                    caller,
+                                    route,
+                                    plan.choices().getLast(),
+                                    (id, model1, adapter1, endpoint, secret) -> secret))
+                            .isEqualTo("second");
                 } finally {
                     release.countDown();
                 }
@@ -404,7 +421,7 @@ class LlmSnapshotCallerTest {
         }
     }
 
-    private static CleverConfig config(String url) throws Exception {
+    static CleverConfig config(String url) throws Exception {
         CleverConfig defaults = CleverConfig.fromSystem();
         var components = CleverConfig.class.getRecordComponents();
         Class<?>[] types = new Class<?>[components.length];

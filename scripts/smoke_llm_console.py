@@ -347,7 +347,20 @@ def verify(jar):
         browser(second, viewer, "reader")
         browser(second, dict(other, team=actor["team"]), "foreign")
         browser(second, actor, "verify")
-        denied(lambda: client.chat.completions.create(**args), 401, "invalid_api_key")
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                client.chat.completions.create(**args)
+            except APIStatusError as error:
+                if (error.status_code, error.code) == (401, "invalid_api_key"):
+                    break
+                assert (error.status_code, error.code) == (429, "budget_exceeded"), (
+                    error.status_code, error.code
+                )
+                assert time.monotonic() < deadline, "Revoked token remained usable in the snapshot"
+                time.sleep(0.1)
+            else:
+                raise AssertionError("Revoked token reached the upstream")
         assert len(server.calls) == 2
         assert all(
             headers.get("Authorization") == "Bearer " + rotated
