@@ -237,13 +237,30 @@ def verify(jar):
             else:
                 raise AssertionError("Expected refusal")
 
+        def assert_policy_changed(error):
+            assert error.status_code == 409 and error.code == "policy_changed", error
+            body = error.response.json()
+            assert body == {
+                "error": {"code": "policy_changed", "outcome": "unknown", "retryable": False}
+            }, error.response.text
+            assert body["error"]["retryable"] is False
+            assert error.response.headers.get("x-should-retry") == "false"
+            assert error.response.headers.get("content-type") == "application/json; charset=utf-8"
+            assert "no-store" in {
+                value.strip().lower() for value in error.response.headers.get("cache-control", "").split(",")
+            }
+
         def expect_stale_fence(action):
             try:
                 action()
             except APIError as error:
-                assert (getattr(error, "status_code", None), error.code) in {
-                    (403, "model_access_denied"), (503, "service_unavailable")
-                }, (getattr(error, "status_code", None), error.code)
+                status = getattr(error, "status_code", None)
+                if status == 409:
+                    assert_policy_changed(error)
+                else:
+                    assert (status, error.code) in {
+                        (403, "model_access_denied"), (503, "service_unavailable")
+                    }, (status, error.code)
             else:
                 raise AssertionError("A changed authorization snapshot was dispatched")
 
@@ -785,7 +802,10 @@ def verify(jar):
             except APIError as error:
                 # Price refresh changes the coherent generation after dispatch. The
                 # result may be withheld, but accounting must retain the old price.
-                assert (error.status_code, error.code) == (503, "service_unavailable"), error
+                if error.status_code == 409:
+                    assert_policy_changed(error)
+                else:
+                    assert (error.status_code, error.code) == (503, "service_unavailable"), error
             assert delta(before) == [1, 0, 0]
         peer = wait_spending(lambda value: value["estimated"] == "0.5")
         assert (peer["estimated"], peer["held"], peer["remaining"]) == ("0.5", "0", "0.5"), peer

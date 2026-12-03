@@ -1,5 +1,7 @@
 # Clever 部署與使用指南
 
+已註冊的 LLM HTTP 路由與 Realtime/FunASR WebSocket 建連，在使用已驗證的 JDBC 執行期策略時，從與呼叫者授權和路由相同的背景交易快照讀取外掛狀態：啟用的 HTTP 鉤子正常執行，關閉的鉤子跳過。代次變更或快照不可用時會拒絕請求，不會重放鉤子或上游呼叫。自訂執行期儲存保留原有行為；啟用的 LLM 快取仍可能在請求時存取資料庫。掛載透傳候選路徑也使用此策略，因此快照不可用時未知路徑可能回傳 503。 如果 LLM HTTP handler 開始處理後策略變更，閘道會回傳結果未知的 HTTP 409，包含 `retryable:false` 與 `x-should-retry:false`，不會重放請求；尚未送出的串流回應會中止。客戶端應將結果視為不確定，不可自動重試。FunASR 交握尚未升級時若策略代次變更，回傳 HTTP 503。
+
 存在 Tool 或 A2A 外掛綁定時，受支援的 MCP 清單、服務探索及取消通知仍可使用快照並執行全域 MCP 鉤子；`tools/call` 仍可能回退至資料庫路徑。
 
 目錄 Tool 的團隊綁定由背景一致性交易依資料庫規則預先解析；最多預先計算 256 個團隊與 Tool 組合及 20,000 筆符合的綁定，且沒有不支援的 Agent 綁定時可使用快照。有 Tool 綁定的 Direct Proxy 動態呼叫、超限及其他不支援情形仍使用資料庫路徑；快照未涵蓋的目標會被拒絕。
@@ -122,7 +124,7 @@ curl -fsS http://127.0.0.1:6011/health
 
 ### 上游 OAuth 憑證快取
 
-使用者 OAuth access token 與動態註冊用戶端分別使用程序內快取，重新讀取儲存的間隔預設皆為 300 秒，可透過 `CLEVER_OAUTH_USER_TOKEN_CACHE_TTL_SECONDS` 和 `CLEVER_OAUTH_DCR_CLIENT_CACHE_TTL_SECONDS` 調整；各自保留的項目預設上限為 10,000，可透過 `CLEVER_OAUTH_USER_TOKEN_CACHE_MAX_ENTRIES` 和 `CLEVER_OAUTH_DCR_CLIENT_CACHE_MAX_ENTRIES` 調整。這是快取容量，並非請求並行限制；執行中請求持有的項目可能暫時超過保留目標，請求結束後會在背景回收。在已驗證快照路由中，使用者 token 冷快取未命中會啟動背景讀取並回傳 JSON-RPC 錯誤 `-32001`（HTTP 200），呼叫端須重試，且不會傳送上游請求。確認發生可復原的資料庫連線故障時，可繼續使用先前載入且實際尚未過期的 access token；解析、解密和認證失敗會拒絕請求。動態用戶端註冊（DCR）、權杖更新、更新租約、互動式授權及 legacy 路由仍可能等待持久化儲存。與 [AISIX](https://github.com/api7/aisix/blob/1e5bc7b93f5bf8e58fdc2f119ac8db6bad9415da/crates/aisix-mcp/src/user_oauth/mod.rs) 一致，儲存故障時可能繼續使用本機 access token；因此故障期間其他副本的撤銷可能超過快取間隔才生效，若 token 過期時間未知則沒有撤銷上限。背景會清理明確已到期且閒置的 access token 快照，進行中的請求可能暫時持有快照至結束。儲存恢復後會再次檢查，使用者 OAuth 的 MCP 請求收到 HTTP 401 後會更新憑證並最多重送一次；不可重放的互動式續接仍只傳送一次。已送出的請求無法撤回。應分別驗證實際副本和資料庫代理拓撲的時效。
+使用者 OAuth access token 與動態註冊用戶端分別使用程序內快取，重新讀取儲存的間隔預設皆為 300 秒，可透過 `CLEVER_OAUTH_USER_TOKEN_CACHE_TTL_SECONDS` 和 `CLEVER_OAUTH_DCR_CLIENT_CACHE_TTL_SECONDS` 調整；各自保留的項目預設上限為 10,000，可透過 `CLEVER_OAUTH_USER_TOKEN_CACHE_MAX_ENTRIES` 和 `CLEVER_OAUTH_DCR_CLIENT_CACHE_MAX_ENTRIES` 調整。這是快取容量，並非請求並行限制；執行中請求持有的項目可能暫時超過保留目標，請求結束後會在背景回收。在已驗證快照路由中，使用者 token 冷快取未命中會啟動背景讀取並回傳 JSON-RPC 錯誤 `-32001`（HTTP 200），呼叫端須重試，且不會傳送上游請求。確認發生可復原的資料庫連線故障時，可繼續使用先前載入且實際尚未過期的 access token；解析、解密和認證失敗會拒絕請求。動態用戶端註冊（DCR）、權杖更新、更新租約、互動式授權及 legacy 路由仍可能等待持久化儲存。與 [AISIX](https://github.com/api7/aisix/blob/1e5bc7b93f5bf8e58fdc2f119ac8db6bad9415da/crates/aisix-mcp/src/user_oauth/mod.rs) 一致，儲存故障時可能繼續使用本機 access token；因此故障期間其他副本的撤銷可能超過快取間隔才生效，若 token 過期時間未知則沒有撤銷上限。背景會清理明確已到期且閒置的 access token 快照，進行中的請求可能暫時持有快照至結束。儲存恢復後會再次檢查，使用者 OAuth 的 MCP 請求收到 HTTP 401 後，僅在符合條件時才會更新憑證並最多重送一次；若自訂儲存未提供可信的憑證 revision，則直接拒絕且不重送；不可重放的互動式續接仍只傳送一次。已送出的請求無法撤回。應分別驗證實際副本和資料庫代理拓撲的時效。
 
 已驗證快照路由遇到 OAuth 簽發方不符時，立即回傳需要授權（`-32004`），不會傳送上游，並安排有界背景重讀。失配的持久憑證會保留，避免誤刪使用相同 access token 的並發新授權；後續有效授權會覆寫它。其他副本透過各自的快取更新觀察變化。
 

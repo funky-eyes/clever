@@ -4,8 +4,10 @@ import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.*;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.persistence.JdbcStorageBackend;
 import icu.funkye.clever.persistence.jdbc.*;
+import icu.funkye.clever.plugins.*;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.server.CleverServer;
@@ -70,6 +72,7 @@ class LlmDataPlaneJdbcIsolationTest {
         });
         upstream.start();
         try (var realtimeSupplier = new LlmRealtimeSocketTest.Supplier();
+                var funSupplier = new LlmRealtimeSocketTest.Supplier(LlmFunAsrWire.PATH, false);
                 var backend = new JdbcStorageBackend(LlmSnapshotCallerTest.config(url), cipher)) {
             var stores = backend.stores();
             var identities = stores.require(IdentityStore.class);
@@ -86,6 +89,17 @@ class LlmDataPlaneJdbcIsolationTest {
                             "response",
                             "http://127.0.0.1:" + upstream.getAddress().getPort() + "/v1",
                             "openai",
+                            true,
+                            true,
+                            0),
+                    "secret");
+            registry.createProvider(
+                    new LlmRegistry.Provider(
+                            "fun-provider",
+                            team,
+                            "fun",
+                            funSupplier.base().resolve("/api/v1").toString(),
+                            LlmFunAsrWire.CHINA_ADAPTER,
                             true,
                             true,
                             0),
@@ -128,14 +142,28 @@ class LlmDataPlaneJdbcIsolationTest {
                     true,
                     0,
                     LlmRegistry.Capability.REALTIME);
+            var funModel = new LlmRegistry.Model(
+                    "fun-model", team, "fun", "fun-provider", "supplier", true, 0, LlmRegistry.Capability.FUN_ASR);
             registry.createModel(response);
             registry.createModel(filesModel);
             registry.createModel(realtimeModel);
+            registry.createModel(funModel);
             long now = Instant.now().getEpochSecond();
             var token = new ApiTokenRecord(
                     "caller", "bootstrap", "caller", Set.of("llm.invoke"), Set.of(team), true, now, now + 3600, null);
             stores.require(LlmCallerStore.class)
-                    .issue(token, Set.of(response.id(), filesModel.id(), realtimeModel.id()));
+                    .issue(token, Set.of(response.id(), filesModel.id(), realtimeModel.id(), funModel.id()));
+            var humanToken = new ApiTokenRecord(
+                    "human-caller",
+                    owner.id(),
+                    "human",
+                    Set.of("llm.invoke"),
+                    Set.of(team),
+                    false,
+                    now,
+                    now + 3600,
+                    null);
+            stores.require(LlmCallerStore.class).issue(humanToken, Set.of(realtimeModel.id()));
             String handle = "file-" + UUID.randomUUID().toString().replace("-", "");
             stores.require(LlmFileStore.class)
                     .insert(new LlmFileStore.Entry(
@@ -154,6 +182,7 @@ class LlmDataPlaneJdbcIsolationTest {
                             null));
 
             var loader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
+            stores.require(PluginRuntimeStore.class).setGloballyEnabled(false, "test");
             var resourceLoader = JdbcLlmResourceSnapshotLoader.forVerifiedStores(stores);
             var tracker = new JdbcTracker(
                     JdbcCompositeSnapshotStoreDomain.verify(stores).primary());
@@ -167,6 +196,27 @@ class LlmDataPlaneJdbcIsolationTest {
             var trackedUsage = new JdbcLlmUsageStore(tracker.source);
             var trackedFiles = new JdbcLlmFileStore(tracker.source);
             var trackedJobs = new JdbcLlmJobStore(tracker.source);
+            var trackedPluginRuntime = new JdbcPluginRuntimeStore(tracker.source);
+            var hookCalls = new AtomicInteger();
+            var plugin = new CleverPlugin() {
+                public String name() {
+                    return "llm-jdbc-boundary";
+                }
+
+                public Set<PluginHook> hooks() {
+                    return Set.of(PluginHook.HTTP_PRE_REQUEST, PluginHook.HTTP_POST_REQUEST);
+                }
+
+                public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
+                    hookCalls.incrementAndGet();
+                    return PluginDecision.allow(context.headers());
+                }
+
+                public PluginDecision onHttpPostRequest(HttpPostRequestContext context) {
+                    hookCalls.incrementAndGet();
+                    return PluginDecision.allow(context.responseHeaders());
+                }
+            };
             try (var snapshot = new BoundedSnapshot<>(
                             loader::load,
                             Duration.ofMillis(100),
@@ -183,6 +233,9 @@ class LlmDataPlaneJdbcIsolationTest {
                     var usageQueue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled());
                     var resourceQueue = new LlmResourceWriteQueue(32, Duration.ofSeconds(10));
                     var async = new LlmAsyncUsageStore(trackedUsage, usageQueue, prices);
+                    var plugins = new PluginPipeline(
+                            new PluginRegistry(true, List.of(plugin), trackedPluginRuntime),
+                            new PluginExecutionSettings(Duration.ofSeconds(1)));
                     var transport = new ApacheLlmTransport(2, Duration.ofSeconds(3));
                     var adapter = new OpenAiChatAdapter(
                             transport, Duration.ofSeconds(5), 65536, 65536, PlatformRuntimeMetrics.disabled(), async)) {
@@ -218,21 +271,39 @@ class LlmDataPlaneJdbcIsolationTest {
                 var files = new LlmLocalFileStore(trackedFiles, resourceQueue, resources::get, snapshot::get);
                 var jobs =
                         new LlmLocalJobStore(trackedJobs, trackedFiles, resourceQueue, resources::get, snapshot::get);
-                var router = new Router();
+                var router = new Router(PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), plugins);
+                LlmHttpPluginSnapshot.configure(router, plugins, snapshot::get);
                 new OpenAiApi(callers, adapter, 65536, cipher).register(router, files, jobs, targets, jobs);
                 int port;
                 try (var socket = new ServerSocket(0)) {
                     port = socket.getLocalPort();
                 }
+                var rejectUpgrade = new AtomicBoolean();
                 try (var realtime = new LlmRealtime(
                                 callers,
                                 targets,
                                 async,
                                 PlatformRuntimeMetrics.disabled(),
                                 Duration.ofSeconds(3),
-                                transport);
+                                Duration.ofMinutes(1),
+                                Duration.ofMinutes(1),
+                                Duration.ofMinutes(1),
+                                1,
+                                new AzureOpenAi(transport));
                         var gateway = new CleverServer(
-                                serverConfig(url, port), router, PlatformRuntimeMetrics.disabled(), realtime);
+                                serverConfig(url, port), router, PlatformRuntimeMetrics.disabled(), (request, peer) -> {
+                                    var result = realtime.open(request, peer);
+                                    if (request.path().equals(LlmFunAsrWire.PATH) && rejectUpgrade.getAndSet(false)) {
+                                        try {
+                                            stores.require(PluginRuntimeStore.class)
+                                                    .setGloballyEnabled(true, "test");
+                                            awaitPluginState(snapshot, true);
+                                        } catch (Exception error) {
+                                            throw new IllegalStateException(error);
+                                        }
+                                    }
+                                    return result;
+                                });
                         var client = HttpClient.newHttpClient()) {
                     gateway.start();
                     // Positive control confirms the probe catches a real request-thread borrow.
@@ -298,16 +369,237 @@ class LlmDataPlaneJdbcIsolationTest {
                     assertThat(settled.attempts()).isOne();
                     assertThat(settled.pending()).isZero();
                     assertThat(settled.total()).isEqualByComparingTo("3");
+                    assertThat(hookCalls).hasValue(0);
+                    var funUri = URI.create("ws://127.0.0.1:" + port + LlmFunAsrWire.PATH);
+                    rejectUpgrade.set(true);
+                    try {
+                        client.newWebSocketBuilder()
+                                .header("Authorization", "Bearer " + bearer)
+                                .buildAsync(funUri, new WebSocket.Listener() {})
+                                .get(10, TimeUnit.SECONDS);
+                        throw new AssertionError("Stale Fun-ASR handshake was accepted");
+                    } catch (java.util.concurrent.ExecutionException rejected) {
+                        assertThat(rejected.getCause()).isInstanceOf(java.net.http.WebSocketHandshakeException.class);
+                        assertThat(((java.net.http.WebSocketHandshakeException) rejected.getCause())
+                                        .getResponse()
+                                        .statusCode())
+                                .isEqualTo(503);
+                    }
+                    var funEvents = new LinkedBlockingQueue<String>();
+                    var funSocket = client.newWebSocketBuilder()
+                            .header("Authorization", "Bearer " + bearer)
+                            .buildAsync(funUri, new WebSocket.Listener() {
+                                public void onOpen(WebSocket socket) {
+                                    socket.request(1);
+                                }
+
+                                public CompletionStage<?> onText(WebSocket socket, CharSequence data, boolean last) {
+                                    funEvents.add(data.toString());
+                                    socket.request(1);
+                                    return CompletableFuture.completedFuture(null);
+                                }
+                            })
+                            .get(10, TimeUnit.SECONDS);
+                    assertThat(hookCalls).hasValue(1);
+                    stores.require(PluginRuntimeStore.class).setGloballyEnabled(false, "test");
+                    awaitPluginState(snapshot, false);
+                    funSocket
+                            .sendText(
+                                    "{\"header\":{\"action\":\"run-task\",\"task_id\":\"task-one\",\"streaming\":\"duplex\"},\"payload\":{\"task_group\":\"audio\",\"task\":\"asr\",\"function\":\"recognition\",\"model\":\"fun\"}}",
+                                    true)
+                            .get(5, TimeUnit.SECONDS);
+                    assertThat(funEvents.poll(5, TimeUnit.SECONDS)).contains("task-failed");
+                    assertThat(funSupplier.opened.poll(1, TimeUnit.SECONDS)).isNull();
+                    funSocket.abort();
+                    int secondPort;
+                    try (var socket = new ServerSocket(0)) {
+                        secondPort = socket.getLocalPort();
+                    }
+                    var closedAfterUpgrade = new CompletableFuture<Integer>();
+                    try (var closingRealtime = new LlmRealtime(
+                                    callers,
+                                    targets,
+                                    async,
+                                    PlatformRuntimeMetrics.disabled(),
+                                    Duration.ofSeconds(3),
+                                    Duration.ofMinutes(1),
+                                    Duration.ofMinutes(1),
+                                    Duration.ofSeconds(5),
+                                    1,
+                                    new AzureOpenAi(transport));
+                            var closingGateway = new CleverServer(
+                                    serverConfig(url, secondPort),
+                                    router,
+                                    PlatformRuntimeMetrics.disabled(),
+                                    (request, peer) -> {
+                                        var closingResult = closingRealtime.open(request, peer);
+                                        if (closingResult.session() != null) closingRealtime.close();
+                                        return closingResult;
+                                    })) {
+                        closingGateway.start();
+                        var closingSocket = client.newWebSocketBuilder()
+                                .header("Authorization", "Bearer " + bearer)
+                                .buildAsync(
+                                        URI.create("ws://127.0.0.1:" + secondPort + LlmFunAsrWire.PATH),
+                                        new WebSocket.Listener() {
+                                            public void onOpen(WebSocket socket) {
+                                                socket.request(1);
+                                            }
+
+                                            public CompletionStage<?> onClose(
+                                                    WebSocket socket, int status, String reason) {
+                                                closedAfterUpgrade.complete(status);
+                                                return CompletableFuture.completedFuture(null);
+                                            }
+                                        })
+                                .get(10, TimeUnit.SECONDS);
+                        assertThat(closedAfterUpgrade.get(5, TimeUnit.SECONDS)).isEqualTo(1001);
+                        closingSocket.abort();
+                    }
+                    var realtimeUri = URI.create("ws://127.0.0.1:" + port + "/v1/realtime?model=realtime");
+                    var policyEvents = new LinkedBlockingQueue<String>();
+                    var policyClosed = new CompletableFuture<Integer>();
+                    var policySocket = openRealtime(client, realtimeUri, bearer, policyEvents, policyClosed);
+                    assertThat(realtimeSupplier.opened.poll(5, TimeUnit.SECONDS))
+                            .isNotNull();
+                    assertThat(policyEvents.poll(5, TimeUnit.SECONDS)).contains("session.created");
+                    stores.require(PluginRuntimeStore.class).setGloballyEnabled(true, "test");
+                    awaitPluginState(snapshot, true);
+                    policySocket
+                            .sendText("{\"type\":\"response.create\"}", true)
+                            .get(5, TimeUnit.SECONDS);
+                    assertThat(policyClosed.get(5, TimeUnit.SECONDS)).isEqualTo(1011);
+                    assertThat(realtimeSupplier.disconnected.poll(5, TimeUnit.SECONDS))
+                            .isNotNull();
+                    assertThat(realtimeSupplier.inbound.poll(1, TimeUnit.SECONDS))
+                            .isNull();
+                    policySocket.abort();
+                    until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                    do {
+                        settled = inspector.aggregate(team, token.jti(), realtimeModel.id());
+                        if (settled.attempts() == 2 && settled.pending() == 0) break;
+                        Thread.sleep(25);
+                    } while (System.nanoTime() < until);
+                    assertThat(settled.attempts()).isEqualTo(2);
+                    assertThat(settled.pending()).isZero();
+                    stores.require(PluginRuntimeStore.class).setGloballyEnabled(false, "test");
+                    awaitPluginState(snapshot, false);
+
+                    var revokeEvents = new LinkedBlockingQueue<String>();
+                    var revokedClosed = new CompletableFuture<Integer>();
+                    var revokedSocket = openRealtime(client, realtimeUri, bearer, revokeEvents, revokedClosed);
+                    assertThat(realtimeSupplier.opened.poll(5, TimeUnit.SECONDS))
+                            .isNotNull();
+                    assertThat(revokeEvents.poll(5, TimeUnit.SECONDS)).contains("session.created");
+                    assertThat(stores.require(ApiTokenStore.class)
+                                    .revoke(
+                                            token.jti(),
+                                            token.subject(),
+                                            false,
+                                            Instant.now().getEpochSecond()))
+                            .isTrue();
+                    var models = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/v1/models"))
+                            .header("Authorization", "Bearer " + bearer)
+                            .GET()
+                            .build();
+                    long revokeDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                    int modelStatus;
+                    do {
+                        modelStatus = client.send(models, HttpResponse.BodyHandlers.ofString())
+                                .statusCode();
+                        if (modelStatus == 401) break;
+                        Thread.sleep(25);
+                    } while (System.nanoTime() < revokeDeadline);
+                    assertThat(modelStatus).isEqualTo(401);
+                    revokedSocket
+                            .sendText("{\"type\":\"response.create\"}", true)
+                            .get(5, TimeUnit.SECONDS);
+                    assertThat(revokedClosed.get(5, TimeUnit.SECONDS)).isEqualTo(1008);
+                    assertThat(realtimeSupplier.disconnected.poll(5, TimeUnit.SECONDS))
+                            .isNotNull();
+                    assertThat(realtimeSupplier.inbound.poll(1, TimeUnit.SECONDS))
+                            .isNull();
+                    revokedSocket.abort();
+                    until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                    do {
+                        settled = inspector.aggregate(team, token.jti(), realtimeModel.id());
+                        if (settled.attempts() == 3 && settled.pending() == 0) break;
+                        Thread.sleep(25);
+                    } while (System.nanoTime() < until);
+                    assertThat(settled.attempts()).isEqualTo(3);
+                    assertThat(settled.pending()).isZero();
                     assertThat(tracker.background).hasPositiveValue();
                     assertThat(tracker.disallowed)
                             .as("request and event-loop JDBC borrows")
                             .isEmpty();
                     tracker.monitor.set(false);
+
+                    // Human delegation intentionally consults JDBC; test it separately from the
+                    // bootstrap request-thread isolation assertion above.
+                    String humanBearer = jwt.issueApiToken(humanToken);
+                    var humanEvents = new LinkedBlockingQueue<String>();
+                    var humanClosed = new CompletableFuture<Integer>();
+                    var humanSocket = openRealtime(client, realtimeUri, humanBearer, humanEvents, humanClosed);
+                    assertThat(realtimeSupplier.opened.poll(5, TimeUnit.SECONDS))
+                            .isNotNull();
+                    assertThat(humanEvents.poll(5, TimeUnit.SECONDS)).contains("session.created");
+                    assertThat(stores.require(ApiTokenStore.class)
+                                    .revoke(
+                                            humanToken.jti(),
+                                            humanToken.subject(),
+                                            false,
+                                            Instant.now().getEpochSecond()))
+                            .isTrue();
+                    humanSocket.sendText("{\"type\":\"response.create\"}", true).get(5, TimeUnit.SECONDS);
+                    assertThat(humanClosed.get(5, TimeUnit.SECONDS)).isEqualTo(1008);
+                    assertThat(realtimeSupplier.disconnected.poll(5, TimeUnit.SECONDS))
+                            .isNotNull();
+                    assertThat(realtimeSupplier.inbound.poll(1, TimeUnit.SECONDS))
+                            .isNull();
+                    humanSocket.abort();
                 }
             }
         } finally {
             upstream.stop(0);
         }
+    }
+
+    private static WebSocket openRealtime(
+            HttpClient client,
+            URI uri,
+            String bearer,
+            LinkedBlockingQueue<String> events,
+            CompletableFuture<Integer> closed)
+            throws Exception {
+        return client.newWebSocketBuilder()
+                .header("Authorization", "Bearer " + bearer)
+                .buildAsync(uri, new WebSocket.Listener() {
+                    public void onOpen(WebSocket socket) {
+                        socket.request(1);
+                    }
+
+                    public CompletionStage<?> onText(WebSocket socket, CharSequence data, boolean last) {
+                        events.add(data.toString());
+                        socket.request(1);
+                        return CompletableFuture.completedFuture(null);
+                    }
+
+                    public CompletionStage<?> onClose(WebSocket socket, int status, String reason) {
+                        closed.complete(status);
+                        return CompletableFuture.completedFuture(null);
+                    }
+                })
+                .get(10, TimeUnit.SECONDS);
+    }
+
+    private static void awaitPluginState(
+            BoundedSnapshot<JdbcLlmCompositeSnapshotLoader.Snapshot> snapshot, boolean enabled) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (System.nanoTime() < deadline) {
+            if (Boolean.valueOf(enabled).equals(snapshot.get().pluginRuntime().globallyEnabled())) return;
+            Thread.sleep(25);
+        }
+        throw new AssertionError("Plugin state was not observed");
     }
 
     private static CleverConfig serverConfig(String url, int port) throws Exception {
@@ -329,8 +621,8 @@ class LlmDataPlaneJdbcIsolationTest {
         return CleverConfig.class.getDeclaredConstructor(types).newInstance(values);
     }
 
-    private static CleverConfig bootstrapConfig() throws Exception {
-        CleverConfig defaults = CleverConfig.fromSystem();
+    static CleverConfig bootstrapConfig() throws Exception {
+        var defaults = CleverConfig.fromSystem();
         var components = CleverConfig.class.getRecordComponents();
         Class<?>[] types = new Class<?>[components.length];
         Object[] values = new Object[components.length];
@@ -359,7 +651,10 @@ class LlmDataPlaneJdbcIsolationTest {
                                     || thread.equals("clever-llm-explanation-lookup")
                                     || thread.equals("clever-llm-price-snapshot")) {
                                 if (thread.equals("clever-llm-usage-writes")) background.incrementAndGet();
-                            } else disallowed.add(thread);
+                            } else
+                                disallowed.add(thread + " "
+                                        + java.util.Arrays.toString(
+                                                Thread.currentThread().getStackTrace()));
                         }
                         try {
                             return method.invoke(delegate, args);

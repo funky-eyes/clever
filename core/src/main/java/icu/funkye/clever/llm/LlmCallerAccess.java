@@ -152,13 +152,21 @@ public final class LlmCallerAccess {
     }
 
     Caller verify(GatewayRequest request) throws AuthenticationException {
+        return verify(request, icu.funkye.clever.routing.Router.selectedLlmHttpSnapshot());
+    }
+
+    Caller verify(GatewayRequest request, icu.funkye.clever.routing.Router.McpHttpSnapshot httpPolicy)
+            throws AuthenticationException {
         var snapshot = llmSnapshots == null ? null : llmSnapshots.get();
+        if (httpPolicy != null && httpPolicy.generation() != snapshot)
+            throw new BoundedSnapshot.SnapshotUnavailableException();
         if (snapshot != null) reconcileHealth(snapshot);
         var caller = new Caller(
                 oidcCallers.verify(request, auth, authenticationSnapshots),
                 sourceIp.resolve(request),
                 snapshot,
-                llmSnapshots);
+                llmSnapshots,
+                httpPolicy);
         caller.current();
         return caller;
     }
@@ -173,7 +181,8 @@ public final class LlmCallerAccess {
             AuthService.ApiCaller identity,
             InetAddress address,
             JdbcLlmCompositeSnapshotLoader.Snapshot snapshot,
-            java.util.function.Supplier<JdbcLlmCompositeSnapshotLoader.Snapshot> snapshots) {
+            java.util.function.Supplier<JdbcLlmCompositeSnapshotLoader.Snapshot> snapshots,
+            icu.funkye.clever.routing.Router.McpHttpSnapshot httpPolicy) {
         String credentialId() {
             return identity.credentialId();
         }
@@ -191,7 +200,9 @@ public final class LlmCallerAccess {
         }
 
         ApiTokenRecord current() throws AuthenticationException {
+            // Surface an observed revocation before rejecting a changed policy generation.
             var current = identity.current();
+            if (httpPolicy != null) httpPolicy.requireCurrent();
             if (snapshot != null && snapshots.get() != snapshot)
                 throw new BoundedSnapshot.SnapshotUnavailableException();
             return current;
