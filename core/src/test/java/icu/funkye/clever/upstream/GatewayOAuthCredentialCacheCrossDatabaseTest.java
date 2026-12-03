@@ -768,6 +768,11 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
             }
             // Re-encryption creates a distinct durable revision, even for the same token text.
             assertThatThrownBy(lease::check).isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class);
+            try (var currentLease = cache.findAndPinNonBlocking(gatewayId, userId, ignored -> true)
+                    .orElseThrow()
+                    .lease()) {
+                currentLease.check();
+            }
         } finally {
             writer.saveToken(original);
             lease.close();

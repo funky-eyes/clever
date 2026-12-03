@@ -1145,7 +1145,7 @@ public final class McpUpstreamClient implements AutoCloseable {
                         && response.statusCode() == 401
                         && oauthTokenProvider.isUserAuthorizationCode(gateway)) {
                     finishResponseObservation(response, true);
-                    String rejected = oauthCredential.accessToken();
+                    var rejected = oauthCredential;
                     AtomicBoolean secondAttemptStarted = new AtomicBoolean();
                     try {
                         oauthCredential.close();
@@ -1183,8 +1183,7 @@ public final class McpUpstreamClient implements AutoCloseable {
                     if (response.statusCode() == 401) {
                         finishResponseObservation(response, true);
                         try {
-                            oauthTokenProvider.discardRejectedUserToken(
-                                    gateway, upstreamPrincipal, oauthCredential.accessToken());
+                            oauthTokenProvider.discardRejectedUserToken(gateway, upstreamPrincipal, oauthCredential);
                         } catch (Exception invalidationFailure) {
                             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                                     "core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java:831",
@@ -1207,11 +1206,7 @@ public final class McpUpstreamClient implements AutoCloseable {
                     // a JSON-RPC envelope. A resource_metadata challenge also invalidates the rejected local
                     // credential.
                     oauthTokenProvider.handleUnauthorizedChallenge(
-                            gateway,
-                            upstreamPrincipal,
-                            response.headers(),
-                            oauthCredential == null ? null : oauthCredential.accessToken(),
-                            authorizationCheck);
+                            gateway, upstreamPrincipal, response.headers(), oauthCredential, authorizationCheck);
                 }
 
                 if (diagnosticOptions != null && (response.statusCode() == 401 || response.statusCode() == 403)) {

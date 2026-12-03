@@ -1203,10 +1203,111 @@ class GatewayOAuthTokenProviderTest {
                 throw new IllegalStateException(failure);
             }
         });
-        provider.discardRejectedUserToken(gateway, principal, "rejected");
+        try (var credential = provider.resolveAccessToken(gateway, principal, null, null)) {
+            provider.discardRejectedUserToken(gateway, principal, credential);
+        }
         assertThat(store.findToken("g1", "user-1")).isEmpty();
         assertThatThrownBy(() -> provider.accessToken(gateway, principal))
                 .hasMessageContaining("authorization is required");
+    }
+
+    @Test
+    void delayedUnauthorizedCannotRefreshOrDeleteSameTokenSuccessor() throws Exception {
+        var gateway = gateway("http://localhost:12345/mcp", authorizationCodeConfig(12345));
+        var store = new InMemoryOAuthStore();
+        long now = Instant.now().getEpochSecond();
+        var token = bound(
+                gateway,
+                new GatewayOAuthToken(
+                        "g1", "user-1", "same-token", "refresh-a", "Bearer", now + 300, List.of(), now, now));
+        store.saveToken(token);
+        var provider = provider(1024 * 1024, 0, store);
+        var principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        try (var rejected = provider.resolveAccessToken(gateway, principal, null, null)) {
+            store.saveToken(bound(
+                    gateway,
+                    new GatewayOAuthToken(
+                            "g1", "user-1", "same-token", "refresh-b", "Bearer", now + 300, List.of(), now, now)));
+            provider.discardRejectedUserToken(gateway, principal, rejected);
+            assertThat(store.findToken("g1", "user-1"))
+                    .get()
+                    .extracting(GatewayOAuthToken::refreshToken)
+                    .isEqualTo("refresh-b");
+            try (var retry = provider.resolveUserAfterUnauthorized(gateway, principal, rejected, null)) {
+                assertThat(retry.accessToken()).isEqualTo("same-token");
+                assertThat(retry.userToken().storageRevision())
+                        .isNotEqualTo(rejected.userToken().storageRevision());
+            }
+            assertThat(store.refreshLeaseAttempts).hasValue(0);
+        }
+    }
+
+    @Test
+    void unauthorizedWithoutStorageRevisionDoesNotAutomaticallyRefresh() throws Exception {
+        var gateway = gateway("http://localhost:12345/mcp", authorizationCodeConfig(12345));
+        var store = new InMemoryOAuthStore();
+        long now = Instant.now().getEpochSecond();
+        var token = bound(
+                gateway,
+                new GatewayOAuthToken(
+                        "g1", "user-1", "same-token", "refresh", "Bearer", now + 300, List.of(), now, now));
+        store.saveToken(token);
+        var provider = provider(1024 * 1024, 0, store);
+        var principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        var rejected = new GatewayOAuthTokenProvider.ResolvedAccessToken("same-token", null, null, null, token);
+        assertThatThrownBy(() -> provider.resolveUserAfterUnauthorized(gateway, principal, rejected, null))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("revision is unavailable");
+        assertThat(store.findToken("g1", "user-1")).isPresent();
+        assertThat(store.refreshLeaseAttempts).hasValue(0);
+    }
+
+    @Test
+    void delayedUnauthorizedDoesNotDeleteSuccessorBoundToDifferentIssuer() throws Exception {
+        ObjectNode oauth = JSON.createObjectNode()
+                .put("grant_type", "authorization_code")
+                .put("issuer", "https://issuer-a.example");
+        var gateway = gateway("https://resource.example/mcp", oauth);
+        var store = new InMemoryOAuthStore();
+        long now = Instant.now().getEpochSecond();
+        store.saveToken(bound(
+                gateway,
+                new GatewayOAuthToken(
+                        "g1",
+                        "user-1",
+                        "https://issuer-a.example",
+                        "same-token",
+                        "refresh-a",
+                        "Bearer",
+                        now + 300,
+                        List.of(),
+                        now,
+                        now)));
+        var provider = provider(1024 * 1024, 0, store);
+        var principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        try (var rejected = provider.resolveAccessToken(gateway, principal, null, null)) {
+            store.saveToken(bound(
+                    gateway,
+                    new GatewayOAuthToken(
+                            "g1",
+                            "user-1",
+                            "https://issuer-b.example",
+                            "same-token",
+                            "refresh-b",
+                            "Bearer",
+                            now + 300,
+                            List.of(),
+                            now,
+                            now)));
+            assertThatThrownBy(() -> provider.resolveUserAfterUnauthorized(gateway, principal, rejected, null))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("authorization is required");
+            assertThat(store.findToken("g1", "user-1"))
+                    .get()
+                    .extracting(GatewayOAuthToken::issuer)
+                    .isEqualTo("https://issuer-b.example");
+            assertThat(store.refreshLeaseAttempts).hasValue(0);
+        }
     }
 
     @Test
@@ -1699,7 +1800,7 @@ class GatewayOAuthTokenProviderTest {
                         "g1",
                         "user-1",
                         "https://issuer-b.example",
-                        "wrong-as-token",
+                        "same-as-token",
                         null,
                         "Bearer",
                         now + 3600,
@@ -1838,7 +1939,7 @@ class GatewayOAuthTokenProviderTest {
                         "g1",
                         "user-1",
                         "https://issuer-b.example",
-                        "wrong-as-token",
+                        "same-as-token",
                         null,
                         "Bearer",
                         now + 3600,
@@ -1851,7 +1952,7 @@ class GatewayOAuthTokenProviderTest {
                         "g1",
                         "user-1",
                         "https://issuer-a.example",
-                        "correct-as-token",
+                        "same-as-token",
                         "correct-refresh",
                         "Bearer",
                         now + 3600,
@@ -1863,10 +1964,11 @@ class GatewayOAuthTokenProviderTest {
         GatewayOAuthTokenProvider provider = provider(1024 * 1024, 0, store);
         Principal user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
 
-        assertThat(provider.accessToken(gateway, user)).isEqualTo("correct-as-token");
+        assertThat(provider.accessToken(gateway, user)).isEqualTo("same-as-token");
         assertThat(store.findToken("g1", "user-1"))
                 .get()
                 .usingRecursiveComparison()
+                .ignoringFields("storageRevision")
                 .isEqualTo(replacement);
     }
 
@@ -1900,9 +2002,11 @@ class GatewayOAuthTokenProviderTest {
                         List.of("Bearer error=\"invalid_token\", resource_metadata=\"" + metadata + "\"")),
                 (a, b) -> true);
 
-        assertThatThrownBy(() -> provider.handleUnauthorizedChallenge(gateway, user, headers, "old-token"))
-                .isInstanceOf(McpServiceException.class)
-                .hasMessageContaining("authorization is required");
+        try (var credential = provider.resolveAccessToken(gateway, user, null, null)) {
+            assertThatThrownBy(() -> provider.handleUnauthorizedChallenge(gateway, user, headers, credential, null))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("authorization is required");
+        }
         assertThat(store.findToken("g1", "user-1")).isEmpty();
     }
 
@@ -1995,7 +2099,7 @@ class GatewayOAuthTokenProviderTest {
         assertThatThrownBy(() -> provider.handleUnauthorizedChallenge(gateway, user, headers))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("does not match configured oauth_config.issuer");
-        assertThat(store.findToken("g1", "user-1")).isEmpty();
+        assertThat(store.findToken("g1", "user-1")).isPresent();
     }
 
     @Test
@@ -2531,6 +2635,7 @@ class GatewayOAuthTokenProviderTest {
         private final java.util.concurrent.atomic.AtomicBoolean calledOnRequestThread =
                 new java.util.concurrent.atomic.AtomicBoolean();
         private Runnable beforeDeleteTokenIfAccessToken;
+        private final AtomicInteger revision = new AtomicInteger();
         private volatile boolean failRefreshLease;
         private volatile Runnable beforeSaveRefreshedToken;
         private volatile long lastRefreshLeaseSeconds;
@@ -2556,7 +2661,7 @@ class GatewayOAuthTokenProviderTest {
         @Override
         public synchronized void saveToken(GatewayOAuthToken token) {
             String key = key(token.gatewayId(), token.userId());
-            tokens.put(key, token);
+            tokens.put(key, withRevision(token));
             leases.remove(key);
         }
 
@@ -2568,7 +2673,7 @@ class GatewayOAuthTokenProviderTest {
                     || !token.gatewayId().equals(state.gatewayId())
                     || !token.userId().equals(state.userId())) return false;
             String key = key(token.gatewayId(), token.userId());
-            tokens.put(key, token);
+            tokens.put(key, withRevision(token));
             leases.remove(key);
             states.remove(stateHash);
             consumedStates.remove(stateHash);
@@ -2593,6 +2698,35 @@ class GatewayOAuthTokenProviderTest {
             if (current == null || !java.util.Objects.equals(current.accessToken(), rejectedAccessToken)) return false;
             leases.remove(key);
             return tokens.remove(key, current);
+        }
+
+        @Override
+        public synchronized boolean deleteTokenIfCurrent(GatewayOAuthToken expected) {
+            Runnable hook = beforeDeleteTokenIfAccessToken;
+            beforeDeleteTokenIfAccessToken = null;
+            if (hook != null) hook.run();
+            if (expected == null || expected.storageRevision() == null) return false;
+            String key = key(expected.gatewayId(), expected.userId());
+            GatewayOAuthToken current = tokens.get(key);
+            if (current == null || !expected.storageRevision().equals(current.storageRevision())) return false;
+            leases.remove(key);
+            return tokens.remove(key, current);
+        }
+
+        private GatewayOAuthToken withRevision(GatewayOAuthToken t) {
+            return new GatewayOAuthToken(
+                    t.gatewayId(),
+                    t.userId(),
+                    t.issuer(),
+                    t.accessToken(),
+                    t.refreshToken(),
+                    t.tokenType(),
+                    t.expiresAt(),
+                    t.scopes(),
+                    t.createdAt(),
+                    t.updatedAt(),
+                    t.endpointBinding(),
+                    Integer.toString(revision.incrementAndGet()));
         }
 
         @Override
@@ -2626,7 +2760,7 @@ class GatewayOAuthTokenProviderTest {
             String key = key(token.gatewayId(), token.userId());
             RefreshLease lease = leases.get(key);
             if (lease == null || !lease.id.equals(leaseId) || lease.until <= token.updatedAt()) return false;
-            tokens.put(key, token);
+            tokens.put(key, withRevision(token));
             leases.remove(key);
             return true;
         }
