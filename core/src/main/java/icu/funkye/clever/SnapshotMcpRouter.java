@@ -5,6 +5,7 @@ import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.LocalJwtService;
 import icu.funkye.clever.auth.WorkloadCredentialService;
 import icu.funkye.clever.mcp.McpGatewayHandler;
+import icu.funkye.clever.mcp.McpSnapshotAccess;
 import icu.funkye.clever.registry.GatewayDirectProxySelector;
 import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
@@ -20,6 +21,8 @@ import java.util.function.Predicate;
 
 /** Routes supported MCP methods to snapshots; unsupported modes retain their established handler. */
 final class SnapshotMcpRouter implements GatewayHandler {
+    private static final ScopedValue<McpSnapshotAccess.View> PROMPT_VIEW = ScopedValue.newInstance();
+    private static final ScopedValue<Exception> PROMPT_FAILURE = ScopedValue.newInstance();
     private final GatewayHandler cached;
     private final GatewayHandler legacy;
     private final LocalJwtService jwt;
@@ -30,6 +33,8 @@ final class SnapshotMcpRouter implements GatewayHandler {
     private final boolean resourceLists;
     private final Predicate<GatewayRequest> directSafe;
     private final Predicate<GatewayRequest> oidcSafe;
+    private final McpSnapshotAccess promptAccess;
+    private final Predicate<McpSnapshotAccess.View> promptSafe;
 
     SnapshotMcpRouter(
             GatewayHandler cached,
@@ -107,6 +112,34 @@ final class SnapshotMcpRouter implements GatewayHandler {
             boolean resourceLists,
             Predicate<GatewayRequest> directSafe,
             Predicate<GatewayRequest> oidcSafe) {
+        this(
+                cached,
+                legacy,
+                jwt,
+                oidcConfigured,
+                bootstrap,
+                policySafe,
+                bindingIndependentPolicySafe,
+                resourceLists,
+                directSafe,
+                oidcSafe,
+                null,
+                ignored -> false);
+    }
+
+    SnapshotMcpRouter(
+            GatewayHandler cached,
+            GatewayHandler legacy,
+            LocalJwtService jwt,
+            boolean oidcConfigured,
+            Optional<String> bootstrap,
+            BooleanSupplier policySafe,
+            BooleanSupplier bindingIndependentPolicySafe,
+            boolean resourceLists,
+            Predicate<GatewayRequest> directSafe,
+            Predicate<GatewayRequest> oidcSafe,
+            McpSnapshotAccess promptAccess,
+            Predicate<McpSnapshotAccess.View> promptSafe) {
         this.cached = cached;
         this.legacy = legacy;
         this.jwt = jwt;
@@ -117,6 +150,21 @@ final class SnapshotMcpRouter implements GatewayHandler {
         this.resourceLists = resourceLists;
         this.directSafe = directSafe;
         this.oidcSafe = oidcSafe;
+        this.promptAccess = promptAccess;
+        this.promptSafe = promptSafe;
+    }
+
+    /** Bind the initial authenticated selection to every subsequent access in the synchronous handler. */
+    static McpSnapshotAccess bindPromptView(McpSnapshotAccess delegate) {
+        return request -> {
+            if (PROMPT_FAILURE.isBound()) throw PROMPT_FAILURE.get();
+            var current = delegate.current(request);
+            if (!PROMPT_VIEW.isBound()) return current;
+            var selected = PROMPT_VIEW.get();
+            if (selected.snapshot() != current.snapshot()
+                    || !selected.principal().equals(current.principal())) throw new SnapshotUnavailableException();
+            return selected;
+        };
     }
 
     @Override
@@ -130,6 +178,20 @@ final class SnapshotMcpRouter implements GatewayHandler {
             return cached.handle(request);
         }
         if (!snapshot) return legacy.handle(request);
+        if (resourceLists && "prompts/get".equals(request.header("mcp-method"))) {
+            if (promptAccess == null) return legacy.handle(request);
+            McpSnapshotAccess.View selected;
+            try {
+                selected = promptAccess.current(request);
+            } catch (Exception unavailableOrUnauthenticated) {
+                // Preserve the initial failure: a second successful load could select
+                // an incompatible generation without the routing proof.
+                return ScopedValue.where(PROMPT_FAILURE, unavailableOrUnauthenticated)
+                        .call(() -> cached.handle(request));
+            }
+            if (!promptSafe.test(selected)) return legacy.handle(request);
+            return ScopedValue.where(PROMPT_VIEW, selected).call(() -> cached.handle(request));
+        }
         boolean safe;
         try {
             String method = request.header("mcp-method");
@@ -154,7 +216,8 @@ final class SnapshotMcpRouter implements GatewayHandler {
         if (resourceLists
                 ? !(method.equals("resources/list")
                         || method.equals("resources/templates/list")
-                        || method.equals("prompts/list"))
+                        || method.equals("prompts/list")
+                        || method.equals("prompts/get"))
                 : !(method.equals("tools/list")
                         || method.equals("tools/call")
                         || method.equals("server/discover")

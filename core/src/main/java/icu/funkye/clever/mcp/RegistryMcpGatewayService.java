@@ -2102,15 +2102,18 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         }
         var policy = pluginPolicy(view);
         requireSamePluginPolicy(view, policy);
-        List<PromptRecord> federated = catalog.findPromptsByName(name).stream()
-                .filter(value -> gatewayAllowsForView(view, Map.of(), value.gatewayId(), principal, "prompts.read"))
-                .filter(value -> server == null || server.promptIds().contains(value.id()))
-                .filter(value -> PermissionPolicy.can(
-                        principal, "prompts.read", value.visibility(), value.teamId(), value.ownerId()))
-                .toList();
+        boolean localOnly = catalog.supportsLocalOnlyPromptGet();
+        List<PromptRecord> federated = (localOnly ? List.<PromptRecord>of() : catalog.findPromptsByName(name))
+                .stream()
+                        .filter(value ->
+                                gatewayAllowsForView(view, Map.of(), value.gatewayId(), principal, "prompts.read"))
+                        .filter(value -> server == null || server.promptIds().contains(value.id()))
+                        .filter(value -> PermissionPolicy.can(
+                                principal, "prompts.read", value.visibility(), value.teamId(), value.ownerId()))
+                        .toList();
         Optional<LocalPromptRecord> local = localCatalog == null
                 ? Optional.empty()
-                : catalog.findLocalPromptByName(name)
+                : (localOnly ? catalog.findLocalOnlyPromptByName(name) : catalog.findLocalPromptByName(name))
                         .filter(LocalPromptRecord::enabled)
                         .filter(value -> server == null || server.promptIds().contains(value.id()))
                         .filter(value -> PermissionPolicy.can(

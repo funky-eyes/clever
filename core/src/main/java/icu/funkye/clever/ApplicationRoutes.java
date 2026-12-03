@@ -425,7 +425,7 @@ final class ApplicationRoutes {
                     ignored -> false,
                     oidcSafe);
             ProductionSnapshot listSnapshot = openResourceListSnapshot(core, auth, lifecycle);
-            McpSnapshotAccess listAccess = listSnapshot.access();
+            McpSnapshotAccess listAccess = SnapshotMcpRouter.bindPromptView(listSnapshot.access());
             GatewayHandler rootList = new McpGatewayHandler(
                     new AuditedMcpGatewayService(
                             new RegistryMcpGatewayService(
@@ -489,6 +489,29 @@ final class ApplicationRoutes {
                     return false;
                 }
             };
+            java.util.function.Predicate<McpSnapshotAccess.View> localPromptSafe = view -> {
+                var generation = view.snapshot();
+                var catalog = generation.resourcesAndPrompts();
+                var policy = generation.pluginPolicy();
+                var governance = generation.governancePolicy();
+                if (catalog == null || !catalog.supportsLocalOnlyPromptGet() || policy == null || governance == null)
+                    return false;
+                // A plugin may transform the invocation or have side effects; retain the legacy
+                // route unless it is absent or this generation explicitly disables it.
+                if (pluginPipeline.hasInstalledPlugins()
+                        && (!policy.capabilities().runtime()
+                                || policy.runtime() == null
+                                || pluginPipeline.globallyEnabled(policy.runtime()))) return false;
+                try {
+                    policy.requireProductionSafeMcpMethod("prompts/get");
+                    return governance.globallyEmpty()
+                            || (governance.available()
+                                    && gateway.upstream().governanceService() != null
+                                    && gateway.upstream().governanceService().localEnabled());
+                } catch (IllegalStateException unsupported) {
+                    return false;
+                }
+            };
             GatewayHandler rootListRouter = new SnapshotMcpRouter(
                     rootList,
                     rootLegacy,
@@ -496,7 +519,12 @@ final class ApplicationRoutes {
                     config.oidcIssuer().isPresent(),
                     config.managementBootstrapToken(),
                     listPolicySafe,
-                    true);
+                    listPolicySafe,
+                    true,
+                    ignored -> false,
+                    ignored -> false,
+                    listSnapshot.access(),
+                    localPromptSafe);
             GatewayHandler virtualListRouter = new SnapshotMcpRouter(
                     virtualList,
                     virtualLegacy,
@@ -504,7 +532,12 @@ final class ApplicationRoutes {
                     config.oidcIssuer().isPresent(),
                     config.managementBootstrapToken(),
                     listPolicySafe,
-                    true);
+                    listPolicySafe,
+                    true,
+                    ignored -> false,
+                    ignored -> false,
+                    listSnapshot.access(),
+                    localPromptSafe);
             router.post(
                     "/mcp",
                     request -> warmup.handleMcp(request, isResourceList(request) ? rootListRouter : rootToolRouter));
@@ -663,7 +696,8 @@ final class ApplicationRoutes {
         return methods.size() == 1
                 && (methods.getFirst().equals("resources/list")
                         || methods.getFirst().equals("resources/templates/list")
-                        || methods.getFirst().equals("prompts/list"));
+                        || methods.getFirst().equals("prompts/list")
+                        || methods.getFirst().equals("prompts/get"));
     }
 
     private static ProductionSnapshot openResourceListSnapshot(
