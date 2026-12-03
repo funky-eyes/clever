@@ -35,7 +35,7 @@ class JdbcLlmQuotaSnapshotTest {
             registry.createModel(new LlmRegistry.Model("model", team, "chat", "provider", "model", true, 0));
             var store = new JdbcLlmQuotaStore(db);
             store.replace(team, LlmQuotaStore.Scope.MODEL, "model", 0, new LlmQuotaStore.Limits(3L, 2L, 100L, 1000L));
-            store.createPolicy(
+            var rule = store.createPolicy(
                     team,
                     new LlmQuotaPolicy.Definition(
                             "rule",
@@ -62,6 +62,46 @@ class JdbcLlmQuotaSnapshotTest {
                 var counterChange = JdbcLlmQuotaSnapshot.load(connection);
                 assertThat(counterChange.limits().get(key).requests()).isEqualTo(2);
                 assertThat(original.sameConfiguration(counterChange)).isTrue();
+            }
+            try (var connection = db.getConnection()) {
+                connection.setAutoCommit(false);
+                assertThat(JdbcLlmQuotaStore.reserveDeferred(
+                                connection, team, LlmQuotaStore.Scope.MODEL, "model", 1_000, 61_000, true))
+                        .isTrue();
+                connection.commit();
+            }
+            try (var connection = db.getConnection()) {
+                var replayed = JdbcLlmQuotaSnapshot.load(connection).limits().get(key);
+                assertThat(replayed.requests()).isZero();
+                assertThat(replayed.minuteTokens()).isEqualByComparingTo("0");
+                assertThat(replayed.dayTokens()).isEqualByComparingTo("1");
+            }
+            try (var connection = db.getConnection()) {
+                connection.setAutoCommit(false);
+                JdbcLlmQuotaPolicies.reserveDeferred(
+                        connection,
+                        new JdbcLlmQuotaSnapshot.DeferredRate(
+                                rule.id(), rule.version(), team, LlmQuotaPolicy.Window.MINUTE, 0),
+                        61_000);
+                JdbcLlmQuotaPolicies.reserveDeferred(
+                        connection,
+                        new JdbcLlmQuotaSnapshot.DeferredRate(
+                                rule.id(), rule.version() + 1, team, LlmQuotaPolicy.Window.MINUTE, 1),
+                        61_000);
+                assertThat(JdbcLlmQuotaSnapshot.load(connection).counters()).isEmpty();
+                JdbcLlmQuotaPolicies.reserveDeferred(
+                        connection,
+                        new JdbcLlmQuotaSnapshot.DeferredRate(
+                                rule.id(), rule.version(), team, LlmQuotaPolicy.Window.MINUTE, 1),
+                        61_000);
+                connection.commit();
+            }
+            try (var connection = db.getConnection()) {
+                assertThat(JdbcLlmQuotaSnapshot.load(connection)
+                                .counters()
+                                .get(new JdbcLlmQuotaSnapshot.CounterKey(rule.id(), team))
+                                .used())
+                        .isOne();
             }
             store.replace(team, LlmQuotaStore.Scope.MODEL, "model", 1, new LlmQuotaStore.Limits(4L, 2L, 100L, 1000L));
             try (var connection = db.getConnection()) {

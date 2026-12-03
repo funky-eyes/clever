@@ -9,6 +9,8 @@ import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.llm.LlmCallerStore;
 import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
+import icu.funkye.clever.llm.LlmUsageStore;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
 import icu.funkye.clever.persistence.JdbcStorageBackend;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
@@ -93,6 +95,44 @@ class JdbcLlmCompositeSnapshotCrossDatabaseTest {
                             .limits()
                             .rpm())
                     .isEqualTo(3L);
+
+            var usage = (JdbcLlmUsageStore) stores.require(LlmUsageStore.class);
+            var usageKey = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+            var selectedModel = registry.model(team, modelId).orElseThrow();
+            long started = System.currentTimeMillis();
+            usage.recordDeferred(
+                    usageKey,
+                    token.jti(),
+                    selectedModel,
+                    false,
+                    started,
+                    1000,
+                    false,
+                    null,
+                    null,
+                    null,
+                    List.of(LlmQuotaStore.Scope.MODEL));
+            usage.recordDeferred(
+                    usageKey,
+                    token.jti(),
+                    selectedModel,
+                    false,
+                    started,
+                    1000,
+                    false,
+                    null,
+                    null,
+                    null,
+                    List.of(LlmQuotaStore.Scope.MODEL));
+            usage.finish(usageKey, LlmStreamOutcome.SUCCESS, new LlmUsageStore.Counts(4, 2, null, 6), 10, null);
+            var afterReplay = secondLoader.load();
+            var persisted = afterReplay
+                    .quotas()
+                    .limits()
+                    .get(new JdbcLlmQuotaSnapshot.Key(team, LlmQuotaStore.Scope.MODEL, modelId));
+            assertThat(persisted.requests()).isOne();
+            assertThat(persisted.minuteTokens()).isEqualByComparingTo("6");
+            assertThat(firstGeneration.sameData(afterReplay)).isTrue();
 
             second.stores().require(LlmRegistry.class).updateProvider(provider, true, "rotated-secret");
             var refreshed = secondLoader.load();

@@ -153,23 +153,38 @@ class LlmUsageContractTest {
             var prices = new LlmPriceSnapshot(durable);
             var async = new LlmAsyncUsageStore(durable, queue, prices);
             var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
-            flaky.offline = true;
-            var route = new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.CHAT, 1, 1000, null).withQuotas(snapshot);
-            assertThat(async.beginRoutedAdmission(
-                                    key, "caller-a", model, false, System.currentTimeMillis(), 1000, false, route, null)
-                            .admitted())
-                    .isTrue();
-            assertThat(async.finish(key, SUCCESS, new LlmUsageStore.Counts(8, 3, 2L, 11), 50, 30L))
-                    .isTrue();
-            assertThat(new JdbcLlmUsageStore(db)
-                            .aggregate(team, "caller-a", "model-a")
-                            .attempts())
-                    .isZero();
-            assertThat(flaky.failedBorrow.await(2, java.util.concurrent.TimeUnit.SECONDS))
-                    .isTrue();
-            flaky.offline = false;
-            queue.close();
-            prices.close();
+            try {
+                flaky.offline = true;
+                var route =
+                        new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.CHAT, 1, 1000, null).withQuotas(snapshot);
+                assertThat(async.beginRoutedAdmission(
+                                        key,
+                                        "caller-a",
+                                        model,
+                                        false,
+                                        System.currentTimeMillis(),
+                                        1000,
+                                        false,
+                                        route,
+                                        null)
+                                .admitted())
+                        .isTrue();
+                assertThat(async.finish(key, SUCCESS, new LlmUsageStore.Counts(8, 3, 2L, 11), 50, 30L))
+                        .isTrue();
+                assertThat(new JdbcLlmUsageStore(db)
+                                .aggregate(team, "caller-a", "model-a")
+                                .attempts())
+                        .isZero();
+                assertThat(flaky.failedBorrow.await(2, java.util.concurrent.TimeUnit.SECONDS))
+                        .isTrue();
+            } finally {
+                flaky.offline = false;
+                try {
+                    queue.close();
+                } finally {
+                    prices.close();
+                }
+            }
             var aggregate = new JdbcLlmUsageStore(db).aggregate(team, "caller-a", "model-a");
             assertThat(aggregate.attempts()).isOne();
             assertThat(aggregate.reported()).isOne();
