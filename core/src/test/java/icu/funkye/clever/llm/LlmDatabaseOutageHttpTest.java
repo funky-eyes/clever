@@ -212,9 +212,9 @@ class LlmDatabaseOutageHttpTest {
 
     @Test
     void warmVideoSurvivesDatabaseStopAndReplaysBindings(@TempDir Path directory) throws Exception {
-        Server database = Server.createTcpServer("-tcpPort", "0", "-baseDir", directory.toString(), "-ifNotExists")
-                .start();
-        int port = database.getPort();
+        var database = new FileDatabaseProcess(directory);
+        database.start();
+        int port = database.port;
         String url = "jdbc:h2:tcp://127.0.0.1:" + port + "/video;MODE=MySQL;DATABASE_TO_LOWER=TRUE";
         var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
         var jwt = new LocalJwtService(Optional.of("test-only-video-tcp-outage-signing-key"));
@@ -321,6 +321,7 @@ class LlmDatabaseOutageHttpTest {
                 new OpenAiApi(access, adapter, 65536).register(router, null, durableJobs, targets, local);
                 try (var gateway = new NettyHttp1TestServer(router)) {
                     String bearer = jwt.issueApiToken(token);
+                    database.checkpoint(url);
                     database.stop();
                     long failureDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
                     while (System.nanoTime() < failureDeadline
@@ -362,13 +363,7 @@ class LlmDatabaseOutageHttpTest {
                     } finally {
                         heldReservations.forEach(LlmResourceWriteQueue.Reservation::close);
                     }
-                    database = Server.createTcpServer(
-                                    "-tcpPort",
-                                    Integer.toString(port),
-                                    "-baseDir",
-                                    directory.toString(),
-                                    "-ifNotExists")
-                            .start();
+                    database.start();
                     long recovery = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
                     while (System.nanoTime() < recovery) {
                         try {
@@ -413,8 +408,8 @@ class LlmDatabaseOutageHttpTest {
                 }
             }
         } finally {
-            database.stop();
-            assertThat(database.isRunning(false)).isFalse();
+            database.close();
+            assertThat(database.isRunning()).isFalse();
         }
     }
 
