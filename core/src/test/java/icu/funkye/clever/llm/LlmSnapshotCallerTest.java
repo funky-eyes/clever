@@ -7,8 +7,11 @@ import icu.funkye.clever.persistence.JdbcStorageBackend;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmCompositeSnapshotLoader;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
 import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.server.NettyHttp1TestServer;
 import icu.funkye.clever.snapshot.BoundedSnapshot;
+import icu.funkye.clever.upstream.ApacheLlmTransport;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 
@@ -254,10 +257,28 @@ class LlmSnapshotCallerTest {
         var jwt = new LocalJwtService(Optional.of("test-only-llm-snapshot-caller-key"));
         var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var calls = new AtomicInteger();
+        var lastPath = new AtomicReference<String>();
         upstream.createContext("/v1", exchange -> {
             try (exchange) {
+                lastPath.set(exchange.getRequestURI().getPath());
                 calls.incrementAndGet();
                 exchange.sendResponseHeaders(204, -1);
+            }
+        });
+        upstream.createContext("/v1/chat/completions", exchange -> {
+            try (exchange) {
+                lastPath.set(exchange.getRequestURI().getPath());
+                calls.incrementAndGet();
+                var response =
+                        """
+                        {"id":"chat-1","object":"chat.completion","created":1,"model":"upstream",
+                         "choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],
+                         "usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}
+                        """
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
             }
         });
         upstream.start();
@@ -342,6 +363,32 @@ class LlmSnapshotCallerTest {
                                 .statusCode();
                     }))
                     .isEqualTo(204);
+            var durable = (JdbcLlmUsageStore) stores.require(LlmUsageStore.class);
+            try (var prices = new LlmPriceSnapshot(durable);
+                    var queue =
+                            new LlmUsageWriteQueue(icu.funkye.clever.observability.PlatformRuntimeMetrics.disabled());
+                    var transport = new ApacheLlmTransport(2, java.time.Duration.ofSeconds(5));
+                    var adapter = new OpenAiChatAdapter(
+                            transport,
+                            java.time.Duration.ofSeconds(5),
+                            65536,
+                            65536,
+                            icu.funkye.clever.observability.PlatformRuntimeMetrics.disabled(),
+                            new LlmAsyncUsageStore(durable, queue, prices))) {
+                var router = new Router();
+                new OpenAiApi(access, adapter, 65536).register(router);
+                try (var gateway = new NettyHttp1TestServer(router)) {
+                    var response = gateway.post(
+                            "/v1/chat/completions",
+                            jwt.issueApiToken(token),
+                            "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}");
+                    assertThat(response.statusCode())
+                            .as("body=%s upstream_calls=%d path=%s", response.body(), calls.get(), lastPath.get())
+                            .isEqualTo(200);
+                    assertThat(response.body()).contains("ok");
+                }
+            }
+            assertThat(durable.aggregate(team, token.jti(), "model").attempts()).isOne();
             registry.updateProvider(provider, true, "rotated");
             current.set(loader.load());
             assertThatThrownBy(() -> access.dispatch(stale, route, (id, model, adapter, endpoint, secret) -> {
@@ -349,7 +396,7 @@ class LlmSnapshotCallerTest {
                         return 0;
                     }))
                     .isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
-            assertThat(calls).hasValue(1);
+            assertThat(calls).hasValue(2);
             assertThat(access.<String>invoke(request, "chat", (id, model, adapter, endpoint, secret) -> secret))
                     .isEqualTo("rotated");
         } finally {
