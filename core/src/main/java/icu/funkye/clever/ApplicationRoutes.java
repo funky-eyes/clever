@@ -548,12 +548,9 @@ final class ApplicationRoutes {
                                 ? catalog.supportsLocalOnlyPromptGet()
                                 : "resources/read".equals(method) && catalog.supportsLocalOnlyResourceRead());
                 if (!catalogSafe || policy == null || governance == null) return false;
-                // A plugin may transform the invocation or have side effects; retain the legacy
-                // route unless it is absent or this generation explicitly disables it.
+                // All HTTP, MCP and fetch hooks must resolve against this same generation.
                 if (pluginPipeline.hasInstalledPlugins()
-                        && (!policy.capabilities().runtime()
-                                || policy.runtime() == null
-                                || pluginPipeline.globallyEnabled(policy.runtime()))) return false;
+                        && (!policy.capabilities().runtime() || policy.runtime() == null)) return false;
                 try {
                     policy.requireProductionSafeMcpMethod(method);
                     return governance.globallyEmpty()
@@ -562,6 +559,21 @@ final class ApplicationRoutes {
                                     && gateway.upstream().governanceService().localEnabled());
                 } catch (IllegalStateException unsupported) {
                     return false;
+                }
+            };
+            java.util.function.Predicate<GatewayRequest> localFetchOidcSafe = request -> {
+                String method = request.header("mcp-method");
+                if (!("prompts/get".equals(method) || "resources/read".equals(method))) return false;
+                try {
+                    return listSnapshot.access().current(request).principal().credentialType()
+                            == icu.funkye.clever.auth.CredentialType.OIDC;
+                } catch (icu.funkye.clever.auth.AuthenticationException invalidOrTransition) {
+                    if (invalidOrTransition.isOidcSnapshotTransition()) return false;
+                    throw new SnapshotMcpRouter.AuthenticationRejected(invalidOrTransition);
+                } catch (icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException unavailable) {
+                    throw unavailable;
+                } catch (Exception unavailable) {
+                    throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
                 }
             };
             GatewayHandler rootListRouter = new SnapshotMcpRouter(
@@ -574,7 +586,7 @@ final class ApplicationRoutes {
                     listPolicySafe,
                     true,
                     ignored -> false,
-                    ignored -> false,
+                    localFetchOidcSafe,
                     listSnapshot.access(),
                     view -> localExactSafe.test(view, "prompts/get"),
                     view -> localExactSafe.test(view, "resources/read"));
@@ -588,7 +600,7 @@ final class ApplicationRoutes {
                     listPolicySafe,
                     true,
                     ignored -> false,
-                    ignored -> false,
+                    localFetchOidcSafe,
                     listSnapshot.access(),
                     view -> localExactSafe.test(view, "prompts/get"),
                     view -> localExactSafe.test(view, "resources/read"));
@@ -647,26 +659,62 @@ final class ApplicationRoutes {
                                     pluginPipeline.globallyEnabled(policy.runtime()) ? policy.runtime() : null),
                             Router.McpMessageKind.OTHER);
                 }
-                if (request.headerValues("mcp-method").size() > 1
-                        || (config.oidcIssuer().isPresent() && !rootToolRouter.usesLocalCredential(request)))
-                    return null;
+                if (request.headerValues("mcp-method").size() > 1) return null;
+                boolean externalOidc = config.oidcIssuer().isPresent() && !rootToolRouter.usesLocalCredential(request);
                 var kind = classifyHttpCandidate(request, McpGatewayHandler::classifyHttpCandidate);
                 if (kind == null) return null;
                 var legacy = new Router.McpHttpSelection(null, kind);
                 boolean extension = kind == Router.McpMessageKind.EXTENSION;
-                if (!extension && kind != Router.McpMessageKind.LOCAL_READ) return legacy;
+                String method = request.header("mcp-method");
+                boolean localFetchHeader =
+                        isResourceList(request) && ("prompts/get".equals(method) || "resources/read".equals(method));
+                boolean localFetch = (kind == Router.McpMessageKind.LOCAL_READ || kind == Router.McpMessageKind.OTHER)
+                        && localFetchHeader;
+                if (externalOidc && !localFetchHeader) return null;
+                if (localFetchHeader) legacy = new Router.McpHttpSelection(null, Router.McpMessageKind.LOCAL_LEGACY);
+                // An invalid request can advertise a local-fetch header while its body fails
+                // validation. Run the same snapshot-backed HTTP hooks, then let MCP reject it.
+                if (!extension
+                        && kind != Router.McpMessageKind.LOCAL_READ
+                        && !(localFetch && kind == Router.McpMessageKind.OTHER)) return legacy;
                 var selected = isResourceList(request) ? listSnapshot : productionSnapshot;
                 var generation = selected.snapshot().get();
+                if (externalOidc) {
+                    try {
+                        var caller = listSnapshot.access().current(request);
+                        if (caller.principal().credentialType() != icu.funkye.clever.auth.CredentialType.OIDC)
+                            return legacy;
+                        if (caller.snapshot() != generation
+                                || selected.snapshot().get() != generation)
+                            throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+                    } catch (icu.funkye.clever.auth.AuthenticationException invalidOrTransition) {
+                        if (invalidOrTransition.isOidcSnapshotTransition()) return legacy;
+                        var policy = generation.pluginPolicy();
+                        if (policy == null || !policy.capabilities().runtime() || policy.runtime() == null)
+                            throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+                        return new Router.McpHttpSelection(
+                                new Router.McpHttpSnapshot(
+                                        generation,
+                                        selected.snapshot()::get,
+                                        pluginPipeline.globallyEnabled(policy.runtime()) ? policy.runtime() : null),
+                                Router.McpMessageKind.LOCAL_AUTH_REJECTED);
+                    } catch (icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException unavailable) {
+                        throw unavailable;
+                    } catch (Exception unavailable) {
+                        throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+                    }
+                    // A forged local-fetch header on a notification is pinned to legacy only
+                    // after authentication; it must never change the business route later.
+                    if (!localFetch) return new Router.McpHttpSelection(null, Router.McpMessageKind.LOCAL_LEGACY);
+                }
                 var policy = generation.pluginPolicy();
                 var governance = generation.governancePolicy();
                 if (policy == null
                         || !policy.capabilities().runtime()
                         || policy.runtime() == null
-                        || pluginPipeline.globallyEnabled(policy.runtime())
+                        || (!localFetch && pluginPipeline.globallyEnabled(policy.runtime()))
                         || governance == null) return legacy;
-                String method = request.header("mcp-method");
-                if (isResourceList(request)
-                        && ("prompts/get".equals(method) || "resources/read".equals(method))
+                if (localFetch
                         && !localExactSafe.test(
                                 new McpSnapshotAccess.View(generation, icu.funkye.clever.auth.Principal.bootstrap()),
                                 method)) return legacy;
@@ -681,7 +729,13 @@ final class ApplicationRoutes {
                     return legacy;
                 }
                 return new Router.McpHttpSelection(
-                        new Router.McpHttpSnapshot(generation, selected.snapshot()::get), kind);
+                        new Router.McpHttpSnapshot(
+                                generation,
+                                selected.snapshot()::get,
+                                localFetch && pluginPipeline.globallyEnabled(policy.runtime())
+                                        ? policy.runtime()
+                                        : null),
+                        kind);
             });
             router.post(
                     "/mcp",
@@ -862,16 +916,11 @@ final class ApplicationRoutes {
     private static ProductionSnapshot openResourceListSnapshot(
             ApplicationComponents.Core core, AuthService auth, ApplicationLifecycle lifecycle) throws Exception {
         var settings = ProductionSnapshotSettings.fromSystem();
-        var loader = JdbcCompositeSnapshotLoader.forVerifiedResourcePromptLists(core.stores(), core.secretCipher());
+        var loader = JdbcCompositeSnapshotLoader.forVerifiedResourcePromptLists(
+                core.stores(), core.secretCipher(), auth.oidcConfigured());
         var snapshot = startProductionSnapshot(
                 lifecycle, ApplicationLifecycle.Resource.RESOURCE_LIST_SNAPSHOT, loader, settings);
-        return new ProductionSnapshot(
-                request -> {
-                    var current = snapshot.get();
-                    return new McpSnapshotAccess.View(
-                            current, auth.authenticateMcpSnapshot(request, current.authentication()));
-                },
-                snapshot);
+        return new ProductionSnapshot(authenticateAgainstSnapshot(auth, snapshot, true), snapshot);
     }
 
     static ProductionSnapshot openProductionSnapshot(
@@ -938,7 +987,9 @@ final class ApplicationRoutes {
                     authentication = auth.authenticateMcpSnapshot(
                             request, current.authentication(), previous == null ? null : previous.verified());
                 } catch (icu.funkye.clever.auth.AuthenticationException failure) {
-                    if (recheckAfterAuth && failure.isOidcSnapshotTransition()) requireCurrentGeneration(current);
+                    // Verification may have waited on JWKS even when it rejected the token.
+                    // Never turn a changed or expired generation into an authentication fallback.
+                    if (recheckAfterAuth) requireCurrentGeneration(current);
                     throw failure;
                 }
                 // External OIDC verification can wait for JWKS while the snapshot changes or expires.

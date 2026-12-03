@@ -211,6 +211,8 @@ class ApplicationRoutesSnapshotTest {
             var pluginCalls = new AtomicInteger();
             var resourceHttpCalls = new AtomicInteger();
             var deny = new AtomicBoolean();
+            var enteredResourceHook = new AtomicReference<CountDownLatch>();
+            var releaseResourceHook = new AtomicReference<CountDownLatch>();
             var plugin = new CleverPlugin() {
                 @Override
                 public String name() {
@@ -226,7 +228,10 @@ class ApplicationRoutesSnapshotTest {
                 @Override
                 public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
                     resourceHttpCalls.incrementAndGet();
-                    return PluginDecision.allow(context.headers());
+                    var headers = context.headers();
+                    headers.put("mcp-method", "prompts/get");
+                    headers.put("mcp-name", "spoofed");
+                    return PluginDecision.allow(headers);
                 }
 
                 @Override
@@ -238,6 +243,17 @@ class ApplicationRoutesSnapshotTest {
                 @Override
                 public PluginDecision onResourcePreFetch(icu.funkye.clever.plugins.ResourcePreFetchContext context) {
                     pluginCalls.incrementAndGet();
+                    var entered = enteredResourceHook.get();
+                    var release = releaseResourceHook.get();
+                    if (entered != null && release != null) {
+                        entered.countDown();
+                        try {
+                            if (!release.await(15, TimeUnit.SECONDS)) throw new IllegalStateException("hook timed out");
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException(interrupted);
+                        }
+                    }
                     if (deny.get()) return PluginDecision.deny("resource blocked");
                     var payload = context.payload();
                     payload.put("uri", "test://second");
@@ -248,7 +264,7 @@ class ApplicationRoutesSnapshotTest {
             var pluginRegistry = new PluginRegistry(true, List.of(plugin), originalPlugins.pluginRuntimeStore());
             try (var pipeline = new PluginPipeline(
                     pluginRegistry,
-                    PluginExecutionSettings.fromSystem(),
+                    new PluginExecutionSettings(java.time.Duration.ofSeconds(20)),
                     originalPlugins.toolPluginBindings(),
                     originalPlugins.a2aPluginBindings())) {
                 var plugins = new ApplicationComponents.Plugins(
@@ -341,13 +357,67 @@ class ApplicationRoutesSnapshotTest {
                     plugins.pluginRuntimeStore().setGloballyEnabled(true, "test");
                     awaitRefreshes(driver, previous + 4);
                     driver.executions.set(0);
+                    driver.borrows.set(0);
                     driver.measuring.set(true);
                     var transformed = postResource(netty, "/mcp", bearer, "test://first");
                     driver.measuring.set(false);
                     assertThat(transformed.body()).contains("second-content");
                     assertThat(pluginCalls).hasValue(1);
                     assertThat(resourceHttpCalls).hasValue(2);
-                    assertThat(driver.executions.get()).isPositive();
+                    assertThat(driver.executions).hasValue(0);
+                    assertThat(driver.borrows).hasValue(0);
+                    driver.executions.set(0);
+                    driver.borrows.set(0);
+                    driver.measuring.set(true);
+                    var invalidMethod = netty.post(
+                            "/mcp",
+                            bearer,
+                            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"resources/read\",\"params\":{\"uri\":\"test://first\"}}",
+                            Map.of(
+                                    "Accept", List.of("application/json, text/event-stream"),
+                                    "Mcp-Protocol-Version", List.of("2026-07-28"),
+                                    "Mcp-Method", List.of("prompts/get"),
+                                    "Mcp-Name", List.of("spoofed")));
+                    assertThat(invalidMethod.statusCode()).isEqualTo(400);
+                    assertThat(invalidMethod.body()).doesNotContain("first-content", "second-content");
+                    var spoofCall = netty.post(
+                            "/mcp",
+                            bearer,
+                            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{}}}",
+                            Map.of(
+                                    "Accept",
+                                    List.of("application/json, text/event-stream"),
+                                    "Mcp-Protocol-Version",
+                                    List.of("2026-07-28"),
+                                    "Mcp-Method",
+                                    List.of("prompts/get"),
+                                    "Mcp-Name",
+                                    List.of("hello")));
+                    assertThat(spoofCall.statusCode()).isEqualTo(400);
+                    var batch = netty.post(
+                            "/mcp",
+                            bearer,
+                            "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\"}]",
+                            Map.of(
+                                    "Accept",
+                                    List.of("application/json, text/event-stream"),
+                                    "Mcp-Protocol-Version",
+                                    List.of("2026-07-28"),
+                                    "Mcp-Method",
+                                    List.of("prompts/get"),
+                                    "Mcp-Name",
+                                    List.of("hello")));
+                    assertThat(batch.statusCode()).isEqualTo(400);
+                    driver.measuring.set(false);
+                    assertThat(driver.executions).hasValue(0);
+                    assertThat(driver.borrows).hasValue(0);
+                    assertThat(pluginCalls).hasValue(1);
+                    assertThat(upstreamCalls).hasValue(0);
+                    assertThat(postNotification(netty, "/mcp", bearer, "prompts/get")
+                                    .statusCode())
+                            .isEqualTo(202);
+                    assertThat(pluginCalls).hasValue(1);
+                    assertThat(upstreamCalls).hasValue(0);
                     var rejectedTransform = postResource(netty, "/servers/resource-server/mcp", bearer, "test://first");
                     assertThat(JSON.readTree(rejectedTransform.body())
                                     .path("error")
@@ -365,8 +435,60 @@ class ApplicationRoutesSnapshotTest {
                             .isEqualTo(-32003);
                     assertThat(pluginCalls).hasValue(3);
 
+                    deny.set(false);
+                    database.stop();
+                    try {
+                        Thread.sleep(5500);
+                        driver.executions.set(0);
+                        driver.borrows.set(0);
+                        driver.measuring.set(true);
+                        var outage = postResource(netty, "/mcp", bearer, "test://first");
+                        driver.measuring.set(false);
+                        assertThat(outage.body()).contains("second-content");
+                        assertThat(pluginCalls).hasValue(4);
+                        assertThat(driver.executions).hasValue(0);
+                        assertThat(driver.borrows).hasValue(0);
+                    } finally {
+                        driver.measuring.set(false);
+                        database = org.h2.tools.Server.createTcpServer(
+                                        "-tcpPort",
+                                        Integer.toString(databasePort),
+                                        "-baseDir",
+                                        directory.toString(),
+                                        "-ifNotExists")
+                                .start();
+                    }
+
                     previous = driver.refreshCommits.get();
-                    plugins.pluginRuntimeStore().setGloballyEnabled(false, "test");
+                    var entered = new CountDownLatch(1);
+                    var release = new CountDownLatch(1);
+                    enteredResourceHook.set(entered);
+                    releaseResourceHook.set(release);
+                    var inFlight = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                        try {
+                            return postResource(netty, "/mcp", bearer, "test://first");
+                        } catch (Exception failure) {
+                            throw new java.util.concurrent.CompletionException(failure);
+                        }
+                    });
+                    try {
+                        assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+                        plugins.pluginRuntimeStore().setGloballyEnabled(false, "test");
+                        awaitRefreshes(driver, previous + 4);
+                    } finally {
+                        release.countDown();
+                    }
+                    var stale = inFlight.get(20, TimeUnit.SECONDS);
+                    assertThat(stale.body()).doesNotContain("first-content", "second-content");
+                    assertThat(stale.statusCode()).isEqualTo(503);
+                    enteredResourceHook.set(null);
+                    releaseResourceHook.set(null);
+                    assertThat(postResource(netty, "/mcp", bearer, "test://first")
+                                    .body())
+                            .contains("first-content");
+                    assertThat(pluginCalls).hasValue(5);
+
+                    previous = driver.refreshCommits.get();
                     core.store()
                             .createGateway(new GatewayRecord(
                                     "g",
@@ -435,7 +557,7 @@ class ApplicationRoutesSnapshotTest {
                             .isEqualTo(-32002);
                     assertThat(upstreamCalls).hasValue(0);
                     assertThat(driver.executions.get()).isPositive();
-                    assertThat(pluginCalls).hasValue(3);
+                    assertThat(pluginCalls).hasValue(5);
                     var remote = postResource(netty, "/mcp", bearer, "test://remote");
                     assertThat(remote.body()).contains("federated");
                     assertThat(upstreamCalls).hasValue(1);
@@ -873,6 +995,8 @@ class ApplicationRoutesSnapshotTest {
             var pluginCalls = new AtomicInteger();
             var preHttpCalls = new AtomicInteger();
             var postHttpCalls = new AtomicInteger();
+            var promptPreCalls = new AtomicInteger();
+            var promptPostCalls = new AtomicInteger();
             var denyPlugin = new AtomicBoolean();
             var plugin = new CleverPlugin() {
                 @Override
@@ -883,7 +1007,11 @@ class ApplicationRoutesSnapshotTest {
                 @Override
                 public Set<PluginHook> hooks() {
                     return Set.of(
-                            PluginHook.MCP_PRE_REQUEST, PluginHook.HTTP_PRE_REQUEST, PluginHook.HTTP_POST_REQUEST);
+                            PluginHook.MCP_PRE_REQUEST,
+                            PluginHook.HTTP_PRE_REQUEST,
+                            PluginHook.HTTP_POST_REQUEST,
+                            PluginHook.PROMPT_PRE_FETCH,
+                            PluginHook.PROMPT_POST_FETCH);
                 }
 
                 @Override
@@ -902,6 +1030,21 @@ class ApplicationRoutesSnapshotTest {
                 public PluginDecision onMcpPreRequest(icu.funkye.clever.plugins.McpPreRequestContext context) {
                     pluginCalls.incrementAndGet();
                     return denyPlugin.get() ? PluginDecision.deny("prompt blocked") : PluginDecision.allow(null);
+                }
+
+                @Override
+                public PluginDecision onPromptPreFetch(icu.funkye.clever.plugins.PromptPreFetchContext context) {
+                    promptPreCalls.incrementAndGet();
+                    var arguments = (tools.jackson.databind.node.ObjectNode)
+                            context.arguments().deepCopy();
+                    arguments.put("who", "Bob");
+                    return PluginDecision.allow(arguments);
+                }
+
+                @Override
+                public PluginDecision onPromptPostFetch(icu.funkye.clever.plugins.PromptPostFetchContext context) {
+                    promptPostCalls.incrementAndGet();
+                    return PluginDecision.allow(context.result());
                 }
             };
             // Test both the disabled startup default and a durable override of an enabled default.
@@ -1057,15 +1200,19 @@ class ApplicationRoutesSnapshotTest {
                     plugins.pluginRuntimeStore().setGloballyEnabled(true, "test");
                     awaitRefreshes(driver, previous + 4);
                     driver.executions.set(0);
+                    driver.borrows.set(0);
                     driver.measuring.set(true);
                     var withPlugin = postPrompt(netty, bearer);
                     driver.measuring.set(false);
                     assertThat(withPlugin.statusCode()).isEqualTo(200);
-                    assertThat(withPlugin.body()).contains("Hello Ada");
+                    assertThat(withPlugin.body()).contains("Hello Bob");
                     assertThat(pluginCalls).hasValue(1);
                     assertThat(preHttpCalls).hasValue(1);
                     assertThat(postHttpCalls).hasValue(1);
-                    assertThat(driver.executions.get()).isPositive();
+                    assertThat(promptPreCalls).hasValue(1);
+                    assertThat(promptPostCalls).hasValue(1);
+                    assertThat(driver.executions).hasValue(0);
+                    assertThat(driver.borrows).hasValue(0);
                     driver.executions.set(0);
                     driver.measuring.set(true);
                     assertThat(postNotification(netty, "/mcp", bearer, null).statusCode())
@@ -1097,6 +1244,36 @@ class ApplicationRoutesSnapshotTest {
                     assertThat(postHttpCalls).hasValue(7);
                     assertThat(driver.executions).hasValue(0);
                     assertThat(driver.borrows).hasValue(0);
+
+                    denyPlugin.set(false);
+                    database.stop();
+                    try {
+                        Thread.sleep(5500);
+                        driver.executions.set(0);
+                        driver.borrows.set(0);
+                        driver.measuring.set(true);
+                        var outage = postPrompt(netty, bearer);
+                        var scopedOutage = postPrompt(netty, "/servers/prompt-server/mcp", bearer);
+                        driver.measuring.set(false);
+                        assertThat(outage.body()).contains("Hello Bob");
+                        assertThat(scopedOutage.body()).contains("Hello Bob");
+                        assertThat(pluginCalls).hasValue(6);
+                        assertThat(preHttpCalls).hasValue(6);
+                        assertThat(postHttpCalls).hasValue(9);
+                        assertThat(promptPreCalls).hasValue(3);
+                        assertThat(promptPostCalls).hasValue(3);
+                        assertThat(driver.executions).hasValue(0);
+                        assertThat(driver.borrows).hasValue(0);
+                    } finally {
+                        driver.measuring.set(false);
+                        database = org.h2.tools.Server.createTcpServer(
+                                        "-tcpPort",
+                                        Integer.toString(databasePort),
+                                        "-baseDir",
+                                        directory.toString(),
+                                        "-ifNotExists")
+                                .start();
+                    }
 
                     previous = driver.refreshCommits.get();
                     plugins.pluginRuntimeStore().setGloballyEnabled(false, "test");
@@ -1167,7 +1344,7 @@ class ApplicationRoutesSnapshotTest {
                             .isEqualTo(-32002);
                     assertThat(upstreamCalls).hasValue(0);
                     assertThat(driver.executions.get()).isPositive();
-                    assertThat(pluginCalls).hasValue(4);
+                    assertThat(pluginCalls).hasValue(6);
                     var remote = postPrompt(netty, "/mcp", bearer, "remote");
                     assertThat(remote.statusCode()).isEqualTo(200);
                     assertThat(remote.body()).contains("federated");
@@ -2161,6 +2338,10 @@ class ApplicationRoutesSnapshotTest {
     }
 
     private static String oidcRouteToken(java.security.KeyPair key, String issuer) throws Exception {
+        return oidcRouteToken(key, issuer, "route-subject");
+    }
+
+    private static String oidcRouteToken(java.security.KeyPair key, String issuer, String subject) throws Exception {
         var encoder = java.util.Base64.getUrlEncoder().withoutPadding();
         String header = encoder.encodeToString(JSON.writeValueAsBytes(JSON.createObjectNode()
                 .put("alg", "RS256")
@@ -2169,7 +2350,7 @@ class ApplicationRoutesSnapshotTest {
         String claims = encoder.encodeToString(JSON.writeValueAsBytes(JSON.createObjectNode()
                 .put("iss", issuer)
                 .put("aud", "snapshot-route-test")
-                .put("sub", "route-subject")
+                .put("sub", subject)
                 .put("exp", Instant.now().getEpochSecond() + 600)));
         String payload = header + "." + claims;
         var signer = java.security.Signature.getInstance("SHA256withRSA");
@@ -2179,6 +2360,11 @@ class ApplicationRoutesSnapshotTest {
     }
 
     private static CleverConfig oidcRouteConfig(CleverConfig base, String issuer, String jwks) throws Exception {
+        return oidcRouteConfig(base, issuer, jwks, base.oidcJitProvisioning());
+    }
+
+    private static CleverConfig oidcRouteConfig(CleverConfig base, String issuer, String jwks, boolean jit)
+            throws Exception {
         var components = CleverConfig.class.getRecordComponents();
         Class<?>[] types = new Class<?>[components.length];
         Object[] values = new Object[components.length];
@@ -2188,6 +2374,7 @@ class ApplicationRoutesSnapshotTest {
                 case "oidcIssuer" -> Optional.of(issuer);
                 case "oidcJwksUri" -> Optional.of(jwks);
                 case "oidcAllowHttp" -> true;
+                case "oidcJitProvisioning" -> jit;
                 default -> components[i].getAccessor().invoke(base);
             };
         }
@@ -2229,6 +2416,855 @@ class ApplicationRoutesSnapshotTest {
             verifyDirectProxyListSnapshots(url, "h2", "sa", "", true, true);
         } finally {
             database.stop();
+        }
+    }
+
+    @Test
+    void localFetchPluginPostgres() throws Exception {
+        verifyLocalFetchPluginDatabase("POSTGRES", "postgresql");
+    }
+
+    @Test
+    void localFetchPluginMysql() throws Exception {
+        verifyLocalFetchPluginDatabase("MYSQL", "mysql");
+    }
+
+    private static void verifyLocalFetchPluginDatabase(String database, String dialect) throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue("true".equals(System.getenv("CLEVER_SNAPSHOT_ISOLATED_DB")));
+        String prefix = "CLEVER_TEST_" + database + "_";
+        String targetUrl = System.getenv(prefix + "URL");
+        org.junit.jupiter.api.Assumptions.assumeTrue(targetUrl != null && !targetUrl.isBlank());
+        String username = System.getenv(prefix + "USER");
+        String password = System.getenv(prefix + "PASSWORD");
+        verifyLocalFetchPluginDatabase(targetUrl, dialect, username, password, false);
+    }
+
+    @Test
+    void oidcLocalFetchPluginPostgres() throws Exception {
+        verifyOidcLocalFetchDatabase("POSTGRES", "postgresql");
+    }
+
+    @Test
+    void oidcLocalFetchPluginMysql() throws Exception {
+        verifyOidcLocalFetchDatabase("MYSQL", "mysql");
+    }
+
+    @Test
+    void oidcLocalFetchPluginH2(@org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+        var database = org.h2.tools.Server.createTcpServer(
+                        "-tcpPort", "0", "-baseDir", directory.toString(), "-ifNotExists")
+                .start();
+        try {
+            verifyLocalFetchPluginDatabase(
+                    "jdbc:h2:tcp://127.0.0.1:" + database.getPort() + "/oidc;MODE=MySQL;DATABASE_TO_LOWER=TRUE",
+                    "h2",
+                    "sa",
+                    "",
+                    true);
+        } finally {
+            database.stop();
+        }
+    }
+
+    private static void verifyOidcLocalFetchDatabase(String database, String dialect) throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue("true".equals(System.getenv("CLEVER_SNAPSHOT_ISOLATED_DB")));
+        String prefix = "CLEVER_TEST_" + database + "_";
+        String url = System.getenv(prefix + "URL");
+        org.junit.jupiter.api.Assumptions.assumeTrue(url != null && !url.isBlank());
+        verifyLocalFetchPluginDatabase(
+                url, dialect, System.getenv(prefix + "USER"), System.getenv(prefix + "PASSWORD"), true);
+    }
+
+    private static void verifyLocalFetchPluginDatabase(
+            String targetUrl, String dialect, String username, String password, boolean oidc) throws Exception {
+        var target =
+                java.net.URI.create(targetUrl.substring(dialect.equals("h2") ? "jdbc:h2:".length() : "jdbc:".length()));
+        int port = target.getPort() >= 0 ? target.getPort() : (dialect.equals("postgresql") ? 5432 : 3306);
+        var generator = java.security.KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        var keys = generator.generateKeyPair();
+        var publicKey = (java.security.interfaces.RSAPublicKey) keys.getPublic();
+        var jwks = JSON.createObjectNode();
+        jwks.putArray("keys")
+                .addObject()
+                .put("kty", "RSA")
+                .put("use", "sig")
+                .put("alg", "RS256")
+                .put("kid", "route-key")
+                .put("n", oidcUnsigned(publicKey.getModulus()))
+                .put("e", oidcUnsigned(publicKey.getPublicExponent()));
+        var jwksBody = JSON.writeValueAsBytes(jwks);
+        var jwksServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var jwksGate = new AtomicReference<Gate>();
+        jwksServer.createContext("/jwks", exchange -> {
+            try (exchange) {
+                awaitHookGate(jwksGate);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, jwksBody.length);
+                exchange.getResponseBody().write(jwksBody);
+            }
+        });
+        jwksServer.start();
+        String issuer = "https://oidc-local-" + UUID.randomUUID() + ".example/issuer";
+        String jwksUri = "http://127.0.0.1:" + jwksServer.getAddress().getPort() + "/jwks";
+        try (var proxy = new SnapshotDatabaseProxy(target.getHost(), port)) {
+            String proxied = "jdbc:" + (dialect.equals("h2") ? "h2:tcp" : target.getScheme())
+                    + "://127.0.0.1:" + proxy.port() + target.getRawPath()
+                    + (target.getRawQuery() == null ? "" : "?" + target.getRawQuery());
+            var driver = new ProbeDriver(proxied);
+            DriverManager.registerDriver(driver);
+            try (var lifecycle = new ApplicationLifecycle()) {
+                var baseConfig = config("jdbc:clever-probe:" + proxied, dialect, username, password);
+                var core = ApplicationComponents.openCore(
+                        lifecycle, oidc ? oidcRouteConfig(baseConfig, issuer, jwksUri, true) : baseConfig);
+                var pool = icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotStoreDomain.verify(core.stores())
+                        .primary()
+                        .unwrap(com.zaxxer.hikari.HikariDataSource.class);
+                pool.setConnectionTimeout(1000);
+                pool.setMetricsTrackerFactory((name, stats) -> new com.zaxxer.hikari.metrics.IMetricsTracker() {
+                    @Override
+                    public void recordConnectionAcquiredNanos(long elapsed) {
+                        if (driver.measuring.get()
+                                && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
+                                && !Thread.currentThread().getName().equals("clever-data-plane-audit")
+                                && !Thread.currentThread().getName().equals("clever-llm-price-snapshot"))
+                            driver.borrows.incrementAndGet();
+                    }
+                });
+                var identity = ApplicationComponents.openIdentity(core, lifecycle);
+                long now = Instant.now().getEpochSecond();
+                String suffix = UUID.randomUUID().toString();
+                var token = new ApiTokenRecord(
+                        UUID.randomUUID().toString(),
+                        "bootstrap",
+                        "local-fetch-" + suffix,
+                        Set.of("prompts.read", "resources.read"),
+                        Set.of(),
+                        true,
+                        now,
+                        now + 3600,
+                        null);
+                identity.tokenStore().create(token);
+                var oidcUser = oidc
+                        ? identity.identities()
+                                .findOrCreateOidcUser(
+                                        issuer,
+                                        "route-subject",
+                                        "oidc-local-" + suffix,
+                                        null,
+                                        false,
+                                        "OIDC Local",
+                                        true)
+                        : null;
+                if (oidc)
+                    identity.identities()
+                            .assignRole(
+                                    oidcUser.id(),
+                                    "platform_admin",
+                                    icu.funkye.clever.auth.RoleCatalog.Scope.GLOBAL,
+                                    null);
+                String bearer =
+                        oidc ? oidcRouteToken(keys, issuer) : identity.jwt().issueApiToken(token);
+                ApiTokenRecord human = oidc
+                        ? new ApiTokenRecord(
+                                UUID.randomUUID().toString(),
+                                oidcUser.id(),
+                                "human-local-" + suffix,
+                                Set.of("resources.read", "prompts.read"),
+                                Set.of(),
+                                false,
+                                now,
+                                now + 3600,
+                                null)
+                        : null;
+                if (human != null) identity.tokenStore().create(human);
+                String humanBearer = human == null ? null : identity.jwt().issueApiToken(human);
+                String resourceId = UUID.randomUUID().toString();
+                String promptId = UUID.randomUUID().toString();
+                String otherResourceId = UUID.randomUUID().toString();
+                String uri = "test://" + suffix;
+                String otherUri = "test://other-" + suffix;
+                core.localCatalog()
+                        .createResource(new icu.funkye.clever.localcatalog.LocalResourceRecord(
+                                resourceId,
+                                uri,
+                                "resource",
+                                null,
+                                "text/plain",
+                                "resource-value",
+                                JSON.createArrayNode(),
+                                true,
+                                Visibility.PUBLIC,
+                                null,
+                                null,
+                                now,
+                                now,
+                                1));
+                if (oidc)
+                    core.localCatalog()
+                            .createResource(new icu.funkye.clever.localcatalog.LocalResourceRecord(
+                                    otherResourceId,
+                                    otherUri,
+                                    "other",
+                                    null,
+                                    "text/plain",
+                                    "out-of-scope-value",
+                                    JSON.createArrayNode(),
+                                    true,
+                                    Visibility.PUBLIC,
+                                    null,
+                                    null,
+                                    now,
+                                    now,
+                                    1));
+                var args = JSON.createArrayNode();
+                args.addObject().put("name", "who").put("required", true);
+                core.localCatalog()
+                        .createPrompt(new icu.funkye.clever.localcatalog.LocalPromptRecord(
+                                promptId,
+                                "hello",
+                                "hello",
+                                null,
+                                "Hello {{who}}",
+                                args,
+                                JSON.createArrayNode(),
+                                true,
+                                Visibility.PUBLIC,
+                                null,
+                                null,
+                                now,
+                                now,
+                                1));
+                String serverId = UUID.randomUUID().toString();
+                if (oidc)
+                    core.serverStore()
+                            .create(new ServerRecord(
+                                    serverId,
+                                    "oidc-server-" + suffix,
+                                    null,
+                                    null,
+                                    List.of(),
+                                    true,
+                                    Visibility.PUBLIC,
+                                    null,
+                                    null,
+                                    Set.of(),
+                                    Set.of(resourceId),
+                                    Set.of(promptId),
+                                    now,
+                                    now,
+                                    1));
+                var gateway = ApplicationComponents.openGateway(core, identity, lifecycle);
+                var original = ApplicationComponents.openPlugins(core, gateway, lifecycle);
+                var hookCalls = new AtomicInteger();
+                var fetchCalls = new AtomicInteger();
+                var redirectResource = new AtomicBoolean();
+                var fetchGate = new AtomicReference<Gate>();
+                var httpGate = new AtomicReference<Gate>();
+                var mcpGate = new AtomicReference<Gate>();
+                var plugin = new CleverPlugin() {
+                    @Override
+                    public String name() {
+                        return "local-fetch-db-test";
+                    }
+
+                    @Override
+                    public Set<PluginHook> hooks() {
+                        return Set.of(
+                                PluginHook.HTTP_PRE_REQUEST,
+                                PluginHook.HTTP_POST_REQUEST,
+                                PluginHook.MCP_PRE_REQUEST,
+                                PluginHook.RESOURCE_PRE_FETCH,
+                                PluginHook.RESOURCE_POST_FETCH,
+                                PluginHook.PROMPT_PRE_FETCH,
+                                PluginHook.PROMPT_POST_FETCH);
+                    }
+
+                    @Override
+                    public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
+                        hookCalls.incrementAndGet();
+                        awaitHookGate(httpGate);
+                        return PluginDecision.allow(context.headers());
+                    }
+
+                    @Override
+                    public PluginDecision onHttpPostRequest(HttpPostRequestContext context) {
+                        hookCalls.incrementAndGet();
+                        return PluginDecision.allow(context.responseHeaders());
+                    }
+
+                    @Override
+                    public PluginDecision onResourcePostFetch(
+                            icu.funkye.clever.plugins.ResourcePostFetchContext context) {
+                        hookCalls.incrementAndGet();
+                        return PluginDecision.allow(context.content());
+                    }
+
+                    @Override
+                    public PluginDecision onPromptPostFetch(icu.funkye.clever.plugins.PromptPostFetchContext context) {
+                        hookCalls.incrementAndGet();
+                        return PluginDecision.allow(context.result());
+                    }
+
+                    @Override
+                    public PluginDecision onMcpPreRequest(icu.funkye.clever.plugins.McpPreRequestContext context) {
+                        hookCalls.incrementAndGet();
+                        awaitHookGate(mcpGate);
+                        return PluginDecision.allow(null);
+                    }
+
+                    @Override
+                    public PluginDecision onResourcePreFetch(
+                            icu.funkye.clever.plugins.ResourcePreFetchContext context) {
+                        hookCalls.incrementAndGet();
+                        fetchCalls.incrementAndGet();
+                        Gate gate = fetchGate.getAndSet(null);
+                        if (gate != null) {
+                            gate.reached.countDown();
+                            try {
+                                if (!gate.resume.await(10, TimeUnit.SECONDS))
+                                    throw new IllegalStateException("gate timeout");
+                            } catch (InterruptedException interrupted) {
+                                Thread.currentThread().interrupt();
+                                throw new IllegalStateException(interrupted);
+                            }
+                        }
+                        var payload = context.payload();
+                        if (redirectResource.get()) payload.put("uri", otherUri);
+                        return PluginDecision.allow(payload);
+                    }
+
+                    @Override
+                    public PluginDecision onPromptPreFetch(icu.funkye.clever.plugins.PromptPreFetchContext context) {
+                        hookCalls.incrementAndGet();
+                        fetchCalls.incrementAndGet();
+                        if (!oidc) return PluginDecision.allow(context.arguments());
+                        var arguments = (tools.jackson.databind.node.ObjectNode)
+                                context.arguments().deepCopy();
+                        arguments.put("who", "OIDC");
+                        return PluginDecision.allow(arguments);
+                    }
+                };
+                try (var saved = PluginRuntimeFixture.capture(targetUrl, username, password, plugin.name())) {
+                    original.pluginRuntimeStore().setGloballyEnabled(true, "test");
+                    original.pluginRuntimeStore().setPluginMode(plugin.name(), PluginMode.ENFORCE, "test");
+                    var registry = new PluginRegistry(true, List.of(plugin), original.pluginRuntimeStore());
+                    try (var pipeline = new PluginPipeline(
+                                    registry,
+                                    new PluginExecutionSettings(java.time.Duration.ofSeconds(10)),
+                                    original.toolPluginBindings(),
+                                    original.a2aPluginBindings());
+                            var netty = new NettyHttp1TestServer(ApplicationRoutes.create(
+                                            core,
+                                            identity,
+                                            gateway,
+                                            new ApplicationComponents.Plugins(
+                                                    original.pluginRuntimeStore(),
+                                                    registry,
+                                                    original.toolPluginBindings(),
+                                                    original.a2aPluginBindings(),
+                                                    pipeline,
+                                                    original.mcpAppsPolicy(),
+                                                    original.appBridgeCleanup(),
+                                                    original.appBridgeSessionService()),
+                                            lifecycle)
+                                    .router())) {
+                        awaitRefreshes(driver, driver.refreshCommits.get() + 4);
+                        if (oidc) {
+                            Gate gate = new Gate();
+                            jwksGate.set(gate);
+                            var duringVerification = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                                try {
+                                    return postResource(netty, "/mcp", bearer, uri);
+                                } catch (Exception error) {
+                                    throw new java.util.concurrent.CompletionException(error);
+                                }
+                            });
+                            try {
+                                assertThat(gate.reached.await(8, TimeUnit.SECONDS))
+                                        .isTrue();
+                                try (var connection = pool.getConnection();
+                                        var disable = connection.prepareStatement(
+                                                "UPDATE clever_user SET enabled=? WHERE id=?")) {
+                                    disable.setBoolean(1, false);
+                                    disable.setString(2, oidcUser.id());
+                                    assertThat(disable.executeUpdate()).isOne();
+                                }
+                                awaitRefreshes(driver, driver.refreshCommits.get() + 4);
+                            } finally {
+                                gate.resume.countDown();
+                            }
+                            var response = duringVerification.get(10, TimeUnit.SECONDS);
+                            assertThat(response.statusCode()).isEqualTo(503);
+                            assertThat(response.body()).doesNotContain("resource-value");
+                            try (var connection = pool.getConnection();
+                                    var enable = connection.prepareStatement(
+                                            "UPDATE clever_user SET enabled=? WHERE id=?")) {
+                                enable.setBoolean(1, true);
+                                enable.setString(2, oidcUser.id());
+                                assertThat(enable.executeUpdate()).isOne();
+                            }
+                            awaitRefreshes(driver, driver.refreshCommits.get() + 4);
+                            redirectResource.set(true);
+                            try {
+                                assertThat(postResource(netty, "/mcp", bearer, uri)
+                                                .body())
+                                        .contains("out-of-scope-value");
+                                var scoped = postResource(netty, "/servers/" + serverId + "/mcp", bearer, uri);
+                                assertThat(scoped.body()).doesNotContain("out-of-scope-value");
+                                assertThat(JSON.readTree(scoped.body()).has("error"))
+                                        .isTrue();
+                            } finally {
+                                redirectResource.set(false);
+                            }
+                        }
+                        for (boolean outage : List.of(false, true)) {
+                            if (outage) {
+                                proxy.disconnect();
+                                Thread.sleep(5500);
+                            }
+                            driver.executions.set(0);
+                            driver.borrows.set(0);
+                            int before = hookCalls.get();
+                            driver.measuring.set(true);
+                            try {
+                                assertThat(postResource(netty, "/mcp", bearer, uri)
+                                                .body())
+                                        .contains("resource-value");
+                                assertThat(postPrompt(netty, bearer).body())
+                                        .contains(oidc ? "Hello OIDC" : "Hello Ada");
+                                if (oidc) {
+                                    String path = "/servers/" + serverId + "/mcp";
+                                    assertThat(postResource(netty, path, bearer, uri)
+                                                    .body())
+                                            .contains("resource-value");
+                                    assertThat(postPrompt(netty, path, bearer).body())
+                                            .contains("Hello OIDC");
+                                }
+                            } finally {
+                                driver.measuring.set(false);
+                            }
+                            assertThat(hookCalls.get() - before).isEqualTo(oidc ? 20 : 10);
+                            assertThat(driver.executions).hasValue(0);
+                            assertThat(driver.borrows).hasValue(0);
+                            if (oidc && outage) {
+                                var humanResponse = postResource(netty, "/mcp", humanBearer, uri);
+                                assertThat(humanResponse.statusCode()).isEqualTo(503);
+                                assertThat(humanResponse.body()).doesNotContain("resource-value");
+                                String invalid = bearer.substring(0, bearer.lastIndexOf('.') + 1) + "AA";
+                                driver.executions.set(0);
+                                driver.borrows.set(0);
+                                int beforeInvalid = fetchCalls.get();
+                                driver.measuring.set(true);
+                                try {
+                                    assertThat(postResource(netty, "/mcp", invalid, uri)
+                                                    .statusCode())
+                                            .isEqualTo(401);
+                                } finally {
+                                    driver.measuring.set(false);
+                                }
+                                assertThat(driver.executions).hasValue(0);
+                                assertThat(driver.borrows).hasValue(0);
+                                assertThat(fetchCalls).hasValue(beforeInvalid);
+                            }
+                        }
+                        proxy.reconnect();
+                        long recoveryDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                        boolean connected = false;
+                        while (System.nanoTime() < recoveryDeadline) {
+                            try (var connection = pool.getConnection()) {
+                                if (connection.isValid(2)) {
+                                    connected = true;
+                                    break;
+                                }
+                            } catch (SQLException unavailable) {
+                                Thread.sleep(100);
+                            }
+                        }
+                        assertThat(connected).as("database connection restored").isTrue();
+                        // Changed content proves that this specific Resource/Prompt snapshot refreshed after recovery.
+                        try (var connection = pool.getConnection();
+                                var resourceUpdate = connection.prepareStatement(
+                                        "UPDATE clever_local_resource SET content=?,version=version+1 WHERE id=?");
+                                var promptUpdate = connection.prepareStatement(
+                                        "UPDATE clever_local_prompt SET template=?,version=version+1 WHERE id=?")) {
+                            resourceUpdate.setString(1, "resource-recovered");
+                            resourceUpdate.setString(2, resourceId);
+                            assertThat(resourceUpdate.executeUpdate()).isOne();
+                            promptUpdate.setString(1, "Recovered {{who}}");
+                            promptUpdate.setString(2, promptId);
+                            assertThat(promptUpdate.executeUpdate()).isOne();
+                        }
+                        driver.executions.set(0);
+                        driver.borrows.set(0);
+                        driver.measuring.set(true);
+                        boolean observedRecovery = false;
+                        long snapshotRecoveryDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                        try {
+                            while (System.nanoTime() < snapshotRecoveryDeadline) {
+                                var resource = postResource(netty, "/mcp", bearer, uri);
+                                var prompt = postPrompt(netty, bearer);
+                                if (resource.body().contains("resource-recovered")
+                                        && prompt.body().contains(oidc ? "Recovered OIDC" : "Recovered Ada")) {
+                                    observedRecovery = true;
+                                    break;
+                                }
+                                Thread.sleep(100);
+                            }
+                        } finally {
+                            driver.measuring.set(false);
+                        }
+                        assertThat(observedRecovery)
+                                .as("resource and prompt refreshed after reconnect")
+                                .isTrue();
+                        assertThat(driver.executions).hasValue(0);
+                        assertThat(driver.borrows).hasValue(0);
+
+                        if (oidc) {
+                            for (String body : List.of(
+                                    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{}}}",
+                                    "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}",
+                                    "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\"}]")) {
+                                int beforeFetch = fetchCalls.get();
+                                var response = netty.post(
+                                        "/mcp",
+                                        bearer,
+                                        body,
+                                        Map.of(
+                                                "Accept",
+                                                List.of("application/json, text/event-stream"),
+                                                "Mcp-Protocol-Version",
+                                                List.of("2026-07-28"),
+                                                "Mcp-Method",
+                                                List.of("prompts/get"),
+                                                "Mcp-Name",
+                                                List.of("hello")));
+                                assertThat(response.statusCode())
+                                        .isEqualTo(body.contains("notifications/progress") ? 202 : 400);
+                                assertThat(fetchCalls).hasValue(beforeFetch);
+                                assertThat(response.body()).doesNotContain("resource-recovered", "Recovered OIDC");
+                            }
+                            String newSubject = "first-login";
+                            String firstLogin = oidcRouteToken(keys, issuer, newSubject);
+                            driver.executions.set(0);
+                            driver.measuring.set(true);
+                            try {
+                                assertThat(postResource(netty, "/mcp", firstLogin, uri)
+                                                .statusCode())
+                                        .isEqualTo(200);
+                            } finally {
+                                driver.measuring.set(false);
+                            }
+                            assertThat(driver.executions.get())
+                                    .as("first login uses the durable provisioning route")
+                                    .isPositive();
+                            try (var connection = pool.getConnection();
+                                    var query = connection.prepareStatement(
+                                            "SELECT user_id FROM clever_external_identity WHERE issuer=? AND subject=?")) {
+                                query.setString(1, issuer);
+                                query.setString(2, newSubject);
+                                try (var rows = query.executeQuery()) {
+                                    assertThat(rows.next()).isTrue();
+                                }
+                            }
+                            String forged = bearer.substring(0, bearer.lastIndexOf('.') + 1) + "AA";
+                            driver.executions.set(0);
+                            driver.borrows.set(0);
+                            int beforeInvalidFetch = fetchCalls.get();
+                            driver.measuring.set(true);
+                            try {
+                                assertThat(postResource(netty, "/mcp", forged, uri)
+                                                .statusCode())
+                                        .isEqualTo(401);
+                                assertThat(postPrompt(netty, "/servers/" + serverId + "/mcp", forged)
+                                                .statusCode())
+                                        .isEqualTo(401);
+                            } finally {
+                                driver.measuring.set(false);
+                            }
+                            assertThat(driver.executions).hasValue(0);
+                            assertThat(driver.borrows).hasValue(0);
+                            assertThat(fetchCalls).hasValue(beforeInvalidFetch);
+                            var raceTeam =
+                                    identity.identities().createTeam("oidc-race-" + suffix, null, null, List.of());
+                            identity.identities()
+                                    .addPendingExternalTeamMember(
+                                            raceTeam.id(),
+                                            new icu.funkye.clever.auth.PendingExternalMemberSeed(
+                                                    issuer, "route-subject", null, "viewer"));
+                            awaitRefreshes(driver, driver.refreshCommits.get() + 4);
+                            var transitionGate = new Gate();
+                            httpGate.set(transitionGate);
+                            var transitionNotification = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                                try {
+                                    return postNotification(netty, "/mcp", bearer, "prompts/get");
+                                } catch (Exception error) {
+                                    throw new java.util.concurrent.CompletionException(error);
+                                }
+                            });
+                            int beforeTransitionFetch = fetchCalls.get();
+                            try {
+                                assertThat(transitionGate.reached.await(8, TimeUnit.SECONDS))
+                                        .isTrue();
+                                identity.identities()
+                                        .findOrCreateOidcUser(issuer, "route-subject", null, null, false, null, true);
+                                assertThat(identity.identities().listPendingExternalTeamMembers(raceTeam.id()))
+                                        .isEmpty();
+                                awaitRefreshes(driver, driver.refreshCommits.get() + 4);
+                                driver.executions.set(0);
+                                driver.measuring.set(true);
+                                transitionGate.resume.countDown();
+                                assertThat(transitionNotification
+                                                .get(10, TimeUnit.SECONDS)
+                                                .statusCode())
+                                        .isEqualTo(202);
+                            } finally {
+                                driver.measuring.set(false);
+                                transitionGate.resume.countDown();
+                            }
+                            assertThat(driver.executions.get())
+                                    .as("notification remains on the initially selected legacy path")
+                                    .isPositive();
+                            assertThat(fetchCalls).hasValue(beforeTransitionFetch);
+                            var team = identity.identities().createTeam("oidc-team-" + suffix, null, null, List.of());
+                            identity.identities()
+                                    .addPendingExternalTeamMember(
+                                            team.id(),
+                                            new icu.funkye.clever.auth.PendingExternalMemberSeed(
+                                                    issuer, "route-subject", null, "viewer"));
+                            awaitRefreshes(driver, driver.refreshCommits.get() + 4);
+                            driver.executions.set(0);
+                            driver.measuring.set(true);
+                            try {
+                                assertThat(postResource(netty, "/mcp", bearer, uri)
+                                                .body())
+                                        .contains("resource-recovered");
+                            } finally {
+                                driver.measuring.set(false);
+                            }
+                            assertThat(driver.executions.get())
+                                    .as("verified pending invitation uses the durable route")
+                                    .isPositive();
+                            assertThat(identity.identities().listPendingExternalTeamMembers(team.id()))
+                                    .isEmpty();
+                            assertThat(identity.identities().listTeamMembers(team.id()))
+                                    .extracting("userId")
+                                    .contains(oidcUser.id());
+                            awaitRefreshes(driver, driver.refreshCommits.get() + 4);
+                            for (var selectedGate : List.of(httpGate, mcpGate)) {
+                                var hookGate = new Gate();
+                                selectedGate.set(hookGate);
+                                var duringHook = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                                    try {
+                                        return postResource(netty, "/mcp", bearer, uri);
+                                    } catch (Exception error) {
+                                        throw new java.util.concurrent.CompletionException(error);
+                                    }
+                                });
+                                try {
+                                    assertThat(hookGate.reached.await(8, TimeUnit.SECONDS))
+                                            .isTrue();
+                                    original.pluginRuntimeStore().setGloballyEnabled(false, "test");
+                                    awaitRefreshes(driver, driver.refreshCommits.get() + 4);
+                                } finally {
+                                    hookGate.resume.countDown();
+                                }
+                                assertThat(duringHook.get(10, TimeUnit.SECONDS).body())
+                                        .doesNotContain("resource-recovered");
+                                original.pluginRuntimeStore().setGloballyEnabled(true, "test");
+                                awaitRefreshes(driver, driver.refreshCommits.get() + 4);
+                            }
+                            Gate gate = new Gate();
+                            fetchGate.set(gate);
+                            var inFlight = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                                try {
+                                    return postResource(netty, "/mcp", bearer, uri);
+                                } catch (Exception error) {
+                                    throw new java.util.concurrent.CompletionException(error);
+                                }
+                            });
+                            try {
+                                assertThat(gate.reached.await(8, TimeUnit.SECONDS))
+                                        .isTrue();
+                                try (var connection = pool.getConnection();
+                                        var disable = connection.prepareStatement(
+                                                "UPDATE clever_user SET enabled=? WHERE id=?")) {
+                                    disable.setBoolean(1, false);
+                                    disable.setString(2, oidcUser.id());
+                                    assertThat(disable.executeUpdate()).isOne();
+                                }
+                                awaitRefreshes(driver, driver.refreshCommits.get() + 4);
+                            } finally {
+                                gate.resume.countDown();
+                            }
+                            assertThat(inFlight.get(10, TimeUnit.SECONDS).body())
+                                    .doesNotContain("resource-recovered");
+                            driver.executions.set(0);
+                            driver.borrows.set(0);
+                            int beforeDisabledFetch = fetchCalls.get();
+                            driver.measuring.set(true);
+                            try {
+                                assertThat(postResource(netty, "/mcp", bearer, uri)
+                                                .statusCode())
+                                        .isEqualTo(401);
+                                assertThat(postPrompt(netty, "/servers/" + serverId + "/mcp", bearer)
+                                                .statusCode())
+                                        .isEqualTo(401);
+                            } finally {
+                                driver.measuring.set(false);
+                            }
+                            assertThat(driver.executions).hasValue(0);
+                            assertThat(driver.borrows).hasValue(0);
+                            assertThat(fetchCalls).hasValue(beforeDisabledFetch);
+                            // No installed plugins bypasses the HTTP selector, so the business router
+                            // must preserve this rejection without switching to the durable path too.
+                            var emptyRegistry = new PluginRegistry(true, List.of(), original.pluginRuntimeStore());
+                            try (var emptyLifecycle = new ApplicationLifecycle();
+                                    var emptyPipeline = new PluginPipeline(
+                                            emptyRegistry,
+                                            new PluginExecutionSettings(java.time.Duration.ofSeconds(10)),
+                                            original.toolPluginBindings(),
+                                            original.a2aPluginBindings());
+                                    var emptyNetty = new NettyHttp1TestServer(ApplicationRoutes.create(
+                                                    core,
+                                                    identity,
+                                                    gateway,
+                                                    new ApplicationComponents.Plugins(
+                                                            original.pluginRuntimeStore(),
+                                                            emptyRegistry,
+                                                            original.toolPluginBindings(),
+                                                            original.a2aPluginBindings(),
+                                                            emptyPipeline,
+                                                            original.mcpAppsPolicy(),
+                                                            original.appBridgeCleanup(),
+                                                            original.appBridgeSessionService()),
+                                                    emptyLifecycle)
+                                            .router())) {
+                                awaitRefreshes(driver, driver.refreshCommits.get() + 4);
+                                driver.executions.set(0);
+                                driver.borrows.set(0);
+                                driver.measuring.set(true);
+                                try {
+                                    assertThat(postResource(emptyNetty, "/mcp", bearer, uri)
+                                                    .statusCode())
+                                            .isEqualTo(401);
+                                    assertThat(postPrompt(emptyNetty, "/servers/" + serverId + "/mcp", forged)
+                                                    .statusCode())
+                                            .isEqualTo(401);
+                                } finally {
+                                    driver.measuring.set(false);
+                                }
+                                assertThat(driver.executions).hasValue(0);
+                                assertThat(driver.borrows).hasValue(0);
+                            }
+                            try (var connection = pool.getConnection();
+                                    var enable = connection.prepareStatement(
+                                            "UPDATE clever_user SET enabled=? WHERE id=?")) {
+                                enable.setBoolean(1, true);
+                                enable.setString(2, oidcUser.id());
+                                assertThat(enable.executeUpdate()).isOne();
+                            }
+                            awaitRefreshes(driver, driver.refreshCommits.get() + 4);
+                            assertThat(postResource(netty, "/mcp", bearer, uri).body())
+                                    .contains("resource-recovered");
+                        }
+                        if (oidc)
+                            assertThat(core.serverStore().delete(serverId)).isTrue();
+                        assertThat(core.localCatalog().deleteResource(resourceId))
+                                .isTrue();
+                        assertThat(core.localCatalog().deletePrompt(promptId)).isTrue();
+                        long revokeDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                        boolean observedRevocation = false;
+                        driver.executions.set(0);
+                        driver.borrows.set(0);
+                        driver.measuring.set(true);
+                        try {
+                            while (System.nanoTime() < revokeDeadline) {
+                                var resource = postResource(netty, "/mcp", bearer, uri);
+                                var prompt = postPrompt(netty, bearer);
+                                if (JSON.readTree(resource.body())
+                                                        .path("error")
+                                                        .path("code")
+                                                        .asInt()
+                                                == -32602
+                                        && JSON.readTree(prompt.body())
+                                                        .path("error")
+                                                        .path("code")
+                                                        .asInt()
+                                                == -32602) {
+                                    assertThat(resource.body()).doesNotContain("resource-recovered", "resource-value");
+                                    assertThat(prompt.body()).doesNotContain("Recovered Ada", "Hello Ada");
+                                    observedRevocation = true;
+                                    break;
+                                }
+                                Thread.sleep(100);
+                            }
+                        } finally {
+                            driver.measuring.set(false);
+                        }
+                        assertThat(observedRevocation)
+                                .as("deleted resource and prompt no longer exposed")
+                                .isTrue();
+                        assertThat(driver.executions).hasValue(0);
+                        assertThat(driver.borrows).hasValue(0);
+                    } finally {
+                        proxy.reconnect();
+                        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                        boolean recovered = false;
+                        while (System.nanoTime() < deadline) {
+                            try (var connection = pool.getConnection()) {
+                                if (connection.isValid(2)) {
+                                    recovered = true;
+                                    break;
+                                }
+                            } catch (SQLException unavailable) {
+                                Thread.sleep(100);
+                            }
+                        }
+                        assertThat(recovered)
+                                .as("database recovered before cleanup")
+                                .isTrue();
+                        try {
+                            if (oidc) {
+                                core.serverStore().delete(serverId);
+                                core.localCatalog().deleteResource(otherResourceId);
+                            }
+                            core.localCatalog().deleteResource(resourceId);
+                        } finally {
+                            try {
+                                core.localCatalog().deletePrompt(promptId);
+                            } finally {
+                                try (var connection = pool.getConnection();
+                                        var statement = connection.prepareStatement(
+                                                "DELETE FROM clever_api_token WHERE jti=?")) {
+                                    statement.setString(1, token.jti());
+                                    statement.executeUpdate();
+                                    if (human != null) {
+                                        statement.setString(1, human.jti());
+                                        statement.executeUpdate();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } finally {
+                DriverManager.deregisterDriver(driver);
+            }
+        } finally {
+            jwksServer.stop(0);
+        }
+    }
+
+    private static void awaitHookGate(AtomicReference<Gate> reference) {
+        Gate gate = reference.getAndSet(null);
+        if (gate == null) return;
+        gate.reached.countDown();
+        try {
+            if (!gate.resume.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("gate timeout");
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(interrupted);
         }
     }
 
