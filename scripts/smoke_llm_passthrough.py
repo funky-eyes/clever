@@ -9,7 +9,7 @@ import httpx
 
 from smoke_llm_batch_jobs import job_gateways, run_signature
 from smoke_llm_files import Provider as FileProvider
-from smoke_llm_openai_sdk import api
+from smoke_llm_openai_sdk import api, wait_caller_snapshots
 
 
 BASE_PATH = "/v1/passthrough/"
@@ -79,7 +79,7 @@ def verify(jar, engine, installer=None):
             "name": "native-http", "adapter": "openai", "secret": upstream.key,
             "base_url": f"http://127.0.0.1:{upstream.server_port}/registered"})
         suffix = secrets.token_hex(4)
-        aliases = {name: f"{name}-{suffix}" for name in ("edit", "redirect", "large", "events", "empty", "limited")}
+        aliases = {name: f"{name}-{suffix}" for name in ("edit", "redirect", "large", "events", "empty", "limited", "limited-peer")}
         models = {}
 
         def model(alias, operation, expected=201):
@@ -93,6 +93,7 @@ def verify(jar, engine, installer=None):
             ("events", "POST /native/events"),
             ("empty", "DELETE /native/empty"),
             ("limited", "PUT /native/limited"),
+            ("limited-peer", "PUT /native/limited"),
         ):
             models[name] = model(aliases[name], operation)["id"]
 
@@ -105,8 +106,10 @@ def verify(jar, engine, installer=None):
             manage("PUT", root + f"models/{models['edit']}/fallbacks", {"version": 0, **operation}, 400)
 
         def issue(scope, grants):
-            return manage("POST", "/tokens", {"name": "passthrough-" + secrets.token_hex(5), "team_id": scope,
+            bearer = manage("POST", "/tokens", {"name": "passthrough-" + secrets.token_hex(5), "team_id": scope,
                           "permissions": ["llm.invoke"], "allowed_model_ids": list(grants)})["access_token"]
+            wait_caller_snapshots((first, second), bearer)
+            return bearer
 
         token = issue(team, models.values())
         restricted = issue(team, [models["empty"]])
@@ -157,12 +160,17 @@ def verify(jar, engine, installer=None):
         manage("PUT", root + "providers/" + provider["id"],
                {"version": provider["version"], "secret": new_key}, 200)
         upstream.key = new_key
+        # Allow the new generation to reach both replicas before a single upstream dispatch.
+        time.sleep(0.8)  # Three 250 ms fixture refresh intervals.
         assert request(1, "PATCH", aliases["edit"], payload=raw, headers=binary).status_code == 202
-        manage("PUT", root + "quotas/models/" + models["limited"], {"version": 0, "rpm": 1}, 200)
-        assert request(0, "PUT", aliases["limited"], payload=b"first", headers=binary).status_code == 202
-        before = len(upstream.calls)
-        assert request(1, "PUT", aliases["limited"], payload=b"second", headers=binary).status_code == 429
-        assert len(upstream.calls) == before
+        for name in ("limited", "limited-peer"):
+            manage("PUT", root + "quotas/models/" + models[name], {"version": 0, "rpm": 1}, 200)
+        time.sleep(0.8)  # Each replica must observe both quota configurations first.
+        for replica, name in ((0, "limited"), (1, "limited-peer")):
+            before = len(upstream.calls)
+            assert request(replica, "PUT", aliases[name], payload=b"first", headers=binary).status_code == 202
+            assert request(replica, "PUT", aliases[name], payload=b"second", headers=binary).status_code == 429
+            assert len(upstream.calls) == before + 1
 
     print(f"{engine}: passthrough grants, bytes, rotation, caps, quota and disconnect passed")
 

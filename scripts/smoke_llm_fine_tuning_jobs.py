@@ -12,7 +12,7 @@ from openai import OpenAI
 
 from smoke_llm_batch_jobs import job_gateways
 from smoke_llm_files import Provider as FileProvider, denied
-from smoke_llm_openai_sdk import api
+from smoke_llm_openai_sdk import api, wait_caller_snapshots
 
 
 JOBS = "/v1/fine_tuning/jobs"
@@ -99,8 +99,10 @@ def verify(jar, engine):
                     "provider_model": MODEL})["id"]
 
             def token(*grants):
-                return manage("POST", "/tokens", {"name": "fine-tune-" + secrets.token_hex(5), "team_id": team,
+                bearer = manage("POST", "/tokens", {"name": "fine-tune-" + secrets.token_hex(5), "team_id": team,
                               "permissions": ["llm.invoke"], "allowed_model_ids": [aliases[x] for x in grants]})["access_token"]
+                wait_caller_snapshots((first, second), bearer)
+                return bearer
             return team, root + "providers/" + provider["id"], token
 
         def client(base, token):
@@ -114,6 +116,29 @@ def verify(jar, engine):
         no_training = client(second, issue("documents", "other"))
         _, _, foreign_issue = tenant()
         foreign = client(second, foreign_issue("documents", PUBLIC_MODEL))
+
+        def await_jobs(client, *, present=(), absent=(), statuses=None):
+            baseline = len(upstream.calls)
+            deadline = time.monotonic() + 15
+            while True:
+                visible = {item.id: item.status for item in client.fine_tuning.jobs.list(limit=100)}
+                if (set(present) <= visible.keys() and set(absent).isdisjoint(visible)
+                        and all(visible.get(key) == value for key, value in (statuses or {}).items())):
+                    break
+                assert time.monotonic() < deadline, (present, absent, statuses, visible)
+                time.sleep(0.1)
+            assert len(upstream.calls) == baseline
+
+        def await_files(client, *, present=()):
+            baseline = len(upstream.calls)
+            deadline = time.monotonic() + 15
+            while True:
+                visible = {item.id for item in client.files.list(limit=100)}
+                if set(present) <= visible:
+                    break
+                assert time.monotonic() < deadline, (present, visible)
+                time.sleep(0.1)
+            assert len(upstream.calls) == baseline
 
         payload = b'{"messages":[{"role":"user","content":"Hello"},{"role":"assistant","content":"Hi"}]}\n'
 
@@ -145,6 +170,8 @@ def verify(jar, engine):
 
         additional = create(b, train.id)
         cancelled_id = next(reversed(upstream.jobs))
+        await_jobs(a, present=(main.id, additional.id))
+        await_jobs(b, present=(main.id, additional.id))
         assert a.fine_tuning.jobs.retrieve(additional.id).id == additional.id
         before = len(upstream.calls)
         page = a.fine_tuning.jobs.list(limit=1)
@@ -189,7 +216,9 @@ def verify(jar, engine):
         assert finished.status == "succeeded" and finished.trained_tokens == 321
         assert finished.fine_tuned_model == "ft:" + main.id and "private" not in finished.to_json()
         result_file = finished.result_files[0]
-        assert result_file != native_result and b.files.content(result_file).read() == report
+        assert result_file != native_result
+        await_files(b, present=(result_file,))
+        assert b.files.content(result_file).read() == report
         before = len(upstream.calls)
         for unauthorized in (foreign, files_only, no_files):
             denied(lambda: unauthorized.files.retrieve(result_file), 403, 404)
@@ -198,9 +227,11 @@ def verify(jar, engine):
             assert list(unauthorized.files.list(purpose="fine-tune-results")) == []
         assert len(upstream.calls) == before
         upstream.jobs[native].update(status="running", trained_tokens=None)
+        await_jobs(a, statuses={main.id: "succeeded"})
         stored = a.fine_tuning.jobs.retrieve(main.id)
         assert stored.trained_tokens == 321 and stored.status == "succeeded" and stored.result_files == [result_file]
         failed_job = create(a, train.id)
+        await_jobs(b, present=(failed_job.id,))
         upstream.jobs[next(reversed(upstream.jobs))].update(status="failed", finished_at=int(time.time()),
                 error={"code": "private", "message": "private", "param": "training_file"})
         failed = b.fine_tuning.jobs.retrieve(failed_job.id)
@@ -211,10 +242,13 @@ def verify(jar, engine):
         new_key = secrets.token_urlsafe(30)
         manage("PUT", provider_path, {"version": 0, "secret": new_key}, 200)
         upstream.key = new_key
+        await_jobs(a, absent=(main.id, additional.id, failed_job.id, live.id))
+        await_jobs(b, absent=(main.id, additional.id, failed_job.id, live.id))
         for operation in (b.fine_tuning.jobs.retrieve, b.fine_tuning.jobs.cancel, b.fine_tuning.jobs.list_events):
             denied(lambda: operation(live.id), 403, 404, 409)
         assert list(a.fine_tuning.jobs.list(limit=1)) == [] and len(upstream.calls) == before
         fresh = create(b, upload(b).id)
+        await_jobs(a, present=(fresh.id,))
         assert a.fine_tuning.jobs.retrieve(fresh.id).status == "queued"
         topology = "one JVM" if engine == "h2" else "two JVM replicas"
         print(f"PASS {engine} ({topology}): OpenAI SDK fine-tuning create/list/get/cancel, paginated events, dataset ownership, "

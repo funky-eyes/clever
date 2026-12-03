@@ -20,7 +20,7 @@ import wave
 
 from openai import APIStatusError, OpenAI
 
-from smoke_llm_openai_sdk import api, gateway
+from smoke_llm_openai_sdk import api, gateway, wait_caller_snapshots
 
 TRANSCRIPTION = "/v1/audio/transcriptions"
 TRANSLATION = "/v1/audio/translations"
@@ -171,12 +171,14 @@ def exercise(jar):
     wav = wav_bytes()
     mp3 = (b"\xff\xfb\x90\x64" + bytes(413)) * 3
     settings = {
+        "CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS": "250",
         "CLEVER_MAX_REQUEST_BYTES": "2097152",
         "CLEVER_UPSTREAM_REQUEST_TIMEOUT_MS": str(UPSTREAM_TIMEOUT_SECONDS * 1000),
     }
     with provider() as upstream, tempfile.TemporaryDirectory() as root:
         with gateway(jar, Path(root), settings) as (base, session, _):
             root_path, token, models = configure(base, session, f"http://127.0.0.1:{upstream.server_port}")
+            wait_caller_snapshots((base,), token, ("transcribe", "translate"))
             with OpenAI(base_url=base + "/v1", api_key=token, max_retries=0) as client:
                 audio = client.audio.transcriptions
                 result = audio.create(

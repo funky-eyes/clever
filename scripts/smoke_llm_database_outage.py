@@ -126,4 +126,4 @@ if __name__ == "__main__":
     parser.add_argument("engine", choices=("postgresql", "mysql"))
     parser.add_argument("container")
     options = parser.parse_args()
-    verify(options.jar, options.engine, options.container)
+    verify(Path(options.jar).resolve(strict=True), options.engine, options.container)

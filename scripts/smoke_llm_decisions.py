@@ -11,10 +11,11 @@ from pathlib import Path
 import secrets
 import tempfile
 import threading
+import time
 
 import httpx
 
-from smoke_llm_openai_sdk import api, gateway
+from smoke_llm_openai_sdk import api, gateway, wait_caller_snapshots
 
 
 ALIAS = "ticket-review"
@@ -80,7 +81,8 @@ class Provider(BaseHTTPRequestHandler):
 
 
 def verify(jar, engine):
-    settings = {"CLEVER_JWT_SECRET": secrets.token_urlsafe(48),
+    settings = {"CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS": "250",
+                "CLEVER_JWT_SECRET": secrets.token_urlsafe(48),
                 "CLEVER_ENCRYPTION_KEY": base64.b64encode(os.urandom(32)).decode(),
                 "CLEVER_BOOTSTRAP_ADMIN_PASSWORD": "A1!" + secrets.token_urlsafe(24)}
     if engine != "h2":
@@ -116,8 +118,10 @@ def verify(jar, engine):
             return value
 
         def token(team, grants):
-            return manage("POST", "/tokens", {"name": "decision-" + secrets.token_hex(5), "team_id": team,
+            bearer = manage("POST", "/tokens", {"name": "decision-" + secrets.token_hex(5), "team_id": team,
                           "permissions": ["llm.invoke"], "allowed_model_ids": grants}, 201)["access_token"]
+            wait_caller_snapshots((first, second), bearer)
+            return bearer
 
         team = manage("POST", "/teams", {"name": "decisions-" + secrets.token_hex(8)}, 201)["id"]
         tenant = manage("POST", "/teams", {"name": "other-" + secrets.token_hex(8)}, 201)["id"]
@@ -170,7 +174,16 @@ def verify(jar, engine):
         assert wire["questions"][1]["choices"] == QUESTIONS[1]["choices"]
         assert wire["questions"][2]["levels"] == QUESTIONS[2]["levels"]
 
-        status, usage = api(second, "GET", root + "usage?model_id=" + model, bearer=admin)
+        deadline = time.monotonic() + 15
+        while True:
+            status, usage = api(second, "GET", root + "usage?model_id=" + model, bearer=admin)
+            assert status == 200, status
+            if ((usage["requests"], usage["attempts"]) == (2, 2)
+                    and usage["usage_states"]["pending"] == 0
+                    and usage["tokens"]["total"] == 36):
+                break
+            assert time.monotonic() < deadline, usage
+            time.sleep(0.1)
         assert status == 200 and (usage["requests"], usage["attempts"]) == (2, 2), usage
         assert all(usage["tokens"][k] == n for k, n in [("input", 24), ("output", 12), ("total", 36), ("cached", 4)]), usage
         for mode in ["reverse", "invalid"]:
