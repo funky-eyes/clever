@@ -445,6 +445,39 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         }
     }
 
+    static void recordDeferredQuote(
+            Connection c,
+            LlmUsageStore.Key key,
+            LlmRegistry.Model model,
+            long started,
+            long leaseMillis,
+            LlmSpendStore.Pricing pricing)
+            throws SQLException {
+        var price = pricing.price();
+        try (var s = statement(
+                c,
+                """
+                INSERT INTO clever_llm_spend
+                  (request_id,attempt_no,team_id,price_version,currency,input_rate,cached_rate,output_rate,hold_amount,
+                   audio_rate,admitted_ms,hold_until,quote_state)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'pending')
+                """,
+                key.requestId(),
+                key.attempt(),
+                model.teamId(),
+                pricing.version(),
+                price.currency().name(),
+                price.input(),
+                price.cachedInput(),
+                price.output(),
+                price.hold(),
+                price.audioPerSecond(),
+                started,
+                Math.addExact(started, leaseMillis))) {
+            s.executeUpdate();
+        }
+    }
+
     private static Exceeded exhausted(Scope scope, Period period, Window window, long now) {
         return new Exceeded((window.resetsAtMs() - now + 999) / 1000, scope, period, window.resetsAtMs());
     }

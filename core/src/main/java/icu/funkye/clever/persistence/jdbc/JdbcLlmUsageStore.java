@@ -33,6 +33,33 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
         this.spend = new JdbcLlmSpendStore(db);
     }
 
+    public record PriceKey(String provider, String modelKey) {}
+
+    public Map<PriceKey, LlmSpendStore.Pricing> loadPrices() throws SQLException {
+        var prices = new java.util.HashMap<PriceKey, LlmSpendStore.Pricing>();
+        try (var c = db.getConnection();
+                var statement = c.prepareStatement(
+                        """
+                        SELECT provider_id,model_key,version,currency,input_rate,cached_rate,output_rate,hold_amount,audio_rate
+                        FROM clever_llm_price WHERE currency IS NOT NULL
+                        """);
+                var rows = statement.executeQuery()) {
+            while (rows.next()) {
+                var price = new LlmSpendStore.Price(
+                        LlmSpendStore.Currency.valueOf(rows.getString(4)),
+                        rows.getBigDecimal(5),
+                        rows.getBigDecimal(6),
+                        rows.getBigDecimal(7),
+                        rows.getBigDecimal(8),
+                        rows.getBigDecimal(9));
+                prices.put(
+                        new PriceKey(rows.getString(1), rows.getString(2)),
+                        new LlmSpendStore.Pricing(rows.getLong(3), price));
+            }
+        }
+        return Map.copyOf(prices);
+    }
+
     @Override
     public LlmSpendStore spend() {
         return spend;
@@ -281,6 +308,64 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                         accountId);
             }
             throw e;
+        }
+    }
+
+    /**
+     * Records a previously dispatched attempt without running admission against current quotas.
+     * Retries are idempotent even when the prior commit result was lost.
+     */
+    public void recordDeferred(
+            Key key,
+            String credential,
+            LlmRegistry.Model model,
+            boolean streaming,
+            long started,
+            long leaseMillis,
+            boolean countOnly,
+            LlmRoutingSignal.Attempt attempt,
+            String accountId,
+            LlmSpendStore.Pricing pricing)
+            throws SQLException {
+        try (var c = db.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                if (exists(c, key)) {
+                    c.commit();
+                    return;
+                }
+                if (!LlmRegistry.PLATFORM.equals(model.teamId())) {
+                    JdbcLlmRegistry.ensureTeamScope(c, model.teamId());
+                }
+                insert(
+                        c,
+                        key,
+                        credential,
+                        model,
+                        streaming,
+                        started,
+                        null,
+                        null,
+                        null,
+                        false,
+                        false,
+                        attempt,
+                        accountId);
+                recordTags(c, key, "clever_llm_usage_provider_tag", model.selectedProviderTags());
+                recordTags(c, key, "clever_llm_usage_account_tag", model.selectedAccountTags());
+                if (!countOnly
+                        && pricing != null
+                        && pricing.price() != null
+                        && (attempt == null || attempt.kind() != LlmRoutingSignal.Kind.PASSTHROUGH)) {
+                    JdbcLlmSpendStore.recordDeferredQuote(c, key, model, started, leaseMillis, pricing);
+                }
+                c.commit();
+            } catch (SQLException | RuntimeException failure) {
+                c.rollback();
+                throw failure;
+            }
+        } catch (SQLException failure) {
+            if (!JdbcLlmQuotaStore.duplicate(failure)) throw failure;
         }
     }
 

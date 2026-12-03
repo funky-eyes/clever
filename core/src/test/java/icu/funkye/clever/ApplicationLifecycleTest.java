@@ -38,10 +38,10 @@ class ApplicationLifecycleTest {
         assertArrayEquals(new Throwable[] {second}, first.getSuppressed());
         assertEquals(
                 List.of(
+                        "server",
                         "subscriptions",
                         "llm-streams",
                         "llm-realtime",
-                        "server",
                         "snapshot",
                         "outbox",
                         "budget-notifier",

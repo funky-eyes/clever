@@ -68,6 +68,126 @@ class LlmUsageContractTest {
     }
 
     @Test
+    void completedUsageIsPersistedDuringQueueDrain() throws Exception {
+        var cfg = new HikariConfig();
+        cfg.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        cfg.setUsername("sa");
+        try (var db = new HikariDataSource(cfg)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var team = new JdbcIdentityStore(db)
+                    .createTeam("async-" + UUID.randomUUID(), "", null, List.of())
+                    .id();
+            var model = new LlmRegistry.Model("model-a", team, "chat", "provider-a", "vendor-model", true, 1);
+            var durable = new JdbcLlmUsageStore(db);
+            var queue = new LlmUsageWriteQueue(icu.funkye.clever.observability.PlatformRuntimeMetrics.disabled());
+            var prices = new LlmPriceSnapshot(durable);
+            var async = new LlmAsyncUsageStore(durable, queue, prices);
+            var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+            var counts = new LlmUsageStore.Counts(8, 3, 2L, 11);
+            assertThat(async.begin(key, "caller-a", model, false, System.currentTimeMillis()))
+                    .isTrue();
+            assertThat(async.finish(key, SUCCESS, counts, 50, 30L)).isTrue();
+            queue.close();
+            prices.close();
+            var aggregate = durable.aggregate(team, "caller-a", "model-a");
+            assertThat(aggregate.attempts()).isOne();
+            assertThat(aggregate.reported()).isOne();
+            assertThat(aggregate.pending()).isZero();
+        }
+    }
+
+    @Test
+    void queuesUsageWhileDatabaseIsUnavailableAndReplaysAfterRecovery() throws Exception {
+        var cfg = new HikariConfig();
+        cfg.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        cfg.setUsername("sa");
+        try (var db = new HikariDataSource(cfg);
+                var flaky = new HikariDataSource(cfg) {
+                    volatile boolean offline;
+
+                    @Override
+                    public java.sql.Connection getConnection() throws java.sql.SQLException {
+                        if (offline) throw new java.sql.SQLTransientConnectionException("database unavailable");
+                        return super.getConnection();
+                    }
+                }) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var team = new JdbcIdentityStore(db)
+                    .createTeam("async-outage-" + UUID.randomUUID(), "", null, List.of())
+                    .id();
+            var model = new LlmRegistry.Model("model-a", team, "chat", "provider-a", "vendor-model", true, 1);
+            var durable = new JdbcLlmUsageStore(flaky);
+            var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled());
+            var prices = new LlmPriceSnapshot(durable);
+            var async = new LlmAsyncUsageStore(durable, queue, prices);
+            var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+            flaky.offline = true;
+            assertThat(async.begin(key, "caller-a", model, false, System.currentTimeMillis()))
+                    .isTrue();
+            assertThat(async.finish(key, SUCCESS, new LlmUsageStore.Counts(8, 3, 2L, 11), 50, 30L))
+                    .isTrue();
+            assertThat(new JdbcLlmUsageStore(db)
+                            .aggregate(team, "caller-a", "model-a")
+                            .attempts())
+                    .isZero();
+            flaky.offline = false;
+            queue.close();
+            prices.close();
+            var aggregate = new JdbcLlmUsageStore(db).aggregate(team, "caller-a", "model-a");
+            assertThat(aggregate.attempts()).isOne();
+            assertThat(aggregate.reported()).isOne();
+        }
+    }
+
+    @Test
+    void delayedUsageRetainsThePriceObservedAtDispatch() throws Exception {
+        var cfg = new HikariConfig();
+        cfg.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        cfg.setUsername("sa");
+        try (var db = new HikariDataSource(cfg)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var team = new JdbcIdentityStore(db)
+                    .createTeam("async-price-" + UUID.randomUUID(), "", null, List.of())
+                    .id();
+            var provider = UUID.randomUUID().toString();
+            new JdbcLlmRegistry(db, SecretCipher.fromBase64(Optional.empty()))
+                    .createProvider(
+                            new LlmRegistry.Provider(
+                                    provider, team, "pricing", "https://example.invalid/v1", "openai", true, false, 0),
+                            null);
+            var model = new LlmRegistry.Model("model-a", team, "chat", provider, "priced", true, 0);
+            var durable = new JdbcLlmUsageStore(db);
+            var oldPrice = new LlmSpendStore.Price(
+                    LlmSpendStore.Currency.USD, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE);
+            durable.spend().replacePricing(provider, "priced", 0, oldPrice);
+            var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled());
+            var prices = new LlmPriceSnapshot(durable);
+            var async = new LlmAsyncUsageStore(durable, queue, prices);
+            var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+            assertThat(async.begin(key, "caller-a", model, false, System.currentTimeMillis()))
+                    .isTrue();
+            var newPrice = new LlmSpendStore.Price(
+                    LlmSpendStore.Currency.USD, BigDecimal.TEN, null, BigDecimal.TEN, BigDecimal.TEN);
+            durable.spend().replacePricing(provider, "priced", 1, newPrice);
+            assertThat(async.finish(key, SUCCESS, new LlmUsageStore.Counts(8, 3, 2L, 11), 50, 30L))
+                    .isTrue();
+            queue.close();
+            prices.close();
+            try (var c = db.getConnection();
+                    var statement = c.prepareStatement(
+                            "SELECT price_version,input_rate,quote_state FROM clever_llm_spend WHERE request_id=?")) {
+                statement.setString(1, key.requestId());
+                try (var row = statement.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getLong(1)).isEqualTo(1);
+                    assertThat(row.getBigDecimal(2)).isEqualByComparingTo(BigDecimal.ONE);
+                    assertThat(row.getString(3)).isEqualTo("estimated");
+                }
+            }
+        }
+    }
+
+    @Test
     void h2BudgetAdmissionUsesEpochAcrossSessionZones() throws Exception {
         for (String timezone : List.of("Asia/Shanghai", "America/New_York")) {
             var cfg = new HikariConfig();

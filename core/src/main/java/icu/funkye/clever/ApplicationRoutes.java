@@ -41,6 +41,7 @@ import icu.funkye.clever.grpc.GrpcMcpToolProvider;
 import icu.funkye.clever.grpc.GrpcReflectionClient;
 import icu.funkye.clever.grpc.GrpcReflectionService;
 import icu.funkye.clever.grpc.GrpcServiceStore;
+import icu.funkye.clever.llm.LlmAsyncUsageStore;
 import icu.funkye.clever.llm.LlmBackgroundHealth;
 import icu.funkye.clever.llm.LlmBudgetNotifier;
 import icu.funkye.clever.llm.LlmCallerAccess;
@@ -52,12 +53,14 @@ import icu.funkye.clever.llm.LlmFileStore;
 import icu.funkye.clever.llm.LlmJdbcChatCache;
 import icu.funkye.clever.llm.LlmJobStore;
 import icu.funkye.clever.llm.LlmManagementApi;
+import icu.funkye.clever.llm.LlmPriceSnapshot;
 import icu.funkye.clever.llm.LlmProviderAccountStore;
 import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRealtime;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmRequestExplanationCleanup;
 import icu.funkye.clever.llm.LlmUsageStore;
+import icu.funkye.clever.llm.LlmUsageWriteQueue;
 import icu.funkye.clever.llm.OpenAiApi;
 import icu.funkye.clever.llm.OpenAiChatAdapter;
 import icu.funkye.clever.localcatalog.LocalCatalogManagementApi;
@@ -521,8 +524,14 @@ final class ApplicationRoutes {
             var client = lifecycle.own(
                     ApplicationLifecycle.Resource.LLM_HTTP,
                     new ApacheLlmTransport(core.apacheHttp(), config.upstreamConnectTimeout()));
-            var usage = stores.require(LlmUsageStore.class);
-            if (usage instanceof JdbcLlmUsageStore jdbcUsage) {
+            var durableUsage = stores.require(LlmUsageStore.class);
+            LlmUsageStore usage = durableUsage;
+            if (durableUsage instanceof JdbcLlmUsageStore jdbcUsage) {
+                var queue = lifecycle.own(
+                        ApplicationLifecycle.Resource.LLM_USAGE_QUEUE, new LlmUsageWriteQueue(platformMetrics));
+                var prices = lifecycle.own(
+                        ApplicationLifecycle.Resource.LLM_PRICE_SNAPSHOT, new LlmPriceSnapshot(jdbcUsage));
+                usage = new LlmAsyncUsageStore(jdbcUsage, queue, prices);
                 var datadog = LlmDatadogUsageExporter.fromSystem(client, jdbcUsage);
                 if (datadog != null) lifecycle.own(ApplicationLifecycle.Resource.LLM_DATADOG_USAGE, datadog);
             }

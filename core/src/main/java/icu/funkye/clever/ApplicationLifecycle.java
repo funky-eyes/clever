@@ -5,14 +5,14 @@ import java.util.Objects;
 /** Owns startup resources and closes all acquired resources in dependency order. */
 final class ApplicationLifecycle implements AutoCloseable {
     enum Resource {
+        // Stop request admission and let admitted handlers finish before closing their dependencies.
+        SERVER,
         MCP_WARMUP,
         SUBSCRIPTIONS,
         LLM_BACKGROUND_HEALTH,
         LLM_STREAMS,
         LLM_REMOTE_IMAGES,
         LLM_REALTIME,
-        // Stop request admission and let admitted handlers finish before closing their dependencies.
-        SERVER,
         SHADOW_SNAPSHOT,
         PRODUCTION_SNAPSHOT,
         RESOURCE_LIST_SNAPSHOT,
@@ -31,6 +31,8 @@ final class ApplicationLifecycle implements AutoCloseable {
         RATE_LIMIT_CACHE,
         LLM_BUDGET_NOTIFIER,
         LLM_EXPLANATION_CLEANUP,
+        LLM_USAGE_QUEUE,
+        LLM_PRICE_SNAPSHOT,
         LLM_DATADOG_USAGE,
         LLM_HTTP,
         DATA_PLANE_AUDIT,
