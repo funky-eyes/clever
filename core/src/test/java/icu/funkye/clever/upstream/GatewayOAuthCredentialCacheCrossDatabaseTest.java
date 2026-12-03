@@ -38,6 +38,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** Real encrypted JDBC credentials shared by two independent cache instances. */
@@ -111,6 +112,8 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
                 long now = Instant.now().getEpochSecond();
                 writer.saveToken(new GatewayOAuthToken(
                         gatewayId, userId, "access", "refresh", "Bearer", now + 60, List.of(), now, now));
+                exerciseNonBlockingReadDuringRealSqlLock(first, second, reader, gatewayId, userId);
+                exerciseCorruptCiphertext(first, writer, reader, gatewayId, userId);
                 AtomicLong cacheClock = new AtomicLong(now);
                 var expiring = new GatewayOAuthCredentialCache<GatewayOAuthToken>(
                         writer::findToken,
@@ -166,6 +169,131 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
                 }
             }
         }
+    }
+
+    private static void exerciseCorruptCiphertext(
+            HikariDataSource dataSource,
+            JdbcGatewayOAuthStore writer,
+            JdbcGatewayOAuthStore reader,
+            String gatewayId,
+            String userId)
+            throws Exception {
+        GatewayOAuthToken original = reader.findToken(gatewayId, userId).orElseThrow();
+        var cache = new GatewayOAuthCredentialCache<GatewayOAuthToken>(
+                reader::findToken, Duration.ofSeconds(2), 10, ignored -> true);
+        cache.find(gatewayId, userId);
+        var pinned = cache.findAndPinNonBlocking(gatewayId, userId, ignored -> true);
+        var lease = pinned.orElseThrow().lease();
+        try {
+            try (var connection = dataSource.getConnection();
+                    var update = connection.prepareStatement(
+                            "UPDATE clever_oauth_token SET access_token_enc=? WHERE gateway_id=? AND user_id=?")) {
+                update.setString(1, "invalid-ciphertext");
+                update.setString(2, gatewayId);
+                update.setString(3, userId);
+                assertThat(update.executeUpdate()).isEqualTo(1);
+            }
+            Thread.sleep(1_050);
+            cache.findNonBlocking(gatewayId, userId);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!cache.servedDuringStoreFailure(gatewayId, userId, original)) {
+                assertThat(System.nanoTime()).isLessThan(deadline);
+                Thread.sleep(10);
+            }
+            assertThat(cache.servedDuringStoreFailure(gatewayId, userId, original, true))
+                    .isFalse();
+            assertThatThrownBy(() -> cache.findNonBlocking(gatewayId, userId))
+                    .isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class);
+            assertThatThrownBy(lease::check).isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class);
+            writer.saveToken(original);
+            Thread.sleep(2_100);
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (true) {
+                try {
+                    if (cache.findNonBlocking(gatewayId, userId).isPresent()) break;
+                } catch (icu.funkye.clever.mcp.McpServiceException pending) {
+                    // Recovery reload is asynchronous.
+                }
+                assertThat(System.nanoTime()).isLessThan(deadline);
+                Thread.sleep(10);
+            }
+            lease.check();
+        } finally {
+            writer.saveToken(original);
+            lease.close();
+        }
+    }
+
+    private static void exerciseNonBlockingReadDuringRealSqlLock(
+            HikariDataSource first,
+            HikariDataSource second,
+            JdbcGatewayOAuthStore reader,
+            String gatewayId,
+            String userId)
+            throws Exception {
+        var entered = new CountDownLatch(1);
+        var loads = new AtomicInteger();
+        var cache = new GatewayOAuthCredentialCache<GatewayOAuthToken>(
+                (gateway, user) -> {
+                    loads.incrementAndGet();
+                    try (var connection = second.getConnection()) {
+                        connection.setAutoCommit(false);
+                        try (var statement =
+                                connection.prepareStatement("SELECT id FROM clever_user WHERE id=? FOR UPDATE")) {
+                            statement.setString(1, user);
+                            entered.countDown();
+                            try (var rows = statement.executeQuery()) {
+                                assertThat(rows.next()).isTrue();
+                            }
+                        } finally {
+                            connection.rollback();
+                        }
+                    }
+                    return reader.findToken(gateway, user);
+                },
+                Duration.ofSeconds(4),
+                10,
+                token -> !GatewayOAuthTokenProvider.hasExpired(
+                        token, Instant.now().getEpochSecond()));
+        try (var locked = first.getConnection()) {
+            locked.setAutoCommit(false);
+            try (var statement = locked.prepareStatement("SELECT id FROM clever_user WHERE id=? FOR UPDATE")) {
+                statement.setString(1, userId);
+                try (var rows = statement.executeQuery()) {
+                    assertThat(rows.next()).isTrue();
+                }
+            }
+            try {
+                long started = System.nanoTime();
+                assertThatThrownBy(() -> cache.findNonBlocking(gatewayId, userId))
+                        .isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class)
+                        .hasMessageContaining("retry");
+                assertThat(System.nanoTime() - started).isLessThan(TimeUnit.SECONDS.toNanos(2));
+                assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+                for (int i = 0; i < 8; i++) {
+                    assertThatThrownBy(() -> cache.findNonBlocking(gatewayId, userId))
+                            .isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class);
+                }
+                assertThat(loads).hasValue(1);
+            } finally {
+                locked.rollback();
+            }
+        }
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (true) {
+            try {
+                var value = cache.findNonBlocking(gatewayId, userId);
+                if (value.isPresent()) {
+                    assertThat(value.orElseThrow().accessToken()).isEqualTo("access");
+                    break;
+                }
+            } catch (icu.funkye.clever.mcp.McpServiceException pending) {
+                // Retry after the in-flight database query completes.
+            }
+            assertThat(System.nanoTime()).isLessThan(until);
+            Thread.sleep(10);
+        }
+        assertThat(loads).hasValue(1);
     }
 
     private static void exerciseExpiredLeasePublication(

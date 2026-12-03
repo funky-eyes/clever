@@ -99,6 +99,184 @@ class McpUpstreamClientTest {
     }
 
     @Test
+    void snapshotOAuthColdLookupDoesNotWaitForStorageOrDispatchUpstream() throws Exception {
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var corrupt = new java.util.concurrent.atomic.AtomicBoolean();
+        var corruptRead = new java.util.concurrent.CountDownLatch(1);
+        var calls = new AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mcp", exchange -> {
+            try (exchange) {
+                calls.incrementAndGet();
+                var request = JSON.readTree(exchange.getRequestBody().readAllBytes());
+                byte[] payload = completeResponse(request.path("id").asText());
+                exchange.getResponseHeaders().set("content-type", "application/json");
+                exchange.sendResponseHeaders(200, payload.length);
+                exchange.getResponseBody().write(payload);
+            }
+        });
+        server.start();
+        try {
+            String root = "http://127.0.0.1:" + server.getAddress().getPort();
+            var oauth = JSON.createObjectNode()
+                    .put("grant_type", "authorization_code")
+                    .put("authorization_url", root + "/authorize")
+                    .put("token_url", root + "/token")
+                    .put("client_id", "client")
+                    .put("client_secret", "secret")
+                    .put("omit_resource", true);
+            var gateway = new GatewayRecord(
+                    "g1",
+                    "gateway",
+                    root + "/mcp",
+                    "streamable-http",
+                    "oauth",
+                    oauth,
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    Map.of(),
+                    List.of(),
+                    1,
+                    1,
+                    1,
+                    0,
+                    0,
+                    0);
+            var durable = new GatewayOAuthTokenProviderTest.InMemoryOAuthStore();
+            long now = Instant.now().getEpochSecond();
+            durable.saveToken(GatewayOAuthTokenProviderTest.bound(
+                    gateway,
+                    new GatewayOAuthToken(
+                            "g1", "user-1", "valid", "refresh", "Bearer", now + 3600, List.of(), now, now)));
+            var store = (icu.funkye.clever.oauth.GatewayOAuthStore) java.lang.reflect.Proxy.newProxyInstance(
+                    getClass().getClassLoader(),
+                    new Class<?>[] {icu.funkye.clever.oauth.GatewayOAuthStore.class},
+                    (proxy, method, args) -> {
+                        if (method.getName().equals("findToken")) {
+                            if (corrupt.get()) {
+                                corruptRead.countDown();
+                                throw new IllegalArgumentException("invalid encrypted token");
+                            }
+                            entered.countDown();
+                            if (!release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                                throw new IllegalStateException("timeout");
+                        }
+                        try {
+                            return method.invoke(durable, args);
+                        } catch (java.lang.reflect.InvocationTargetException failure) {
+                            throw failure.getCause();
+                        }
+                    });
+            var governanceStore =
+                    (icu.funkye.clever.governance.GatewayGovernanceStore) java.lang.reflect.Proxy.newProxyInstance(
+                            getClass().getClassLoader(),
+                            new Class<?>[] {icu.funkye.clever.governance.GatewayGovernanceStore.class},
+                            (proxy, method, args) -> {
+                                throw new AssertionError("unexpected governance store access: " + method.getName());
+                            });
+            var http = HttpClient.newHttpClient();
+            var policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            var provider = new GatewayOAuthTokenProvider(
+                    ApacheHttpTestClients.bounded(http),
+                    Duration.ofSeconds(5),
+                    64 * 1024,
+                    0,
+                    policy,
+                    store,
+                    Duration.ofSeconds(300),
+                    Duration.ofSeconds(60),
+                    Duration.ofSeconds(2));
+            var snapshot =
+                    new icu.funkye.clever.persistence.jdbc.JdbcGovernanceSnapshotLoader.Snapshot(true, false, false);
+            var fast = new McpUpstreamClient.GovernanceFastPath(snapshot, () -> snapshot);
+            try (var client = new McpUpstreamClient(
+                    ApacheHttpTestClients.bounded(http),
+                    Duration.ofSeconds(5),
+                    64 * 1024,
+                    policy,
+                    provider,
+                    PlatformRuntimeMetrics.disabled(),
+                    TelemetryTracer.disabled(),
+                    PerUserCredentialProvider.disabled(),
+                    icu.funkye.clever.auth.IdentityPropagationSettings.disabled(),
+                    icu.funkye.clever.auth.IdentityPropagationSigner.disabled(),
+                    new icu.funkye.clever.governance.GatewayGovernanceService(governanceStore))) {
+                var user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+                var inbound = new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null).withPrincipal(user);
+                var params = JSON.createObjectNode().putObject("arguments");
+                long start = System.nanoTime();
+                assertThatThrownBy(() ->
+                                client.invoke(gateway, "tools/call", "echo", params, inbound, null, () -> {}, fast))
+                        .isInstanceOf(McpServiceException.class)
+                        .satisfies(error ->
+                                assertThat(((McpServiceException) error).code()).isEqualTo(-32001))
+                        .hasMessageContaining("retry");
+                assertThat(System.nanoTime() - start).isLessThan(java.util.concurrent.TimeUnit.SECONDS.toNanos(2));
+                assertThat(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                        .isTrue();
+                assertThat(calls).hasValue(0);
+                release.countDown();
+                long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+                while (true) {
+                    try (var credential = provider.resolveDataPlaneAccessToken(gateway, user, null, () -> {})) {
+                        assertThat(credential.accessToken()).isEqualTo("valid");
+                        break;
+                    } catch (McpServiceException pending) {
+                        assertThat(pending.code()).isEqualTo(-32001);
+                        assertThat(System.nanoTime()).isLessThan(deadline);
+                        Thread.sleep(10);
+                    }
+                }
+                assertThat(client.invoke(gateway, "tools/call", "echo", params, inbound, null, () -> {}, fast)
+                                .path("resultType")
+                                .asText())
+                        .isEqualTo("complete");
+                assertThat(calls).hasValue(1);
+                corrupt.set(true);
+                Thread.sleep(1_100);
+                try (var ignored = provider.resolveDataPlaneAccessToken(gateway, user, null, () -> {})) {
+                    // This warm lookup starts background revalidation without an upstream request.
+                }
+                assertThat(corruptRead.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                        .isTrue();
+                deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+                while (true) {
+                    try (var ignored = provider.resolveDataPlaneAccessToken(gateway, user, null, () -> {})) {
+                        assertThat(System.nanoTime()).isLessThan(deadline);
+                        Thread.sleep(10);
+                    } catch (McpServiceException denied) {
+                        assertThat(denied.code()).isEqualTo(-32001);
+                        break;
+                    }
+                }
+                assertThatThrownBy(() ->
+                                client.invoke(gateway, "tools/call", "echo", params, inbound, null, () -> {}, fast))
+                        .isInstanceOf(McpServiceException.class);
+                assertThat(calls).hasValue(1);
+                corrupt.set(false);
+                Thread.sleep(2_100);
+                deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+                while (true) {
+                    try (var ignored = provider.resolveDataPlaneAccessToken(gateway, user, null, () -> {})) {
+                        break;
+                    } catch (McpServiceException pending) {
+                        assertThat(System.nanoTime()).isLessThan(deadline);
+                        Thread.sleep(10);
+                    }
+                }
+                client.invoke(gateway, "tools/call", "echo", params, inbound, null, () -> {}, fast);
+                assertThat(calls).hasValue(2);
+            }
+        } finally {
+            release.countDown();
+            server.stop(0);
+        }
+    }
+
+    @Test
     void localOAuthRevocationAfterPreparationPreventsUpstreamDispatch() throws Exception {
         exerciseOAuthRevocationFence(false);
     }

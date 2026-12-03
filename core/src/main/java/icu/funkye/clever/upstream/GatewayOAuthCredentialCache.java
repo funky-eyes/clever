@@ -2,6 +2,9 @@ package icu.funkye.clever.upstream;
 
 import icu.funkye.clever.mcp.McpServiceException;
 
+import java.sql.SQLException;
+import java.sql.SQLRecoverableException;
+import java.sql.SQLTransientConnectionException;
 import java.time.Duration;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -29,17 +32,23 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
 
     private record Key(String gatewayId, String userId) {}
 
-    private record Snapshot<T>(T value, long startedNanos) {}
+    private record Snapshot<T>(T value, long startedNanos, long readStartedNanos) {}
 
     /** Published together so eviction never pairs an old snapshot with a completed new load. */
     private record State<T>(
-            Snapshot<T> snapshot, CompletableFuture<Optional<Snapshot<T>>> loading, boolean storeUnavailable) {}
+            Snapshot<T> snapshot,
+            CompletableFuture<Optional<Snapshot<T>>> loading,
+            boolean storeUnavailable,
+            boolean databaseUnavailable) {}
 
     private static final class Cell<T> {
         final AtomicBoolean invalidated = new AtomicBoolean();
+        final AtomicBoolean nonBlockingFlight = new AtomicBoolean();
+        volatile long nonBlockingRetryAt;
+        volatile boolean confirmedMissing;
         // A negative value reserves an idle cell for eviction; active readers never take a lock.
         final AtomicInteger readers = new AtomicInteger();
-        final AtomicReference<State<T>> state = new AtomicReference<>(new State<>(null, null, false));
+        final AtomicReference<State<T>> state = new AtomicReference<>(new State<>(null, null, false, false));
     }
 
     private final Loader<T> loader;
@@ -49,6 +58,7 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
     private final java.util.function.Predicate<T> expired;
     private final ConcurrentHashMap<Key, Cell<T>> cells = new ConcurrentHashMap<>();
     private final AtomicBoolean trimming = new AtomicBoolean();
+    private final java.util.concurrent.Semaphore nonBlockingLoads;
 
     GatewayOAuthCredentialCache(Loader<T> loader, Duration maxAge, int maxEntries) {
         this(loader, maxAge, maxEntries, null);
@@ -74,6 +84,7 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
         this.loader = java.util.Objects.requireNonNull(loader, "loader");
         this.maxAgeNanos = maxAge.toNanos();
         this.maxEntries = maxEntries;
+        this.nonBlockingLoads = new java.util.concurrent.Semaphore(maxEntries);
         this.usableDuringStoreFailure = usableDuringStoreFailure;
         this.expired = expired;
         if (expired != null) OAuthCacheMaintenance.register(this);
@@ -92,16 +103,39 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
 
     Optional<Pinned<T>> findAndPin(String gatewayId, String scope, java.util.function.Predicate<T> valid)
             throws Exception {
+        return findAndPin(gatewayId, scope, valid, false);
+    }
+
+    /** Request-path lookup: never waits for a durable credential load. */
+    Optional<Pinned<T>> findAndPinNonBlocking(String gatewayId, String scope, java.util.function.Predicate<T> valid)
+            throws Exception {
+        return findAndPin(gatewayId, scope, valid, true);
+    }
+
+    Optional<T> findNonBlocking(String gatewayId, String userId) throws Exception {
+        Key key = new Key(gatewayId, userId);
+        Cell<T> cell = acquire(key);
+        try {
+            return findInCellNonBlocking(key, cell);
+        } finally {
+            cell.readers.decrementAndGet();
+            requestTrim();
+        }
+    }
+
+    private Optional<Pinned<T>> findAndPin(
+            String gatewayId, String scope, java.util.function.Predicate<T> valid, boolean nonBlocking)
+            throws Exception {
         Key key = new Key(gatewayId, scope);
         Cell<T> cell = acquire(key);
         boolean transferred = false;
         try {
-            Optional<T> value = findInCell(key, cell);
+            Optional<T> value = nonBlocking ? findInCellNonBlocking(key, cell) : findInCell(key, cell);
             if (value.isEmpty()) return Optional.empty();
             T expected = value.orElseThrow();
             // The caller validates its own admission/error semantics; the lease rechecks validity at dispatch.
-            verify(key, cell, expected, ignored -> true);
-            Lease lease = heldLease(key, cell, expected, valid);
+            verify(key, cell, expected, ignored -> true, nonBlocking);
+            Lease lease = heldLease(key, cell, expected, valid, nonBlocking);
             transferred = true;
             return Optional.of(new Pinned<>(expected, lease));
         } finally {
@@ -161,6 +195,7 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
             if (cause instanceof Exception
                     && usableDuringStoreFailure != null
                     && current != null
+                    && cell.state.get().storeUnavailable()
                     && !cell.invalidated.get()
                     && usableDuringStoreFailure.test(current.value())) {
                 return Optional.of(current.value());
@@ -176,6 +211,61 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
         return loaded.map(Snapshot::value);
     }
 
+    private Optional<T> findInCellNonBlocking(Key key, Cell<T> cell) throws McpServiceException {
+        if (cell.invalidated.get()) throw unavailable();
+        long now = System.nanoTime();
+        State<T> state = cell.state.get();
+        Snapshot<T> current = state.snapshot();
+        if (state.storeUnavailable() && !state.databaseUnavailable()) {
+            scheduleNonBlocking(key, cell, now);
+            throw unavailable();
+        }
+        if (current != null && now - current.readStartedNanos() < maxAgeNanos) {
+            if (now - current.readStartedNanos() >= maxAgeNanos / 2) scheduleNonBlocking(key, cell, now);
+            if (cell.invalidated.get()) throw unavailable();
+            return Optional.of(current.value());
+        }
+        if (state.databaseUnavailable()
+                && usableDuringStoreFailure != null
+                && current != null
+                && usableDuringStoreFailure.test(current.value())) {
+            scheduleNonBlocking(key, cell, now);
+            if (cell.invalidated.get()) throw unavailable();
+            return Optional.of(current.value());
+        }
+        if (current == null
+                && cell.confirmedMissing
+                && cell.nonBlockingRetryAt != 0
+                && now - cell.nonBlockingRetryAt < 0) return Optional.empty();
+        scheduleNonBlocking(key, cell, now);
+        throw new McpServiceException(-32001, "OAuth credential lookup is in progress; retry the request");
+    }
+
+    private void scheduleNonBlocking(Key key, Cell<T> cell, long now) {
+        if ((cell.nonBlockingRetryAt != 0 && now - cell.nonBlockingRetryAt < 0)
+                || !cell.nonBlockingFlight.compareAndSet(false, true)) return;
+        if (!nonBlockingLoads.tryAcquire()) {
+            cell.nonBlockingFlight.set(false);
+            return;
+        }
+        try {
+            load(key, cell).whenComplete((value, failure) -> {
+                cell.confirmedMissing = failure == null && value.isEmpty();
+                // Retry failed/empty reads at most once per second, while preserving the configured freshness bound.
+                cell.nonBlockingRetryAt = failure != null || cell.confirmedMissing
+                        ? System.nanoTime()
+                                + Math.min(maxAgeNanos, Duration.ofSeconds(1).toNanos())
+                        : 0;
+                cell.nonBlockingFlight.set(false);
+                nonBlockingLoads.release();
+            });
+        } catch (RuntimeException | Error failure) {
+            cell.nonBlockingFlight.set(false);
+            nonBlockingLoads.release();
+            throw failure;
+        }
+    }
+
     void invalidate(String gatewayId, String userId) {
         Key key = new Key(gatewayId, userId);
         Cell<T> cell = cells.get(key);
@@ -185,14 +275,15 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
         }
     }
 
-    private Lease heldLease(Key key, Cell<T> pinned, T expected, java.util.function.Predicate<T> valid) {
+    private Lease heldLease(
+            Key key, Cell<T> pinned, T expected, java.util.function.Predicate<T> valid, boolean nonBlocking) {
         return new Lease() {
             private final AtomicBoolean closed = new AtomicBoolean();
 
             @Override
             public void check() throws McpServiceException {
                 if (closed.get()) throw unavailable();
-                verify(key, pinned, expected, valid);
+                verify(key, pinned, expected, valid, nonBlocking);
             }
 
             @Override
@@ -205,13 +296,20 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
         };
     }
 
-    private void verify(Key key, Cell<T> cell, T expected, java.util.function.Predicate<T> valid)
+    private void verify(Key key, Cell<T> cell, T expected, java.util.function.Predicate<T> valid, boolean nonBlocking)
             throws McpServiceException {
-        Snapshot<T> snapshot = cell == null ? null : cell.state.get().snapshot();
+        State<T> state = cell == null ? null : cell.state.get();
+        Snapshot<T> snapshot = state == null ? null : state.snapshot();
         if (cell == null
                 || cell.invalidated.get()
                 || snapshot == null
-                || (usableDuringStoreFailure == null && System.nanoTime() - snapshot.startedNanos() >= maxAgeNanos)
+                || (nonBlocking && state.storeUnavailable() && !state.databaseUnavailable())
+                || ((nonBlocking || usableDuringStoreFailure == null)
+                        && System.nanoTime() - (nonBlocking ? snapshot.readStartedNanos() : snapshot.startedNanos())
+                                >= maxAgeNanos
+                        && (usableDuringStoreFailure == null
+                                || !(nonBlocking ? state.databaseUnavailable() : state.storeUnavailable())
+                                || !usableDuringStoreFailure.test(snapshot.value())))
                 || !java.util.Objects.equals(snapshot.value(), expected)
                 || !valid.test(snapshot.value())
                 || cell.readers.get() < 0
@@ -238,7 +336,12 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
             try {
                 State<T> state = cell.state.get();
                 Snapshot<T> current = state.snapshot();
-                if (state.loading() == null && current != null && expired.test(current.value()))
+                boolean expiredNegative = current == null
+                        && cell.nonBlockingRetryAt != 0
+                        && System.nanoTime() - cell.nonBlockingRetryAt >= 0;
+                if (state.loading() == null
+                        && !cell.nonBlockingFlight.get()
+                        && (expiredNegative || current != null && expired.test(current.value())))
                     removed = cells.remove(key, cell);
             } finally {
                 if (!removed) cell.readers.compareAndSet(-1, 0);
@@ -247,12 +350,16 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
     }
 
     boolean servedDuringStoreFailure(String gatewayId, String userId, T expected) {
+        return servedDuringStoreFailure(gatewayId, userId, expected, false);
+    }
+
+    boolean servedDuringStoreFailure(String gatewayId, String userId, T expected, boolean nonBlocking) {
         Cell<T> cell = cells.get(new Key(gatewayId, userId));
         State<T> state = cell == null ? null : cell.state.get();
         Snapshot<T> snapshot = state == null ? null : state.snapshot();
         return cell != null
                 && !cell.invalidated.get()
-                && state.storeUnavailable()
+                && (nonBlocking ? state.databaseUnavailable() : state.storeUnavailable())
                 && snapshot != null
                 && java.util.Objects.equals(snapshot.value(), expected);
     }
@@ -264,16 +371,24 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
             if (existing != null) return existing;
             var created = new CompletableFuture<Optional<Snapshot<T>>>();
             if (!cell.state.compareAndSet(
-                    observed, new State<>(observed.snapshot(), created, observed.storeUnavailable()))) continue;
+                    observed,
+                    new State<>(
+                            observed.snapshot(), created, observed.storeUnavailable(), observed.databaseUnavailable())))
+                continue;
             try {
                 Thread.ofVirtual().name("clever-oauth-credential-load").start(() -> {
                     long started = System.nanoTime();
+                    boolean storeReadCompleted = false;
                     try {
                         Optional<T> token = loader.load(key.gatewayId(), key.userId());
+                        storeReadCompleted = true;
                         if (cell.invalidated.get()) throw changed();
-                        long cachedAt = usableDuringStoreFailure == null ? started : System.nanoTime();
-                        Optional<Snapshot<T>> loaded = token.map(value -> new Snapshot<>(value, cachedAt));
-                        if (usableDuringStoreFailure == null && System.nanoTime() - started >= maxAgeNanos) {
+                        // Nonblocking snapshots age from the beginning of the SQL read: a slow query
+                        // must not make an already stale credential look freshly loaded.
+                        boolean boundedRead = usableDuringStoreFailure == null || cell.nonBlockingFlight.get();
+                        long cachedAt = boundedRead ? started : System.nanoTime();
+                        Optional<Snapshot<T>> loaded = token.map(value -> new Snapshot<>(value, cachedAt, started));
+                        if (boundedRead && System.nanoTime() - started >= maxAgeNanos) {
                             throw new IllegalStateException("OAuth credential load exceeded cache freshness");
                         }
                         publishLoad(cell, created, loaded.orElse(null), false);
@@ -282,7 +397,10 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
                         icu.funkye.clever.logging.CaughtExceptionLogger.error(
                                 "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthCredentialCache.java:281",
                                 failure);
-                        if (failure instanceof Exception) markLoadUnavailable(cell, created);
+                        if (failure instanceof Exception) {
+                            if (storeReadCompleted) markLoadAvailable(cell, created);
+                            else markLoadUnavailable(cell, created, failure);
+                        }
                         created.completeExceptionally(failure);
                     } finally {
                         finishLoad(key, cell, created);
@@ -304,15 +422,47 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
         while (true) {
             State<T> current = cell.state.get();
             if (current.loading() != loading) return;
-            if (cell.state.compareAndSet(current, new State<>(snapshot, loading, unavailable))) return;
+            if (cell.state.compareAndSet(current, new State<>(snapshot, loading, unavailable, false))) return;
         }
     }
 
-    private void markLoadUnavailable(Cell<T> cell, CompletableFuture<Optional<Snapshot<T>>> loading) {
+    private void markLoadUnavailable(
+            Cell<T> cell, CompletableFuture<Optional<Snapshot<T>>> loading, Throwable failure) {
         while (true) {
             State<T> current = cell.state.get();
             if (current.loading() != loading) return;
-            if (cell.state.compareAndSet(current, new State<>(current.snapshot(), loading, true))) return;
+            if (cell.state.compareAndSet(
+                    current, new State<>(current.snapshot(), loading, true, isDatabaseUnavailable(failure)))) return;
+        }
+    }
+
+    private static boolean isDatabaseUnavailable(Throwable failure) {
+        for (int depth = 0; failure != null && depth < 16; depth++, failure = failure.getCause()) {
+            if (failure instanceof SQLTransientConnectionException || failure instanceof SQLRecoverableException)
+                return true;
+            if (failure instanceof SQLException sql) {
+                for (int next = 0; sql != null && next < 16; next++, sql = sql.getNextException()) {
+                    if (sql instanceof SQLTransientConnectionException || sql instanceof SQLRecoverableException)
+                        return true;
+                    String state = sql.getSQLState();
+                    if (state != null
+                            && (state.startsWith("08")
+                                    || state.equals("90067")
+                                    || state.equals("90121")
+                                    || state.equals("57P01")
+                                    || state.equals("57P02")
+                                    || state.equals("57P03"))) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private void markLoadAvailable(Cell<T> cell, CompletableFuture<Optional<Snapshot<T>>> loading) {
+        while (true) {
+            State<T> current = cell.state.get();
+            if (current.loading() != loading) return;
+            if (cell.state.compareAndSet(current, new State<>(current.snapshot(), loading, false, false))) return;
         }
     }
 
@@ -322,8 +472,13 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
             if (current.loading() != loading) return;
             // Keep the completed flight installed while removing an empty cell so a new flight
             // cannot be detached from the map by the previous flight's cleanup.
-            if (current.snapshot() == null) cells.remove(key, cell);
-            if (cell.state.compareAndSet(current, new State<>(current.snapshot(), null, current.storeUnavailable())))
+            if (current.snapshot() == null
+                    && !cell.nonBlockingFlight.get()
+                    && (cell.nonBlockingRetryAt == 0 || cell.nonBlockingRetryAt - System.nanoTime() <= 0))
+                cells.remove(key, cell);
+            if (cell.state.compareAndSet(
+                    current,
+                    new State<>(current.snapshot(), null, current.storeUnavailable(), current.databaseUnavailable())))
                 return;
         }
     }

@@ -1001,8 +1001,11 @@ public final class McpUpstreamClient implements AutoCloseable {
                 oauthCredential = diagnosticOptions.storedCredential();
                 builder.setHeader("authorization", "Bearer " + oauthCredential.accessToken());
             } else if (oauth && diagnosticAuthorization == null) {
-                oauthCredential = oauthTokenProvider.resolveAccessToken(
-                        gateway, upstreamPrincipal, inboundAuthorization, authorizationCheck);
+                oauthCredential = fastPath == null
+                        ? oauthTokenProvider.resolveAccessToken(
+                                gateway, upstreamPrincipal, inboundAuthorization, authorizationCheck)
+                        : oauthTokenProvider.resolveDataPlaneAccessToken(
+                                gateway, upstreamPrincipal, inboundAuthorization, authorizationCheck);
                 builder.setHeader("authorization", "Bearer " + oauthCredential.accessToken());
             }
             if (diagnosticOptions != null) {
@@ -1079,8 +1082,11 @@ public final class McpUpstreamClient implements AutoCloseable {
                     try {
                         oauthCredential.close();
                         oauthCredential = null;
-                        oauthCredential = oauthTokenProvider.resolveAccessToken(
-                                gateway, upstreamPrincipal, inboundAuthorization, authorizationCheck);
+                        oauthCredential = fastPath == null
+                                ? oauthTokenProvider.resolveAccessToken(
+                                        gateway, upstreamPrincipal, inboundAuthorization, authorizationCheck)
+                                : oauthTokenProvider.resolveDataPlaneAccessToken(
+                                        gateway, upstreamPrincipal, inboundAuthorization, authorizationCheck);
                         fenceCredential.set(oauthCredential);
                         builder.setHeader("authorization", "Bearer " + oauthCredential.accessToken());
                         if (authorizationCheck != null) authorizationCheck.check();

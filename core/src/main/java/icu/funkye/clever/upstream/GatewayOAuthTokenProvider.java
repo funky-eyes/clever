@@ -128,6 +128,28 @@ public final class GatewayOAuthTokenProvider {
             GatewayOAuthStore store,
             Duration stateTtl,
             Duration refreshSkew) {
+        this(
+                client,
+                requestTimeout,
+                maxResponseBytes,
+                maxRetries,
+                targetPolicy,
+                store,
+                stateTtl,
+                refreshSkew,
+                Duration.ofSeconds(300));
+    }
+
+    GatewayOAuthTokenProvider(
+            BoundedHttpClient client,
+            Duration requestTimeout,
+            int maxResponseBytes,
+            int maxRetries,
+            UpstreamTargetPolicy targetPolicy,
+            GatewayOAuthStore store,
+            Duration stateTtl,
+            Duration refreshSkew,
+            Duration userTokenCacheTtl) {
         this.client = client;
         this.requestTimeout = requestTimeout;
         this.maxResponseBytes = maxResponseBytes;
@@ -163,7 +185,7 @@ public final class GatewayOAuthTokenProvider {
                 : new GatewayOAuthCredentialCache<>(
                         (gatewayId, userId) ->
                                 store.findToken(gatewayId, userId).map(GatewayOAuthTokenProvider::accessTokenSnapshot),
-                        Duration.ofSeconds(300),
+                        userTokenCacheTtl,
                         10_000,
                         token -> notExpired(token, Instant.now().getEpochSecond()),
                         token -> hasExpired(token, Instant.now().getEpochSecond()));
@@ -228,7 +250,17 @@ public final class GatewayOAuthTokenProvider {
             String inboundAuthorization,
             McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
             throws Exception {
-        return resolveAccessToken(gateway, principal, inboundAuthorization, beforeDispatch, null);
+        return resolveAccessToken(gateway, principal, inboundAuthorization, beforeDispatch, null, false);
+    }
+
+    /** Resolve request credentials without waiting for a stored user-token cache load. */
+    ResolvedAccessToken resolveDataPlaneAccessToken(
+            GatewayRecord gateway,
+            Principal principal,
+            String inboundAuthorization,
+            McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
+            throws Exception {
+        return resolveAccessToken(gateway, principal, inboundAuthorization, beforeDispatch, null, true);
     }
 
     ResolvedAccessToken resolveUserAfterUnauthorized(
@@ -237,7 +269,7 @@ public final class GatewayOAuthTokenProvider {
             String rejected,
             McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
             throws Exception {
-        return resolveAccessToken(gateway, principal, null, beforeDispatch, rejected);
+        return resolveAccessToken(gateway, principal, null, beforeDispatch, rejected, false);
     }
 
     boolean isUserAuthorizationCode(GatewayRecord gateway) throws McpServiceException {
@@ -260,7 +292,8 @@ public final class GatewayOAuthTokenProvider {
             Principal principal,
             String inboundAuthorization,
             McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch,
-            String rejected)
+            String rejected,
+            boolean nonBlockingUserLookup)
             throws Exception {
         DispatchGuard guard = new DispatchGuard(beforeDispatch);
         try {
@@ -274,14 +307,15 @@ public final class GatewayOAuthTokenProvider {
                     yield new ResolvedAccessToken(credential.accessToken(), null, guard, credential.cacheKey());
                 }
                 case "authorization_code" -> {
-                    String accessToken = authorizationCodeToken(gateway, config, principal, guard, rejected);
+                    String accessToken =
+                            authorizationCodeToken(gateway, config, principal, guard, rejected, nonBlockingUserLookup);
                     String expectedEndpoint = endpointBinding(gateway);
-                    var pinned = userTokenCache
-                            .findAndPin(
+                    var pinned = pinUserToken(
                                     gateway.id(),
                                     principal.subject(),
                                     token -> expectedEndpoint.equals(token.endpointBinding())
-                                            && notExpired(token, Instant.now().getEpochSecond()))
+                                            && notExpired(token, Instant.now().getEpochSecond()),
+                                    nonBlockingUserLookup)
                             .orElseThrow(() -> authorizationRequired(gateway));
                     if (!MessageDigest.isEqual(
                             accessToken.getBytes(StandardCharsets.UTF_8),
@@ -292,7 +326,8 @@ public final class GatewayOAuthTokenProvider {
                     guard.add(pinned.lease());
                     yield new ResolvedAccessToken(accessToken, null, guard);
                 }
-                case "token-exchange" -> tokenExchange(gateway, config, principal, inboundAuthorization, guard);
+                case "token-exchange" ->
+                    tokenExchange(gateway, config, principal, inboundAuthorization, guard, nonBlockingUserLookup);
                 default -> throw new McpServiceException(-32001, "Unsupported Gateway OAuth grant_type");
             };
         } catch (Exception | Error failure) {
@@ -699,11 +734,13 @@ public final class GatewayOAuthTokenProvider {
             JsonNode config,
             Principal principal,
             String inboundAuthorization,
-            DispatchGuard guard)
+            DispatchGuard guard,
+            boolean nonBlockingUserLookup)
             throws Exception {
         metrics.tokenExchangeAccess();
         validateTokenExchangeConfig(config);
-        SubjectToken subject = resolveSubjectToken(gateway, config, principal, inboundAuthorization, guard);
+        SubjectToken subject =
+                resolveSubjectToken(gateway, config, principal, inboundAuthorization, guard, nonBlockingUserLookup);
         String audience = requiredText(config, "target_audience", "OAuth token-exchange target_audience is required");
         GatewayOAuthTokenExchangeCache.Key key = GatewayOAuthTokenExchangeCache.key(
                 gateway.id(), subject.userId(), audience, subject.token(), tokenExchangeConfiguration(config));
@@ -851,7 +888,8 @@ public final class GatewayOAuthTokenProvider {
             JsonNode config,
             Principal principal,
             String inboundAuthorization,
-            DispatchGuard guard)
+            DispatchGuard guard,
+            boolean nonBlockingUserLookup)
             throws Exception {
         if (principal == null
                 || !principal.authenticated()
@@ -867,12 +905,12 @@ public final class GatewayOAuthTokenProvider {
             case "user_oauth_token" -> {
                 requireStoreForTokenExchangeUserToken();
                 String expectedEndpoint = endpointBinding(gateway);
-                var pinned = userTokenCache
-                        .findAndPin(
+                var pinned = pinUserToken(
                                 gateway.id(),
                                 principal.subject(),
                                 token -> expectedEndpoint.equals(token.endpointBinding())
-                                        && notExpired(token, Instant.now().getEpochSecond()))
+                                        && notExpired(token, Instant.now().getEpochSecond()),
+                                nonBlockingUserLookup)
                         .orElse(null);
                 GatewayOAuthToken token = pinned == null ? null : pinned.value();
                 long now = Instant.now().getEpochSecond();
@@ -965,8 +1003,21 @@ public final class GatewayOAuthTokenProvider {
         }
     }
 
+    private Optional<GatewayOAuthCredentialCache.Pinned<GatewayOAuthToken>> pinUserToken(
+            String gatewayId, String userId, java.util.function.Predicate<GatewayOAuthToken> valid, boolean nonBlocking)
+            throws Exception {
+        return nonBlocking
+                ? userTokenCache.findAndPinNonBlocking(gatewayId, userId, valid)
+                : userTokenCache.findAndPin(gatewayId, userId, valid);
+    }
+
     private String authorizationCodeToken(
-            GatewayRecord gateway, JsonNode config, Principal principal, DispatchGuard guard, String rejected)
+            GatewayRecord gateway,
+            JsonNode config,
+            Principal principal,
+            DispatchGuard guard,
+            String rejected,
+            boolean nonBlockingUserLookup)
             throws Exception {
         requireStore();
         if (principal == null
@@ -979,7 +1030,10 @@ public final class GatewayOAuthTokenProvider {
         if (rejected != null) invalidateUserToken(gateway.id(), userId);
         config = protectedResourceResolver.resolveForAuthorization(gateway, config, guard::check);
         String expectedIssuer = GatewayOAuthProtectedResourceResolver.selectedIssuer(config);
-        GatewayOAuthToken current = userTokenCache.find(gateway.id(), userId).orElse(null);
+        GatewayOAuthToken current = (nonBlockingUserLookup
+                        ? userTokenCache.findNonBlocking(gateway.id(), userId)
+                        : userTokenCache.find(gateway.id(), userId))
+                .orElse(null);
         if (current == null) throw authorizationRequired(gateway);
         if (!endpointBinding(gateway).equals(current.endpointBinding())) throw authorizationRequired(gateway);
         if (!sameIssuer(expectedIssuer, current.issuer())) {
@@ -1001,7 +1055,7 @@ public final class GatewayOAuthTokenProvider {
         if (!rejectedCurrent && freshBeyondSkew(current, now)) return current.accessToken();
         if (rejected == null
                 && notExpired(current, now)
-                && userTokenCache.servedDuringStoreFailure(gateway.id(), userId, current)) {
+                && userTokenCache.servedDuringStoreFailure(gateway.id(), userId, current, nonBlockingUserLookup)) {
             return current.accessToken();
         }
 
