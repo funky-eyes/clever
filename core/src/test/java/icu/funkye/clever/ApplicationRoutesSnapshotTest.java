@@ -2410,6 +2410,20 @@ class ApplicationRoutesSnapshotTest {
     }
 
     @Test
+    void directProxyOAuthPluginGatewayRevocationStopsDispatch(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+        var database = org.h2.tools.Server.createTcpServer(
+                        "-tcpPort", "0", "-baseDir", directory.toString(), "-ifNotExists")
+                .start();
+        try {
+            String url = "jdbc:h2:tcp://127.0.0.1:" + database.getPort() + "/direct;MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+            verifyDirectProxyListSnapshots(url, "h2", "sa", "", false, true, "client_credentials");
+        } finally {
+            database.stop();
+        }
+    }
+
+    @Test
     void directProxyTokenExchangeUsesProductionSnapshot(@org.junit.jupiter.api.io.TempDir java.nio.file.Path directory)
             throws Exception {
         var database = org.h2.tools.Server.createTcpServer(
@@ -3781,7 +3795,7 @@ class ApplicationRoutesSnapshotTest {
                                         .as("call keeps JDBC path")
                                         .isPositive();
                             else if (!httpPlugin) assertThat(driver.executions).hasValue(0);
-                            if (oauth)
+                            if (oauth && !httpPlugin)
                                 assertThat(driver.borrows)
                                         .as("OAuth call must not borrow JDBC")
                                         .hasValue(0);
@@ -3830,6 +3844,32 @@ class ApplicationRoutesSnapshotTest {
                                                     .storageRevision())
                                             .as("upstream exchange-token rejection must not delete the subject")
                                             .isEqualTo(subjectRevision);
+                                }
+                                if (httpPlugin) {
+                                    var gate = new Gate();
+                                    httpPreGate.set(gate);
+                                    try (var executor =
+                                            java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                                        var pending =
+                                                executor.submit(() -> post(netty, "/mcp", bearer, "tools/list", id));
+                                        try {
+                                            assertThat(gate.reached.await(5, TimeUnit.SECONDS))
+                                                    .isTrue();
+                                            int refresh = driver.refreshCommits.get();
+                                            assertThat(core.store().deleteGateway(id))
+                                                    .isTrue();
+                                            awaitRefreshes(driver, refresh + 2);
+                                            int beforeRelease = calls.get();
+                                            gate.resume.countDown();
+                                            assertThat(pending.get(5, TimeUnit.SECONDS)
+                                                            .statusCode())
+                                                    .isEqualTo(503);
+                                            assertThat(calls).hasValue(beforeRelease);
+                                        } finally {
+                                            gate.resume.countDown();
+                                        }
+                                    }
+                                    continue;
                                 }
                                 proxy.disconnect();
                                 try {
