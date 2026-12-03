@@ -955,12 +955,11 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
         SubjectToken subject =
                 resolveSubjectToken(gateway, config, principal, inboundAuthorization, guard, nonBlockingUserLookup);
         String audience = requiredText(config, "target_audience", "OAuth token-exchange target_audience is required");
+        String cacheConfiguration = tokenExchangeConfiguration(config);
+        // Preserve the established cache key for legacy and inbound-JWT exchanges.
+        if (subject.revision() != null) cacheConfiguration += "\u0000" + subject.revision();
         GatewayOAuthTokenExchangeCache.Key key = GatewayOAuthTokenExchangeCache.key(
-                gateway.id(),
-                subject.userId(),
-                audience,
-                subject.token(),
-                tokenExchangeConfiguration(config) + "\u0000" + (subject.revision() == null ? "" : subject.revision()));
+                gateway.id(), subject.userId(), audience, subject.token(), cacheConfiguration);
         GatewayOAuthTokenExchangeCache.Value value = tokenExchangeCache.getOrExchange(
                 key, () -> exchangeSubjectToken(gateway, config, subject.token(), audience, guard), guard::retain);
         if (value.expiresAtEpochSeconds() != null) {

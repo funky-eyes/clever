@@ -3639,6 +3639,12 @@ class ApplicationRoutesSnapshotTest {
                                             now,
                                             binding));
                         }
+                        String subjectRevision = "token-exchange-user".equals(oauthGrant)
+                                ? gateway.gatewayOAuthStore()
+                                        .findToken(id, user.id())
+                                        .orElseThrow()
+                                        .storageRevision()
+                                : null;
                         var originalPlugins = ApplicationComponents.openPlugins(core, gateway, lifecycle);
                         var preHttpCalls = new AtomicInteger();
                         var postHttpCalls = new AtomicInteger();
@@ -3817,6 +3823,14 @@ class ApplicationRoutesSnapshotTest {
                                 assertThat(challengeRequests)
                                         .as("ordinary snapshot invokes do not enter the legacy challenge path")
                                         .hasValue(0);
+                                if ("token-exchange-user".equals(oauthGrant)) {
+                                    assertThat(gateway.gatewayOAuthStore()
+                                                    .findToken(id, user.id())
+                                                    .orElseThrow()
+                                                    .storageRevision())
+                                            .as("upstream exchange-token rejection must not delete the subject")
+                                            .isEqualTo(subjectRevision);
+                                }
                                 proxy.disconnect();
                                 try {
                                     Thread.sleep(5500);
