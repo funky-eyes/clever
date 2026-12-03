@@ -109,7 +109,12 @@ def verify(jar):
             )
             assert response.model == "shared-chat"
         assert len(server.calls) == 1
-        status, usage = api(first, "GET", "/llm/usage", bearer=admin)
+        for _ in range(100):
+            status, usage = api(first, "GET", "/llm/usage", bearer=admin)
+            assert status == 200
+            if usage["requests"] == 1:
+                break
+            time.sleep(0.05)
         assert status == 200 and usage["requests"] == 1
         browser(first, operator, "platform-usage")
         browser(first, operator, "platform-pagination")
@@ -210,7 +215,7 @@ def verify(jar):
         for _ in range(100):
             status, usage = api(first, "GET", root + "usage", bearer=session)
             assert status == 200
-            if usage["usage_states"]["pending"] == 0:
+            if usage["usage_states"]["pending"] == 0 and usage["tokens"]["total"] == 10:
                 break
             time.sleep(0.05)
         assert usage["tokens"]["total"] == 10
