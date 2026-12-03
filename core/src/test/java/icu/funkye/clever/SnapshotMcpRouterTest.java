@@ -198,6 +198,53 @@ class SnapshotMcpRouterTest {
     }
 
     @Test
+    void directProxyNeverDispatchesWhenInitialSelectionFailsEvenIfItImmediatelyRecovers() throws Exception {
+        var jwt = new LocalJwtService(Optional.of("01234567890123456789012345678901"));
+        long now = Instant.now().getEpochSecond();
+        var token = new icu.funkye.clever.auth.ApiTokenRecord(
+                java.util.UUID.randomUUID().toString(),
+                "human-owner",
+                "delegated",
+                java.util.Set.of("tools.read"),
+                java.util.Set.of(),
+                false,
+                now,
+                now + 3600,
+                null);
+        String bearer = "Bearer " + jwt.issueApiToken(token);
+        var selections = new java.util.concurrent.atomic.AtomicInteger();
+        var cachedCalls = new java.util.concurrent.atomic.AtomicInteger();
+        var legacyCalls = new java.util.concurrent.atomic.AtomicInteger();
+        var router = new SnapshotMcpRouter(
+                request -> {
+                    cachedCalls.incrementAndGet();
+                    return GatewayResponse.empty(204);
+                },
+                request -> {
+                    legacyCalls.incrementAndGet();
+                    return GatewayResponse.empty(205);
+                },
+                jwt,
+                false,
+                Optional.empty(),
+                () -> true,
+                false,
+                request -> {
+                    if (selections.getAndIncrement() == 0) throw new BoundedSnapshot.SnapshotUnavailableException();
+                    // After recovery a human-delegated API token must take its JDBC path.
+                    return false;
+                });
+        var request = request("tools/list", bearer, true);
+        assertThat(router.handle(request).status()).isEqualTo(503);
+        assertThat(cachedCalls).hasValue(0);
+        assertThat(legacyCalls).hasValue(0);
+        assertThat(selections).hasValue(1);
+        assertThat(router.handle(request).status()).isEqualTo(205);
+        assertThat(cachedCalls).hasValue(0);
+        assertThat(legacyCalls).hasValue(1);
+    }
+
+    @Test
     void directProxyUsesSnapshotOnlyWhenEligibleAndFailsClosedWhenStale() throws Exception {
         var jwt = new LocalJwtService(Optional.of("01234567890123456789012345678901"));
         var eligible = new SnapshotMcpRouter(

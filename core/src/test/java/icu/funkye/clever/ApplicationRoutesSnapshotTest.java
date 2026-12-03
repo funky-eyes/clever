@@ -2001,6 +2001,18 @@ class ApplicationRoutesSnapshotTest {
                                 now + 3600,
                                 null);
                         identity.tokenStore().create(token);
+                        var outageToken = new ApiTokenRecord(
+                                UUID.randomUUID().toString(),
+                                user.id(),
+                                "direct-outage",
+                                Set.of("tools.read", "tools.execute"),
+                                Set.of(),
+                                false,
+                                now,
+                                now + 3600,
+                                null);
+                        identity.tokenStore().create(outageToken);
+                        String outageBearer = identity.jwt().issueApiToken(outageToken);
                         String humanBearer = identity.jwt().issueApiToken(token);
                         var session = identity.sessions()
                                 .issue(identity.jwt(), user.id(), null, user.version(), now, now + 3600);
@@ -2141,9 +2153,20 @@ class ApplicationRoutesSnapshotTest {
                                 }
                             }
                             if (flags == 3) {
+                                assertThat(JSON.readTree(post(netty, "/mcp", outageBearer, "tools/list", id)
+                                                        .body())
+                                                .path("result")
+                                                .path("tools"))
+                                        .hasSize(1);
                                 proxy.disconnect();
                                 try {
                                     Thread.sleep(5500);
+                                    int beforeUnavailableHuman = calls.get();
+                                    assertThat(post(netty, "/mcp", outageBearer, "tools/list", id)
+                                                    .statusCode())
+                                            .as("valid human API token fails closed when the database is unavailable")
+                                            .isEqualTo(503);
+                                    assertThat(calls).hasValue(beforeUnavailableHuman);
                                     driver.executions.set(0);
                                     driver.borrows.set(0);
                                     driver.measuring.set(true);
