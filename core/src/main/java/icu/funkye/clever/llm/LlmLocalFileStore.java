@@ -67,7 +67,9 @@ public final class LlmLocalFileStore implements LlmFileStore {
                     if (durable.find(entry.teamId(), entry.id())
                             .filter(entry::equals)
                             .isEmpty()) {
-                        if (!durable.hasFileBinding(entry.providerId(), entry.upstreamId())) throw failure;
+                        if (!durable.hasFileBinding(entry.providerId(), entry.upstreamId())
+                                && !LlmResourceWriteQueue.rejectedBinding(failure)) throw failure;
+                        LlmResourceWriteQueue.reportRejectedBinding();
                         reject(entry);
                         return;
                     }

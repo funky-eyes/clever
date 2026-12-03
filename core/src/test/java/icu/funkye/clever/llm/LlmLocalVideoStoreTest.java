@@ -166,6 +166,29 @@ class LlmLocalVideoStoreTest {
                         && local.findBound(team, "video", duplicate.id()).isPresent()) Thread.sleep(25);
                 assertThat(local.findBound(team, "video", duplicate.id())).isEmpty();
                 assertThat(local.bindingConfirmed(duplicate)).isFalse();
+                var orphan = new LlmJobStore.Entry(
+                        "video-orphan",
+                        "video",
+                        "missing-team",
+                        token.jti(),
+                        "video",
+                        "model",
+                        "provider",
+                        0,
+                        "cogvideox-3",
+                        "native-orphan",
+                        Map.of(),
+                        now,
+                        0,
+                        start);
+                try (var ticket = local.reserve()) {
+                    local.insert(orphan, ticket);
+                }
+                while (System.nanoTime() < conflictDeadline
+                        && local.findBound(orphan.teamId(), "video", orphan.id())
+                                .isPresent()) Thread.sleep(25);
+                assertThat(local.findBound(orphan.teamId(), "video", orphan.id()))
+                        .isEmpty();
                 stores.require(ApiTokenStore.class).revoke(token.jti(), owner.id(), false, now + 1);
                 auth.set(authLoader.load());
                 assertThat(local.find(team, token.jti(), "video", entry.id())).isEmpty();

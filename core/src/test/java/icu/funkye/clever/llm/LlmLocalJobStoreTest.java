@@ -264,6 +264,15 @@ class LlmLocalJobStoreTest {
                         .contains("event-native");
                 assertThat(durableFiles.find(team, output.id())).contains(output);
                 resources.set(loader.load());
+                assertThat(local.findBound(team, entry.kind(), entry.id())).isPresent();
+                // An already-persisted cursor with different data must not stall later writes.
+                try (var ticket = reserve(local, deadline)) {
+                    local.rememberEvents(team, entry.id(), Map.of("event-public", "different-native"), ticket);
+                }
+                try (var ticket = reserve(local, deadline)) {
+                    assertThat(ticket).isNotNull();
+                }
+                assertThat(local.eventCursor(team, entry.id(), "event-public")).contains("event-native");
                 assertThat(local.knowsOutput(team, entry.id(), output.id(), output.upstreamId()))
                         .isTrue();
                 assertThat(local.knowsOutput(team, entry.id(), output.id(), "different-native"))
@@ -313,6 +322,24 @@ class LlmLocalJobStoreTest {
                                 .terminal())
                         .isFalse();
                 assertThat(durableFiles.find(team, output.id())).contains(output);
+                // Deleting the job while an event write is queued must not wedge the FIFO.
+                unavailable.set(true);
+                try (var ticket = reserve(local, deadline)) {
+                    local.rememberEvents(team, otherJob.id(), Map.of("removed-event", "native"), ticket);
+                }
+                try (var connection = icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotStoreDomain.verify(stores)
+                                .primary()
+                                .getConnection();
+                        var deletion = connection.prepareStatement("DELETE FROM clever_llm_job WHERE id=?")) {
+                    deletion.setString(1, otherJob.id());
+                    assertThat(deletion.executeUpdate()).isOne();
+                }
+                unavailable.set(false);
+                try (var ticket = reserve(local, deadline)) {
+                    assertThat(ticket).isNotNull();
+                }
+                assertThat(durable.eventCursor(team, otherJob.id(), "removed-event"))
+                        .isEmpty();
                 // Another replica may have persisted the same native identifier after this snapshot.
                 resources.set(stale);
                 var duplicate = new LlmJobStore.Entry(
@@ -343,6 +370,32 @@ class LlmLocalJobStoreTest {
                 assertThat(durable.findBound(team, duplicate.kind(), duplicate.id()))
                         .isEmpty();
                 resources.set(loader.load());
+                // A deleted owner scope causes an actual FK violation, not a retryable outage.
+                var orphan = new LlmJobStore.Entry(
+                        "job-orphan-" + suffix,
+                        entry.kind(),
+                        "missing-" + suffix,
+                        entry.callerId(),
+                        entry.alias(),
+                        entry.modelId(),
+                        entry.providerId(),
+                        entry.providerVersion(),
+                        entry.providerModel(),
+                        "native-orphan-" + suffix,
+                        entry.inputs(),
+                        now,
+                        0,
+                        entry.snapshot());
+                try (var ticket = reserve(local, deadline)) {
+                    local.insert(orphan, List.of(), ticket);
+                }
+                try (var ticket = reserve(local, deadline)) {
+                    assertThat(ticket).isNotNull();
+                }
+                assertThat(local.findBound(orphan.teamId(), orphan.kind(), orphan.id()))
+                        .isEmpty();
+                assertThat(durable.findBound(orphan.teamId(), orphan.kind(), orphan.id()))
+                        .isEmpty();
                 stores.require(ApiTokenStore.class).revoke(token.jti(), owner.id(), false, now + 1);
                 auth.set(authLoader.load());
                 assertThat(local.find(team, token.jti(), entry.kind(), entry.id()))

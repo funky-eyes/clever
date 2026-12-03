@@ -66,6 +66,16 @@ public final class LlmResourceWriteQueue implements AutoCloseable {
         }
     }
 
+    /** A constraint failure cannot be repaired by retrying the same invalid binding. */
+    static boolean rejectedBinding(SQLException failure) {
+        String state = failure.getSQLState();
+        return state != null && state.startsWith("23");
+    }
+
+    static void reportRejectedBinding() {
+        LOG.warn("LLM resource write rejected by durable ownership or binding checks");
+    }
+
     private synchronized Write next() throws InterruptedException {
         while (pending.isEmpty() && (accepting || occupied > 0)) wait();
         return pending.peekFirst();

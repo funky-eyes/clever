@@ -63,7 +63,9 @@ public final class LlmLocalJobStore implements LlmJobStore {
                             .filter(entry::equals)
                             .isEmpty()) {
                         if (!durable.hasJobBinding(entry.kind(), entry.providerId(), entry.upstreamId())
-                                && !conflictingOutput(entry, outputs)) throw failure;
+                                && !conflictingOutput(entry, outputs)
+                                && !LlmResourceWriteQueue.rejectedBinding(failure)) throw failure;
+                        LlmResourceWriteQueue.reportRejectedBinding();
                         reject(entry);
                         return;
                     }
@@ -123,7 +125,12 @@ public final class LlmLocalJobStore implements LlmJobStore {
                 try {
                     committed(next.id(), pending, durable.update(selected, value, outputs), false);
                 } catch (SQLException failure) {
-                    if (!conflictingOutput(selected, outputs)) throw failure;
+                    if (!conflictingOutput(selected, outputs) && !LlmResourceWriteQueue.rejectedBinding(failure))
+                        throw failure;
+                    LlmResourceWriteQueue.reportRejectedBinding();
+                    reject(selected);
+                } catch (NoSuchElementException removed) {
+                    LlmResourceWriteQueue.reportRejectedBinding();
                     reject(selected);
                 }
             });
@@ -286,11 +293,35 @@ public final class LlmLocalJobStore implements LlmJobStore {
         var previous = new HashMap<>(local);
         local.putAll(cursors);
         try {
-            ticket.submit(() -> durable.rememberEvents(team, job, cursors));
+            ticket.submit(() -> {
+                try {
+                    durable.rememberEvents(team, job, cursors);
+                } catch (NoSuchElementException removed) {
+                    LlmResourceWriteQueue.reportRejectedBinding();
+                    forgetEvents(job);
+                } catch (SQLException failure) {
+                    if (!LlmResourceWriteQueue.rejectedBinding(failure) && !conflictingEvent(team, job, cursors))
+                        throw failure;
+                    LlmResourceWriteQueue.reportRejectedBinding();
+                    forgetEvents(job);
+                }
+            });
         } catch (RuntimeException failure) {
             events.put(job, previous);
             throw failure;
         }
+    }
+
+    private boolean conflictingEvent(String team, String job, Map<String, String> cursors) throws SQLException {
+        for (var item : cursors.entrySet()) {
+            var existing = durable.eventCursor(team, job, item.getKey());
+            if (existing.isPresent() && !existing.orElseThrow().equals(item.getValue())) return true;
+        }
+        return false;
+    }
+
+    private synchronized void forgetEvents(String job) {
+        events.remove(job);
     }
 
     @Override

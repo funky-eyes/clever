@@ -60,7 +60,9 @@ public final class LlmLocalVideoStore implements LlmJobStore {
                     if (durable.findBound(entry.teamId(), "video", entry.id())
                             .filter(entry::equals)
                             .isEmpty()) {
-                        if (!durable.hasVideoBinding(entry.providerId(), entry.upstreamId())) throw failure;
+                        if (!durable.hasVideoBinding(entry.providerId(), entry.upstreamId())
+                                && !LlmResourceWriteQueue.rejectedBinding(failure)) throw failure;
+                        LlmResourceWriteQueue.reportRejectedBinding();
                         reject(entry);
                         return;
                     }
@@ -102,7 +104,14 @@ public final class LlmLocalVideoStore implements LlmJobStore {
         var previous = overlay.put(next.id(), pending);
         try {
             reservation.submit(() -> {
-                if (stillPresent(current)) committed(next.id(), pending, durable.update(current, value), false);
+                if (stillPresent(current)) {
+                    try {
+                        committed(next.id(), pending, durable.update(current, value), false);
+                    } catch (java.util.NoSuchElementException removed) {
+                        LlmResourceWriteQueue.reportRejectedBinding();
+                        reject(current);
+                    }
+                }
             });
         } catch (RuntimeException failure) {
             if (previous == null) overlay.remove(next.id(), pending);

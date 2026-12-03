@@ -147,6 +147,31 @@ class LlmLocalFileStoreTest {
                 afterCollision.close();
                 assertThat(local.find(team, duplicate.id())).isEmpty();
                 snapshot.set(loader.load());
+                var orphan = new LlmFileStore.Entry(
+                        "file-orphan",
+                        "missing-team",
+                        entry.alias(),
+                        entry.modelId(),
+                        entry.providerId(),
+                        entry.providerVersion(),
+                        "native-orphan",
+                        entry.filename(),
+                        entry.purpose(),
+                        entry.bytes(),
+                        entry.createdAt(),
+                        entry.status(),
+                        entry.expiresAt());
+                LlmResourceWriteQueue.Reservation orphanTicket;
+                while ((orphanTicket = local.reserve()) == null && System.nanoTime() < deadline) Thread.sleep(20);
+                assertThat(orphanTicket).isNotNull();
+                try (var ticket = orphanTicket) {
+                    local.insert(orphan, ticket);
+                }
+                LlmResourceWriteQueue.Reservation afterOrphan;
+                while ((afterOrphan = local.reserve()) == null && System.nanoTime() < deadline) Thread.sleep(20);
+                assertThat(afterOrphan).isNotNull();
+                afterOrphan.close();
+                assertThat(local.find(orphan.teamId(), orphan.id())).isEmpty();
                 unavailable.set(true);
                 int previousFailures = failures.get();
                 LlmLocalFileStore.DeleteReservation deleteTicket;
