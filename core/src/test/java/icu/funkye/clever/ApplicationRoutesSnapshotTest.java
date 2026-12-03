@@ -2564,7 +2564,37 @@ class ApplicationRoutesSnapshotTest {
                             assertThat(spoof.statusCode()).isEqualTo(400);
                             assertThat(spoof.body()).contains("Mcp-Method header must match JSON-RPC method");
                             assertThat(calls).hasValue(beforeSpoof);
+                            if (httpPlugin && flags == 0) {
+                                int beforePre = preHttpCalls.get();
+                                int beforePost = postHttpCalls.get();
+                                int beforeHuman = calls.get();
+                                driver.executions.set(0);
+                                driver.measuring.set(true);
+                                var human = post(netty, "/mcp", humanBearer, "tools/list", id);
+                                driver.measuring.set(false);
+                                assertThat(JSON.readTree(human.body())
+                                                .path("result")
+                                                .path("tools"))
+                                        .as(human.body())
+                                        .hasSize(1);
+                                assertThat(driver.executions.get())
+                                        .as("human API token still revalidates its owner and grants")
+                                        .isPositive();
+                                assertThat(preHttpCalls).hasValue(beforePre + 1);
+                                assertThat(postHttpCalls).hasValue(beforePost + 1);
+                                assertThat(calls).hasValue(beforeHuman + 1);
+                            }
                             if (httpPlugin && flags == 3) {
+                                int beforeMissing = calls.get();
+                                var missing = post(netty, "/mcp", bearer, "tools/list", "missing-gateway");
+                                assertThat(JSON.readTree(missing.body())
+                                                .path("error")
+                                                .path("code")
+                                                .asInt())
+                                        .as(missing.body())
+                                        .isEqualTo(-32601);
+                                assertThat(calls).hasValue(beforeMissing);
+
                                 int beforeScoped = calls.get();
                                 var scoped = post(netty, "/servers/missing/mcp", bearer, "tools/list", id);
                                 assertThat(scoped.statusCode()).isBetween(400, 499);
@@ -2820,6 +2850,36 @@ class ApplicationRoutesSnapshotTest {
                                                 .path("tools"))
                                         .as("direct listing recovers: %s", recovered.body())
                                         .hasSize(1);
+                                if (httpPlugin) {
+                                    assertThat(core.store().deleteGateway(id)).isTrue();
+                                    deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                                    boolean deletionObserved = false;
+                                    while (System.nanoTime() < deadline) {
+                                        int beforeDeleted = calls.get();
+                                        var deleted = post(netty, "/mcp", bearer, "tools/list", id);
+                                        if (JSON.readTree(deleted.body())
+                                                        .path("error")
+                                                        .path("code")
+                                                        .asInt()
+                                                == -32601) {
+                                            assertThat(calls).hasValue(beforeDeleted);
+                                            deletionObserved = true;
+                                            break;
+                                        }
+                                        Thread.sleep(100);
+                                    }
+                                    assertThat(deletionObserved)
+                                            .as("deleted direct gateway becomes unavailable after refresh")
+                                            .isTrue();
+                                    int beforeDeletedRetry = calls.get();
+                                    var deletedRetry = post(netty, "/mcp", bearer, "tools/list", id);
+                                    assertThat(JSON.readTree(deletedRetry.body())
+                                                    .path("error")
+                                                    .path("code")
+                                                    .asInt())
+                                            .isEqualTo(-32601);
+                                    assertThat(calls).hasValue(beforeDeletedRetry);
+                                }
                                 identity.sessions().revokeActive(identity.jwt().verify(session.token()));
                                 deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
                                 java.net.http.HttpResponse<String> revoked;
