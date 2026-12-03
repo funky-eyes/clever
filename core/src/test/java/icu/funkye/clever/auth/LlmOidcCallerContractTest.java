@@ -16,6 +16,7 @@ import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
 import icu.funkye.clever.persistence.jdbc.JdbcAuditTrailStore;
+import icu.funkye.clever.persistence.jdbc.JdbcAuthenticationSnapshotLoader;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
@@ -173,6 +174,11 @@ class LlmOidcCallerContractTest {
                     id(), owner.id(), "other-caller", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
             registry.issue(otherCaller, Set.of(hidden.id()));
             String apiKey = jwt.issueApiToken(caller);
+            var oidcIdentity = new OidcAuthenticator.OidcIdentity(issuer, "subject", null, null, false, null);
+            var verifiedIdentity = new OidcAuthenticator.VerifiedIdentity(oidcIdentity, now + 3600);
+            var snapshot = new JdbcAuthenticationSnapshotLoader(db).load();
+            var snapshotCaller = auth.oidcBoundLlmCaller(caller.jti(), team, verifiedIdentity, () -> snapshot);
+            assertThat(snapshotCaller.current()).isEqualTo(caller);
             var malformedSubject =
                     new OidcAuthenticator.OidcIdentity(issuer, String.valueOf((char) 0xd800), null, null, false, null);
             assertThat(auth.oidcBoundLlmCaller(

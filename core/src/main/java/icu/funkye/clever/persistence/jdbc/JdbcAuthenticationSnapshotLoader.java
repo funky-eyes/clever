@@ -312,6 +312,23 @@ public final class JdbcAuthenticationSnapshotLoader {
             return tokens.get(claims.jti());
         }
 
+        @Override
+        public ApiTokenRecord inferenceCaller(String callerId, String team, long now, boolean bootstrapConfigured)
+                throws AuthenticationException {
+            ApiTokenRecord token = tokens.get(callerId);
+            if (token == null) throw new AuthenticationException("Unknown API token");
+            ApiTokenValidation.requireActive(token, now);
+            if (!Set.of(team).equals(token.teams())) {
+                throw new AuthenticationException("OIDC caller team does not match the authoritative catalog");
+            }
+            if ("bootstrap".equals(token.subject())) {
+                ApiTokenValidation.requireBootstrapDelegation(token, bootstrapConfigured);
+            } else {
+                ApiTokenValidation.requireHumanDelegation(token, principal(token.subject(), token.teams(), true));
+            }
+            return token;
+        }
+
         private Principal principal(String id, Set<String> narrowed, boolean narrowing) throws AuthenticationException {
             User u = users.get(id);
             if (u == null || !u.enabled()) throw new AuthenticationException("User unavailable");

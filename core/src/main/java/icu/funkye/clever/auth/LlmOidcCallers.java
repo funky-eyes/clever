@@ -122,12 +122,12 @@ public final class LlmOidcCallers {
         if (binding != null) {
             if (!binding.enabled()) throw new AuthenticationException("OIDC inference caller is not enabled");
             return auth.oidcBoundLlmCaller(
-                    binding.target().callerId(), binding.target().teamId(), verified);
+                    binding.target().callerId(), binding.target().teamId(), verified, snapshots);
         }
         for (ClaimMapping mapping : issuer.mappings()) {
             if (mapping.matches(jwt.claims())) {
                 return auth.oidcBoundLlmCaller(
-                        mapping.target().callerId(), mapping.target().teamId(), verified);
+                        mapping.target().callerId(), mapping.target().teamId(), verified, snapshots);
             }
         }
         throw new AuthenticationException("OIDC inference caller is not enabled");

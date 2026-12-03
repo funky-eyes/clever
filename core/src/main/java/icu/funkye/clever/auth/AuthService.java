@@ -351,6 +351,14 @@ public final class AuthService {
     }
 
     ApiCaller oidcBoundLlmCaller(String callerId, String teamId, OidcAuthenticator.VerifiedIdentity verified) {
+        return oidcBoundLlmCaller(callerId, teamId, verified, null);
+    }
+
+    ApiCaller oidcBoundLlmCaller(
+            String callerId,
+            String teamId,
+            OidcAuthenticator.VerifiedIdentity verified,
+            java.util.function.Supplier<DataPlaneAuthenticationSnapshot> snapshots) {
         var teams = Set.of(teamId);
         var identity = verified.identity();
         var utf8 = StandardCharsets.UTF_8.newEncoder();
@@ -364,12 +372,19 @@ public final class AuthService {
         return new ApiCaller(callerId, teams, cacheIdentity, null, () -> {
             long now = Instant.now().getEpochSecond();
             if (oidcExpiresAt <= now) throw new AuthenticationException("OIDC JWT expired");
-            ApiTokenRecord record = findApiToken(callerId);
-            ApiTokenValidation.requireActive(record, Instant.now().getEpochSecond());
-            if (!teams.equals(record.teams())) {
-                throw new AuthenticationException("OIDC caller team does not match the authoritative catalog");
+            ApiTokenRecord record;
+            if (snapshots == null) {
+                record = findApiToken(callerId);
+                ApiTokenValidation.requireActive(record, Instant.now().getEpochSecond());
+                if (!teams.equals(record.teams())) {
+                    throw new AuthenticationException("OIDC caller team does not match the authoritative catalog");
+                }
+                requireCurrentApiTokenDelegation(record);
+            } else {
+                record = snapshots
+                        .get()
+                        .inferenceCaller(callerId, teamId, Instant.now().getEpochSecond(), bootstrapToken.isPresent());
             }
-            requireCurrentApiTokenDelegation(record);
             if (oidcExpiresAt <= Instant.now().getEpochSecond()) {
                 throw new AuthenticationException("OIDC JWT expired");
             }
