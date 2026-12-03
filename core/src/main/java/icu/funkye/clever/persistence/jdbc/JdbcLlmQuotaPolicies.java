@@ -208,6 +208,7 @@ final class JdbcLlmQuotaPolicies {
             statement.setString(2, rate.bucket());
             try (var row = statement.executeQuery()) {
                 exists = row.next();
+                if (exists && row.getLong(1) > rate.slot()) return;
                 used = exists && row.getLong(1) == rate.slot() ? row.getLong(2) : 0;
             }
         }

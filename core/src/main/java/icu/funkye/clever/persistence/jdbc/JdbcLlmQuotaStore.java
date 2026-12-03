@@ -271,11 +271,13 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
             throws SQLException {
         var window = lock(c, team, scope, id);
         if (window == null) return false;
-        boolean sameMinute = started / MINUTE == now / MINUTE;
-        boolean sameDay = started / DAY == now / DAY;
-        long requests = window.minute() == now / MINUTE ? window.requests() : 0;
-        BigDecimal minuteTokens = window.minute() == now / MINUTE ? window.minuteTokens() : BigDecimal.ZERO;
-        BigDecimal dayTokens = window.day() == now / DAY ? window.dayTokens() : BigDecimal.ZERO;
+        long minute = Math.max(window.minute(), now / MINUTE);
+        long day = Math.max(window.day(), now / DAY);
+        boolean sameMinute = started / MINUTE == now / MINUTE && now / MINUTE == minute;
+        boolean sameDay = started / DAY == now / DAY && now / DAY == day;
+        long requests = window.minute() == minute ? window.requests() : 0;
+        BigDecimal minuteTokens = window.minute() == minute ? window.minuteTokens() : BigDecimal.ZERO;
+        BigDecimal dayTokens = window.day() == day ? window.dayTokens() : BigDecimal.ZERO;
         if (sameMinute) {
             requests++;
             if (meteredTokens) minuteTokens = minuteTokens.add(BigDecimal.ONE);
@@ -283,8 +285,8 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
         if (sameDay && meteredTokens) dayTokens = dayTokens.add(BigDecimal.ONE);
         try (var s = c.prepareStatement("UPDATE clever_llm_quota SET minute_slot=?,day_slot=?,requests_used=?,"
                 + "minute_used=?,day_used=?" + MATCH)) {
-            s.setLong(1, now / MINUTE);
-            s.setLong(2, now / DAY);
+            s.setLong(1, minute);
+            s.setLong(2, day);
             s.setLong(3, requests);
             s.setBigDecimal(4, minuteTokens);
             s.setBigDecimal(5, dayTokens);

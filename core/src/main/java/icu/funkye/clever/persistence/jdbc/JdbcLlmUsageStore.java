@@ -393,14 +393,12 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             java.util.List<JdbcLlmQuotaSnapshot.DeferredRate> rates)
             throws SQLException {
         try (var c = db.getConnection()) {
+            if (!LlmRegistry.PLATFORM.equals(model.teamId())) ensureDeferredScope(c, model.teamId());
             c.setAutoCommit(false);
             try {
                 if (exists(c, key)) {
                     c.commit();
                     return;
-                }
-                if (!LlmRegistry.PLATFORM.equals(model.teamId())) {
-                    JdbcLlmRegistry.ensureTeamScope(c, model.teamId());
                 }
                 long now = quotaScopes.isEmpty() && rates.isEmpty() ? 0 : JdbcLlmQuotaStore.now(c);
                 boolean metered = !countOnly && (attempt == null || attempt.kind() != LlmRoutingSignal.Kind.FUN_ASR);
@@ -452,6 +450,24 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             }
         } catch (SQLException failure) {
             if (!JdbcLlmQuotaStore.duplicate(failure)) throw failure;
+        }
+    }
+
+    /** Initialize a missing scope before taking quota locks, without holding the team lock during accounting. */
+    private static void ensureDeferredScope(Connection c, String team) throws SQLException {
+        try (var s = c.prepareStatement("SELECT 1 FROM clever_llm_scope WHERE id=?")) {
+            s.setString(1, team);
+            try (var r = s.executeQuery()) {
+                if (r.next()) return;
+            }
+        }
+        c.setAutoCommit(false);
+        try {
+            JdbcLlmRegistry.ensureTeamScope(c, team);
+            c.commit();
+        } catch (SQLException | RuntimeException failure) {
+            c.rollback();
+            throw failure;
         }
     }
 
@@ -767,26 +783,111 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
         for (var failure : explanation.attemptFailures()) {
             failures.addObject().put("attempt", failure.ordinal()).put("reason", failure.reason());
         }
-        try (var c = db.getConnection();
-                var s = c.prepareStatement(
-                        """
+        String encoded = metadata.toString();
+        try (var c = db.getConnection()) {
+            c.setAutoCommit(false);
+            try (var s = c.prepareStatement(
+                    """
                         INSERT INTO clever_llm_route_explanation (request_id,team_id,caller_id,identity_key,
                           local_token,recorded_ms,alias_name,route_strategy,response_status,response_reason,decisions_json)
                         SELECT ?,?,?,?,?,%s,?,?,?,?,? FROM clever_llm_scope WHERE id=?
                         """
-                                .formatted(JdbcLlmQuotaStore.clockMillis(c)))) {
+                            .formatted(JdbcLlmQuotaStore.clockMillis(c)))) {
+                s.setString(1, requestId);
+                s.setString(2, owner.scope());
+                s.setString(3, owner.callerId());
+                s.setString(4, owner.identityKey());
+                s.setBoolean(5, owner.localToken());
+                s.setString(6, explanation.alias());
+                s.setString(7, explanation.strategy());
+                s.setInt(8, explanation.status());
+                s.setString(9, explanation.reason());
+                s.setString(10, encoded);
+                s.setString(11, owner.scope());
+                s.executeUpdate();
+                c.commit();
+            } catch (SQLException failure) {
+                try {
+                    c.rollback();
+                } catch (SQLException rollback) {
+                    rollback.addSuppressed(failure);
+                    throw rollback;
+                }
+                if (!JdbcLlmQuotaStore.duplicate(failure)) throw failure;
+                // A commit response may have been lost. Only accept a duplicate
+                // after locking and comparing the original owner and content.
+                if (!sameExplanation(c, requestId, owner, explanation, encoded)) {
+                    c.rollback();
+                    throw failure;
+                }
+                c.commit();
+            }
+        }
+    }
+
+    private static boolean sameExplanation(
+            Connection c, String requestId, ExplanationOwner owner, RouteExplanation explanation, String encoded)
+            throws SQLException {
+        try (var s = c.prepareStatement(
+                """
+                SELECT team_id,caller_id,identity_key,local_token,alias_name,route_strategy,
+                       response_status,response_reason,decisions_json
+                FROM clever_llm_route_explanation WHERE request_id=? FOR UPDATE
+                """)) {
             s.setString(1, requestId);
-            s.setString(2, owner.scope());
-            s.setString(3, owner.callerId());
-            s.setString(4, owner.identityKey());
-            s.setBoolean(5, owner.localToken());
-            s.setString(6, explanation.alias());
-            s.setString(7, explanation.strategy());
-            s.setInt(8, explanation.status());
-            s.setString(9, explanation.reason());
-            s.setString(10, metadata.toString());
-            s.setString(11, owner.scope());
-            s.executeUpdate();
+            try (var r = s.executeQuery()) {
+                return r.next()
+                        && Objects.equals(r.getString(1), owner.scope())
+                        && Objects.equals(r.getString(2), owner.callerId())
+                        && Objects.equals(r.getString(3), owner.identityKey())
+                        && r.getBoolean(4) == owner.localToken()
+                        && Objects.equals(r.getString(5), explanation.alias())
+                        && Objects.equals(r.getString(6), explanation.strategy())
+                        && r.getInt(7) == explanation.status()
+                        && Objects.equals(r.getString(8), explanation.reason())
+                        && Objects.equals(r.getString(9), encoded);
+            }
+        }
+    }
+
+    @Override
+    public void finishGuardedStreamExplanation(ExplanationOwner owner, String requestId, GuardedStreamOutcome outcome)
+            throws SQLException {
+        try (var c = db.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                boolean matches;
+                try (var s = c.prepareStatement(
+                        "SELECT team_id,caller_id,identity_key,local_token FROM clever_llm_route_explanation "
+                                + "WHERE request_id=? FOR UPDATE")) {
+                    s.setString(1, requestId);
+                    try (var r = s.executeQuery()) {
+                        matches = r.next()
+                                && Objects.equals(r.getString(1), owner.scope())
+                                && Objects.equals(r.getString(2), owner.callerId())
+                                && Objects.equals(r.getString(3), owner.identityKey())
+                                && r.getBoolean(4) == owner.localToken();
+                    }
+                }
+                if (matches) {
+                    try (var s = c.prepareStatement("UPDATE clever_llm_route_explanation SET response_reason=? "
+                            + "WHERE request_id=? AND response_reason=?")) {
+                        s.setString(1, outcome.reason());
+                        s.setString(2, requestId);
+                        s.setString(3, GUARDED_STREAM_PENDING);
+                        s.executeUpdate();
+                    }
+                }
+                c.commit();
+            } catch (SQLException failure) {
+                try {
+                    c.rollback();
+                } catch (SQLException rollback) {
+                    rollback.addSuppressed(failure);
+                    throw rollback;
+                }
+                throw failure;
+            }
         }
     }
 

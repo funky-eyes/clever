@@ -231,6 +231,11 @@ public interface LlmUsageStore {
     default void finishGuardedStreamExplanation(String scope, String requestId, GuardedStreamOutcome outcome)
             throws SQLException {}
 
+    default void finishGuardedStreamExplanation(ExplanationOwner owner, String requestId, GuardedStreamOutcome outcome)
+            throws SQLException {
+        finishGuardedStreamExplanation(owner.scope(), requestId, outcome);
+    }
+
     /** With no owner filters, the request must already have operator authorization for the exact scope. */
     default RouteExplanation explanation(String scope, String requestId, String identityKey, String sessionSubject)
             throws SQLException {
