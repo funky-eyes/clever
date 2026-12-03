@@ -4236,6 +4236,15 @@ class ApplicationRoutesSnapshotTest {
                                             int refresh = driver.refreshCommits.get();
                                             originalPlugins.pluginRuntimeStore().setGloballyEnabled(false, "test");
                                             awaitRefreshes(driver, refresh + 2);
+                                            awaitHttpPluginState(
+                                                    () -> postDirectBody(
+                                                            netty,
+                                                            bearer,
+                                                            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}",
+                                                            id),
+                                                    preHttpCalls,
+                                                    false,
+                                                    202);
                                             int beforeRelease = calls.get();
                                             gate.resume.countDown();
                                             assertThat(pending.get(5, TimeUnit.SECONDS)
@@ -4249,6 +4258,15 @@ class ApplicationRoutesSnapshotTest {
                                     int refresh = driver.refreshCommits.get();
                                     originalPlugins.pluginRuntimeStore().setGloballyEnabled(true, "test");
                                     awaitRefreshes(driver, refresh + 2);
+                                    awaitHttpPluginState(
+                                            () -> postDirectBody(
+                                                    netty,
+                                                    bearer,
+                                                    "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}",
+                                                    id),
+                                            preHttpCalls,
+                                            true,
+                                            202);
                                     // Invalid requests and notifications must not acquire a fabricated Tool ID
                                     // when a post-hook observes a generation change.
                                     for (String invalidBody : List.of(
@@ -4269,9 +4287,20 @@ class ApplicationRoutesSnapshotTest {
                                                         .pluginRuntimeStore()
                                                         .setGloballyEnabled(false, "test");
                                                 awaitRefreshes(driver, refresh + 2);
+                                                awaitHttpPluginState(
+                                                        () -> postDirectBody(
+                                                                netty,
+                                                                bearer,
+                                                                "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}",
+                                                                id),
+                                                        preHttpCalls,
+                                                        false,
+                                                        202);
                                                 invalidGate.resume.countDown();
                                                 var invalid = pending.get(5, TimeUnit.SECONDS);
-                                                assertThat(invalid.statusCode()).isEqualTo(503);
+                                                assertThat(invalid.statusCode())
+                                                        .as(invalid.body())
+                                                        .isEqualTo(503);
                                                 assertThat(JSON.readTree(invalid.body())
                                                                 .has("id"))
                                                         .isFalse();
@@ -4283,6 +4312,15 @@ class ApplicationRoutesSnapshotTest {
                                         refresh = driver.refreshCommits.get();
                                         originalPlugins.pluginRuntimeStore().setGloballyEnabled(true, "test");
                                         awaitRefreshes(driver, refresh + 2);
+                                        awaitHttpPluginState(
+                                                () -> postDirectBody(
+                                                        netty,
+                                                        bearer,
+                                                        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}",
+                                                        id),
+                                                preHttpCalls,
+                                                true,
+                                                202);
                                     }
                                     String escapedId = "quoted\" id\n\\unicode-雪";
                                     var callBody = JSON.createObjectNode()
@@ -6255,6 +6293,25 @@ class ApplicationRoutesSnapshotTest {
         assertThat(driver.refreshCommits.get())
                 .as("completed snapshot refreshes")
                 .isGreaterThanOrEqualTo(expected);
+    }
+
+    /** Observe the Tool route's published HTTP policy, not commits from another snapshot domain. */
+    private static void awaitHttpPluginState(
+            java.util.concurrent.Callable<java.net.http.HttpResponse<String>> probe,
+            AtomicInteger preCalls,
+            boolean enabled,
+            int expectedStatus)
+            throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        String lastResponse = "no response";
+        while (System.nanoTime() < deadline) {
+            int before = preCalls.get();
+            var response = probe.call();
+            lastResponse = response.statusCode() + " " + response.body();
+            if (response.statusCode() == expectedStatus && (preCalls.get() > before) == enabled) return;
+            Thread.sleep(25);
+        }
+        throw new AssertionError("HTTP plugin state " + enabled + " not observed; last response: " + lastResponse);
     }
 
     private static void awaitJdbcPath(
