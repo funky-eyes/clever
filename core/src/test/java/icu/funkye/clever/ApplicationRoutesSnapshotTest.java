@@ -3414,9 +3414,12 @@ class ApplicationRoutesSnapshotTest {
                     boolean taskEnabled = (flags & 1) != 0;
                     boolean mrtrEnabled = (flags & 2) != 0;
                     var calls = new AtomicInteger();
+                    var tokenRequests = new AtomicInteger();
+                    var rejectNext = new AtomicBoolean();
                     HttpServer upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
                     upstream.createContext("/token", exchange -> {
                         try (exchange) {
+                            tokenRequests.incrementAndGet();
                             exchange.getRequestBody().readAllBytes();
                             byte[] body = "{\"access_token\":\"snapshot-token\",\"expires_in\":3600}"
                                     .getBytes(StandardCharsets.UTF_8);
@@ -3432,6 +3435,11 @@ class ApplicationRoutesSnapshotTest {
                                         .isEqualTo("Bearer snapshot-token");
                             calls.incrementAndGet();
                             var req = JSON.readTree(exchange.getRequestBody());
+                            if (rejectNext.compareAndSet(true, false)) {
+                                exchange.getResponseHeaders().set("WWW-Authenticate", "Bearer");
+                                exchange.sendResponseHeaders(401, -1);
+                                return;
+                            }
                             var response = JSON.createObjectNode().put("jsonrpc", "2.0");
                             response.set("id", req.get("id"));
                             var result = response.putObject("result").put("resultType", "complete");
@@ -3678,6 +3686,24 @@ class ApplicationRoutesSnapshotTest {
                                         .as("OAuth call must not borrow JDBC")
                                         .hasValue(0);
                             if (oauth) {
+                                int beforeRejected = calls.get();
+                                int beforeTokenRequest = tokenRequests.get();
+                                rejectNext.set(true);
+                                var rejected = post(netty, "/mcp", bearer, "tools/list", id);
+                                if ("client_credentials".equals(oauthGrant)) {
+                                    assertThat(JSON.readTree(rejected.body()).has("error"))
+                                            .isTrue();
+                                    assertThat(calls).hasValue(beforeRejected + 1);
+                                    assertThat(JSON.readTree(post(netty, "/mcp", bearer, "tools/list", id)
+                                                            .body())
+                                                    .has("result"))
+                                            .isTrue();
+                                } else {
+                                    assertThat(JSON.readTree(rejected.body()).has("result"))
+                                            .isTrue();
+                                    assertThat(calls).hasValue(beforeRejected + 2);
+                                }
+                                assertThat(tokenRequests.get()).isEqualTo(beforeTokenRequest + 1);
                                 proxy.disconnect();
                                 try {
                                     Thread.sleep(5500);
