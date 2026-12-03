@@ -71,6 +71,12 @@ try {
     await dialog.getByLabel('Provider model ID').fill('vendor-native');
     await ok();
     await button('Manage team access').waitFor();
+    await tab('Quotas');
+    await select(page.getByRole('combobox', { name: 'Model alias' }), 'shared-chat');
+    await page.getByLabel('Tokens per UTC day').fill('1000');
+    const saved = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().includes('/llm/quotas/models/'));
+    await button('Save quotas').click();
+    assert.equal((await saved).status(), 200);
     await tab('Caller tokens');
     await button('Create token').click();
     await dialog.getByLabel('Name', { exact: true }).fill('platform-caller');
@@ -84,12 +90,6 @@ try {
     await page.getByRole('menuitem', { name: 'LLM gateway', exact: true }).click();
     await page.getByRole('tab', { name: 'Platform catalog', exact: true }).waitFor();
     assert.equal(await page.getByText('Authenticate to manage MCP services.', { exact: false }).count(), 0);
-    await tab('Quotas');
-    await select(page.getByRole('combobox', { name: 'Model alias' }), 'shared-chat');
-    await page.getByLabel('Tokens per UTC day').fill('1000');
-    const saved = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().includes('/llm/quotas/models/'));
-    await button('Save quotas').click();
-    assert.equal((await saved).status(), 200);
     process.stdout.write(JSON.stringify({ token }));
   } else if (input.phase === 'platform-usage') {
     await tab('Usage');
@@ -279,6 +279,12 @@ try {
     await button('Save price').click();
     assert.equal((await priceWrite).status(), 200);
 
+    await tab('Quotas');
+    await select(page.getByRole('combobox', { name: 'Model alias' }), 'chat');
+    await page.getByLabel('Tokens per UTC day').fill('10');
+    const saved = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().includes('/llm/quotas/'));
+    await button('Save quotas').click();
+    assert.equal((await saved).status(), 200);
     await tab('Caller tokens');
     await button('Create token').click();
     await dialog.getByLabel('Name', { exact: true }).fill('acceptance-client');
@@ -293,12 +299,6 @@ try {
     );
     assert.ok(![token, input.oldKey, input.newKey].some((v) => stored.includes(v)));
     await button('Dismiss').click();
-    await tab('Quotas');
-    await select(page.getByRole('combobox', { name: 'Model alias' }), 'chat');
-    await page.getByLabel('Tokens per UTC day').fill('10');
-    const saved = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().includes('/llm/quotas/'));
-    await button('Save quotas').click();
-    assert.equal((await saved).status(), 200);
     process.stdout.write(JSON.stringify({ token }));
   } else if (input.phase === 'verify') {
     await tab('Usage');
