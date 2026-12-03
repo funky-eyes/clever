@@ -312,7 +312,7 @@ jobs:
           mysql_created=false
           cleanup() {
             result=$?
-            trap - EXIT
+            trap - EXIT INT TERM
             docker start "$CLEVER_OUTAGE_POSTGRES_CONTAINER" >/dev/null 2>&1 || true
             docker start "$CLEVER_OUTAGE_MYSQL_CONTAINER" >/dev/null 2>&1 || true
             for i in {1..60}; do
@@ -331,6 +331,8 @@ jobs:
             exit "$result"
           }
           trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
           docker exec "$CLEVER_OUTAGE_POSTGRES_CONTAINER" createdb -U clever clever_llm_outage
           postgres_created=true
           docker exec "$CLEVER_OUTAGE_MYSQL_CONTAINER" mysql -uroot -pclever -e 'CREATE DATABASE clever_llm_outage'

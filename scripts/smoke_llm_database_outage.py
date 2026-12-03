@@ -8,6 +8,7 @@ from http.server import ThreadingHTTPServer
 import os
 from pathlib import Path
 import secrets
+import signal
 import subprocess
 import tempfile
 import threading
@@ -59,10 +60,9 @@ def verify(jar, engine, container):
                     raise
                 time.sleep(0.1)
 
-        stopped = False
+        stopped = True
         try:
             subprocess.run(["docker", "stop", "--time", "1", container], check=True, capture_output=True)
-            stopped = True
             # Exceed the normal snapshot age while retaining the configured outage window.
             time.sleep(6)
             before = len(upstream.calls)
@@ -115,7 +115,12 @@ def verify(jar, engine, container):
         print(f"PASS {engine}: database restart, outage requests, async settlement and revocation")
 
 
+def interrupted(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, interrupted)
     parser = argparse.ArgumentParser()
     parser.add_argument("jar")
     parser.add_argument("engine", choices=("postgresql", "mysql"))
