@@ -464,7 +464,7 @@ final class ApplicationRoutes {
                     ignored -> false,
                     ignored -> false,
                     notificationSafe);
-            GatewayHandler virtualToolRouter = new SnapshotMcpRouter(
+            SnapshotMcpRouter virtualToolRouter = new SnapshotMcpRouter(
                     virtualSnapshot,
                     virtualLegacy,
                     identity.jwt(),
@@ -624,13 +624,13 @@ final class ApplicationRoutes {
                                     pluginPipeline.globallyEnabled(policy.runtime()) ? policy.runtime() : null),
                             null);
                 }
-                // Direct tools/list and tools/call use the same runtime policy as the MCP dispatcher, but only
-                // after proving that this exact request qualifies for the snapshot route.
-                if (!request.headerValues(GatewayDirectProxySelector.HEADER).isEmpty()) {
-                    String directMethod = request.header("mcp-method");
-                    if (!Router.isRootMcpHttpEndpoint(request)
-                            || request.headerValues("mcp-method").size() != 1
-                            || !("tools/list".equals(directMethod) || "tools/call".equals(directMethod))) return null;
+                // Root and Virtual Server Tool requests use the same policy generation as their
+                // business dispatcher. Unsupported requests pin both stages to the legacy route.
+                String toolMethod = request.header("mcp-method");
+                if (request.headerValues("mcp-method").size() == 1
+                        && ("tools/list".equals(toolMethod) || "tools/call".equals(toolMethod))) {
+                    boolean rootPath = Router.isRootMcpHttpEndpoint(request);
+                    SnapshotMcpRouter selectedRouter = rootPath ? rootToolRouter : virtualToolRouter;
                     var generation = productionSnapshot.snapshot().get();
                     java.util.function.Supplier<Router.McpHttpSelection> rejectedSelection = () -> {
                         if (productionSnapshot.snapshot().get() != generation)
@@ -647,7 +647,7 @@ final class ApplicationRoutes {
                     };
                     boolean snapshotEligible;
                     try {
-                        snapshotEligible = rootToolRouter.useSnapshot(request);
+                        snapshotEligible = selectedRouter.useSnapshot(request);
                     } catch (Router.McpHttpAuthenticationRejected invalid) {
                         return rejectedSelection.get();
                     }
@@ -680,7 +680,7 @@ final class ApplicationRoutes {
                     var policy = generation.pluginPolicy();
                     if (policy == null || !policy.capabilities().runtime() || policy.runtime() == null)
                         throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
-                    if (!("tools/call".equals(directMethod)
+                    if (!("tools/call".equals(toolMethod)
                             ? bindingSafe.getAsBoolean()
                             : bindingIndependentPolicySafe.getAsBoolean()))
                         return new Router.McpHttpSelection(null, Router.McpMessageKind.DIRECT_LEGACY);
@@ -691,7 +691,7 @@ final class ApplicationRoutes {
                                     generation,
                                     productionSnapshot.snapshot()::get,
                                     pluginPipeline.globallyEnabled(policy.runtime()) ? policy.runtime() : null),
-                            "tools/call".equals(directMethod)
+                            "tools/call".equals(toolMethod)
                                     ? Router.McpMessageKind.DIRECT_TOOL_CALL
                                     : Router.McpMessageKind.OTHER);
                 }

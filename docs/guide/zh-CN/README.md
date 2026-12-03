@@ -18,6 +18,8 @@
 
 符合条件的本地 Prompt/Resource 读取在插件启用时也使用同一快照执行 HTTP、MCP 和资源或 Prompt 钩子。钩子执行期间观察到快照代次变化会拒绝请求，不重放钩子；插件自身的外部访问不受此保证。已校验扩展通知仍有单独的快照条件，其他路径仍可能同步访问数据库。
 
+符合条件的根路径和虚拟服务器目录 Tool `tools/list`、`tools/call` 使用同一代调用者和 HTTP 插件策略，包括已验证且已映射的 OIDC 用户。Tool 处理开始后若代际变化，关联请求 ID 的 MCP 错误包含 `outcome: unknown` 和 `retryable: false`，客户端不要自动重发。不支持的策略固定走完整数据库路径，人类委托 API Token 仍需实时授权；OIDC 首次建号、邀请兑现和 Task 持久化保留既有数据库路径。
+
 走生产 MCP 快照的 gRPC Tool 列表和调用从内存读取服务注册与 Reflection 结果。gRPC 管理接口、工具预览和旧版 MCP 的 gRPC 路径仍在请求时查库。满足条件的直连 A2A 在已运行实例上享有同样的断库续用时限，派发前会对照当前快照重新检查调用者和 Agent。快照缺失或过期时返回 HTTP 503。旧版 A2A 路径和进程启动仍需要数据库连接。[各路径的断库行为](../../CONFIGURATION.md#database-outage-behavior-by-route)
 
 存在 Tool 或 A2A 插件绑定时，受支持的 MCP 列表、服务发现和取消通知仍可使用快照并执行全局 MCP 钩子；`tools/call` 仍可能回退到数据库路径。
