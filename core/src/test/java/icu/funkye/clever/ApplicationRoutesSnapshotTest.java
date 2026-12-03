@@ -2001,7 +2001,10 @@ class ApplicationRoutesSnapshotTest {
                                 now + 3600,
                                 null);
                         identity.tokenStore().create(token);
-                        String bearer = identity.jwt().issueApiToken(token);
+                        String humanBearer = identity.jwt().issueApiToken(token);
+                        var session = identity.sessions()
+                                .issue(identity.jwt(), user.id(), null, user.version(), now, now + 3600);
+                        String bearer = session.token();
                         String id = suffix;
                         core.store()
                                 .createGateway(new GatewayRecord(
@@ -2068,7 +2071,7 @@ class ApplicationRoutesSnapshotTest {
                             var spoof = netty.post(
                                     "/mcp",
                                     bearer,
-                                    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{}}}",
+                                    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{},\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"}}}",
                                     Map.of(
                                             "Accept",
                                             List.of("application/json, text/event-stream"),
@@ -2076,10 +2079,67 @@ class ApplicationRoutesSnapshotTest {
                                             List.of("2026-07-28"),
                                             "Mcp-Method",
                                             List.of("tools/list"),
+                                            "Mcp-Name",
+                                            List.of("echo"),
                                             "X-Context-Forge-Gateway-Id",
                                             List.of(id)));
                             assertThat(spoof.statusCode()).isEqualTo(400);
+                            assertThat(spoof.body()).contains("Mcp-Method header must match JSON-RPC method");
                             assertThat(calls).hasValue(beforeSpoof);
+                            if (flags != 0) {
+                                driver.executions.set(0);
+                                driver.measuring.set(true);
+                                var humanList = post(netty, "/mcp", humanBearer, "tools/list", id);
+                                driver.measuring.set(false);
+                                assertThat(JSON.readTree(humanList.body())
+                                                .path("result")
+                                                .path("tools"))
+                                        .as(humanList.body())
+                                        .hasSize(1);
+                                assertThat(driver.executions.get())
+                                        .as("human API token uses durable authorization")
+                                        .isPositive();
+                                if (flags == 3) {
+                                    driver.pauseRefresh.set(true);
+                                    assertThat(driver.refreshReached.await(5, TimeUnit.SECONDS))
+                                            .isTrue();
+                                }
+                                try {
+                                    if (flags == 3) {
+                                        try (var c = pool.getConnection();
+                                                var update = c.prepareStatement(
+                                                        "UPDATE clever_user SET enabled=? WHERE id=?")) {
+                                            update.setBoolean(1, false);
+                                            update.setString(2, user.id());
+                                            assertThat(update.executeUpdate()).isOne();
+                                        }
+                                        int beforeDisabled = calls.get();
+                                        assertThat(post(netty, "/mcp", humanBearer, "tools/list", id)
+                                                        .statusCode())
+                                                .isEqualTo(401);
+                                        assertThat(calls).hasValue(beforeDisabled);
+                                        try (var c = pool.getConnection();
+                                                var update = c.prepareStatement(
+                                                        "UPDATE clever_user SET enabled=? WHERE id=?")) {
+                                            update.setBoolean(1, true);
+                                            update.setString(2, user.id());
+                                            assertThat(update.executeUpdate()).isOne();
+                                        }
+                                    }
+                                    assertThat(identity.tokenStore().revoke(token.jti(), user.id(), false, now + 1))
+                                            .isTrue();
+                                    int beforeHumanRevoked = calls.get();
+                                    assertThat(post(netty, "/mcp", humanBearer, "tools/list", id)
+                                                    .statusCode())
+                                            .isEqualTo(401);
+                                    assertThat(calls).hasValue(beforeHumanRevoked);
+                                } finally {
+                                    if (flags == 3) {
+                                        driver.pauseRefresh.set(false);
+                                        driver.resumeRefresh.countDown();
+                                    }
+                                }
+                            }
                             if (flags == 3) {
                                 proxy.disconnect();
                                 try {
@@ -2100,15 +2160,43 @@ class ApplicationRoutesSnapshotTest {
                                     driver.measuring.set(false);
                                     proxy.reconnect();
                                 }
-                                assertThat(identity.tokenStore().revoke(token.jti(), user.id(), false, now + 1))
-                                        .isTrue();
-                                beforeRefresh = driver.refreshCommits.get();
-                                awaitRefreshes(driver, beforeRefresh + 2);
-                                int beforeRevoked = calls.get();
-                                assertThat(post(netty, "/mcp", bearer, "tools/list", id)
-                                                .statusCode())
+                                // A successful refresh of another snapshot is not proof that this
+                                // production snapshot recovered. Require the same direct listing to
+                                // succeed again before testing revocation.
+                                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                                java.net.http.HttpResponse<String> recovered;
+                                do {
+                                    recovered = post(netty, "/mcp", bearer, "tools/list", id);
+                                    if (recovered.statusCode() == 200
+                                            && JSON.readTree(recovered.body()).has("result")) break;
+                                    assertThat(recovered.statusCode())
+                                            .as(recovered.body())
+                                            .isEqualTo(503);
+                                    Thread.sleep(100);
+                                } while (System.nanoTime() < deadline);
+                                assertThat(JSON.readTree(recovered.body())
+                                                .path("result")
+                                                .path("tools"))
+                                        .as("direct listing recovers: %s", recovered.body())
+                                        .hasSize(1);
+                                identity.sessions().revokeActive(identity.jwt().verify(session.token()));
+                                deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                                java.net.http.HttpResponse<String> revoked;
+                                do {
+                                    int beforeRevoked = calls.get();
+                                    revoked = post(netty, "/mcp", bearer, "tools/list", id);
+                                    if (revoked.statusCode() == 401) {
+                                        assertThat(calls).hasValue(beforeRevoked);
+                                        break;
+                                    }
+                                    assertThat(revoked.statusCode())
+                                            .as(revoked.body())
+                                            .isIn(200, 503);
+                                    Thread.sleep(100);
+                                } while (System.nanoTime() < deadline);
+                                assertThat(revoked.statusCode())
+                                        .as("session revocation after snapshot recovery")
                                         .isEqualTo(401);
-                                assertThat(calls).hasValue(beforeRevoked);
                             }
                         }
                     } finally {
