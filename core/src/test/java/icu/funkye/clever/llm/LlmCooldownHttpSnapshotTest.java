@@ -121,7 +121,7 @@ class LlmCooldownHttpSnapshotTest {
             var token = new ApiTokenRecord(
                     "caller-" + suffix,
                     "bootstrap",
-                    "caller",
+                    "caller-" + suffix,
                     Set.of("llm.invoke"),
                     Set.of(team),
                     true,
@@ -245,7 +245,7 @@ class LlmCooldownHttpSnapshotTest {
     }
 
     /** Restore the exact pre-test global row even when the HTTP test fails. */
-    private record GlobalPluginFixture(CleverConfig config, Boolean enabled, Long updatedAt, String updatedBy)
+    record GlobalPluginFixture(CleverConfig config, Boolean enabled, Long updatedAt, String updatedBy)
             implements AutoCloseable {
         static GlobalPluginFixture capture(CleverConfig config) throws Exception {
             try (var connection = DriverManager.getConnection(

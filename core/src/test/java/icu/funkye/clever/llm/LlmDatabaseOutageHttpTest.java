@@ -60,6 +60,10 @@ class LlmDatabaseOutageHttpTest {
 
     static void verifyPluginOutage(
             CleverConfig config, OutageAction checkpoint, OutageAction stop, OutageAction restart) throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 18);
+        String providerId = "plugin-provider-" + suffix;
+        String modelId = "plugin-model-" + suffix;
+        var databaseStopped = new AtomicBoolean();
         var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
         var jwt = new LocalJwtService(Optional.of("test-only-llm-plugin-snapshot-signing-key"));
         var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -100,7 +104,7 @@ class LlmDatabaseOutageHttpTest {
             var registry = stores.require(LlmRegistry.class);
             registry.createProvider(
                     new LlmRegistry.Provider(
-                            "plugin-provider",
+                            providerId,
                             team,
                             "provider",
                             "http://127.0.0.1:" + upstream.getAddress().getPort() + "/v1",
@@ -109,282 +113,297 @@ class LlmDatabaseOutageHttpTest {
                             true,
                             0),
                     "secret");
-            registry.createModel(
-                    new LlmRegistry.Model("plugin-model", team, "chat", "plugin-provider", "upstream", true, 0));
+            registry.createModel(new LlmRegistry.Model(modelId, team, "chat", providerId, "upstream", true, 0));
             long now = Instant.now().getEpochSecond();
             var token = new ApiTokenRecord(
-                    "plugin-caller",
+                    "plugin-caller-" + suffix,
                     "bootstrap",
-                    "caller",
+                    "caller-" + suffix,
                     Set.of("llm.invoke"),
                     Set.of(team),
                     true,
                     now,
                     now + 3600,
                     null);
-            stores.require(LlmCallerStore.class).issue(token, Set.of("plugin-model"));
+            stores.require(LlmCallerStore.class).issue(token, Set.of(modelId));
             var runtime = stores.require(PluginRuntimeStore.class);
-            runtime.setGloballyEnabled(false, "test");
-            var borrowedOnRequest = new AtomicInteger();
-            var trackedRuntime = (PluginRuntimeStore) java.lang.reflect.Proxy.newProxyInstance(
-                    PluginRuntimeStore.class.getClassLoader(),
-                    new Class<?>[] {PluginRuntimeStore.class},
-                    (proxy, method, args) -> {
-                        if (method.getName().equals("snapshot")) borrowedOnRequest.incrementAndGet();
-                        try {
-                            return method.invoke(runtime, args);
-                        } catch (java.lang.reflect.InvocationTargetException error) {
-                            throw error.getCause();
-                        }
-                    });
-            var pre = new AtomicInteger();
-            var post = new AtomicInteger();
-            var mutate = new AtomicBoolean();
-            var selected = new java.util.concurrent.atomic.AtomicReference<
-                    BoundedSnapshot<JdbcLlmCompositeSnapshotLoader.Snapshot>>();
-            var plugin = new CleverPlugin() {
-                public String name() {
-                    return "llm-http-snapshot-test";
-                }
-
-                public Set<PluginHook> hooks() {
-                    return Set.of(PluginHook.HTTP_PRE_REQUEST, PluginHook.HTTP_POST_REQUEST);
-                }
-
-                public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
-                    pre.incrementAndGet();
-                    if (mutate.get()) {
-                        var current = selected.get().get();
-                        try {
-                            runtime.setGloballyEnabled(false, "test");
-                            awaitSnapshot(selected.get(), current);
-                        } catch (Exception failure) {
-                            throw new IllegalStateException(failure);
-                        }
+            try (var restoreGlobal = LlmCooldownHttpSnapshotTest.GlobalPluginFixture.capture(config)) {
+                runtime.setGloballyEnabled(false, "test");
+                var borrowedOnRequest = new AtomicInteger();
+                var trackedRuntime = (PluginRuntimeStore) java.lang.reflect.Proxy.newProxyInstance(
+                        PluginRuntimeStore.class.getClassLoader(),
+                        new Class<?>[] {PluginRuntimeStore.class},
+                        (proxy, method, args) -> {
+                            if (method.getName().equals("snapshot")) borrowedOnRequest.incrementAndGet();
+                            try {
+                                return method.invoke(runtime, args);
+                            } catch (java.lang.reflect.InvocationTargetException error) {
+                                throw error.getCause();
+                            }
+                        });
+                var pre = new AtomicInteger();
+                var post = new AtomicInteger();
+                var mutate = new AtomicBoolean();
+                var selected = new java.util.concurrent.atomic.AtomicReference<
+                        BoundedSnapshot<JdbcLlmCompositeSnapshotLoader.Snapshot>>();
+                var plugin = new CleverPlugin() {
+                    public String name() {
+                        return "llm-http-snapshot-test-" + suffix;
                     }
-                    var headers = context.headers();
-                    headers.put("X-Goog-API-Key", "forged-by-plugin");
-                    return PluginDecision.allow(headers);
-                }
 
-                public PluginDecision onHttpPostRequest(HttpPostRequestContext context) {
-                    post.incrementAndGet();
-                    return PluginDecision.allow(context.responseHeaders());
-                }
-            };
-            var loader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
-            var durable = (JdbcLlmUsageStore) stores.require(LlmUsageStore.class);
-            try (var snapshot = new BoundedSnapshot<>(
-                            loader::load,
-                            Duration.ofMillis(100),
-                            Duration.ofSeconds(5),
-                            JdbcLlmCompositeSnapshotLoader.Snapshot::sameData,
-                            Duration.ofSeconds(40),
-                            JdbcLlmCompositeSnapshotLoader.Snapshot::preparePublication);
-                    var pipeline = new PluginPipeline(
-                            new PluginRegistry(true, List.of(plugin), trackedRuntime),
-                            new PluginExecutionSettings(Duration.ofSeconds(2), Duration.ofSeconds(4), 4));
-                    var prices = new LlmPriceSnapshot(durable);
-                    var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled());
-                    var async = new LlmAsyncUsageStore(durable, queue, prices);
-                    var transport = new ApacheLlmTransport(2, Duration.ofSeconds(3));
-                    var adapter = new OpenAiChatAdapter(
-                            transport, Duration.ofSeconds(5), 65536, 65536, PlatformRuntimeMetrics.disabled(), async)) {
-                selected.set(snapshot);
-                snapshot.start();
-                awaitSnapshot(snapshot, null);
-                var auth = new AuthService(
-                        LlmDataPlaneJdbcIsolationTest.bootstrapConfig(),
-                        jwt,
-                        stores.require(ApiTokenStore.class),
-                        identities,
-                        new SessionTokenService(stores.require(SessionTokenStore.class)));
-                var targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
-                var callers = LlmCallerAccess.fromSystemWithSnapshot(
-                        auth,
-                        stores.require(LlmCallerStore.class),
-                        targets,
-                        LlmOidcCallers.disabled(),
-                        registry,
-                        stores.require(LlmProviderAccountStore.class),
-                        snapshot::get,
-                        async);
-                var router = new Router(PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), pipeline);
-                LlmHttpPluginSnapshot.configure(router, pipeline, snapshot::get);
-                new OpenAiApi(callers, adapter, 65536).register(router);
-                try (var gateway = new NettyHttp1TestServer(router)) {
-                    String bearer = jwt.issueApiToken(token);
-                    String chat = "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}";
-                    var gateEntered = new java.util.concurrent.CountDownLatch(4);
-                    var releaseGate = new java.util.concurrent.CountDownLatch(1);
-                    for (int worker = 0; worker < 4; worker++) {
-                        assertThat(queue.submitLocal("test-queue-gate-" + worker, () -> {
-                                    gateEntered.countDown();
-                                    try {
-                                        if (!releaseGate.await(30, TimeUnit.SECONDS))
-                                            throw new java.sql.SQLException("test queue gate timed out");
-                                    } catch (InterruptedException interrupted) {
-                                        Thread.currentThread().interrupt();
-                                        throw new java.sql.SQLException("test queue gate interrupted", interrupted);
-                                    }
-                                }))
-                                .isTrue();
+                    public Set<PluginHook> hooks() {
+                        return Set.of(PluginHook.HTTP_PRE_REQUEST, PluginHook.HTTP_POST_REQUEST);
                     }
-                    var warmIds = new java.util.HashSet<String>();
-                    try {
-                        assertThat(gateEntered.await(5, TimeUnit.SECONDS)).isTrue();
-                        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(12)) {
-                            var requests = new java.util.ArrayList<
-                                    java.util.concurrent.Future<java.net.http.HttpResponse<String>>>();
-                            for (int i = 0; i < 12; i++)
-                                requests.add(pool.submit(() -> gateway.post("/v1/chat/completions", bearer, chat)));
-                            for (var request : requests) {
-                                var response = request.get(10, TimeUnit.SECONDS);
-                                assertThat(response.statusCode()).isEqualTo(200);
-                                warmIds.add(response.headers()
-                                        .firstValue("x-clever-request-id")
-                                        .orElseThrow());
+
+                    public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
+                        pre.incrementAndGet();
+                        if (mutate.get()) {
+                            var current = selected.get().get();
+                            try {
+                                runtime.setGloballyEnabled(false, "test");
+                                awaitSnapshot(selected.get(), current);
+                            } catch (Exception failure) {
+                                throw new IllegalStateException(failure);
                             }
                         }
-                        assertThat(warmIds).hasSize(12);
-                        assertThat(upstreamCalls).hasValue(12);
-                        assertThat(queue.queued()).isGreaterThanOrEqualTo(16);
-                        for (String id : warmIds)
-                            assertThat(durable.diagnostics(team, id)).isEmpty();
-                        // A database checkpoint alone cannot include an asynchronously queued record.
-                        checkpoint.run();
-                        for (String id : warmIds)
-                            assertThat(durable.diagnostics(team, id)).isEmpty();
-                        releaseGate.countDown();
-                        for (String id : warmIds) assertSettled(durable, team, id);
-                    } finally {
-                        releaseGate.countDown();
+                        var headers = context.headers();
+                        headers.put("X-Goog-API-Key", "forged-by-plugin");
+                        return PluginDecision.allow(headers);
                     }
-                    assertThat(pre).hasValue(0);
-                    assertThat(post).hasValue(0);
-                    assertThat(borrowedOnRequest).hasValue(0);
-                    checkpoint.run();
-                    stop.run();
-                    long failureDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
-                    while (snapshot.refreshFailures() == 0 && System.nanoTime() < failureDeadline) Thread.sleep(25);
-                    assertThat(snapshot.refreshFailures()).isPositive();
-                    assertThat(gateway.get("/v1/models", bearer).statusCode()).isEqualTo(200);
-                    var duringOutage = gateway.post("/v1/chat/completions", bearer, chat);
-                    assertThat(duringOutage.statusCode()).isEqualTo(200);
-                    String outageId = duringOutage
-                            .headers()
-                            .firstValue("x-clever-request-id")
-                            .orElseThrow();
-                    assertThat(queue.queued()).isPositive();
-                    for (String path : List.of("/v1/embeddings", "/v1/audio/speech", "/v1/images/generations")) {
-                        assertThat(gateway.post(path, bearer, "{}").statusCode())
-                                .isNotEqualTo(503);
+
+                    public PluginDecision onHttpPostRequest(HttpPostRequestContext context) {
+                        post.incrementAndGet();
+                        return PluginDecision.allow(context.responseHeaders());
                     }
-                    assertThat(gateway.get("/v1/request-explanations?request_id=" + UUID.randomUUID(), bearer)
-                                    .statusCode())
-                            .isNotEqualTo(503);
-                    assertThat(pre).hasValue(0);
-                    assertThat(post).hasValue(0);
-                    assertThat(borrowedOnRequest).hasValue(0);
-                    restart.run();
-                    runtime.setGloballyEnabled(true, "test");
-                    long ready = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-                    while (System.nanoTime() < ready
-                            && !Boolean.TRUE.equals(
-                                    snapshot.get().pluginRuntime().globallyEnabled())) Thread.sleep(25);
-                    assertThat(snapshot.get().pluginRuntime().globallyEnabled()).isTrue();
-                    var recovered = gateway.post("/v1/chat/completions", bearer, chat);
-                    assertThat(recovered.statusCode()).isEqualTo(200);
-                    String recoveredId = recovered
-                            .headers()
-                            .firstValue("x-clever-request-id")
-                            .orElseThrow();
-                    assertThat(pre).hasValue(1);
-                    assertThat(post).hasValue(1);
-                    var geminiBody = "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"hello\"}]}]}";
-                    var gemini = gateway.post(
-                            "/v1beta/models/chat:generateContent",
-                            null,
-                            geminiBody,
-                            Map.of("X-Goog-API-Key", List.of(bearer)));
-                    // The key authenticated, then the chat-only model rejects the Gemini capability.
-                    assertThat(gemini.statusCode()).as(gemini.body()).isEqualTo(403);
-                    int sentAfterGemini = upstreamCalls.get();
-                    assertThat(gateway.post(
-                                            "/v1beta/models/chat:generateContent",
-                                            null,
-                                            geminiBody,
-                                            Map.of("X-Goog-API-Key", List.of(bearer, bearer)))
-                                    .statusCode())
-                            .isEqualTo(401);
-                    assertThat(gateway.post("/v1beta/models/chat:generateContent", null, geminiBody)
-                                    .statusCode())
-                            .isEqualTo(401);
-                    assertThat(upstreamCalls).hasValue(sentAfterGemini);
-                    assertThat(pre).hasValue(4);
-                    assertThat(post).hasValue(4);
-                    assertThat(gateway.post("/v1/chat/completions", bearer, chat, Map.of("Origin", List.of("null")))
-                                    .statusCode())
-                            .isEqualTo(403);
-                    assertThat(pre).hasValue(4);
-                    assertThat(post).hasValue(5);
-                    int sent = upstreamCalls.get();
-                    mutate.set(true);
-                    assertThat(gateway.post("/v1/chat/completions", bearer, chat)
-                                    .statusCode())
-                            .isEqualTo(503);
-                    assertThat(upstreamCalls).hasValue(sent);
-                    assertThat(borrowedOnRequest).hasValue(0);
-                    mutate.set(false);
-                    runtime.setGloballyEnabled(true, "test");
-                    long enabledDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-                    while (System.nanoTime() < enabledDeadline
-                            && !Boolean.TRUE.equals(
-                                    snapshot.get().pluginRuntime().globallyEnabled())) Thread.sleep(25);
-                    assertThat(snapshot.get().pluginRuntime().globallyEnabled()).isTrue();
-                    hold.set(true);
-                    var inflight = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
-                        try {
-                            return gateway.post("/v1/chat/completions", bearer, chat);
-                        } catch (Exception failure) {
-                            throw new java.util.concurrent.CompletionException(failure);
+                };
+                var loader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
+                var durable = (JdbcLlmUsageStore) stores.require(LlmUsageStore.class);
+                try (var snapshot = new BoundedSnapshot<>(
+                                loader::load,
+                                Duration.ofMillis(100),
+                                Duration.ofSeconds(5),
+                                JdbcLlmCompositeSnapshotLoader.Snapshot::sameData,
+                                Duration.ofSeconds(40),
+                                JdbcLlmCompositeSnapshotLoader.Snapshot::preparePublication);
+                        var pipeline = new PluginPipeline(
+                                new PluginRegistry(true, List.of(plugin), trackedRuntime),
+                                new PluginExecutionSettings(Duration.ofSeconds(2), Duration.ofSeconds(4), 4));
+                        var prices = new LlmPriceSnapshot(durable);
+                        var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled());
+                        var async = new LlmAsyncUsageStore(durable, queue, prices);
+                        var transport = new ApacheLlmTransport(2, Duration.ofSeconds(3));
+                        var adapter = new OpenAiChatAdapter(
+                                transport,
+                                Duration.ofSeconds(5),
+                                65536,
+                                65536,
+                                PlatformRuntimeMetrics.disabled(),
+                                async)) {
+                    selected.set(snapshot);
+                    snapshot.start();
+                    awaitSnapshot(snapshot, null);
+                    var auth = new AuthService(
+                            LlmDataPlaneJdbcIsolationTest.bootstrapConfig(),
+                            jwt,
+                            stores.require(ApiTokenStore.class),
+                            identities,
+                            new SessionTokenService(stores.require(SessionTokenStore.class)));
+                    var targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+                    var callers = LlmCallerAccess.fromSystemWithSnapshot(
+                            auth,
+                            stores.require(LlmCallerStore.class),
+                            targets,
+                            LlmOidcCallers.disabled(),
+                            registry,
+                            stores.require(LlmProviderAccountStore.class),
+                            snapshot::get,
+                            async);
+                    var router = new Router(PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), pipeline);
+                    LlmHttpPluginSnapshot.configure(router, pipeline, snapshot::get);
+                    new OpenAiApi(callers, adapter, 65536).register(router);
+                    try (var gateway = new NettyHttp1TestServer(router)) {
+                        String bearer = jwt.issueApiToken(token);
+                        String chat = "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}";
+                        var gateEntered = new java.util.concurrent.CountDownLatch(4);
+                        var releaseGate = new java.util.concurrent.CountDownLatch(1);
+                        for (int worker = 0; worker < 4; worker++) {
+                            assertThat(queue.submitLocal("test-queue-gate-" + worker, () -> {
+                                        gateEntered.countDown();
+                                        try {
+                                            if (!releaseGate.await(30, TimeUnit.SECONDS))
+                                                throw new java.sql.SQLException("test queue gate timed out");
+                                        } catch (InterruptedException interrupted) {
+                                            Thread.currentThread().interrupt();
+                                            throw new java.sql.SQLException("test queue gate interrupted", interrupted);
+                                        }
+                                    }))
+                                    .isTrue();
                         }
-                    });
-                    assertThat(arrived.await(5, TimeUnit.SECONDS)).isTrue();
-                    var heldKeys = inFlightKeys(async);
-                    assertThat(heldKeys).hasSize(1);
-                    var heldKey = heldKeys.iterator().next();
-                    assertThat(heldKey.attempt()).isEqualTo(1);
-                    runtime.setGloballyEnabled(false, "test");
-                    long disabledDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-                    while (System.nanoTime() < disabledDeadline
-                            && !Boolean.FALSE.equals(
-                                    snapshot.get().pluginRuntime().globallyEnabled())) Thread.sleep(25);
-                    assertThat(snapshot.get().pluginRuntime().globallyEnabled()).isFalse();
-                    release.countDown();
-                    var unknown = inflight.get(10, TimeUnit.SECONDS);
-                    assertThat(unknown.statusCode()).isEqualTo(409);
-                    assertThat(unknown.body()).contains("\"outcome\":\"unknown\"", "\"retryable\":false");
-                    assertThat(unknown.headers().firstValue("x-should-retry")).contains("false");
-                    assertThat(unknown.headers().firstValue("cache-control")).contains("no-store");
-                    assertThat(upstreamCalls).hasValue(sent + 1);
-                    String heldId = heldKey.requestId();
-                    assertThat(warmIds).doesNotContain(outageId, recoveredId, heldId);
-                    assertThat(Set.of(outageId, recoveredId, heldId)).hasSize(3);
-                    assertThat(inFlightKeys(async)).doesNotContain(heldKey);
-                    for (String id : warmIds) assertSettled(durable, team, id);
-                    for (String id : List.of(outageId, recoveredId, heldId)) assertSettled(durable, team, id);
-                    long settledDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-                    while (System.nanoTime() < settledDeadline
-                            && durable.aggregate(team, token.jti(), "plugin-model")
-                                            .attempts()
-                                    < sent + 1) Thread.sleep(25);
-                    assertThat(durable.aggregate(team, token.jti(), "plugin-model")
-                                    .attempts())
-                            .isEqualTo(sent + 1);
+                        var warmIds = new java.util.HashSet<String>();
+                        try {
+                            assertThat(gateEntered.await(5, TimeUnit.SECONDS)).isTrue();
+                            try (var pool = java.util.concurrent.Executors.newFixedThreadPool(12)) {
+                                var requests = new java.util.ArrayList<
+                                        java.util.concurrent.Future<java.net.http.HttpResponse<String>>>();
+                                for (int i = 0; i < 12; i++)
+                                    requests.add(pool.submit(() -> gateway.post("/v1/chat/completions", bearer, chat)));
+                                for (var request : requests) {
+                                    var response = request.get(10, TimeUnit.SECONDS);
+                                    assertThat(response.statusCode()).isEqualTo(200);
+                                    warmIds.add(response.headers()
+                                            .firstValue("x-clever-request-id")
+                                            .orElseThrow());
+                                }
+                            }
+                            assertThat(warmIds).hasSize(12);
+                            assertThat(upstreamCalls).hasValue(12);
+                            assertThat(queue.queued()).isGreaterThanOrEqualTo(16);
+                            for (String id : warmIds)
+                                assertThat(durable.diagnostics(team, id)).isEmpty();
+                            // A database checkpoint alone cannot include an asynchronously queued record.
+                            checkpoint.run();
+                            for (String id : warmIds)
+                                assertThat(durable.diagnostics(team, id)).isEmpty();
+                            releaseGate.countDown();
+                            for (String id : warmIds) assertSettled(durable, team, id);
+                        } finally {
+                            releaseGate.countDown();
+                        }
+                        assertThat(pre).hasValue(0);
+                        assertThat(post).hasValue(0);
+                        assertThat(borrowedOnRequest).hasValue(0);
+                        checkpoint.run();
+                        stop.run();
+                        databaseStopped.set(true);
+                        long failureDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+                        while (snapshot.refreshFailures() == 0 && System.nanoTime() < failureDeadline) Thread.sleep(25);
+                        assertThat(snapshot.refreshFailures()).isPositive();
+                        assertThat(gateway.get("/v1/models", bearer).statusCode())
+                                .isEqualTo(200);
+                        var duringOutage = gateway.post("/v1/chat/completions", bearer, chat);
+                        assertThat(duringOutage.statusCode()).isEqualTo(200);
+                        String outageId = duringOutage
+                                .headers()
+                                .firstValue("x-clever-request-id")
+                                .orElseThrow();
+                        assertThat(queue.queued()).isPositive();
+                        for (String path : List.of("/v1/embeddings", "/v1/audio/speech", "/v1/images/generations")) {
+                            assertThat(gateway.post(path, bearer, "{}").statusCode())
+                                    .isNotEqualTo(503);
+                        }
+                        assertThat(gateway.get("/v1/request-explanations?request_id=" + UUID.randomUUID(), bearer)
+                                        .statusCode())
+                                .isNotEqualTo(503);
+                        assertThat(pre).hasValue(0);
+                        assertThat(post).hasValue(0);
+                        assertThat(borrowedOnRequest).hasValue(0);
+                        restart.run();
+                        databaseStopped.set(false);
+                        runtime.setGloballyEnabled(true, "test");
+                        long ready = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                        while (System.nanoTime() < ready
+                                && !Boolean.TRUE.equals(
+                                        snapshot.get().pluginRuntime().globallyEnabled())) Thread.sleep(25);
+                        assertThat(snapshot.get().pluginRuntime().globallyEnabled())
+                                .isTrue();
+                        var recovered = gateway.post("/v1/chat/completions", bearer, chat);
+                        assertThat(recovered.statusCode()).isEqualTo(200);
+                        String recoveredId = recovered
+                                .headers()
+                                .firstValue("x-clever-request-id")
+                                .orElseThrow();
+                        assertThat(pre).hasValue(1);
+                        assertThat(post).hasValue(1);
+                        var geminiBody = "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"hello\"}]}]}";
+                        var gemini = gateway.post(
+                                "/v1beta/models/chat:generateContent",
+                                null,
+                                geminiBody,
+                                Map.of("X-Goog-API-Key", List.of(bearer)));
+                        // The key authenticated, then the chat-only model rejects the Gemini capability.
+                        assertThat(gemini.statusCode()).as(gemini.body()).isEqualTo(403);
+                        int sentAfterGemini = upstreamCalls.get();
+                        assertThat(gateway.post(
+                                                "/v1beta/models/chat:generateContent",
+                                                null,
+                                                geminiBody,
+                                                Map.of("X-Goog-API-Key", List.of(bearer, bearer)))
+                                        .statusCode())
+                                .isEqualTo(401);
+                        assertThat(gateway.post("/v1beta/models/chat:generateContent", null, geminiBody)
+                                        .statusCode())
+                                .isEqualTo(401);
+                        assertThat(upstreamCalls).hasValue(sentAfterGemini);
+                        assertThat(pre).hasValue(4);
+                        assertThat(post).hasValue(4);
+                        assertThat(gateway.post("/v1/chat/completions", bearer, chat, Map.of("Origin", List.of("null")))
+                                        .statusCode())
+                                .isEqualTo(403);
+                        assertThat(pre).hasValue(4);
+                        assertThat(post).hasValue(5);
+                        int sent = upstreamCalls.get();
+                        mutate.set(true);
+                        assertThat(gateway.post("/v1/chat/completions", bearer, chat)
+                                        .statusCode())
+                                .isEqualTo(503);
+                        assertThat(upstreamCalls).hasValue(sent);
+                        assertThat(borrowedOnRequest).hasValue(0);
+                        mutate.set(false);
+                        runtime.setGloballyEnabled(true, "test");
+                        long enabledDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                        while (System.nanoTime() < enabledDeadline
+                                && !Boolean.TRUE.equals(
+                                        snapshot.get().pluginRuntime().globallyEnabled())) Thread.sleep(25);
+                        assertThat(snapshot.get().pluginRuntime().globallyEnabled())
+                                .isTrue();
+                        hold.set(true);
+                        var inflight = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                            try {
+                                return gateway.post("/v1/chat/completions", bearer, chat);
+                            } catch (Exception failure) {
+                                throw new java.util.concurrent.CompletionException(failure);
+                            }
+                        });
+                        assertThat(arrived.await(5, TimeUnit.SECONDS)).isTrue();
+                        var heldKeys = inFlightKeys(async);
+                        assertThat(heldKeys).hasSize(1);
+                        var heldKey = heldKeys.iterator().next();
+                        assertThat(heldKey.attempt()).isEqualTo(1);
+                        runtime.setGloballyEnabled(false, "test");
+                        long disabledDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                        while (System.nanoTime() < disabledDeadline
+                                && !Boolean.FALSE.equals(
+                                        snapshot.get().pluginRuntime().globallyEnabled())) Thread.sleep(25);
+                        assertThat(snapshot.get().pluginRuntime().globallyEnabled())
+                                .isFalse();
+                        release.countDown();
+                        var unknown = inflight.get(10, TimeUnit.SECONDS);
+                        assertThat(unknown.statusCode()).isEqualTo(409);
+                        assertThat(unknown.body()).contains("\"outcome\":\"unknown\"", "\"retryable\":false");
+                        assertThat(unknown.headers().firstValue("x-should-retry"))
+                                .contains("false");
+                        assertThat(unknown.headers().firstValue("cache-control"))
+                                .contains("no-store");
+                        assertThat(upstreamCalls).hasValue(sent + 1);
+                        String heldId = heldKey.requestId();
+                        assertThat(warmIds).doesNotContain(outageId, recoveredId, heldId);
+                        assertThat(Set.of(outageId, recoveredId, heldId)).hasSize(3);
+                        assertThat(inFlightKeys(async)).doesNotContain(heldKey);
+                        for (String id : warmIds) assertSettled(durable, team, id);
+                        for (String id : List.of(outageId, recoveredId, heldId)) assertSettled(durable, team, id);
+                        long settledDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                        while (System.nanoTime() < settledDeadline
+                                && durable.aggregate(team, token.jti(), modelId).attempts() < sent + 1)
+                            Thread.sleep(25);
+                        assertThat(durable.aggregate(team, token.jti(), modelId).attempts())
+                                .isEqualTo(sent + 1);
+                    }
+                } finally {
+                    if (databaseStopped.get()) restart.run();
                 }
             }
         } finally {
+            release.countDown();
             upstream.stop(0);
         }
     }
