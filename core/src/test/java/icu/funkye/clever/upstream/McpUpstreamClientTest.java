@@ -238,7 +238,11 @@ class McpUpstreamClientTest {
                 corrupt.set(true);
                 Thread.sleep(1_100);
                 try (var ignored = provider.resolveDataPlaneAccessToken(gateway, user, null, () -> {})) {
-                    // This warm lookup starts background revalidation without an upstream request.
+                    // This warm lookup starts background revalidation without an upstream request. It can
+                    // succeed before the loader reports corruption, or fail closed when that report wins
+                    // the race against the credential pin.
+                } catch (McpServiceException deniedDuringPin) {
+                    assertThat(deniedDuringPin.code()).isEqualTo(-32001);
                 }
                 assertThat(corruptRead.await(5, java.util.concurrent.TimeUnit.SECONDS))
                         .isTrue();
