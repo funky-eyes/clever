@@ -214,19 +214,21 @@ class LlmDatabaseOutageHttpTest {
                 try (var gateway = new NettyHttp1TestServer(router)) {
                     String bearer = jwt.issueApiToken(token);
                     String chat = "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}";
-                    var gateEntered = new java.util.concurrent.CountDownLatch(1);
+                    var gateEntered = new java.util.concurrent.CountDownLatch(4);
                     var releaseGate = new java.util.concurrent.CountDownLatch(1);
-                    assertThat(queue.submit(() -> {
-                                gateEntered.countDown();
-                                try {
-                                    if (!releaseGate.await(30, TimeUnit.SECONDS))
-                                        throw new java.sql.SQLException("test queue gate timed out");
-                                } catch (InterruptedException interrupted) {
-                                    Thread.currentThread().interrupt();
-                                    throw new java.sql.SQLException("test queue gate interrupted", interrupted);
-                                }
-                            }))
-                            .isTrue();
+                    for (int worker = 0; worker < 4; worker++) {
+                        assertThat(queue.submitLocal("test-queue-gate-" + worker, () -> {
+                                    gateEntered.countDown();
+                                    try {
+                                        if (!releaseGate.await(30, TimeUnit.SECONDS))
+                                            throw new java.sql.SQLException("test queue gate timed out");
+                                    } catch (InterruptedException interrupted) {
+                                        Thread.currentThread().interrupt();
+                                        throw new java.sql.SQLException("test queue gate interrupted", interrupted);
+                                    }
+                                }))
+                                .isTrue();
+                    }
                     var warmIds = new java.util.HashSet<String>();
                     try {
                         assertThat(gateEntered.await(5, TimeUnit.SECONDS)).isTrue();
@@ -245,7 +247,7 @@ class LlmDatabaseOutageHttpTest {
                         }
                         assertThat(warmIds).hasSize(12);
                         assertThat(upstreamCalls).hasValue(12);
-                        assertThat(queue.queued()).isGreaterThanOrEqualTo(13);
+                        assertThat(queue.queued()).isGreaterThanOrEqualTo(16);
                         for (String id : warmIds)
                             assertThat(durable.diagnostics(team, id)).isEmpty();
                         // A database checkpoint alone cannot include an asynchronously queued record.
