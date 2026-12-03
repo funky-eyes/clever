@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Verify packaged LLM requests and deferred accounting across a real database restart."""
+
+import argparse
+import base64
+from contextlib import ExitStack
+from http.server import ThreadingHTTPServer
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import tempfile
+import threading
+import time
+from urllib.error import URLError
+
+from openai import APIStatusError, OpenAI
+from smoke_llm_openai_sdk import Provider, api, gateway, setup
+
+
+def verify(jar, engine, container):
+    prefix = "POSTGRES" if engine == "postgresql" else "MYSQL"
+    settings = {
+        "CLEVER_DB_DIALECT": engine,
+        "CLEVER_DB_URL": os.environ[f"CLEVER_TEST_{prefix}_URL"],
+        "CLEVER_DB_USER": os.environ[f"CLEVER_TEST_{prefix}_USER"],
+        "CLEVER_DB_PASSWORD": os.environ[f"CLEVER_TEST_{prefix}_PASSWORD"],
+        "CLEVER_JWT_SECRET": secrets.token_urlsafe(48),
+        "CLEVER_ENCRYPTION_KEY": base64.b64encode(os.urandom(32)).decode(),
+        "CLEVER_BOOTSTRAP_ADMIN_PASSWORD": secrets.token_urlsafe(32),
+        "CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS": "250",
+        "CLEVER_UPSTREAM_REQUEST_TIMEOUT_MS": "3000",
+    }
+    if engine == "mysql":
+        settings["CLEVER_MYSQL_DRIVER_JAR"] = os.environ["CLEVER_MYSQL_DRIVER_JAR"]
+
+    with ExitStack() as stack:
+        upstream = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Provider))
+        upstream.calls = []
+        threading.Thread(target=upstream.serve_forever, daemon=True).start()
+        stack.callback(upstream.shutdown)
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        base, session, process = stack.enter_context(gateway(jar, root, settings))
+        token = setup(base, session, f"http://127.0.0.1:{upstream.server_port}/v1/", secrets.token_urlsafe(32),
+                      team_name="outage-" + secrets.token_hex(5))
+        team, = token["token"]["teams"]
+        client = stack.enter_context(OpenAI(base_url=base + "/v1", api_key=token["access_token"], max_retries=0,
+                                           timeout=5))
+        args = {"model": "chat", "messages": [{"role": "user", "content": "outage"}]}
+
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                warm = client.chat.completions.create(**args)
+                assert warm.usage.total_tokens == 5
+                break
+            except APIStatusError as error:
+                if error.status_code not in (401, 503) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.1)
+
+        stopped = False
+        try:
+            subprocess.run(["docker", "stop", "--time", "1", container], check=True, capture_output=True)
+            stopped = True
+            # Exceed the normal snapshot age while retaining the configured outage window.
+            time.sleep(6)
+            before = len(upstream.calls)
+            requests = []
+            for _ in range(2):
+                response = client.chat.completions.with_raw_response.create(**args)
+                assert response.parse().usage.total_tokens == 5
+                requests.append(response.headers["x-clever-request-id"])
+            assert len(upstream.calls) == before + 2 and process.poll() is None
+        finally:
+            if stopped:
+                subprocess.run(["docker", "start", container], check=True, capture_output=True)
+
+        # Each acknowledged outage request must reach durable settlement exactly once.
+        deadline = time.monotonic() + 60
+        pending = set(requests)
+        while pending and time.monotonic() < deadline:
+            for request_id in tuple(pending):
+                try:
+                    status, result = api(base, "GET", f"/teams/{team}/llm/usage/attempts?request_id={request_id}",
+                                         bearer=session)
+                except (URLError, TimeoutError):
+                    continue
+                if status != 200:
+                    continue
+                attempts = result["attempts"]
+                if len(attempts) == 1 and attempts[0]["outcome"] == "success":
+                    assert attempts[0]["tokens"]["total"] == 5
+                    pending.remove(request_id)
+            if pending:
+                time.sleep(0.25)
+        assert not pending, f"{engine}: deferred settlements did not recover"
+
+        status, _ = api(base, "DELETE", "/tokens/" + token["token"]["id"], bearer=session)
+        assert status == 204
+        deadline = time.monotonic() + 15
+        while True:
+            before = len(upstream.calls)
+            try:
+                client.chat.completions.create(**args)
+            except APIStatusError as error:
+                if error.status_code == 401:
+                    assert len(upstream.calls) == before
+                    break
+                if error.status_code != 503:
+                    raise
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"{engine}: revoked caller remained usable")
+            time.sleep(0.1)
+        print(f"PASS {engine}: database restart, outage requests, async settlement and revocation")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("jar")
+    parser.add_argument("engine", choices=("postgresql", "mysql"))
+    parser.add_argument("container")
+    options = parser.parse_args()
+    verify(options.jar, options.engine, options.container)

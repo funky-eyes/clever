@@ -300,6 +300,46 @@ jobs:
           echo "CLEVER_MYSQL_DRIVER_JAR=$driver" >> "$GITHUB_ENV"
           echo "MySQL JDBC integration uses an external CI-only Connector/J JAR; no MySQL driver is shipped" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Verify LLM accounting during PostgreSQL and MySQL restarts
+        env:
+          CLEVER_TEST_POSTGRES_URL: jdbc:postgresql://127.0.0.1:5432/clever_llm_outage
+          CLEVER_TEST_MYSQL_URL: jdbc:mysql://127.0.0.1:3306/clever_llm_outage?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+          CLEVER_OUTAGE_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          CLEVER_OUTAGE_MYSQL_CONTAINER: ${{ job.services.mysql.id }}
+        run: |
+          set -euo pipefail
+          postgres_created=false
+          mysql_created=false
+          cleanup() {
+            result=$?
+            trap - EXIT
+            docker start "$CLEVER_OUTAGE_POSTGRES_CONTAINER" >/dev/null 2>&1 || true
+            docker start "$CLEVER_OUTAGE_MYSQL_CONTAINER" >/dev/null 2>&1 || true
+            for i in {1..60}; do
+              if docker exec "$CLEVER_OUTAGE_POSTGRES_CONTAINER" pg_isready -U clever -d postgres >/dev/null 2>&1 && \
+                 docker exec "$CLEVER_OUTAGE_MYSQL_CONTAINER" mysqladmin ping -h 127.0.0.1 -pclever >/dev/null 2>&1; then
+                break
+              fi
+              sleep 1
+            done
+            if $postgres_created; then
+              docker exec "$CLEVER_OUTAGE_POSTGRES_CONTAINER" dropdb -U clever clever_llm_outage || result=1
+            fi
+            if $mysql_created; then
+              docker exec "$CLEVER_OUTAGE_MYSQL_CONTAINER" mysql -uroot -pclever -e 'DROP DATABASE clever_llm_outage' || result=1
+            fi
+            exit "$result"
+          }
+          trap cleanup EXIT
+          docker exec "$CLEVER_OUTAGE_POSTGRES_CONTAINER" createdb -U clever clever_llm_outage
+          postgres_created=true
+          docker exec "$CLEVER_OUTAGE_MYSQL_CONTAINER" mysql -uroot -pclever -e 'CREATE DATABASE clever_llm_outage'
+          mysql_created=true
+          jars=(core/target/clever-core-*.jar)
+          [[ ${#jars[@]} -eq 1 ]]
+          "$CLEVER_SMOKE_PYTHON" scripts/smoke_llm_database_outage.py "${jars[0]}" postgresql "$CLEVER_OUTAGE_POSTGRES_CONTAINER"
+          "$CLEVER_SMOKE_PYTHON" scripts/smoke_llm_database_outage.py "${jars[0]}" mysql "$CLEVER_OUTAGE_MYSQL_CONTAINER"
+
       - name: Prepare fresh MySQL runtime database and ephemeral credentials
         env:
           CLEVER_TLS_CERT: ${{ runner.temp }}/clever-jvm-http3.crt
