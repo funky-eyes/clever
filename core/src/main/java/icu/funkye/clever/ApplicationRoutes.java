@@ -618,22 +618,24 @@ final class ApplicationRoutes {
                                     pluginPipeline.globallyEnabled(policy.runtime()) ? policy.runtime() : null),
                             null);
                 }
-                // Direct tools/list can use the same runtime policy as the MCP dispatcher, but only
+                // Direct tools/list and tools/call use the same runtime policy as the MCP dispatcher, but only
                 // after proving that this exact request qualifies for the snapshot route.
                 if (!request.headerValues(GatewayDirectProxySelector.HEADER).isEmpty()) {
+                    String directMethod = request.header("mcp-method");
                     if (!"/mcp".equals(request.path())
                             || request.headerValues("mcp-method").size() != 1
-                            || !"tools/list".equals(request.header("mcp-method"))
-                            || !rootToolRouter.usesLocalCredential(request)) return null;
+                            || !("tools/list".equals(directMethod) || "tools/call".equals(directMethod))) return null;
                     var generation = productionSnapshot.snapshot().get();
-                    if (!rootToolRouter.useSnapshot(request)) return null;
+                    if (!rootToolRouter.useSnapshot(request))
+                        return new Router.McpHttpSelection(null, Router.McpMessageKind.DIRECT_LEGACY);
                     if (productionSnapshot.snapshot().get() != generation)
                         throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
                     final McpSnapshotAccess.View caller;
                     try {
                         caller = snapshotAccess.current(request);
                     } catch (icu.funkye.clever.auth.AuthenticationException invalidOrPending) {
-                        return null;
+                        // Retain legacy authentication and pin that business route for this request.
+                        return new Router.McpHttpSelection(null, Router.McpMessageKind.DIRECT_LEGACY);
                     } catch (icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException unavailable) {
                         throw unavailable;
                     } catch (Exception unavailable) {
@@ -641,7 +643,7 @@ final class ApplicationRoutes {
                     }
                     // Keep delegated tokens on their established durable authentication path.
                     if (caller.principal().credentialType() == icu.funkye.clever.auth.CredentialType.API_TOKEN)
-                        return null;
+                        return new Router.McpHttpSelection(null, Router.McpMessageKind.DIRECT_LEGACY);
                     if (caller.snapshot() != generation
                             || productionSnapshot.snapshot().get() != generation)
                         throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
@@ -649,7 +651,10 @@ final class ApplicationRoutes {
                     if (policy == null
                             || !policy.capabilities().runtime()
                             || policy.runtime() == null
-                            || !bindingIndependentPolicySafe.getAsBoolean()) return null;
+                            || !("tools/call".equals(directMethod)
+                                    ? bindingSafe.getAsBoolean()
+                                    : bindingIndependentPolicySafe.getAsBoolean()))
+                        throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
                     if (productionSnapshot.snapshot().get() != generation)
                         throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
                     return new Router.McpHttpSelection(
@@ -657,7 +662,9 @@ final class ApplicationRoutes {
                                     generation,
                                     productionSnapshot.snapshot()::get,
                                     pluginPipeline.globallyEnabled(policy.runtime()) ? policy.runtime() : null),
-                            Router.McpMessageKind.OTHER);
+                            "tools/call".equals(directMethod)
+                                    ? Router.McpMessageKind.DIRECT_TOOL_CALL
+                                    : Router.McpMessageKind.OTHER);
                 }
                 if (request.headerValues("mcp-method").size() > 1) return null;
                 boolean externalOidc = config.oidcIssuer().isPresent() && !rootToolRouter.usesLocalCredential(request);

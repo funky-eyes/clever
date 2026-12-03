@@ -2424,6 +2424,20 @@ class ApplicationRoutesSnapshotTest {
     }
 
     @Test
+    void directProxyOAuthOidcHttpPluginsRemainActiveDuringDatabaseOutage(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+        var database = org.h2.tools.Server.createTcpServer(
+                        "-tcpPort", "0", "-baseDir", directory.toString(), "-ifNotExists")
+                .start();
+        try {
+            String url = "jdbc:h2:tcp://127.0.0.1:" + database.getPort() + "/direct;MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+            verifyDirectProxyListSnapshots(url, "h2", "sa", "", false, true, "client_credentials", true);
+        } finally {
+            database.stop();
+        }
+    }
+
+    @Test
     void directProxyTokenExchangeUsesProductionSnapshot(@org.junit.jupiter.api.io.TempDir java.nio.file.Path directory)
             throws Exception {
         var database = org.h2.tools.Server.createTcpServer(
@@ -2473,6 +2487,34 @@ class ApplicationRoutesSnapshotTest {
     @Test
     void directProxyOAuthSnapshotMysql() throws Exception {
         verifyExternalDirectOAuth("MYSQL", "mysql");
+    }
+
+    @Test
+    void directProxyOAuthHttpPluginPostgres() throws Exception {
+        verifyExternalDirectOAuthHttpPlugin("POSTGRES", "postgresql");
+    }
+
+    @Test
+    void directProxyOAuthHttpPluginMysql() throws Exception {
+        verifyExternalDirectOAuthHttpPlugin("MYSQL", "mysql");
+    }
+
+    private static void verifyExternalDirectOAuthHttpPlugin(String database, String dialect) throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue("true".equals(System.getenv("CLEVER_SNAPSHOT_ISOLATED_DB")));
+        String prefix = "CLEVER_TEST_" + database + "_";
+        String url = System.getenv(prefix + "URL");
+        org.junit.jupiter.api.Assumptions.assumeTrue(url != null && !url.isBlank());
+        for (boolean oidc : List.of(false, true)) {
+            verifyDirectProxyListSnapshots(
+                    url,
+                    dialect,
+                    System.getenv(prefix + "USER"),
+                    System.getenv(prefix + "PASSWORD"),
+                    false,
+                    true,
+                    "client_credentials",
+                    oidc);
+        }
     }
 
     private static void verifyExternalDirectOAuth(String database, String dialect) throws Exception {
@@ -3442,6 +3484,20 @@ class ApplicationRoutesSnapshotTest {
             boolean httpPlugin,
             String oauthGrant)
             throws Exception {
+        verifyDirectProxyListSnapshots(
+                targetUrl, dialect, username, password, allSettings, httpPlugin, oauthGrant, false);
+    }
+
+    private static void verifyDirectProxyListSnapshots(
+            String targetUrl,
+            String dialect,
+            String username,
+            String password,
+            boolean allSettings,
+            boolean httpPlugin,
+            String oauthGrant,
+            boolean oidc)
+            throws Exception {
         boolean oauth = oauthGrant != null;
         boolean userCredential = "authorization_code".equals(oauthGrant) || "token-exchange-user".equals(oauthGrant);
         String jdbcScheme = dialect.equals("h2") ? "jdbc:h2:tcp:" : "jdbc:";
@@ -3458,6 +3514,11 @@ class ApplicationRoutesSnapshotTest {
                     boolean taskEnabled = (flags & 1) != 0;
                     boolean mrtrEnabled = (flags & 2) != 0;
                     var calls = new AtomicInteger();
+                    var observedSecurityHeader = new AtomicReference<String>();
+                    var keyGenerator = java.security.KeyPairGenerator.getInstance("RSA");
+                    keyGenerator.initialize(2048);
+                    var oidcKeys = oidc ? keyGenerator.generateKeyPair() : null;
+                    String issuer = "https://oidc-route.example/issuer";
                     var tokenRequests = new AtomicInteger();
                     var challengeRequests = new AtomicInteger();
                     var rejectNext = new AtomicBoolean();
@@ -3468,6 +3529,25 @@ class ApplicationRoutesSnapshotTest {
                             exchange.sendResponseHeaders(500, -1);
                         }
                     });
+                    if (oidc)
+                        upstream.createContext("/jwks", exchange -> {
+                            try (exchange) {
+                                var key = (java.security.interfaces.RSAPublicKey) oidcKeys.getPublic();
+                                var document = JSON.createObjectNode();
+                                document.putArray("keys")
+                                        .addObject()
+                                        .put("kty", "RSA")
+                                        .put("use", "sig")
+                                        .put("alg", "RS256")
+                                        .put("kid", "route-key")
+                                        .put("n", oidcUnsigned(key.getModulus()))
+                                        .put("e", oidcUnsigned(key.getPublicExponent()));
+                                byte[] body = JSON.writeValueAsBytes(document);
+                                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                                exchange.sendResponseHeaders(200, body.length);
+                                exchange.getResponseBody().write(body);
+                            }
+                        });
                     upstream.createContext("/token", exchange -> {
                         try (exchange) {
                             tokenRequests.incrementAndGet();
@@ -3486,6 +3566,8 @@ class ApplicationRoutesSnapshotTest {
                                 assertThat(exchange.getRequestHeaders().getFirst("Authorization"))
                                         .isEqualTo("Bearer snapshot-token");
                             calls.incrementAndGet();
+                            observedSecurityHeader.set(
+                                    exchange.getRequestHeaders().getFirst("baggage"));
                             var req = JSON.readTree(exchange.getRequestBody());
                             if (rejectNext.compareAndSet(true, false)) {
                                 exchange.getResponseHeaders()
@@ -3526,8 +3608,13 @@ class ApplicationRoutesSnapshotTest {
                                 if (previous != null) previous.close();
                             }) {
                         var baseConfig = config("jdbc:clever-probe:" + proxied, dialect, username, password);
-                        var core = ApplicationComponents.openCore(
-                                lifecycle, oauth ? withResourceMetadata(baseConfig) : baseConfig);
+                        if (oauth) baseConfig = withResourceMetadata(baseConfig);
+                        if (oidc)
+                            baseConfig = oidcRouteConfig(
+                                    baseConfig,
+                                    issuer,
+                                    "http://127.0.0.1:" + upstream.getAddress().getPort() + "/jwks");
+                        var core = ApplicationComponents.openCore(lifecycle, baseConfig);
                         var pool = icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotStoreDomain.verify(
                                         core.stores())
                                 .primary()
@@ -3547,8 +3634,25 @@ class ApplicationRoutesSnapshotTest {
                         });
                         String suffix = UUID.randomUUID().toString();
                         var identity = ApplicationComponents.openIdentity(core, lifecycle);
-                        var user = identity.identities()
-                                .createUser("direct-" + suffix, null, null, "hash", true, List.of());
+                        var user = oidc
+                                ? identity.identities()
+                                        .findOrCreateOidcUser(
+                                                issuer,
+                                                "route-subject",
+                                                "oidc-" + suffix,
+                                                null,
+                                                false,
+                                                "OIDC Route",
+                                                true)
+                                : identity.identities()
+                                        .createUser("direct-" + suffix, null, null, "hash", true, List.of());
+                        if (oidc)
+                            identity.identities()
+                                    .assignRole(
+                                            user.id(),
+                                            "platform_admin",
+                                            icu.funkye.clever.auth.RoleCatalog.Scope.GLOBAL,
+                                            null);
                         long now = Instant.now().getEpochSecond();
                         var token = new ApiTokenRecord(
                                 UUID.randomUUID().toString(),
@@ -3576,7 +3680,7 @@ class ApplicationRoutesSnapshotTest {
                         String humanBearer = identity.jwt().issueApiToken(token);
                         var session = identity.sessions()
                                 .issue(identity.jwt(), user.id(), null, user.version(), now, now + 3600);
-                        String bearer = session.token();
+                        String bearer = oidc ? oidcRouteToken(oidcKeys, issuer) : session.token();
                         String id = suffix;
                         var directGateway = new GatewayRecord(
                                 id,
@@ -3692,7 +3796,8 @@ class ApplicationRoutesSnapshotTest {
                                 return PluginDecision.allow(context.headers()
                                         .put("authorization", "Bearer forged")
                                         .put("mcp-method", "tools/call")
-                                        .put("x-context-forge-gateway-id", "forged"));
+                                        .put("x-context-forge-gateway-id", "forged")
+                                        .put("baggage", "security=active"));
                             }
 
                             @Override
@@ -3794,8 +3899,8 @@ class ApplicationRoutesSnapshotTest {
                                 assertThat(driver.executions.get())
                                         .as("call keeps JDBC path")
                                         .isPositive();
-                            else if (!httpPlugin) assertThat(driver.executions).hasValue(0);
-                            if (oauth && !httpPlugin)
+                            else assertThat(driver.executions).hasValue(0);
+                            if (oauth && flags == 0)
                                 assertThat(driver.borrows)
                                         .as("OAuth call must not borrow JDBC")
                                         .hasValue(0);
@@ -3846,18 +3951,87 @@ class ApplicationRoutesSnapshotTest {
                                             .isEqualTo(subjectRevision);
                                 }
                                 if (httpPlugin) {
+                                    proxy.disconnect();
+                                    try {
+                                        Thread.sleep(5500);
+                                        int pre = preHttpCalls.get();
+                                        int post = postHttpCalls.get();
+                                        driver.executions.set(0);
+                                        driver.borrows.set(0);
+                                        driver.measuring.set(true);
+                                        var duringOutage = post(netty, "/mcp", bearer, "tools/call", id);
+                                        var listingDuringOutage = post(netty, "/mcp", bearer, "tools/list", id);
+                                        driver.measuring.set(false);
+                                        assertThat(JSON.readTree(duringOutage.body())
+                                                        .has("result"))
+                                                .as(duringOutage.body())
+                                                .isTrue();
+                                        assertThat(JSON.readTree(listingDuringOutage.body())
+                                                        .has("result"))
+                                                .as(listingDuringOutage.body())
+                                                .isTrue();
+                                        assertThat(driver.executions).hasValue(0);
+                                        assertThat(driver.borrows).hasValue(0);
+                                        assertThat(preHttpCalls).hasValue(pre + 2);
+                                        assertThat(postHttpCalls).hasValue(post + 2);
+                                        assertThat(observedSecurityHeader).hasValue("security=active");
+                                    } finally {
+                                        driver.measuring.set(false);
+                                        proxy.reconnect();
+                                    }
+                                    long recoveryDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                                    boolean databaseRecovered = false;
+                                    while (System.nanoTime() < recoveryDeadline) {
+                                        try (var c = pool.getConnection()) {
+                                            databaseRecovered = c.isValid(2);
+                                            if (databaseRecovered) break;
+                                        } catch (SQLException unavailable) {
+                                            Thread.sleep(100);
+                                        }
+                                    }
+                                    assertThat(databaseRecovered).isTrue();
+                                    if (oidc) {
+                                        var team = identity.identities()
+                                                .createTeam("OIDC pending " + suffix, null, null, List.of());
+                                        identity.identities()
+                                                .addPendingExternalTeamMember(
+                                                        team.id(),
+                                                        new icu.funkye.clever.auth.PendingExternalMemberSeed(
+                                                                issuer, "route-subject", null, "viewer"));
+                                        int pendingRefresh = driver.refreshCommits.get();
+                                        awaitRefreshes(driver, pendingRefresh + 2);
+                                        long pendingDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                                        boolean observedLegacy = false;
+                                        while (!identity.identities()
+                                                        .listPendingExternalTeamMembers(team.id())
+                                                        .isEmpty()
+                                                && System.nanoTime() < pendingDeadline) {
+                                            driver.executions.set(0);
+                                            driver.measuring.set(true);
+                                            var transition = post(netty, "/mcp", bearer, "tools/list", id);
+                                            driver.measuring.set(false);
+                                            if (driver.executions.get() > 0) observedLegacy = true;
+                                            assertThat(transition.statusCode()).isIn(200, 503);
+                                            Thread.sleep(50);
+                                        }
+                                        assertThat(observedLegacy)
+                                                .as("pending invitation uses durable route")
+                                                .isTrue();
+                                        assertThat(identity.identities().listPendingExternalTeamMembers(team.id()))
+                                                .isEmpty();
+                                        awaitRefreshes(driver, driver.refreshCommits.get() + 2);
+                                    }
                                     var gate = new Gate();
                                     httpPreGate.set(gate);
                                     try (var executor =
                                             java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
                                         var pending =
-                                                executor.submit(() -> post(netty, "/mcp", bearer, "tools/list", id));
+                                                executor.submit(() -> post(netty, "/mcp", bearer, "tools/call", id));
                                         try {
                                             assertThat(gate.reached.await(5, TimeUnit.SECONDS))
                                                     .isTrue();
                                             int refresh = driver.refreshCommits.get();
-                                            assertThat(core.store().deleteGateway(id))
-                                                    .isTrue();
+                                            originalPlugins.pluginRuntimeStore().setGloballyEnabled(false, "test");
                                             awaitRefreshes(driver, refresh + 2);
                                             int beforeRelease = calls.get();
                                             gate.resume.countDown();
@@ -3867,6 +4041,53 @@ class ApplicationRoutesSnapshotTest {
                                             assertThat(calls).hasValue(beforeRelease);
                                         } finally {
                                             gate.resume.countDown();
+                                        }
+                                    }
+                                    int refresh = driver.refreshCommits.get();
+                                    originalPlugins.pluginRuntimeStore().setGloballyEnabled(true, "test");
+                                    awaitRefreshes(driver, refresh + 2);
+                                    var postGate = new Gate();
+                                    httpPostGate.set(postGate);
+                                    int beforePostDispatch = calls.get();
+                                    try (var executor =
+                                            java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                                        var pending =
+                                                executor.submit(() -> post(netty, "/mcp", bearer, "tools/call", id));
+                                        try {
+                                            assertThat(postGate.reached.await(5, TimeUnit.SECONDS))
+                                                    .isTrue();
+                                            assertThat(calls)
+                                                    .as("Tool discovery and call were dispatched")
+                                                    .hasValue(beforePostDispatch + 2);
+                                            refresh = driver.refreshCommits.get();
+                                            assertThat(core.store().deleteGateway(id))
+                                                    .isTrue();
+                                            awaitRefreshes(driver, refresh + 2);
+                                            int beforeRelease = calls.get();
+                                            postGate.resume.countDown();
+                                            var response = pending.get(5, TimeUnit.SECONDS);
+                                            var body = JSON.readTree(response.body());
+                                            assertThat(response.statusCode()).isEqualTo(200);
+                                            assertThat(body.path("id").asInt()).isEqualTo(1);
+                                            assertThat(body.path("error")
+                                                            .path("code")
+                                                            .asInt())
+                                                    .isEqualTo(-32003);
+                                            assertThat(body.path("error")
+                                                            .path("data")
+                                                            .path("retryable")
+                                                            .asBoolean(true))
+                                                    .isFalse();
+                                            assertThat(body.path("error")
+                                                            .path("data")
+                                                            .path("outcome")
+                                                            .asText())
+                                                    .isEqualTo("unknown");
+                                            assertThat(response.headers().firstValue("x-should-retry"))
+                                                    .contains("false");
+                                            assertThat(calls).hasValue(beforeRelease);
+                                        } finally {
+                                            postGate.resume.countDown();
                                         }
                                     }
                                     continue;

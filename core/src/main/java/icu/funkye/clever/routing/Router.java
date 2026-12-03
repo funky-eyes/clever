@@ -27,15 +27,22 @@ public final class Router {
         LOCAL_LEGACY,
         LOCAL_AUTH_REJECTED,
         LLM,
+        DIRECT_TOOL_CALL,
+        DIRECT_LEGACY,
         OTHER
     }
 
     public record McpHttpSelection(
             McpHttpSnapshot snapshot,
             McpMessageKind classification,
-            java.util.concurrent.atomic.AtomicBoolean actionStarted) {
+            java.util.concurrent.atomic.AtomicBoolean actionStarted,
+            java.util.concurrent.atomic.AtomicReference<String> mcpRequestId) {
         public McpHttpSelection(McpHttpSnapshot snapshot, McpMessageKind classification) {
-            this(snapshot, classification, new java.util.concurrent.atomic.AtomicBoolean());
+            this(
+                    snapshot,
+                    classification,
+                    new java.util.concurrent.atomic.AtomicBoolean(),
+                    new java.util.concurrent.atomic.AtomicReference<>());
         }
     }
 
@@ -168,10 +175,12 @@ public final class Router {
             });
         } catch (SnapshotUnavailableException unavailable) {
             if (rejected != null) return rejected;
-            return selection.classification() == McpMessageKind.LLM
-                            && selection.actionStarted().get()
-                    ? llmOutcomeUnknown()
-                    : mcpSnapshotUnavailable();
+            if (selection.classification() == McpMessageKind.LLM
+                    && selection.actionStarted().get()) return llmOutcomeUnknown();
+            if (selection.classification() == McpMessageKind.DIRECT_TOOL_CALL
+                    && selection.actionStarted().get())
+                return mcpToolOutcomeUnknown(selection.mcpRequestId().get());
+            return mcpSnapshotUnavailable();
         }
     }
 
@@ -199,6 +208,25 @@ public final class Router {
     public static void markLlmHandlerStarted() {
         if (MCP_HTTP_SELECTION.isBound() && MCP_HTTP_SELECTION.get().classification() == McpMessageKind.LLM)
             MCP_HTTP_SELECTION.get().actionStarted().set(true);
+    }
+
+    /** Called only after the MCP parser has validated the complete request and its required ID. */
+    public static void markDirectToolCallStarted(tools.jackson.databind.JsonNode id) {
+        if (MCP_HTTP_SELECTION.isBound()
+                && MCP_HTTP_SELECTION.get().classification() == McpMessageKind.DIRECT_TOOL_CALL
+                && id != null) {
+            MCP_HTTP_SELECTION.get().mcpRequestId().set(id.toString());
+            MCP_HTTP_SELECTION.get().actionStarted().set(true);
+        }
+    }
+
+    private static GatewayResponse mcpToolOutcomeUnknown(String id) {
+        return GatewayResponse.json(
+                        200,
+                        "{\"jsonrpc\":\"2.0\",\"id\":" + id
+                                + ",\"error\":{\"code\":-32003,\"message\":\"Authorization changed during Tool execution; do not retry automatically\","
+                                + "\"data\":{\"outcome\":\"unknown\",\"retryable\":false}}}")
+                .withHeaders(Map.of("x-should-retry", "false"));
     }
 
     public static GatewayResponse llmOutcomeUnknown() {

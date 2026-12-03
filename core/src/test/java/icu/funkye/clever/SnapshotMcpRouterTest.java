@@ -245,6 +245,28 @@ class SnapshotMcpRouterTest {
     }
 
     @Test
+    void legacyHttpSelectionPinsBusinessRouteEvenIfSnapshotBecomesEligible() throws Exception {
+        var jwt = new LocalJwtService(Optional.of("01234567890123456789012345678901"));
+        var business = new SnapshotMcpRouter(
+                request -> GatewayResponse.empty(204),
+                request -> GatewayResponse.empty(205),
+                jwt,
+                false,
+                Optional.empty(),
+                () -> true,
+                false,
+                request -> true);
+        var http = new icu.funkye.clever.routing.Router();
+        http.configureMcpHttpSnapshot((incoming, rejected) -> new icu.funkye.clever.routing.Router.McpHttpSelection(
+                null, icu.funkye.clever.routing.Router.McpMessageKind.DIRECT_LEGACY));
+        var request = request("tools/call", null, true);
+        assertThat(business.handle(request).status()).isEqualTo(204);
+        assertThat(http.withMcpHttpSnapshot(request, null, () -> business.handle(request))
+                        .status())
+                .isEqualTo(205);
+    }
+
+    @Test
     void directProxyUsesSnapshotOnlyWhenEligibleAndFailsClosedWhenStale() throws Exception {
         var jwt = new LocalJwtService(Optional.of("01234567890123456789012345678901"));
         var eligible = new SnapshotMcpRouter(

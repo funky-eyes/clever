@@ -273,6 +273,10 @@ final class SnapshotMcpRouter implements GatewayHandler {
         // A legacy HTTP hook selection cannot switch to a snapshot after the hook runs.
         if (icu.funkye.clever.routing.Router.mcpMessageKind()
                 == icu.funkye.clever.routing.Router.McpMessageKind.LOCAL_LEGACY) return legacy.handle(request);
+        // An ineligible HTTP plugin selection must pin the established business route as well;
+        // otherwise a later snapshot refresh can mix legacy HTTP hooks with snapshot dispatch.
+        if (icu.funkye.clever.routing.Router.mcpMessageKind()
+                == icu.funkye.clever.routing.Router.McpMessageKind.DIRECT_LEGACY) return legacy.handle(request);
         if (promptAccess != null && mayBeExtensionNotification(request) && isExtensionNotification(request)) {
             if (!request.headerValues(GatewayDirectProxySelector.HEADER).isEmpty()) return legacyOrUnavailable(request);
             boolean eligible;

@@ -207,6 +207,8 @@ public final class McpGatewayHandler implements GatewayHandler {
         }
 
         String method = envelope.method();
+        if ("tools/call".equals(method) && !envelope.notification())
+            icu.funkye.clever.routing.Router.markDirectToolCallStarted(envelope.id());
         if (initialView != null && initialView.snapshot().pluginPolicy() == null && plugins.hasInstalledPlugins()) {
             return observed(method, "internal_error", started, snapshotUnavailable());
         }
