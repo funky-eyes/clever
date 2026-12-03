@@ -1,5 +1,6 @@
 package icu.funkye.clever.llm;
 
+import icu.funkye.clever.config.RuntimeSettings;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -19,14 +20,16 @@ import java.util.concurrent.Delayed;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
-/** Bounded process-local delivery with parallel consumers and per-key ordering. */
+/** Bounded process-local delivery with parallel consumers and per-key ordering.
+ * Writes are discarded when the queue is full or their configured retry budget is exhausted.
+ */
 public final class LlmUsageWriteQueue implements AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(LlmUsageWriteQueue.class);
-    private static final int CAPACITY = 8192;
+    private static final int DEFAULT_CAPACITY = 10_000;
     private static final int CONSUMERS = 4;
     private static final Duration SHUTDOWN_TIMEOUT = Duration.ofSeconds(10);
-    private static final long MIN_RETRY_MS = 100;
-    private static final long MAX_RETRY_MS = 2000;
+    private static final int DEFAULT_MAX_RETRIES = 3;
+    private static final int DEFAULT_RETRY_INTERVAL_MS = 1000;
     private static final Object DEFAULT_GROUP = new Object();
 
     @FunctionalInterface
@@ -37,7 +40,7 @@ public final class LlmUsageWriteQueue implements AutoCloseable {
     private static final class Group {
         final Object key;
         final ArrayDeque<Write> writes = new ArrayDeque<>();
-        long retryMillis = MIN_RETRY_MS;
+        int retries;
 
         Group(Object key) {
             this.key = key;
@@ -58,6 +61,7 @@ public final class LlmUsageWriteQueue implements AutoCloseable {
 
     private final int capacity;
     private final Duration shutdownTimeout;
+    private final RetrySettings retrySettings;
     private final PlatformRuntimeMetrics metrics;
     private final Semaphore slots;
     private final Map<Object, Group> groups = new HashMap<>();
@@ -67,18 +71,56 @@ public final class LlmUsageWriteQueue implements AutoCloseable {
     private final Thread[] workers;
     private final Thread retryWorker;
     private volatile boolean accepting = true;
-    private volatile long storageRetryNanos;
-    private long storageRetryMillis = MIN_RETRY_MS;
     private long dropped;
 
     public LlmUsageWriteQueue(PlatformRuntimeMetrics metrics) {
-        this(metrics, CAPACITY, SHUTDOWN_TIMEOUT);
+        this(
+                metrics,
+                capacityFrom(RuntimeSettings.getenv()),
+                SHUTDOWN_TIMEOUT,
+                RetrySettings.from(RuntimeSettings.getenv()));
+    }
+
+    static int capacityFrom(Map<String, String> settings) {
+        int value = RetrySettings.integer(settings, "CLEVER_LLM_USAGE_WRITE_QUEUE_CAPACITY", DEFAULT_CAPACITY);
+        if (value <= 0) throw new IllegalArgumentException("CLEVER_LLM_USAGE_WRITE_QUEUE_CAPACITY must be positive");
+        return value;
     }
 
     LlmUsageWriteQueue(PlatformRuntimeMetrics metrics, int capacity, Duration shutdownTimeout) {
+        this(metrics, capacity, shutdownTimeout, new RetrySettings(DEFAULT_MAX_RETRIES, DEFAULT_RETRY_INTERVAL_MS));
+    }
+
+    record RetrySettings(int maxRetries, int intervalMillis) {
+        RetrySettings {
+            if (maxRetries < 0 || intervalMillis <= 0)
+                throw new IllegalArgumentException(
+                        "usage retry count must be nonnegative and interval must be positive");
+        }
+
+        static RetrySettings from(Map<String, String> settings) {
+            return new RetrySettings(
+                    integer(settings, "CLEVER_LLM_USAGE_WRITE_MAX_RETRIES", DEFAULT_MAX_RETRIES),
+                    integer(settings, "CLEVER_LLM_USAGE_WRITE_RETRY_INTERVAL_MS", DEFAULT_RETRY_INTERVAL_MS));
+        }
+
+        private static int integer(Map<String, String> settings, String key, int fallback) {
+            String value = settings.get(key);
+            if (value == null || value.isBlank()) return fallback;
+            try {
+                return Integer.parseInt(value.trim());
+            } catch (NumberFormatException invalid) {
+                throw new IllegalArgumentException(key + " must be an integer", invalid);
+            }
+        }
+    }
+
+    LlmUsageWriteQueue(
+            PlatformRuntimeMetrics metrics, int capacity, Duration shutdownTimeout, RetrySettings retrySettings) {
         if (capacity <= 0) throw new IllegalArgumentException("capacity must be positive");
         this.capacity = capacity;
         this.shutdownTimeout = Objects.requireNonNull(shutdownTimeout);
+        this.retrySettings = Objects.requireNonNull(retrySettings);
         this.metrics = Objects.requireNonNull(metrics);
         this.slots = new Semaphore(capacity);
         this.ready = new ArrayBlockingQueue<>(capacity);
@@ -133,12 +175,6 @@ public final class LlmUsageWriteQueue implements AutoCloseable {
             while (accepting || queued() != 0) {
                 var group = ready.poll(100, TimeUnit.MILLISECONDS);
                 if (group == null) continue;
-                long now = System.nanoTime();
-                long globalDeadline = storageRetryNanos;
-                if (globalDeadline != 0 && globalDeadline - now > 0) {
-                    delayed.add(new DelayedGroup(group, globalDeadline));
-                    continue;
-                }
                 Write write;
                 synchronized (this) {
                     write = group.writes.peekFirst();
@@ -151,25 +187,16 @@ public final class LlmUsageWriteQueue implements AutoCloseable {
                 }
                 var kind = classify(failure);
                 synchronized (this) {
-                    if (kind == FailureKind.RETRY || kind == FailureKind.STORAGE) {
-                        if (group.retryMillis == MIN_RETRY_MS)
-                            LOG.warn("LLM usage write is queued while storage is unavailable");
-                        long next = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(group.retryMillis);
-                        group.retryMillis = Math.min(MAX_RETRY_MS, group.retryMillis * 2);
-                        if (kind == FailureKind.STORAGE) {
-                            storageRetryNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(storageRetryMillis);
-                            storageRetryMillis = Math.min(MAX_RETRY_MS, storageRetryMillis * 2);
-                        }
+                    if (kind == FailureKind.RETRY && group.retries < retrySettings.maxRetries()) {
+                        // The initial write is not a retry; each event gets its own bounded budget.
+                        group.retries++;
+                        long next = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(retrySettings.intervalMillis());
                         delayed.add(new DelayedGroup(group, next));
                     } else {
-                        if (kind == FailureKind.DISCARD) drop();
+                        if (kind != FailureKind.SUCCESS) drop();
                         group.writes.removeFirst();
                         slots.release();
-                        group.retryMillis = MIN_RETRY_MS;
-                        if (kind == FailureKind.SUCCESS) {
-                            storageRetryNanos = 0;
-                            storageRetryMillis = MIN_RETRY_MS;
-                        }
+                        group.retries = 0;
                         if (group.writes.isEmpty()) groups.remove(group.key);
                         else ready.add(group);
                     }
@@ -194,7 +221,6 @@ public final class LlmUsageWriteQueue implements AutoCloseable {
     private enum FailureKind {
         SUCCESS,
         RETRY,
-        STORAGE,
         DISCARD
     }
 
@@ -216,7 +242,7 @@ public final class LlmUsageWriteQueue implements AutoCloseable {
                         || sql instanceof java.sql.SQLInvalidAuthorizationSpecException
                         || state != null && (state.startsWith("08") || state.startsWith("28"))
                         || sql.getErrorCode() == 1044
-                        || sql.getErrorCode() == 1045) return FailureKind.STORAGE;
+                        || sql.getErrorCode() == 1045) return FailureKind.RETRY;
                 if (sql instanceof java.sql.SQLDataException
                         || sql instanceof java.sql.SQLIntegrityConstraintViolationException
                         || state != null && (state.startsWith("22") || state.startsWith("23"))) recordFailure = true;

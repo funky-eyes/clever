@@ -14,6 +14,7 @@ import java.sql.SQLTransientConnectionException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -21,8 +22,76 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class LlmUsageWriteQueueTest {
+    @Test
+    void retrySettingsDefaultAndValidateOperatorValues() {
+        assertThat(LlmUsageWriteQueue.capacityFrom(Map.of())).isEqualTo(10_000);
+        assertThat(LlmUsageWriteQueue.capacityFrom(Map.of("CLEVER_LLM_USAGE_WRITE_QUEUE_CAPACITY", "7")))
+                .isEqualTo(7);
+        assertThatThrownBy(() -> LlmUsageWriteQueue.capacityFrom(Map.of("CLEVER_LLM_USAGE_WRITE_QUEUE_CAPACITY", "0")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(LlmUsageWriteQueue.RetrySettings.from(Map.of()))
+                .isEqualTo(new LlmUsageWriteQueue.RetrySettings(3, 1000));
+        assertThat(LlmUsageWriteQueue.RetrySettings.from(Map.of(
+                        "CLEVER_LLM_USAGE_WRITE_MAX_RETRIES", "0",
+                        "CLEVER_LLM_USAGE_WRITE_RETRY_INTERVAL_MS", "25")))
+                .isEqualTo(new LlmUsageWriteQueue.RetrySettings(0, 25));
+        assertThatThrownBy(
+                        () -> LlmUsageWriteQueue.RetrySettings.from(Map.of("CLEVER_LLM_USAGE_WRITE_MAX_RETRIES", "-1")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() ->
+                        LlmUsageWriteQueue.RetrySettings.from(Map.of("CLEVER_LLM_USAGE_WRITE_RETRY_INTERVAL_MS", "0")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() ->
+                        LlmUsageWriteQueue.RetrySettings.from(Map.of("CLEVER_LLM_USAGE_WRITE_MAX_RETRIES", "invalid")))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void exhaustsRetriesAndDropsOnlyTheFailedWriteBeforeContinuingTheGroup() throws Exception {
+        var attempts = new CopyOnWriteArrayList<Long>();
+        var next = new CountDownLatch(1);
+        var metrics = new PlatformRuntimeMetrics();
+        try (var queue = new LlmUsageWriteQueue(
+                metrics, 2, Duration.ofSeconds(3), new LlmUsageWriteQueue.RetrySettings(3, 40))) {
+            assertThat(queue.submit(() -> {
+                        attempts.add(System.nanoTime());
+                        throw new SQLTransientConnectionException("offline");
+                    }))
+                    .isTrue();
+            assertThat(queue.submit(next::countDown)).isTrue();
+            assertThat(next.await(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(attempts).hasSize(4);
+            for (int i = 1; i < attempts.size(); i++) {
+                assertThat(TimeUnit.NANOSECONDS.toMillis(attempts.get(i) - attempts.get(i - 1)))
+                        .isGreaterThanOrEqualTo(35);
+            }
+            assertThat(metrics.prometheus()).contains("clever_llm_usage_write_failures_total 1");
+        }
+    }
+
+    @Test
+    void zeroRetriesDiscardsOnFirstFailure() throws Exception {
+        var attempts = new AtomicInteger();
+        var next = new CountDownLatch(1);
+        try (var queue = new LlmUsageWriteQueue(
+                PlatformRuntimeMetrics.disabled(),
+                2,
+                Duration.ofSeconds(2),
+                new LlmUsageWriteQueue.RetrySettings(0, 1000))) {
+            assertThat(queue.submit(() -> {
+                        attempts.incrementAndGet();
+                        throw new SQLException("offline", "08001");
+                    }))
+                    .isTrue();
+            assertThat(queue.submit(next::countDown)).isTrue();
+            assertThat(next.await(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(attempts).hasValue(1);
+        }
+    }
+
     @Test
     void terminationRunsShutdownHookAndDrainsQueuedWrites(@TempDir Path directory) throws Exception {
         var result = directory.resolve("drained.txt");
@@ -301,7 +370,8 @@ class LlmUsageWriteQueueTest {
     void preservesQueuedEventsWhenFull() throws Exception {
         var release = new CountDownLatch(1);
         var entered = new CountDownLatch(1);
-        var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled(), 1, Duration.ofSeconds(2));
+        var metrics = new PlatformRuntimeMetrics();
+        var queue = new LlmUsageWriteQueue(metrics, 1, Duration.ofSeconds(2));
         assertThat(queue.submit(() -> {
                     entered.countDown();
                     try {
@@ -313,6 +383,7 @@ class LlmUsageWriteQueueTest {
                 .isTrue();
         assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
         assertThat(queue.submit(() -> {})).isFalse();
+        assertThat(metrics.prometheus()).contains("clever_llm_usage_write_failures_total 1");
         release.countDown();
         queue.close();
     }

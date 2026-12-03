@@ -596,6 +596,7 @@ class LlmUsageContractTest {
                 UUID.randomUUID().toString(), team, "chat", "provider-a", "vendor-model", true, 1);
         var callerThread = Thread.currentThread();
         var callerBorrows = new AtomicInteger();
+        var connectionAttempts = new AtomicInteger();
         var failed = new CountDownLatch(1);
         var observed = new AtomicReference<SQLException>();
         var invalidPassword = "invalid-" + UUID.randomUUID();
@@ -605,6 +606,7 @@ class LlmUsageContractTest {
                     @Override
                     public java.sql.Connection getConnection() throws SQLException {
                         if (Thread.currentThread() == callerThread) callerBorrows.incrementAndGet();
+                        connectionAttempts.incrementAndGet();
                         try {
                             return DriverManager.getConnection(url, user, invalid ? invalidPassword : password);
                         } catch (SQLException failure) {
@@ -651,6 +653,37 @@ class LlmUsageContractTest {
                 assertThat(aggregate.input()).isEqualByComparingTo("16");
                 assertThat(callerBorrows.get()).isZero();
             }
+            // Real PostgreSQL/MySQL authentication failure exhausts the per-message budget;
+            // later recovery cannot resurrect a discarded write.
+            switching.invalid = true;
+            connectionAttempts.set(0);
+            var discarded = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+            var next = new CountDownLatch(1);
+            var failureMetrics = new PlatformRuntimeMetrics();
+            try (var limited = new LlmUsageWriteQueue(
+                    failureMetrics, 2, java.time.Duration.ofSeconds(5), new LlmUsageWriteQueue.RetrySettings(3, 50))) {
+                assertThat(limited.submit(() -> durable.recordDeferred(
+                                discarded,
+                                "caller",
+                                model,
+                                false,
+                                System.currentTimeMillis(),
+                                61_000,
+                                false,
+                                null,
+                                null,
+                                null)))
+                        .isTrue();
+                assertThat(limited.submit(next::countDown)).isTrue();
+                assertThat(next.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(connectionAttempts).hasValue(4);
+                assertThat(failureMetrics.prometheus()).contains("clever_llm_usage_write_failures_total 1");
+            }
+            switching.invalid = false;
+            assertThat(new JdbcLlmUsageStore(readerDb)
+                            .aggregate(team, "caller", model.id())
+                            .attempts())
+                    .isEqualTo(2);
         }
     }
 
