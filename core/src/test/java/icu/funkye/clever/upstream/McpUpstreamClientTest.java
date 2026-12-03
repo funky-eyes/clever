@@ -38,6 +38,25 @@ class McpUpstreamClientTest {
             JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
+    void closeOnlyClosesInternallyOwnedOAuthProvider() throws Exception {
+        var config = icu.funkye.clever.config.CleverConfig.fromSystem();
+        var field = McpUpstreamClient.class.getDeclaredField("oauthTokenProvider");
+        field.setAccessible(true);
+        var ownedClient = new McpUpstreamClient(config, (icu.funkye.clever.oauth.GatewayOAuthStore) null);
+        var owned = (GatewayOAuthTokenProvider) field.get(ownedClient);
+        ownedClient.close();
+        assertThatThrownBy(() -> owned.accessToken(null)).hasMessageContaining("shutting down");
+        var shared = new GatewayOAuthTokenProvider(config, null);
+        try {
+            var client = new McpUpstreamClient(config, shared);
+            client.close();
+            assertThatThrownBy(() -> shared.accessToken(null)).isInstanceOf(NullPointerException.class);
+        } finally {
+            shared.close();
+        }
+    }
+
+    @Test
     void preparedFederatedToolCallOwnsAnIsolatedSingleUseSnapshot() throws Exception {
         AtomicInteger calls = new AtomicInteger();
         AtomicReference<tools.jackson.databind.JsonNode> received = new AtomicReference<>();

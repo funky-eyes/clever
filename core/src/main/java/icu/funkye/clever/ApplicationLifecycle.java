@@ -28,6 +28,7 @@ final class ApplicationLifecycle implements AutoCloseable {
         DIRECT_PROXY_CLEANUP,
         LOCAL_TOOLS,
         MCP_UPSTREAM,
+        OAUTH_PROVIDER,
         GOVERNANCE_CACHE,
         PLUGINS,
         TOOL_CIRCUIT_CACHE,

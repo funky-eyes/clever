@@ -76,6 +76,7 @@ public final class McpUpstreamClient implements AutoCloseable {
     private final String warmupEndpoint;
     private final UpstreamTargetPolicy targetPolicy;
     private final GatewayOAuthTokenProvider oauthTokenProvider;
+    private boolean ownsOAuthTokenProvider;
     private final PerUserCredentialProvider perUserCredentialProvider;
     private final IdentityPropagationSettings identityPropagation;
     private final IdentityPropagationSigner identitySigner;
@@ -90,6 +91,7 @@ public final class McpUpstreamClient implements AutoCloseable {
 
     public McpUpstreamClient(CleverConfig config, GatewayOAuthStore oauthStore) {
         this(config, new GatewayOAuthTokenProvider(config, oauthStore));
+        ownsOAuthTokenProvider = true;
     }
 
     public McpUpstreamClient(CleverConfig config, GatewayOAuthTokenProvider oauthTokenProvider) {
@@ -327,7 +329,11 @@ public final class McpUpstreamClient implements AutoCloseable {
 
     @Override
     public void close() {
-        if (transport != null) transport.close();
+        try {
+            if (transport != null) transport.close();
+        } finally {
+            if (ownsOAuthTokenProvider) oauthTokenProvider.close();
+        }
     }
 
     /** Single-response byte budget used by higher-level bounded aggregation. */

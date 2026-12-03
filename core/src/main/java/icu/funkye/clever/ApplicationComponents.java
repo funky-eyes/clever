@@ -305,8 +305,9 @@ final class ApplicationComponents {
                 stores.find(GatewayOAuthStore.class).orElse(null);
         OAuthRuntimeMetrics oauthMetrics = new OAuthRuntimeMetrics();
         var apacheHttp = core.apacheHttp();
-        GatewayOAuthTokenProvider gatewayOAuth =
-                new GatewayOAuthTokenProvider(config, gatewayOAuthStore, oauthMetrics, apacheHttp);
+        GatewayOAuthTokenProvider gatewayOAuth = lifecycle.own(
+                ApplicationLifecycle.Resource.OAUTH_PROVIDER,
+                new GatewayOAuthTokenProvider(config, gatewayOAuthStore, oauthMetrics, apacheHttp));
         GatewayOAuthExchangeCleanupService gatewayOAuthExchangeCleanup =
                 lifecycle.own(OAUTH_EXCHANGE_CLEANUP, new GatewayOAuthExchangeCleanupService(gatewayOAuthStore));
         GatewayGovernanceStore gatewayGovernanceStore =

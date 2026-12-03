@@ -18,6 +18,7 @@ class ApplicationLifecycleTest {
         RuntimeException second = new RuntimeException("outbox");
         lifecycle.own(STORAGE, () -> closed.add("storage"));
         lifecycle.own(APACHE_HTTP, () -> closed.add("apache-http"));
+        lifecycle.own(OAUTH_PROVIDER, () -> closed.add("oauth-provider"));
         lifecycle.own(TELEMETRY, () -> closed.add("telemetry"));
         lifecycle.own(LLM_HTTP, () -> closed.add("llm-http"));
         lifecycle.own(LLM_BUDGET_NOTIFIER, () -> closed.add("budget-notifier"));
@@ -44,6 +45,7 @@ class ApplicationLifecycleTest {
                         "llm-realtime",
                         "snapshot",
                         "outbox",
+                        "oauth-provider",
                         "budget-notifier",
                         "llm-http",
                         "telemetry",
@@ -51,7 +53,7 @@ class ApplicationLifecycleTest {
                         "storage"),
                 closed);
         lifecycle.close();
-        assertEquals(11, closed.size());
+        assertEquals(12, closed.size());
     }
 
     @Test

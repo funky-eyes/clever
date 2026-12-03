@@ -1732,6 +1732,239 @@ class GatewayOAuthTokenProviderTest {
     }
 
     @Test
+    void closingProviderStopsMaintenanceAndRejectsHeldCredential() throws Exception {
+        var tokenRequests = new AtomicInteger();
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        server.createContext("/token", exchange -> {
+            tokenRequests.incrementAndGet();
+            entered.countDown();
+            try {
+                release.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                json(exchange, 200, "{\"access_token\":\"new\",\"expires_in\":3600}");
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                exchange.close();
+            }
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+        var gateway = gateway("http://localhost:" + port + "/mcp", authorizationCodeConfig(port));
+        var store = new InMemoryOAuthStore();
+        long now = Instant.now().getEpochSecond();
+        store.saveToken(bound(
+                gateway,
+                new GatewayOAuthToken("g1", "user-1", "old", "refresh", "Bearer", now + 120, List.of(), now, now)));
+        var policy = new UpstreamTargetPolicy(Set.of("localhost"), false);
+        var provider = new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(),
+                Duration.ofSeconds(5),
+                64 * 1024,
+                0,
+                policy,
+                store,
+                Duration.ofSeconds(300),
+                Duration.ofSeconds(180));
+        var principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        try {
+            GatewayOAuthTokenProvider.ResolvedAccessToken held;
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+            while (true) {
+                try {
+                    held = provider.resolveDataPlaneAccessToken(gateway, principal, null, () -> {});
+                    break;
+                } catch (McpServiceException pending) {
+                    assertThat(System.nanoTime()).isLessThan(deadline);
+                    Thread.sleep(10);
+                }
+            }
+            try (var credential = held) {
+                assertThat(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                        .isTrue();
+                long started = System.nanoTime();
+                provider.close();
+                assertThat(System.nanoTime() - started).isLessThan(java.util.concurrent.TimeUnit.SECONDS.toNanos(4));
+                assertThatThrownBy(credential::check)
+                        .isInstanceOf(McpServiceException.class)
+                        .hasMessageContaining("shutting down");
+                provider.maintain();
+                assertThatThrownBy(() -> provider.resolveDataPlaneAccessToken(gateway, principal, null, () -> {}))
+                        .isInstanceOf(McpServiceException.class)
+                        .hasMessageContaining("shutting down");
+                assertThat(tokenRequests).hasValue(1);
+            }
+        } finally {
+            release.countDown();
+            provider.close();
+        }
+    }
+
+    @Test
+    void closingWhileLeaseClaimIgnoresInterruptIsBoundedAndDoesNotDispatch() throws Exception {
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var settled = new java.util.concurrent.CountDownLatch(1);
+        var requests = new AtomicInteger();
+        server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        server.createContext("/token", exchange -> {
+            requests.incrementAndGet();
+            json(exchange, 200, "{}");
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+        var gateway = gateway("http://localhost:" + port + "/mcp", authorizationCodeConfig(port));
+        var durable = new InMemoryOAuthStore();
+        long now = Instant.now().getEpochSecond();
+        durable.saveToken(bound(
+                gateway,
+                new GatewayOAuthToken("g1", "user-1", "old", "refresh", "Bearer", now + 120, List.of(), now, now)));
+        GatewayOAuthStore store = (GatewayOAuthStore) java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {GatewayOAuthStore.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("tryAcquireRefreshLease")) {
+                        entered.countDown();
+                        while (true) {
+                            try {
+                                release.await();
+                                break;
+                            } catch (InterruptedException ignored) {
+                            }
+                        }
+                    }
+                    try {
+                        return method.invoke(durable, args);
+                    } catch (java.lang.reflect.InvocationTargetException failure) {
+                        throw failure.getCause();
+                    } finally {
+                        if (method.getName().equals("tryAcquireRefreshLease")) settled.countDown();
+                    }
+                });
+        var policy = new UpstreamTargetPolicy(Set.of("localhost"), false);
+        var provider = new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(),
+                Duration.ofSeconds(5),
+                64 * 1024,
+                0,
+                policy,
+                store,
+                Duration.ofSeconds(300),
+                Duration.ofSeconds(180));
+        var principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        try {
+            GatewayOAuthTokenProvider.ResolvedAccessToken held;
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+            while (true) {
+                try {
+                    held = provider.resolveDataPlaneAccessToken(gateway, principal, null, () -> {});
+                    break;
+                } catch (McpServiceException pending) {
+                    assertThat(System.nanoTime()).isLessThan(deadline);
+                    Thread.sleep(10);
+                }
+            }
+            try (var credential = held) {
+                assertThat(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                        .isTrue();
+                long started = System.nanoTime();
+                provider.close();
+                assertThat(System.nanoTime() - started).isLessThan(java.util.concurrent.TimeUnit.SECONDS.toNanos(4));
+                assertThatThrownBy(credential::check).hasMessageContaining("shutting down");
+                release.countDown();
+                assertThat(settled.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                        .isTrue();
+                assertThat(durable.refreshLeaseActive("g1", "user-1", now)).isTrue();
+                assertThat(durable.refreshLeaseActive("g1", "user-1", now + 61)).isFalse();
+                assertThat(requests).hasValue(0);
+            }
+        } finally {
+            release.countDown();
+            provider.close();
+        }
+    }
+
+    @Test
+    void closingWithBlockedCredentialLoadRejectsFurtherUse() throws Exception {
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var settled = new java.util.concurrent.CountDownLatch(1);
+        var gateway = gateway("http://localhost:12345/mcp", authorizationCodeConfig(12345));
+        var durable = new InMemoryOAuthStore();
+        long now = Instant.now().getEpochSecond();
+        durable.saveToken(bound(
+                gateway,
+                new GatewayOAuthToken("g1", "user-1", "old", null, "Bearer", now + 3600, List.of(), now, now)));
+        GatewayOAuthStore store = (GatewayOAuthStore) java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {GatewayOAuthStore.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("findToken")) {
+                        entered.countDown();
+                        while (true) {
+                            try {
+                                release.await();
+                                break;
+                            } catch (InterruptedException ignored) {
+                            }
+                        }
+                    }
+                    try {
+                        return method.invoke(durable, args);
+                    } catch (java.lang.reflect.InvocationTargetException failure) {
+                        throw failure.getCause();
+                    } finally {
+                        if (method.getName().equals("findToken")) settled.countDown();
+                    }
+                });
+        var provider = provider(1024 * 1024, 0, store);
+        var principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        try {
+            assertThatThrownBy(() -> provider.resolveDataPlaneAccessToken(gateway, principal, null, () -> {}))
+                    .isInstanceOf(McpServiceException.class);
+            assertThat(entered.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            long started = System.nanoTime();
+            provider.close();
+            assertThat(System.nanoTime() - started).isLessThan(java.util.concurrent.TimeUnit.SECONDS.toNanos(4));
+            release.countDown();
+            assertThat(settled.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            assertThatThrownBy(() -> provider.resolveDataPlaneAccessToken(gateway, principal, null, () -> {}))
+                    .hasMessageContaining("shutting down");
+        } finally {
+            release.countDown();
+            provider.close();
+        }
+    }
+
+    @Test
+    void closingProviderInvalidatesClientCredentialsAndTokenExchange() throws Exception {
+        var requests = new AtomicInteger();
+        server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        server.createContext("/token", exchange -> {
+            requests.incrementAndGet();
+            json(exchange, 200, "{\"access_token\":\"fresh\",\"expires_in\":3600}");
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+        var provider = provider(1024 * 1024, 0);
+        var user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        var client = gateway("http://localhost:" + port + "/mcp", oauth("http://localhost:" + port + "/token"));
+        var exchange = gateway("http://localhost:" + port + "/mcp", tokenExchangeConfig(port));
+        try (var first = provider.resolveAccessToken(client, user, null, () -> {});
+                var second =
+                        provider.resolveAccessToken(exchange, user, "Bearer " + jwt("user-1", "signature"), () -> {})) {
+            assertThat(requests).hasValue(2);
+            provider.close();
+            assertThatThrownBy(first::check).hasMessageContaining("shutting down");
+            assertThatThrownBy(second::check).hasMessageContaining("shutting down");
+            assertThatThrownBy(() -> provider.resolveAccessToken(client, user, null, () -> {}))
+                    .hasMessageContaining("shutting down");
+            assertThatThrownBy(() -> provider.resolveAccessToken(
+                            exchange, user, "Bearer " + jwt("user-1", "signature"), () -> {}))
+                    .hasMessageContaining("shutting down");
+            assertThat(requests).hasValue(2);
+        } finally {
+            provider.close();
+        }
+    }
+
+    @Test
     void unauthorizedWithoutStorageRevisionDoesNotAutomaticallyRefresh() throws Exception {
         var gateway = gateway("http://localhost:12345/mcp", authorizationCodeConfig(12345));
         var store = new InMemoryOAuthStore();

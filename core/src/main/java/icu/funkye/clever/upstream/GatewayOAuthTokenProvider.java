@@ -29,7 +29,7 @@ import java.util.Optional;
 import java.util.Set;
 
 /** Runtime OAuth acquisition, Authorization Code lifecycle, and RFC 8693 token exchange for Gateway upstream authentication. */
-public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Periodic {
+public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Periodic, AutoCloseable {
     private static final ObjectMapper JSON =
             JsonMapper.builderWithJackson2Defaults().build();
     private static final int MAX_TOKEN_CHARS = 64 * 1024;
@@ -58,6 +58,10 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
     private final java.util.concurrent.Semaphore snapshotRefreshSlots = new java.util.concurrent.Semaphore(64);
     private final java.util.concurrent.Semaphore snapshotRefreshStateSlots;
     private final java.util.concurrent.Semaphore rejectedReloadSlots = new java.util.concurrent.Semaphore(64);
+    private final java.util.concurrent.ExecutorService snapshotWorkers =
+            java.util.concurrent.Executors.newThreadPerTaskExecutor(
+                    Thread.ofVirtual().name("clever-oauth-snapshot-", 0).factory());
+    private final java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
     // Reserve a denial slot before dispatching a refresh: an invalid_grant must never be forgotten on saturation.
     private final java.util.concurrent.Semaphore rejectedRevisionSlots;
     private final OAuthRuntimeMetrics metrics;
@@ -403,6 +407,7 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
             boolean nonBlockingUserLookup)
             throws Exception {
         DispatchGuard guard = new DispatchGuard(beforeDispatch);
+        guard.addCheck(this::requireOpen);
         try {
             guard.check();
             JsonNode config = oauthConfig(gateway);
@@ -1347,6 +1352,7 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
     }
 
     private void observeRejectedRevision(UserCredentialKey key) throws McpServiceException {
+        requireOpen();
         RejectedRevision blocked = rejectedRevisions.get(key);
         if (blocked == null) return;
         scheduleRejectedRevisionReload(key, blocked);
@@ -1354,6 +1360,7 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
     }
 
     private void requireNotRejected(UserCredentialKey key) throws McpServiceException {
+        requireOpen();
         if (rejectedRevisions.containsKey(key)) {
             throw new McpServiceException(-32001, "OAuth credential was rejected; reauthorization is required");
         }
@@ -1362,6 +1369,7 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
     /** Only schedules bounded background reads; the shared maintenance thread never waits on JDBC. */
     @Override
     public synchronized void maintain() {
+        if (closed.get()) return;
         if (rejectedSweep == null || !rejectedSweep.hasNext())
             rejectedSweep = rejectedRevisions.entrySet().iterator();
         for (int i = 0; i < 256 && rejectedSweep.hasNext(); i++) {
@@ -1383,6 +1391,7 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
     }
 
     private void scheduleRejectedRevisionReload(UserCredentialKey key, RejectedRevision blocked) {
+        if (closed.get()) return;
         long now = System.nanoTime();
         if ((blocked.retryAt != 0 && now - blocked.retryAt < 0) || !blocked.loading.compareAndSet(false, true)) return;
         if (!rejectedReloadSlots.tryAcquire()) {
@@ -1390,14 +1399,15 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
             return;
         }
         try {
-            Thread.ofVirtual().name("clever-oauth-rejected-reload").start(() -> {
+            snapshotWorkers.execute(() -> {
                 try {
+                    requireOpen();
                     // The read starts after denial was recorded; an older cached value is not evidence of a successor.
                     GatewayOAuthToken latest = findAuthoritativeToken(key.gatewayId(), key.userId());
                     if (latest == null
                             || (latest.storageRevision() != null
                                     && (!blocked.revision.equals(latest.storageRevision())
-                                            || store.deleteTokenIfCurrent(latest)))) {
+                                            || (!closed.get() && store.deleteTokenIfCurrent(latest))))) {
                         userTokenCache.invalidate(key.gatewayId(), key.userId());
                         if (rejectedRevisions.remove(key, blocked)) rejectedRevisionSlots.release();
                     }
@@ -1412,6 +1422,7 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
         } catch (RuntimeException | Error failure) {
             blocked.loading.set(false);
             rejectedReloadSlots.release();
+            if (closed.get() && failure instanceof java.util.concurrent.RejectedExecutionException) return;
             throw failure;
         }
     }
@@ -1423,6 +1434,7 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
             String expectedIssuer,
             GatewayOAuthToken initial,
             McpUpstreamClient.PreDispatchAuthorizationCheck authorizationCheck) {
+        if (closed.get()) return;
         var key = new UserCredentialKey(gateway.id(), userId);
         SnapshotRefreshState state = snapshotRefreshes.get(key);
         if (state == null) {
@@ -1459,9 +1471,12 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
         }
         SnapshotRefreshState selectedState = state;
         try {
-            Thread.ofVirtual().name("clever-oauth-snapshot-refresh").start(() -> {
+            snapshotWorkers.execute(() -> {
                 var denialRetainsSlot = new java.util.concurrent.atomic.AtomicBoolean();
-                try (var backgroundGuard = new DispatchGuard(authorizationCheck)) {
+                try (var backgroundGuard = new DispatchGuard(() -> {
+                    requireOpen();
+                    if (authorizationCheck != null) authorizationCheck.check();
+                })) {
                     backgroundGuard.check();
                     JsonNode resolved = clientResolver.resolve(
                             gateway, config, false, backgroundGuard::check, backgroundGuard::add);
@@ -1498,7 +1513,24 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
             }
             rejectedRevisionSlots.release();
             snapshotRefreshSlots.release();
+            if (closed.get() && failure instanceof java.util.concurrent.RejectedExecutionException) return;
             throw failure;
+        }
+    }
+
+    private void requireOpen() throws McpServiceException {
+        if (closed.get()) throw new McpServiceException(-32001, "OAuth provider is shutting down");
+    }
+
+    @Override
+    public void close() {
+        if (!closed.compareAndSet(false, true)) return;
+        OAuthCacheMaintenance.unregisterPeriodic(this);
+        snapshotWorkers.shutdownNow();
+        try {
+            snapshotWorkers.awaitTermination(2, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
         }
     }
 

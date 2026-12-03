@@ -40,6 +40,13 @@ final class OAuthCacheMaintenance {
         PERIODIC.add(new WeakReference<>(cache));
     }
 
+    static void unregisterPeriodic(Periodic cache) {
+        PERIODIC.removeIf(reference -> {
+            Periodic value = reference.get();
+            return value == null || value == cache;
+        });
+    }
+
     private static void maintainPeriodic() {
         PERIODIC.removeIf(reference -> {
             Periodic cache = reference.get();
