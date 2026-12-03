@@ -268,7 +268,9 @@ final class SnapshotMcpRouter implements GatewayHandler {
     @Override
     public GatewayResponse handle(GatewayRequest request) throws Exception {
         if (icu.funkye.clever.routing.Router.mcpMessageKind()
-                == icu.funkye.clever.routing.Router.McpMessageKind.LOCAL_AUTH_REJECTED)
+                == icu.funkye.clever.routing.Router.McpMessageKind.SNAPSHOT_AUTH_REJECTED
+                || icu.funkye.clever.routing.Router.mcpMessageKind()
+                        == icu.funkye.clever.routing.Router.McpMessageKind.LOCAL_AUTH_REJECTED)
             return icu.funkye.clever.routing.Router.mcpAuthenticationRejected();
         // A legacy HTTP hook selection cannot switch to a snapshot after the hook runs.
         if (icu.funkye.clever.routing.Router.mcpMessageKind()
@@ -284,6 +286,8 @@ final class SnapshotMcpRouter implements GatewayHandler {
                 eligible = !oidcConfigured || usesLocalCredential(request) || oidcSafe.test(request);
             } catch (AuthenticationRejected rejected) {
                 return ScopedValue.where(PROMPT_FAILURE, rejected.failure).call(() -> cached.handle(request));
+            } catch (icu.funkye.clever.routing.Router.McpHttpAuthenticationRejected invalid) {
+                return icu.funkye.clever.routing.Router.mcpAuthenticationRejected();
             } catch (SnapshotUnavailableException unavailable) {
                 return ScopedValue.where(PROMPT_FAILURE, unavailable).call(() -> cached.handle(request));
             }
@@ -303,6 +307,8 @@ final class SnapshotMcpRouter implements GatewayHandler {
             snapshot = useSnapshot(request);
         } catch (AuthenticationRejected rejected) {
             return ScopedValue.where(PROMPT_FAILURE, rejected.failure).call(() -> cached.handle(request));
+        } catch (icu.funkye.clever.routing.Router.McpHttpAuthenticationRejected invalid) {
+            return icu.funkye.clever.routing.Router.mcpAuthenticationRejected();
         } catch (SnapshotUnavailableException unavailable) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/SnapshotMcpRouter.java:127", unavailable);

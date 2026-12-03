@@ -405,15 +405,21 @@ final class ApplicationRoutes {
             };
             java.util.function.Predicate<GatewayRequest> oidcSafe = request -> {
                 if (request.headerValues("authorization").size() != 1) return false;
+                var generation = productionSnapshot.snapshot().get();
                 try {
-                    return snapshotAccess.current(request).principal().credentialType()
-                            == icu.funkye.clever.auth.CredentialType.OIDC;
+                    var view = snapshotAccess.current(request);
+                    if (view.snapshot() != generation
+                            || productionSnapshot.snapshot().get() != generation)
+                        throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+                    return view.principal().credentialType() == icu.funkye.clever.auth.CredentialType.OIDC;
                 } catch (icu.funkye.clever.auth.AuthenticationException invalidOrPending) {
                     icu.funkye.clever.logging.CaughtExceptionLogger.error(
                             "core/src/main/java/icu/funkye/clever/ApplicationRoutes.java:339", invalidOrPending);
-                    // The established path verifies the token again and handles first-time provisioning
-                    // and pending invitations in its existing transaction.
-                    return false;
+                    if (productionSnapshot.snapshot().get() != generation)
+                        throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+                    // Only a verified provisioning/invitation transition may use the durable route.
+                    if (invalidOrPending.isOidcSnapshotTransition()) return false;
+                    throw new Router.McpHttpAuthenticationRejected();
                 } catch (icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException unavailable) {
                     icu.funkye.clever.logging.CaughtExceptionLogger.error(
                             "core/src/main/java/icu/funkye/clever/ApplicationRoutes.java:345", unavailable);
@@ -626,16 +632,38 @@ final class ApplicationRoutes {
                             || request.headerValues("mcp-method").size() != 1
                             || !("tools/list".equals(directMethod) || "tools/call".equals(directMethod))) return null;
                     var generation = productionSnapshot.snapshot().get();
-                    if (!rootToolRouter.useSnapshot(request))
-                        return new Router.McpHttpSelection(null, Router.McpMessageKind.DIRECT_LEGACY);
+                    java.util.function.Supplier<Router.McpHttpSelection> rejectedSelection = () -> {
+                        if (productionSnapshot.snapshot().get() != generation)
+                            throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+                        var policy = generation.pluginPolicy();
+                        if (policy == null || !policy.capabilities().runtime() || policy.runtime() == null)
+                            throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+                        return new Router.McpHttpSelection(
+                                new Router.McpHttpSnapshot(
+                                        generation,
+                                        productionSnapshot.snapshot()::get,
+                                        pluginPipeline.globallyEnabled(policy.runtime()) ? policy.runtime() : null),
+                                Router.McpMessageKind.SNAPSHOT_AUTH_REJECTED);
+                    };
+                    boolean snapshotEligible;
+                    try {
+                        snapshotEligible = rootToolRouter.useSnapshot(request);
+                    } catch (Router.McpHttpAuthenticationRejected invalid) {
+                        return rejectedSelection.get();
+                    }
                     if (productionSnapshot.snapshot().get() != generation)
                         throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+                    if (!snapshotEligible)
+                        return new Router.McpHttpSelection(null, Router.McpMessageKind.DIRECT_LEGACY);
                     final McpSnapshotAccess.View caller;
                     try {
                         caller = snapshotAccess.current(request);
                     } catch (icu.funkye.clever.auth.AuthenticationException invalidOrPending) {
-                        // Retain legacy authentication and pin that business route for this request.
-                        return new Router.McpHttpSelection(null, Router.McpMessageKind.DIRECT_LEGACY);
+                        if (productionSnapshot.snapshot().get() != generation)
+                            throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+                        if (invalidOrPending.isOidcSnapshotTransition())
+                            return new Router.McpHttpSelection(null, Router.McpMessageKind.DIRECT_LEGACY);
+                        return rejectedSelection.get();
                     } catch (icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException unavailable) {
                         throw unavailable;
                     } catch (Exception unavailable) {
@@ -705,7 +733,7 @@ final class ApplicationRoutes {
                                         generation,
                                         selected.snapshot()::get,
                                         pluginPipeline.globallyEnabled(policy.runtime()) ? policy.runtime() : null),
-                                Router.McpMessageKind.LOCAL_AUTH_REJECTED);
+                                Router.McpMessageKind.SNAPSHOT_AUTH_REJECTED);
                     } catch (icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException unavailable) {
                         throw unavailable;
                     } catch (Exception unavailable) {

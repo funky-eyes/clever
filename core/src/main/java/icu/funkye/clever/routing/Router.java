@@ -29,6 +29,7 @@ public final class Router {
         LLM,
         DIRECT_TOOL_CALL,
         DIRECT_LEGACY,
+        SNAPSHOT_AUTH_REJECTED,
         OTHER
     }
 
@@ -157,6 +158,9 @@ public final class Router {
         llmHttpSnapshot = Objects.requireNonNull(selector);
     }
 
+    /** Authentication failed on the selected, current MCP snapshot; never retry it through JDBC. */
+    public static final class McpHttpAuthenticationRejected extends RuntimeException {}
+
     public GatewayResponse withMcpHttpSnapshot(
             GatewayRequest request, GatewayResponse rejected, Callable<GatewayResponse> action) throws Exception {
         var selector = isLlmHttpCandidate(request) ? llmHttpSnapshot : mcpHttpSnapshot;
@@ -164,6 +168,8 @@ public final class Router {
         McpHttpSelection selection;
         try {
             selection = selector.apply(request, rejected != null);
+        } catch (McpHttpAuthenticationRejected invalid) {
+            return rejected != null ? rejected : mcpAuthenticationRejected();
         } catch (SnapshotUnavailableException unavailable) {
             return rejected != null ? rejected : mcpSnapshotUnavailable();
         }

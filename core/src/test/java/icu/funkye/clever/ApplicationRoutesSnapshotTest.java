@@ -2438,6 +2438,20 @@ class ApplicationRoutesSnapshotTest {
     }
 
     @Test
+    void directProxyOidcRejectsInvalidCredentialsWithoutPlugins(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+        var database = org.h2.tools.Server.createTcpServer(
+                        "-tcpPort", "0", "-baseDir", directory.toString(), "-ifNotExists")
+                .start();
+        try {
+            String url = "jdbc:h2:tcp://127.0.0.1:" + database.getPort() + "/direct;MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+            verifyDirectProxyListSnapshots(url, "h2", "sa", "", false, false, "client_credentials", true);
+        } finally {
+            database.stop();
+        }
+    }
+
+    @Test
     void directProxyTokenExchangeUsesProductionSnapshot(@org.junit.jupiter.api.io.TempDir java.nio.file.Path directory)
             throws Exception {
         var database = org.h2.tools.Server.createTcpServer(
@@ -3518,6 +3532,7 @@ class ApplicationRoutesSnapshotTest {
                     var keyGenerator = java.security.KeyPairGenerator.getInstance("RSA");
                     keyGenerator.initialize(2048);
                     var oidcKeys = oidc ? keyGenerator.generateKeyPair() : null;
+                    var jwksGate = new AtomicReference<Gate>();
                     String issuer = "https://oidc-route.example/issuer";
                     var tokenRequests = new AtomicInteger();
                     var challengeRequests = new AtomicInteger();
@@ -3532,6 +3547,17 @@ class ApplicationRoutesSnapshotTest {
                     if (oidc)
                         upstream.createContext("/jwks", exchange -> {
                             try (exchange) {
+                                Gate gate = jwksGate.getAndSet(null);
+                                if (gate != null) {
+                                    gate.reached.countDown();
+                                    try {
+                                        if (!gate.resume.await(10, TimeUnit.SECONDS))
+                                            throw new IllegalStateException("JWKS gate timeout");
+                                    } catch (InterruptedException interrupted) {
+                                        Thread.currentThread().interrupt();
+                                        throw new IllegalStateException(interrupted);
+                                    }
+                                }
                                 var key = (java.security.interfaces.RSAPublicKey) oidcKeys.getPublic();
                                 var document = JSON.createObjectNode();
                                 document.putArray("keys")
@@ -3820,6 +3846,24 @@ class ApplicationRoutesSnapshotTest {
                         };
                         PluginPipeline testPipeline = null;
                         var plugins = originalPlugins;
+                        if (oidc && !httpPlugin) {
+                            var emptyRegistry =
+                                    new PluginRegistry(false, List.of(), originalPlugins.pluginRuntimeStore());
+                            testPipeline = new PluginPipeline(
+                                    emptyRegistry,
+                                    new PluginExecutionSettings(java.time.Duration.ofSeconds(10), 0),
+                                    originalPlugins.toolPluginBindings(),
+                                    originalPlugins.a2aPluginBindings());
+                            plugins = new ApplicationComponents.Plugins(
+                                    originalPlugins.pluginRuntimeStore(),
+                                    emptyRegistry,
+                                    originalPlugins.toolPluginBindings(),
+                                    originalPlugins.a2aPluginBindings(),
+                                    testPipeline,
+                                    originalPlugins.mcpAppsPolicy(),
+                                    originalPlugins.appBridgeCleanup(),
+                                    originalPlugins.appBridgeSessionService());
+                        }
                         if (httpPlugin) {
                             // The matrix shares a database across classes; restore both original rows even on failure.
                             priorPluginRuntime.set(
@@ -3858,6 +3902,36 @@ class ApplicationRoutesSnapshotTest {
                                 var netty = new NettyHttp1TestServer(router)) {
                             int beforeRefresh = driver.refreshCommits.get();
                             awaitRefreshes(driver, beforeRefresh + 2);
+                            if (oidc) {
+                                var gate = new Gate();
+                                jwksGate.set(gate);
+                                String staleForgery = oidcRouteToken(keyGenerator.generateKeyPair(), issuer);
+                                String probePlugin = "jwks-" + UUID.randomUUID();
+                                try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                                    int before = calls.get();
+                                    var pending =
+                                            executor.submit(() -> post(netty, "/mcp", staleForgery, "tools/list", id));
+                                    try {
+                                        assertThat(gate.reached.await(5, TimeUnit.SECONDS))
+                                                .isTrue();
+                                        int refresh = driver.refreshCommits.get();
+                                        originalPlugins
+                                                .pluginRuntimeStore()
+                                                .setPluginMode(probePlugin, PluginMode.ENFORCE, "test");
+                                        awaitRefreshes(driver, refresh + 2);
+                                        gate.resume.countDown();
+                                        assertThat(pending.get(5, TimeUnit.SECONDS)
+                                                        .statusCode())
+                                                .isEqualTo(503);
+                                        assertThat(calls).hasValue(before);
+                                    } finally {
+                                        gate.resume.countDown();
+                                        originalPlugins.pluginRuntimeStore().clearPluginMode(probePlugin, "test");
+                                    }
+                                }
+                                int refresh = driver.refreshCommits.get();
+                                awaitRefreshes(driver, refresh + 2);
+                            }
                             if (userCredential) {
                                 long warmDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
                                 while (!JSON.readTree(post(netty, "/mcp", bearer, "tools/list", id)
@@ -3904,6 +3978,59 @@ class ApplicationRoutesSnapshotTest {
                                 assertThat(driver.borrows)
                                         .as("OAuth call must not borrow JDBC")
                                         .hasValue(0);
+                            if (oidc) {
+                                var forgedKeyGenerator = java.security.KeyPairGenerator.getInstance("RSA");
+                                forgedKeyGenerator.initialize(2048);
+                                String forged = oidcRouteToken(forgedKeyGenerator.generateKeyPair(), issuer);
+                                int beforeInvalid = calls.get();
+                                int preInvalid = preHttpCalls.get();
+                                for (String method : List.of("tools/list", "tools/call")) {
+                                    driver.executions.set(0);
+                                    driver.borrows.set(0);
+                                    driver.measuring.set(true);
+                                    var invalid = post(netty, "/mcp", forged, method, id);
+                                    driver.measuring.set(false);
+                                    assertThat(invalid.statusCode()).isEqualTo(401);
+                                    assertThat(invalid.headers().firstValue("content-type"))
+                                            .contains("application/json; charset=utf-8");
+                                    assertThat(invalid.headers().firstValue("www-authenticate"))
+                                            .contains("Bearer realm=\"clever-mcp\"");
+                                    assertThat(driver.executions).hasValue(0);
+                                    assertThat(driver.borrows).hasValue(0);
+                                }
+                                assertThat(calls).hasValue(beforeInvalid);
+                                if (httpPlugin) assertThat(preHttpCalls).hasValue(preInvalid + 2);
+                                try (var c = DriverManager.getConnection(targetUrl, username, password);
+                                        var update =
+                                                c.prepareStatement("UPDATE clever_user SET enabled=? WHERE id=?")) {
+                                    update.setBoolean(1, false);
+                                    update.setString(2, user.id());
+                                    assertThat(update.executeUpdate()).isEqualTo(1);
+                                }
+                                try {
+                                    awaitRefreshes(driver, driver.refreshCommits.get() + 2);
+                                    for (String method : List.of("tools/list", "tools/call")) {
+                                        driver.executions.set(0);
+                                        driver.borrows.set(0);
+                                        driver.measuring.set(true);
+                                        var disabled = post(netty, "/mcp", bearer, method, id);
+                                        driver.measuring.set(false);
+                                        assertThat(disabled.statusCode()).isEqualTo(401);
+                                        assertThat(driver.executions).hasValue(0);
+                                        assertThat(driver.borrows).hasValue(0);
+                                    }
+                                    assertThat(calls).hasValue(beforeInvalid);
+                                } finally {
+                                    try (var c = DriverManager.getConnection(targetUrl, username, password);
+                                            var update =
+                                                    c.prepareStatement("UPDATE clever_user SET enabled=? WHERE id=?")) {
+                                        update.setBoolean(1, true);
+                                        update.setString(2, user.id());
+                                        update.executeUpdate();
+                                    }
+                                }
+                                awaitRefreshes(driver, driver.refreshCommits.get() + 2);
+                            }
                             if (oauth) {
                                 int beforeRejected = calls.get();
                                 int beforeTokenRequest = tokenRequests.get();
@@ -3975,6 +4102,21 @@ class ApplicationRoutesSnapshotTest {
                                         assertThat(preHttpCalls).hasValue(pre + 2);
                                         assertThat(postHttpCalls).hasValue(post + 2);
                                         assertThat(observedSecurityHeader).hasValue("security=active");
+                                        if (oidc) {
+                                            var forgedKey = java.security.KeyPairGenerator.getInstance("RSA");
+                                            forgedKey.initialize(2048);
+                                            String forged = oidcRouteToken(forgedKey.generateKeyPair(), issuer);
+                                            int beforeInvalid = calls.get();
+                                            driver.executions.set(0);
+                                            driver.borrows.set(0);
+                                            driver.measuring.set(true);
+                                            var invalid = post(netty, "/mcp", forged, "tools/call", id);
+                                            driver.measuring.set(false);
+                                            assertThat(invalid.statusCode()).isEqualTo(401);
+                                            assertThat(driver.executions).hasValue(0);
+                                            assertThat(driver.borrows).hasValue(0);
+                                            assertThat(calls).hasValue(beforeInvalid);
+                                        }
                                         int beforeHuman = calls.get();
                                         var unavailableHuman = post(netty, "/mcp", humanBearer, "tools/call", id);
                                         assertThat(unavailableHuman.statusCode())
