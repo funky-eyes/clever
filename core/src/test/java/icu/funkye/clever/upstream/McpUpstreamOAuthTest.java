@@ -86,10 +86,10 @@ class McpUpstreamOAuthTest {
                     .isTrue();
             config.put("subject_token_source", "user_oauth_token");
             assertThat(client.supportsDirectSnapshotAuthentication(gateway.apply(config)))
-                    .isFalse();
+                    .isTrue();
             config.put("grant_type", "authorization_code");
             assertThat(client.supportsDirectSnapshotAuthentication(gateway.apply(config)))
-                    .isFalse();
+                    .isTrue();
             config.put("grant_type", 7);
             assertThat(client.supportsDirectSnapshotAuthentication(gateway.apply(config)))
                     .isFalse();

@@ -2424,6 +2424,34 @@ class ApplicationRoutesSnapshotTest {
     }
 
     @Test
+    void directProxyAuthorizationCodeUsesProductionSnapshot(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+        var database = org.h2.tools.Server.createTcpServer(
+                        "-tcpPort", "0", "-baseDir", directory.toString(), "-ifNotExists")
+                .start();
+        try {
+            String url = "jdbc:h2:tcp://127.0.0.1:" + database.getPort() + "/direct;MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+            verifyDirectProxyListSnapshots(url, "h2", "sa", "", false, false, "authorization_code");
+        } finally {
+            database.stop();
+        }
+    }
+
+    @Test
+    void directProxyUserTokenExchangeUsesProductionSnapshot(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+        var database = org.h2.tools.Server.createTcpServer(
+                        "-tcpPort", "0", "-baseDir", directory.toString(), "-ifNotExists")
+                .start();
+        try {
+            String url = "jdbc:h2:tcp://127.0.0.1:" + database.getPort() + "/direct;MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+            verifyDirectProxyListSnapshots(url, "h2", "sa", "", false, false, "token-exchange-user");
+        } finally {
+            database.stop();
+        }
+    }
+
+    @Test
     void directProxyOAuthSnapshotPostgres() throws Exception {
         verifyExternalDirectOAuth("POSTGRES", "postgresql");
     }
@@ -2438,7 +2466,8 @@ class ApplicationRoutesSnapshotTest {
         String prefix = "CLEVER_TEST_" + database + "_";
         String url = System.getenv(prefix + "URL");
         org.junit.jupiter.api.Assumptions.assumeTrue(url != null && !url.isBlank());
-        for (String grant : List.of("client_credentials", "token-exchange")) {
+        for (String grant :
+                List.of("client_credentials", "token-exchange", "authorization_code", "token-exchange-user")) {
             verifyDirectProxyListSnapshots(
                     url,
                     dialect,
@@ -3400,6 +3429,7 @@ class ApplicationRoutesSnapshotTest {
             String oauthGrant)
             throws Exception {
         boolean oauth = oauthGrant != null;
+        boolean userCredential = "authorization_code".equals(oauthGrant) || "token-exchange-user".equals(oauthGrant);
         String jdbcScheme = dialect.equals("h2") ? "jdbc:h2:tcp:" : "jdbc:";
         java.net.URI target = java.net.URI.create(targetUrl.substring(jdbcScheme.length()));
         int port = target.getPort() >= 0 ? target.getPort() : (dialect.equals("postgresql") ? 5432 : 3306);
@@ -3415,14 +3445,22 @@ class ApplicationRoutesSnapshotTest {
                     boolean mrtrEnabled = (flags & 2) != 0;
                     var calls = new AtomicInteger();
                     var tokenRequests = new AtomicInteger();
+                    var challengeRequests = new AtomicInteger();
                     var rejectNext = new AtomicBoolean();
                     HttpServer upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+                    upstream.createContext("/resource-metadata", exchange -> {
+                        try (exchange) {
+                            challengeRequests.incrementAndGet();
+                            exchange.sendResponseHeaders(500, -1);
+                        }
+                    });
                     upstream.createContext("/token", exchange -> {
                         try (exchange) {
                             tokenRequests.incrementAndGet();
                             exchange.getRequestBody().readAllBytes();
-                            byte[] body = "{\"access_token\":\"snapshot-token\",\"expires_in\":3600}"
-                                    .getBytes(StandardCharsets.UTF_8);
+                            byte[] body =
+                                    "{\"access_token\":\"snapshot-token\",\"refresh_token\":\"next-refresh\",\"expires_in\":3600}"
+                                            .getBytes(StandardCharsets.UTF_8);
                             exchange.getResponseHeaders().set("Content-Type", "application/json");
                             exchange.sendResponseHeaders(200, body.length);
                             exchange.getResponseBody().write(body);
@@ -3436,7 +3474,11 @@ class ApplicationRoutesSnapshotTest {
                             calls.incrementAndGet();
                             var req = JSON.readTree(exchange.getRequestBody());
                             if (rejectNext.compareAndSet(true, false)) {
-                                exchange.getResponseHeaders().set("WWW-Authenticate", "Bearer");
+                                exchange.getResponseHeaders()
+                                        .set(
+                                                "WWW-Authenticate",
+                                                "Bearer resource_metadata=\"http://127.0.0.1:"
+                                                        + upstream.getAddress().getPort() + "/resource-metadata\"");
                                 exchange.sendResponseHeaders(401, -1);
                                 return;
                             }
@@ -3469,8 +3511,9 @@ class ApplicationRoutesSnapshotTest {
                                 var previous = priorPluginRuntime.get();
                                 if (previous != null) previous.close();
                             }) {
+                        var baseConfig = config("jdbc:clever-probe:" + proxied, dialect, username, password);
                         var core = ApplicationComponents.openCore(
-                                lifecycle, config("jdbc:clever-probe:" + proxied, dialect, username, password));
+                                lifecycle, oauth ? withResourceMetadata(baseConfig) : baseConfig);
                         var pool = icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotStoreDomain.verify(
                                         core.stores())
                                 .primary()
@@ -3521,40 +3564,81 @@ class ApplicationRoutesSnapshotTest {
                                 .issue(identity.jwt(), user.id(), null, user.version(), now, now + 3600);
                         String bearer = session.token();
                         String id = suffix;
-                        core.store()
-                                .createGateway(new GatewayRecord(
-                                        id,
-                                        id,
-                                        "http://127.0.0.1:"
-                                                + upstream.getAddress().getPort() + "/mcp",
-                                        "streamable-http",
-                                        oauth ? "oauth" : "open",
-                                        oauth
-                                                ? JSON.createObjectNode()
-                                                        .put("grant_type", oauthGrant)
-                                                        .put("target_audience", "https://audience.example")
-                                                        .put(
-                                                                "token_url",
-                                                                "http://127.0.0.1:"
-                                                                        + upstream.getAddress()
-                                                                                .getPort() + "/token")
-                                                        .put("client_id", "test")
-                                                        .put("client_secret", "secret")
-                                                : null,
-                                        true,
-                                        Visibility.PUBLIC,
-                                        null,
-                                        null,
-                                        Map.of(),
-                                        List.of(),
-                                        1L,
-                                        1L,
-                                        1L,
-                                        0,
-                                        0,
-                                        0,
-                                        icu.funkye.clever.registry.GatewayMode.DIRECT_PROXY));
+                        var directGateway = new GatewayRecord(
+                                id,
+                                id,
+                                "http://127.0.0.1:" + upstream.getAddress().getPort() + "/mcp",
+                                "streamable-http",
+                                oauth ? "oauth" : "open",
+                                oauth
+                                        ? JSON.createObjectNode()
+                                                .put(
+                                                        "grant_type",
+                                                        "token-exchange-user".equals(oauthGrant)
+                                                                ? "token-exchange"
+                                                                : oauthGrant)
+                                                .put(
+                                                        "subject_token_source",
+                                                        "token-exchange-user".equals(oauthGrant)
+                                                                ? "user_oauth_token"
+                                                                : "inbound_user_jwt")
+                                                .put("target_audience", "https://audience.example")
+                                                .put(
+                                                        "token_url",
+                                                        "http://127.0.0.1:"
+                                                                + upstream.getAddress()
+                                                                        .getPort() + "/token")
+                                                .put("client_id", "test")
+                                                .put("client_secret", "secret")
+                                                .put(
+                                                        "authorization_url",
+                                                        "http://127.0.0.1:"
+                                                                + upstream.getAddress()
+                                                                        .getPort() + "/authorize")
+                                                .put(
+                                                        "redirect_uri",
+                                                        "http://127.0.0.1:"
+                                                                + upstream.getAddress()
+                                                                        .getPort() + "/callback")
+                                        : null,
+                                true,
+                                Visibility.PUBLIC,
+                                null,
+                                null,
+                                Map.of(),
+                                List.of(),
+                                1L,
+                                1L,
+                                1L,
+                                0,
+                                0,
+                                0,
+                                icu.funkye.clever.registry.GatewayMode.DIRECT_PROXY);
+                        core.store().createGateway(directGateway);
                         var gateway = ApplicationComponents.openGateway(core, identity, lifecycle);
+                        if (userCredential) {
+                            String gatewayUrl = directGateway.url();
+                            String tokenUrl = directGateway
+                                    .oauthConfig()
+                                    .path("token_url")
+                                    .asText();
+                            String binding = icu.funkye.clever.persistence.StableKeyHash.sha256(
+                                    "clever-oauth-endpoint-v1:" + gatewayUrl.length() + ":" + gatewayUrl
+                                            + tokenUrl.length() + ":" + tokenUrl);
+                            gateway.gatewayOAuthStore()
+                                    .saveToken(new icu.funkye.clever.oauth.GatewayOAuthToken(
+                                            id,
+                                            user.id(),
+                                            null,
+                                            "snapshot-token",
+                                            "initial-refresh",
+                                            "Bearer",
+                                            now + 3600,
+                                            List.of(),
+                                            now,
+                                            now,
+                                            binding));
+                        }
                         var originalPlugins = ApplicationComponents.openPlugins(core, gateway, lifecycle);
                         var preHttpCalls = new AtomicInteger();
                         var postHttpCalls = new AtomicInteger();
@@ -3649,6 +3733,16 @@ class ApplicationRoutesSnapshotTest {
                                 var netty = new NettyHttp1TestServer(router)) {
                             int beforeRefresh = driver.refreshCommits.get();
                             awaitRefreshes(driver, beforeRefresh + 2);
+                            if (userCredential) {
+                                long warmDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                                while (!JSON.readTree(post(netty, "/mcp", bearer, "tools/list", id)
+                                                .body())
+                                        .has("result")) {
+                                    if (System.nanoTime() >= warmDeadline)
+                                        throw new AssertionError("OAuth cache did not warm");
+                                    Thread.sleep(50);
+                                }
+                            }
                             driver.executions.set(0);
                             driver.borrows.set(0);
                             driver.measuring.set(true);
@@ -3698,12 +3792,31 @@ class ApplicationRoutesSnapshotTest {
                                                             .body())
                                                     .has("result"))
                                             .isTrue();
+                                } else if ("authorization_code".equals(oauthGrant)) {
+                                    assertThat(JSON.readTree(rejected.body()).has("error"))
+                                            .isTrue();
+                                    assertThat(calls).hasValue(beforeRejected + 1);
+                                    long refreshDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                                    boolean refreshed = false;
+                                    while (System.nanoTime() < refreshDeadline) {
+                                        if (JSON.readTree(post(netty, "/mcp", bearer, "tools/list", id)
+                                                        .body())
+                                                .has("result")) {
+                                            refreshed = true;
+                                            break;
+                                        }
+                                        Thread.sleep(50);
+                                    }
+                                    assertThat(refreshed).isTrue();
                                 } else {
                                     assertThat(JSON.readTree(rejected.body()).has("result"))
                                             .isTrue();
                                     assertThat(calls).hasValue(beforeRejected + 2);
                                 }
                                 assertThat(tokenRequests.get()).isEqualTo(beforeTokenRequest + 1);
+                                assertThat(challengeRequests)
+                                        .as("ordinary snapshot invokes do not enter the legacy challenge path")
+                                        .hasValue(0);
                                 proxy.disconnect();
                                 try {
                                     Thread.sleep(5500);
@@ -5736,6 +5849,19 @@ class ApplicationRoutesSnapshotTest {
 
     private static CleverConfig config(String url) throws Exception {
         return config(url, "h2", "sa", "");
+    }
+
+    private static CleverConfig withResourceMetadata(CleverConfig base) throws Exception {
+        var components = CleverConfig.class.getRecordComponents();
+        Class<?>[] types = new Class<?>[components.length];
+        Object[] values = new Object[components.length];
+        for (int i = 0; i < components.length; i++) {
+            types[i] = components[i].getType();
+            values[i] = components[i].getName().equals("oauthProtectedResourceMetadataEnabled")
+                    ? true
+                    : components[i].getAccessor().invoke(base);
+        }
+        return CleverConfig.class.getDeclaredConstructor(types).newInstance(values);
     }
 
     private static CleverConfig config(String url, String dialect, String user, String password) throws Exception {

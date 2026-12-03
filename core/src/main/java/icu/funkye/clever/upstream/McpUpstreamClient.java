@@ -390,13 +390,16 @@ public final class McpUpstreamClient implements AutoCloseable {
         var grant = gateway.oauthConfig().get("grant_type");
         if (grant == null || grant.isNull()) return true; // OAuth default is client_credentials.
         if (!grant.isTextual()) return false;
-        if ("client_credentials".equalsIgnoreCase(grant.asText().trim())) return true;
+        if ("client_credentials".equalsIgnoreCase(grant.asText().trim())
+                || "authorization_code".equalsIgnoreCase(grant.asText().trim())) return true;
         if (!"token-exchange".equalsIgnoreCase(grant.asText().trim())) return false;
         var source = gateway.oauthConfig().get("subject_token_source");
         return source == null
                 || source.isNull()
                 || (source.isTextual()
-                        && "inbound_user_jwt".equalsIgnoreCase(source.asText().trim()));
+                        && ("inbound_user_jwt".equalsIgnoreCase(source.asText().trim())
+                                || "user_oauth_token"
+                                        .equalsIgnoreCase(source.asText().trim())));
     }
 
     /** Validates static Gateway/IdP egress boundaries without performing caller-scoped authentication. */

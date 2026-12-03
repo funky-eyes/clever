@@ -956,7 +956,11 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
                 resolveSubjectToken(gateway, config, principal, inboundAuthorization, guard, nonBlockingUserLookup);
         String audience = requiredText(config, "target_audience", "OAuth token-exchange target_audience is required");
         GatewayOAuthTokenExchangeCache.Key key = GatewayOAuthTokenExchangeCache.key(
-                gateway.id(), subject.userId(), audience, subject.token(), tokenExchangeConfiguration(config));
+                gateway.id(),
+                subject.userId(),
+                audience,
+                subject.token(),
+                tokenExchangeConfiguration(config) + "\u0000" + (subject.revision() == null ? "" : subject.revision()));
         GatewayOAuthTokenExchangeCache.Value value = tokenExchangeCache.getOrExchange(
                 key, () -> exchangeSubjectToken(gateway, config, subject.token(), audience, guard), guard::retain);
         if (value.expiresAtEpochSeconds() != null) {
@@ -1114,7 +1118,7 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
         String source = text(config, "subject_token_source", "inbound_user_jwt").toLowerCase(Locale.ROOT);
         return switch (source) {
             case "inbound_user_jwt" ->
-                new SubjectToken(principal.subject(), requireInboundJwt(gateway, inboundAuthorization));
+                new SubjectToken(principal.subject(), requireInboundJwt(gateway, inboundAuthorization), null);
             case "user_oauth_token" -> {
                 requireStoreForTokenExchangeUserToken();
                 UserCredentialKey key = new UserCredentialKey(gateway.id(), principal.subject());
@@ -1138,9 +1142,18 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
                     throw new McpServiceException(
                             -32004, "A current user OAuth access token is required as the token-exchange subject");
                 }
+                if (nonBlockingUserLookup && !hasStorageRevision(token)) {
+                    pinned.lease().close();
+                    userTokenCache.refreshNonBlocking(gateway.id(), principal.subject());
+                    throw new McpServiceException(-32001, "OAuth credential revision is unavailable");
+                }
                 guard.add(pinned.lease());
                 guard.addCheck(() -> requireNotRejected(key));
-                yield new SubjectToken(principal.subject(), token.accessToken());
+                if (nonBlockingUserLookup) reserveRejectedUserToken(token, guard);
+                yield new SubjectToken(
+                        principal.subject(),
+                        token.accessToken(),
+                        nonBlockingUserLookup ? token.storageRevision() : null);
             }
             default ->
                 throw new McpServiceException(
@@ -2595,7 +2608,7 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
         }
     }
 
-    private record SubjectToken(String userId, String token) {}
+    private record SubjectToken(String userId, String token, String revision) {}
 
     record FormField(String name, String value) {}
 

@@ -118,6 +118,7 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
                 exerciseSnapshotRefreshDuringRealSqlLock(first, writer, reader, gatewayId, userId);
                 exerciseSnapshot401WithConcurrentAuthorization(writer, reader, gatewayId, userId, false);
                 exerciseSnapshot401WithConcurrentAuthorization(writer, reader, gatewayId, userId, true);
+                exerciseSnapshotUserExchangeRevision(writer, reader, gatewayId, userId);
                 AtomicLong cacheClock = new AtomicLong(now);
                 var expiring = new GatewayOAuthCredentialCache<GatewayOAuthToken>(
                         writer::findToken,
@@ -308,6 +309,136 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
         assertThat(stored.accessToken()).isEqualTo(successor.accessToken());
         assertThat(stored.endpointBinding()).isEqualTo(successor.endpointBinding());
         writer.saveToken(original);
+    }
+
+    private static void exerciseSnapshotUserExchangeRevision(
+            JdbcGatewayOAuthStore writer, JdbcGatewayOAuthStore reader, String gatewayId, String userId)
+            throws Exception {
+        var previous = reader.findToken(gatewayId, userId).orElseThrow();
+        var exchanges = new AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/token", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                byte[] body = ("{\"access_token\":\"exchange-" + exchanges.incrementAndGet()
+                                + "\",\"expires_in\":3600}")
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        try {
+            String root = "http://127.0.0.1:" + server.getAddress().getPort();
+            var json = JsonMapper.builderWithJackson2Defaults().build();
+            var auth = json.createObjectNode()
+                    .put("grant_type", "authorization_code")
+                    .put("token_url", root + "/token")
+                    .put("authorization_url", root + "/authorize")
+                    .put("redirect_uri", root + "/callback")
+                    .put("client_id", "client")
+                    .put("client_secret", "secret")
+                    .put("omit_resource", true);
+            var config = json.createObjectNode()
+                    .put("grant_type", "token-exchange")
+                    .put("subject_token_source", "user_oauth_token")
+                    .put("token_url", root + "/token")
+                    .put("target_audience", "https://audience.example/mcp")
+                    .put("client_id", "client")
+                    .put("client_secret", "secret");
+            var authGateway = new GatewayRecord(
+                    gatewayId,
+                    "gateway",
+                    root + "/mcp",
+                    "STREAMABLEHTTP",
+                    "oauth",
+                    auth,
+                    true,
+                    Visibility.PRIVATE,
+                    null,
+                    userId,
+                    Map.of(),
+                    List.of(),
+                    1,
+                    1,
+                    1,
+                    0,
+                    0,
+                    0);
+            var exchangeGateway = new GatewayRecord(
+                    gatewayId,
+                    "gateway",
+                    root + "/mcp",
+                    "STREAMABLEHTTP",
+                    "oauth",
+                    config,
+                    true,
+                    Visibility.PRIVATE,
+                    null,
+                    userId,
+                    Map.of(),
+                    List.of(),
+                    1,
+                    1,
+                    1,
+                    0,
+                    0,
+                    0);
+            long now = Instant.now().getEpochSecond();
+            var subject = GatewayOAuthTokenProviderTest.bound(
+                    authGateway,
+                    new GatewayOAuthToken(
+                            gatewayId, userId, "same-subject", "refresh", "Bearer", now + 3600, List.of(), now, now));
+            writer.saveToken(subject);
+            var principal = new Principal(userId, CredentialType.SESSION, Set.of(), Set.of(), false);
+            try (var provider = new GatewayOAuthTokenProvider(
+                    ApacheHttpTestClients.bounded(),
+                    Duration.ofSeconds(5),
+                    64 * 1024,
+                    0,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
+                    reader,
+                    Duration.ofSeconds(300),
+                    Duration.ofSeconds(60))) {
+                GatewayOAuthTokenProvider.ResolvedAccessToken held = null;
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (held == null) {
+                    try {
+                        held = provider.resolveDataPlaneAccessToken(authGateway, principal, null, () -> {});
+                    } catch (icu.funkye.clever.mcp.McpServiceException pending) {
+                        assertThat(System.nanoTime()).isLessThan(deadline);
+                        Thread.sleep(10);
+                    }
+                }
+                try (var authorization = held;
+                        var first = provider.resolveDataPlaneAccessToken(exchangeGateway, principal, null, () -> {})) {
+                    assertThat(first.accessToken()).isEqualTo("exchange-1");
+                    writer.saveToken(subject);
+                    provider.markDataPlaneRejectedUserToken(authorization);
+                    assertThatThrownBy(first::check).isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class);
+                    GatewayOAuthTokenProvider.ResolvedAccessToken successor = null;
+                    deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                    while (successor == null) {
+                        try {
+                            successor =
+                                    provider.resolveDataPlaneAccessToken(exchangeGateway, principal, null, () -> {});
+                        } catch (icu.funkye.clever.mcp.McpServiceException pending) {
+                            assertThat(System.nanoTime()).isLessThan(deadline);
+                            Thread.sleep(10);
+                        }
+                    }
+                    try (var accepted = successor) {
+                        accepted.check();
+                        assertThat(accepted.accessToken()).isEqualTo("exchange-2");
+                    }
+                    assertThat(exchanges).hasValue(2);
+                }
+            }
+        } finally {
+            server.stop(0);
+            writer.saveToken(previous);
+        }
     }
 
     private static GatewayRecord issuerGateway(String gatewayId, String userId, tools.jackson.databind.JsonNode oauth) {
