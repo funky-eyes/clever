@@ -446,7 +446,7 @@ public final class LlmCallerAccess {
         if (caller.snapshot() != null && asyncUsage != null) {
             accountCooldowns.limited(caller.snapshot(), route, account, cooldown);
             var generation = caller.snapshot();
-            asyncUsage.submitAccountLimit(() -> {
+            asyncUsage.submitAccountLimit(route.providerId(), account.id(), () -> {
                 var current = llmSnapshots.get();
                 if (current.routes().sameAccountCredential(generation.routes(), route.providerId()))
                     providerAccounts.limited(route, account, cooldown, reason);
