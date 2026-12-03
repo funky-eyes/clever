@@ -76,6 +76,19 @@ public final class LlmLocalJobStore implements LlmJobStore {
             LlmResourceWriteQueue.Reservation ticket) {
         var previous = overlay.get(observed.id());
         Entry current = previous == null ? observed : previous.entry();
+        // A different poll may have committed a terminal state after this request selected its job.
+        // Prefer that already-loaded state without borrowing JDBC; an in-flight upstream result can
+        // still be queued if the snapshot expires after dispatch.
+        try {
+            var snapshot = resources.get();
+            var saved = snapshot.jobs().get(observed.id());
+            if (saved != null
+                    && saved.teamId().equals(observed.teamId())
+                    && sameUpstream(saved, observed)
+                    && saved.revision() > current.revision()) current = saved;
+        } catch (icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException expired) {
+            // The database writer will resolve concurrent terminal outcomes after recovery.
+        }
         if (!current.teamId().equals(observed.teamId())) throw new IllegalStateException("Job ownership changed");
         if (current.snapshot().terminal() || (!value.terminal() && current.revision() != observed.revision()))
             return current;
@@ -95,15 +108,16 @@ public final class LlmLocalJobStore implements LlmJobStore {
                 current.revision() + 1,
                 value);
         var pending = new Overlay(next, false, previous == null || previous.confirmed(), List.copyOf(outputs));
+        var selected = current;
         overlay.put(next.id(), pending);
         try {
             ticket.submit(() -> {
-                if (!present(current)) return;
+                if (!present(selected)) return;
                 try {
-                    committed(next.id(), pending, durable.update(current, value, outputs), false);
+                    committed(next.id(), pending, durable.update(selected, value, outputs), false);
                 } catch (SQLException failure) {
-                    if (!conflictingOutput(current, outputs)) throw failure;
-                    reject(current);
+                    if (!conflictingOutput(selected, outputs)) throw failure;
+                    reject(selected);
                 }
             });
         } catch (RuntimeException failure) {

@@ -260,12 +260,7 @@ class LlmLocalJobStoreTest {
                         .isFalse();
                 try (var ticket = reserve(local, deadline)) {
                     var newer = new LlmJobStore.Snapshot("{}", "cancelled", true, null, null, null, null);
-                    assertThat(local.update(
-                                            local.findBound(team, entry.kind(), entry.id())
-                                                    .orElseThrow(),
-                                            newer,
-                                            List.of(),
-                                            ticket)
+                    assertThat(local.update(entry, newer, List.of(), ticket)
                                     .snapshot()
                                     .status())
                             .isEqualTo("succeeded");
