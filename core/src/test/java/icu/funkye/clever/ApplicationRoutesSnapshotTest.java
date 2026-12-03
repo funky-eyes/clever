@@ -1892,6 +1892,236 @@ class ApplicationRoutesSnapshotTest {
     }
 
     @Test
+    void directProxyListSnapshotsRemainAvailableWithTaskAndMrtrSettings(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+        var database = org.h2.tools.Server.createTcpServer(
+                        "-tcpPort", "0", "-baseDir", directory.toString(), "-ifNotExists")
+                .start();
+        try {
+            String url = "jdbc:h2:tcp://127.0.0.1:" + database.getPort() + "/direct;MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+            verifyDirectProxyListSnapshots(url, "h2", "sa", "", true);
+        } finally {
+            database.stop();
+        }
+    }
+
+    @Test
+    void directProxyListSnapshotPostgres() throws Exception {
+        verifyExternalDirectProxyList("POSTGRES", "postgresql");
+    }
+
+    @Test
+    void directProxyListSnapshotMysql() throws Exception {
+        verifyExternalDirectProxyList("MYSQL", "mysql");
+    }
+
+    private static void verifyExternalDirectProxyList(String database, String dialect) throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue("true".equals(System.getenv("CLEVER_SNAPSHOT_ISOLATED_DB")));
+        String prefix = "CLEVER_TEST_" + database + "_";
+        String url = System.getenv(prefix + "URL");
+        org.junit.jupiter.api.Assumptions.assumeTrue(url != null && !url.isBlank());
+        verifyDirectProxyListSnapshots(
+                url, dialect, System.getenv(prefix + "USER"), System.getenv(prefix + "PASSWORD"), false);
+    }
+
+    private static void verifyDirectProxyListSnapshots(
+            String targetUrl, String dialect, String username, String password, boolean allSettings) throws Exception {
+        String jdbcScheme = dialect.equals("h2") ? "jdbc:h2:tcp:" : "jdbc:";
+        java.net.URI target = java.net.URI.create(targetUrl.substring(jdbcScheme.length()));
+        int port = target.getPort() >= 0 ? target.getPort() : (dialect.equals("postgresql") ? 5432 : 3306);
+        try (var proxy = new SnapshotDatabaseProxy(target.getHost(), port)) {
+            String proxied = jdbcScheme + (dialect.equals("h2") ? "" : target.getScheme() + ":")
+                    + "//127.0.0.1:" + proxy.port() + target.getRawPath()
+                    + (target.getRawQuery() == null ? "" : "?" + target.getRawQuery());
+            var driver = new ProbeDriver(proxied);
+            DriverManager.registerDriver(driver);
+            try {
+                for (int flags : allSettings ? List.of(0, 1, 2, 3) : List.of(3)) {
+                    boolean taskEnabled = (flags & 1) != 0;
+                    boolean mrtrEnabled = (flags & 2) != 0;
+                    var calls = new AtomicInteger();
+                    HttpServer upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+                    upstream.createContext("/mcp", exchange -> {
+                        try (exchange) {
+                            calls.incrementAndGet();
+                            var req = JSON.readTree(exchange.getRequestBody());
+                            var response = JSON.createObjectNode().put("jsonrpc", "2.0");
+                            response.set("id", req.get("id"));
+                            var result = response.putObject("result").put("resultType", "complete");
+                            if ("tools/list".equals(req.path("method").asText())) {
+                                result.put("ttlMs", 0).put("cacheScope", "private");
+                                result.putArray("tools")
+                                        .addObject()
+                                        .put("name", "echo")
+                                        .putObject("inputSchema")
+                                        .put("type", "object");
+                            } else {
+                                result.putArray("content")
+                                        .addObject()
+                                        .put("type", "text")
+                                        .put("text", "ok");
+                            }
+                            byte[] body = JSON.writeValueAsBytes(response);
+                            exchange.getResponseHeaders().set("Content-Type", "application/json");
+                            exchange.sendResponseHeaders(200, body.length);
+                            exchange.getResponseBody().write(body);
+                        }
+                    });
+                    upstream.start();
+                    try (var lifecycle = new ApplicationLifecycle()) {
+                        var core = ApplicationComponents.openCore(
+                                lifecycle, config("jdbc:clever-probe:" + proxied, dialect, username, password));
+                        var pool = icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotStoreDomain.verify(
+                                        core.stores())
+                                .primary()
+                                .unwrap(com.zaxxer.hikari.HikariDataSource.class);
+                        pool.setMetricsTrackerFactory((name, stats) -> new com.zaxxer.hikari.metrics.IMetricsTracker() {
+                            @Override
+                            public void recordConnectionAcquiredNanos(long elapsed) {
+                                if (driver.measuring.get()
+                                        && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
+                                        && !Thread.currentThread().getName().equals("clever-data-plane-audit")
+                                        && !Thread.currentThread().getName().equals("clever-llm-price-snapshot"))
+                                    driver.borrows.incrementAndGet();
+                            }
+                        });
+                        String suffix = UUID.randomUUID().toString();
+                        var identity = ApplicationComponents.openIdentity(core, lifecycle);
+                        var user = identity.identities()
+                                .createUser("direct-" + suffix, null, null, "hash", true, List.of());
+                        long now = Instant.now().getEpochSecond();
+                        var token = new ApiTokenRecord(
+                                UUID.randomUUID().toString(),
+                                user.id(),
+                                "direct-list",
+                                Set.of("tools.read", "tools.execute"),
+                                Set.of(),
+                                false,
+                                now,
+                                now + 3600,
+                                null);
+                        identity.tokenStore().create(token);
+                        String bearer = identity.jwt().issueApiToken(token);
+                        String id = suffix;
+                        core.store()
+                                .createGateway(new GatewayRecord(
+                                        id,
+                                        id,
+                                        "http://127.0.0.1:"
+                                                + upstream.getAddress().getPort() + "/mcp",
+                                        "streamable-http",
+                                        "open",
+                                        null,
+                                        true,
+                                        Visibility.PUBLIC,
+                                        null,
+                                        null,
+                                        Map.of(),
+                                        List.of(),
+                                        1L,
+                                        1L,
+                                        1L,
+                                        0,
+                                        0,
+                                        0,
+                                        icu.funkye.clever.registry.GatewayMode.DIRECT_PROXY));
+                        var gateway = ApplicationComponents.openGateway(core, identity, lifecycle);
+                        var plugins = ApplicationComponents.openPlugins(core, gateway, lifecycle);
+                        var router = ApplicationRoutes.create(
+                                        core,
+                                        identity,
+                                        gateway,
+                                        plugins,
+                                        lifecycle,
+                                        new icu.funkye.clever.mcp.DirectProxySettings(true, taskEnabled, mrtrEnabled))
+                                .router();
+                        try (var netty = new NettyHttp1TestServer(router)) {
+                            int beforeRefresh = driver.refreshCommits.get();
+                            awaitRefreshes(driver, beforeRefresh + 2);
+                            driver.executions.set(0);
+                            driver.borrows.set(0);
+                            driver.measuring.set(true);
+                            var list = post(netty, "/mcp", bearer, "tools/list", id);
+                            driver.measuring.set(false);
+                            assertThat(JSON.readTree(list.body()).path("result").path("tools"))
+                                    .as(list.body())
+                                    .hasSize(1);
+                            assertThat(driver.executions)
+                                    .as("list must not execute SQL, flags=%s", flags)
+                                    .hasValue(0);
+                            assertThat(driver.borrows)
+                                    .as("list must not borrow JDBC, flags=%s", flags)
+                                    .hasValue(0);
+                            driver.executions.set(0);
+                            driver.measuring.set(true);
+                            var call = post(netty, "/mcp", bearer, "tools/call", id);
+                            driver.measuring.set(false);
+                            assertThat(JSON.readTree(call.body()).has("result"))
+                                    .as(call.body())
+                                    .isTrue();
+                            if (flags != 0)
+                                assertThat(driver.executions.get())
+                                        .as("call keeps JDBC path")
+                                        .isPositive();
+                            else assertThat(driver.executions).hasValue(0);
+                            int beforeSpoof = calls.get();
+                            var spoof = netty.post(
+                                    "/mcp",
+                                    bearer,
+                                    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{}}}",
+                                    Map.of(
+                                            "Accept",
+                                            List.of("application/json, text/event-stream"),
+                                            "Mcp-Protocol-Version",
+                                            List.of("2026-07-28"),
+                                            "Mcp-Method",
+                                            List.of("tools/list"),
+                                            "X-Context-Forge-Gateway-Id",
+                                            List.of(id)));
+                            assertThat(spoof.statusCode()).isEqualTo(400);
+                            assertThat(calls).hasValue(beforeSpoof);
+                            if (flags == 3) {
+                                proxy.disconnect();
+                                try {
+                                    Thread.sleep(5500);
+                                    driver.executions.set(0);
+                                    driver.borrows.set(0);
+                                    driver.measuring.set(true);
+                                    var outage = post(netty, "/mcp", bearer, "tools/list", id);
+                                    driver.measuring.set(false);
+                                    assertThat(JSON.readTree(outage.body())
+                                                    .path("result")
+                                                    .path("tools"))
+                                            .as(outage.body())
+                                            .hasSize(1);
+                                    assertThat(driver.executions).hasValue(0);
+                                    assertThat(driver.borrows).hasValue(0);
+                                } finally {
+                                    driver.measuring.set(false);
+                                    proxy.reconnect();
+                                }
+                                assertThat(identity.tokenStore().revoke(token.jti(), user.id(), false, now + 1))
+                                        .isTrue();
+                                beforeRefresh = driver.refreshCommits.get();
+                                awaitRefreshes(driver, beforeRefresh + 2);
+                                int beforeRevoked = calls.get();
+                                assertThat(post(netty, "/mcp", bearer, "tools/list", id)
+                                                .statusCode())
+                                        .isEqualTo(401);
+                                assertThat(calls).hasValue(beforeRevoked);
+                            }
+                        }
+                    } finally {
+                        upstream.stop(0);
+                    }
+                }
+            } finally {
+                DriverManager.deregisterDriver(driver);
+            }
+        }
+    }
+
+    @Test
     void productionRoutesUseSnapshotsAndFailClosedUntilRefreshRecovers() throws Exception {
         String rawUrl = "jdbc:h2:mem:application-routes-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1";
@@ -3383,6 +3613,10 @@ class ApplicationRoutesSnapshotTest {
     }
 
     private static CleverConfig config(String url) throws Exception {
+        return config(url, "h2", "sa", "");
+    }
+
+    private static CleverConfig config(String url, String dialect, String user, String password) throws Exception {
         var defaults = CleverConfig.fromSystem();
         var components = CleverConfig.class.getRecordComponents();
         Class<?>[] types = new Class<?>[components.length];
@@ -3391,9 +3625,9 @@ class ApplicationRoutesSnapshotTest {
             types[i] = components[i].getType();
             values[i] = switch (components[i].getName()) {
                 case "databaseUrl" -> url;
-                case "databaseDialect" -> "h2";
-                case "databaseUser" -> "sa";
-                case "databasePassword" -> "";
+                case "databaseDialect" -> dialect;
+                case "databaseUser" -> user;
+                case "databasePassword" -> password;
                 case "databaseMaxPoolSize" -> 8;
                 case "storageBackend" -> "jdbc";
                 case "authRequired" -> true;

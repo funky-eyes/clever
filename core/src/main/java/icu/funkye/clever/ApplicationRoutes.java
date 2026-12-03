@@ -360,8 +360,8 @@ final class ApplicationRoutes {
             };
             java.util.function.Predicate<GatewayRequest> directSafe = request -> {
                 if (!directProxySettings.enabled()
-                        || directProxySettings.tasksEnabled()
-                        || directProxySettings.mrtrEnabled()) {
+                        || ((directProxySettings.tasksEnabled() || directProxySettings.mrtrEnabled())
+                                && !"tools/list".equals(request.header("mcp-method")))) {
                     return false;
                 }
                 final String id;
