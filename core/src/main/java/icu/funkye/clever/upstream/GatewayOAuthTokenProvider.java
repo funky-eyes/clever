@@ -56,6 +56,8 @@ public final class GatewayOAuthTokenProvider {
     private record UserRefreshKey(
             String gatewayId, String userId, String endpointBinding, String rejectedFingerprint) {}
 
+    private record AuthorizationCodeCredential(String accessToken, String issuer) {}
+
     public GatewayOAuthTokenProvider(CleverConfig config) {
         this(config, null);
     }
@@ -307,24 +309,29 @@ public final class GatewayOAuthTokenProvider {
                     yield new ResolvedAccessToken(credential.accessToken(), null, guard, credential.cacheKey());
                 }
                 case "authorization_code" -> {
-                    String accessToken =
+                    AuthorizationCodeCredential credential =
                             authorizationCodeToken(gateway, config, principal, guard, rejected, nonBlockingUserLookup);
                     String expectedEndpoint = endpointBinding(gateway);
                     var pinned = pinUserToken(
                                     gateway.id(),
                                     principal.subject(),
                                     token -> expectedEndpoint.equals(token.endpointBinding())
+                                            && sameIssuer(credential.issuer(), token.issuer())
                                             && notExpired(token, Instant.now().getEpochSecond()),
                                     nonBlockingUserLookup)
                             .orElseThrow(() -> authorizationRequired(gateway));
                     if (!MessageDigest.isEqual(
-                            accessToken.getBytes(StandardCharsets.UTF_8),
+                            credential.accessToken().getBytes(StandardCharsets.UTF_8),
                             pinned.value().accessToken().getBytes(StandardCharsets.UTF_8))) {
                         pinned.lease().close();
                         throw new McpServiceException(-32001, "OAuth credential changed before dispatch");
                     }
                     guard.add(pinned.lease());
-                    yield new ResolvedAccessToken(accessToken, null, guard);
+                    if (!sameIssuer(credential.issuer(), pinned.value().issuer())) {
+                        pinned.lease().close();
+                        throw new McpServiceException(-32001, "OAuth credential issuer changed before dispatch");
+                    }
+                    yield new ResolvedAccessToken(credential.accessToken(), null, guard);
                 }
                 case "token-exchange" ->
                     tokenExchange(gateway, config, principal, inboundAuthorization, guard, nonBlockingUserLookup);
@@ -1011,7 +1018,7 @@ public final class GatewayOAuthTokenProvider {
                 : userTokenCache.findAndPin(gatewayId, userId, valid);
     }
 
-    private String authorizationCodeToken(
+    private AuthorizationCodeCredential authorizationCodeToken(
             GatewayRecord gateway,
             JsonNode config,
             Principal principal,
@@ -1037,6 +1044,13 @@ public final class GatewayOAuthTokenProvider {
         if (current == null) throw authorizationRequired(gateway);
         if (!endpointBinding(gateway).equals(current.endpointBinding())) throw authorizationRequired(gateway);
         if (!sameIssuer(expectedIssuer, current.issuer())) {
+            if (nonBlockingUserLookup) {
+                // Never delete here: a concurrent callback can publish a successor with the same access token.
+                // The wrong issuer remains unusable; a bounded background read observes a replacement without
+                // invalidating any newer local callback's cache cell.
+                userTokenCache.refreshNonBlocking(gateway.id(), userId);
+                throw authorizationRequired(gateway);
+            }
             invalidateUserToken(gateway.id(), userId);
             // Fence the invalidation to the exact stale credential we inspected. A concurrent authorization
             // callback may publish a correctly issuer-bound successor between this read and deletion.
@@ -1046,17 +1060,18 @@ public final class GatewayOAuthTokenProvider {
                 throw authorizationRequired(gateway);
             }
             GatewayOAuthToken replacement = usableCurrentToken(gateway, userId, expectedIssuer);
-            if (replacement != null) return replacement.accessToken();
+            if (replacement != null) return new AuthorizationCodeCredential(replacement.accessToken(), expectedIssuer);
             throw new McpServiceException(
                     -32001, "OAuth credential changed while issuer validation was in progress; retry the request");
         }
         long now = Instant.now().getEpochSecond();
         boolean rejectedCurrent = rejected != null && rejected.equals(current.accessToken());
-        if (!rejectedCurrent && freshBeyondSkew(current, now)) return current.accessToken();
+        if (!rejectedCurrent && freshBeyondSkew(current, now))
+            return new AuthorizationCodeCredential(current.accessToken(), expectedIssuer);
         if (rejected == null
                 && notExpired(current, now)
                 && userTokenCache.servedDuringStoreFailure(gateway.id(), userId, current, nonBlockingUserLookup)) {
-            return current.accessToken();
+            return new AuthorizationCodeCredential(current.accessToken(), expectedIssuer);
         }
 
         JsonNode resolvedConfig = clientResolver.resolve(gateway, config, false, guard::check, guard::add);
@@ -1121,7 +1136,8 @@ public final class GatewayOAuthTokenProvider {
             throw failure;
         }
         try {
-            return result.get(requestTimeout.toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS);
+            return new AuthorizationCodeCredential(
+                    result.get(requestTimeout.toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS), expectedIssuer);
         } catch (InterruptedException interrupted) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:1032", interrupted);
@@ -1130,7 +1146,8 @@ public final class GatewayOAuthTokenProvider {
         } catch (java.util.concurrent.TimeoutException timedOut) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:1037", timedOut);
-            if (rejected == null && notExpired(initial, Instant.now().getEpochSecond())) return initial.accessToken();
+            if (rejected == null && notExpired(initial, Instant.now().getEpochSecond()))
+                return new AuthorizationCodeCredential(initial.accessToken(), expectedIssuer);
             throw new McpServiceException(-32001, "OAuth token refresh is in progress; retry the request");
         } catch (java.util.concurrent.ExecutionException failed) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(

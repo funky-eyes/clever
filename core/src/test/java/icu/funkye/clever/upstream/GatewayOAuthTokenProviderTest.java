@@ -1716,6 +1716,115 @@ class GatewayOAuthTokenProviderTest {
     }
 
     @Test
+    void snapshotIssuerMismatchNeverWaitsForDatabaseOrDeletesConcurrentSuccessor() throws Exception {
+        var oauthA = JSON.createObjectNode()
+                .put("grant_type", "authorization_code")
+                .put("issuer", "https://issuer-a.example");
+        var oauthB = JSON.createObjectNode()
+                .put("grant_type", "authorization_code")
+                .put("issuer", "https://issuer-b.example");
+        var gatewayA = gateway("https://resource.example/mcp", oauthA);
+        var gatewayB = gateway("https://resource.example/mcp", oauthB);
+        var durable = new InMemoryOAuthStore();
+        long now = Instant.now().getEpochSecond();
+        var stale = bound(
+                gatewayB,
+                new GatewayOAuthToken(
+                        "g1",
+                        "user-1",
+                        "https://issuer-b.example",
+                        "same-access",
+                        null,
+                        "Bearer",
+                        now + 3600,
+                        List.of(),
+                        now,
+                        now));
+        var successor = bound(
+                gatewayA,
+                new GatewayOAuthToken(
+                        "g1",
+                        "user-1",
+                        "https://issuer-a.example",
+                        "same-access",
+                        null,
+                        "Bearer",
+                        now + 3600,
+                        List.of(),
+                        now,
+                        now));
+        durable.saveToken(stale);
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var reads = new AtomicInteger();
+        var deletes = new AtomicInteger();
+        GatewayOAuthStore store = (GatewayOAuthStore) java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {GatewayOAuthStore.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("deleteTokenIfAccessToken")) deletes.incrementAndGet();
+                    if (method.getName().equals("findToken") && reads.incrementAndGet() == 2) {
+                        var old = durable.findToken((String) args[0], (String) args[1]);
+                        entered.countDown();
+                        if (!release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                            throw new IllegalStateException("test timed out");
+                        return old;
+                    }
+                    try {
+                        return method.invoke(durable, args);
+                    } catch (java.lang.reflect.InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
+        var provider = provider(1024, 0, store);
+        var user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        try {
+            assertThat(provider.accessToken(gatewayB, user)).isEqualTo("same-access");
+            long start = System.nanoTime();
+            for (int i = 0; i < 8; i++) {
+                assertThatThrownBy(() -> provider.resolveDataPlaneAccessToken(gatewayA, user, null, () -> {}))
+                        .isInstanceOf(McpServiceException.class)
+                        .satisfies(error ->
+                                assertThat(((McpServiceException) error).code()).isEqualTo(-32004));
+            }
+            assertThat(System.nanoTime() - start).isLessThan(java.util.concurrent.TimeUnit.SECONDS.toNanos(1));
+            assertThat(entered.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            assertThat(reads).hasValue(2);
+            durable.saveToken(successor); // Another replica publishes a new authorization with the same token.
+            release.countDown();
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+            while (true) {
+                try (var credential = provider.resolveDataPlaneAccessToken(gatewayA, user, null, () -> {})) {
+                    assertThat(credential.accessToken()).isEqualTo("same-access");
+                    credential.check();
+                    break;
+                } catch (McpServiceException pending) {
+                    assertThat(System.nanoTime()).isLessThan(deadline);
+                    Thread.sleep(10);
+                }
+            }
+            assertThat(deletes).hasValue(0);
+            assertThat(durable.findToken("g1", "user-1")).contains(successor);
+            // A same-access-token replacement with a different issuer must revoke the prior dispatch lease.
+            try (var lease = provider.resolveDataPlaneAccessToken(gatewayA, user, null, () -> {})) {
+                durable.saveToken(stale);
+                deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+                while (true) {
+                    try {
+                        provider.resolveDataPlaneAccessToken(gatewayB, user, null, () -> {})
+                                .close();
+                        break;
+                    } catch (McpServiceException pending) {
+                        assertThat(System.nanoTime()).isLessThan(deadline);
+                        Thread.sleep(10);
+                    }
+                }
+                assertThatThrownBy(lease::check).isInstanceOf(McpServiceException.class);
+            }
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
     void staleIssuerMismatchCannotDeleteConcurrentCorrectlyBoundAuthorization() throws Exception {
         ObjectNode oauth = JSON.createObjectNode();
         oauth.put("grant_type", "authorization_code");

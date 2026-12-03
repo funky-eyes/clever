@@ -114,6 +114,7 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
                         gatewayId, userId, "access", "refresh", "Bearer", now + 60, List.of(), now, now));
                 exerciseNonBlockingReadDuringRealSqlLock(first, second, reader, gatewayId, userId);
                 exerciseCorruptCiphertext(first, writer, reader, gatewayId, userId);
+                exerciseIssuerMismatchWithConcurrentSuccessor(first, second, writer, reader, gatewayId, userId);
                 AtomicLong cacheClock = new AtomicLong(now);
                 var expiring = new GatewayOAuthCredentialCache<GatewayOAuthToken>(
                         writer::findToken,
@@ -169,6 +170,157 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
                 }
             }
         }
+    }
+
+    private static void exerciseIssuerMismatchWithConcurrentSuccessor(
+            HikariDataSource first,
+            HikariDataSource second,
+            JdbcGatewayOAuthStore writer,
+            JdbcGatewayOAuthStore reader,
+            String gatewayId,
+            String userId)
+            throws Exception {
+        var original = reader.findToken(gatewayId, userId).orElseThrow();
+        var json = JsonMapper.builderWithJackson2Defaults().build();
+        var oauthA = json.createObjectNode()
+                .put("grant_type", "authorization_code")
+                .put("issuer", "https://issuer-a.example");
+        var oauthB = json.createObjectNode()
+                .put("grant_type", "authorization_code")
+                .put("issuer", "https://issuer-b.example");
+        var gatewayA = issuerGateway(gatewayId, userId, oauthA);
+        var gatewayB = issuerGateway(gatewayId, userId, oauthB);
+        long now = Instant.now().getEpochSecond();
+        var stale = GatewayOAuthTokenProviderTest.bound(
+                gatewayB,
+                new GatewayOAuthToken(
+                        gatewayId,
+                        userId,
+                        "https://issuer-b.example",
+                        "same-access",
+                        null,
+                        "Bearer",
+                        now + 3600,
+                        List.of(),
+                        now,
+                        now));
+        var successor = GatewayOAuthTokenProviderTest.bound(
+                gatewayA,
+                new GatewayOAuthToken(
+                        gatewayId,
+                        userId,
+                        "https://issuer-a.example",
+                        "same-access",
+                        null,
+                        "Bearer",
+                        now + 3600,
+                        List.of(),
+                        now,
+                        now));
+        writer.saveToken(stale);
+        var reads = new AtomicInteger();
+        var deletes = new AtomicInteger();
+        var entered = new CountDownLatch(1);
+        var store = (icu.funkye.clever.oauth.GatewayOAuthStore) java.lang.reflect.Proxy.newProxyInstance(
+                GatewayOAuthCredentialCacheCrossDatabaseTest.class.getClassLoader(),
+                new Class<?>[] {icu.funkye.clever.oauth.GatewayOAuthStore.class},
+                (proxy, method, args) -> {
+                    if (method.getName().equals("deleteTokenIfAccessToken")) deletes.incrementAndGet();
+                    if (method.getName().equals("findToken") && reads.incrementAndGet() == 2) {
+                        try (var connection = second.getConnection()) {
+                            connection.setAutoCommit(false);
+                            try (var statement =
+                                    connection.prepareStatement("SELECT id FROM clever_user WHERE id=? FOR UPDATE")) {
+                                statement.setString(1, userId);
+                                entered.countDown();
+                                try (var rows = statement.executeQuery()) {
+                                    assertThat(rows.next()).isTrue();
+                                }
+                            } finally {
+                                connection.rollback();
+                            }
+                        }
+                    }
+                    try {
+                        return method.invoke(reader, args);
+                    } catch (java.lang.reflect.InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
+        var provider = new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(),
+                Duration.ofSeconds(5),
+                64 * 1024,
+                0,
+                new UpstreamTargetPolicy(Set.of(), false),
+                store,
+                Duration.ofSeconds(300),
+                Duration.ofSeconds(60));
+        var principal = new Principal(userId, CredentialType.SESSION, Set.of(), Set.of(), false);
+        assertThat(provider.accessToken(gatewayB, principal)).isEqualTo("same-access");
+        try (var locked = first.getConnection()) {
+            locked.setAutoCommit(false);
+            try (var statement = locked.prepareStatement("SELECT id FROM clever_user WHERE id=? FOR UPDATE")) {
+                statement.setString(1, userId);
+                try (var rows = statement.executeQuery()) {
+                    assertThat(rows.next()).isTrue();
+                }
+            }
+            try {
+                long started = System.nanoTime();
+                for (int i = 0; i < 8; i++) {
+                    assertThatThrownBy(() -> provider.resolveDataPlaneAccessToken(gatewayA, principal, null, () -> {}))
+                            .isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class)
+                            .satisfies(error -> assertThat(((icu.funkye.clever.mcp.McpServiceException) error).code())
+                                    .isEqualTo(-32004));
+                }
+                assertThat(System.nanoTime() - started).isLessThan(TimeUnit.SECONDS.toNanos(2));
+                assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(reads).hasValue(2);
+            } finally {
+                locked.rollback();
+            }
+        }
+        writer.saveToken(successor);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+        while (true) {
+            try (var credential = provider.resolveDataPlaneAccessToken(gatewayA, principal, null, () -> {})) {
+                assertThat(credential.accessToken()).isEqualTo("same-access");
+                credential.check();
+                break;
+            } catch (icu.funkye.clever.mcp.McpServiceException pending) {
+                assertThat(System.nanoTime()).isLessThan(deadline);
+                Thread.sleep(10);
+            }
+        }
+        assertThat(deletes).hasValue(0);
+        var stored = reader.findToken(gatewayId, userId).orElseThrow();
+        assertThat(stored.issuer()).isEqualTo(successor.issuer());
+        assertThat(stored.accessToken()).isEqualTo(successor.accessToken());
+        assertThat(stored.endpointBinding()).isEqualTo(successor.endpointBinding());
+        writer.saveToken(original);
+    }
+
+    private static GatewayRecord issuerGateway(String gatewayId, String userId, tools.jackson.databind.JsonNode oauth) {
+        return new GatewayRecord(
+                gatewayId,
+                "gateway",
+                "https://resource.example/mcp",
+                "STREAMABLEHTTP",
+                "oauth",
+                oauth,
+                true,
+                Visibility.PRIVATE,
+                null,
+                userId,
+                Map.of(),
+                List.of(),
+                1,
+                1,
+                1,
+                0,
+                0,
+                0);
     }
 
     private static void exerciseCorruptCiphertext(
