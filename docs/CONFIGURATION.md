@@ -136,7 +136,9 @@ startup. With the implicit default, unsupported storage uses the established rou
 defaults to five seconds. The delay after each completed refresh attempt defaults to the smaller of
 1,250 ms and one quarter of the maximum age. To set the delay explicitly, use a positive integer
 `CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS` below the maximum age. These timing settings also apply to
-the replica governance and shadow snapshots.
+the replica governance and shadow snapshots. JDBC-backed LLM routes always use their own verified
+snapshot, including when MCP snapshots are disabled. Startup fails if that LLM transaction domain
+cannot be verified; there is no synchronous JDBC admission or accounting fallback for that backend.
 
 When a refresh is waiting on JDBC, fails to connect, or cannot finish its database
 read within the normal age limit, the last successful snapshot remains usable for up to
