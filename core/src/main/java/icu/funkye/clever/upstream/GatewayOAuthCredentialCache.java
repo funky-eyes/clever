@@ -45,6 +45,7 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
         final AtomicBoolean invalidated = new AtomicBoolean();
         final AtomicBoolean nonBlockingFlight = new AtomicBoolean();
         volatile long nonBlockingRetryAt;
+        final java.util.concurrent.atomic.AtomicLong forcedRefreshAt = new java.util.concurrent.atomic.AtomicLong();
         volatile boolean confirmedMissing;
         // A negative value reserves an idle cell for eviction; active readers never take a lock.
         final AtomicInteger readers = new AtomicInteger();
@@ -121,6 +122,19 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
             cell.readers.decrementAndGet();
             requestTrim();
         }
+    }
+
+    /** Refresh a mismatched snapshot without invalidating a concurrent authorization callback. */
+    void refreshNonBlocking(String gatewayId, String userId) {
+        Key key = new Key(gatewayId, userId);
+        Cell<T> cell = cells.get(key);
+        if (cell == null || cell.invalidated.get()) return;
+        long now = System.nanoTime();
+        long previous = cell.forcedRefreshAt.get();
+        if ((previous != 0 && now - previous < 0)
+                || !cell.forcedRefreshAt.compareAndSet(
+                        previous, now + Duration.ofSeconds(1).toNanos())) return;
+        scheduleNonBlocking(key, cell, now);
     }
 
     private Optional<Pinned<T>> findAndPin(
