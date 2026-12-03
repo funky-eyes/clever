@@ -166,7 +166,8 @@ def verify(jar, engine, container):
                             assert_policy_changed(error)
                         else:
                             assert error.status_code == 503, (error.status_code, error.code)
-                    assert len(upstream.calls) == before + 1, f"{engine}: model lookup dispatched upstream"
+                    # HeldProvider records the chat only after its response is released.
+                    assert len(upstream.calls) == before, f"{engine}: model lookup dispatched upstream"
                     if time.monotonic() >= deadline:
                         raise AssertionError(f"{engine}: revoked caller remained usable")
                     time.sleep(0.1)
