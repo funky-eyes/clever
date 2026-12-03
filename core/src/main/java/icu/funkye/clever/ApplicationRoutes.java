@@ -518,6 +518,7 @@ final class ApplicationRoutes {
         LlmBackgroundHealth backgroundHealth = null;
         LlmRequestExplanationCleanup explanationCleanup = null;
         WebSocketEndpoint realtime = null;
+        LlmCallerAccess managementLlmCallers = null;
         LlmCallerStore llm = stores.find(LlmCallerStore.class).orElse(null);
         if (llm != null) {
             var oidcCallers = LlmOidcCallers.fromSystem(config, core.apacheHttp());
@@ -580,6 +581,7 @@ final class ApplicationRoutes {
                             stores.find(LlmProviderAccountStore.class).orElse(null),
                             llmSnapshot::get,
                             usage instanceof LlmAsyncUsageStore async ? async : null);
+            managementLlmCallers = callers;
             backgroundHealth = LlmBackgroundHealth.fromSystem(registry, callers.healthStore(), adapter, targets);
             if (backgroundHealth != null)
                 lifecycle.own(ApplicationLifecycle.Resource.LLM_BACKGROUND_HEALTH, backgroundHealth);
@@ -609,7 +611,7 @@ final class ApplicationRoutes {
                 ? null
                 : authenticateAgainstSnapshot(auth, productionSnapshot.snapshot(), true);
         GrpcReflectionService grpcReflection =
-                registerManagement(router, core, identity, gateway, plugins, invocationSnapshots);
+                registerManagement(router, core, identity, gateway, plugins, invocationSnapshots, managementLlmCallers);
         registerConfiguration(router, core, identity, gateway, grpcReflection);
         return new Routes(router, directMrtrCleanup, budgetNotifier, backgroundHealth, explanationCleanup, realtime);
     }
@@ -768,10 +770,11 @@ final class ApplicationRoutes {
             ApplicationComponents.Identity identity,
             ApplicationComponents.Gateway gateway,
             ApplicationComponents.Plugins pluginComponents,
-            McpSnapshotAccess snapshotAccess)
+            McpSnapshotAccess snapshotAccess,
+            LlmCallerAccess llmCallers)
             throws Exception {
-        GrpcReflectionService grpcReflection =
-                registerGatewayManagement(router, core, identity, gateway, pluginComponents, snapshotAccess);
+        GrpcReflectionService grpcReflection = registerGatewayManagement(
+                router, core, identity, gateway, pluginComponents, snapshotAccess, llmCallers);
         registerIdentityManagement(router, core, identity, gateway);
         registerCatalogManagement(router, core, identity, gateway, pluginComponents);
         return grpcReflection;
@@ -783,7 +786,8 @@ final class ApplicationRoutes {
             ApplicationComponents.Identity identity,
             ApplicationComponents.Gateway gateway,
             ApplicationComponents.Plugins pluginComponents,
-            McpSnapshotAccess snapshotAccess)
+            McpSnapshotAccess snapshotAccess,
+            LlmCallerAccess llmCallers)
             throws Exception {
         CleverConfig config = core.config();
         RegistryStore store = core.store();
@@ -826,7 +830,8 @@ final class ApplicationRoutes {
                     registry,
                     new UpstreamTargetPolicy(
                             config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks()),
-                    audit);
+                    audit,
+                    llmCallers);
             management.register(
                     router,
                     core.stores().require(LlmUsageStore.class),

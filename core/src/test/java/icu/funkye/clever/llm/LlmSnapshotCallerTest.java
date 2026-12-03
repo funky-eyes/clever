@@ -58,6 +58,16 @@ class LlmSnapshotCallerTest {
             registry.createModel(model);
             registry.grantModel(model.id(), team);
             var granted = registry.models(team, "", 10).getFirst();
+            registry.replaceFallbacks(
+                    LlmRegistry.PLATFORM,
+                    model.id(),
+                    new LlmRegistry.Fallbacks(
+                            0,
+                            List.of(),
+                            LlmRegistry.RoutingStrategy.FAILOVER,
+                            1,
+                            LlmRetryPolicy.DEFAULT,
+                            new LlmHealthPolicy(1, 10_000)));
             stores.require(LlmQuotaStore.class)
                     .replace(
                             team,
@@ -137,6 +147,15 @@ class LlmSnapshotCallerTest {
                         null);
                 var caller = access.verify(request);
                 var route = access.candidates(caller, "chat").getFirst();
+                var localHealth = access.localHealthForManagement();
+                localHealth.observe(
+                        localHealth.acquire(route.health().target(), 1_000), LlmHealthStore.Outcome.FAILURE);
+                assertThat(registry.targetHealth(team, "chat", route.modelVersion(), localHealth))
+                        .extracting(LlmHealthStore.Status::phase)
+                        .containsExactly(LlmHealthStore.Phase.COOLDOWN);
+                assertThat(registry.targetHealth(team, "chat", route.modelVersion()))
+                        .extracting(LlmHealthStore.Status::phase)
+                        .containsExactly(LlmHealthStore.Phase.HEALTHY);
                 var plan = access.providerAccounts(caller, route);
                 access.accountLimited(
                         caller,

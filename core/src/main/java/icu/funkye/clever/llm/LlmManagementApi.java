@@ -54,13 +54,24 @@ public final class LlmManagementApi {
     private final LlmRegistry registry;
     private final UpstreamTargetPolicy targets;
     private final AuditTrailService audit;
+    private final LlmCallerAccess callers;
 
     public LlmManagementApi(
             AuthService auth, LlmRegistry registry, UpstreamTargetPolicy targets, AuditTrailService audit) {
+        this(auth, registry, targets, audit, null);
+    }
+
+    public LlmManagementApi(
+            AuthService auth,
+            LlmRegistry registry,
+            UpstreamTargetPolicy targets,
+            AuditTrailService audit,
+            LlmCallerAccess callers) {
         this.auth = auth;
         this.registry = registry;
         this.targets = targets;
         this.audit = audit;
+        this.callers = callers;
     }
 
     public void register(Router router, LlmUsageStore usage) {
@@ -908,7 +919,11 @@ public final class LlmManagementApi {
                 result.set("health_policy", current.healthPolicy().toJson());
                 var entry = registry.model(team(r), id(r)).orElseThrow();
                 var targetHealth = result.putArray("target_health");
-                for (var target : registry.targetHealth(team(r), entry.name(), current.version())) {
+                var local = callers == null ? null : callers.localHealthForManagement();
+                var health = local == null
+                        ? registry.targetHealth(team(r), entry.name(), current.version())
+                        : registry.targetHealth(team(r), entry.name(), current.version(), local);
+                for (var target : health) {
                     var state = targetHealth
                             .addObject()
                             .put("provider_id", target.providerId())

@@ -1200,6 +1200,11 @@ public interface LlmRegistry {
         return List.of();
     }
 
+    default List<LlmHealthStore.Status> targetHealth(
+            String team, String alias, long modelVersion, LlmLocalHealthStore local) throws SQLException {
+        return targetHealth(team, alias, modelVersion);
+    }
+
     default void replaceFallbacks(String team, String modelId, long version, List<Target> targets) throws SQLException {
         var current = fallbacks(team, modelId);
         replaceFallbacks(

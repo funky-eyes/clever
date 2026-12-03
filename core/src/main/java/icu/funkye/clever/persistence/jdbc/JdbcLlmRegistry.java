@@ -817,6 +817,19 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     }
 
     @Override
+    public List<LlmHealthStore.Status> targetHealth(
+            String team, String alias, long modelVersion, icu.funkye.clever.llm.LlmLocalHealthStore local)
+            throws SQLException {
+        return loadRoutes(null, team, alias).stream()
+                .filter(route -> route.modelVersion() == modelVersion && route.health() != null)
+                .map(route -> new LlmHealthStore.Status(
+                        route.providerId(),
+                        local.phase(route.health().target()),
+                        local.background(route.health().target())))
+                .toList();
+    }
+
+    @Override
     public List<Route> dueBackgroundHealthTargets(int limit) throws SQLException {
         if (limit < 1 || limit > 4) throw new IllegalArgumentException("Invalid background health batch size");
         var due = new ArrayList<Route>(limit);

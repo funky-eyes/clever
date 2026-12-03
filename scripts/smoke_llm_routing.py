@@ -125,6 +125,7 @@ def verify(jar):
         "CLEVER_ENCRYPTION_KEY": base64.b64encode(os.urandom(32)).decode(),
         "CLEVER_BOOTSTRAP_ADMIN_PASSWORD": secrets.token_urlsafe(32),
         "CLEVER_UPSTREAM_REQUEST_TIMEOUT_MS": "3000",
+        "CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS": "250",
     }
     with ExitStack() as stack:
         targets = []
@@ -155,6 +156,10 @@ def verify(jar):
         def manage(method, path, body=None, expected=200):
             status, value = api(first, method, path, body, admin)
             assert status == expected, (method, path, status, expected)
+            # Allow both replicas to observe successful management mutations before
+            # asserting their request-time behavior. Failed writes need no refresh.
+            if method in {"POST", "PUT", "PATCH", "DELETE"} and 200 <= status < 300:
+                time.sleep(0.8)
             return value
 
         team = manage(
@@ -232,11 +237,28 @@ def verify(jar):
             else:
                 raise AssertionError("Expected refusal")
 
-        assert [m.id for m in client.models.list().data] == ["chat"]
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                models = [m.id for m in client.models.list().data]
+            except APIError as error:
+                if (getattr(error, "status_code", None), error.code) != (401, "invalid_api_key"):
+                    raise
+                models = []
+            if models == ["chat"]:
+                break
+            assert time.monotonic() < deadline, ("token or model snapshot did not refresh", models)
+            time.sleep(0.1)
         assert chat().model == "chat" and hits() == [1, 0, 0]
         primary.mode = "rate"
         assert chat().model == "chat" and hits() == [2, 1, 0]
-        totals = manage("GET", root + "usage?model_id=" + model)
+        deadline = time.monotonic() + 10
+        while True:
+            totals = manage("GET", root + "usage?model_id=" + model)
+            if (totals["requests"], totals["attempts"], totals["tokens"]["total"]) == (2, 3, 10):
+                break
+            assert time.monotonic() < deadline, totals
+            time.sleep(0.1)
         assert (totals["requests"], totals["attempts"], totals["tokens"]["total"]) == (
             2,
             3,

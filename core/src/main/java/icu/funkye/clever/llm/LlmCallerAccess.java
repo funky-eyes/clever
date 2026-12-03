@@ -352,6 +352,12 @@ public final class LlmCallerAccess {
         return llmSnapshots == null ? store.healthStore() : localHealth;
     }
 
+    public LlmLocalHealthStore localHealthForManagement() {
+        if (llmSnapshots == null) return null;
+        reconcileHealth(llmSnapshots.get());
+        return localHealth;
+    }
+
     private synchronized void reconcileHealth(JdbcLlmCompositeSnapshotLoader.Snapshot snapshot) {
         if (llmSnapshots.get() != snapshot) throw new BoundedSnapshot.SnapshotUnavailableException();
         if (healthGeneration == snapshot) return;

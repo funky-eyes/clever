@@ -87,16 +87,19 @@ class LlmLocalHealthStoreTest {
         var probe = store.claimBackground(checked);
         assertThat(store.backgroundLeaseCurrent(probe)).isTrue();
         store.observeBackground(probe, LlmHealthStore.BackgroundOutcome.FAILURE, 503);
+        assertThat(store.background(checked).statusCode()).isEqualTo(503);
         assertThat(store.phase(checked)).isEqualTo(LlmHealthStore.Phase.UNHEALTHY);
         assertThat(store.acquire(checked, 100)).isNull();
         clock.set(5_000);
         var retry = store.claimBackground(checked);
         store.observeBackground(probe, LlmHealthStore.BackgroundOutcome.SUCCESS, 200);
+        assertThat(store.background(checked).statusCode()).isEqualTo(503);
         assertThat(store.acquire(checked, 100)).isNull();
         store.observeBackground(retry, LlmHealthStore.BackgroundOutcome.IGNORED, 429);
         assertThat(store.acquire(checked, 100)).isNull();
         clock.set(10_000);
         store.observeBackground(store.claimBackground(checked), LlmHealthStore.BackgroundOutcome.SUCCESS, 200);
+        assertThat(store.background(checked).statusCode()).isEqualTo(200);
         assertThat(store.acquire(checked, 100)).isNotNull();
     }
 

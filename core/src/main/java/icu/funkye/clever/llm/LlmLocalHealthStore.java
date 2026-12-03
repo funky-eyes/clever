@@ -50,6 +50,11 @@ public final class LlmLocalHealthStore implements LlmHealthStore {
                 : Phase.from(time, state.cooldownUntil, state.recoveryUntil);
     }
 
+    public synchronized BackgroundStatus background(Target target) {
+        var state = states.get(target);
+        return state == null ? null : state.background;
+    }
+
     @Override
     public synchronized Permit acquire(Target target, long leaseMillis) {
         Objects.requireNonNull(target);
@@ -132,6 +137,7 @@ public final class LlmLocalHealthStore implements LlmHealthStore {
         if (state == null || !Objects.equals(state.probeId, permit.leaseId())) return;
         long time = now.getAsLong();
         if (outcome != BackgroundOutcome.SKIPPED && state.probeUntil > time) {
+            state.background = new BackgroundStatus(status, System.currentTimeMillis());
             boolean unhealthy = outcome == BackgroundOutcome.FAILURE
                     || outcome == BackgroundOutcome.IGNORED && state.unhealthyUntil > time;
             state.unhealthyUntil = unhealthy
@@ -161,6 +167,7 @@ public final class LlmLocalHealthStore implements LlmHealthStore {
         private long probeDue;
         private String probeId;
         private long probeUntil;
+        private BackgroundStatus background;
 
         private State(long generation) {
             this.generation = generation;
