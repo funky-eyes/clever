@@ -65,7 +65,7 @@ class LlmAsyncExplanationLookupTest {
                 assertThat(local.lookup(team, id, ownerKey).explanation()).isEqualTo(record);
                 assertThat(local.lookup(team, id, "2".repeat(64))).isNull();
                 assertThat(remote.lookup(team, id, ownerKey)).isNull();
-                local.finish(team, id, LlmUsageStore.GuardedStreamOutcome.BLOCKED);
+                local.finish(requestOwner, id, LlmUsageStore.GuardedStreamOutcome.BLOCKED);
                 assertThat(local.lookup(team, id, ownerKey).explanation().reason())
                         .isEqualTo("guardrail_blocked");
                 durable.saveExplanation(id, requestOwner, record);

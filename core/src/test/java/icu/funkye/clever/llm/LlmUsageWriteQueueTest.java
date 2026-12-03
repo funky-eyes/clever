@@ -45,6 +45,7 @@ class LlmUsageWriteQueueTest {
             process.destroy();
             assertThat(process.waitFor(15, TimeUnit.SECONDS)).isTrue();
             assertThat(Files.readString(result)).isEqualTo("first\nsecond\n");
+            assertThat(Files.readString(directory.resolve("other.txt"))).isEqualTo("other\n");
         } finally {
             if (process.isAlive()) {
                 process.destroyForcibly();
@@ -70,6 +71,14 @@ class LlmUsageWriteQueueTest {
                 try {
                     Files.writeString(
                             path, "second\n", StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.APPEND);
+                } catch (Exception failure) {
+                    throw new java.sql.SQLException(failure);
+                }
+            });
+            queue.submitLocal("other-request", () -> {
+                try {
+                    release.await();
+                    Files.writeString(path.resolveSibling("other.txt"), "other\n", StandardCharsets.UTF_8);
                 } catch (Exception failure) {
                     throw new java.sql.SQLException(failure);
                 }
@@ -177,6 +186,115 @@ class LlmUsageWriteQueueTest {
                 assertThat(completed.await(2, TimeUnit.SECONDS)).isTrue();
             }
         }
+    }
+
+    @Test
+    void consumersProcessDifferentRequestsConcurrentlyWithoutReorderingTheSameRequest() throws Exception {
+        var firstEntered = new CountDownLatch(1);
+        var releaseFirst = new CountDownLatch(1);
+        var secondRequest = new CountDownLatch(1);
+        var secondSameRequest = new CountDownLatch(1);
+        var order = new CopyOnWriteArrayList<Integer>();
+        try (var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled(), 4, Duration.ofSeconds(3))) {
+            assertThat(queue.submitLocal("request-a", () -> {
+                        firstEntered.countDown();
+                        try {
+                            if (!releaseFirst.await(2, TimeUnit.SECONDS))
+                                throw new SQLException("test timeout", "22000");
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new SQLException("interrupted", e);
+                        }
+                        order.add(1);
+                    }))
+                    .isTrue();
+            assertThat(firstEntered.await(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(queue.submitLocal("request-a", () -> {
+                        order.add(2);
+                        secondSameRequest.countDown();
+                    }))
+                    .isTrue();
+            assertThat(queue.submitLocal("request-b", secondRequest::countDown)).isTrue();
+            assertThat(secondRequest.await(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(secondSameRequest.await(200, TimeUnit.MILLISECONDS)).isFalse();
+            releaseFirst.countDown();
+            assertThat(secondSameRequest.await(2, TimeUnit.SECONDS)).isTrue();
+        }
+        assertThat(order).containsExactly(1, 2);
+    }
+
+    @Test
+    void failedRequestBacksOffWithoutBlockingAnotherRequestAndRetainsItsOrder() throws Exception {
+        var online = new AtomicBoolean();
+        var failed = new CountDownLatch(1);
+        var other = new CountDownLatch(1);
+        var order = new CopyOnWriteArrayList<Integer>();
+        try (var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled(), 4, Duration.ofSeconds(3))) {
+            assertThat(queue.submitLocal("request-a", () -> {
+                        if (!online.get()) {
+                            failed.countDown();
+                            throw new SQLException("permission denied", "42501");
+                        }
+                        order.add(1);
+                    }))
+                    .isTrue();
+            assertThat(queue.submitLocal("request-a", () -> order.add(2))).isTrue();
+            assertThat(failed.await(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(queue.submitLocal("request-b", other::countDown)).isTrue();
+            assertThat(other.await(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(order).isEmpty();
+            assertThat(queue.queued()).isEqualTo(2);
+            online.set(true);
+        }
+        assertThat(order).containsExactly(1, 2);
+    }
+
+    @Test
+    void capacityCountsActiveAndDelayedWrites() throws Exception {
+        var failed = new CountDownLatch(1);
+        var blocking = new CountDownLatch(1);
+        var entered = new CountDownLatch(1);
+        var healthy = new AtomicBoolean();
+        try (var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled(), 2, Duration.ofSeconds(3))) {
+            assertThat(queue.submitLocal("request-a", () -> {
+                        if (!healthy.get()) {
+                            failed.countDown();
+                            throw new SQLException("permission denied", "42501");
+                        }
+                    }))
+                    .isTrue();
+            assertThat(failed.await(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(queue.submitLocal("request-b", () -> {
+                        entered.countDown();
+                        try {
+                            blocking.await();
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new SQLException("interrupted", e);
+                        }
+                    }))
+                    .isTrue();
+            assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(queue.queued()).isEqualTo(2);
+            assertThat(queue.submitLocal("request-c", () -> {})).isFalse();
+            healthy.set(true);
+            blocking.countDown();
+        }
+    }
+
+    @Test
+    void typedPublisherDeliversDataAndRedactsItsStringRepresentation() throws Exception {
+        var received = new CopyOnWriteArrayList<LlmUsageEvent>();
+        var event = new LlmUsageEvent.ExplanationCreated(
+                "request-a",
+                new LlmUsageStore.ExplanationOwner("sensitive-team", "sensitive-caller", "digest", true),
+                new LlmUsageStore.RouteExplanation("sensitive-alias", "ordered", 200, "ok", List.of(), List.of()));
+        try (var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled(), 2, Duration.ofSeconds(3))) {
+            LlmUsageEventPublisher publisher = queue.publisher(received::add);
+            assertThat(publisher.publish(event)).isTrue();
+        }
+        assertThat(received).containsExactly(event);
+        assertThat(event.toString()).doesNotContain("sensitive", "digest", "request-a");
     }
 
     @Test

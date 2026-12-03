@@ -137,7 +137,7 @@ final class LlmRequestExplanation {
     void finishGuardedStream(LlmUsageStore.GuardedStreamOutcome outcome) {
         if (store == null || owner == null) return;
         try {
-            store.finishGuardedStreamExplanation(owner.scope(), requestId, outcome);
+            store.finishGuardedStreamExplanation(owner, requestId, outcome);
         } catch (SQLException | RuntimeException e) {
             LOG.warn("LLM guarded stream explanation could not be completed");
         }

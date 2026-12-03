@@ -25,6 +25,8 @@ final class LlmAsyncExplanationLookup implements AutoCloseable {
 
     private record RequestKey(String scope, String requestId) {}
 
+    private record Ownership(Key key, LlmUsageStore.ExplanationOwner owner) {}
+
     record View(LlmUsageStore.RouteExplanation explanation, List<LlmUsageStore.Attempt> attempts) {
         View {
             attempts = List.copyOf(attempts);
@@ -35,7 +37,7 @@ final class LlmAsyncExplanationLookup implements AutoCloseable {
 
     private final JdbcLlmUsageStore durable;
     private final LinkedHashMap<Key, Entry> entries = new LinkedHashMap<>(16, 0.75f, true);
-    private final Map<RequestKey, Key> owners = new HashMap<>();
+    private final Map<RequestKey, Ownership> owners = new HashMap<>();
     private final Set<Key> pending = new HashSet<>();
     private boolean closed;
     private final ThreadPoolExecutor worker = new ThreadPoolExecutor(
@@ -55,11 +57,14 @@ final class LlmAsyncExplanationLookup implements AutoCloseable {
         long now = System.nanoTime();
         var key = new Key(owner.scope(), id, owner.identityKey());
         put(key, new Entry(new View(value, List.of()), now + RETENTION_NANOS, now, true));
-        owners.put(new RequestKey(owner.scope(), id), key);
+        owners.put(new RequestKey(owner.scope(), id), new Ownership(key, owner));
     }
 
-    synchronized void finish(String scope, String id, LlmUsageStore.GuardedStreamOutcome outcome) {
-        var key = owners.get(new RequestKey(scope, id));
+    synchronized void finish(
+            LlmUsageStore.ExplanationOwner owner, String id, LlmUsageStore.GuardedStreamOutcome outcome) {
+        var ownership = owners.get(new RequestKey(owner.scope(), id));
+        if (ownership == null || !ownership.owner().equals(owner)) return;
+        var key = ownership.key();
         var entry = key == null ? null : entries.get(key);
         if (entry == null || entry.view() == null) return;
         var value = entry.view().explanation();
@@ -131,7 +136,9 @@ final class LlmAsyncExplanationLookup implements AutoCloseable {
 
     private void remove(Key key) {
         entries.remove(key);
-        owners.remove(new RequestKey(key.scope(), key.requestId()), key);
+        owners.computeIfPresent(
+                new RequestKey(key.scope(), key.requestId()),
+                (ignored, owner) -> owner.key().equals(key) ? null : owner);
     }
 
     @Override

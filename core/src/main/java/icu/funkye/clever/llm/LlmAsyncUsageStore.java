@@ -27,6 +27,7 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
 
     private final JdbcLlmUsageStore durable;
     private final LlmUsageWriteQueue queue;
+    private final LlmUsageEventPublisher publisher;
     private final LlmPriceSnapshot prices;
     private final LlmAsyncExplanationLookup callerExplanations;
     private final Semaphore inFlight = new Semaphore(8192);
@@ -35,9 +36,33 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
     private final LlmLocalQuotaAdmission quotas = new LlmLocalQuotaAdmission();
     private final LlmLocalBudgetAdmission budgets = new LlmLocalBudgetAdmission();
 
+    private record AccountGroup(String providerId, String accountId) {}
+
     public LlmAsyncUsageStore(JdbcLlmUsageStore durable, LlmUsageWriteQueue queue, LlmPriceSnapshot prices) {
+        this(durable, queue, prices, null);
+    }
+
+    /** A supplied publisher may deliver typed events to a different consumer implementation. */
+    public LlmAsyncUsageStore(
+            JdbcLlmUsageStore durable,
+            LlmUsageWriteQueue queue,
+            LlmPriceSnapshot prices,
+            LlmUsageEventPublisher publisher) {
         this.durable = durable;
         this.queue = queue;
+        if (publisher == null) {
+            this.publisher = queue.publisher(new LlmJdbcUsageEventConsumer(durable));
+        } else {
+            this.publisher = event -> {
+                try {
+                    if (publisher.publish(event)) return true;
+                } catch (RuntimeException unavailable) {
+                    // An unavailable publisher must not fail the data-plane request.
+                }
+                queue.drop();
+                return false;
+            };
+        }
         this.prices = prices;
         this.callerExplanations = new LlmAsyncExplanationLookup(durable);
     }
@@ -205,8 +230,8 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
         return observations.read(routes, kind, streaming, pending, prices, System.currentTimeMillis());
     }
 
-    void submitAccountLimit(LlmUsageWriteQueue.Write write) {
-        queue.submit(write);
+    void submitAccountLimit(String providerId, String accountId, LlmUsageWriteQueue.Write write) {
+        queue.submitLocal(new AccountGroup(providerId, accountId), write);
     }
 
     @Override
@@ -245,36 +270,39 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
                 outcome,
                 duration,
                 first);
-        queue.submit(() -> {
-            durable.recordDeferred(
-                    key,
-                    event.credential(),
-                    event.model(),
-                    event.streaming(),
-                    event.started(),
-                    event.leaseMillis(),
-                    event.countOnly(),
-                    event.route(),
-                    event.account(),
-                    event.pricing(),
-                    event.quotaScopes(),
-                    event.rates());
-            if (audio) durable.finishAudio(key, outcome, audioMillis, duration, first, refundable);
-            else durable.finish(key, outcome, counts, duration, first, refundable);
-        });
+        publisher.publish(new LlmUsageEvent.AttemptCompleted(
+                key,
+                event.credential(),
+                event.model(),
+                event.streaming(),
+                event.started(),
+                event.leaseMillis(),
+                event.countOnly(),
+                event.route(),
+                event.account(),
+                event.pricing(),
+                event.quotaScopes(),
+                event.rates(),
+                outcome,
+                counts,
+                audioMillis,
+                duration,
+                first,
+                refundable,
+                audio));
         return true;
     }
 
     @Override
     public void saveExplanation(String requestId, ExplanationOwner owner, RouteExplanation explanation) {
         callerExplanations.remember(requestId, owner, explanation);
-        queue.submit(() -> durable.saveExplanation(requestId, owner, explanation));
+        publisher.publish(new LlmUsageEvent.ExplanationCreated(requestId, owner, explanation));
     }
 
     @Override
-    public void finishGuardedStreamExplanation(String scope, String requestId, GuardedStreamOutcome outcome) {
-        callerExplanations.finish(scope, requestId, outcome);
-        queue.submit(() -> durable.finishGuardedStreamExplanation(scope, requestId, outcome));
+    public void finishGuardedStreamExplanation(ExplanationOwner owner, String requestId, GuardedStreamOutcome outcome) {
+        callerExplanations.finish(owner, requestId, outcome);
+        publisher.publish(new LlmUsageEvent.ExplanationFinished(owner, requestId, outcome));
     }
 
     LlmAsyncExplanationLookup.View callerExplanation(String scope, String requestId, String identityKey) {

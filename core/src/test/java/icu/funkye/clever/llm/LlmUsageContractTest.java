@@ -54,6 +54,32 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class LlmUsageContractTest {
     @Test
+    void rejectedAlternatePublisherDoesNotFailRequestsAndRecordsDrops() throws Exception {
+        var cfg = new HikariConfig();
+        cfg.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        cfg.setUsername("sa");
+        try (var db = new HikariDataSource(cfg)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var durable = new JdbcLlmUsageStore(db);
+            var metrics = new PlatformRuntimeMetrics();
+            try (var queue = new LlmUsageWriteQueue(metrics);
+                    var prices = new LlmPriceSnapshot(durable);
+                    var async = new LlmAsyncUsageStore(durable, queue, prices, event -> {
+                        if (event instanceof LlmUsageEvent.ExplanationFinished) throw new IllegalStateException();
+                        return false;
+                    })) {
+                var owner = new LlmUsageStore.ExplanationOwner("scope", "caller", "digest", true);
+                async.saveExplanation(
+                        "id",
+                        owner,
+                        new LlmUsageStore.RouteExplanation("alias", "ordered", 200, "pending", List.of(), List.of()));
+                async.finishGuardedStreamExplanation(owner, "id", LlmUsageStore.GuardedStreamOutcome.BLOCKED);
+                assertThat(metrics.prometheus()).contains("clever_llm_usage_write_failures_total 2");
+            }
+        }
+    }
+
+    @Test
     void h2() throws Exception {
         contract(
                 StandardDatabaseDialect.H2,
@@ -877,8 +903,42 @@ class LlmUsageContractTest {
                 LlmUsageStore.GUARDED_STREAM_PENDING,
                 List.of(new LlmUsageStore.RouteSkip("primary", "target_cooldown")),
                 List.of(new LlmUsageStore.RouteAttemptFailure(1, "upstream_rate_limited")));
-        writer.saveExplanation(
-                requestId, new LlmUsageStore.ExplanationOwner(team, callerId, identityKey, true), explanation);
+        var explanationOwner = new LlmUsageStore.ExplanationOwner(team, callerId, identityKey, true);
+        // An early completion cannot create or modify a future explanation.
+        writer.finishGuardedStreamExplanation(explanationOwner, requestId, LlmUsageStore.GuardedStreamOutcome.BLOCKED);
+        writer.saveExplanation(requestId, explanationOwner, explanation);
+        // A retry after a lost commit response is accepted only for the identical owner and content.
+        reader.saveExplanation(requestId, explanationOwner, explanation);
+        assertThatThrownBy(() -> reader.saveExplanation(
+                        requestId,
+                        new LlmUsageStore.ExplanationOwner(
+                                team, UUID.randomUUID().toString(), identityKey, true),
+                        explanation))
+                .isInstanceOf(SQLException.class);
+        reader.finishGuardedStreamExplanation(
+                new LlmUsageStore.ExplanationOwner(team, UUID.randomUUID().toString(), identityKey, true),
+                requestId,
+                LlmUsageStore.GuardedStreamOutcome.BLOCKED);
+        reader.finishGuardedStreamExplanation(
+                new LlmUsageStore.ExplanationOwner(team, callerId, "2".repeat(64), true),
+                requestId,
+                LlmUsageStore.GuardedStreamOutcome.BLOCKED);
+        reader.finishGuardedStreamExplanation(
+                new LlmUsageStore.ExplanationOwner(team, callerId, identityKey, false),
+                requestId,
+                LlmUsageStore.GuardedStreamOutcome.BLOCKED);
+        assertThat(reader.explanation(team, requestId, identityKey, null)).isEqualTo(explanation);
+        assertThatThrownBy(() -> reader.saveExplanation(
+                        requestId,
+                        explanationOwner,
+                        new LlmUsageStore.RouteExplanation(
+                                "other",
+                                "failover",
+                                200,
+                                LlmUsageStore.GUARDED_STREAM_PENDING,
+                                explanation.skips(),
+                                explanation.attemptFailures())))
+                .isInstanceOf(SQLException.class);
         assertThat(reader.explanation(team, requestId, null, null)).isEqualTo(explanation);
         assertThat(reader.explanation(team, requestId, identityKey, null)).isEqualTo(explanation);
         var owned = ((JdbcLlmUsageStore) reader).ownedExplanation(team, requestId, identityKey);
@@ -899,7 +959,7 @@ class LlmUsageContractTest {
                 LlmRegistry.PLATFORM, requestId, LlmUsageStore.GuardedStreamOutcome.BLOCKED);
         assertThat(writer.explanation(team, requestId, identityKey, null)).isEqualTo(explanation);
 
-        reader.finishGuardedStreamExplanation(team, requestId, LlmUsageStore.GuardedStreamOutcome.BLOCKED);
+        reader.finishGuardedStreamExplanation(explanationOwner, requestId, LlmUsageStore.GuardedStreamOutcome.BLOCKED);
         var blocked = writer.explanation(team, requestId, identityKey, null);
         assertThat(blocked.reason()).isEqualTo("guardrail_blocked");
         assertThat(blocked).usingRecursiveComparison().ignoringFields("reason").isEqualTo(explanation);
