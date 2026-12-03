@@ -14,7 +14,7 @@ Agent 外掛的 `on_error: fail` 和 `ignore` 綁定也可在同一交易中預�
 
 本機 `resources/read` 僅在沒有任何聯邦 Resource、本機 Resource URI 雜湊符合規範且唯一、外掛未安裝或全域停用，且驗證與政策路徑受支援時可使用快照。其他 Resource 請求仍走既有資料庫路徑。
 
-完整驗證通過、沒有 `Mcp-Method` 標頭或使用擴充標頭的擴充通知，在外掛未安裝或全域停用、驗證與政策受支援且未選擇 Direct Proxy 時可使用驗證快照。其他通知維持既有路徑；`notifications/initialized` 仍不受支援。
+完整驗證通過、沒有 `Mcp-Method` 標頭或使用擴充標頭的擴充通知，在外掛未安裝或全域停用、驗證與政策受支援且未選擇 Direct Proxy 時可使用驗證快照。其他通知維持既有路徑；`notifications/initialized` 仍不受支援。 未安裝 HTTP 前置或後置鉤子時，受支援的通知也可在全域 MCP 外掛啟用時使用已驗證的正式快照，並依所選代次執行 MCP 前置鉤子。代次變更時拒絕請求，不會重放鉤子。
 
 符合條件的本機 Prompt/Resource 讀取與已驗證擴充通知，在 HTTP 外掛全域停用時也使用所選快照處理已安裝的 HTTP 鉤子。其他路徑仍可能同步存取資料庫。
 

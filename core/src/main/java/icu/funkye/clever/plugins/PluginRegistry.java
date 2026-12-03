@@ -92,6 +92,11 @@ public final class PluginRegistry {
         return !runtimePlugins.isEmpty();
     }
 
+    boolean hasInstalledHttpHooks() {
+        return installedHooks.contains(PluginHook.HTTP_PRE_REQUEST)
+                || installedHooks.contains(PluginHook.HTTP_POST_REQUEST);
+    }
+
     boolean hasExecutablePlugins() {
         PluginRuntimeStore.Snapshot snapshot = snapshotOrNull();
         return effectiveGlobal(snapshot)
