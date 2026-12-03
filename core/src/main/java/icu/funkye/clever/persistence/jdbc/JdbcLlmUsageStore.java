@@ -393,14 +393,12 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             java.util.List<JdbcLlmQuotaSnapshot.DeferredRate> rates)
             throws SQLException {
         try (var c = db.getConnection()) {
+            if (!LlmRegistry.PLATFORM.equals(model.teamId())) ensureDeferredScope(c, model.teamId());
             c.setAutoCommit(false);
             try {
                 if (exists(c, key)) {
                     c.commit();
                     return;
-                }
-                if (!LlmRegistry.PLATFORM.equals(model.teamId())) {
-                    JdbcLlmRegistry.ensureTeamScope(c, model.teamId());
                 }
                 long now = quotaScopes.isEmpty() && rates.isEmpty() ? 0 : JdbcLlmQuotaStore.now(c);
                 boolean metered = !countOnly && (attempt == null || attempt.kind() != LlmRoutingSignal.Kind.FUN_ASR);
@@ -452,6 +450,24 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             }
         } catch (SQLException failure) {
             if (!JdbcLlmQuotaStore.duplicate(failure)) throw failure;
+        }
+    }
+
+    /** Initialize a missing scope before taking quota locks, without holding the team lock during accounting. */
+    private static void ensureDeferredScope(Connection c, String team) throws SQLException {
+        try (var s = c.prepareStatement("SELECT 1 FROM clever_llm_scope WHERE id=?")) {
+            s.setString(1, team);
+            try (var r = s.executeQuery()) {
+                if (r.next()) return;
+            }
+        }
+        c.setAutoCommit(false);
+        try {
+            JdbcLlmRegistry.ensureTeamScope(c, team);
+            c.commit();
+        } catch (SQLException | RuntimeException failure) {
+            c.rollback();
+            throw failure;
         }
     }
 
