@@ -32,6 +32,8 @@ public final class LlmCallerAccess {
     private java.util.function.Supplier<JdbcLlmCompositeSnapshotLoader.Snapshot> llmSnapshots;
     private LlmAsyncUsageStore asyncUsage;
     private final LlmLocalAccountCooldowns accountCooldowns = new LlmLocalAccountCooldowns();
+    private final LlmLocalHealthStore localHealth = new LlmLocalHealthStore();
+    private JdbcLlmCompositeSnapshotLoader.Snapshot healthGeneration;
 
     public LlmCallerAccess(AuthService auth, LlmCallerStore store, UpstreamTargetPolicy targets) {
         this(auth, store, targets, LlmOidcCallers.disabled());
@@ -151,6 +153,7 @@ public final class LlmCallerAccess {
 
     Caller verify(GatewayRequest request) throws AuthenticationException {
         var snapshot = llmSnapshots == null ? null : llmSnapshots.get();
+        if (snapshot != null) reconcileHealth(snapshot);
         var caller = new Caller(
                 oidcCallers.verify(request, auth, authenticationSnapshots),
                 sourceIp.resolve(request),
@@ -208,6 +211,16 @@ public final class LlmCallerAccess {
         var routes = caller.snapshot() == null
                 ? store.candidates(caller.credentialId(), singleTeam(caller.teams()), alias)
                 : caller.snapshot().routes().resolve(caller.credentialId(), singleTeam(caller.teams()), alias);
+        if (caller.snapshot() != null)
+            routes = routes.stream()
+                    .map(route -> {
+                        var health = route.health();
+                        return health == null
+                                ? route
+                                : route.withHealth(new LlmHealthStore.Candidate(
+                                        health.target(), localHealth.phase(health.target()), health.background()));
+                    })
+                    .toList();
         if (routes.isEmpty()) {
             caller.current();
             throw new Denied();
@@ -323,8 +336,17 @@ public final class LlmCallerAccess {
         return store.routingSignals(routes, kind, streaming);
     }
 
-    LlmHealthStore healthStore() {
-        return store.healthStore();
+    public LlmHealthStore healthStore() {
+        return llmSnapshots == null ? store.healthStore() : localHealth;
+    }
+
+    private synchronized void reconcileHealth(JdbcLlmCompositeSnapshotLoader.Snapshot snapshot) {
+        if (llmSnapshots.get() != snapshot) throw new BoundedSnapshot.SnapshotUnavailableException();
+        if (healthGeneration == snapshot) return;
+        if (healthGeneration != null)
+            snapshot.routes().changedHealthTargets(healthGeneration.routes()).forEach(localHealth::reset);
+        localHealth.retainTargets(snapshot.routes().healthTargets());
+        healthGeneration = snapshot;
     }
 
     <T> T dispatch(Caller caller, LlmRegistry.Route route, Dispatch<T> transport) throws Exception {

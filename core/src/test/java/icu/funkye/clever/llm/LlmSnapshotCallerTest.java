@@ -169,6 +169,16 @@ class LlmSnapshotCallerTest {
                     0);
             registry.createProvider(provider, "secret");
             registry.createModel(new LlmRegistry.Model("model", team, "chat", "provider", "upstream", true, 0));
+            registry.replaceFallbacks(
+                    team,
+                    "model",
+                    new LlmRegistry.Fallbacks(
+                            0,
+                            List.of(),
+                            LlmRegistry.RoutingStrategy.FAILOVER,
+                            1,
+                            LlmRetryPolicy.DEFAULT,
+                            new LlmHealthPolicy(1, 250)));
             long now = Instant.now().getEpochSecond();
             var token = new ApiTokenRecord(
                     "caller", owner.id(), "caller", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
@@ -203,7 +213,15 @@ class LlmSnapshotCallerTest {
                     .extracting(LlmCallerStore.Alias::name)
                     .containsExactly("chat");
             var stale = access.verify(request);
+            var initialRoute = access.candidates(stale, "chat").getFirst();
+            var health = access.healthStore();
+            var permit = health.acquire(initialRoute.health().target(), 1000);
+            health.observe(permit, LlmHealthStore.Outcome.FAILURE);
+            assertThat(access.candidates(stale, "chat").getFirst().health().phase())
+                    .isEqualTo(LlmHealthStore.Phase.COOLDOWN);
+            Thread.sleep(300);
             var route = access.candidates(stale, "chat").getFirst();
+            assertThat(route.health().phase()).isEqualTo(LlmHealthStore.Phase.RECOVERY_DUE);
             assertThat(access.<Integer>dispatch(stale, route, (id, model, adapter, endpoint, secret) -> {
                         assertThat(secret).isEqualTo("secret");
                         return http.send(

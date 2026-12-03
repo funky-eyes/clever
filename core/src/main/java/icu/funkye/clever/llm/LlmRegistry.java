@@ -777,6 +777,32 @@ public interface LlmRegistry {
             return !registrationAlias.equals(alias);
         }
 
+        public Route withHealth(LlmHealthStore.Candidate value) {
+            return new Route(
+                    teamId,
+                    alias,
+                    modelId,
+                    modelVersion,
+                    providerId,
+                    providerVersion,
+                    baseUrl,
+                    priority,
+                    adapter,
+                    strategy,
+                    weight,
+                    retryPolicy,
+                    value,
+                    providerModel,
+                    capability,
+                    priorityTier,
+                    routingTags,
+                    registrationAlias,
+                    timeouts,
+                    networks,
+                    responsesSurface,
+                    effortMapping);
+        }
+
         public Route(
                 String teamId,
                 String alias,

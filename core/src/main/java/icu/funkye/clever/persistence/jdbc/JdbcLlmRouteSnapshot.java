@@ -236,7 +236,20 @@ public final class JdbcLlmRouteSnapshot {
             throws Exception {
         var key = new Key(tokenId, selected.teamId(), selected.registrationAlias());
         var selectedRoutes = resolve(tokenId, selected.teamId(), selected.alias());
-        int index = selectedRoutes.indexOf(selected);
+        int index = -1;
+        for (int i = 0; i < selectedRoutes.size(); i++) {
+            var current = selectedRoutes.get(i);
+            boolean sameHealthTarget = current.health() == null
+                    ? selected.health() == null
+                    : selected.health() != null
+                            && current.health()
+                                    .target()
+                                    .equals(selected.health().target());
+            if (sameHealthTarget && current.equals(selected.withHealth(current.health()))) {
+                index = i;
+                break;
+            }
+        }
         var captured = credentials.get(key);
         if (index < 0 || captured == null || index >= captured.size()) throw new LlmRegistry.Conflict();
         var saved = captured.get(index);

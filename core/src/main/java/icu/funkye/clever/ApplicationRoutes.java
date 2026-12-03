@@ -557,9 +557,6 @@ final class ApplicationRoutes {
                             platformMetrics,
                             usage));
             var registry = stores.find(LlmRegistry.class).orElse(null);
-            backgroundHealth = LlmBackgroundHealth.fromSystem(registry, llm, adapter, targets);
-            if (backgroundHealth != null)
-                lifecycle.own(ApplicationLifecycle.Resource.LLM_BACKGROUND_HEALTH, backgroundHealth);
             var llmSnapshot = openLlmSnapshot(stores, lifecycle);
             var callers = llmSnapshot == null
                     ? LlmCallerAccess.fromSystem(
@@ -581,6 +578,9 @@ final class ApplicationRoutes {
                             stores.find(LlmProviderAccountStore.class).orElse(null),
                             llmSnapshot::get,
                             usage instanceof LlmAsyncUsageStore async ? async : null);
+            backgroundHealth = LlmBackgroundHealth.fromSystem(registry, callers.healthStore(), adapter, targets);
+            if (backgroundHealth != null)
+                lifecycle.own(ApplicationLifecycle.Resource.LLM_BACKGROUND_HEALTH, backgroundHealth);
             realtime = lifecycle.own(
                     ApplicationLifecycle.Resource.LLM_REALTIME,
                     new LlmRealtime(callers, targets, usage, platformMetrics, config.upstreamConnectTimeout(), client));

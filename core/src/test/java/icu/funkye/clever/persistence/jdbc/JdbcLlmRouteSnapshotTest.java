@@ -3,6 +3,8 @@ package icu.funkye.clever.persistence.jdbc;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.auth.ApiTokenRecord;
+import icu.funkye.clever.llm.LlmHealthPolicy;
+import icu.funkye.clever.llm.LlmHealthStore;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
@@ -73,6 +75,27 @@ class JdbcLlmRouteSnapshotTest {
             var selected = snapshot.resolve("caller", team, "chat").getFirst();
             var targetPolicy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
             var dispatched = new java.util.concurrent.atomic.AtomicInteger();
+            var forged = selected.withHealth(new LlmHealthStore.Candidate(
+                    new LlmHealthStore.Target(
+                            selected.modelId(),
+                            selected.modelVersion(),
+                            selected.providerId(),
+                            selected.providerVersion(),
+                            LlmHealthPolicy.DEFAULT),
+                    LlmHealthStore.Phase.HEALTHY));
+            assertThatThrownBy(() -> snapshot.dispatch(
+                            "caller",
+                            forged,
+                            null,
+                            owner.id(),
+                            targetPolicy,
+                            () -> {},
+                            (actual, adapter, endpoint, secret) -> {
+                                dispatched.incrementAndGet();
+                                return secret;
+                            }))
+                    .isInstanceOf(LlmRegistry.Conflict.class);
+            assertThat(dispatched).hasValue(0);
             assertThat(snapshot.<String>dispatch(
                             "caller",
                             selected,
