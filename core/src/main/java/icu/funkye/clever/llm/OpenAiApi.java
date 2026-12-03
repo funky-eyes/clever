@@ -1316,7 +1316,8 @@ public final class OpenAiApi {
                                             ? signals.get(route.providerId()).price()
                                             : callers.snapshotPricing(caller, route),
                                     costRanked || callers.hasLlmSnapshot(caller))
-                            .withQuotas(callers.snapshotQuotas(caller));
+                            .withQuotas(callers.snapshotQuotas(caller))
+                            .withBudgets(callers.snapshotBudgets(caller));
                     var budget = route.timeouts().budget(deadline, streaming);
                     var requestDispatch = send.bind(payload, dispatchKey);
                     return LlmRateLimitHeaders.capture(
@@ -1731,7 +1732,8 @@ public final class OpenAiApi {
                         false,
                         callers.snapshotPricing(caller, route),
                         callers.hasLlmSnapshot(caller))
-                .withQuotas(callers.snapshotQuotas(caller));
+                .withQuotas(callers.snapshotQuotas(caller))
+                .withBudgets(callers.snapshotBudgets(caller));
         LlmHealthAttempt health = null;
         if (route.health() != null) {
             var store = callers.healthStore();

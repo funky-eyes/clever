@@ -7,8 +7,10 @@ import icu.funkye.clever.auth.IdentityStore;
 import icu.funkye.clever.auth.LocalJwtService.TokenClaims;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.llm.LlmCallerStore;
+import icu.funkye.clever.llm.LlmQuotaPolicy;
 import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
+import icu.funkye.clever.llm.LlmSpendStore;
 import icu.funkye.clever.llm.LlmUsageStore;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
 import icu.funkye.clever.persistence.JdbcStorageBackend;
@@ -16,6 +18,7 @@ import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
@@ -77,6 +80,33 @@ class JdbcLlmCompositeSnapshotCrossDatabaseTest {
             stores.require(LlmQuotaStore.class)
                     .replace(
                             team, LlmQuotaStore.Scope.MODEL, modelId, 0, new LlmQuotaStore.Limits(3L, 2L, 100L, 1000L));
+            var policy = stores.require(LlmQuotaStore.class)
+                    .createPolicy(
+                            team,
+                            new LlmQuotaPolicy.Definition(
+                                    "cross-db",
+                                    true,
+                                    new LlmQuotaPolicy.Match(null, modelId, null),
+                                    LlmQuotaPolicy.Group.TEAM,
+                                    LlmQuotaPolicy.Window.HOUR,
+                                    5,
+                                    List.of()));
+            var spend = stores.require(LlmUsageStore.class).spend();
+            var price = new LlmSpendStore.Price(
+                    LlmSpendStore.Currency.USD, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE);
+            spend.replacePricing(providerId, "upstream", 0, price);
+            spend.replaceBudget(team, new LlmSpendStore.Budget(0, LlmSpendStore.Currency.USD, BigDecimal.TEN));
+            spend.replaceScopedBudget(
+                    team,
+                    LlmSpendStore.Scope.PROVIDER,
+                    providerId,
+                    new LlmSpendStore.ScopedBudget(
+                            0, LlmSpendStore.Currency.USD, BigDecimal.TEN, LlmSpendStore.Enforcement.BLOCK, List.of()));
+            spend.createConditionalBudget(
+                    team,
+                    new LlmQuotaPolicy.Match(null, modelId, null),
+                    new LlmSpendStore.ConditionalTerms(
+                            LlmSpendStore.Currency.USD, BigDecimal.TEN, LlmSpendStore.Period.DAY, "UTC"));
             var claims = new TokenClaims(
                     owner.id(), token.jti(), "api", token.permissions(), token.teams(), true, false, now, now + 3600);
             var firstLoader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
@@ -110,8 +140,14 @@ class JdbcLlmCompositeSnapshotCrossDatabaseTest {
                     false,
                     null,
                     null,
-                    null,
-                    List.of(LlmQuotaStore.Scope.MODEL));
+                    new LlmSpendStore.Pricing(1, price),
+                    List.of(LlmQuotaStore.Scope.MODEL),
+                    List.of(new JdbcLlmQuotaSnapshot.DeferredRate(
+                            policy.id(),
+                            policy.version(),
+                            team,
+                            LlmQuotaPolicy.Window.HOUR,
+                            LlmQuotaPolicy.Window.HOUR.slot(started))));
             usage.recordDeferred(
                     usageKey,
                     token.jti(),
@@ -122,8 +158,14 @@ class JdbcLlmCompositeSnapshotCrossDatabaseTest {
                     false,
                     null,
                     null,
-                    null,
-                    List.of(LlmQuotaStore.Scope.MODEL));
+                    new LlmSpendStore.Pricing(1, price),
+                    List.of(LlmQuotaStore.Scope.MODEL),
+                    List.of(new JdbcLlmQuotaSnapshot.DeferredRate(
+                            policy.id(),
+                            policy.version(),
+                            team,
+                            LlmQuotaPolicy.Window.HOUR,
+                            LlmQuotaPolicy.Window.HOUR.slot(started))));
             usage.finish(usageKey, LlmStreamOutcome.SUCCESS, new LlmUsageStore.Counts(4, 2, null, 6), 10, null);
             var afterReplay = secondLoader.load();
             var persisted = afterReplay
@@ -132,6 +174,26 @@ class JdbcLlmCompositeSnapshotCrossDatabaseTest {
                     .get(new JdbcLlmQuotaSnapshot.Key(team, LlmQuotaStore.Scope.MODEL, modelId));
             assertThat(persisted.requests()).isOne();
             assertThat(persisted.minuteTokens()).isEqualByComparingTo("6");
+            assertThat(afterReplay
+                            .quotas()
+                            .counters()
+                            .get(new JdbcLlmQuotaSnapshot.CounterKey(policy.id(), team))
+                            .used())
+                    .isOne();
+            assertThat(afterReplay.budgets().teams().get(team).totals().charged())
+                    .isEqualByComparingTo("0.000006");
+            var budgetKey = new JdbcLlmBudgetSnapshot.ScopedKey(
+                    team, LlmSpendStore.Scope.PROVIDER, icu.funkye.clever.persistence.StableKeyHash.sha256(providerId));
+            assertThat(afterReplay.budgets().scoped().get(budgetKey).totals().charged())
+                    .isEqualByComparingTo("0.000006");
+            assertThat(afterReplay
+                            .budgets()
+                            .conditional()
+                            .get(team)
+                            .getFirst()
+                            .totals()
+                            .charged())
+                    .isEqualByComparingTo("0.000006");
             assertThat(firstGeneration.sameData(afterReplay)).isTrue();
 
             second.stores().require(LlmRegistry.class).updateProvider(provider, true, "rotated-secret");

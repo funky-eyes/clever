@@ -109,7 +109,8 @@ final class LlmPassthrough {
                         false,
                         callers.snapshotPricing(caller, route),
                         callers.hasLlmSnapshot(caller))
-                .withQuotas(callers.snapshotQuotas(caller));
+                .withQuotas(callers.snapshotQuotas(caller))
+                .withBudgets(callers.snapshotBudgets(caller));
         return LlmUsageAttempt.withRoute(
                 observation,
                 telemetry,

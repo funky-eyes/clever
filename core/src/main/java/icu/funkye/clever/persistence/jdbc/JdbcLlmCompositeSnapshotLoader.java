@@ -18,7 +18,8 @@ public final class JdbcLlmCompositeSnapshotLoader {
             JdbcAuthenticationSnapshotLoader.Snapshot authentication,
             JdbcLlmRouteSnapshot routes,
             Map<JdbcLlmUsageStore.PriceKey, LlmSpendStore.Pricing> prices,
-            JdbcLlmQuotaSnapshot quotas) {
+            JdbcLlmQuotaSnapshot quotas,
+            JdbcLlmBudgetSnapshot budgets) {
         public Snapshot {
             prices = Map.copyOf(prices);
         }
@@ -43,7 +44,8 @@ public final class JdbcLlmCompositeSnapshotLoader {
                     && authentication.sameData(other.authentication)
                     && routes.sameData(other.routes)
                     && prices.equals(other.prices)
-                    && quotas.sameConfiguration(other.quotas);
+                    && quotas.sameConfiguration(other.quotas)
+                    && budgets.sameConfiguration(other.budgets);
         }
     }
 
@@ -90,7 +92,8 @@ public final class JdbcLlmCompositeSnapshotLoader {
                         authentication.load(connection),
                         JdbcLlmRouteSnapshot.load(connection, registry),
                         JdbcLlmUsageStore.loadPrices(connection),
-                        JdbcLlmQuotaSnapshot.load(connection));
+                        JdbcLlmQuotaSnapshot.load(connection),
+                        JdbcLlmBudgetSnapshot.load(connection));
                 connection.commit();
                 return result;
             } catch (Exception | Error failure) {

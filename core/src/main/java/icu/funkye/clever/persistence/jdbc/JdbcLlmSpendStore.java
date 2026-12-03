@@ -614,7 +614,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         }
     }
 
-    private static ScopedBudget scoped(ResultSet row) throws SQLException {
+    static ScopedBudget scoped(ResultSet row) throws SQLException {
         String encoded = row.getString(6);
         var thresholds = encoded.isEmpty()
                 ? List.<Integer>of()
@@ -685,7 +685,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                 Math.min(first.startsAtMs(), second.startsAtMs()), Math.max(first.resetsAtMs(), second.resetsAtMs()));
     }
 
-    private static BudgetState state(Connection c, String team, Budget budget, long now) throws SQLException {
+    static BudgetState state(Connection c, String team, Budget budget, long now) throws SQLException {
         var window = budget.period().window(now, budget.timezone());
         return new BudgetState(
                 budget, window.startsAtMs(), window.resetsAtMs(), period(c, team, budget.currency(), now, window));

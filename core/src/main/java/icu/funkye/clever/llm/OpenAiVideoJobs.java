@@ -128,7 +128,8 @@ final class OpenAiVideoJobs {
                         false,
                         callers.snapshotPricing(caller, route),
                         callers.hasLlmSnapshot(caller))
-                .withQuotas(callers.snapshotQuotas(caller));
+                .withQuotas(callers.snapshotQuotas(caller))
+                .withBudgets(callers.snapshotBudgets(caller));
         String id = "video_" + UUID.randomUUID().toString().replace("-", "");
         long now = Instant.now().getEpochSecond();
         var prior = OpenAiVideoWire.initial(submit, id, now, now + handleTtl);

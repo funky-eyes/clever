@@ -42,7 +42,14 @@ final class LlmLocalQuotaAdmission {
         }
     }
 
-    private record Active(List<JdbcLlmQuotaSnapshot.Key> keys, long started, long expires, boolean metered) {}
+    private record Active(
+            List<JdbcLlmQuotaSnapshot.Key> keys,
+            List<RateReservation> rates,
+            long started,
+            long expires,
+            boolean metered) {}
+
+    private record RateReservation(RateState state, long slot) {}
 
     private static final class RateState {
         final LlmQuotaPolicy.Group group;
@@ -143,7 +150,16 @@ final class LlmLocalQuotaAdmission {
             }
         }
         selectedRates.forEach(state -> state.used++);
-        active.put(request, new Active(List.copyOf(selected), now, Math.addExact(now, leaseMillis), metered));
+        active.put(
+                request,
+                new Active(
+                        List.copyOf(selected),
+                        selectedRates.stream()
+                                .map(state -> new RateReservation(state, state.slot))
+                                .toList(),
+                        now,
+                        Math.addExact(now, leaseMillis),
+                        metered));
         var callerKey = keys.getFirst();
         var callerWindow = snapshot.limits().get(callerKey);
         if (callerWindow == null || callerWindow.limits().rpm() == null) return LlmUsageStore.Admission.ADMITTED;
@@ -164,6 +180,23 @@ final class LlmLocalQuotaAdmission {
             if (state.minute == attempt.started() / MINUTE) state.minuteTokens = state.minuteTokens.add(delta);
             if (state.day == attempt.started() / DAY) state.dayTokens = state.dayTokens.add(delta);
         }
+    }
+
+    /** Undo an admission when a later local gate rejects before dispatch. */
+    synchronized void cancel(LlmUsageStore.Key request) {
+        var attempt = active.remove(request);
+        if (attempt == null) return;
+        for (var key : attempt.keys()) {
+            var state = states.get(key);
+            if (state == null) continue;
+            if (state.minute == attempt.started() / MINUTE) {
+                state.requests--;
+                if (attempt.metered()) state.minuteTokens = state.minuteTokens.subtract(BigDecimal.ONE);
+            }
+            if (attempt.metered() && state.day == attempt.started() / DAY)
+                state.dayTokens = state.dayTokens.subtract(BigDecimal.ONE);
+        }
+        for (var rate : attempt.rates()) if (rate.state().slot == rate.slot()) rate.state().used--;
     }
 
     private LlmQuotaStore.Refusal refusal(

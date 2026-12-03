@@ -12,6 +12,35 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class LlmLocalQuotaAdmissionTest {
     @Test
+    void cancelledAdmissionReleasesBothDirectAndConditionalReservations() {
+        var quota = new LlmLocalQuotaAdmission();
+        var model = new LlmRegistry.Model("model", "team", "chat", "provider", "upstream", true, 0);
+        var key = new JdbcLlmQuotaSnapshot.Key("team", LlmQuotaStore.Scope.MODEL, "model");
+        var window = new JdbcLlmQuotaSnapshot.Window(
+                1, new LlmQuotaStore.Limits(1L, null, null, null), 0, 0, 0, BigDecimal.ZERO, BigDecimal.ZERO);
+        var rule = new LlmQuotaPolicy(
+                "rule",
+                1,
+                new LlmQuotaPolicy.Definition(
+                        "rule",
+                        true,
+                        new LlmQuotaPolicy.Match(null, "model", null),
+                        LlmQuotaPolicy.Group.TEAM,
+                        LlmQuotaPolicy.Window.MINUTE,
+                        1,
+                        List.of()));
+        var snapshot = new JdbcLlmQuotaSnapshot(Map.of(key, window), Map.of("team", List.of(rule)), Map.of());
+        var first = new LlmUsageStore.Key("one", 1);
+        assertThat(quota.begin(snapshot, first, "caller", model, 1000, 1000, true)
+                        .admitted())
+                .isTrue();
+        quota.cancel(first);
+        assertThat(quota.begin(snapshot, new LlmUsageStore.Key("two", 1), "caller", model, 1000, 1000, true)
+                        .admitted())
+                .isTrue();
+    }
+
+    @Test
     void conditionalRuleUsesPersistedBaselineAndResetsItsWindow() {
         var quota = new LlmLocalQuotaAdmission();
         var model = new LlmRegistry.Model("model", "team", "chat", "provider", "upstream", true, 0);

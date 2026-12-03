@@ -300,7 +300,8 @@ final class LlmSemanticProbe {
                         false,
                         callers.snapshotPricing(caller, route),
                         callers.hasLlmSnapshot(caller))
-                .withQuotas(callers.snapshotQuotas(caller));
+                .withQuotas(callers.snapshotQuotas(caller))
+                .withBudgets(callers.snapshotBudgets(caller));
         LlmHealthAttempt health = null;
         if (route.health() != null) {
             var healthStore = callers.healthStore();

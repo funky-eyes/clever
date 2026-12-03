@@ -30,7 +30,8 @@ public record LlmRoutingSignal(LlmSpendStore.Pricing price, Double latencyNanos,
             Boolean fallback,
             LlmSpendStore.Pricing selectedPrice,
             boolean priceCaptured,
-            icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot quotas) {
+            icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot quotas,
+            icu.funkye.clever.persistence.jdbc.JdbcLlmBudgetSnapshot budgets) {
         public Attempt(
                 Kind kind,
                 long providerVersion,
@@ -39,12 +40,33 @@ public record LlmRoutingSignal(LlmSpendStore.Pricing price, Double latencyNanos,
                 Boolean fallback,
                 LlmSpendStore.Pricing selectedPrice,
                 boolean priceCaptured) {
-            this(kind, providerVersion, leaseMillis, priceVersion, fallback, selectedPrice, priceCaptured, null);
+            this(kind, providerVersion, leaseMillis, priceVersion, fallback, selectedPrice, priceCaptured, null, null);
         }
 
         public Attempt withQuotas(icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot quotas) {
             return new Attempt(
-                    kind, providerVersion, leaseMillis, priceVersion, fallback, selectedPrice, priceCaptured, quotas);
+                    kind,
+                    providerVersion,
+                    leaseMillis,
+                    priceVersion,
+                    fallback,
+                    selectedPrice,
+                    priceCaptured,
+                    quotas,
+                    budgets);
+        }
+
+        public Attempt withBudgets(icu.funkye.clever.persistence.jdbc.JdbcLlmBudgetSnapshot budgets) {
+            return new Attempt(
+                    kind,
+                    providerVersion,
+                    leaseMillis,
+                    priceVersion,
+                    fallback,
+                    selectedPrice,
+                    priceCaptured,
+                    quotas,
+                    budgets);
         }
 
         public Attempt(
@@ -54,15 +76,15 @@ public record LlmRoutingSignal(LlmSpendStore.Pricing price, Double latencyNanos,
                 Long priceVersion,
                 Boolean fallback,
                 LlmSpendStore.Pricing selectedPrice) {
-            this(kind, providerVersion, leaseMillis, priceVersion, fallback, selectedPrice, true, null);
+            this(kind, providerVersion, leaseMillis, priceVersion, fallback, selectedPrice, true, null, null);
         }
 
         public Attempt(Kind kind, long providerVersion, long leaseMillis, Long priceVersion, Boolean fallback) {
-            this(kind, providerVersion, leaseMillis, priceVersion, fallback, null, false, null);
+            this(kind, providerVersion, leaseMillis, priceVersion, fallback, null, false, null, null);
         }
 
         public Attempt(Kind kind, long providerVersion, long leaseMillis, Long priceVersion) {
-            this(kind, providerVersion, leaseMillis, priceVersion, null, null, false, null);
+            this(kind, providerVersion, leaseMillis, priceVersion, null, null, false, null, null);
         }
     }
 }

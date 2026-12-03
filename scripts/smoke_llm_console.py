@@ -197,6 +197,8 @@ def verify(jar):
         client = stack.enter_context(
             OpenAI(base_url=second + "/v1", api_key=issued["token"], max_retries=0)
         )
+        # Configuration updates propagate to each replica through bounded snapshots.
+        time.sleep(5)
         assert [m.id for m in client.models.list().data] == ["chat"]
         args = {
             "model": "chat",
@@ -222,6 +224,18 @@ def verify(jar):
         status, budget = api(second, "GET", root + "budget", bearer=session)
         assert status == 200 and budget["estimated"] == "1" and budget["remaining"] == "9", budget
         denied(lambda: client.chat.completions.create(**args), 429, "quota_exceeded")
+        status, quota = api(first, "GET", root + "quotas/models/" + model["id"], bearer=session)
+        assert status == 200
+        status, _ = api(first, "PUT", root + "quotas/models/" + model["id"], {"version": quota["version"]}, session)
+        assert status == 200
+        status, _ = api(first, "PUT", root + "budget", {
+            "version": budget["version"], "currency": "USD", "daily_limit": "1",
+        }, session)
+        assert status == 200
+        # Both replicas refresh their bounded routing snapshots in the background.
+        time.sleep(5)
+        denied(lambda: client.chat.completions.create(**args), 429, "budget_exceeded")
+        assert len(server.calls) == 2
         for base in (first, second):
             for path in (
                 "providers",

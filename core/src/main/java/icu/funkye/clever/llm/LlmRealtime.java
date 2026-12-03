@@ -230,7 +230,8 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
                         false,
                         callers.snapshotPricing(caller, route),
                         callers.hasLlmSnapshot(caller))
-                .withQuotas(callers.snapshotQuotas(caller));
+                .withQuotas(callers.snapshotQuotas(caller))
+                .withBudgets(callers.snapshotBudgets(caller));
         var attempt = LlmUsageAttempt.withRoute(
                 observation,
                 TelemetryTracer.disabled(),

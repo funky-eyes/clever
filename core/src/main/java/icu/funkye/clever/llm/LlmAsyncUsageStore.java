@@ -32,6 +32,7 @@ public final class LlmAsyncUsageStore implements LlmUsageStore {
     private final ConcurrentHashMap<Key, Started> started = new ConcurrentHashMap<>();
     private final LlmLocalRoutingSignals observations = new LlmLocalRoutingSignals();
     private final LlmLocalQuotaAdmission quotas = new LlmLocalQuotaAdmission();
+    private final LlmLocalBudgetAdmission budgets = new LlmLocalBudgetAdmission();
 
     public LlmAsyncUsageStore(JdbcLlmUsageStore durable, LlmUsageWriteQueue queue, LlmPriceSnapshot prices) {
         this.durable = durable;
@@ -93,6 +94,24 @@ public final class LlmAsyncUsageStore implements LlmUsageStore {
                         leaseMillis,
                         !countOnly && route.kind() != LlmRoutingSignal.Kind.FUN_ASR);
         if (!admission.admitted()) return admission;
+        var pricing =
+                countOnly ? null : route != null && route.priceCaptured() ? route.selectedPrice() : prices.get(model);
+        boolean reserveBudget = route != null
+                && route.budgets() != null
+                && (route.kind() == LlmRoutingSignal.Kind.FUN_ASR
+                        || !countOnly && route.kind() != LlmRoutingSignal.Kind.PASSTHROUGH);
+        if (reserveBudget) {
+            try {
+                if (!budgets.begin(
+                        route.budgets(), key, credential, model, pricing, route.kind(), start, leaseMillis)) {
+                    quotas.cancel(key);
+                    return Admission.DUPLICATE;
+                }
+            } catch (RuntimeException failure) {
+                quotas.cancel(key);
+                throw failure;
+            }
+        }
         var scopes = new java.util.ArrayList<LlmQuotaStore.Scope>();
         var rates = new java.util.ArrayList<icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot.DeferredRate>();
         if (route != null && route.quotas() != null) {
@@ -128,14 +147,17 @@ public final class LlmAsyncUsageStore implements LlmUsageStore {
                         start,
                         leaseMillis,
                         countOnly,
-                        route == null ? null : route.withQuotas(null),
+                        route == null ? null : route.withQuotas(null).withBudgets(null),
                         account,
-                        countOnly
-                                ? null
-                                : route != null && route.priceCaptured() ? route.selectedPrice() : prices.get(model),
+                        pricing,
                         List.copyOf(scopes),
                         List.copyOf(rates)));
-        return accepted ? admission : Admission.DUPLICATE;
+        if (!accepted) {
+            budgets.cancel(key);
+            quotas.cancel(key);
+            return Admission.DUPLICATE;
+        }
+        return admission;
     }
 
     private boolean remember(Key key, Started value) {
@@ -213,6 +235,7 @@ public final class LlmAsyncUsageStore implements LlmUsageStore {
             boolean audio) {
         var event = started.remove(key);
         quotas.finish(key, counts);
+        budgets.finish(key, counts, audioMillis, refundable);
         if (event == null) return true;
         inFlight.release();
         observations.completed(

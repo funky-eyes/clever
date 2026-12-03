@@ -75,6 +75,16 @@ class LlmSnapshotCallerTest {
                                     List.of()));
             var accounts = stores.require(LlmProviderAccountStore.class);
             accounts.replaceSecondary("provider", 0, 0, true, true, "second");
+            var spend = stores.require(LlmUsageStore.class).spend();
+            var price = new LlmSpendStore.Price(
+                    LlmSpendStore.Currency.USD,
+                    java.math.BigDecimal.ONE,
+                    null,
+                    java.math.BigDecimal.ONE,
+                    java.math.BigDecimal.ONE);
+            spend.replacePricing("provider", "upstream", 0, price);
+            spend.replaceBudget(
+                    team, new LlmSpendStore.Budget(0, LlmSpendStore.Currency.USD, java.math.BigDecimal.TEN));
             long now = Instant.now().getEpochSecond();
             var token = new ApiTokenRecord(
                     "caller", owner.id(), "caller", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
@@ -147,8 +157,41 @@ class LlmSnapshotCallerTest {
                     release.countDown();
                 }
                 var attempt = new LlmRoutingSignal.Attempt(
-                                LlmRoutingSignal.Kind.CHAT, route.providerVersion(), 1000, null, false)
-                        .withQuotas(access.snapshotQuotas(caller));
+                                LlmRoutingSignal.Kind.CHAT,
+                                route.providerVersion(),
+                                1000,
+                                null,
+                                false,
+                                access.snapshotPricing(caller, route),
+                                true)
+                        .withQuotas(access.snapshotQuotas(caller))
+                        .withBudgets(access.snapshotBudgets(caller));
+                var window = LlmSpendStore.Period.DAY.window(System.currentTimeMillis(), "UTC");
+                var eurBudget = new LlmSpendStore.Budget(1, LlmSpendStore.Currency.EUR, java.math.BigDecimal.TEN);
+                var zero = new LlmSpendStore.Totals(
+                        LlmSpendStore.Currency.EUR,
+                        java.math.BigDecimal.ZERO,
+                        java.math.BigDecimal.ZERO,
+                        java.math.BigDecimal.ZERO);
+                var incompatible = new icu.funkye.clever.persistence.jdbc.JdbcLlmBudgetSnapshot(
+                        Map.of(
+                                team,
+                                new LlmSpendStore.BudgetState(
+                                        eurBudget, window.startsAtMs(), window.resetsAtMs(), zero)),
+                        Map.of(),
+                        Map.of());
+                var rejected = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+                assertThatThrownBy(() -> async.beginRoutedAdmission(
+                                rejected,
+                                token.jti(),
+                                granted,
+                                false,
+                                System.currentTimeMillis(),
+                                1000,
+                                false,
+                                attempt.withBudgets(incompatible),
+                                null))
+                        .isInstanceOf(LlmSpendStore.PriceRequired.class);
                 var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
                 long startedMillis = System.currentTimeMillis();
                 assertThat(async.beginRoutedAdmission(

@@ -336,7 +336,8 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
                                 false,
                                 callers.snapshotPricing(caller, route),
                                 callers.hasLlmSnapshot(caller))
-                        .withQuotas(callers.snapshotQuotas(caller));
+                        .withQuotas(callers.snapshotQuotas(caller))
+                        .withBudgets(callers.snapshotBudgets(caller));
                 var started = LlmUsageAttempt.withRoute(
                         admission,
                         TelemetryTracer.disabled(),
