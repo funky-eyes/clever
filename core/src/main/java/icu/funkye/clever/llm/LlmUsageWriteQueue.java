@@ -102,13 +102,14 @@ public final class LlmUsageWriteQueue implements AutoCloseable {
         // SQLException's next-exception chain. Bound traversal and guard cycles.
         var pending = new ArrayDeque<Throwable>();
         Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
-        boolean unknownState = false;
+        boolean sawSql = false;
         boolean recordFailure = false;
         pending.add(failure);
         while (!pending.isEmpty() && seen.size() < 128) {
             var current = pending.removeFirst();
             if (!seen.add(current)) continue;
             if (current instanceof SQLException sql) {
+                sawSql = true;
                 var state = sql.getSQLState();
                 if (sql instanceof java.sql.SQLTransientException
                         || sql instanceof java.sql.SQLRecoverableException
@@ -122,12 +123,16 @@ public final class LlmUsageWriteQueue implements AutoCloseable {
                                         || "90121".equals(state)
                                         || state.startsWith("40")
                                         || state.startsWith("53")
-                                        || state.startsWith("57"))
+                                        || state.startsWith("57")
+                                        || state.startsWith("58")
+                                        || "42501".equals(state))
                         || sql.getErrorCode() == 1044
                         || sql.getErrorCode() == 1045
+                        || sql.getErrorCode() == 1142
+                        || sql.getErrorCode() == 1143
                         || sql.getErrorCode() == 1205
-                        || sql.getErrorCode() == 1213) return true;
-                if (state == null) unknownState = true;
+                        || sql.getErrorCode() == 1213
+                        || sql.getErrorCode() == 1227) return true;
                 if (sql instanceof java.sql.SQLIntegrityConstraintViolationException
                         || sql instanceof java.sql.SQLDataException
                         || state != null && (state.startsWith("22") || state.startsWith("23"))) recordFailure = true;
@@ -137,10 +142,9 @@ public final class LlmUsageWriteQueue implements AutoCloseable {
         }
         // A truncated chain can still conceal a storage failure; retain it.
         if (!pending.isEmpty()) return true;
-        // A state-less wrapper is inconclusive unless a record-specific SQL
-        // failure in its chain explains it. Other unknown SQL errors retain the
-        // previous conservative retry behavior.
-        return unknownState && !recordFailure;
+        // Unknown SQL states may reflect a repairable database or configuration
+        // fault. Only a confirmed record-specific data/constraint error is dropped.
+        return sawSql && !recordFailure;
     }
 
     @Override
