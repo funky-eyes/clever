@@ -17,8 +17,12 @@ import org.h2.tools.Server;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -400,9 +404,9 @@ class LlmDatabaseOutageHttpTest {
 
     @Test
     void fileUploadQueuesDuringOutageAndIsUsableAfterOwnershipIsConfirmed(@TempDir Path directory) throws Exception {
-        Server database = Server.createTcpServer("-tcpPort", "0", "-baseDir", directory.toString(), "-ifNotExists")
-                .start();
-        int port = database.getPort();
+        var database = new FileDatabaseProcess(directory);
+        database.start();
+        int port = database.port;
         String url = "jdbc:h2:tcp://127.0.0.1:" + port + "/files;MODE=MySQL;DATABASE_TO_LOWER=TRUE";
         var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
         var jwt = new LocalJwtService(Optional.of("test-only-file-tcp-outage-signing-key"));
@@ -490,6 +494,7 @@ class LlmDatabaseOutageHttpTest {
                         var client = java.net.http.HttpClient.newHttpClient()) {
                     String bearer = jwt.issueApiToken(token);
                     var uri = gateway.get("/v1/models", bearer).uri().resolve("/v1/files");
+                    database.checkpoint(url);
                     database.stop();
                     long failureDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
                     while (System.nanoTime() < failureDeadline
@@ -513,13 +518,7 @@ class LlmDatabaseOutageHttpTest {
                             java.net.http.HttpResponse.BodyHandlers.ofString());
                     assertThat(blocked.statusCode()).as(blocked.body()).isEqualTo(503);
                     assertThat(upstream.fileCalls).hasValue(before);
-                    database = Server.createTcpServer(
-                                    "-tcpPort",
-                                    Integer.toString(port),
-                                    "-baseDir",
-                                    directory.toString(),
-                                    "-ifNotExists")
-                            .start();
+                    database.start();
                     long recovery = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
                     while (System.nanoTime() < recovery) {
                         try {
@@ -545,6 +544,7 @@ class LlmDatabaseOutageHttpTest {
                     while (!resources.get().files().containsKey(id) && System.nanoTime() < recovery) Thread.sleep(25);
                     assertThat(resources.get().files()).containsKey(id);
                     long oldAuthFailures = snapshot.refreshFailures();
+                    database.checkpoint(url);
                     database.stop();
                     long secondFailure = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
                     while (System.nanoTime() < secondFailure && snapshot.refreshFailures() == oldAuthFailures)
@@ -553,13 +553,7 @@ class LlmDatabaseOutageHttpTest {
                     var deleted = gateway.delete("/v1/files/" + id, bearer);
                     assertThat(deleted.statusCode()).as(deleted.body()).isEqualTo(200);
                     assertThat(gateway.get("/v1/files", bearer).body()).doesNotContain(id);
-                    database = Server.createTcpServer(
-                                    "-tcpPort",
-                                    Integer.toString(port),
-                                    "-baseDir",
-                                    directory.toString(),
-                                    "-ifNotExists")
-                            .start();
+                    database.start();
                     recovery = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
                     while (System.nanoTime() < recovery) {
                         try {
@@ -576,8 +570,94 @@ class LlmDatabaseOutageHttpTest {
                 }
             }
         } finally {
-            database.stop();
-            assertThat(database.isRunning(false)).isFalse();
+            database.close();
+            assertThat(database.isRunning()).isFalse();
+        }
+    }
+
+    /** A separate H2 process makes each outage a real database crash and file reopen. */
+    private static final class FileDatabaseProcess implements AutoCloseable {
+        private final Path directory;
+        private final Path output;
+        private final int port;
+        private Process process;
+
+        FileDatabaseProcess(Path directory) throws IOException {
+            this.directory = directory;
+            this.output = directory.resolve("h2-server.log");
+            try (var socket = new ServerSocket()) {
+                socket.bind(new InetSocketAddress("127.0.0.1", 0));
+                this.port = socket.getLocalPort();
+            }
+        }
+
+        void start() throws Exception {
+            if (process != null) throw new IllegalStateException("H2 process already started");
+            Path h2 = Path.of(Server.class
+                    .getProtectionDomain()
+                    .getCodeSource()
+                    .getLocation()
+                    .toURI());
+            process = new ProcessBuilder(
+                            Path.of(System.getProperty("java.home"), "bin", "java")
+                                    .toString(),
+                            "-ea",
+                            "-cp",
+                            h2.toString(),
+                            Server.class.getName(),
+                            "-tcp",
+                            "-tcpPort",
+                            Integer.toString(port),
+                            "-baseDir",
+                            directory.toString(),
+                            "-ifNotExists")
+                    .redirectErrorStream(true)
+                    .redirectOutput(ProcessBuilder.Redirect.appendTo(output.toFile()))
+                    .start();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (process.isAlive() && !isRunning() && System.nanoTime() < deadline) Thread.sleep(25);
+            if (!process.isAlive() || !isRunning()) {
+                String diagnostic = Files.exists(output) ? Files.readString(output) : "";
+                close();
+                throw new AssertionError("H2 process did not start: " + diagnostic);
+            }
+        }
+
+        void checkpoint(String url) throws Exception {
+            // Force committed fixture data to disk before the simulated process crash.
+            try (var connection = java.sql.DriverManager.getConnection(url, "sa", "");
+                    var statement = connection.createStatement()) {
+                statement.execute("CHECKPOINT SYNC");
+            }
+        }
+
+        void stop() throws Exception {
+            if (process == null) return;
+            boolean unexpectedExit = !process.isAlive();
+            if (!unexpectedExit) process.destroyForcibly();
+            if (!process.waitFor(10, TimeUnit.SECONDS)) throw new AssertionError("H2 process did not terminate");
+            int exitCode = process.exitValue();
+            process = null;
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (isRunning() && System.nanoTime() < deadline) Thread.sleep(25);
+            if (isRunning()) throw new AssertionError("H2 TCP port remained open after process termination");
+            if (unexpectedExit)
+                throw new AssertionError(
+                        "H2 process exited unexpectedly (" + exitCode + "): " + Files.readString(output));
+        }
+
+        boolean isRunning() {
+            try (var socket = new Socket()) {
+                socket.connect(new InetSocketAddress("127.0.0.1", port), 100);
+                return true;
+            } catch (IOException unavailable) {
+                return false;
+            }
+        }
+
+        @Override
+        public void close() throws Exception {
+            stop();
         }
     }
 

@@ -33,14 +33,20 @@ public interface GatewayOAuthStore {
 
     /**
      * Deletes the user credential only when the currently persisted access token is exactly the rejected token.
-     * Implementations that support this operation must make the comparison and deletion atomic so a delayed 401
-     * cannot remove a credential concurrently refreshed or re-authorized by another request/replica.
+     * Implementations that support this operation must make the comparison and deletion atomic. This legacy
+     * operation cannot distinguish successive authorizations which reuse the same access token; request paths
+     * must use {@link #deleteTokenIfCurrent(GatewayOAuthToken)} instead.
      *
      * <p>The conservative default performs no deletion. A backend must explicitly provide the atomic guarantee
      * rather than falling back to a racy find-then-delete sequence.</p>
      */
     default boolean deleteTokenIfAccessToken(String gatewayId, String userId, String rejectedAccessToken)
             throws Exception {
+        return false;
+    }
+
+    /** Atomically delete only the exact durable revision observed by the request, or fail closed. */
+    default boolean deleteTokenIfCurrent(GatewayOAuthToken expected) throws Exception {
         return false;
     }
 

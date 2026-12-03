@@ -395,6 +395,384 @@ class GatewayOAuthUserTokenCacheTest {
         }
     }
 
+    @Test
+    @Timeout(15)
+    void nonBlockingColdMissIsSingleFlightAndInvalidationFencesTheLoadingValue() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var loads = new AtomicInteger();
+        var cache = new GatewayOAuthCredentialCache<GatewayOAuthToken>(
+                (gateway, user) -> {
+                    int count = loads.incrementAndGet();
+                    if (count == 1) {
+                        entered.countDown();
+                        if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("test timeout");
+                    }
+                    return Optional.of(token(count == 1 ? "old" : "new"));
+                },
+                Duration.ofSeconds(3),
+                10,
+                ignored -> true);
+        try {
+            assertThatThrownBy(() -> cache.findNonBlocking("gateway", "user"))
+                    .isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class)
+                    .hasMessageContaining("retry");
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+            for (int i = 0; i < 8; i++) {
+                assertThatThrownBy(() -> cache.findNonBlocking("gateway", "user"))
+                        .isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class);
+            }
+            assertThat(loads).hasValue(1);
+            cache.invalidate("gateway", "user");
+            release.countDown();
+            assertThat(awaitNonBlocking(cache).accessToken()).isEqualTo("new");
+            assertThat(loads).hasValue(2);
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    @Timeout(15)
+    void healthySlowReloadCannotExtendFreshnessOrServeRevokedCredential() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var loads = new AtomicInteger();
+        var cache = new GatewayOAuthCredentialCache<GatewayOAuthToken>(
+                (gateway, user) -> {
+                    if (loads.incrementAndGet() == 1) return Optional.of(token("old"));
+                    entered.countDown();
+                    if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("test timeout");
+                    return Optional.empty();
+                },
+                Duration.ofMillis(400),
+                10,
+                ignored -> true);
+        try {
+            assertThat(awaitNonBlocking(cache).accessToken()).isEqualTo("old");
+            var pinned = cache.findAndPinNonBlocking("gateway", "user", ignored -> true)
+                    .orElseThrow();
+            try {
+                Thread.sleep(230);
+                assertThat(cache.findNonBlocking("gateway", "user")).isPresent();
+                assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+                Thread.sleep(200);
+                assertThatThrownBy(() -> cache.findNonBlocking("gateway", "user"))
+                        .isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class);
+                assertThatThrownBy(pinned.lease()::check).isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class);
+                release.countDown();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (true) {
+                    try {
+                        if (cache.findNonBlocking("gateway", "user").isEmpty()) break;
+                    } catch (icu.funkye.clever.mcp.McpServiceException pending) {
+                        // The known-empty result has not been published yet.
+                    }
+                    assertThat(System.nanoTime()).isLessThan(deadline);
+                    Thread.sleep(10);
+                }
+                assertThat(loads).hasValue(2);
+            } finally {
+                pinned.lease().close();
+            }
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    @Timeout(15)
+    void slowLegacyLoadCannotGiveSnapshotRouteANewFreshnessWindow() throws Exception {
+        var firstEntered = new CountDownLatch(1);
+        var firstRelease = new CountDownLatch(1);
+        var secondEntered = new CountDownLatch(1);
+        var secondRelease = new CountDownLatch(1);
+        var loads = new AtomicInteger();
+        var cache = new GatewayOAuthCredentialCache<GatewayOAuthToken>(
+                (gateway, user) -> {
+                    if (loads.incrementAndGet() == 1) {
+                        firstEntered.countDown();
+                        if (!firstRelease.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("test timeout");
+                        return Optional.of(token("legacy"));
+                    }
+                    secondEntered.countDown();
+                    if (!secondRelease.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("test timeout");
+                    return Optional.of(token("current"));
+                },
+                Duration.ofMillis(400),
+                10,
+                ignored -> true);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var legacy = executor.submit(
+                    () -> cache.findAndPin("gateway", "user", ignored -> true).orElseThrow());
+            assertThat(firstEntered.await(5, TimeUnit.SECONDS)).isTrue();
+            Thread.sleep(450);
+            firstRelease.countDown();
+            var pinned = legacy.get(5, TimeUnit.SECONDS);
+            try {
+                // Legacy retains its prior completion-time freshness and held-lease semantics.
+                pinned.lease().check();
+                assertThat(pinned.value().accessToken()).isEqualTo("legacy");
+                assertThatThrownBy(() -> cache.findNonBlocking("gateway", "user"))
+                        .isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class)
+                        .hasMessageContaining("retry");
+                assertThat(secondEntered.await(5, TimeUnit.SECONDS)).isTrue();
+                pinned.lease().check();
+                secondRelease.countDown();
+                assertThat(awaitNonBlocking(cache).accessToken()).isEqualTo("current");
+                assertThatThrownBy(pinned.lease()::check).isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class);
+            } finally {
+                pinned.lease().close();
+            }
+        } finally {
+            firstRelease.countDown();
+            secondRelease.countDown();
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    void legacyWaiterDoesNotMistakeSlowSuccessfulSnapshotReadForAnOutage() throws Exception {
+        for (boolean missing : new boolean[] {false, true}) {
+            var entered = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            var loads = new AtomicInteger();
+            var cache = new GatewayOAuthCredentialCache<GatewayOAuthToken>(
+                    (gateway, user) -> {
+                        if (loads.incrementAndGet() == 1) return Optional.of(token("old"));
+                        entered.countDown();
+                        if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("test timeout");
+                        return missing ? Optional.empty() : Optional.of(token("new"));
+                    },
+                    Duration.ofMillis(300),
+                    10,
+                    ignored -> true);
+            try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+                var pinned =
+                        cache.findAndPin("gateway", "user", ignored -> true).orElseThrow();
+                try {
+                    Thread.sleep(170);
+                    cache.findNonBlocking("gateway", "user");
+                    assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+                    Thread.sleep(170);
+                    var waiter = executor.submit(() -> cache.find("gateway", "user"));
+                    Thread.sleep(170);
+                    release.countDown();
+                    assertThatThrownBy(() -> waiter.get(5, TimeUnit.SECONDS))
+                            .hasCauseInstanceOf(IllegalStateException.class)
+                            .hasRootCauseMessage("OAuth credential load exceeded cache freshness");
+                    pinned.lease().check();
+                } finally {
+                    pinned.lease().close();
+                }
+            } finally {
+                release.countDown();
+            }
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    void onlyExplicitConnectionFailuresPermitSnapshotOutageFallback() throws Exception {
+        var chained = new java.sql.SQLException("outer", "HY000");
+        chained.setNextException(new java.sql.SQLException("connection", "08006"));
+        var failures = List.<Exception>of(
+                new java.sql.SQLRecoverableException("recoverable"),
+                new RuntimeException(new java.sql.SQLException("shutdown", "57P01")),
+                chained,
+                new java.sql.SQLException("authentication", "28000"),
+                new IllegalArgumentException("bad ciphertext"));
+        for (int i = 0; i < failures.size(); i++) {
+            var failure = new java.util.concurrent.atomic.AtomicReference<Exception>();
+            var failed = new CountDownLatch(1);
+            var cache = new GatewayOAuthCredentialCache<GatewayOAuthToken>(
+                    (gateway, user) -> {
+                        if (failure.get() != null) {
+                            failed.countDown();
+                            throw failure.get();
+                        }
+                        return Optional.of(token("old"));
+                    },
+                    Duration.ofMillis(500),
+                    10,
+                    ignored -> true);
+            var pinned = cache.findAndPin("gateway", "user", ignored -> true).orElseThrow();
+            var snapshot = cache.findAndPinNonBlocking("gateway", "user", ignored -> true)
+                    .orElseThrow();
+            try {
+                failure.set(failures.get(i));
+                Thread.sleep(260);
+                cache.findNonBlocking("gateway", "user");
+                assertThat(failed.await(5, TimeUnit.SECONDS)).isTrue();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (!cache.servedDuringStoreFailure("gateway", "user", pinned.value())) {
+                    assertThat(System.nanoTime()).isLessThan(deadline);
+                    Thread.sleep(5);
+                }
+                if (i < 3) {
+                    assertThat(cache.servedDuringStoreFailure("gateway", "user", pinned.value(), true))
+                            .isTrue();
+                    Thread.sleep(260);
+                    assertThat(cache.findNonBlocking("gateway", "user")).contains(pinned.value());
+                    snapshot.lease().check();
+                } else {
+                    assertThat(cache.servedDuringStoreFailure("gateway", "user", pinned.value(), true))
+                            .isFalse();
+                    assertThatThrownBy(() -> cache.findNonBlocking("gateway", "user"))
+                            .isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class);
+                    assertThatThrownBy(snapshot.lease()::check)
+                            .isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class);
+                    pinned.lease().check(); // Existing legacy behavior remains unchanged.
+                }
+                failure.set(null);
+                Thread.sleep(520);
+                assertThat(awaitNonBlocking(cache).accessToken()).isEqualTo("old");
+                snapshot.lease().check();
+            } finally {
+                pinned.lease().close();
+                snapshot.lease().close();
+            }
+        }
+    }
+
+    @Test
+    @Timeout(15)
+    void slowSuccessfulReadCannotRestartTheFreshnessClock() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var loads = new AtomicInteger();
+        var cache = new GatewayOAuthCredentialCache<GatewayOAuthToken>(
+                (gateway, user) -> {
+                    if (loads.incrementAndGet() == 1) {
+                        entered.countDown();
+                        if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("test timeout");
+                        return Optional.of(token("stale"));
+                    }
+                    return Optional.of(token("current"));
+                },
+                Duration.ofMillis(250),
+                10,
+                ignored -> true);
+        try {
+            assertThatThrownBy(() -> cache.findNonBlocking("gateway", "user"))
+                    .isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class);
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+            Thread.sleep(300);
+            release.countDown();
+            Thread.sleep(50);
+            assertThatThrownBy(() -> cache.findNonBlocking("gateway", "user"))
+                    .isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class);
+            Thread.sleep(260);
+            assertThat(awaitNonBlocking(cache).accessToken()).isEqualTo("current");
+            assertThat(loads).hasValue(2);
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    @Timeout(15)
+    void slowSuccessfulRecoveryStopsServingTheOutageSnapshot() throws Exception {
+        var offline = new AtomicBoolean();
+        var slow = new AtomicBoolean();
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var cache = new GatewayOAuthCredentialCache<GatewayOAuthToken>(
+                (gateway, user) -> {
+                    if (offline.get()) throw new java.sql.SQLException("database unavailable", "08006");
+                    if (slow.get()) {
+                        entered.countDown();
+                        if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("test timeout");
+                    }
+                    return Optional.of(token(slow.get() ? "new" : "old"));
+                },
+                Duration.ofMillis(300),
+                10,
+                ignored -> true);
+        try {
+            GatewayOAuthToken original = awaitNonBlocking(cache);
+            offline.set(true);
+            Thread.sleep(170);
+            cache.findNonBlocking("gateway", "user");
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!cache.servedDuringStoreFailure("gateway", "user", original)) {
+                assertThat(System.nanoTime()).isLessThan(deadline);
+                Thread.sleep(10);
+            }
+            offline.set(false);
+            slow.set(true);
+            Thread.sleep(320);
+            assertThat(cache.findNonBlocking("gateway", "user")).contains(original);
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+            Thread.sleep(320);
+            release.countDown();
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (cache.servedDuringStoreFailure("gateway", "user", original)) {
+                assertThat(System.nanoTime()).isLessThan(deadline);
+                Thread.sleep(10);
+            }
+            assertThatThrownBy(() -> cache.findNonBlocking("gateway", "user"))
+                    .isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class);
+            Thread.sleep(320);
+            assertThat(awaitNonBlocking(cache).accessToken()).isEqualTo("new");
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    @Timeout(15)
+    void nonBlockingOutageFallbackRequiresObservedFailureAndUnexpiredToken() throws Exception {
+        var offline = new AtomicBoolean();
+        var usable = new AtomicBoolean(true);
+        var cache = new GatewayOAuthCredentialCache<GatewayOAuthToken>(
+                (gateway, user) -> {
+                    if (offline.get()) throw new java.sql.SQLException("database unavailable", "08006");
+                    return Optional.of(token("old"));
+                },
+                Duration.ofMillis(400),
+                10,
+                ignored -> usable.get());
+        GatewayOAuthToken original = awaitNonBlocking(cache);
+        offline.set(true);
+        Thread.sleep(220);
+        assertThat(cache.findNonBlocking("gateway", "user")).isPresent();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (!cache.servedDuringStoreFailure("gateway", "user", original)) {
+            assertThat(System.nanoTime()).isLessThan(deadline);
+            Thread.sleep(10);
+        }
+        Thread.sleep(210);
+        assertThat(cache.findNonBlocking("gateway", "user").orElseThrow()).isEqualTo(original);
+        usable.set(false);
+        assertThatThrownBy(() -> cache.findNonBlocking("gateway", "user"))
+                .isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class);
+        usable.set(true);
+        offline.set(false);
+        Thread.sleep(450);
+        assertThat(awaitNonBlocking(cache)).isEqualTo(original);
+        deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (cache.servedDuringStoreFailure("gateway", "user", original)) {
+            assertThat(System.nanoTime()).isLessThan(deadline);
+            Thread.sleep(10);
+        }
+    }
+
+    private static GatewayOAuthToken awaitNonBlocking(GatewayOAuthCredentialCache<GatewayOAuthToken> cache)
+            throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (true) {
+            try {
+                var result = cache.findNonBlocking("gateway", "user");
+                if (result.isPresent()) return result.orElseThrow();
+            } catch (icu.funkye.clever.mcp.McpServiceException pending) {
+                // The first request starts the asynchronous load.
+            }
+            assertThat(System.nanoTime()).isLessThan(deadline);
+            Thread.sleep(10);
+        }
+    }
+
     private static GatewayOAuthToken token(String accessToken) {
         return new GatewayOAuthToken("gateway", "user", accessToken, "refresh", "Bearer", null, List.of(), 0, 0);
     }

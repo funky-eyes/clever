@@ -1203,10 +1203,907 @@ class GatewayOAuthTokenProviderTest {
                 throw new IllegalStateException(failure);
             }
         });
-        provider.discardRejectedUserToken(gateway, principal, "rejected");
+        try (var credential = provider.resolveAccessToken(gateway, principal, null, null)) {
+            provider.discardRejectedUserToken(gateway, principal, credential);
+        }
         assertThat(store.findToken("g1", "user-1")).isEmpty();
         assertThatThrownBy(() -> provider.accessToken(gateway, principal))
                 .hasMessageContaining("authorization is required");
+    }
+
+    @Test
+    void delayedUnauthorizedCannotRefreshOrDeleteSameTokenSuccessor() throws Exception {
+        var gateway = gateway("http://localhost:12345/mcp", authorizationCodeConfig(12345));
+        var store = new InMemoryOAuthStore();
+        long now = Instant.now().getEpochSecond();
+        var token = bound(
+                gateway,
+                new GatewayOAuthToken(
+                        "g1", "user-1", "same-token", "refresh-a", "Bearer", now + 300, List.of(), now, now));
+        store.saveToken(token);
+        var provider = provider(1024 * 1024, 0, store);
+        var principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        try (var rejected = provider.resolveAccessToken(gateway, principal, null, null)) {
+            store.saveToken(bound(
+                    gateway,
+                    new GatewayOAuthToken(
+                            "g1", "user-1", "same-token", "refresh-b", "Bearer", now + 300, List.of(), now, now)));
+            provider.discardRejectedUserToken(gateway, principal, rejected);
+            assertThat(store.findToken("g1", "user-1"))
+                    .get()
+                    .extracting(GatewayOAuthToken::refreshToken)
+                    .isEqualTo("refresh-b");
+            try (var retry = provider.resolveUserAfterUnauthorized(gateway, principal, rejected, null)) {
+                assertThat(retry.accessToken()).isEqualTo("same-token");
+                assertThat(retry.userToken().storageRevision())
+                        .isNotEqualTo(rejected.userToken().storageRevision());
+            }
+            assertThat(store.refreshLeaseAttempts).hasValue(0);
+        }
+    }
+
+    @Test
+    void unauthorizedRetryRefusesUnknownSuccessorRevisionBeforeAndAfterRefreshClaim() throws Exception {
+        var tokenRequests = new AtomicInteger();
+        server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        server.createContext("/token", exchange -> {
+            tokenRequests.incrementAndGet();
+            json(exchange, 200, "{\"access_token\":\"unexpected\",\"expires_in\":3600}");
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+        for (String stage : List.of("initial", "claimed", "peer")) {
+            for (String successorIssuer : List.of("https://issuer-a.example", "https://issuer-b.example")) {
+                var oauth = authorizationCodeConfig(port).put("issuer", "https://issuer-a.example");
+                var gateway = gateway("http://localhost:" + port + "/mcp", oauth);
+                long now = Instant.now().getEpochSecond();
+                var durable = new InMemoryOAuthStore();
+                durable.saveToken(bound(
+                        gateway,
+                        new GatewayOAuthToken(
+                                "g1",
+                                "user-1",
+                                "https://issuer-a.example",
+                                "same-token",
+                                "old-refresh",
+                                "Bearer",
+                                now + 3600,
+                                List.of(),
+                                now,
+                                now)));
+                var successor = bound(
+                        gateway,
+                        new GatewayOAuthToken(
+                                "g1",
+                                "user-1",
+                                successorIssuer,
+                                "same-token",
+                                "new-refresh",
+                                "Bearer",
+                                now + 3600,
+                                List.of(),
+                                now,
+                                now));
+                var stripRevision = new java.util.concurrent.atomic.AtomicBoolean();
+                var deletes = new AtomicInteger();
+                GatewayOAuthStore store = (GatewayOAuthStore) java.lang.reflect.Proxy.newProxyInstance(
+                        getClass().getClassLoader(),
+                        new Class<?>[] {GatewayOAuthStore.class},
+                        (proxy, method, args) -> {
+                            if (method.getName().equals("deleteTokenIfCurrent")
+                                    || method.getName().equals("deleteTokenIfRefreshLease")) deletes.incrementAndGet();
+                            try {
+                                if (stage.equals("peer") && method.getName().equals("tryAcquireRefreshLease")) {
+                                    durable.saveToken(successor);
+                                    stripRevision.set(true);
+                                    return false;
+                                }
+                                Object result = method.invoke(durable, args);
+                                if (stage.equals("claimed")
+                                        && method.getName().equals("tryAcquireRefreshLease")
+                                        && Boolean.TRUE.equals(result)) {
+                                    durable.saveToken(successor);
+                                    stripRevision.set(true);
+                                }
+                                if (stripRevision.get() && method.getName().equals("findToken")) {
+                                    @SuppressWarnings("unchecked")
+                                    var token = (Optional<GatewayOAuthToken>) result;
+                                    return token.map(t -> new GatewayOAuthToken(
+                                            t.gatewayId(),
+                                            t.userId(),
+                                            t.issuer(),
+                                            t.accessToken(),
+                                            t.refreshToken(),
+                                            t.tokenType(),
+                                            t.expiresAt(),
+                                            t.scopes(),
+                                            t.createdAt(),
+                                            t.updatedAt(),
+                                            t.endpointBinding(),
+                                            " \t"));
+                                }
+                                return result;
+                            } catch (java.lang.reflect.InvocationTargetException failure) {
+                                throw failure.getCause();
+                            }
+                        });
+                var provider = provider(1024 * 1024, 0, store);
+                var principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+                try (var rejected = provider.resolveAccessToken(gateway, principal, null, null)) {
+                    if (stage.equals("initial")) {
+                        durable.saveToken(successor);
+                        stripRevision.set(true);
+                    }
+                    assertThatThrownBy(() -> provider.resolveUserAfterUnauthorized(gateway, principal, rejected, null))
+                            .isInstanceOf(McpServiceException.class)
+                            .hasMessageContaining("revision is unavailable");
+                    var persisted = durable.findToken("g1", "user-1").orElseThrow();
+                    assertThat(persisted.issuer()).isEqualTo(successorIssuer);
+                    assertThat(persisted.refreshToken()).isEqualTo("new-refresh");
+                    assertThat(persisted.storageRevision()).isNotBlank();
+                    assertThat(deletes).hasValue(0);
+                    assertThat(tokenRequests).hasValue(0);
+                }
+            }
+        }
+    }
+
+    @Test
+    void unauthorizedRetryPinsTheSelectedRevisionAfterAnotherSameTokenAuthorization() throws Exception {
+        for (boolean blankRevision : List.of(false, true)) {
+            var oauth = authorizationCodeConfig(12345).put("issuer", "https://issuer-a.example");
+            var gateway = gateway("http://localhost:12345/mcp", oauth);
+            long now = Instant.now().getEpochSecond();
+            var durable = new InMemoryOAuthStore();
+            var mask = new java.util.concurrent.atomic.AtomicBoolean();
+            GatewayOAuthStore store = (GatewayOAuthStore) java.lang.reflect.Proxy.newProxyInstance(
+                    getClass().getClassLoader(), new Class<?>[] {GatewayOAuthStore.class}, (proxy, method, args) -> {
+                        try {
+                            Object result = method.invoke(durable, args);
+                            if (mask.get() && method.getName().equals("findToken")) {
+                                @SuppressWarnings("unchecked")
+                                var token = (Optional<GatewayOAuthToken>) result;
+                                return token.map(t -> new GatewayOAuthToken(
+                                        t.gatewayId(),
+                                        t.userId(),
+                                        t.issuer(),
+                                        t.accessToken(),
+                                        t.refreshToken(),
+                                        t.tokenType(),
+                                        t.expiresAt(),
+                                        t.scopes(),
+                                        t.createdAt(),
+                                        t.updatedAt(),
+                                        t.endpointBinding(),
+                                        " "));
+                            }
+                            return result;
+                        } catch (java.lang.reflect.InvocationTargetException failure) {
+                            throw failure.getCause();
+                        }
+                    });
+            durable.saveToken(bound(
+                    gateway,
+                    new GatewayOAuthToken(
+                            "g1",
+                            "user-1",
+                            "https://issuer-a.example",
+                            "same-token",
+                            "refresh-a",
+                            "Bearer",
+                            now + 3600,
+                            List.of(),
+                            now,
+                            now)));
+            var provider = provider(1024 * 1024, 0, store);
+            var principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+            try (var rejected = provider.resolveAccessToken(gateway, principal, null, null)) {
+                durable.saveToken(bound(
+                        gateway,
+                        new GatewayOAuthToken(
+                                "g1",
+                                "user-1",
+                                "https://issuer-a.example",
+                                "same-token",
+                                "refresh-b",
+                                "Bearer",
+                                now + 3600,
+                                List.of(),
+                                now,
+                                now)));
+                var checks = new AtomicInteger();
+                assertThatThrownBy(() -> provider.resolveUserAfterUnauthorized(gateway, principal, rejected, () -> {
+                            if (checks.incrementAndGet() == 2) {
+                                durable.saveToken(bound(
+                                        gateway,
+                                        new GatewayOAuthToken(
+                                                "g1",
+                                                "user-1",
+                                                "https://issuer-a.example",
+                                                "same-token",
+                                                "refresh-c",
+                                                "Bearer",
+                                                now + 3600,
+                                                List.of(),
+                                                now,
+                                                now)));
+                                mask.set(blankRevision);
+                                provider.discardRejectedUserToken(gateway, principal, rejected);
+                            }
+                        }))
+                        .isInstanceOf(McpServiceException.class);
+                assertThat(checks).hasValue(2);
+                var surviving = durable.findToken("g1", "user-1").orElseThrow();
+                assertThat(surviving.refreshToken()).isEqualTo("refresh-c");
+                assertThat(surviving.storageRevision()).isNotBlank();
+                assertThat(durable.refreshLeaseAttempts).hasValue(0);
+            }
+        }
+    }
+
+    @Test
+    void rejectedCapacityRecoversWithoutRequestsFromTheRejectedUser() throws Exception {
+        var tokenRequests = new AtomicInteger();
+        var databaseDown = new java.util.concurrent.atomic.AtomicBoolean();
+        var deletionDown = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var deleteAttempted = new java.util.concurrent.CountDownLatch(1);
+        server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        server.createContext("/token", exchange -> {
+            int attempt = tokenRequests.incrementAndGet();
+            if (attempt == 1) {
+                databaseDown.set(true);
+                json(exchange, 400, "{\"error\":\"invalid_grant\"}");
+            } else {
+                json(exchange, 200, "{\"access_token\":\"new-user-b\",\"expires_in\":3600}");
+            }
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+        var gateway = gateway("http://localhost:" + port + "/mcp", authorizationCodeConfig(port));
+        long now = Instant.now().getEpochSecond();
+        var durable = new InMemoryOAuthStore();
+        for (String user : List.of("user-a", "user-b")) {
+            durable.saveToken(bound(
+                    gateway,
+                    new GatewayOAuthToken(
+                            "g1", user, "old-" + user, "refresh-" + user, "Bearer", now + 120, List.of(), now, now)));
+        }
+        GatewayOAuthStore store = (GatewayOAuthStore) java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {GatewayOAuthStore.class}, (proxy, method, args) -> {
+                    if ((databaseDown.get() && method.getName().equals("findToken"))
+                            || (deletionDown.get()
+                                    && (method.getName().equals("deleteTokenIfRefreshLease")
+                                            || method.getName().equals("deleteTokenIfCurrent")))) {
+                        if (method.getName().equals("deleteTokenIfRefreshLease")) deleteAttempted.countDown();
+                        throw new java.sql.SQLTransientConnectionException("database unavailable", "08006");
+                    }
+                    try {
+                        return method.invoke(durable, args);
+                    } catch (java.lang.reflect.InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
+        var policy = new UpstreamTargetPolicy(Set.of("localhost"), false);
+        var provider = new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(),
+                Duration.ofSeconds(5),
+                64 * 1024,
+                0,
+                policy,
+                store,
+                Duration.ofSeconds(300),
+                Duration.ofSeconds(180),
+                Duration.ofSeconds(300),
+                1);
+        var userA = new Principal("user-a", CredentialType.SESSION, Set.of(), Set.of(), false);
+        var userB = new Principal("user-b", CredentialType.SESSION, Set.of(), Set.of(), false);
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while (deleteAttempted.getCount() != 0) {
+            try (var ignored = provider.resolveDataPlaneAccessToken(gateway, userA, null, () -> {})) {
+                // The existing unexpired token may be returned before invalid_grant is observed.
+            } catch (McpServiceException pending) {
+                assertThat(pending.code()).isEqualTo(-32001);
+            }
+            assertThat(System.nanoTime()).isLessThan(deadline);
+            Thread.sleep(10);
+        }
+        databaseDown.set(false);
+        deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while (true) {
+            try (var token = provider.resolveDataPlaneAccessToken(gateway, userB, null, () -> {})) {
+                assertThat(token.accessToken()).isEqualTo("old-user-b");
+                break;
+            } catch (McpServiceException pending) {
+                assertThat(System.nanoTime()).isLessThan(deadline);
+                Thread.sleep(10);
+            }
+        }
+        Thread.sleep(1_200);
+        assertThat(tokenRequests).hasValue(1); // The single denial slot is still occupied by user A.
+        deletionDown.set(false);
+        // No further user A request: periodic maintenance must retry the failed conditional deletion.
+        deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+        while (tokenRequests.get() < 2) {
+            try (var ignored = provider.resolveDataPlaneAccessToken(gateway, userB, null, () -> {})) {
+                // Only refresh preparation is exercised; no MCP request is retried.
+            } catch (McpServiceException pending) {
+                assertThat(pending.code()).isEqualTo(-32001);
+            }
+            assertThat(System.nanoTime()).isLessThan(deadline);
+            Thread.sleep(30);
+        }
+        assertThat(durable.findToken("g1", "user-a")).isEmpty();
+        deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while (!durable.findToken("g1", "user-b").orElseThrow().accessToken().equals("new-user-b")) {
+            assertThat(System.nanoTime()).isLessThan(deadline);
+            Thread.sleep(10);
+        }
+    }
+
+    @Test
+    void snapshotRefreshFastFailureIsCooledDownAndLaterRecovers() throws Exception {
+        var tokenRequests = new AtomicInteger();
+        var released = new java.util.concurrent.CountDownLatch(1);
+        server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        server.createContext("/token", exchange -> {
+            if (tokenRequests.incrementAndGet() == 1) json(exchange, 503, "{\"error\":\"temporarily_unavailable\"}");
+            else json(exchange, 200, "{\"access_token\":\"refreshed\",\"expires_in\":3600}");
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+        var gateway = gateway("http://localhost:" + port + "/mcp", authorizationCodeConfig(port));
+        long now = Instant.now().getEpochSecond();
+        var durable = new InMemoryOAuthStore();
+        durable.saveToken(bound(
+                gateway,
+                new GatewayOAuthToken("g1", "user-1", "old", "refresh", "Bearer", now + 120, List.of(), now, now)));
+        GatewayOAuthStore store = (GatewayOAuthStore) java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {GatewayOAuthStore.class}, (proxy, method, args) -> {
+                    try {
+                        Object result = method.invoke(durable, args);
+                        if (method.getName().equals("releaseRefreshLease")) released.countDown();
+                        return result;
+                    } catch (java.lang.reflect.InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
+        var policy = new UpstreamTargetPolicy(Set.of("localhost"), false);
+        var provider = new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(),
+                Duration.ofSeconds(5),
+                64 * 1024,
+                0,
+                policy,
+                store,
+                Duration.ofSeconds(300),
+                Duration.ofSeconds(180));
+        var principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while (released.getCount() > 0) {
+            try (var ignored = provider.resolveDataPlaneAccessToken(gateway, principal, null, () -> {})) {
+                // Only credential preparation; no MCP dispatch occurs.
+            } catch (McpServiceException pending) {
+                assertThat(pending.code()).isEqualTo(-32001);
+            }
+            assertThat(System.nanoTime()).isLessThan(deadline);
+            Thread.sleep(10);
+        }
+        for (int i = 0; i < 100; i++) {
+            try (var token = provider.resolveDataPlaneAccessToken(gateway, principal, null, () -> {})) {
+                assertThat(token.accessToken()).isEqualTo("old");
+            }
+        }
+        assertThat(tokenRequests).hasValue(1);
+        Thread.sleep(1_100);
+        deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while (tokenRequests.get() < 2) {
+            try (var ignored = provider.resolveDataPlaneAccessToken(gateway, principal, null, () -> {})) {
+                // A later request can restart refresh after the cooldown.
+            } catch (McpServiceException pending) {
+                assertThat(pending.code()).isEqualTo(-32001);
+            }
+            assertThat(System.nanoTime()).isLessThan(deadline);
+            Thread.sleep(10);
+        }
+        deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while (!durable.findToken("g1", "user-1").orElseThrow().accessToken().equals("refreshed")) {
+            assertThat(System.nanoTime()).isLessThan(deadline);
+            Thread.sleep(10);
+        }
+        assertThat(tokenRequests).hasValue(2);
+    }
+
+    @Test
+    void noRefreshCredentialDoesNotConsumeCapacityAndIdleCooldownIsReclaimed() throws Exception {
+        var tokenRequests = new AtomicInteger();
+        var firstEntered = new java.util.concurrent.CountDownLatch(1);
+        var firstRelease = new java.util.concurrent.CountDownLatch(1);
+        server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        server.createContext("/token", exchange -> {
+            int number = tokenRequests.incrementAndGet();
+            if (number == 1) {
+                firstEntered.countDown();
+                try {
+                    if (!firstRelease.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                        throw new IllegalStateException("test timed out");
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException(interrupted);
+                }
+                json(exchange, 503, "{\"error\":\"temporarily_unavailable\"}");
+            } else {
+                json(exchange, 200, "{\"access_token\":\"refreshed-c\",\"expires_in\":3600}");
+            }
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+        var gateway = gateway("http://localhost:" + port + "/mcp", authorizationCodeConfig(port));
+        var durable = new InMemoryOAuthStore();
+        long now = Instant.now().getEpochSecond();
+        for (String user : List.of("user-a", "user-b", "user-c")) {
+            durable.saveToken(bound(
+                    gateway,
+                    new GatewayOAuthToken(
+                            "g1",
+                            user,
+                            "old-" + user,
+                            user.equals("user-a") ? null : "refresh-" + user,
+                            "Bearer",
+                            now + 120,
+                            List.of(),
+                            now,
+                            now)));
+        }
+        var policy = new UpstreamTargetPolicy(Set.of("localhost"), false);
+        var provider = new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(),
+                Duration.ofSeconds(5),
+                64 * 1024,
+                0,
+                policy,
+                durable,
+                Duration.ofSeconds(300),
+                Duration.ofSeconds(180),
+                Duration.ofSeconds(300),
+                10,
+                1);
+        var a = new Principal("user-a", CredentialType.SESSION, Set.of(), Set.of(), false);
+        var b = new Principal("user-b", CredentialType.SESSION, Set.of(), Set.of(), false);
+        var c = new Principal("user-c", CredentialType.SESSION, Set.of(), Set.of(), false);
+        try {
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+            for (Principal principal : List.of(a, b, c)) {
+                while (true) {
+                    try (var token = provider.resolveDataPlaneAccessToken(gateway, principal, null, () -> {})) {
+                        assertThat(token.accessToken()).startsWith("old-");
+                        break;
+                    } catch (McpServiceException pending) {
+                        assertThat(System.nanoTime()).isLessThan(deadline);
+                        Thread.sleep(10);
+                    }
+                }
+            }
+            assertThat(firstEntered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                    .isTrue();
+            assertThat(tokenRequests).hasValue(1);
+            for (int i = 0; i < 100; i++) {
+                try (var ignored = provider.resolveDataPlaneAccessToken(gateway, a, null, () -> {})) {}
+            }
+            long started = System.nanoTime();
+            try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+                var calls = new java.util.ArrayList<Future<String>>();
+                for (int i = 0; i < 100; i++) {
+                    calls.add(executor.submit(() -> {
+                        try (var token = provider.resolveDataPlaneAccessToken(gateway, c, null, () -> {})) {
+                            token.check();
+                            return token.accessToken();
+                        }
+                    }));
+                }
+                for (var call : calls)
+                    assertThat(call.get(2, java.util.concurrent.TimeUnit.SECONDS))
+                            .isEqualTo("old-user-c");
+            }
+            assertThat(System.nanoTime() - started).isLessThan(java.util.concurrent.TimeUnit.SECONDS.toNanos(2));
+            assertThat(durable.refreshLeaseAttempts).hasValue(1);
+            assertThat(tokenRequests).hasValue(1);
+            firstRelease.countDown();
+            Thread.sleep(1_200);
+            deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(8);
+            while (tokenRequests.get() < 2) {
+                try (var ignored = provider.resolveDataPlaneAccessToken(gateway, c, null, () -> {})) {
+                } catch (McpServiceException pending) {
+                    assertThat(pending.code()).isEqualTo(-32001);
+                }
+                assertThat(System.nanoTime()).isLessThan(deadline);
+                Thread.sleep(20);
+            }
+            deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+            while (!durable.findToken("g1", "user-c")
+                    .orElseThrow()
+                    .accessToken()
+                    .equals("refreshed-c")) {
+                assertThat(System.nanoTime()).isLessThan(deadline);
+                Thread.sleep(10);
+            }
+        } finally {
+            firstRelease.countDown();
+        }
+    }
+
+    @Test
+    void closingProviderStopsMaintenanceAndRejectsHeldCredential() throws Exception {
+        var tokenRequests = new AtomicInteger();
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        server.createContext("/token", exchange -> {
+            tokenRequests.incrementAndGet();
+            entered.countDown();
+            try {
+                release.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                json(exchange, 200, "{\"access_token\":\"new\",\"expires_in\":3600}");
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                exchange.close();
+            }
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+        var gateway = gateway("http://localhost:" + port + "/mcp", authorizationCodeConfig(port));
+        var store = new InMemoryOAuthStore();
+        long now = Instant.now().getEpochSecond();
+        store.saveToken(bound(
+                gateway,
+                new GatewayOAuthToken("g1", "user-1", "old", "refresh", "Bearer", now + 120, List.of(), now, now)));
+        var policy = new UpstreamTargetPolicy(Set.of("localhost"), false);
+        var provider = new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(),
+                Duration.ofSeconds(5),
+                64 * 1024,
+                0,
+                policy,
+                store,
+                Duration.ofSeconds(300),
+                Duration.ofSeconds(180));
+        var principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        try {
+            GatewayOAuthTokenProvider.ResolvedAccessToken held;
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+            while (true) {
+                try {
+                    held = provider.resolveDataPlaneAccessToken(gateway, principal, null, () -> {});
+                    break;
+                } catch (McpServiceException pending) {
+                    assertThat(System.nanoTime()).isLessThan(deadline);
+                    Thread.sleep(10);
+                }
+            }
+            try (var credential = held) {
+                assertThat(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                        .isTrue();
+                long started = System.nanoTime();
+                provider.close();
+                assertThat(System.nanoTime() - started).isLessThan(java.util.concurrent.TimeUnit.SECONDS.toNanos(4));
+                assertThatThrownBy(credential::check)
+                        .isInstanceOf(McpServiceException.class)
+                        .hasMessageContaining("shutting down");
+                provider.maintain();
+                assertThatThrownBy(() -> provider.resolveDataPlaneAccessToken(gateway, principal, null, () -> {}))
+                        .isInstanceOf(McpServiceException.class)
+                        .hasMessageContaining("shutting down");
+                assertThat(tokenRequests).hasValue(1);
+            }
+        } finally {
+            release.countDown();
+            provider.close();
+        }
+    }
+
+    @Test
+    void closingWhileLeaseClaimIgnoresInterruptIsBoundedAndDoesNotDispatch() throws Exception {
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var settled = new java.util.concurrent.CountDownLatch(1);
+        var requests = new AtomicInteger();
+        server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        server.createContext("/token", exchange -> {
+            requests.incrementAndGet();
+            json(exchange, 200, "{}");
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+        var gateway = gateway("http://localhost:" + port + "/mcp", authorizationCodeConfig(port));
+        var durable = new InMemoryOAuthStore();
+        long now = Instant.now().getEpochSecond();
+        durable.saveToken(bound(
+                gateway,
+                new GatewayOAuthToken("g1", "user-1", "old", "refresh", "Bearer", now + 120, List.of(), now, now)));
+        GatewayOAuthStore store = (GatewayOAuthStore) java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {GatewayOAuthStore.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("tryAcquireRefreshLease")) {
+                        entered.countDown();
+                        while (true) {
+                            try {
+                                release.await();
+                                break;
+                            } catch (InterruptedException ignored) {
+                            }
+                        }
+                    }
+                    try {
+                        return method.invoke(durable, args);
+                    } catch (java.lang.reflect.InvocationTargetException failure) {
+                        throw failure.getCause();
+                    } finally {
+                        if (method.getName().equals("tryAcquireRefreshLease")) settled.countDown();
+                    }
+                });
+        var policy = new UpstreamTargetPolicy(Set.of("localhost"), false);
+        var provider = new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(),
+                Duration.ofSeconds(5),
+                64 * 1024,
+                0,
+                policy,
+                store,
+                Duration.ofSeconds(300),
+                Duration.ofSeconds(180));
+        var principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        try {
+            GatewayOAuthTokenProvider.ResolvedAccessToken held;
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+            while (true) {
+                try {
+                    held = provider.resolveDataPlaneAccessToken(gateway, principal, null, () -> {});
+                    break;
+                } catch (McpServiceException pending) {
+                    assertThat(System.nanoTime()).isLessThan(deadline);
+                    Thread.sleep(10);
+                }
+            }
+            try (var credential = held) {
+                assertThat(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                        .isTrue();
+                long started = System.nanoTime();
+                provider.close();
+                assertThat(System.nanoTime() - started).isLessThan(java.util.concurrent.TimeUnit.SECONDS.toNanos(4));
+                assertThatThrownBy(credential::check).hasMessageContaining("shutting down");
+                release.countDown();
+                assertThat(settled.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                        .isTrue();
+                assertThat(durable.refreshLeaseActive("g1", "user-1", now)).isTrue();
+                assertThat(durable.refreshLeaseActive("g1", "user-1", now + 61)).isFalse();
+                assertThat(requests).hasValue(0);
+            }
+        } finally {
+            release.countDown();
+            provider.close();
+        }
+    }
+
+    @Test
+    void closingWithBlockedCredentialLoadRejectsFurtherUse() throws Exception {
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var settled = new java.util.concurrent.CountDownLatch(1);
+        var gateway = gateway("http://localhost:12345/mcp", authorizationCodeConfig(12345));
+        var durable = new InMemoryOAuthStore();
+        long now = Instant.now().getEpochSecond();
+        durable.saveToken(bound(
+                gateway,
+                new GatewayOAuthToken("g1", "user-1", "old", null, "Bearer", now + 3600, List.of(), now, now)));
+        GatewayOAuthStore store = (GatewayOAuthStore) java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {GatewayOAuthStore.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("findToken")) {
+                        entered.countDown();
+                        while (true) {
+                            try {
+                                release.await();
+                                break;
+                            } catch (InterruptedException ignored) {
+                            }
+                        }
+                    }
+                    try {
+                        return method.invoke(durable, args);
+                    } catch (java.lang.reflect.InvocationTargetException failure) {
+                        throw failure.getCause();
+                    } finally {
+                        if (method.getName().equals("findToken")) settled.countDown();
+                    }
+                });
+        var provider = provider(1024 * 1024, 0, store);
+        var principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        try {
+            assertThatThrownBy(() -> provider.resolveDataPlaneAccessToken(gateway, principal, null, () -> {}))
+                    .isInstanceOf(McpServiceException.class);
+            assertThat(entered.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            long started = System.nanoTime();
+            provider.close();
+            assertThat(System.nanoTime() - started).isLessThan(java.util.concurrent.TimeUnit.SECONDS.toNanos(4));
+            release.countDown();
+            assertThat(settled.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            assertThatThrownBy(() -> provider.resolveDataPlaneAccessToken(gateway, principal, null, () -> {}))
+                    .hasMessageContaining("shutting down");
+        } finally {
+            release.countDown();
+            provider.close();
+        }
+    }
+
+    @Test
+    void closingProviderInvalidatesClientCredentialsAndTokenExchange() throws Exception {
+        var requests = new AtomicInteger();
+        server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        server.createContext("/token", exchange -> {
+            requests.incrementAndGet();
+            json(exchange, 200, "{\"access_token\":\"fresh\",\"expires_in\":3600}");
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+        var provider = provider(1024 * 1024, 0);
+        var user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        var client = gateway("http://localhost:" + port + "/mcp", oauth("http://localhost:" + port + "/token"));
+        var exchange = gateway("http://localhost:" + port + "/mcp", tokenExchangeConfig(port));
+        try (var first = provider.resolveAccessToken(client, user, null, () -> {});
+                var second =
+                        provider.resolveAccessToken(exchange, user, "Bearer " + jwt("user-1", "signature"), () -> {})) {
+            assertThat(requests).hasValue(2);
+            provider.close();
+            assertThatThrownBy(first::check).hasMessageContaining("shutting down");
+            assertThatThrownBy(second::check).hasMessageContaining("shutting down");
+            assertThatThrownBy(() -> provider.resolveAccessToken(client, user, null, () -> {}))
+                    .hasMessageContaining("shutting down");
+            assertThatThrownBy(() -> provider.resolveAccessToken(
+                            exchange, user, "Bearer " + jwt("user-1", "signature"), () -> {}))
+                    .hasMessageContaining("shutting down");
+            assertThat(requests).hasValue(2);
+        } finally {
+            provider.close();
+        }
+    }
+
+    @Test
+    void unauthorizedWithoutStorageRevisionDoesNotAutomaticallyRefresh() throws Exception {
+        var gateway = gateway("http://localhost:12345/mcp", authorizationCodeConfig(12345));
+        var store = new InMemoryOAuthStore();
+        long now = Instant.now().getEpochSecond();
+        var token = bound(
+                gateway,
+                new GatewayOAuthToken(
+                        "g1", "user-1", "same-token", "refresh", "Bearer", now + 300, List.of(), now, now));
+        store.saveToken(token);
+        var attempts = new AtomicInteger();
+        var provider = provider(1024 * 1024, 0, blankRevisionStore(store, attempts));
+        var principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        var rejected = new GatewayOAuthTokenProvider.ResolvedAccessToken("same-token", null, null, null, token);
+        provider.discardRejectedUserToken(gateway, principal, rejected);
+        assertThatThrownBy(() -> provider.resolveUserAfterUnauthorized(gateway, principal, rejected, null))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("revision is unavailable");
+        assertThat(store.findToken("g1", "user-1")).isPresent();
+        assertThat(attempts).hasValue(0);
+        assertThat(store.refreshLeaseAttempts).hasValue(0);
+    }
+
+    @Test
+    void blankRevisionCannotDeleteIssuerMismatchInCustomStore() throws Exception {
+        ObjectNode oauth = JSON.createObjectNode()
+                .put("grant_type", "authorization_code")
+                .put("issuer", "https://issuer-a.example");
+        var gateway = gateway("https://resource.example/mcp", oauth);
+        var store = new InMemoryOAuthStore();
+        long now = Instant.now().getEpochSecond();
+        store.saveToken(bound(
+                gateway,
+                new GatewayOAuthToken(
+                        "g1",
+                        "user-1",
+                        "https://issuer-b.example",
+                        "same-token",
+                        "refresh",
+                        "Bearer",
+                        now + 300,
+                        List.of(),
+                        now,
+                        now)));
+        var attempts = new AtomicInteger();
+        var provider = provider(1024 * 1024, 0, blankRevisionStore(store, attempts));
+        var principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        assertThatThrownBy(() -> provider.accessToken(gateway, principal))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("authorization is required");
+        assertThat(attempts).hasValue(0);
+        assertThat(store.findToken("g1", "user-1")).isPresent();
+    }
+
+    @Test
+    void blankRevisionCannotDeleteChallengeCredentialInCustomStore() throws Exception {
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        int port = server.getAddress().getPort();
+        String root = "http://localhost:" + port;
+        String resource = root + "/mcp";
+        String metadata = root + "/resource-metadata";
+        server.createContext(
+                "/resource-metadata",
+                exchange -> json(
+                        exchange,
+                        200,
+                        "{\"resource\":\"" + resource + "\",\"authorization_servers\":[\"" + root + "/new-as\"]}"));
+        server.start();
+        GatewayRecord gateway = gateway(resource, authorizationCodeConfig(port));
+        InMemoryOAuthStore store = new InMemoryOAuthStore();
+        long now = Instant.now().getEpochSecond();
+        store.saveToken(bound(
+                gateway,
+                new GatewayOAuthToken(
+                        "g1", "user-1", "same-token", "refresh", "Bearer", now + 300, List.of(), now, now)));
+        var attempts = new AtomicInteger();
+        var provider = provider(1024 * 1024, 0, blankRevisionStore(store, attempts));
+        var principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        HttpHeaders headers = HttpHeaders.of(
+                Map.of(
+                        "WWW-Authenticate",
+                        List.of("Bearer error=\"invalid_token\", resource_metadata=\"" + metadata + "\"")),
+                (a, b) -> true);
+        try (var credential = provider.resolveAccessToken(gateway, principal, null, null)) {
+            assertThat(credential.userToken().storageRevision()).isNull();
+            assertThatThrownBy(
+                            () -> provider.handleUnauthorizedChallenge(gateway, principal, headers, credential, null))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("authorization is required");
+        }
+        assertThat(attempts).hasValue(0);
+        assertThat(store.findToken("g1", "user-1")).isPresent();
+    }
+
+    @Test
+    void delayedUnauthorizedDoesNotDeleteSuccessorBoundToDifferentIssuer() throws Exception {
+        ObjectNode oauth = JSON.createObjectNode()
+                .put("grant_type", "authorization_code")
+                .put("issuer", "https://issuer-a.example");
+        var gateway = gateway("https://resource.example/mcp", oauth);
+        var store = new InMemoryOAuthStore();
+        long now = Instant.now().getEpochSecond();
+        store.saveToken(bound(
+                gateway,
+                new GatewayOAuthToken(
+                        "g1",
+                        "user-1",
+                        "https://issuer-a.example",
+                        "same-token",
+                        "refresh-a",
+                        "Bearer",
+                        now + 300,
+                        List.of(),
+                        now,
+                        now)));
+        var provider = provider(1024 * 1024, 0, store);
+        var principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        try (var rejected = provider.resolveAccessToken(gateway, principal, null, null)) {
+            store.saveToken(bound(
+                    gateway,
+                    new GatewayOAuthToken(
+                            "g1",
+                            "user-1",
+                            "https://issuer-b.example",
+                            "same-token",
+                            "refresh-b",
+                            "Bearer",
+                            now + 300,
+                            List.of(),
+                            now,
+                            now)));
+            assertThatThrownBy(() -> provider.resolveUserAfterUnauthorized(gateway, principal, rejected, null))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("authorization is required");
+            assertThat(store.findToken("g1", "user-1"))
+                    .get()
+                    .extracting(GatewayOAuthToken::issuer)
+                    .isEqualTo("https://issuer-b.example");
+            assertThat(store.refreshLeaseAttempts).hasValue(0);
+        }
     }
 
     @Test
@@ -1699,7 +2596,7 @@ class GatewayOAuthTokenProviderTest {
                         "g1",
                         "user-1",
                         "https://issuer-b.example",
-                        "wrong-as-token",
+                        "same-as-token",
                         null,
                         "Bearer",
                         now + 3600,
@@ -1716,6 +2613,123 @@ class GatewayOAuthTokenProviderTest {
     }
 
     @Test
+    void snapshotIssuerMismatchNeverWaitsForDatabaseOrDeletesConcurrentSuccessor() throws Exception {
+        var oauthA = JSON.createObjectNode()
+                .put("grant_type", "authorization_code")
+                .put("issuer", "https://issuer-a.example");
+        var oauthB = JSON.createObjectNode()
+                .put("grant_type", "authorization_code")
+                .put("issuer", "https://issuer-b.example");
+        var gatewayA = gateway("https://resource.example/mcp", oauthA);
+        var gatewayB = gateway("https://resource.example/mcp", oauthB);
+        var durable = new InMemoryOAuthStore();
+        long now = Instant.now().getEpochSecond();
+        var stale = bound(
+                gatewayB,
+                new GatewayOAuthToken(
+                        "g1",
+                        "user-1",
+                        "https://issuer-b.example",
+                        "same-access",
+                        null,
+                        "Bearer",
+                        now + 3600,
+                        List.of(),
+                        now,
+                        now));
+        var successor = bound(
+                gatewayA,
+                new GatewayOAuthToken(
+                        "g1",
+                        "user-1",
+                        "https://issuer-a.example",
+                        "same-access",
+                        null,
+                        "Bearer",
+                        now + 3600,
+                        List.of(),
+                        now,
+                        now));
+        durable.saveToken(stale);
+        String staleRevision = durable.findToken("g1", "user-1").orElseThrow().storageRevision();
+        assertThat(staleRevision).isNotBlank();
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var reads = new AtomicInteger();
+        var deletes = new AtomicInteger();
+        GatewayOAuthStore store = (GatewayOAuthStore) java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {GatewayOAuthStore.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("deleteTokenIfAccessToken")) deletes.incrementAndGet();
+                    if (method.getName().equals("findToken") && reads.incrementAndGet() == 2) {
+                        var old = durable.findToken((String) args[0], (String) args[1]);
+                        entered.countDown();
+                        if (!release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                            throw new IllegalStateException("test timed out");
+                        return old;
+                    }
+                    try {
+                        return method.invoke(durable, args);
+                    } catch (java.lang.reflect.InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
+        var provider = provider(1024, 0, store);
+        var user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        try {
+            assertThat(provider.accessToken(gatewayB, user)).isEqualTo("same-access");
+            long start = System.nanoTime();
+            for (int i = 0; i < 8; i++) {
+                assertThatThrownBy(() -> provider.resolveDataPlaneAccessToken(gatewayA, user, null, () -> {}))
+                        .isInstanceOf(McpServiceException.class)
+                        .satisfies(error ->
+                                assertThat(((McpServiceException) error).code()).isEqualTo(-32004));
+            }
+            assertThat(System.nanoTime() - start).isLessThan(java.util.concurrent.TimeUnit.SECONDS.toNanos(1));
+            assertThat(entered.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            assertThat(reads).hasValue(2);
+            durable.saveToken(successor); // Another replica publishes a new authorization with the same token.
+            release.countDown();
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+            while (true) {
+                try (var credential = provider.resolveDataPlaneAccessToken(gatewayA, user, null, () -> {})) {
+                    assertThat(credential.accessToken()).isEqualTo("same-access");
+                    credential.check();
+                    break;
+                } catch (McpServiceException pending) {
+                    assertThat(System.nanoTime()).isLessThan(deadline);
+                    Thread.sleep(10);
+                }
+            }
+            assertThat(deletes).hasValue(0);
+            GatewayOAuthToken persisted = durable.findToken("g1", "user-1").orElseThrow();
+            assertThat(persisted)
+                    .usingRecursiveComparison()
+                    .ignoringFields("storageRevision")
+                    .isEqualTo(successor);
+            assertThat(persisted.storageRevision()).isNotBlank();
+            assertThat(persisted.storageRevision()).isNotEqualTo(staleRevision);
+            // A same-access-token replacement with a different issuer must revoke the prior dispatch lease.
+            try (var lease = provider.resolveDataPlaneAccessToken(gatewayA, user, null, () -> {})) {
+                durable.saveToken(stale);
+                deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+                while (true) {
+                    try {
+                        provider.resolveDataPlaneAccessToken(gatewayB, user, null, () -> {})
+                                .close();
+                        break;
+                    } catch (McpServiceException pending) {
+                        assertThat(System.nanoTime()).isLessThan(deadline);
+                        Thread.sleep(10);
+                    }
+                }
+                assertThatThrownBy(lease::check).isInstanceOf(McpServiceException.class);
+            }
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
     void staleIssuerMismatchCannotDeleteConcurrentCorrectlyBoundAuthorization() throws Exception {
         ObjectNode oauth = JSON.createObjectNode();
         oauth.put("grant_type", "authorization_code");
@@ -1729,7 +2743,7 @@ class GatewayOAuthTokenProviderTest {
                         "g1",
                         "user-1",
                         "https://issuer-b.example",
-                        "wrong-as-token",
+                        "same-as-token",
                         null,
                         "Bearer",
                         now + 3600,
@@ -1742,7 +2756,7 @@ class GatewayOAuthTokenProviderTest {
                         "g1",
                         "user-1",
                         "https://issuer-a.example",
-                        "correct-as-token",
+                        "same-as-token",
                         "correct-refresh",
                         "Bearer",
                         now + 3600,
@@ -1754,10 +2768,11 @@ class GatewayOAuthTokenProviderTest {
         GatewayOAuthTokenProvider provider = provider(1024 * 1024, 0, store);
         Principal user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
 
-        assertThat(provider.accessToken(gateway, user)).isEqualTo("correct-as-token");
+        assertThat(provider.accessToken(gateway, user)).isEqualTo("same-as-token");
         assertThat(store.findToken("g1", "user-1"))
                 .get()
                 .usingRecursiveComparison()
+                .ignoringFields("storageRevision")
                 .isEqualTo(replacement);
     }
 
@@ -1791,9 +2806,11 @@ class GatewayOAuthTokenProviderTest {
                         List.of("Bearer error=\"invalid_token\", resource_metadata=\"" + metadata + "\"")),
                 (a, b) -> true);
 
-        assertThatThrownBy(() -> provider.handleUnauthorizedChallenge(gateway, user, headers, "old-token"))
-                .isInstanceOf(McpServiceException.class)
-                .hasMessageContaining("authorization is required");
+        try (var credential = provider.resolveAccessToken(gateway, user, null, null)) {
+            assertThatThrownBy(() -> provider.handleUnauthorizedChallenge(gateway, user, headers, credential, null))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("authorization is required");
+        }
         assertThat(store.findToken("g1", "user-1")).isEmpty();
     }
 
@@ -1886,7 +2903,7 @@ class GatewayOAuthTokenProviderTest {
         assertThatThrownBy(() -> provider.handleUnauthorizedChallenge(gateway, user, headers))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("does not match configured oauth_config.issuer");
-        assertThat(store.findToken("g1", "user-1")).isEmpty();
+        assertThat(store.findToken("g1", "user-1")).isPresent();
     }
 
     @Test
@@ -2403,6 +3420,42 @@ class GatewayOAuthTokenProviderTest {
                 0);
     }
 
+    static GatewayOAuthStore blankRevisionStore(InMemoryOAuthStore delegate, AtomicInteger attemptedDeletes) {
+        return (GatewayOAuthStore) java.lang.reflect.Proxy.newProxyInstance(
+                GatewayOAuthStore.class.getClassLoader(),
+                new Class<?>[] {GatewayOAuthStore.class},
+                (proxy, method, args) -> {
+                    if (method.getName().equals("deleteTokenIfCurrent")) {
+                        attemptedDeletes.incrementAndGet();
+                        GatewayOAuthToken token = (GatewayOAuthToken) args[0];
+                        return delegate.deleteToken(token.gatewayId(), token.userId());
+                    }
+                    try {
+                        Object result = method.invoke(delegate, args);
+                        if (method.getName().equals("findToken")) {
+                            @SuppressWarnings("unchecked")
+                            var token = (java.util.Optional<GatewayOAuthToken>) result;
+                            return token.map(t -> new GatewayOAuthToken(
+                                    t.gatewayId(),
+                                    t.userId(),
+                                    t.issuer(),
+                                    t.accessToken(),
+                                    t.refreshToken(),
+                                    t.tokenType(),
+                                    t.expiresAt(),
+                                    t.scopes(),
+                                    t.createdAt(),
+                                    t.updatedAt(),
+                                    t.endpointBinding(),
+                                    " \t"));
+                        }
+                        return result;
+                    } catch (java.lang.reflect.InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
+    }
+
     static final class InMemoryOAuthStore implements GatewayOAuthStore {
         private final Map<String, GatewayOAuthState> states = new ConcurrentHashMap<>();
         private final Set<String> consumedStates = ConcurrentHashMap.newKeySet();
@@ -2422,6 +3475,7 @@ class GatewayOAuthTokenProviderTest {
         private final java.util.concurrent.atomic.AtomicBoolean calledOnRequestThread =
                 new java.util.concurrent.atomic.AtomicBoolean();
         private Runnable beforeDeleteTokenIfAccessToken;
+        private final AtomicInteger revision = new AtomicInteger();
         private volatile boolean failRefreshLease;
         private volatile Runnable beforeSaveRefreshedToken;
         private volatile long lastRefreshLeaseSeconds;
@@ -2447,7 +3501,7 @@ class GatewayOAuthTokenProviderTest {
         @Override
         public synchronized void saveToken(GatewayOAuthToken token) {
             String key = key(token.gatewayId(), token.userId());
-            tokens.put(key, token);
+            tokens.put(key, withRevision(token));
             leases.remove(key);
         }
 
@@ -2459,7 +3513,7 @@ class GatewayOAuthTokenProviderTest {
                     || !token.gatewayId().equals(state.gatewayId())
                     || !token.userId().equals(state.userId())) return false;
             String key = key(token.gatewayId(), token.userId());
-            tokens.put(key, token);
+            tokens.put(key, withRevision(token));
             leases.remove(key);
             states.remove(stateHash);
             consumedStates.remove(stateHash);
@@ -2484,6 +3538,35 @@ class GatewayOAuthTokenProviderTest {
             if (current == null || !java.util.Objects.equals(current.accessToken(), rejectedAccessToken)) return false;
             leases.remove(key);
             return tokens.remove(key, current);
+        }
+
+        @Override
+        public synchronized boolean deleteTokenIfCurrent(GatewayOAuthToken expected) {
+            Runnable hook = beforeDeleteTokenIfAccessToken;
+            beforeDeleteTokenIfAccessToken = null;
+            if (hook != null) hook.run();
+            if (expected == null || expected.storageRevision() == null) return false;
+            String key = key(expected.gatewayId(), expected.userId());
+            GatewayOAuthToken current = tokens.get(key);
+            if (current == null || !expected.storageRevision().equals(current.storageRevision())) return false;
+            leases.remove(key);
+            return tokens.remove(key, current);
+        }
+
+        private GatewayOAuthToken withRevision(GatewayOAuthToken t) {
+            return new GatewayOAuthToken(
+                    t.gatewayId(),
+                    t.userId(),
+                    t.issuer(),
+                    t.accessToken(),
+                    t.refreshToken(),
+                    t.tokenType(),
+                    t.expiresAt(),
+                    t.scopes(),
+                    t.createdAt(),
+                    t.updatedAt(),
+                    t.endpointBinding(),
+                    Integer.toString(revision.incrementAndGet()));
         }
 
         @Override
@@ -2517,7 +3600,7 @@ class GatewayOAuthTokenProviderTest {
             String key = key(token.gatewayId(), token.userId());
             RefreshLease lease = leases.get(key);
             if (lease == null || !lease.id.equals(leaseId) || lease.until <= token.updatedAt()) return false;
-            tokens.put(key, token);
+            tokens.put(key, withRevision(token));
             leases.remove(key);
             return true;
         }
