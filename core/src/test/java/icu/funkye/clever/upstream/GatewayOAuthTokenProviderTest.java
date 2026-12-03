@@ -36,8 +36,10 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -3461,6 +3463,7 @@ class GatewayOAuthTokenProviderTest {
     @Test
     void concurrentDcrAcrossProvidersRegistersOnlyOneClient() throws Exception {
         AtomicInteger registrationRequests = new AtomicInteger();
+        CountDownLatch peerLeaseRejected = new CountDownLatch(1);
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         int port = server.getAddress().getPort();
         String issuer = "http://localhost:" + port;
@@ -3476,19 +3479,37 @@ class GatewayOAuthTokenProviderTest {
         server.createContext("/register", exchange -> {
             registrationRequests.incrementAndGet();
             try {
-                Thread.sleep(300L);
+                if (!peerLeaseRejected.await(10, TimeUnit.SECONDS)) {
+                    json(exchange, 503, "{\"error\":\"peer_did_not_compete\"}");
+                    return;
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+                throw new IOException(e);
             }
             json(exchange, 201, "{\"client_id\":\"single-dcr-client\",\"client_secret\":\"single-dcr-secret\"}");
         });
+        var serverExecutor = Executors.newVirtualThreadPerTaskExecutor();
+        server.setExecutor(serverExecutor);
         server.start();
 
         GatewayRecord gateway = gateway("http://localhost:" + port + "/mcp", dcrAuthorizationCodeConfig(port));
         InMemoryOAuthStore store = new InMemoryOAuthStore();
-        GatewayOAuthTokenProvider first = provider(1024 * 1024, 0, store);
-        GatewayOAuthTokenProvider second = provider(1024 * 1024, 0, store);
-        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+        GatewayOAuthStore observedStore = (GatewayOAuthStore) java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {GatewayOAuthStore.class}, (proxy, method, args) -> {
+                    try {
+                        Object result = method.invoke(store, args);
+                        if (method.getName().equals("tryAcquireRegistrationLease") && Boolean.FALSE.equals(result))
+                            peerLeaseRejected.countDown();
+                        return result;
+                    } catch (java.lang.reflect.InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
+        GatewayOAuthTokenProvider first = provider(1024 * 1024, 0, observedStore);
+        GatewayOAuthTokenProvider second = provider(1024 * 1024, 0, observedStore);
+        try (serverExecutor;
+                var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             Future<GatewayOAuthTokenProvider.AuthorizationStart> a =
                     executor.submit(() -> first.beginAuthorization(gateway, "user-1"));
             Future<GatewayOAuthTokenProvider.AuthorizationStart> b =
@@ -3498,6 +3519,7 @@ class GatewayOAuthTokenProviderTest {
             assertThat(parseForm(b.get().authorizationUri().getRawQuery()))
                     .containsEntry("client_id", "single-dcr-client");
         }
+        assertThat(peerLeaseRejected.getCount()).isZero();
         assertThat(registrationRequests.get()).isEqualTo(1);
     }
 

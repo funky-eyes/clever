@@ -168,6 +168,7 @@ class LlmLocalJobStoreTest {
             var durable = stores.require(LlmJobStore.class);
             var unavailable = new AtomicBoolean(true);
             var unknownCommit = new AtomicBoolean(true);
+            var failEventOnce = new AtomicBoolean();
             var guarded = (LlmJobStore) Proxy.newProxyInstance(
                     LlmLocalJobStoreTest.class.getClassLoader(),
                     new Class<?>[] {LlmJobStore.class},
@@ -175,6 +176,8 @@ class LlmLocalJobStoreTest {
                         if (!Thread.currentThread().getName().equals("clever-llm-resource-writes"))
                             throw new AssertionError("Request thread used JDBC");
                         if (unavailable.get()) throw new SQLException("database outage", "08006");
+                        if (method.getName().equals("rememberEvents") && failEventOnce.getAndSet(false))
+                            throw new SQLException("transient event write failure", "08006");
                         try {
                             Object result = method.invoke(durable, args);
                             if (method.getName().equals("insert") && unknownCommit.getAndSet(false))
@@ -280,6 +283,20 @@ class LlmLocalJobStoreTest {
                 assertThat(durable.eventCursor(team, entry.id(), "event-public"))
                         .contains("event-native");
                 assertThat(durableFiles.find(team, output.id())).contains(output);
+                // A transient write error with no durable conflict must retry in the background.
+                failEventOnce.set(true);
+                try (var ticket = reserve(local, deadline)) {
+                    local.rememberEvents(
+                            team,
+                            entry.id(),
+                            Map.of("event-public", "event-native", "event-retry", "native-retry"),
+                            ticket);
+                }
+                long retryDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (durable.eventCursor(team, entry.id(), "event-retry").isEmpty()
+                        && System.nanoTime() < retryDeadline) Thread.sleep(25);
+                assertThat(failEventOnce).isFalse();
+                assertThat(durable.eventCursor(team, entry.id(), "event-retry")).contains("native-retry");
                 resources.set(loader.load());
                 assertThat(local.findBound(team, entry.kind(), entry.id())).isPresent();
                 // An already-persisted cursor with different data must not stall later writes.
