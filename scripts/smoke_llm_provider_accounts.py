@@ -246,7 +246,9 @@ def verify(jar):
         assert [account for account, _ in origin.hits[-2:]] == ["primary", "secondary"]
         primary_state, secondary_state = wait_accounts(
             lambda accounts: accounts[0]["last_reason"] == "rate_limited"
-            and accounts[0]["rate_limit_count"] == 1 and accounts[1]["attempts_24h"] >= 1)
+            and accounts[0]["rate_limit_count"] == 1 and accounts[1]["attempts_24h"] >= 1
+            and accounts[1]["input_tokens_24h"] is not None
+            and Decimal(str(accounts[1]["input_tokens_24h"])) == USAGE["input_tokens"])
         # The other replica uses the asynchronously persisted cooldown after refresh.
         time.sleep(0.4)
         assert primary_state["last_reason"] == "rate_limited" and primary_state["rate_limit_count"] == 1
@@ -309,7 +311,10 @@ def verify(jar):
         check_throttle_explanation(exhausted_then_retried, "completed", ["upstream_quota_exhausted", None])
         observed = wait_accounts(lambda accounts: accounts[0]["last_reason"] == "quota_exhausted"
                                  and accounts[0]["rate_limit_count"] == 2
-                                 and accounts[1]["attempts_24h"] >= 10, peer=first)
+                                 and accounts[1]["attempts_24h"] >= 10
+                                 and accounts[1]["output_tokens_24h"] is not None
+                                 and Decimal(str(accounts[1]["output_tokens_24h"])) == 9 * USAGE["output_tokens"],
+                                 peer=first)
         assert observed[0]["last_reason"] == "quota_exhausted" and observed[0]["rate_limit_count"] == 2
         assert observed[1]["attempts_24h"] == 10
         assert Decimal(str(observed[1]["output_tokens_24h"])) == 9 * USAGE["output_tokens"]
