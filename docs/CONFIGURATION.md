@@ -162,6 +162,13 @@ their own storage requirements.
 
 #### Database outage behavior by route
 
+Human-delegated API Tokens require a live database check of the token, owner account, team
+membership and role grants on every request, even on snapshot-backed paths. This also applies
+to OIDC LLM calls bound to a human-owned token. If authorization storage is unavailable before
+dispatch, the gateway returns HTTP 503 without sending upstream; already-sent requests cannot
+be recalled. Bootstrap-subject tokens still require the configured bootstrap trust anchor.
+The outage continuation described below applies only when the caller and route are eligible.
+
 | Route | Where the gateway reads state | During a database outage |
 | --- | --- | --- |
 | Snapshot-backed MCP gRPC Tools | A background transaction loads enabled registrations and the persisted Reflection results together. The gateway exposes unary methods with a reachable discovery result that matches the registration version. | The last successful generation is available within the configured outage window. An actual call still needs a reachable gRPC upstream. |

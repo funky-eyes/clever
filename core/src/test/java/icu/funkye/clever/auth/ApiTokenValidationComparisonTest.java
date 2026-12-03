@@ -81,7 +81,7 @@ class ApiTokenValidationComparisonTest {
     }
 
     @Test
-    void apiCallerRechecksTheCurrentSnapshotWithoutStoreReads() throws Exception {
+    void apiCallerRechecksTheCurrentSnapshotAndHumanDelegation() throws Exception {
         long now = Instant.now().getEpochSecond();
         var record = record("user", Set.of("llm.invoke"), Set.of("t1"), false, now - 1, now + 1000, null);
         var jwt = new LocalJwtService(Optional.of("api-shared-policy-test-secret-at-least-32-characters"));
@@ -89,8 +89,8 @@ class ApiTokenValidationComparisonTest {
         var auth = new AuthService(
                 CleverConfig.fromSystem(),
                 jwt,
-                tokenStore(events, record, true),
-                identityStore(events, owner(Set.of("t1"), Map.of("t1", Set.of("llm.invoke")), false), true),
+                tokenStore(events, record, false),
+                identityStore(events, owner(Set.of("t1"), Map.of("t1", Set.of("llm.invoke")), false), false),
                 unusedSessions());
         var active = new java.util.concurrent.atomic.AtomicBoolean(true);
         DataPlaneAuthenticationSnapshot snapshot = new DataPlaneAuthenticationSnapshot() {
@@ -110,8 +110,11 @@ class ApiTokenValidationComparisonTest {
             }
         };
         var caller = LlmOidcCallers.disabled().verify(bearer(jwt.issueApiToken(record)), auth, () -> snapshot);
+        assertThat(events).containsExactly("token", "identity");
+        events.clear();
         assertThat(caller.current()).isEqualTo(record);
-        assertThat(events).isEmpty();
+        assertThat(events).containsExactly("token", "identity");
+        events.clear();
         active.set(false);
         assertThatThrownBy(caller::current)
                 .isInstanceOf(AuthenticationException.class)
