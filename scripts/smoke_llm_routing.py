@@ -502,7 +502,13 @@ def verify(jar):
             primary.mode, primary.before_reply = "unavailable", succeed_after_first
             assert retry_chat(replica).model == "chat" and delta(before) == [2, 0, 0]
             assert primary.arrivals[-1] - primary.arrivals[-2] >= 0.095
-            final_usage = manage("GET", root + "usage?model_id=" + model)
+            deadline = time.monotonic() + 10
+            while True:
+                final_usage = manage("GET", root + "usage?model_id=" + model)
+                if final_usage["attempts"] >= initial_usage["attempts"] + 2:
+                    break
+                assert time.monotonic() < deadline, final_usage
+                time.sleep(0.1)
             assert final_usage["requests"] - initial_usage["requests"] == 1
             assert final_usage["attempts"] - initial_usage["attempts"] == 2
 
@@ -579,13 +585,13 @@ def verify(jar):
             assert status == 200
             return {t["provider_id"]: t["status"] for t in policy["target_health"]}
 
-        def wait_phase(target, desired):
+        def wait_phase(target, desired, replica=1):
             until = time.monotonic() + 12
             while time.monotonic() < until:
-                if phases()[providers[target]] == desired:
+                if phases(replica)[providers[target]] == desired:
                     return
                 time.sleep(0.04)
-            raise AssertionError((target, desired, phases()))
+            raise AssertionError((target, desired, replica, phases(replica)))
 
         current_version = manage("GET", path)["version"]
         for bad in ({"failure_threshold": 0}, {"failure_threshold": False}, {"cooldown_ms": 249},
@@ -607,23 +613,25 @@ def verify(jar):
         primary.mode = "unavailable"
         before = hits()
         expect(lambda: retry_chat(0), 502, "upstream_error")
-        assert phases()[providers[0]] == "healthy"
-        expect(lambda: retry_chat(1), 502, "upstream_error")
+        assert phases(0)[providers[0]] == "healthy"
+        expect(lambda: retry_chat(0), 502, "upstream_error")
         assert delta(before) == [2, 0, 0]
-        assert phases(0) == phases(1) == {providers[0]: "cooldown", providers[1]: "healthy"}
+        assert phases(0) == {providers[0]: "cooldown", providers[1]: "healthy"}
+        assert phases(1) == {providers[0]: "healthy", providers[1]: "healthy"}
         before = hits()
-        assert retry_chat(0).model == "chat" and retry_chat(1).model == "chat"
-        assert delta(before) == [0, 2, 0]
+        assert retry_chat(0).model == "chat"
+        expect(lambda: retry_chat(1), 502, "upstream_error")
+        assert delta(before) == [1, 1, 0]
 
         # Expiry allows a trial. A failed trial starts a fresh cooldown.
-        wait_phase(0, "recovery_due")
+        wait_phase(0, "recovery_due", 0)
         before = hits()
-        expect(lambda: retry_chat(1), 502, "upstream_error")
+        expect(lambda: retry_chat(0), 502, "upstream_error")
         assert delta(before) == [1, 0, 0]
         assert phases(0)[providers[0]] == "cooldown"
 
-        # Hold one recovery request on replica one while replica two routes around it.
-        wait_phase(0, "recovery_due")
+        # A second request on the same replica routes around its in-flight recovery.
+        wait_phase(0, "recovery_due", 0)
         entered, release = threading.Event(), threading.Event()
 
         def hold_recovery():
@@ -637,8 +645,8 @@ def verify(jar):
             pending = pool.submit(retry_chat, 0)
             try:
                 assert entered.wait(2)
-                assert phases(1)[providers[0]] == "recovering"
-                assert retry_chat(1).model == "chat"
+                assert phases(0)[providers[0]] == "recovering"
+                assert retry_chat(0).model == "chat"
                 assert delta(before) == [1, 1, 0]
             finally:
                 primary.before_reply = None
@@ -657,13 +665,14 @@ def verify(jar):
             assert next(held).choices[0].delta.content == "hello"
             primary.mode = "unavailable"
             try:
-                expect(lambda: retry_chat(1), 502, "upstream_error")
-                assert phases()[providers[0]] == "cooldown"
+                expect(lambda: retry_chat(0), 502, "upstream_error")
+                assert phases(0)[providers[0]] == "cooldown"
             finally:
                 primary.stream_release.set()
             assert any(c.choices and c.choices[0].finish_reason == "stop" for c in held)
         assert delta(before) == [2, 0, 0]
-        assert phases()[providers[0]] == "cooldown"
+        assert phases(0)[providers[0]] == "cooldown"
+        assert phases(1)[providers[0]] == "healthy"
 
         # Once all targets are cooling, fail closed without consuming attempts.
         save_health(health, retry_policy={"retryable_statuses": [503]})
@@ -671,8 +680,9 @@ def verify(jar):
         before = hits()
         expect(lambda: retry_chat(0), 502, "upstream_error")
         assert delta(before) == [1, 1, 0]
-        assert set(phases(1).values()) == {"cooldown"}
-        expect(lambda: retry_chat(1), 503, "upstream_unavailable")
+        assert set(phases(0).values()) == {"cooldown"}
+        assert set(phases(1).values()) == {"healthy"}
+        expect(lambda: retry_chat(0), 503, "upstream_unavailable")
         assert delta(before) == [1, 1, 0]
 
         # A configuration change fences old health state. An upstream timeout opens a new cooldown.
@@ -682,7 +692,7 @@ def verify(jar):
         before = hits()
         expect(lambda: retry_chat(0), 504, "upstream_timeout")
         assert delta(before) == [1, 0, 0]
-        assert phases(1)[providers[0]] == "cooldown"
+        assert phases(0)[providers[0]] == "cooldown"
 
         # Rotating the upstream credential starts with fresh health.
         rotate_before_repeat()
@@ -693,8 +703,8 @@ def verify(jar):
         assert primary.hits[-1][1]
         save_health(None)
         assert "health_policy" not in manage("GET", path)
-        print("PASS two-replica target health, failure threshold and timeout, all-target 503, "
-              "failed and single-flight successful recovery, live SSE and version fencing")
+        print("PASS per-replica target health, failure threshold and timeout, all-target 503, "
+              "node-local single-flight recovery, live SSE and version fencing")
 
         from urllib.parse import quote
 
@@ -711,6 +721,15 @@ def verify(jar):
             status, result = api((first, second)[replica], "GET", root + "budget", bearer=admin)
             assert status == 200
             return result
+
+        def wait_spending(predicate):
+            deadline = time.monotonic() + 10
+            while True:
+                value = spending(1)
+                if predicate(value):
+                    return value
+                assert time.monotonic() < deadline, value
+                time.sleep(0.1)
 
         def limit(amount, currency="USD", expected=200):
             config = spending(0)
@@ -738,26 +757,26 @@ def verify(jar):
             try:
                 assert entered.wait(2)
                 peer = spending(1)
-                assert peer["held"] == "1" and peer["remaining"] == "0", peer
+                assert peer["held"] == "0", peer
                 try:
-                    retry_chat(1)
+                    retry_chat(0)
                 except APIError as error:
                     assert (error.status_code, error.code) == (429, "budget_exceeded"), error
                     assert int(error.response.headers["retry-after"]) > 0
                 else:
-                    raise AssertionError("A second replica dispatched beyond the hold")
+                    raise AssertionError("A second local request dispatched beyond the hold")
                 assert delta(before) == [1, 0, 0]
                 assert price(0, "200000")["version"] == 2
             finally:
                 primary.before_reply = None
                 release.set()
             assert pending.result(5).model == "chat"
-        peer = spending(1)
+        peer = wait_spending(lambda value: value["estimated"] == "0.5")
         assert (peer["estimated"], peer["held"], peer["remaining"]) == ("0.5", "0", "0.5"), peer
 
         limit("2")
         assert retry_chat(1).model == "chat"
-        peer = spending(0)
+        peer = wait_spending(lambda value: value["estimated"] == "1.5")
         assert peer["estimated"] == "1.5", peer
         limit("2", "CNY", 409)
         price(0, "200000", "CNY")
@@ -777,6 +796,7 @@ def verify(jar):
         primary.mode, backup.mode = "rate", "ok"
         before = hits()
         assert retry_chat(0).model == "chat" and delta(before) == [1, 1, 0]
+        wait_spending(lambda value: value["estimated"] == "2.5")
         status, platform = api(second, "GET", root + "spend?provider_id=" + providers[1], bearer=admin)
         assert status == 200 and platform["estimated_spend"] == [
             {"currency": "USD", "estimated": "1", "held": "0", "uncertain": "0"}], platform
@@ -784,17 +804,17 @@ def verify(jar):
         limit("3.5")
         primary.mode = "no-usage"
         assert retry_chat(1).usage is None
-        peer = spending(1)
+        peer = wait_spending(lambda value: value["uncertain"] == "1")
         assert (peer["estimated"], peer["uncertain"], peer["remaining"]) == ("2.5", "1", "0"), peer
         before = hits()
-        expect(lambda: retry_chat(0), 429, "budget_exceeded")
+        expect(lambda: retry_chat(1), 429, "budget_exceeded")
         assert delta(before) == [0, 0, 0]
 
         limit("4.5")
         price(0, "400000")
         primary.mode = "ok"
         assert retry_chat(0).model == "chat"
-        peer = spending(1)
+        peer = wait_spending(lambda value: value["estimated"] == "4.5")
         assert (peer["estimated"], peer["uncertain"], peer["overrun"]) == ("4.5", "1", "1"), peer
         before = hits()
         expect(lambda: retry_chat(0), 429, "budget_exceeded")
@@ -804,7 +824,7 @@ def verify(jar):
         manage("PATCH", token_path, {"version": token_version, "allowed_model_ids": []}, 204)
         expect(lambda: retry_chat(1), 403, "model_access_denied")
         assert delta(before) == [0, 0, 0] and spending(0)["held"] == "0"
-        print("PASS two-replica team budget: exclusive admission, price versions, currency/model fencing, "
+        print("PASS node-local team budget: exclusive local admission, price versions, currency/model fencing, "
               "refund before fallback, separate unknown usage, overrun and revoked-access denial")
 
         manage("PATCH", token_path, {"version": token_version + 1, "allowed_model_ids": [model]}, 204)
@@ -842,7 +862,13 @@ def verify(jar):
         before = hits()
         primary.mode = "rate"
         assert retry_chat(1).model == "chat" and delta(before) == [1, 1, 0]
-        later = manage("GET", root + "usage?model_id=" + model)
+        deadline = time.monotonic() + 10
+        while True:
+            later = manage("GET", root + "usage?model_id=" + model)
+            if later["attempts"] >= totals["attempts"] + 2:
+                break
+            assert time.monotonic() < deadline, later
+            time.sleep(0.1)
         assert later["requests"] == totals["requests"] + 1
         assert later["attempts"] == totals["attempts"] + 2
         primary.mode = "ok"
@@ -862,8 +888,8 @@ def verify(jar):
         metric_strategy("least_cost", health_policy={"failure_threshold": 1, "cooldown_ms": 3000})
         backup.mode = "unavailable"
         expect(lambda: retry_chat(0), 502, "upstream_error")
-        assert phases(1)[providers[1]] == "cooldown"
-        assert chosen(1) == 0
+        assert phases(0)[providers[1]] == "cooldown"
+        assert chosen(0) == 0
         backup.mode = "ok"
 
         # Fresh registrations isolate controlled latency from earlier traffic.
@@ -880,13 +906,13 @@ def verify(jar):
         picks = [chosen(0) for _ in range(16)]
         assert picks.count(0) == picks.count(1) == 8
         metric_strategy("least_latency")
-        assert [chosen(0), chosen(1)] == [1, 1]
+        assert [chosen(0), chosen(1)] == [1, 0]
         metric_strategy("round_robin")
         primary.delay, backup.delay = 0.015, 0.24
         picks = [chosen(1) for _ in range(16)]
         assert picks.count(0) == picks.count(1) == 8
         metric_strategy("least_latency")
-        assert [chosen(1), chosen(0)] == [0, 0]
+        assert [chosen(1), chosen(0)] == [0, 1]
 
         metric_strategy("least_busy")
         primary.delay = backup.delay = 0
@@ -897,8 +923,9 @@ def verify(jar):
         with retry_chat(0, stream=True) as held:
             assert next(held).choices[0].delta.content == "hello"
             try:
-                assert chosen(1) == 1
-                assert delta(before) == [1, 1, 0]
+                assert chosen(0) == 1
+                assert chosen(1) == 0
+                assert delta(before) == [2, 1, 0]
             finally:
                 primary.stream_release.set()
             assert any(c.choices and c.choices[0].finish_reason == "stop" for c in held)
@@ -910,8 +937,8 @@ def verify(jar):
         assert chosen(1) == 0
         enable(0, False)
         assert [chosen(0), chosen(1)] == [1, 1]
-        print("PASS two-replica metric routing: current prices, price gates, usage on fallback, latency changes, "
-              "shared live stream load, deterministic ties, cooldown and disabled-target eligibility")
+        print("PASS two-replica metric routing: current prices, price gates, usage on fallback, local latency changes, "
+              "node-local live stream load, deterministic ties, cooldown and disabled-target eligibility")
 
 
 if __name__ == "__main__":
