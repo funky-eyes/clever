@@ -62,6 +62,17 @@ class LlmSnapshotCallerTest {
                             granted.id(),
                             0,
                             new LlmQuotaStore.Limits(1L, null, null, null));
+            var ratePolicy = stores.require(LlmQuotaStore.class)
+                    .createPolicy(
+                            team,
+                            new LlmQuotaPolicy.Definition(
+                                    "rule",
+                                    true,
+                                    new LlmQuotaPolicy.Match(null, granted.id(), null),
+                                    LlmQuotaPolicy.Group.CALLER,
+                                    LlmQuotaPolicy.Window.HOUR,
+                                    10,
+                                    List.of()));
             var accounts = stores.require(LlmProviderAccountStore.class);
             accounts.replaceSecondary("provider", 0, 0, true, true, "second");
             long now = Instant.now().getEpochSecond();
@@ -164,6 +175,30 @@ class LlmSnapshotCallerTest {
             }
             assertThat(accounts.settings("provider").accounts().getFirst().rateLimitCount())
                     .isOne();
+            var db = icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotStoreDomain.verify(stores)
+                    .primary();
+            try (var connection = db.getConnection();
+                    var statement = connection.prepareStatement(
+                            "SELECT requests_used,minute_used,day_used FROM clever_llm_quota WHERE team_id=? AND scope_kind='MODEL' AND target_id=?")) {
+                statement.setString(1, team);
+                statement.setString(2, granted.id());
+                try (var row = statement.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getLong(1)).isOne();
+                    assertThat(row.getBigDecimal(2)).isEqualByComparingTo("2");
+                    assertThat(row.getBigDecimal(3)).isEqualByComparingTo("2");
+                }
+            }
+            try (var connection = db.getConnection();
+                    var statement = connection.prepareStatement(
+                            "SELECT requests_used FROM clever_llm_rate_counter WHERE policy_id=? AND bucket_id=?")) {
+                statement.setString(1, ratePolicy.id());
+                statement.setString(2, token.jti());
+                try (var row = statement.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getLong(1)).isOne();
+                }
+            }
         } finally {
             release.countDown();
         }

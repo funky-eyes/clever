@@ -20,6 +20,8 @@ public record JdbcLlmQuotaSnapshot(
 
     public record Counter(long slot, long used) {}
 
+    public record DeferredRate(String policy, long version, String bucket, LlmQuotaPolicy.Window window, long slot) {}
+
     public record Window(
             long version,
             LlmQuotaStore.Limits limits,

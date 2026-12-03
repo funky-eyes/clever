@@ -336,6 +336,62 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             String accountId,
             LlmSpendStore.Pricing pricing)
             throws SQLException {
+        recordDeferred(
+                key,
+                credential,
+                model,
+                streaming,
+                started,
+                leaseMillis,
+                countOnly,
+                attempt,
+                accountId,
+                pricing,
+                java.util.List.of());
+    }
+
+    public void recordDeferred(
+            Key key,
+            String credential,
+            LlmRegistry.Model model,
+            boolean streaming,
+            long started,
+            long leaseMillis,
+            boolean countOnly,
+            LlmRoutingSignal.Attempt attempt,
+            String accountId,
+            LlmSpendStore.Pricing pricing,
+            java.util.List<LlmQuotaStore.Scope> quotaScopes)
+            throws SQLException {
+        recordDeferred(
+                key,
+                credential,
+                model,
+                streaming,
+                started,
+                leaseMillis,
+                countOnly,
+                attempt,
+                accountId,
+                pricing,
+                quotaScopes,
+                java.util.List.of());
+    }
+
+    public void recordDeferred(
+            Key key,
+            String credential,
+            LlmRegistry.Model model,
+            boolean streaming,
+            long started,
+            long leaseMillis,
+            boolean countOnly,
+            LlmRoutingSignal.Attempt attempt,
+            String accountId,
+            LlmSpendStore.Pricing pricing,
+            java.util.List<LlmQuotaStore.Scope> quotaScopes,
+            java.util.List<JdbcLlmQuotaSnapshot.DeferredRate> rates)
+            throws SQLException {
         try (var c = db.getConnection()) {
             c.setAutoCommit(false);
             try {
@@ -346,6 +402,27 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                 if (!LlmRegistry.PLATFORM.equals(model.teamId())) {
                     JdbcLlmRegistry.ensureTeamScope(c, model.teamId());
                 }
+                long now = quotaScopes.isEmpty() && rates.isEmpty() ? 0 : JdbcLlmQuotaStore.now(c);
+                boolean metered = !countOnly && (attempt == null || attempt.kind() != LlmRoutingSignal.Kind.FUN_ASR);
+                Long callerLease = null, modelLease = null, targetLease = null;
+                for (var scope : LlmQuotaStore.Scope.values()) {
+                    if (!quotaScopes.contains(scope)) continue;
+                    String id =
+                            switch (scope) {
+                                case CALLER -> credential;
+                                case MODEL -> model.id();
+                                case TARGET -> model.providerId();
+                            };
+                    if (!JdbcLlmQuotaStore.reserveDeferred(c, model.teamId(), scope, id, started, now, metered))
+                        continue;
+                    long expires = Math.addExact(started, leaseMillis);
+                    switch (scope) {
+                        case CALLER -> callerLease = expires;
+                        case MODEL -> modelLease = expires;
+                        case TARGET -> targetLease = expires;
+                    }
+                }
+                for (var rate : rates) JdbcLlmQuotaPolicies.reserveDeferred(c, rate, now);
                 insert(
                         c,
                         key,
@@ -353,9 +430,9 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                         model,
                         streaming,
                         started,
-                        null,
-                        null,
-                        null,
+                        callerLease,
+                        modelLease,
+                        targetLease,
                         false,
                         false,
                         attempt,

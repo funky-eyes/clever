@@ -150,23 +150,59 @@ class LlmUsageContractTest {
                     .createTeam("unknown-commit-" + UUID.randomUUID(), "", null, List.of())
                     .id();
             var provider = UUID.randomUUID().toString();
-            new JdbcLlmRegistry(db, SecretCipher.fromBase64(Optional.empty()))
-                    .createProvider(
-                            new LlmRegistry.Provider(
-                                    provider, team, "priced", "https://example.invalid/v1", "openai", true, false, 0),
-                            null);
+            var registry = new JdbcLlmRegistry(db, SecretCipher.fromBase64(Optional.empty()));
+            registry.createProvider(
+                    new LlmRegistry.Provider(
+                            provider, team, "priced", "https://example.invalid/v1", "openai", true, false, 0),
+                    null);
             var model = new LlmRegistry.Model("model-a", team, "chat", provider, "priced", true, 0);
+            registry.createModel(model);
+            new JdbcLlmQuotaStore(db)
+                    .replace(
+                            team,
+                            LlmQuotaStore.Scope.MODEL,
+                            model.id(),
+                            0,
+                            new LlmQuotaStore.Limits(5L, null, 100L, null));
+            var rule = new JdbcLlmQuotaStore(db)
+                    .createPolicy(
+                            team,
+                            new LlmQuotaPolicy.Definition(
+                                    "rule",
+                                    true,
+                                    new LlmQuotaPolicy.Match(null, model.id(), null),
+                                    LlmQuotaPolicy.Group.TEAM,
+                                    LlmQuotaPolicy.Window.HOUR,
+                                    10,
+                                    List.of()));
             var durable = new JdbcLlmUsageStore(db);
             var price = new LlmSpendStore.Pricing(
                     1,
                     new LlmSpendStore.Price(
                             LlmSpendStore.Currency.USD, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE));
             var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+            long started = System.currentTimeMillis();
             var attempts = new java.util.concurrent.atomic.AtomicInteger();
             var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled());
             queue.submit(() -> {
                 durable.recordDeferred(
-                        key, "caller", model, false, System.currentTimeMillis(), 1000, false, null, null, price);
+                        key,
+                        "caller",
+                        model,
+                        false,
+                        started,
+                        1000,
+                        false,
+                        null,
+                        null,
+                        price,
+                        List.of(LlmQuotaStore.Scope.MODEL),
+                        List.of(new icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot.DeferredRate(
+                                rule.id(),
+                                rule.version(),
+                                team,
+                                LlmQuotaPolicy.Window.HOUR,
+                                LlmQuotaPolicy.Window.HOUR.slot(started))));
                 if (attempts.getAndIncrement() == 0)
                     throw new java.sql.SQLTransientConnectionException("lost commit acknowledgement");
                 durable.finish(key, SUCCESS, new LlmUsageStore.Counts(8, 3, 2L, 11), 50, null);
@@ -174,6 +210,27 @@ class LlmUsageContractTest {
             queue.close();
             assertThat(attempts.get()).isEqualTo(2);
             assertThat(durable.aggregate(team, "caller", "model-a").attempts()).isOne();
+            try (var c = db.getConnection();
+                    var s = c.prepareStatement(
+                            "SELECT requests_used FROM clever_llm_rate_counter WHERE policy_id=? AND bucket_id=?")) {
+                s.setString(1, rule.id());
+                s.setString(2, team);
+                try (var row = s.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getLong(1)).isOne();
+                }
+            }
+            try (var c = db.getConnection();
+                    var s = c.prepareStatement(
+                            "SELECT requests_used,minute_used FROM clever_llm_quota WHERE team_id=? AND scope_kind='MODEL' AND target_id=?")) {
+                s.setString(1, team);
+                s.setString(2, model.id());
+                try (var row = s.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getLong(1)).isOne();
+                    assertThat(row.getBigDecimal(2)).isEqualByComparingTo("11");
+                }
+            }
             try (var c = db.getConnection();
                     var s = c.prepareStatement("SELECT COUNT(*) FROM clever_llm_spend WHERE request_id=?")) {
                 s.setString(1, key.requestId());

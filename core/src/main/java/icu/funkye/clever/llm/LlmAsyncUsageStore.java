@@ -21,7 +21,9 @@ public final class LlmAsyncUsageStore implements LlmUsageStore {
             boolean countOnly,
             LlmRoutingSignal.Attempt route,
             String account,
-            LlmSpendStore.Pricing pricing) {}
+            LlmSpendStore.Pricing pricing,
+            List<LlmQuotaStore.Scope> quotaScopes,
+            List<icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot.DeferredRate> rates) {}
 
     private final JdbcLlmUsageStore durable;
     private final LlmUsageWriteQueue queue;
@@ -47,12 +49,26 @@ public final class LlmAsyncUsageStore implements LlmUsageStore {
             Key key, String credential, LlmRegistry.Model model, boolean streaming, long start, long leaseMillis) {
         return remember(
                 key,
-                new Started(credential, model, streaming, start, leaseMillis, false, null, null, prices.get(model)));
+                new Started(
+                        credential,
+                        model,
+                        streaming,
+                        start,
+                        leaseMillis,
+                        false,
+                        null,
+                        null,
+                        prices.get(model),
+                        List.of(),
+                        List.of()));
     }
 
     @Override
     public boolean beginCount(Key key, String credential, LlmRegistry.Model model, long start, long leaseMillis) {
-        return remember(key, new Started(credential, model, false, start, leaseMillis, true, null, null, null));
+        return remember(
+                key,
+                new Started(
+                        credential, model, false, start, leaseMillis, true, null, null, null, List.of(), List.of()));
     }
 
     @Override
@@ -77,6 +93,32 @@ public final class LlmAsyncUsageStore implements LlmUsageStore {
                         leaseMillis,
                         !countOnly && route.kind() != LlmRoutingSignal.Kind.FUN_ASR);
         if (!admission.admitted()) return admission;
+        var scopes = new java.util.ArrayList<LlmQuotaStore.Scope>();
+        var rates = new java.util.ArrayList<icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot.DeferredRate>();
+        if (route != null && route.quotas() != null) {
+            for (var scope : LlmQuotaStore.Scope.values()) {
+                var target =
+                        switch (scope) {
+                            case CALLER -> credential;
+                            case MODEL -> model.id();
+                            case TARGET -> model.providerId();
+                        };
+                if (route.quotas()
+                        .limits()
+                        .containsKey(new icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot.Key(
+                                model.teamId(), scope, target))) scopes.add(scope);
+            }
+            for (var policy : route.quotas().policies().getOrDefault(model.teamId(), List.of())) {
+                var rule = policy.definition();
+                if (rule.match().includes(credential, model) && rule.active(java.time.Instant.ofEpochMilli(start)))
+                    rates.add(new icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot.DeferredRate(
+                            policy.id(),
+                            policy.version(),
+                            rule.group().bucket(model.teamId(), credential),
+                            rule.window(),
+                            rule.window().slot(start)));
+            }
+        }
         boolean accepted = remember(
                 key,
                 new Started(
@@ -86,11 +128,13 @@ public final class LlmAsyncUsageStore implements LlmUsageStore {
                         start,
                         leaseMillis,
                         countOnly,
-                        route,
+                        route == null ? null : route.withQuotas(null),
                         account,
                         countOnly
                                 ? null
-                                : route != null && route.priceCaptured() ? route.selectedPrice() : prices.get(model)));
+                                : route != null && route.priceCaptured() ? route.selectedPrice() : prices.get(model),
+                        List.copyOf(scopes),
+                        List.copyOf(rates)));
         return accepted ? admission : Admission.DUPLICATE;
     }
 
@@ -187,7 +231,9 @@ public final class LlmAsyncUsageStore implements LlmUsageStore {
                     event.countOnly(),
                     event.route(),
                     event.account(),
-                    event.pricing());
+                    event.pricing(),
+                    event.quotaScopes(),
+                    event.rates());
             if (audio) durable.finishAudio(key, outcome, audioMillis, duration, first, refundable);
             else durable.finish(key, outcome, counts, duration, first, refundable);
         });
