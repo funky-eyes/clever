@@ -889,16 +889,13 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
                             noRefreshNow,
                             noRefreshNow)));
             var noRefreshAttempts = new AtomicInteger();
-            var noRefreshReleased = new CountDownLatch(1);
             var noRefreshStore = (icu.funkye.clever.oauth.GatewayOAuthStore) java.lang.reflect.Proxy.newProxyInstance(
                     GatewayOAuthCredentialCacheCrossDatabaseTest.class.getClassLoader(),
                     new Class<?>[] {icu.funkye.clever.oauth.GatewayOAuthStore.class},
                     (proxy, method, args) -> {
                         if (method.getName().equals("tryAcquireRefreshLease")) noRefreshAttempts.incrementAndGet();
                         try {
-                            Object result = method.invoke(reader, args);
-                            if (method.getName().equals("releaseRefreshLease")) noRefreshReleased.countDown();
-                            return result;
+                            return method.invoke(reader, args);
                         } catch (java.lang.reflect.InvocationTargetException failure) {
                             throw failure.getCause();
                         }
@@ -922,7 +919,6 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
                     Thread.sleep(10);
                 }
             }
-            assertThat(noRefreshReleased.await(5, TimeUnit.SECONDS)).isTrue();
             int endpointCount = refreshCalls.get();
             for (int i = 0; i < 100; i++) {
                 try (var token = noRefreshProvider.resolveDataPlaneAccessToken(gateway, principal, null, () -> {})) {
@@ -930,7 +926,45 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
                 }
                 Thread.sleep(15);
             }
-            assertThat(noRefreshAttempts).hasValue(1);
+            assertThat(noRefreshAttempts).hasValue(0);
+            assertThat(refreshCalls).hasValue(endpointCount);
+            long alreadyExpired = Instant.now().getEpochSecond() - 1;
+            writer.saveToken(GatewayOAuthTokenProviderTest.bound(
+                    gateway,
+                    new GatewayOAuthToken(
+                            gatewayId,
+                            userId,
+                            "expired-no-refresh",
+                            null,
+                            "Bearer",
+                            alreadyExpired,
+                            List.of(),
+                            alreadyExpired,
+                            alreadyExpired)));
+            var expiredNoRefreshProvider = new GatewayOAuthTokenProvider(
+                    ApacheHttpTestClients.bounded(),
+                    Duration.ofSeconds(5),
+                    64 * 1024,
+                    0,
+                    policy,
+                    noRefreshStore,
+                    Duration.ofSeconds(300),
+                    Duration.ofSeconds(180));
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (true) {
+                try {
+                    expiredNoRefreshProvider
+                            .resolveDataPlaneAccessToken(gateway, principal, null, () -> {})
+                            .close();
+                    throw new AssertionError("expired token was accepted");
+                } catch (icu.funkye.clever.mcp.McpServiceException denied) {
+                    assertThat(denied.code()).isEqualTo(-32001);
+                    if (denied.getMessage().contains("access token expired")) break;
+                    assertThat(System.nanoTime()).isLessThan(deadline);
+                    Thread.sleep(10);
+                }
+            }
+            assertThat(noRefreshAttempts).hasValue(0);
             assertThat(refreshCalls).hasValue(endpointCount);
         } finally {
             allowInvalidGrant.countDown();

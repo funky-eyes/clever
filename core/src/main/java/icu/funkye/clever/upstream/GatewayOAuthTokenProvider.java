@@ -48,7 +48,7 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
     private final GatewayOAuthProtectedResourceResolver protectedResourceResolver;
     private final GatewayOAuthTokenExchangeCache tokenExchangeCache;
     private final GatewayOAuthClientCredentialsCache clientCredentialsCache = new GatewayOAuthClientCredentialsCache();
-    private final GatewayOAuthCredentialCache<GatewayOAuthToken> userTokenCache;
+    private final GatewayOAuthCredentialCache<UserTokenSnapshot> userTokenCache;
     private final java.util.concurrent.ConcurrentHashMap<UserRefreshKey, java.util.concurrent.CompletableFuture<String>>
             userRefreshes = new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.concurrent.ConcurrentHashMap<UserCredentialKey, SnapshotRefreshState> snapshotRefreshes =
@@ -56,7 +56,7 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
     private final java.util.concurrent.ConcurrentHashMap<UserCredentialKey, RejectedRevision> rejectedRevisions =
             new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.concurrent.Semaphore snapshotRefreshSlots = new java.util.concurrent.Semaphore(64);
-    private final java.util.concurrent.Semaphore snapshotRefreshStateSlots = new java.util.concurrent.Semaphore(10_000);
+    private final java.util.concurrent.Semaphore snapshotRefreshStateSlots;
     private final java.util.concurrent.Semaphore rejectedReloadSlots = new java.util.concurrent.Semaphore(64);
     // Reserve a denial slot before dispatching a refresh: an invalid_grant must never be forgotten on saturation.
     private final java.util.concurrent.Semaphore rejectedRevisionSlots;
@@ -68,6 +68,8 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
             String gatewayId, String userId, String endpointBinding, String rejectedFingerprint) {}
 
     private record UserCredentialKey(String gatewayId, String userId) {}
+
+    private record UserTokenSnapshot(GatewayOAuthToken token, boolean refreshable) {}
 
     private static final class RejectedRevision {
         final String revision;
@@ -113,6 +115,7 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
                 httpClient, this.requestTimeout, this.maxResponseBytes, this.maxRetries, policy);
         this.store = store;
         this.rejectedRevisionSlots = new java.util.concurrent.Semaphore(10_000);
+        this.snapshotRefreshStateSlots = new java.util.concurrent.Semaphore(10_000);
         this.stateTtl = config.oauthStateTtl();
         this.refreshSkew = config.oauthRefreshSkew();
         this.clientResolver = new GatewayOAuthClientResolver(
@@ -127,11 +130,11 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
                 ? null
                 : new GatewayOAuthCredentialCache<>(
                         (gatewayId, userId) ->
-                                store.findToken(gatewayId, userId).map(GatewayOAuthTokenProvider::accessTokenSnapshot),
+                                store.findToken(gatewayId, userId).map(GatewayOAuthTokenProvider::userTokenSnapshot),
                         cacheSettings.maxAge(),
                         cacheSettings.maxEntries(),
-                        token -> notExpired(token, Instant.now().getEpochSecond()),
-                        token -> hasExpired(token, Instant.now().getEpochSecond()));
+                        value -> notExpired(value.token(), Instant.now().getEpochSecond()),
+                        value -> hasExpired(value.token(), Instant.now().getEpochSecond()));
         if (store != null) OAuthCacheMaintenance.registerPeriodic(this);
     }
 
@@ -207,8 +210,36 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
             Duration refreshSkew,
             Duration userTokenCacheTtl,
             int rejectedRevisionCapacity) {
+        this(
+                client,
+                requestTimeout,
+                maxResponseBytes,
+                maxRetries,
+                targetPolicy,
+                store,
+                stateTtl,
+                refreshSkew,
+                userTokenCacheTtl,
+                rejectedRevisionCapacity,
+                10_000);
+    }
+
+    GatewayOAuthTokenProvider(
+            BoundedHttpClient client,
+            Duration requestTimeout,
+            int maxResponseBytes,
+            int maxRetries,
+            UpstreamTargetPolicy targetPolicy,
+            GatewayOAuthStore store,
+            Duration stateTtl,
+            Duration refreshSkew,
+            Duration userTokenCacheTtl,
+            int rejectedRevisionCapacity,
+            int refreshStateCapacity) {
         if (rejectedRevisionCapacity <= 0)
             throw new IllegalArgumentException("OAuth rejection capacity must be positive");
+        if (refreshStateCapacity <= 0)
+            throw new IllegalArgumentException("OAuth refresh state capacity must be positive");
         this.client = client;
         this.requestTimeout = requestTimeout;
         this.maxResponseBytes = maxResponseBytes;
@@ -218,6 +249,7 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
                 new OAuthTokenEndpointClient(client, requestTimeout, maxResponseBytes, maxRetries, targetPolicy);
         this.store = store;
         this.rejectedRevisionSlots = new java.util.concurrent.Semaphore(rejectedRevisionCapacity);
+        this.snapshotRefreshStateSlots = new java.util.concurrent.Semaphore(refreshStateCapacity);
         this.stateTtl = stateTtl;
         this.refreshSkew = refreshSkew;
         this.clientResolver = new GatewayOAuthClientResolver(
@@ -244,11 +276,11 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
                 ? null
                 : new GatewayOAuthCredentialCache<>(
                         (gatewayId, userId) ->
-                                store.findToken(gatewayId, userId).map(GatewayOAuthTokenProvider::accessTokenSnapshot),
+                                store.findToken(gatewayId, userId).map(GatewayOAuthTokenProvider::userTokenSnapshot),
                         userTokenCacheTtl,
                         10_000,
-                        token -> notExpired(token, Instant.now().getEpochSecond()),
-                        token -> hasExpired(token, Instant.now().getEpochSecond()));
+                        value -> notExpired(value.token(), Instant.now().getEpochSecond()),
+                        value -> hasExpired(value.token(), Instant.now().getEpochSecond()));
         if (store != null) OAuthCacheMaintenance.registerPeriodic(this);
     }
 
@@ -267,6 +299,12 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
                 token.updatedAt(),
                 token.endpointBinding(),
                 token.storageRevision());
+    }
+
+    private static UserTokenSnapshot userTokenSnapshot(GatewayOAuthToken token) {
+        return new UserTokenSnapshot(
+                accessTokenSnapshot(token),
+                token.refreshToken() != null && !token.refreshToken().isBlank());
     }
 
     /** AISIX-style binding to the configured upstream and token endpoint, without retaining either in the key. */
@@ -770,13 +808,13 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
         if (current.accessToken() == null || current.accessToken().isBlank() || !notExpired(current, now)) {
             throw new McpServiceException(-32004, "The stored OAuth authorization token is expired or invalid");
         }
-        var pinned = userTokenCache
-                .findAndPin(
+        var pinned = pinUserToken(
                         gateway.id(),
                         userId,
                         token -> expectedEndpoint.equals(token.endpointBinding())
                                 && current.accessToken().equals(token.accessToken())
-                                && notExpired(token, Instant.now().getEpochSecond()))
+                                && notExpired(token, Instant.now().getEpochSecond()),
+                        false)
                 .orElseThrow(() ->
                         new McpServiceException(-32004, "The stored OAuth authorization changed during validation"));
         DispatchGuard guard = new DispatchGuard(null);
@@ -1114,9 +1152,11 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
     private Optional<GatewayOAuthCredentialCache.Pinned<GatewayOAuthToken>> pinUserToken(
             String gatewayId, String userId, java.util.function.Predicate<GatewayOAuthToken> valid, boolean nonBlocking)
             throws Exception {
-        return nonBlocking
-                ? userTokenCache.findAndPinNonBlocking(gatewayId, userId, valid)
-                : userTokenCache.findAndPin(gatewayId, userId, valid);
+        var pinned = nonBlocking
+                ? userTokenCache.findAndPinNonBlocking(gatewayId, userId, value -> valid.test(value.token()))
+                : userTokenCache.findAndPin(gatewayId, userId, value -> valid.test(value.token()));
+        return pinned.map(
+                value -> new GatewayOAuthCredentialCache.Pinned<>(value.value().token(), value.lease()));
     }
 
     private AuthorizationCodeCredential authorizationCodeToken(
@@ -1140,11 +1180,12 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
         boolean localRefreshConfig = nonBlockingUserLookup && rejected == null && explicitlyConfiguredRefresh(config);
         config = protectedResourceResolver.resolveForAuthorization(gateway, config, guard::check);
         String expectedIssuer = GatewayOAuthProtectedResourceResolver.selectedIssuer(config);
-        GatewayOAuthToken current = (nonBlockingUserLookup
+        UserTokenSnapshot cached = (nonBlockingUserLookup
                         ? userTokenCache.findNonBlocking(gateway.id(), userId)
                         : userTokenCache.find(gateway.id(), userId))
                 .orElse(null);
-        if (current == null) throw authorizationRequired(gateway);
+        if (cached == null) throw authorizationRequired(gateway);
+        GatewayOAuthToken current = cached.token();
         requireKnownSuccessorRevision(rejected, current);
         if (!endpointBinding(gateway).equals(current.endpointBinding())) throw authorizationRequired(gateway);
         observeRejectedRevision(new UserCredentialKey(gateway.id(), userId));
@@ -1179,6 +1220,12 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
         if (!rejectedCurrent && freshBeyondSkew(current, now))
             return new AuthorizationCodeCredential(current.accessToken(), expectedIssuer, current.storageRevision());
         if (localRefreshConfig) {
+            if (!cached.refreshable()) {
+                if (notExpired(current, now))
+                    return new AuthorizationCodeCredential(
+                            current.accessToken(), expectedIssuer, current.storageRevision());
+                throw new McpServiceException(-32001, "OAuth access token expired; reauthorization is required");
+            }
             if (current.storageRevision() == null) {
                 throw new McpServiceException(-32001, "OAuth credential revision is unavailable");
             }
@@ -1190,7 +1237,7 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
         }
         if (rejected == null
                 && notExpired(current, now)
-                && userTokenCache.servedDuringStoreFailure(gateway.id(), userId, current, nonBlockingUserLookup)) {
+                && userTokenCache.servedDuringStoreFailure(gateway.id(), userId, cached, nonBlockingUserLookup)) {
             return new AuthorizationCodeCredential(current.accessToken(), expectedIssuer, current.storageRevision());
         }
 
@@ -1378,7 +1425,7 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
         var key = new UserCredentialKey(gateway.id(), userId);
         SnapshotRefreshState state = snapshotRefreshes.get(key);
         if (state == null) {
-            if (!snapshotRefreshStateSlots.tryAcquire()) return;
+            if (!acquireSnapshotRefreshStateSlot()) return;
             SnapshotRefreshState candidate = new SnapshotRefreshState();
             SnapshotRefreshState existing = snapshotRefreshes.putIfAbsent(key, candidate);
             if (existing == null) state = candidate;
@@ -1413,43 +1460,25 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
         try {
             Thread.ofVirtual().name("clever-oauth-snapshot-refresh").start(() -> {
                 var denialRetainsSlot = new java.util.concurrent.atomic.AtomicBoolean();
-                var delayNanos = new java.util.concurrent.atomic.AtomicLong(
-                        Duration.ofSeconds(1).toNanos());
                 try (var backgroundGuard = new DispatchGuard(authorizationCheck)) {
                     backgroundGuard.check();
                     JsonNode resolved = clientResolver.resolve(
                             gateway, config, false, backgroundGuard::check, backgroundGuard::add);
                     performAuthorizationCodeRefresh(
-                            gateway,
-                            resolved,
-                            userId,
-                            expectedIssuer,
-                            initial,
-                            null,
-                            backgroundGuard,
-                            invalid -> {
+                            gateway, resolved, userId, expectedIssuer, initial, null, backgroundGuard, invalid -> {
                                 var credentialKey = new UserCredentialKey(gateway.id(), userId);
                                 if (rejectedRevisions.putIfAbsent(
                                                 credentialKey, new RejectedRevision(invalid.storageRevision()))
                                         == null) {
                                     denialRetainsSlot.set(true);
                                 }
-                            },
-                            noRefresh -> {
-                                long remaining = noRefresh.expiresAt() == null
-                                        ? 0
-                                        : Math.max(
-                                                0,
-                                                noRefresh.expiresAt()
-                                                        - Instant.now().getEpochSecond());
-                                delayNanos.set(Duration.ofSeconds(Math.min(remaining, 31_535_999L) + 1)
-                                        .toNanos());
                             });
                 } catch (Throwable failure) {
                     icu.funkye.clever.logging.CaughtExceptionLogger.error("OAuth snapshot background refresh", failure);
                 } finally {
                     synchronized (selectedState) {
-                        selectedState.retryAt = System.nanoTime() + delayNanos.get();
+                        selectedState.retryAt =
+                                System.nanoTime() + Duration.ofSeconds(1).toNanos();
                         selectedState.running = false;
                     }
                     if (!denialRetainsSlot.get()) rejectedRevisionSlots.release();
@@ -1472,6 +1501,21 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
         }
     }
 
+    private boolean acquireSnapshotRefreshStateSlot() {
+        if (snapshotRefreshStateSlots.tryAcquire()) return true;
+        long now = System.nanoTime();
+        // Reclaim completed cooldowns immediately at capacity; never detach an active single-flight worker.
+        for (var entry : snapshotRefreshes.entrySet()) {
+            SnapshotRefreshState state = entry.getValue();
+            synchronized (state) {
+                if (!state.running && now - state.retryAt >= 0 && snapshotRefreshes.remove(entry.getKey(), state))
+                    snapshotRefreshStateSlots.release();
+            }
+            if (snapshotRefreshStateSlots.tryAcquire()) return true;
+        }
+        return false;
+    }
+
     private String performAuthorizationCodeRefresh(
             GatewayRecord gateway,
             JsonNode config,
@@ -1481,8 +1525,7 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
             GatewayOAuthToken rejected,
             DispatchGuard guard)
             throws Exception {
-        return performAuthorizationCodeRefresh(
-                gateway, config, userId, expectedIssuer, current, rejected, guard, null, null);
+        return performAuthorizationCodeRefresh(gateway, config, userId, expectedIssuer, current, rejected, guard, null);
     }
 
     private String performAuthorizationCodeRefresh(
@@ -1493,8 +1536,7 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
             GatewayOAuthToken current,
             GatewayOAuthToken rejected,
             DispatchGuard guard,
-            java.util.function.Consumer<GatewayOAuthToken> invalidGrant,
-            java.util.function.Consumer<GatewayOAuthToken> noRefresh)
+            java.util.function.Consumer<GatewayOAuthToken> invalidGrant)
             throws Exception {
         long now;
         String leaseId = OAuthBackgroundWork.call(() -> randomUrlSafe(24));
@@ -1572,10 +1614,7 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
 
             if (current.refreshToken() == null || current.refreshToken().isBlank()) {
                 // Do not force early re-authorization merely because the token entered refresh skew.
-                if (rejected == null && notExpired(current, now)) {
-                    if (noRefresh != null) noRefresh.accept(current);
-                    return current.accessToken();
-                }
+                if (rejected == null && notExpired(current, now)) return current.accessToken();
                 if (deleteTokenWithRefreshLease(gateway.id(), userId, leaseId)) {
                     leaseOwned = false;
                     throw authorizationRequired(gateway);
