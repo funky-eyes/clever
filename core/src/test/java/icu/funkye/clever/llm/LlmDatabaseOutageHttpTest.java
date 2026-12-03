@@ -214,9 +214,49 @@ class LlmDatabaseOutageHttpTest {
                 try (var gateway = new NettyHttp1TestServer(router)) {
                     String bearer = jwt.issueApiToken(token);
                     String chat = "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}";
-                    assertThat(gateway.post("/v1/chat/completions", bearer, chat)
-                                    .statusCode())
-                            .isEqualTo(200);
+                    var gateEntered = new java.util.concurrent.CountDownLatch(1);
+                    var releaseGate = new java.util.concurrent.CountDownLatch(1);
+                    assertThat(queue.submit(() -> {
+                                gateEntered.countDown();
+                                try {
+                                    if (!releaseGate.await(30, TimeUnit.SECONDS))
+                                        throw new java.sql.SQLException("test queue gate timed out");
+                                } catch (InterruptedException interrupted) {
+                                    Thread.currentThread().interrupt();
+                                    throw new java.sql.SQLException("test queue gate interrupted", interrupted);
+                                }
+                            }))
+                            .isTrue();
+                    var warmIds = new java.util.HashSet<String>();
+                    try {
+                        assertThat(gateEntered.await(5, TimeUnit.SECONDS)).isTrue();
+                        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(12)) {
+                            var requests = new java.util.ArrayList<
+                                    java.util.concurrent.Future<java.net.http.HttpResponse<String>>>();
+                            for (int i = 0; i < 12; i++)
+                                requests.add(pool.submit(() -> gateway.post("/v1/chat/completions", bearer, chat)));
+                            for (var request : requests) {
+                                var response = request.get(10, TimeUnit.SECONDS);
+                                assertThat(response.statusCode()).isEqualTo(200);
+                                warmIds.add(response.headers()
+                                        .firstValue("x-clever-request-id")
+                                        .orElseThrow());
+                            }
+                        }
+                        assertThat(warmIds).hasSize(12);
+                        assertThat(upstreamCalls).hasValue(12);
+                        assertThat(queue.queued()).isGreaterThanOrEqualTo(13);
+                        for (String id : warmIds)
+                            assertThat(durable.diagnostics(team, id)).isEmpty();
+                        // A database checkpoint alone cannot include an asynchronously queued record.
+                        checkpoint.run();
+                        for (String id : warmIds)
+                            assertThat(durable.diagnostics(team, id)).isEmpty();
+                        releaseGate.countDown();
+                        for (String id : warmIds) assertSettled(durable, team, id);
+                    } finally {
+                        releaseGate.countDown();
+                    }
                     assertThat(pre).hasValue(0);
                     assertThat(post).hasValue(0);
                     assertThat(borrowedOnRequest).hasValue(0);
@@ -226,9 +266,13 @@ class LlmDatabaseOutageHttpTest {
                     while (snapshot.refreshFailures() == 0 && System.nanoTime() < failureDeadline) Thread.sleep(25);
                     assertThat(snapshot.refreshFailures()).isPositive();
                     assertThat(gateway.get("/v1/models", bearer).statusCode()).isEqualTo(200);
-                    assertThat(gateway.post("/v1/chat/completions", bearer, chat)
-                                    .statusCode())
-                            .isEqualTo(200);
+                    var duringOutage = gateway.post("/v1/chat/completions", bearer, chat);
+                    assertThat(duringOutage.statusCode()).isEqualTo(200);
+                    String outageId = duringOutage
+                            .headers()
+                            .firstValue("x-clever-request-id")
+                            .orElseThrow();
+                    assertThat(queue.queued()).isPositive();
                     for (String path : List.of("/v1/embeddings", "/v1/audio/speech", "/v1/images/generations")) {
                         assertThat(gateway.post(path, bearer, "{}").statusCode())
                                 .isNotEqualTo(503);
@@ -246,9 +290,12 @@ class LlmDatabaseOutageHttpTest {
                             && !Boolean.TRUE.equals(
                                     snapshot.get().pluginRuntime().globallyEnabled())) Thread.sleep(25);
                     assertThat(snapshot.get().pluginRuntime().globallyEnabled()).isTrue();
-                    assertThat(gateway.post("/v1/chat/completions", bearer, chat)
-                                    .statusCode())
-                            .isEqualTo(200);
+                    var recovered = gateway.post("/v1/chat/completions", bearer, chat);
+                    assertThat(recovered.statusCode()).isEqualTo(200);
+                    String recoveredId = recovered
+                            .headers()
+                            .firstValue("x-clever-request-id")
+                            .orElseThrow();
                     assertThat(pre).hasValue(1);
                     assertThat(post).hasValue(1);
                     var geminiBody = "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"hello\"}]}]}";
@@ -301,6 +348,10 @@ class LlmDatabaseOutageHttpTest {
                         }
                     });
                     assertThat(arrived.await(5, TimeUnit.SECONDS)).isTrue();
+                    var heldKeys = inFlightKeys(async);
+                    assertThat(heldKeys).hasSize(1);
+                    var heldKey = heldKeys.iterator().next();
+                    assertThat(heldKey.attempt()).isEqualTo(1);
                     runtime.setGloballyEnabled(false, "test");
                     long disabledDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
                     while (System.nanoTime() < disabledDeadline
@@ -314,6 +365,12 @@ class LlmDatabaseOutageHttpTest {
                     assertThat(unknown.headers().firstValue("x-should-retry")).contains("false");
                     assertThat(unknown.headers().firstValue("cache-control")).contains("no-store");
                     assertThat(upstreamCalls).hasValue(sent + 1);
+                    String heldId = heldKey.requestId();
+                    assertThat(warmIds).doesNotContain(outageId, recoveredId, heldId);
+                    assertThat(Set.of(outageId, recoveredId, heldId)).hasSize(3);
+                    assertThat(inFlightKeys(async)).doesNotContain(heldKey);
+                    for (String id : warmIds) assertSettled(durable, team, id);
+                    for (String id : List.of(outageId, recoveredId, heldId)) assertSettled(durable, team, id);
                     long settledDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
                     while (System.nanoTime() < settledDeadline
                             && durable.aggregate(team, token.jti(), "plugin-model")
@@ -327,6 +384,29 @@ class LlmDatabaseOutageHttpTest {
         } finally {
             upstream.stop(0);
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Set<LlmUsageStore.Key> inFlightKeys(LlmAsyncUsageStore store) throws Exception {
+        var field = LlmAsyncUsageStore.class.getDeclaredField("started");
+        field.setAccessible(true);
+        return Set.copyOf(((Map<LlmUsageStore.Key, ?>) field.get(store)).keySet());
+    }
+
+    private static void assertSettled(JdbcLlmUsageStore durable, String team, String requestId) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        var attempts = durable.diagnostics(team, requestId);
+        while (System.nanoTime() < deadline
+                && (attempts.size() != 1
+                        || !"SUCCESS".equals(attempts.getFirst().outcome()))) {
+            Thread.sleep(25);
+            attempts = durable.diagnostics(team, requestId);
+        }
+        assertThat(attempts).as("durable usage for %s", requestId).hasSize(1);
+        assertThat(attempts.getFirst().ordinal()).isEqualTo(1);
+        assertThat(attempts.getFirst().outcome()).isEqualTo("SUCCESS");
+        assertThat(attempts.getFirst().usageState()).isEqualTo("provider_reported");
+        assertThat(attempts.getFirst().totalTokens()).isEqualTo(3L);
     }
 
     @Test
