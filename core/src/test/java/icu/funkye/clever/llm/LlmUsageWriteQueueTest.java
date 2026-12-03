@@ -156,14 +156,17 @@ class LlmUsageWriteQueueTest {
 
     @Test
     void permanentConstraintFailureDoesNotBlockSubsequentWrites() throws Exception {
-        var completed = new CountDownLatch(1);
-        try (var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled(), 4, Duration.ofSeconds(3))) {
-            assertThat(queue.submit(() -> {
-                        throw new SQLException("constraint violation", "23503");
-                    }))
-                    .isTrue();
-            assertThat(queue.submit(completed::countDown)).isTrue();
-            assertThat(completed.await(2, TimeUnit.SECONDS)).isTrue();
+        var wrapped = new SQLException("store wrapper", new java.sql.SQLIntegrityConstraintViolationException());
+        for (var failure : List.of(new SQLException("constraint violation", "23503"), wrapped)) {
+            var completed = new CountDownLatch(1);
+            try (var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled(), 4, Duration.ofSeconds(3))) {
+                assertThat(queue.submit(() -> {
+                            throw failure;
+                        }))
+                        .isTrue();
+                assertThat(queue.submit(completed::countDown)).isTrue();
+                assertThat(completed.await(2, TimeUnit.SECONDS)).isTrue();
+            }
         }
     }
 
