@@ -16,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
@@ -23,6 +24,15 @@ import java.util.function.Predicate;
 final class SnapshotMcpRouter implements GatewayHandler {
     private static final ScopedValue<McpSnapshotAccess.View> PROMPT_VIEW = ScopedValue.newInstance();
     private static final ScopedValue<Exception> PROMPT_FAILURE = ScopedValue.newInstance();
+    private static final Set<String> REQUEST_HEADERS = Set.of(
+            "tools/list",
+            "tools/call",
+            "server/discover",
+            "resources/list",
+            "resources/templates/list",
+            "resources/read",
+            "prompts/list",
+            "prompts/get");
     private final GatewayHandler cached;
     private final GatewayHandler legacy;
     private final LocalJwtService jwt;
@@ -36,6 +46,7 @@ final class SnapshotMcpRouter implements GatewayHandler {
     private final McpSnapshotAccess promptAccess;
     private final Predicate<McpSnapshotAccess.View> promptSafe;
     private final Predicate<McpSnapshotAccess.View> resourceSafe;
+    private final Predicate<McpSnapshotAccess.View> notificationSafe;
 
     SnapshotMcpRouter(
             GatewayHandler cached,
@@ -171,6 +182,38 @@ final class SnapshotMcpRouter implements GatewayHandler {
             McpSnapshotAccess promptAccess,
             Predicate<McpSnapshotAccess.View> promptSafe,
             Predicate<McpSnapshotAccess.View> resourceSafe) {
+        this(
+                cached,
+                legacy,
+                jwt,
+                oidcConfigured,
+                bootstrap,
+                policySafe,
+                bindingIndependentPolicySafe,
+                resourceLists,
+                directSafe,
+                oidcSafe,
+                promptAccess,
+                promptSafe,
+                resourceSafe,
+                ignored -> false);
+    }
+
+    SnapshotMcpRouter(
+            GatewayHandler cached,
+            GatewayHandler legacy,
+            LocalJwtService jwt,
+            boolean oidcConfigured,
+            Optional<String> bootstrap,
+            BooleanSupplier policySafe,
+            BooleanSupplier bindingIndependentPolicySafe,
+            boolean resourceLists,
+            Predicate<GatewayRequest> directSafe,
+            Predicate<GatewayRequest> oidcSafe,
+            McpSnapshotAccess promptAccess,
+            Predicate<McpSnapshotAccess.View> promptSafe,
+            Predicate<McpSnapshotAccess.View> resourceSafe,
+            Predicate<McpSnapshotAccess.View> notificationSafe) {
         this.cached = cached;
         this.legacy = legacy;
         this.jwt = jwt;
@@ -184,23 +227,56 @@ final class SnapshotMcpRouter implements GatewayHandler {
         this.promptAccess = promptAccess;
         this.promptSafe = promptSafe;
         this.resourceSafe = resourceSafe;
+        this.notificationSafe = notificationSafe;
     }
 
     /** Bind the initial authenticated selection to every subsequent access in the synchronous handler. */
     static McpSnapshotAccess bindPromptView(McpSnapshotAccess delegate) {
-        return request -> {
-            if (PROMPT_FAILURE.isBound()) throw PROMPT_FAILURE.get();
-            var current = delegate.current(request);
-            if (!PROMPT_VIEW.isBound()) return current;
-            var selected = PROMPT_VIEW.get();
-            if (selected.snapshot() != current.snapshot()
-                    || !selected.principal().equals(current.principal())) throw new SnapshotUnavailableException();
-            return selected;
+        return new McpSnapshotAccess() {
+            @Override
+            public View current(GatewayRequest request) throws Exception {
+                if (PROMPT_FAILURE.isBound()) throw PROMPT_FAILURE.get();
+                return bound(delegate.current(request));
+            }
+
+            @Override
+            public View current(GatewayRequest request, View previous) throws Exception {
+                if (PROMPT_FAILURE.isBound()) throw PROMPT_FAILURE.get();
+                return bound(delegate.current(request, previous));
+            }
         };
+    }
+
+    private static McpSnapshotAccess.View bound(McpSnapshotAccess.View current) {
+        icu.funkye.clever.routing.Router.requireMcpHttpSnapshot(current.snapshot());
+        if (!PROMPT_VIEW.isBound()) return current;
+        var selected = PROMPT_VIEW.get();
+        if (selected.snapshot() != current.snapshot() || !selected.principal().equals(current.principal()))
+            throw new SnapshotUnavailableException();
+        return selected;
     }
 
     @Override
     public GatewayResponse handle(GatewayRequest request) throws Exception {
+        if (promptAccess != null && mayBeExtensionNotification(request) && isExtensionNotification(request)) {
+            if (!request.headerValues(GatewayDirectProxySelector.HEADER).isEmpty()) return legacyOrUnavailable(request);
+            boolean eligible;
+            try {
+                eligible = !oidcConfigured || usesLocalCredential(request) || oidcSafe.test(request);
+            } catch (SnapshotUnavailableException unavailable) {
+                return ScopedValue.where(PROMPT_FAILURE, unavailable).call(() -> cached.handle(request));
+            }
+            if (!eligible) return legacyOrUnavailable(request);
+            McpSnapshotAccess.View selected;
+            try {
+                selected = promptAccess.current(request);
+            } catch (Exception unavailableOrUnauthenticated) {
+                return ScopedValue.where(PROMPT_FAILURE, unavailableOrUnauthenticated)
+                        .call(() -> cached.handle(request));
+            }
+            if (!notificationSafe.test(selected)) return legacyOrUnavailable(request);
+            return ScopedValue.where(PROMPT_VIEW, selected).call(() -> cached.handle(request));
+        }
         boolean snapshot;
         try {
             snapshot = useSnapshot(request);
@@ -209,10 +285,10 @@ final class SnapshotMcpRouter implements GatewayHandler {
                     "core/src/main/java/icu/funkye/clever/SnapshotMcpRouter.java:127", unavailable);
             return cached.handle(request);
         }
-        if (!snapshot) return legacy.handle(request);
+        if (!snapshot) return legacyOrUnavailable(request);
         String method = request.header("mcp-method");
         if (resourceLists && ("prompts/get".equals(method) || "resources/read".equals(method))) {
-            if (promptAccess == null) return legacy.handle(request);
+            if (promptAccess == null) return legacyOrUnavailable(request);
             McpSnapshotAccess.View selected;
             try {
                 selected = promptAccess.current(request);
@@ -223,7 +299,7 @@ final class SnapshotMcpRouter implements GatewayHandler {
                         .call(() -> cached.handle(request));
             }
             if (!("prompts/get".equals(method) ? promptSafe : resourceSafe).test(selected))
-                return legacy.handle(request);
+                return legacyOrUnavailable(request);
             return ScopedValue.where(PROMPT_VIEW, selected).call(() -> cached.handle(request));
         }
         boolean safe;
@@ -239,7 +315,33 @@ final class SnapshotMcpRouter implements GatewayHandler {
             // The snapshot-aware handler returns 503; never downgrade stale state to JDBC.
             return cached.handle(request);
         }
-        return (safe ? cached : legacy).handle(request);
+        return safe ? cached.handle(request) : legacyOrUnavailable(request);
+    }
+
+    private GatewayResponse legacyOrUnavailable(GatewayRequest request) throws Exception {
+        return icu.funkye.clever.routing.Router.hasSelectedMcpHttpSnapshot()
+                ? icu.funkye.clever.routing.Router.mcpSnapshotUnavailable()
+                : legacy.handle(request);
+    }
+
+    /** Avoid parsing normal, known request methods a second time on the hot path. */
+    private static boolean mayBeExtensionNotification(GatewayRequest request) {
+        var methods = request.headerValues("mcp-method");
+        return methods.size() <= 1 && (methods.isEmpty() || !REQUEST_HEADERS.contains(methods.getFirst()));
+    }
+
+    private static boolean isExtensionNotification(GatewayRequest request) {
+        var classified = icu.funkye.clever.routing.Router.mcpMessageKind();
+        return classified == null
+                ? McpGatewayHandler.isExtensionNotification(request)
+                : classified == icu.funkye.clever.routing.Router.McpMessageKind.EXTENSION;
+    }
+
+    private static boolean isCancelledNotification(GatewayRequest request) {
+        var classified = icu.funkye.clever.routing.Router.mcpMessageKind();
+        return classified == null
+                ? McpGatewayHandler.isCancelledNotification(request)
+                : classified == icu.funkye.clever.routing.Router.McpMessageKind.CANCELLATION;
     }
 
     private boolean useSnapshot(GatewayRequest request) {
@@ -255,8 +357,8 @@ final class SnapshotMcpRouter implements GatewayHandler {
                 : !(method.equals("tools/list")
                         || method.equals("tools/call")
                         || method.equals("server/discover")
-                        || (method.equals("notifications/cancelled")
-                                && McpGatewayHandler.isCancelledNotification(request)))) return false;
+                        || (method.equals("notifications/cancelled") && isCancelledNotification(request))))
+            return false;
         if (oidcConfigured && !usesLocalCredential(request) && !oidcSafe.test(request)) return false;
         if (!request.headerValues(GatewayDirectProxySelector.HEADER).isEmpty()
                 && (resourceLists
@@ -265,7 +367,7 @@ final class SnapshotMcpRouter implements GatewayHandler {
         return true;
     }
 
-    private boolean usesLocalCredential(GatewayRequest request) {
+    boolean usesLocalCredential(GatewayRequest request) {
         List<String> authorizations = request.headerValues("authorization");
         if (authorizations.isEmpty()) return true;
         if (authorizations.size() != 1) return false;

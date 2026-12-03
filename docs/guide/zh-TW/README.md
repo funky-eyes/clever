@@ -14,6 +14,10 @@ Agent 外掛的 `on_error: fail` 和 `ignore` 綁定也可在同一交易中預�
 
 本機 `resources/read` 僅在沒有任何聯邦 Resource、本機 Resource URI 雜湊符合規範且唯一、外掛未安裝或全域停用，且驗證與政策路徑受支援時可使用快照。其他 Resource 請求仍走既有資料庫路徑。
 
+完整驗證通過、沒有 `Mcp-Method` 標頭或使用擴充標頭的擴充通知，在外掛未安裝或全域停用、驗證與政策受支援且未選擇 Direct Proxy 時可使用驗證快照。其他通知維持既有路徑；`notifications/initialized` 仍不受支援。
+
+符合條件的本機 Prompt/Resource 讀取與已驗證擴充通知，在 HTTP 外掛全域停用時也使用所選快照處理已安裝的 HTTP 鉤子。其他路徑仍可能同步存取資料庫。
+
 使用正式 MCP 快照的 gRPC Tool 清單和呼叫會從記憶體讀取服務註冊與 Reflection 結果。gRPC 管理 API、工具預覽和舊版 MCP 的 gRPC 路徑仍在收到請求時查詢資料庫。已運行的執行個體上，符合條件的直接 A2A 呼叫適用相同的中斷續用期限，並在派送前依目前快照重新檢查呼叫者和 Agent。快照缺失或逾期時回傳 HTTP 503。舊版 A2A 路徑和程序啟動仍需要資料庫連線。[各路徑在資料庫中斷時的行為](../../CONFIGURATION.md#database-outage-behavior-by-route)
 
 Gateway 熔斷策略會持久化並在背景重新整理；熔斷狀態和半開探測由各副本獨立維護，狀態查詢和重設只作用於處理該管理請求的副本。未設定熔斷策略時不限制請求。策略變更在快照更新後生效；策略快照不可用或過期時拒絕請求。
