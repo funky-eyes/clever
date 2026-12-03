@@ -710,12 +710,15 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
                     new GatewayOAuthToken(
                             gatewayId, userId, "same-access", "refresh", "Bearer", now + 120, List.of(), now, now)));
             var deleteAttempted = new CountDownLatch(1);
+            var rejectDeletes = new java.util.concurrent.atomic.AtomicBoolean(true);
             var failingDelete = (icu.funkye.clever.oauth.GatewayOAuthStore) java.lang.reflect.Proxy.newProxyInstance(
                     GatewayOAuthCredentialCacheCrossDatabaseTest.class.getClassLoader(),
                     new Class<?>[] {icu.funkye.clever.oauth.GatewayOAuthStore.class},
                     (proxy, method, args) -> {
-                        if (method.getName().equals("deleteTokenIfRefreshLease")) {
-                            deleteAttempted.countDown();
+                        if (rejectDeletes.get()
+                                && (method.getName().equals("deleteTokenIfRefreshLease")
+                                        || method.getName().equals("deleteTokenIfCurrent"))) {
+                            if (method.getName().equals("deleteTokenIfRefreshLease")) deleteAttempted.countDown();
                             throw new java.sql.SQLTransientConnectionException("database unavailable", "08006");
                         }
                         try {
@@ -815,6 +818,120 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
                     assertThat(upstreamCalls).hasValue(3);
                 }
             }
+            long retryNow = Instant.now().getEpochSecond();
+            writer.saveToken(GatewayOAuthTokenProviderTest.bound(
+                    gateway,
+                    new GatewayOAuthToken(
+                            gatewayId,
+                            userId,
+                            "retry-delete",
+                            "refresh",
+                            "Bearer",
+                            retryNow + 120,
+                            List.of(),
+                            retryNow,
+                            retryNow)));
+            var recoveryFailures = new AtomicInteger();
+            var recoveryStore = (icu.funkye.clever.oauth.GatewayOAuthStore) java.lang.reflect.Proxy.newProxyInstance(
+                    GatewayOAuthCredentialCacheCrossDatabaseTest.class.getClassLoader(),
+                    new Class<?>[] {icu.funkye.clever.oauth.GatewayOAuthStore.class},
+                    (proxy, method, args) -> {
+                        if (rejectDeletes.get()
+                                && (method.getName().equals("deleteTokenIfRefreshLease")
+                                        || method.getName().equals("deleteTokenIfCurrent"))) {
+                            recoveryFailures.incrementAndGet();
+                            throw new java.sql.SQLTransientConnectionException("database unavailable", "08006");
+                        }
+                        try {
+                            return method.invoke(reader, args);
+                        } catch (java.lang.reflect.InvocationTargetException failure) {
+                            throw failure.getCause();
+                        }
+                    });
+            var recoveryProvider = new GatewayOAuthTokenProvider(
+                    ApacheHttpTestClients.bounded(),
+                    Duration.ofSeconds(5),
+                    64 * 1024,
+                    0,
+                    policy,
+                    recoveryStore,
+                    Duration.ofSeconds(300),
+                    Duration.ofSeconds(180));
+            long retryDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (recoveryFailures.get() == 0) {
+                try (var ignored = recoveryProvider.resolveDataPlaneAccessToken(gateway, principal, null, () -> {})) {
+                    // No MCP dispatch; permit the asynchronous refresh to observe invalid_grant.
+                } catch (icu.funkye.clever.mcp.McpServiceException pending) {
+                    assertThat(pending.code()).isEqualTo(-32001);
+                }
+                assertThat(System.nanoTime()).isLessThan(retryDeadline);
+                Thread.sleep(10);
+            }
+            assertThat(reader.findToken(gatewayId, userId)).isPresent();
+            rejectDeletes.set(false);
+            // Do not issue any more requests for this user: background maintenance retries the durable delete.
+            retryDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (reader.findToken(gatewayId, userId).isPresent()) {
+                assertThat(System.nanoTime()).isLessThan(retryDeadline);
+                Thread.sleep(20);
+            }
+            long noRefreshNow = Instant.now().getEpochSecond();
+            writer.saveToken(GatewayOAuthTokenProviderTest.bound(
+                    gateway,
+                    new GatewayOAuthToken(
+                            gatewayId,
+                            userId,
+                            "no-refresh",
+                            null,
+                            "Bearer",
+                            noRefreshNow + 120,
+                            List.of(),
+                            noRefreshNow,
+                            noRefreshNow)));
+            var noRefreshAttempts = new AtomicInteger();
+            var noRefreshReleased = new CountDownLatch(1);
+            var noRefreshStore = (icu.funkye.clever.oauth.GatewayOAuthStore) java.lang.reflect.Proxy.newProxyInstance(
+                    GatewayOAuthCredentialCacheCrossDatabaseTest.class.getClassLoader(),
+                    new Class<?>[] {icu.funkye.clever.oauth.GatewayOAuthStore.class},
+                    (proxy, method, args) -> {
+                        if (method.getName().equals("tryAcquireRefreshLease")) noRefreshAttempts.incrementAndGet();
+                        try {
+                            Object result = method.invoke(reader, args);
+                            if (method.getName().equals("releaseRefreshLease")) noRefreshReleased.countDown();
+                            return result;
+                        } catch (java.lang.reflect.InvocationTargetException failure) {
+                            throw failure.getCause();
+                        }
+                    });
+            var noRefreshProvider = new GatewayOAuthTokenProvider(
+                    ApacheHttpTestClients.bounded(),
+                    Duration.ofSeconds(5),
+                    64 * 1024,
+                    0,
+                    policy,
+                    noRefreshStore,
+                    Duration.ofSeconds(300),
+                    Duration.ofSeconds(180));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (true) {
+                try (var token = noRefreshProvider.resolveDataPlaneAccessToken(gateway, principal, null, () -> {})) {
+                    assertThat(token.accessToken()).isEqualTo("no-refresh");
+                    break;
+                } catch (icu.funkye.clever.mcp.McpServiceException pending) {
+                    assertThat(System.nanoTime()).isLessThan(deadline);
+                    Thread.sleep(10);
+                }
+            }
+            assertThat(noRefreshReleased.await(5, TimeUnit.SECONDS)).isTrue();
+            int endpointCount = refreshCalls.get();
+            for (int i = 0; i < 100; i++) {
+                try (var token = noRefreshProvider.resolveDataPlaneAccessToken(gateway, principal, null, () -> {})) {
+                    token.check();
+                }
+                Thread.sleep(15);
+            }
+            assertThat(noRefreshAttempts).hasValue(1);
+            assertThat(refreshCalls).hasValue(endpointCount);
         } finally {
             allowInvalidGrant.countDown();
             allowRace.countDown();
