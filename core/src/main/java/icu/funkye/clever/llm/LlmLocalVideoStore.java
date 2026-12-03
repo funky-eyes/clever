@@ -36,7 +36,14 @@ public final class LlmLocalVideoStore implements LlmJobStore {
     }
 
     synchronized void insert(Entry entry, LlmResourceWriteQueue.Reservation reservation) {
-        var snapshot = videos.get();
+        Map<String, Entry> snapshot;
+        try {
+            snapshot = videos.get();
+        } catch (icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException expiredAfterDispatch) {
+            // A successful mutation already passed the pre-dispatch fence. Preserve its reserved
+            // write; uncorrelated provider handles remain hidden until durable confirmation.
+            snapshot = Map.of();
+        }
         boolean duplicate = snapshot.values().stream().anyMatch(saved -> sameUpstream(saved, entry))
                 || overlay.values().stream().anyMatch(saved -> sameUpstream(saved.entry(), entry));
         if (!"video".equals(entry.kind())

@@ -42,12 +42,21 @@ public final class LlmLocalFileStore implements LlmFileStore {
     }
 
     synchronized void insert(Entry entry, LlmResourceWriteQueue.Reservation reservation) {
-        var snapshot = resources.get();
-        boolean duplicate = snapshot.files().values().stream().anyMatch(value -> sameUpstream(value.entry(), entry))
+        JdbcLlmResourceSnapshotLoader.Snapshot snapshot;
+        try {
+            snapshot = resources.get();
+        } catch (icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException expiredAfterDispatch) {
+            // The reserved write still has to be recorded after a successful upstream mutation.
+            // Pending handles stay hidden until the durable uniqueness check succeeds.
+            snapshot = null;
+        }
+        boolean duplicate = (snapshot != null
+                        && snapshot.files().values().stream().anyMatch(value -> sameUpstream(value.entry(), entry)))
                 || overlay.values().stream()
                         .anyMatch(value -> sameUpstream(value.binding().entry(), entry));
-        if (snapshot.files().containsKey(entry.id()) || overlay.containsKey(entry.id()) || duplicate)
-            throw new IllegalStateException("File binding already exists");
+        if ((snapshot != null && snapshot.files().containsKey(entry.id()))
+                || overlay.containsKey(entry.id())
+                || duplicate) throw new IllegalStateException("File binding already exists");
         var pending = new Overlay(new FileBinding(entry, null, false), false, false, 0);
         overlay.put(entry.id(), pending);
         try {

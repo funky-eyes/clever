@@ -185,9 +185,21 @@ class LlmLocalJobStoreTest {
                         }
                     });
             try (var queue = new LlmResourceWriteQueue(1, Duration.ofSeconds(5))) {
-                var local = new LlmLocalJobStore(guarded, durableFiles, queue, resources::get, auth::get);
+                var snapshotUnavailable = new AtomicBoolean();
+                var local = new LlmLocalJobStore(
+                        guarded,
+                        durableFiles,
+                        queue,
+                        () -> {
+                            if (snapshotUnavailable.get())
+                                throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+                            return resources.get();
+                        },
+                        auth::get);
                 try (var ticket = local.reserve()) {
+                    snapshotUnavailable.set(true);
                     local.insert(entry, List.of(), ticket);
+                    snapshotUnavailable.set(false);
                 }
                 assertThat(local.findBound(team, entry.kind(), entry.id())).isEmpty();
                 assertThat(local.find(team, token.jti(), entry.kind(), entry.id()))
@@ -319,7 +331,9 @@ class LlmLocalJobStoreTest {
                         0,
                         entry.snapshot());
                 try (var ticket = reserve(local, deadline)) {
+                    snapshotUnavailable.set(true);
                     local.insert(duplicate, List.of(), ticket);
+                    snapshotUnavailable.set(false);
                 }
                 try (var ticket = reserve(local, deadline)) {
                     assertThat(ticket).isNotNull();

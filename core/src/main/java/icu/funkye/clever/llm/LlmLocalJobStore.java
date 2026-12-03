@@ -39,10 +39,17 @@ public final class LlmLocalJobStore implements LlmJobStore {
     }
 
     synchronized void insert(Entry entry, List<LlmFileStore.Entry> outputs, LlmResourceWriteQueue.Reservation ticket) {
-        var snapshot = resources.get();
-        if (snapshot.jobs().containsKey(entry.id())
+        JdbcLlmResourceSnapshotLoader.Snapshot snapshot;
+        try {
+            snapshot = resources.get();
+        } catch (icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException expiredAfterDispatch) {
+            // The request reserved capacity and passed its fence before dispatch; the durable
+            // uniqueness check protects the unconfirmed handle while its write is queued.
+            snapshot = null;
+        }
+        if ((snapshot != null && snapshot.jobs().containsKey(entry.id()))
                 || overlay.containsKey(entry.id())
-                || snapshot.jobs().values().stream().anyMatch(value -> sameUpstream(value, entry))
+                || (snapshot != null && snapshot.jobs().values().stream().anyMatch(value -> sameUpstream(value, entry)))
                 || overlay.values().stream().anyMatch(value -> sameUpstream(value.entry(), entry)))
             throw new IllegalStateException("Job binding already exists");
         var pending = new Overlay(entry, false, false, List.copyOf(outputs));

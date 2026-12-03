@@ -76,7 +76,16 @@ class LlmLocalVideoStoreTest {
                         }
                     });
             try (var queue = new LlmResourceWriteQueue(2, Duration.ofSeconds(5))) {
-                var local = new LlmLocalVideoStore(guarded, queue, videos::get, auth::get);
+                var snapshotUnavailable = new AtomicBoolean();
+                var local = new LlmLocalVideoStore(
+                        guarded,
+                        queue,
+                        () -> {
+                            if (snapshotUnavailable.get())
+                                throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+                            return videos.get();
+                        },
+                        auth::get);
                 var start = new LlmJobStore.Snapshot("{}", "queued", false, null, null, null, null);
                 var entry = new LlmJobStore.Entry(
                         "video-id",
@@ -94,7 +103,9 @@ class LlmLocalVideoStoreTest {
                         0,
                         start);
                 try (var ticket = local.reserve()) {
+                    snapshotUnavailable.set(true);
                     local.insert(entry, ticket);
+                    snapshotUnavailable.set(false);
                 }
                 assertThat(failed.await(2, TimeUnit.SECONDS)).isTrue();
                 assertThat(local.bindingConfirmed(entry)).isFalse();
@@ -146,7 +157,9 @@ class LlmLocalVideoStoreTest {
                 // A second replica can have inserted the same provider ID after our snapshot.
                 videos.set(Map.of());
                 try (var ticket = local.reserve()) {
+                    snapshotUnavailable.set(true);
                     local.insert(duplicate, ticket);
+                    snapshotUnavailable.set(false);
                 }
                 long conflictDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
                 while (System.nanoTime() < conflictDeadline

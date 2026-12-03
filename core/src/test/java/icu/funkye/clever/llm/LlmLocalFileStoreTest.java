@@ -80,7 +80,8 @@ class LlmLocalFileStoreTest {
                         guarded,
                         queue,
                         () -> {
-                            if (unavailableSnapshot.get()) throw new IllegalStateException("snapshot expired");
+                            if (unavailableSnapshot.get())
+                                throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
                             return snapshot.get();
                         },
                         () -> auth);
@@ -99,9 +100,11 @@ class LlmLocalFileStoreTest {
                         "processed",
                         null);
                 try (var ticket = local.reserve()) {
+                    unavailableSnapshot.set(true);
                     local.insert(entry, ticket);
+                    unavailableSnapshot.set(false);
                 }
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
                 while (failures.get() == 0 && System.nanoTime() < deadline) Thread.sleep(20);
                 assertThat(failures.get()).isPositive();
                 assertThat(local.find(team, entry.id())).isEmpty();
@@ -113,6 +116,37 @@ class LlmLocalFileStoreTest {
                 assertThat(local.findVisible(team, token.jti(), Set.of(entry.id())))
                         .containsEntry(entry.id(), entry);
                 assertThat(unknownCommit).isFalse();
+                snapshot.set(loader.load());
+                assertThat(local.find(team, entry.id())).contains(entry);
+                snapshot.set(original);
+                var duplicate = new LlmFileStore.Entry(
+                        "file-other",
+                        team,
+                        entry.alias(),
+                        entry.modelId(),
+                        entry.providerId(),
+                        entry.providerVersion(),
+                        entry.upstreamId(),
+                        entry.filename(),
+                        entry.purpose(),
+                        entry.bytes(),
+                        entry.createdAt(),
+                        entry.status(),
+                        entry.expiresAt());
+                LlmResourceWriteQueue.Reservation collisionTicket;
+                while ((collisionTicket = local.reserve()) == null && System.nanoTime() < deadline) Thread.sleep(20);
+                assertThat(collisionTicket).isNotNull();
+                try (var ticket = collisionTicket) {
+                    unavailableSnapshot.set(true);
+                    local.insert(duplicate, ticket);
+                    unavailableSnapshot.set(false);
+                }
+                LlmResourceWriteQueue.Reservation afterCollision;
+                while ((afterCollision = local.reserve()) == null && System.nanoTime() < deadline) Thread.sleep(20);
+                assertThat(afterCollision).isNotNull();
+                afterCollision.close();
+                assertThat(local.find(team, duplicate.id())).isEmpty();
+                snapshot.set(loader.load());
                 unavailable.set(true);
                 int previousFailures = failures.get();
                 LlmLocalFileStore.DeleteReservation deleteTicket;

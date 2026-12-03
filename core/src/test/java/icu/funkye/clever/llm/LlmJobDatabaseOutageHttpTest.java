@@ -217,6 +217,7 @@ class LlmJobDatabaseOutageHttpTest {
         } finally {
             database.stop();
             server.stop(0);
+            assertThat(database.isRunning(false)).isFalse();
         }
     }
 }

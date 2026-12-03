@@ -175,6 +175,7 @@ class LlmDatabaseOutageHttpTest {
         } finally {
             database.stop();
             upstream.stop(0);
+            assertThat(database.isRunning(false)).isFalse();
         }
     }
 
@@ -382,6 +383,7 @@ class LlmDatabaseOutageHttpTest {
             }
         } finally {
             database.stop();
+            assertThat(database.isRunning(false)).isFalse();
         }
     }
 
@@ -564,6 +566,7 @@ class LlmDatabaseOutageHttpTest {
             }
         } finally {
             database.stop();
+            assertThat(database.isRunning(false)).isFalse();
         }
     }
 
