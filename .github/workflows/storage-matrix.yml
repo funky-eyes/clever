@@ -136,7 +136,7 @@ jobs:
                         if not any(case.find(tag) is not None for tag in ('skipped', 'failure', 'error'))}
               if passed != methods or len(cases) != len(methods):
                   raise SystemExit(f'{name}: expected {sorted(methods)}, passed {sorted(passed)}')
-          print('All 24 PostgreSQL/MySQL snapshot, OAuth and accounting cases ran and passed')
+          print(f'All {sum(map(len, expected.values()))} PostgreSQL/MySQL snapshot, OAuth and accounting cases ran and passed')
           PY
 
       # Only the database matrix performs packaged JVM runtime acceptance.
