@@ -1931,15 +1931,20 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         }
         Principal principal = view.principal();
         ServerRecord server = snapshotServer(view, principal);
-        List<ResourceRecord> federated = catalog.findResourcesByUri(uri, false).stream()
-                .filter(value -> gatewayAllowsForView(view, Map.of(), value.gatewayId(), principal, "resources.read"))
-                .filter(value -> server == null || server.resourceIds().contains(value.id()))
-                .filter(value -> PermissionPolicy.can(
-                        principal, "resources.read", value.visibility(), value.teamId(), value.ownerId()))
-                .toList();
+        boolean localOnly = catalog.supportsLocalOnlyResourceRead();
+        List<ResourceRecord> federated = (localOnly
+                        ? List.<ResourceRecord>of()
+                        : catalog.findResourcesByUri(uri, false))
+                .stream()
+                        .filter(value ->
+                                gatewayAllowsForView(view, Map.of(), value.gatewayId(), principal, "resources.read"))
+                        .filter(value -> server == null || server.resourceIds().contains(value.id()))
+                        .filter(value -> PermissionPolicy.can(
+                                principal, "resources.read", value.visibility(), value.teamId(), value.ownerId()))
+                        .toList();
         Optional<LocalResourceRecord> local = localCatalog == null
                 ? Optional.empty()
-                : catalog.findLocalResourceByUri(uri)
+                : (localOnly ? catalog.findLocalOnlyResourceByUri(uri) : catalog.findLocalResourceByUri(uri))
                         .filter(LocalResourceRecord::enabled)
                         .filter(value -> server == null || server.resourceIds().contains(value.id()))
                         .filter(value -> PermissionPolicy.can(

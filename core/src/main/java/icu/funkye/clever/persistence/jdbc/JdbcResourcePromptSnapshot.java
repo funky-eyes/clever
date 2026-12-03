@@ -47,6 +47,7 @@ public final class JdbcResourcePromptSnapshot {
     private final boolean localCatalog;
     private final boolean lookupsAvailable;
     private final Map<String, Local<LocalPromptRecord>> localOnlyPrompts;
+    private final Map<String, Local<LocalResourceRecord>> localOnlyResources;
 
     private JdbcResourcePromptSnapshot(
             List<Federated<ResourceRecord>> resources,
@@ -77,7 +78,9 @@ public final class JdbcResourcePromptSnapshot {
         // separate narrow lookup is safe only when there are no federated prompts
         // and every local hash is canonical and unique.
         this.localOnlyPrompts =
-                !lookupsAvailable && localCatalog && prompts.isEmpty() ? canonicalLocalPrompts(localPrompts) : null;
+                !lookupsAvailable && localCatalog && prompts.isEmpty() ? canonicalLocalEntries(localPrompts) : null;
+        this.localOnlyResources =
+                !lookupsAvailable && localCatalog && resources.isEmpty() ? canonicalLocalEntries(localResources) : null;
     }
 
     static JdbcResourcePromptSnapshot load(Connection connection, boolean localCatalog) throws Exception {
@@ -212,6 +215,20 @@ public final class JdbcResourcePromptSnapshot {
         return Optional.ofNullable(localOnlyPrompts.get(StableKeyHash.sha256(name)))
                 .map(Local::value)
                 .filter(value -> value.name().equals(name))
+                .map(JdbcResourcePromptSnapshot::copy);
+    }
+
+    /** Whether this list generation proves a local-only Resource lookup is SQL-compatible. */
+    public boolean supportsLocalOnlyResourceRead() {
+        return localOnlyResources != null;
+    }
+
+    /** Restricted local-only lookup; ordinary list snapshot lookups remain unavailable. */
+    public Optional<LocalResourceRecord> findLocalOnlyResourceByUri(String uri) {
+        if (localOnlyResources == null) throw new IllegalStateException("Local-only Resource lookup unavailable");
+        return Optional.ofNullable(localOnlyResources.get(StableKeyHash.sha256(uri)))
+                .map(Local::value)
+                .filter(value -> value.uri().equals(uri))
                 .map(JdbcResourcePromptSnapshot::copy);
     }
 
@@ -477,8 +494,8 @@ public final class JdbcResourcePromptSnapshot {
         return Map.copyOf(result);
     }
 
-    private static Map<String, Local<LocalPromptRecord>> canonicalLocalPrompts(List<Local<LocalPromptRecord>> entries) {
-        var result = new LinkedHashMap<String, Local<LocalPromptRecord>>();
+    private static <T> Map<String, Local<T>> canonicalLocalEntries(List<Local<T>> entries) {
+        var result = new LinkedHashMap<String, Local<T>>();
         for (var entry : entries) {
             String value = entry.hash();
             if (value == null || value.length() != 64) return null;

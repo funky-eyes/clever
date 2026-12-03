@@ -489,13 +489,16 @@ final class ApplicationRoutes {
                     return false;
                 }
             };
-            java.util.function.Predicate<McpSnapshotAccess.View> localPromptSafe = view -> {
+            java.util.function.BiPredicate<McpSnapshotAccess.View, String> localExactSafe = (view, method) -> {
                 var generation = view.snapshot();
                 var catalog = generation.resourcesAndPrompts();
                 var policy = generation.pluginPolicy();
                 var governance = generation.governancePolicy();
-                if (catalog == null || !catalog.supportsLocalOnlyPromptGet() || policy == null || governance == null)
-                    return false;
+                boolean catalogSafe = catalog != null
+                        && ("prompts/get".equals(method)
+                                ? catalog.supportsLocalOnlyPromptGet()
+                                : "resources/read".equals(method) && catalog.supportsLocalOnlyResourceRead());
+                if (!catalogSafe || policy == null || governance == null) return false;
                 // A plugin may transform the invocation or have side effects; retain the legacy
                 // route unless it is absent or this generation explicitly disables it.
                 if (pluginPipeline.hasInstalledPlugins()
@@ -503,7 +506,7 @@ final class ApplicationRoutes {
                                 || policy.runtime() == null
                                 || pluginPipeline.globallyEnabled(policy.runtime()))) return false;
                 try {
-                    policy.requireProductionSafeMcpMethod("prompts/get");
+                    policy.requireProductionSafeMcpMethod(method);
                     return governance.globallyEmpty()
                             || (governance.available()
                                     && gateway.upstream().governanceService() != null
@@ -524,7 +527,8 @@ final class ApplicationRoutes {
                     ignored -> false,
                     ignored -> false,
                     listSnapshot.access(),
-                    localPromptSafe);
+                    view -> localExactSafe.test(view, "prompts/get"),
+                    view -> localExactSafe.test(view, "resources/read"));
             GatewayHandler virtualListRouter = new SnapshotMcpRouter(
                     virtualList,
                     virtualLegacy,
@@ -537,7 +541,8 @@ final class ApplicationRoutes {
                     ignored -> false,
                     ignored -> false,
                     listSnapshot.access(),
-                    localPromptSafe);
+                    view -> localExactSafe.test(view, "prompts/get"),
+                    view -> localExactSafe.test(view, "resources/read"));
             router.post(
                     "/mcp",
                     request -> warmup.handleMcp(request, isResourceList(request) ? rootListRouter : rootToolRouter));
@@ -697,7 +702,8 @@ final class ApplicationRoutes {
                 && (methods.getFirst().equals("resources/list")
                         || methods.getFirst().equals("resources/templates/list")
                         || methods.getFirst().equals("prompts/list")
-                        || methods.getFirst().equals("prompts/get"));
+                        || methods.getFirst().equals("prompts/get")
+                        || methods.getFirst().equals("resources/read"));
     }
 
     private static ProductionSnapshot openResourceListSnapshot(
