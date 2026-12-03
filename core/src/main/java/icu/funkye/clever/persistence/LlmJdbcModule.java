@@ -2,10 +2,12 @@ package icu.funkye.clever.persistence;
 
 import icu.funkye.clever.llm.LlmCallerStore;
 import icu.funkye.clever.llm.LlmFileStore;
+import icu.funkye.clever.llm.LlmJdbcChatCache;
 import icu.funkye.clever.llm.LlmJobStore;
 import icu.funkye.clever.llm.LlmProviderAccountStore;
 import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
+import icu.funkye.clever.llm.LlmSharedChatCache;
 import icu.funkye.clever.llm.LlmUsageStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmFileStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmJobStore;
@@ -37,6 +39,10 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                 LlmProviderAccountStore.class,
                 new JdbcLlmProviderAccountStore(context.dataSource(), context.secretCipher()));
         stores.add(LlmUsageStore.class, new JdbcLlmUsageStore(context.dataSource()));
+        String dialect = context.dialect().id();
+        if (supportsSharedChatCache(dialect)) {
+            stores.add(LlmSharedChatCache.class, new LlmJdbcChatCache(context.dataSource(), "mysql".equals(dialect)));
+        }
     }
 
     @Override
@@ -205,7 +211,38 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                         43,
                         "LLM provider request parameters",
                         connection -> JdbcSchemaMigrator.ensureColumn(
-                                connection, "clever_llm_provider", "request_parameters", "TEXT")));
+                                connection, "clever_llm_provider", "request_parameters", "TEXT")),
+                new JdbcMigration(
+                        44, "Shared SQL LLM Chat cache", connection -> createChatCache(connection, dialect.id())));
+    }
+
+    private static boolean supportsSharedChatCache(String dialect) {
+        return "postgresql".equals(dialect) || "mysql".equals(dialect);
+    }
+
+    private static void createChatCache(Connection connection, String dialect) throws SQLException {
+        try (var sql = connection.createStatement()) {
+            sql.executeUpdate("UPDATE clever_llm_model SET chat_cache_backend='auto'"
+                    + " WHERE chat_cache_backend='redis' OR chat_policy_version=0 AND chat_cache_backend='memory'");
+            sql.executeUpdate("ALTER TABLE clever_llm_model ALTER COLUMN chat_cache_backend SET DEFAULT 'auto'");
+            if (!supportsSharedChatCache(dialect)) return;
+            boolean mysql = "mysql".equals(dialect);
+            sql.executeUpdate(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_chat_cache (
+                      slot INTEGER PRIMARY KEY, digest VARCHAR(64) NOT NULL, generation VARCHAR(36) NOT NULL,
+                      expires_at BIGINT NOT NULL, reply %s NOT NULL, partition_digest VARCHAR(64), embedding %s)
+                    """
+                            .formatted(mysql ? "MEDIUMBLOB" : "BYTEA", mysql ? "BLOB" : "BYTEA"));
+            JdbcSchemaMigrator.ensureIndex(
+                    connection,
+                    "idx_llm_chat_partition",
+                    "clever_llm_chat_cache",
+                    false,
+                    "partition_digest",
+                    "expires_at",
+                    "slot");
+        }
     }
 
     private static void createJobs(Connection connection) throws SQLException {

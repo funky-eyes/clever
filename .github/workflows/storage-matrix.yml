@@ -69,9 +69,21 @@ jobs:
       - name: Run real PostgreSQL and MySQL acceptance tests
         run: |
           mvn -B -ntp -pl core -am \
-            -Dtest=JdbcCrossDatabaseIntegrationTest,JdbcServerAssociationDeltaCrossDatabaseTest,VersionedDeleteCrossDatabaseTest,WorkloadVersionedIssueCrossDatabaseTest,JdbcCredentialFenceCrossDatabaseTest,LlmRegistryContractTest#postgres+mysql,LlmCallerAccessContractTest#postgres+mysql,LlmUsageContractTest#postgres+mysql,LlmProviderAccountStoreContractTest#postgres+mysql,LlmQuotaContractTest#postgres+mysql,LlmConditionalQuotaContractTest#postgres+mysql,LlmFileStoreContractTest#postgres+mysql,LlmJobStoreContractTest#postgres+mysql,JdbcLoginProtectionCrossDatabaseTest,JdbcPasswordResetCrossDatabaseTest,JdbcSessionTokenCrossDatabaseTest,JdbcTaskOutboxCrossDatabaseTest,JdbcDirectMrtrCrossDatabaseTest,JdbcDirectMrtrRealUpgradeCrossDatabaseTest \
+            -Dtest=JdbcCrossDatabaseIntegrationTest,JdbcServerAssociationDeltaCrossDatabaseTest,VersionedDeleteCrossDatabaseTest,WorkloadVersionedIssueCrossDatabaseTest,JdbcCredentialFenceCrossDatabaseTest,LlmRegistryContractTest#postgres+mysql,LlmChatExtensionsHttpTest#postgres+mysql,LlmCallerAccessContractTest#postgres+mysql,LlmUsageContractTest#postgres+mysql,LlmProviderAccountStoreContractTest#postgres+mysql,LlmQuotaContractTest#postgres+mysql,LlmConditionalQuotaContractTest#postgres+mysql,LlmFileStoreContractTest#postgres+mysql,LlmJobStoreContractTest#postgres+mysql,JdbcLoginProtectionCrossDatabaseTest,JdbcPasswordResetCrossDatabaseTest,JdbcSessionTokenCrossDatabaseTest,JdbcTaskOutboxCrossDatabaseTest,JdbcDirectMrtrCrossDatabaseTest,JdbcDirectMrtrRealUpgradeCrossDatabaseTest \
             -Dsurefire.failIfNoSpecifiedTests=false \
             test
+
+      - name: Verify shared Chat cache tests ran on both databases
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          report = 'core/target/surefire-reports/TEST-icu.funkye.clever.llm.LlmChatExtensionsHttpTest.xml'
+          for engine in ('postgres', 'mysql'):
+              case = ET.parse(report).getroot().find(f"testcase[@name='{engine}']")
+              if case is None or any(case.find(kind) is not None for kind in ('skipped', 'failure', 'error')):
+                  raise SystemExit(f'The {engine} shared Chat cache test did not pass')
+          PY
 
       # These opt-in tests need disposable databases and are skipped in the
       # ordinary JVM suite. Select only their real-database methods so H2 is

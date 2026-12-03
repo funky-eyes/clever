@@ -12,7 +12,10 @@ import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
+import icu.funkye.clever.persistence.JdbcStoreContext;
+import icu.funkye.clever.persistence.LlmJdbcModule;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
+import icu.funkye.clever.persistence.StoreRegistry;
 import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
@@ -23,27 +26,17 @@ import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.server.NettyHttp1TestServer;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
-import org.apache.commons.pool2.impl.DefaultEvictionPolicy;
-import org.apache.commons.pool2.impl.GenericObjectPoolConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.io.TempDir;
-import redis.clients.jedis.Connection;
-import redis.clients.jedis.DefaultJedisClientConfig;
-import redis.clients.jedis.RedisClient;
-import redis.clients.jedis.SslOptions;
-import redis.clients.jedis.exceptions.JedisException;
 import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.http.HttpResponse;
-import java.nio.file.Files;
-import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -286,439 +279,169 @@ class LlmChatExtensionsHttpTest {
 
     @Test
     @Timeout(45)
-    void sharesExactResponsesThroughAnAuthenticatedTlsRedisWithoutMemoryFallback(@TempDir Path temp) throws Exception {
-        var binary = System.getenv("CLEVER_TEST_REDIS_SERVER");
-        assumeTrue(binary != null && !binary.isBlank(), "Set CLEVER_TEST_REDIS_SERVER to a local Redis 7.2+ binary");
-        try (var redis = new RedisFixture(binary, temp);
-                var wrongHost = redis.cache("shared-environment", "127.0.0.1", RedisFixture.PASSWORD);
-                var wrongPassword = redis.cache("shared-environment", "localhost", "incorrect");
-                var provider = new Provider();
-                var transport = new ApacheLlmTransport(2, TIMEOUT);
-                var firstCache = redis.cache("shared-environment");
-                var secondCache = redis.cache("shared-environment");
-                var separateCache = redis.cache("separate-environment");
-                var redisReader = redis.client()) {
-            var config = new HikariConfig();
-            config.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
-            config.setUsername("sa");
-            try (var db = new HikariDataSource(config);
-                    var adapter = new OpenAiChatAdapter(transport, TIMEOUT, LIMIT, LIMIT)) {
-                new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
-                var identities = new JdbcIdentityStore(db);
-                identities.ensureBuiltInRoles();
-                var owner = identities.createUser("redis-fixture-owner", null, null, "hash", false, List.of());
-                var team = identities
-                        .createTeam("redis-fixture-team", "", owner.id(), List.of())
-                        .id();
-                var cipher =
-                        SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
-                var registry = new JdbcLlmRegistry(db, cipher);
-                var backend = registerProvider(registry, team, provider.endpoint(), "chat-wire");
-                var chat = registerModel(registry, backend, "chat", LlmRegistry.Capability.CHAT);
-                var vector = registerModel(registry, backend, "embedding", LlmRegistry.Capability.EMBEDDINGS);
-                String caller = token(registry, owner.id(), team, Set.of(chat.id(), vector.id()));
-                String other = token(registry, owner.id(), team, Set.of(chat.id(), vector.id()));
-                var auth = new AuthService(
-                        CleverConfig.fromSystem(),
-                        JWT,
-                        new JdbcApiTokenStore(db),
-                        identities,
-                        new SessionTokenService(new JdbcSessionTokenStore(db)));
-                var access = new LlmCallerAccess(auth, registry, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
-                assertThat(registry.chatPolicy(team, chat.id()).cacheBackend())
-                        .isEqualTo(LlmRegistry.CacheBackend.MEMORY);
-                var settings = new LlmSemanticChatCache.Settings(vector.id(), 0.98);
-                registry.replaceChatPolicy(
-                        team,
-                        chat.id(),
-                        new LlmRegistry.ChatPolicy(
-                                0, null, 60, null, null, settings, null, null, null, LlmRegistry.CacheBackend.REDIS));
-
-                try (var a = withCache(access, adapter, firstCache);
-                        var b = withCache(access, adapter, secondCache);
-                        var separate = withCache(access, adapter, separateCache);
-                        var disabled = withCache(access, adapter, null)) {
-                    String same = prompt("shared exact request");
-                    var first = a.post(CHAT, caller, same);
-                    assertThat(answer(first)).isEqualTo("answer-1");
-                    assertThat(first.headers().firstValue("x-clever-cache")).contains("miss");
-                    String key = redisReader
-                            .keys("clever:llm-exact:v1:shared-environment:*")
-                            .iterator()
-                            .next();
-                    var address = new LlmExactChatCache.Key(key.substring(key.lastIndexOf(':') + 1));
-                    assertThat(wrongHost.get(address, 65536)).isNull();
-                    assertThat(wrongPassword.get(address, 65536)).isNull();
-                    assertThat(key).matches("clever:llm-exact:v1:shared-environment:[0-9a-f]{64}");
-                    long ttl = redisReader.pttl(key);
-                    assertThat(ttl).isPositive().isLessThanOrEqualTo(60000);
-                    assertThat(redisReader.get(key)).doesNotContain("provider-1", "shared exact request", "Bearer ");
-
-                    var cross = b.post(CHAT, caller, same);
-                    assertThat(answer(cross)).isEqualTo("answer-1");
-                    assertThat(cross.headers().firstValue("x-clever-cache")).contains("hit");
-                    assertThat(json(cross).path("id").textValue())
-                            .isNotEqualTo(json(first).path("id").textValue());
-                    assertThat(redisReader.pttl(key)).isLessThanOrEqualTo(ttl);
-                    assertThat(provider.chatCalls.get()).isOne();
-
-                    assertThat(answer(b.post(CHAT, other, same))).isEqualTo("answer-2");
-                    assertThat(answer(separate.post(CHAT, caller, same))).isEqualTo("answer-3");
-                    var unavailable = disabled.post(CHAT, caller, same);
-                    assertThat(answer(unavailable)).isEqualTo("answer-4");
-                    assertThat(unavailable.headers().firstValue("x-clever-cache"))
-                            .isEmpty();
-                    assertThat(answer(disabled.post(CHAT, caller, same))).isEqualTo("answer-5");
-
-                    var noWrite = a.post(CHAT, caller, same, Map.of("Cache-Control", List.of("no-cache, no-store")));
-                    assertThat(answer(noWrite)).isEqualTo("answer-6");
-                    assertThat(noWrite.headers().firstValue("x-clever-cache")).contains("bypass");
-                    assertThat(answer(b.post(CHAT, caller, same))).isEqualTo("answer-1");
-                    var refresh = a.post(CHAT, caller, same, Map.of("Cache-Control", List.of("no-cache")));
-                    assertThat(answer(refresh)).isEqualTo("answer-7");
-                    assertThat(answer(b.post(CHAT, caller, same, Map.of("Cache-Control", List.of("no-store")))))
-                            .isEqualTo("answer-7");
-                    assertThat(provider.embeddingCalls.get()).isZero();
-
-                    redisReader.set(key, "x".repeat(256 * 1024 + 1));
-                    assertThat(answer(b.post(CHAT, caller, same))).isEqualTo("answer-8");
-                    redisReader.psetex(key, 1, "invalid after expiry");
-                    long deadline = System.nanoTime() + Duration.ofSeconds(1).toNanos();
-                    while (redisReader.pttl(key) >= 0 && deadline - System.nanoTime() > 0) Thread.sleep(5);
-                    assertThat(redisReader.pttl(key)).isEqualTo(-2);
-                    assertThat(answer(a.post(CHAT, caller, same))).isEqualTo("answer-9");
-
-                    registry.replaceChatPolicy(
-                            team,
-                            chat.id(),
-                            new LlmRegistry.ChatPolicy(
-                                    1,
-                                    null,
-                                    60,
-                                    null,
-                                    null,
-                                    settings,
-                                    null,
-                                    null,
-                                    null,
-                                    LlmRegistry.CacheBackend.REDIS));
-                    assertThat(answer(b.post(CHAT, caller, same))).isEqualTo("answer-10");
-                    registry.updateProvider(backend, true, "rotated-key");
-                    assertThat(answer(a.post(CHAT, caller, same))).isEqualTo("answer-11");
-
-                    // The same database policy cannot fall back to its old memory value during a Redis outage.
-                    redis.stop();
-                    var outage = a.post(CHAT, caller, same);
-                    assertThat(answer(outage)).isEqualTo("answer-12");
-                    assertThat(outage.headers().firstValue("x-clever-cache")).isEmpty();
-                    assertThat(answer(a.post(CHAT, caller, same))).isEqualTo("answer-13");
-                }
-            }
-        }
+    void sharesChatResponsesInJvmSuite() throws Exception {
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        config.setMaximumPoolSize(4);
+        sharedCache(StandardDatabaseDialect.H2, config);
     }
 
     @Test
     @Timeout(45)
-    void sharesSemanticEntriesAcrossInstancesWithinTheCurrentPartitionAndExpiry(@TempDir Path temp) throws Exception {
-        String binary = System.getenv("CLEVER_TEST_REDIS_VECTOR_SERVER");
-        String search = System.getenv("CLEVER_TEST_REDIS_SEARCH_MODULE");
-        assumeTrue(
-                binary != null && !binary.isBlank() && search != null && !search.isBlank(),
-                "Set paths to a disposable Redis 8 server and its Search module");
-        try (var redis = new RedisFixture(binary, temp, search);
-                var firstCache = redis.cache("vector-shared");
-                var secondCache = redis.cache("vector-shared");
-                var separateCache = redis.cache("vector-separate");
-                var redisReader = redis.client();
+    void postgres() throws Exception {
+        sharedCache(StandardDatabaseDialect.POSTGRESQL, "POSTGRES");
+    }
+
+    @Test
+    @Timeout(45)
+    void mysql() throws Exception {
+        sharedCache(StandardDatabaseDialect.MYSQL, "MYSQL");
+    }
+
+    private void sharedCache(StandardDatabaseDialect dialect, String name) throws Exception {
+        String prefix = "CLEVER_TEST_" + name + "_";
+        String url = System.getenv(prefix + "URL");
+        assumeTrue(url != null && !url.isBlank(), name + " test database not configured");
+        var config = new HikariConfig();
+        config.setJdbcUrl(url);
+        config.setUsername(System.getenv(prefix + "USER"));
+        config.setPassword(System.getenv(prefix + "PASSWORD"));
+        config.setMaximumPoolSize(4);
+        sharedCache(dialect, config);
+    }
+
+    private void sharedCache(StandardDatabaseDialect dialect, HikariConfig config) throws Exception {
+        try (var db = new HikariDataSource(config);
+                var firstCacheDb = new CacheDataSource(config);
+                var secondCacheDb = new CacheDataSource(config);
                 var provider = new Provider();
-                var transport = new ApacheLlmTransport(2, TIMEOUT)) {
-            var config = new HikariConfig();
-            config.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
-            config.setUsername("sa");
-            try (var db = new HikariDataSource(config);
-                    var adapter = new OpenAiChatAdapter(transport, TIMEOUT, LIMIT, LIMIT)) {
-                new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
-                var identities = new JdbcIdentityStore(db);
-                identities.ensureBuiltInRoles();
-                var owner = identities.createUser("vector-fixture-owner", null, null, "hash", false, List.of());
-                var team = identities
-                        .createTeam("vector-fixture-team", "", owner.id(), List.of())
-                        .id();
-                var cipher =
-                        SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
-                var registry = new JdbcLlmRegistry(db, cipher);
-                var backend = registerProvider(registry, team, provider.endpoint(), "chat-wire");
-                var vectorWire = registerProvider(registry, team, provider.endpoint(), "embed-wire");
-                var chat = registerModel(registry, backend, "chat", LlmRegistry.Capability.CHAT);
-                var vector = registerModel(registry, vectorWire, "embedding", LlmRegistry.Capability.EMBEDDINGS);
-                String caller = token(registry, owner.id(), team, Set.of(chat.id(), vector.id()));
-                String other = token(registry, owner.id(), team, Set.of(chat.id(), vector.id()));
-                var auth = new AuthService(
-                        CleverConfig.fromSystem(),
-                        JWT,
-                        new JdbcApiTokenStore(db),
-                        identities,
-                        new SessionTokenService(new JdbcSessionTokenStore(db)));
-                var access = new LlmCallerAccess(auth, registry, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+                var transport = new ApacheLlmTransport(2, TIMEOUT);
+                var adapter = new OpenAiChatAdapter(transport, TIMEOUT, LIMIT, LIMIT)) {
+            new JdbcSchemaMigrator(db, dialect).migrate();
+            if (dialect == StandardDatabaseDialect.H2) {
+                try (var c = db.getConnection();
+                        var statement = c.createStatement()) {
+                    statement.execute(
+                            """
+                            CREATE TABLE clever_llm_chat_cache (
+                              slot INTEGER PRIMARY KEY, digest VARCHAR(64), generation VARCHAR(36),
+                              expires_at BIGINT, reply BLOB, partition_digest VARCHAR(64), embedding BLOB)
+                            """);
+                }
+            }
+            var identities = new JdbcIdentityStore(db);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("cache-owner-" + id(), null, null, "hash", false, List.of());
+            var team = identities
+                    .createTeam("cache-team-" + id(), "", owner.id(), List.of())
+                    .id();
+            var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+            var registry = new JdbcLlmRegistry(db, cipher);
+            var backend = registerProvider(registry, team, provider.endpoint(), "chat-wire");
+            var vectorWire = registerProvider(registry, team, provider.endpoint(), "embed-wire");
+            var chat = registerModel(registry, backend, "chat", LlmRegistry.Capability.CHAT);
+            var vector = registerModel(registry, vectorWire, "embedding", LlmRegistry.Capability.EMBEDDINGS);
+            String caller = token(registry, owner.id(), team, Set.of(chat.id(), vector.id()));
+            String other = token(registry, owner.id(), team, Set.of(chat.id(), vector.id()));
+            var auth = new AuthService(
+                    CleverConfig.fromSystem(),
+                    JWT,
+                    new JdbcApiTokenStore(db),
+                    identities,
+                    new SessionTokenService(new JdbcSessionTokenStore(db)));
+            var targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+
+            var firstCache = dialect == StandardDatabaseDialect.H2
+                    ? new LlmJdbcChatCache(firstCacheDb, true)
+                    : sharedStore(firstCacheDb, dialect, cipher);
+            var secondCache = dialect == StandardDatabaseDialect.H2
+                    ? new LlmJdbcChatCache(secondCacheDb, true)
+                    : sharedStore(secondCacheDb, dialect, cipher);
+            try (var a = withCache(new LlmCallerAccess(auth, registry, targets), adapter, firstCache);
+                    var b = withCache(
+                            new LlmCallerAccess(auth, new JdbcLlmRegistry(db, cipher), targets),
+                            adapter,
+                            secondCache)) {
+                assertThat(registry.chatPolicy(team, chat.id()).cacheBackend())
+                        .isEqualTo(LlmRegistry.CacheBackend.AUTO);
+                String initial = prompt("first semantic request");
+                assertThat(answer(a.post(CHAT, caller, initial))).isEqualTo("answer-1");
+                assertThat(answer(b.post(CHAT, caller, initial))).isEqualTo("answer-2");
+                assertThat(firstCacheDb.requests.get() + secondCacheDb.requests.get())
+                        .isZero();
+                assertThat(provider.embeddingCalls.get()).isZero();
+
                 var settings = new LlmSemanticChatCache.Settings(vector.id(), 0.98);
                 registry.replaceChatPolicy(
                         team,
                         chat.id(),
-                        new LlmRegistry.ChatPolicy(
-                                0, null, 60, null, null, settings, null, null, null, LlmRegistry.CacheBackend.REDIS));
+                        new LlmRegistry.ChatPolicy(0, null, 60, null, null, settings, null, null, null));
+                var first = a.post(CHAT, caller, initial);
+                assertThat(answer(first)).isEqualTo("answer-3");
+                assertThat(first.headers().firstValue("x-clever-cache")).contains("miss");
 
-                try (var a = withCache(access, adapter, firstCache);
-                        var b = withCache(access, adapter, secondCache);
-                        var separate = withCache(access, adapter, separateCache)) {
-                    String initial = prompt("first semantic request");
-                    var first = a.post(CHAT, caller, initial);
-                    assertThat(answer(first)).isEqualTo("answer-1");
-                    assertThat(first.headers().firstValue("x-clever-cache")).contains("miss");
-                    var exactKeys = redisReader.keys("clever:llm-exact:v1:vector-shared:*");
-                    var docs = redisReader.keys("clever:llm-vector:v1:vector-shared:slot:*");
-                    assertThat(exactKeys).hasSize(1);
-                    assertThat(docs).hasSize(1);
-                    String exactKey = exactKeys.iterator().next();
-                    String vectorKey = docs.iterator().next();
-                    assertThat(redisReader.pexpireTime(vectorKey)).isEqualTo(redisReader.pexpireTime(exactKey));
+                var exact = b.post(CHAT, caller, initial);
+                assertThat(answer(exact)).isEqualTo("answer-3");
+                assertThat(exact.headers().firstValue("x-clever-cache")).contains("hit");
+                assertThat(provider.embeddingCalls.get()).isOne();
 
-                    var similar = b.post(CHAT, caller, prompt("same vector but different text"));
-                    assertThat(answer(similar)).isEqualTo("answer-1");
-                    assertThat(similar.headers().firstValue("x-clever-cache")).contains("semantic-hit");
-                    assertThat(provider.chatCalls.get()).isOne();
-                    assertThat(provider.embeddingCalls.get()).isEqualTo(2);
-                    var promoted = a.post(CHAT, caller, prompt("same vector but different text"));
-                    assertThat(answer(promoted)).isEqualTo("answer-1");
-                    assertThat(promoted.headers().firstValue("x-clever-cache")).contains("hit");
-                    assertThat(provider.embeddingCalls.get()).isEqualTo(2);
-                    var fills = redisReader.keys("clever:llm-exact:v1:vector-shared:*");
-                    assertThat(fills).hasSize(2);
-                    for (String fill : fills) {
-                        assertThat(redisReader.pexpireTime(fill)).isEqualTo(redisReader.pexpireTime(exactKey));
-                    }
+                var similar = b.post(CHAT, caller, prompt("same vector but different text"));
+                assertThat(answer(similar)).isEqualTo("answer-3");
+                assertThat(similar.headers().firstValue("x-clever-cache")).contains("semantic-hit");
+                assertThat(provider.chatCalls.get()).isEqualTo(3);
+                assertThat(provider.embeddingCalls.get()).isEqualTo(2);
+                assertThat(answer(b.post(CHAT, other, initial))).isEqualTo("answer-4");
 
-                    var anotherCaller = b.post(CHAT, other, prompt("same vector but different text"));
-                    assertThat(answer(anotherCaller)).isEqualTo("answer-2");
-                    assertThat(anotherCaller.headers().firstValue("x-clever-cache"))
-                            .contains("miss");
-                    var anotherDeployment = separate.post(CHAT, caller, prompt("same vector but different text"));
-                    assertThat(answer(anotherDeployment)).isEqualTo("answer-3");
-                    assertThat(anotherDeployment.headers().firstValue("x-clever-cache"))
-                            .contains("miss");
+                int before = secondCacheDb.requests.get();
+                var bypass = b.post(CHAT, caller, initial, Map.of("Cache-Control", List.of("no-cache, no-store")));
+                assertThat(answer(bypass)).isEqualTo("answer-5");
+                assertThat(bypass.headers().firstValue("x-clever-cache")).contains("bypass");
+                assertThat(secondCacheDb.requests.get()).isEqualTo(before);
 
-                    assertThat(redisReader.del(exactKey)).isOne();
-                    var evicted = b.post(CHAT, caller, prompt("exact reply evicted independently"));
-                    assertThat(answer(evicted)).isEqualTo("answer-4");
-                    assertThat(evicted.headers().firstValue("x-clever-cache")).contains("miss");
-                    var unrelated = a.post(CHAT, caller, prompt("unrelated topic"));
-                    assertThat(answer(unrelated)).isEqualTo("answer-5");
-                    assertThat(unrelated.headers().firstValue("x-clever-cache")).contains("miss");
+                registry.replaceChatPolicy(
+                        team,
+                        chat.id(),
+                        new LlmRegistry.ChatPolicy(1, null, 60, null, null, settings, null, null, null));
+                assertThat(answer(b.post(CHAT, caller, initial))).isEqualTo("answer-6");
+                registry.updateProvider(vectorWire, true, "rotated-embedding-key");
+                assertThat(answer(a.post(CHAT, caller, prompt("rotated embedding vector"))))
+                        .isEqualTo("answer-7");
 
-                    int before = provider.embeddingCalls.get();
-                    var bypass = b.post(
-                            CHAT,
-                            caller,
-                            prompt("skip both caches"),
-                            Map.of("Cache-Control", List.of("no-cache, no-store")));
-                    assertThat(answer(bypass)).isEqualTo("answer-6");
-                    assertThat(bypass.headers().firstValue("x-clever-cache")).contains("bypass");
-                    assertThat(provider.embeddingCalls.get()).isEqualTo(before);
-
-                    registry.replaceChatPolicy(
-                            team,
-                            chat.id(),
-                            new LlmRegistry.ChatPolicy(
-                                    1,
-                                    null,
-                                    60,
-                                    null,
-                                    null,
-                                    settings,
-                                    null,
-                                    null,
-                                    null,
-                                    LlmRegistry.CacheBackend.REDIS));
-                    var revised = a.post(CHAT, caller, prompt("revised policy vector"));
-                    assertThat(answer(revised)).isEqualTo("answer-7");
-                    registry.updateProvider(vectorWire, true, "rotated-embedding-key");
-                    var rotated = b.post(CHAT, caller, prompt("rotated embedding vector"));
-                    assertThat(answer(rotated)).isEqualTo("answer-8");
-                }
+                firstCacheDb.unavailable = true;
+                assertThat(answer(a.post(CHAT, caller, initial))).isEqualTo("answer-8");
             }
         }
     }
 
+    private static LlmJdbcChatCache sharedStore(
+            HikariDataSource db, StandardDatabaseDialect dialect, SecretCipher cipher) {
+        var stores = StoreRegistry.builder();
+        new LlmJdbcModule().register(stores, new JdbcStoreContext(db, dialect, cipher));
+        return (LlmJdbcChatCache) stores.build().require(LlmSharedChatCache.class);
+    }
+
     private static NettyHttp1TestServer withCache(
-            LlmCallerAccess access, OpenAiChatAdapter adapter, LlmRedisReplyStore redis) throws Exception {
+            LlmCallerAccess access, OpenAiChatAdapter adapter, LlmJdbcChatCache cache) throws Exception {
         var router = new Router();
-        new OpenAiApi(access, adapter, LIMIT, LIMIT, null, TelemetryTracer.disabled(), new LlmChatGuardrails(), redis)
+        new OpenAiApi(access, adapter, LIMIT, LIMIT, null, TelemetryTracer.disabled(), new LlmChatGuardrails(), cache)
                 .register(router);
         return new NettyHttp1TestServer(router);
     }
 
-    private static final class RedisFixture implements AutoCloseable {
-        private static final String USER = "clever-fixture";
-        private static final String PASSWORD = "test-only-redis-password";
-        private final Process server;
-        private final int port;
-        private final SslOptions tls;
+    private static final class CacheDataSource extends HikariDataSource {
+        private final AtomicInteger requests = new AtomicInteger();
+        private volatile boolean unavailable;
 
-        RedisFixture(String binary, Path temp) throws Exception {
-            this(binary, temp, null);
-        }
-
-        RedisFixture(String binary, Path temp, String search) throws Exception {
-            Path cert = temp.resolve("redis.crt");
-            Path key = temp.resolve("redis.key");
-            Path trust = temp.resolve("trust.p12");
-            Path acl = temp.resolve("redis.acl");
-            String vectorAccess = search == null
-                    ? ""
-                    : " ~clever:llm-vector:* +ft.create +ft.info +ft.search"
-                            + " +hset +pexpiretime +pexpireat +multi +exec +discard +watch +unwatch +del";
-            Files.writeString(
-                    acl,
-                    "user default off\nuser " + USER + " on >" + PASSWORD
-                            + " ~clever:llm-exact:* +get +getrange +set +ping +keys +pttl +psetex +client|setinfo"
-                            + vectorAccess + "\n");
-            run(
-                    temp,
-                    "openssl",
-                    "req",
-                    "-x509",
-                    "-newkey",
-                    "rsa:2048",
-                    "-nodes",
-                    "-days",
-                    "1",
-                    "-keyout",
-                    key.toString(),
-                    "-out",
-                    cert.toString(),
-                    "-subj",
-                    "/CN=localhost",
-                    "-addext",
-                    "subjectAltName=DNS:localhost");
-            run(
-                    temp,
-                    Path.of(System.getProperty("java.home"), "bin", "keytool").toString(),
-                    "-importcert",
-                    "-noprompt",
-                    "-alias",
-                    "fixture-redis",
-                    "-file",
-                    cert.toString(),
-                    "-keystore",
-                    trust.toString(),
-                    "-storetype",
-                    "PKCS12",
-                    "-storepass",
-                    PASSWORD);
-            tls = SslOptions.builder()
-                    .truststore(trust.toFile(), PASSWORD.toCharArray())
-                    .build();
-            try (var network = new ServerSocket(0, 1, java.net.InetAddress.ofLiteral("127.0.0.1"))) {
-                port = network.getLocalPort();
-            }
-            var command = new ArrayList<>(List.of(
-                    binary,
-                    "--port",
-                    "0",
-                    "--tls-port",
-                    Integer.toString(port),
-                    "--tls-cert-file",
-                    cert.toString(),
-                    "--tls-key-file",
-                    key.toString(),
-                    "--tls-ca-cert-file",
-                    cert.toString(),
-                    "--tls-auth-clients",
-                    "no",
-                    "--bind",
-                    "127.0.0.1",
-                    "--protected-mode",
-                    "yes",
-                    "--dir",
-                    temp.toString(),
-                    "--aclfile",
-                    acl.toString(),
-                    "--appendonly",
-                    "no",
-                    "--save",
-                    ""));
-            if (search != null) command.addAll(List.of("--loadmodule", search));
-            server = new ProcessBuilder(command)
-                    .redirectErrorStream(true)
-                    .redirectOutput(temp.resolve("redis.log").toFile())
-                    .start();
-            try (var probe = client()) {
-                long deadline = System.nanoTime() + TIMEOUT.toNanos();
-                while (server.isAlive() && deadline - System.nanoTime() > 0) {
-                    try {
-                        if ("PONG".equals(probe.ping())) return;
-                    } catch (JedisException starting) {
-                        Thread.sleep(25);
-                    }
-                }
-                throw new IOException("Disposable Redis did not start");
-            } catch (Exception failure) {
-                stop();
-                throw failure;
-            }
-        }
-
-        private static void run(Path temp, String... command) throws Exception {
-            var process = new ProcessBuilder(command)
-                    .redirectErrorStream(true)
-                    .redirectOutput(ProcessBuilder.Redirect.appendTo(
-                            temp.resolve("fixture-tools.log").toFile()))
-                    .start();
-            try {
-                if (!process.waitFor(8, TimeUnit.SECONDS) || process.exitValue() != 0)
-                    throw new IOException("Redis TLS fixture setup failed");
-            } finally {
-                if (process.isAlive()) process.destroyForcibly();
-            }
-        }
-
-        LlmRedisReplyStore cache(String namespace) {
-            return cache(namespace, "localhost", PASSWORD);
-        }
-
-        LlmRedisReplyStore cache(String namespace, String host, String password) {
-            return LlmRedisReplyStore.open("rediss://" + host + ":" + port, namespace, USER, password, tls);
-        }
-
-        RedisClient client() {
-            var pool = new GenericObjectPoolConfig<Connection>();
-            pool.setJmxEnabled(false);
-            pool.setEvictionPolicy(new DefaultEvictionPolicy<>());
-            return RedisClient.builder()
-                    .poolConfig(pool)
-                    .hostAndPort("localhost", port)
-                    .clientConfig(DefaultJedisClientConfig.builder()
-                            .serverDefaultProtocol()
-                            .sslOptions(tls)
-                            .connectionTimeoutMillis(200)
-                            .socketTimeoutMillis(200)
-                            .user(USER)
-                            .password(PASSWORD)
-                            .build())
-                    .build();
-        }
-
-        void stop() throws Exception {
-            if (!server.isAlive()) return;
-            server.destroy();
-            if (!server.waitFor(3, TimeUnit.SECONDS)) {
-                server.destroyForcibly();
-                if (!server.waitFor(3, TimeUnit.SECONDS)) throw new IOException("Disposable Redis did not stop");
-            }
+        CacheDataSource(HikariConfig config) {
+            super(config);
         }
 
         @Override
-        public void close() throws Exception {
-            stop();
+        public Connection getConnection() throws SQLException {
+            requests.incrementAndGet();
+            if (unavailable) throw new SQLException("Test cache storage unavailable");
+            return super.getConnection();
         }
     }
 

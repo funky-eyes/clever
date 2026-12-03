@@ -1,0 +1,196 @@
+package icu.funkye.clever.llm;
+
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.routing.GatewayResponse;
+import org.junit.jupiter.api.Test;
+
+import javax.sql.DataSource;
+import java.lang.reflect.Proxy;
+import java.sql.SQLException;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class LlmJdbcChatCacheTest {
+    private static final LlmExactChatCache.Key FIRST = new LlmExactChatCache.Key("111" + "a".repeat(61));
+    private static final LlmExactChatCache.Key SECOND = new LlmExactChatCache.Key("222" + "b".repeat(61));
+
+    @Test
+    void sharesExactAndSemanticEntriesAndRejectsChangedGenerations() throws Exception {
+        try (var db = database()) {
+            try (var c = db.getConnection();
+                    var s = c.createStatement()) {
+                s.execute("CREATE TABLE clever_llm_chat_cache (slot INTEGER PRIMARY KEY, digest VARCHAR(64),"
+                        + " generation VARCHAR(36), expires_at BIGINT, reply BLOB, partition_digest VARCHAR(64),"
+                        + " embedding BLOB)");
+            }
+            var left = new LlmJdbcChatCache(db, true);
+            var right = new LlmJdbcChatCache(db, true);
+            var query = new LlmSemanticChatCache.Query(
+                    new LlmSemanticChatCache.Namespace(
+                            FIRST, "model", 1, "provider", 1, "openai", "https://example.test", "embed"),
+                    "hello");
+            var vector = LlmSemanticChatCache.vector(GatewayResponse.json(
+                    200,
+                    "{\"object\":\"list\",\"data\":[{\"object\":\"embedding\",\"index\":0,\"embedding\":[1,0]}]}"));
+            var semantic = new LlmSemanticProbe.Result(query, vector);
+            assertThat(left.put(FIRST, "reply".getBytes(), 60, semantic)).isTrue();
+            var exact = right.read(FIRST, 256);
+            assertThat(exact.value()).isEqualTo("reply".getBytes());
+            assertThat(right.read(FIRST, 2)).isNull();
+            var match = right.find(query, vector, 0.99);
+            assertThat(match.key()).isEqualTo(FIRST);
+            var matched = right.read(match, 256);
+            right.promote(match, SECOND, matched);
+            assertThat(left.put(FIRST, "new".getBytes(), 60, null)).isTrue();
+            assertThat(right.read(match, 256)).isNull();
+            assertThat(right.find(query, vector, 0.99)).isNull();
+            left.purgeExpired();
+        }
+    }
+
+    @Test
+    void storageFailureIsAMiss() throws Exception {
+        var db = database();
+        db.close();
+        var cache = new LlmJdbcChatCache(db, true);
+        assertThat(cache.read(FIRST, 256)).isNull();
+        assertThat(cache.put(FIRST, "reply".getBytes(), 60, null)).isFalse();
+        assertThat(org.assertj.core.api.Assertions.catchThrowable(cache::purgeExpired))
+                .isInstanceOf(SQLException.class);
+        var postgres = new LlmJdbcChatCache(db, false);
+        var query = new LlmSemanticChatCache.Query(
+                new LlmSemanticChatCache.Namespace(
+                        FIRST, "model", 1, "provider", 1, "openai", "https://example.test", "embed"),
+                "hello");
+        var vector = LlmSemanticChatCache.vector(GatewayResponse.json(
+                200, "{\"object\":\"list\",\"data\":[{\"object\":\"embedding\",\"index\":0,\"embedding\":[1,0]}]}"));
+        assertThat(postgres.read(FIRST, 256)).isNull();
+        assertThat(postgres.put(FIRST, "reply".getBytes(), 60, new LlmSemanticProbe.Result(query, vector)))
+                .isFalse();
+        assertThat(postgres.find(query, vector, 0.99)).isNull();
+        var match = new LlmJdbcChatCache.Match(FIRST, "generation");
+        assertThat(postgres.read(match, 256)).isNull();
+        postgres.promote(match, SECOND, new LlmJdbcChatCache.Snapshot("reply".getBytes(), "generation", 100));
+    }
+
+    @Test
+    void expiredRowsAreNeverServedAndPurgingKeepsLiveEntries() throws Exception {
+        try (var db = database()) {
+            try (var c = db.getConnection();
+                    var s = c.createStatement()) {
+                s.execute("CREATE TABLE clever_llm_chat_cache (slot INTEGER PRIMARY KEY, digest VARCHAR(64),"
+                        + " generation VARCHAR(36), expires_at BIGINT, reply BLOB, partition_digest VARCHAR(64),"
+                        + " embedding BLOB)");
+            }
+            var cache = new LlmJdbcChatCache(db, true);
+            assertThat(cache.put(FIRST, "old".getBytes(), 60, null)).isTrue();
+            assertThat(cache.put(SECOND, "live".getBytes(), 60, null)).isTrue();
+            try (var c = db.getConnection();
+                    var s = c.prepareStatement("UPDATE clever_llm_chat_cache SET expires_at=0 WHERE digest=?")) {
+                s.setString(1, FIRST.digest());
+                assertThat(s.executeUpdate()).isEqualTo(1);
+            }
+            assertThat(cache.read(FIRST, 256)).isNull();
+            cache.purgeExpired();
+            assertThat(cache.read(SECOND, 256).value()).isEqualTo("live".getBytes());
+            try (var c = db.getConnection();
+                    var s = c.createStatement();
+                    var rows = s.executeQuery("SELECT COUNT(*) FROM clever_llm_chat_cache")) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getInt(1)).isEqualTo(1);
+            }
+        }
+    }
+
+    @Test
+    void stalledDriverIsBoundedAndPermitsRemainHeldUntilDriverActuallyReturns() throws Exception {
+        var release = new CountDownLatch(1);
+        var finished = new CountDownLatch(4);
+        var attempts = new AtomicInteger();
+        DataSource stalled = (DataSource) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {DataSource.class}, (proxy, method, args) -> {
+                    if (!method.getName().equals("getConnection")) throw new UnsupportedOperationException();
+                    attempts.incrementAndGet();
+                    try {
+                        for (; ; ) {
+                            try {
+                                release.await();
+                                break;
+                            } catch (InterruptedException ignored) {
+                                // Simulate a JDBC driver that cannot cancel its pending connection request.
+                            }
+                        }
+                        throw new SQLException("connection unavailable");
+                    } finally {
+                        finished.countDown();
+                    }
+                });
+        var cache = new LlmJdbcChatCache(stalled, true);
+        try {
+            for (int i = 0; i < 4; i++) assertThat(cache.read(FIRST, 256)).isNull();
+            assertThat(attempts).hasValue(4);
+            assertThat(cache.read(FIRST, 256)).isNull();
+            assertThat(attempts).hasValue(4);
+        } finally {
+            release.countDown();
+            assertThat(finished.await(5, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    @Test
+    void interruptedCacheReadReturnsMissAndPreservesInterrupt() throws Exception {
+        var entered = new CountDownLatch(1);
+        var released = new CountDownLatch(1);
+        var finished = new CountDownLatch(1);
+        DataSource stalled = (DataSource) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {DataSource.class}, (proxy, method, args) -> {
+                    if (!method.getName().equals("getConnection")) throw new UnsupportedOperationException();
+                    entered.countDown();
+                    try {
+                        for (; ; ) {
+                            try {
+                                released.await();
+                                break;
+                            } catch (InterruptedException ignored) {
+                                // The mock driver deliberately ignores cancellation.
+                            }
+                        }
+                        throw new SQLException("connection unavailable");
+                    } finally {
+                        finished.countDown();
+                    }
+                });
+        var cache = new LlmJdbcChatCache(stalled, false);
+        var result = new AtomicReference<LlmJdbcChatCache.Snapshot>();
+        var interrupted = new AtomicBoolean();
+        var reader = Thread.startVirtualThread(() -> {
+            result.set(cache.read(FIRST, 256));
+            interrupted.set(Thread.currentThread().isInterrupted());
+        });
+        try {
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+            reader.interrupt();
+            reader.join(5_000);
+            assertThat(reader.isAlive()).isFalse();
+            assertThat(result.get()).isNull();
+            assertThat(interrupted).isTrue();
+        } finally {
+            released.countDown();
+            assertThat(finished.await(5, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    private static HikariDataSource database() {
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        return new HikariDataSource(config);
+    }
+}

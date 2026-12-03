@@ -25,9 +25,9 @@ final class LlmSemanticProbe {
     record Result(LlmSemanticChatCache.Query query, LlmSemanticChatCache.Vector vector) {}
 
     /** An offered probe reserves request attempt ordinal one even if it fails before admission. */
-    record Attempt(Result result, LlmExactChatCache.Key sharedMatch, long remainingNanos, long requestDeadline) {}
+    record Attempt(Result result, LlmJdbcChatCache.Match sharedMatch, long remainingNanos, long requestDeadline) {}
 
-    private record Lookup(Result result, LlmExactChatCache.Key sharedMatch, boolean embeddingOffered) {}
+    private record Lookup(Result result, LlmJdbcChatCache.Match sharedMatch, boolean embeddingOffered) {}
 
     /** A non-null wrapper reserves ordinal one, even if the work was denied or timed out. */
     record BatchAttempt<T>(T result) {}
@@ -52,7 +52,7 @@ final class LlmSemanticProbe {
             RequestAbortSignal abort,
             long deadline,
             LlmCallerStore.Recheck guardRevision,
-            LlmRedisSemanticCache shared,
+            LlmJdbcChatCache shared,
             boolean cacheRead)
             throws InterruptedException {
         if (policy.semanticCache() == null || LlmSemanticChatCache.eligibleText(body) == null || abort.isAborted())
@@ -63,7 +63,6 @@ final class LlmSemanticProbe {
         long probeDeadline = now + budget;
         var task = start(
                 () -> {
-                    if (shared != null && !shared.available()) return new Lookup(null, null, false);
                     if (probeDeadline - System.nanoTime() <= 0 || abort.isAborted())
                         return new Lookup(null, null, false);
                     var result =
@@ -72,8 +71,7 @@ final class LlmSemanticProbe {
                             ? shared.find(
                                     result.query(),
                                     result.vector(),
-                                    policy.semanticCache().threshold(),
-                                    probeDeadline)
+                                    policy.semanticCache().threshold())
                             : null;
                     return new Lookup(result, match, true);
                 },
