@@ -59,6 +59,7 @@ import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRealtime;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmRequestExplanationCleanup;
+import icu.funkye.clever.llm.LlmSharedChatCache;
 import icu.funkye.clever.llm.LlmUsageStore;
 import icu.funkye.clever.llm.LlmUsageWriteQueue;
 import icu.funkye.clever.llm.OpenAiApi;
@@ -535,7 +536,9 @@ final class ApplicationRoutes {
                 var datadog = LlmDatadogUsageExporter.fromSystem(client, jdbcUsage);
                 if (datadog != null) lifecycle.own(ApplicationLifecycle.Resource.LLM_DATADOG_USAGE, datadog);
             }
-            var sharedChatCache = stores.find(LlmJdbcChatCache.class).orElse(null);
+            var sharedChatCache = stores.find(LlmSharedChatCache.class)
+                    .map(LlmJdbcChatCache.class::cast)
+                    .orElse(null);
             explanationCleanup = lifecycle.own(
                     ApplicationLifecycle.Resource.LLM_EXPLANATION_CLEANUP,
                     new LlmRequestExplanationCleanup(usage, sharedChatCache));
