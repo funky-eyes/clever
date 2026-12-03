@@ -1252,14 +1252,88 @@ class GatewayOAuthTokenProviderTest {
                 new GatewayOAuthToken(
                         "g1", "user-1", "same-token", "refresh", "Bearer", now + 300, List.of(), now, now));
         store.saveToken(token);
-        var provider = provider(1024 * 1024, 0, store);
+        var attempts = new AtomicInteger();
+        var provider = provider(1024 * 1024, 0, blankRevisionStore(store, attempts));
         var principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
         var rejected = new GatewayOAuthTokenProvider.ResolvedAccessToken("same-token", null, null, null, token);
+        provider.discardRejectedUserToken(gateway, principal, rejected);
         assertThatThrownBy(() -> provider.resolveUserAfterUnauthorized(gateway, principal, rejected, null))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("revision is unavailable");
         assertThat(store.findToken("g1", "user-1")).isPresent();
+        assertThat(attempts).hasValue(0);
         assertThat(store.refreshLeaseAttempts).hasValue(0);
+    }
+
+    @Test
+    void blankRevisionCannotDeleteIssuerMismatchInCustomStore() throws Exception {
+        ObjectNode oauth = JSON.createObjectNode()
+                .put("grant_type", "authorization_code")
+                .put("issuer", "https://issuer-a.example");
+        var gateway = gateway("https://resource.example/mcp", oauth);
+        var store = new InMemoryOAuthStore();
+        long now = Instant.now().getEpochSecond();
+        store.saveToken(bound(
+                gateway,
+                new GatewayOAuthToken(
+                        "g1",
+                        "user-1",
+                        "https://issuer-b.example",
+                        "same-token",
+                        "refresh",
+                        "Bearer",
+                        now + 300,
+                        List.of(),
+                        now,
+                        now)));
+        var attempts = new AtomicInteger();
+        var provider = provider(1024 * 1024, 0, blankRevisionStore(store, attempts));
+        var principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        assertThatThrownBy(() -> provider.accessToken(gateway, principal))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("authorization is required");
+        assertThat(attempts).hasValue(0);
+        assertThat(store.findToken("g1", "user-1")).isPresent();
+    }
+
+    @Test
+    void blankRevisionCannotDeleteChallengeCredentialInCustomStore() throws Exception {
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        int port = server.getAddress().getPort();
+        String root = "http://localhost:" + port;
+        String resource = root + "/mcp";
+        String metadata = root + "/resource-metadata";
+        server.createContext(
+                "/resource-metadata",
+                exchange -> json(
+                        exchange,
+                        200,
+                        "{\"resource\":\"" + resource + "\",\"authorization_servers\":[\"" + root + "/new-as\"]}"));
+        server.start();
+        GatewayRecord gateway = gateway(resource, authorizationCodeConfig(port));
+        InMemoryOAuthStore store = new InMemoryOAuthStore();
+        long now = Instant.now().getEpochSecond();
+        store.saveToken(bound(
+                gateway,
+                new GatewayOAuthToken(
+                        "g1", "user-1", "same-token", "refresh", "Bearer", now + 300, List.of(), now, now)));
+        var attempts = new AtomicInteger();
+        var provider = provider(1024 * 1024, 0, blankRevisionStore(store, attempts));
+        var principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        HttpHeaders headers = HttpHeaders.of(
+                Map.of(
+                        "WWW-Authenticate",
+                        List.of("Bearer error=\"invalid_token\", resource_metadata=\"" + metadata + "\"")),
+                (a, b) -> true);
+        try (var credential = provider.resolveAccessToken(gateway, principal, null, null)) {
+            assertThat(credential.userToken().storageRevision()).isNull();
+            assertThatThrownBy(
+                            () -> provider.handleUnauthorizedChallenge(gateway, principal, headers, credential, null))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("authorization is required");
+        }
+        assertThat(attempts).hasValue(0);
+        assertThat(store.findToken("g1", "user-1")).isPresent();
     }
 
     @Test
@@ -2622,6 +2696,42 @@ class GatewayOAuthTokenProviderTest {
                 0,
                 0,
                 0);
+    }
+
+    static GatewayOAuthStore blankRevisionStore(InMemoryOAuthStore delegate, AtomicInteger attemptedDeletes) {
+        return (GatewayOAuthStore) java.lang.reflect.Proxy.newProxyInstance(
+                GatewayOAuthStore.class.getClassLoader(),
+                new Class<?>[] {GatewayOAuthStore.class},
+                (proxy, method, args) -> {
+                    if (method.getName().equals("deleteTokenIfCurrent")) {
+                        attemptedDeletes.incrementAndGet();
+                        GatewayOAuthToken token = (GatewayOAuthToken) args[0];
+                        return delegate.deleteToken(token.gatewayId(), token.userId());
+                    }
+                    try {
+                        Object result = method.invoke(delegate, args);
+                        if (method.getName().equals("findToken")) {
+                            @SuppressWarnings("unchecked")
+                            var token = (java.util.Optional<GatewayOAuthToken>) result;
+                            return token.map(t -> new GatewayOAuthToken(
+                                    t.gatewayId(),
+                                    t.userId(),
+                                    t.issuer(),
+                                    t.accessToken(),
+                                    t.refreshToken(),
+                                    t.tokenType(),
+                                    t.expiresAt(),
+                                    t.scopes(),
+                                    t.createdAt(),
+                                    t.updatedAt(),
+                                    t.endpointBinding(),
+                                    " \t"));
+                        }
+                        return result;
+                    } catch (java.lang.reflect.InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
     }
 
     static final class InMemoryOAuthStore implements GatewayOAuthStore {

@@ -291,9 +291,7 @@ public final class GatewayOAuthTokenProvider {
             ResolvedAccessToken rejected,
             McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
             throws Exception {
-        if (rejected == null
-                || rejected.userToken() == null
-                || rejected.userToken().storageRevision() == null) {
+        if (rejected == null || !hasStorageRevision(rejected.userToken())) {
             throw new McpServiceException(
                     -32001, "OAuth credential revision is unavailable; reauthorization is required");
         }
@@ -307,12 +305,10 @@ public final class GatewayOAuthTokenProvider {
 
     void discardRejectedUserToken(GatewayRecord gateway, Principal principal, ResolvedAccessToken rejected)
             throws Exception {
-        if (principal == null
-                || principal.subject() == null
-                || rejected == null
-                || rejected.userToken() == null
-                || rejected.userToken().storageRevision() == null) return;
+        if (principal == null || principal.subject() == null || rejected == null || rejected.userToken() == null)
+            return;
         invalidateUserToken(gateway.id(), principal.subject());
+        if (!hasStorageRevision(rejected.userToken())) return;
         try {
             OAuthBackgroundWork.call(() -> store.deleteTokenIfCurrent(rejected.userToken()));
         } finally {
@@ -640,7 +636,7 @@ public final class GatewayOAuthTokenProvider {
             throw authorizationRequired(gateway);
         }
         invalidateUserToken(gateway.id(), principal.subject());
-        if (store != null && rejectedRevision != null && rejectedRevision.storageRevision() != null) {
+        if (store != null && hasStorageRevision(rejectedRevision)) {
             // Only a revision captured before dispatch can distinguish a successor that reused the same token.
             try {
                 OAuthBackgroundWork.call(() -> store.deleteTokenIfCurrent(rejectedRevision));
@@ -1110,8 +1106,8 @@ public final class GatewayOAuthTokenProvider {
                 userTokenCache.refreshNonBlocking(gateway.id(), userId);
                 throw authorizationRequired(gateway);
             }
-            if (current.storageRevision() == null) throw authorizationRequired(gateway);
             invalidateUserToken(gateway.id(), userId);
+            if (!hasStorageRevision(current)) throw authorizationRequired(gateway);
             // Fence the invalidation to the exact stale credential we inspected. A concurrent authorization
             // callback may publish a correctly issuer-bound successor between this read and deletion.
             if (OAuthBackgroundWork.call(() -> store.deleteTokenIfCurrent(current))) {
@@ -1564,16 +1560,19 @@ public final class GatewayOAuthTokenProvider {
     private static boolean isRejectedRevision(GatewayOAuthToken rejected, GatewayOAuthToken current) {
         if (rejected == null || !rejected.accessToken().equals(current.accessToken())) return false;
         // Stores without revision support must conservatively treat an equal token as rejected.
-        return rejected.storageRevision() == null
-                || current.storageRevision() == null
+        return !hasStorageRevision(rejected)
+                || !hasStorageRevision(current)
                 || rejected.storageRevision().equals(current.storageRevision());
     }
 
     private static boolean revisionChanged(GatewayOAuthToken rejected, GatewayOAuthToken current) {
-        return rejected != null
-                && rejected.storageRevision() != null
-                && current.storageRevision() != null
+        return hasStorageRevision(rejected)
+                && hasStorageRevision(current)
                 && !rejected.storageRevision().equals(current.storageRevision());
+    }
+
+    private static boolean hasStorageRevision(GatewayOAuthToken token) {
+        return token != null && token.storageRevision() != null;
     }
 
     private GatewayOAuthToken usableCurrentToken(GatewayRecord gateway, String userId, String expectedIssuer)

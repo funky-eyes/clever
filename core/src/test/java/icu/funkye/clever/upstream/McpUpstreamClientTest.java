@@ -282,15 +282,28 @@ class McpUpstreamClientTest {
 
     @Test
     void delayed401RetriesSameTokenSuccessorWithoutRefreshingOrDeletingIt() throws Exception {
+        exerciseSameTokenSuccessorAfter401(false);
+    }
+
+    @Test
+    void blankRevisionStoreDoesNotReplayOrDeleteSameTokenSuccessorAfter401() throws Exception {
+        exerciseSameTokenSuccessorAfter401(true);
+    }
+
+    private void exerciseSameTokenSuccessorAfter401(boolean blankRevision) throws Exception {
         var calls = new AtomicInteger();
-        var store = new GatewayOAuthTokenProviderTest.InMemoryOAuthStore();
+        var backingStore = new GatewayOAuthTokenProviderTest.InMemoryOAuthStore();
+        var deleteCalls = new AtomicInteger();
+        var store = blankRevision
+                ? GatewayOAuthTokenProviderTest.blankRevisionStore(backingStore, deleteCalls)
+                : backingStore;
         var successor = new AtomicReference<GatewayOAuthToken>();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/mcp", exchange -> {
             try (exchange) {
                 var request = JSON.readTree(exchange.getRequestBody().readAllBytes());
                 if (calls.incrementAndGet() == 1) {
-                    store.saveToken(successor.get());
+                    backingStore.saveToken(successor.get());
                     exchange.sendResponseHeaders(401, -1);
                     return;
                 }
@@ -330,7 +343,7 @@ class McpUpstreamClientTest {
                     0,
                     0);
             long now = Instant.now().getEpochSecond();
-            store.saveToken(GatewayOAuthTokenProviderTest.bound(
+            backingStore.saveToken(GatewayOAuthTokenProviderTest.bound(
                     gateway,
                     new GatewayOAuthToken(
                             "g1", "user-1", "same", "old-refresh", "Bearer", now + 3600, List.of(), now, now)));
@@ -364,13 +377,28 @@ class McpUpstreamClientTest {
                     null)) {
                 var user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
                 var inbound = new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null).withPrincipal(user);
-                assertThat(client.invoke(
-                                        gateway, "tools/call", "echo", JSON.createObjectNode(), inbound, null, () -> {})
-                                .path("resultType")
-                                .asText())
-                        .isEqualTo("complete");
-                assertThat(calls).hasValue(2);
-                assertThat(store.findToken("g1", "user-1"))
+                if (blankRevision) {
+                    assertThatThrownBy(() -> client.invoke(
+                                    gateway, "tools/call", "echo", JSON.createObjectNode(), inbound, null, () -> {}))
+                            .isInstanceOf(McpServiceException.class)
+                            .hasMessageContaining("second Tool attempt not dispatched");
+                    assertThat(calls).hasValue(1);
+                    assertThat(deleteCalls).hasValue(0);
+                } else {
+                    assertThat(client.invoke(
+                                            gateway,
+                                            "tools/call",
+                                            "echo",
+                                            JSON.createObjectNode(),
+                                            inbound,
+                                            null,
+                                            () -> {})
+                                    .path("resultType")
+                                    .asText())
+                            .isEqualTo("complete");
+                    assertThat(calls).hasValue(2);
+                }
+                assertThat(backingStore.findToken("g1", "user-1"))
                         .get()
                         .extracting(GatewayOAuthToken::refreshToken)
                         .isEqualTo("new-refresh");
