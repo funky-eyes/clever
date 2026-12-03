@@ -336,8 +336,11 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
         var upstreamCalls = new AtomicInteger();
         var refreshCalls = new AtomicInteger();
         var invalidGrant = new java.util.concurrent.atomic.AtomicBoolean();
+        var raceRefresh = new java.util.concurrent.atomic.AtomicBoolean();
         var tokenEntered = new CountDownLatch(1);
         var allowInvalidGrant = new CountDownLatch(1);
+        var raceEntered = new CountDownLatch(1);
+        var allowRace = new CountDownLatch(1);
         var serverExecutor = Executors.newVirtualThreadPerTaskExecutor();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.setExecutor(serverExecutor);
@@ -358,6 +361,15 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
         server.createContext("/token", exchange -> {
             try (exchange) {
                 refreshCalls.incrementAndGet();
+                if (raceRefresh.get()) {
+                    raceEntered.countDown();
+                    try {
+                        if (!allowRace.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("timeout");
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new java.io.IOException(interrupted);
+                    }
+                }
                 if (invalidGrant.get()) {
                     tokenEntered.countDown();
                     try {
@@ -518,6 +530,93 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
                 }
                 assertThat(refreshCalls).hasValue(1);
             }
+            long raceNow = Instant.now().getEpochSecond();
+            writer.saveToken(GatewayOAuthTokenProviderTest.bound(
+                    gateway,
+                    new GatewayOAuthToken(
+                            gatewayId,
+                            userId,
+                            "same-race-token",
+                            "old-refresh",
+                            "Bearer",
+                            raceNow + 30,
+                            List.of(),
+                            raceNow,
+                            raceNow)));
+            var publicationAttempted = new CountDownLatch(1);
+            var publicationResult = new java.util.concurrent.atomic.AtomicReference<Boolean>();
+            var raceStore = (icu.funkye.clever.oauth.GatewayOAuthStore) java.lang.reflect.Proxy.newProxyInstance(
+                    GatewayOAuthCredentialCacheCrossDatabaseTest.class.getClassLoader(),
+                    new Class<?>[] {icu.funkye.clever.oauth.GatewayOAuthStore.class},
+                    (proxy, method, args) -> {
+                        try {
+                            Object result = method.invoke(reader, args);
+                            if (method.getName().equals("saveRefreshedToken")) {
+                                publicationResult.set((Boolean) result);
+                                publicationAttempted.countDown();
+                            }
+                            return result;
+                        } catch (java.lang.reflect.InvocationTargetException failure) {
+                            throw failure.getCause();
+                        }
+                    });
+            raceRefresh.set(true);
+            var raceProvider = new GatewayOAuthTokenProvider(
+                    ApacheHttpTestClients.bounded(),
+                    Duration.ofSeconds(5),
+                    64 * 1024,
+                    0,
+                    policy,
+                    raceStore,
+                    Duration.ofSeconds(300),
+                    Duration.ofSeconds(60));
+            long raceDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            GatewayOAuthTokenProvider.ResolvedAccessToken stale;
+            while (true) {
+                try {
+                    stale = raceProvider.resolveDataPlaneAccessToken(gateway, principal, null, () -> {});
+                    break;
+                } catch (icu.funkye.clever.mcp.McpServiceException pending) {
+                    assertThat(System.nanoTime()).isLessThan(raceDeadline);
+                    Thread.sleep(10);
+                }
+            }
+            var staleLease = stale;
+            try (staleLease) {
+                assertThat(raceEntered.await(5, TimeUnit.SECONDS)).isTrue();
+                writer.saveToken(GatewayOAuthTokenProviderTest.bound(
+                        gateway,
+                        new GatewayOAuthToken(
+                                gatewayId,
+                                userId,
+                                "same-race-token",
+                                "successor-refresh",
+                                "Bearer",
+                                raceNow + 3600,
+                                List.of(),
+                                raceNow,
+                                raceNow)));
+                String successorRevision =
+                        reader.findToken(gatewayId, userId).orElseThrow().storageRevision();
+                allowRace.countDown();
+                assertThat(publicationAttempted.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(publicationResult.get()).isFalse();
+                raceDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (true) {
+                    try {
+                        staleLease.check();
+                    } catch (icu.funkye.clever.mcp.McpServiceException fenced) {
+                        break;
+                    }
+                    assertThat(System.nanoTime()).isLessThan(raceDeadline);
+                    Thread.sleep(10);
+                }
+                var survivor = reader.findToken(gatewayId, userId).orElseThrow();
+                assertThat(survivor.accessToken()).isEqualTo("same-race-token");
+                assertThat(survivor.refreshToken()).isEqualTo("successor-refresh");
+                assertThat(survivor.storageRevision()).isEqualTo(successorRevision);
+            }
+            raceRefresh.set(false);
             long expiredAt = Instant.now().getEpochSecond() - 1;
             writer.saveToken(GatewayOAuthTokenProviderTest.bound(
                     gateway,
@@ -669,6 +768,10 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
                     allowInvalidGrant.countDown();
                     assertThat(deleteAttempted.await(5, TimeUnit.SECONDS)).isTrue();
                     assertThatThrownBy(heldToken::check).isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class);
+                    assertThatThrownBy(() -> deniedProvider.accessToken(gateway, principal))
+                            .isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class);
+                    assertThatThrownBy(() -> deniedProvider.readStoredAuthorizationCodeToken(gateway, principal))
+                            .isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class);
                     assertThatThrownBy(() -> client.invoke(
                                     gateway,
                                     "tools/call",
@@ -714,6 +817,7 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
             }
         } finally {
             allowInvalidGrant.countDown();
+            allowRace.countDown();
             server.stop(0);
             serverExecutor.close();
             writer.saveToken(original);

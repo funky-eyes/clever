@@ -24,6 +24,8 @@ public record GatewayOAuthToken(
         if (accessToken == null || accessToken.isBlank()) throw new IllegalArgumentException("accessToken is required");
         tokenType = tokenType == null || tokenType.isBlank() ? "Bearer" : tokenType.trim();
         scopes = List.copyOf(scopes == null ? List.of() : scopes);
+        // A blank revision cannot fence two authorizations, regardless of the store implementation.
+        storageRevision = storageRevision == null || storageRevision.isBlank() ? null : storageRevision;
     }
 
     @Override

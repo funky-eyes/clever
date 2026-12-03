@@ -1855,6 +1855,8 @@ class GatewayOAuthTokenProviderTest {
                         now,
                         now));
         durable.saveToken(stale);
+        String staleRevision = durable.findToken("g1", "user-1").orElseThrow().storageRevision();
+        assertThat(staleRevision).isNotBlank();
         var entered = new java.util.concurrent.CountDownLatch(1);
         var release = new java.util.concurrent.CountDownLatch(1);
         var reads = new AtomicInteger();
@@ -1903,7 +1905,13 @@ class GatewayOAuthTokenProviderTest {
                 }
             }
             assertThat(deletes).hasValue(0);
-            assertThat(durable.findToken("g1", "user-1")).contains(successor);
+            GatewayOAuthToken persisted = durable.findToken("g1", "user-1").orElseThrow();
+            assertThat(persisted)
+                    .usingRecursiveComparison()
+                    .ignoringFields("storageRevision")
+                    .isEqualTo(successor);
+            assertThat(persisted.storageRevision()).isNotBlank();
+            assertThat(persisted.storageRevision()).isNotEqualTo(staleRevision);
             // A same-access-token replacement with a different issuer must revoke the prior dispatch lease.
             try (var lease = provider.resolveDataPlaneAccessToken(gatewayA, user, null, () -> {})) {
                 durable.saveToken(stale);
