@@ -221,6 +221,11 @@ public final class McpGatewayHandler implements GatewayHandler {
                 return observed(method, "internal_error", started, snapshotUnavailable());
             }
         }
+        // A notification can execute an MCP policy hook even though it has no
+        // business response. Recheck immediately before that hook, and again
+        // afterwards, so revoked or changed state cannot be used silently.
+        if (envelope.notification() && !notificationViewIsCurrent(request, initialView))
+            return observed(method, "internal_error", started, snapshotUnavailable());
         try {
             plugins.beforeMcp(
                     method,

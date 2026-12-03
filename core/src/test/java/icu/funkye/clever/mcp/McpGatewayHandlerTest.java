@@ -42,6 +42,80 @@ class McpGatewayHandlerTest {
             JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
+    void notificationRechecksSnapshotImmediatelyBeforePluginHook() throws Exception {
+        var dataSource = new org.h2.jdbcx.JdbcDataSource();
+        dataSource.setURL("jdbc:h2:mem:notification_fence_" + java.util.UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
+        new icu.funkye.clever.persistence.JdbcSchemaMigrator(
+                        dataSource, icu.funkye.clever.persistence.StandardDatabaseDialect.H2)
+                .migrate();
+        var original = new icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotLoader(
+                        dataSource,
+                        icu.funkye.clever.security.SecretCipher.fromBase64(java.util.Optional.empty()),
+                        new icu.funkye.clever.persistence.jdbc.JdbcToolDiscoverySnapshotData.Capabilities(
+                                false, false, false),
+                        false)
+                .load();
+        var policy = new icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Snapshot(
+                new icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Capabilities(true, true, true),
+                new icu.funkye.clever.plugins.PluginRuntimeStore.Snapshot(true, Map.of(), 1),
+                List.of(),
+                List.of());
+        var generation = new icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotLoader.Snapshot(
+                original.authentication(), original.catalog(), policy);
+        var selected = new McpSnapshotAccess.View(generation, Principal.bootstrap());
+        var checks = new java.util.concurrent.atomic.AtomicInteger();
+        McpSnapshotAccess changing = ignored -> {
+            if (checks.incrementAndGet() > 1)
+                throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+            return selected;
+        };
+        var hooks = new java.util.concurrent.atomic.AtomicInteger();
+        var plugin = new CleverPlugin() {
+            @Override
+            public String name() {
+                return "notification-pre-fence";
+            }
+
+            @Override
+            public Set<PluginHook> hooks() {
+                return Set.of(PluginHook.MCP_PRE_REQUEST);
+            }
+
+            @Override
+            public PluginDecision onMcpPreRequest(McpPreRequestContext context) {
+                hooks.incrementAndGet();
+                return PluginDecision.allow(null);
+            }
+        };
+        try (var pipeline = new PluginPipeline(
+                new PluginRegistry(true, List.of(plugin)), new PluginExecutionSettings(Duration.ofSeconds(1)))) {
+            var handler = new McpGatewayHandler(
+                    McpGatewayService.empty(JSON),
+                    null,
+                    true,
+                    null,
+                    null,
+                    PlatformRuntimeMetrics.disabled(),
+                    pipeline,
+                    changing);
+            var request = new GatewayRequest(
+                    "POST",
+                    "/mcp",
+                    "",
+                    Map.of(
+                            "accept",
+                            List.of("application/json, text/event-stream"),
+                            "content-type",
+                            List.of("application/json")),
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}".getBytes(StandardCharsets.UTF_8),
+                    null);
+            assertThat(handler.handle(request).status()).isEqualTo(503);
+            assertThat(checks).hasValue(2);
+            assertThat(hooks).hasValue(0);
+        }
+    }
+
+    @Test
     void oidcSnapshotTransitionReturnsUnavailableWithoutMisclassifyingInvalidCredentials() throws Exception {
         McpSnapshotAccess pending = ignored -> {
             throw icu.funkye.clever.auth.AuthenticationException.oidcSnapshotTransition();
