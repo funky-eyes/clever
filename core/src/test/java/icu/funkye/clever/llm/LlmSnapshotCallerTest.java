@@ -147,6 +147,9 @@ class LlmSnapshotCallerTest {
             var token = new ApiTokenRecord(
                     "caller", owner.id(), "caller", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
             stores.require(LlmCallerStore.class).issue(token, Set.of(granted.id()));
+            var session = new SessionTokenService(stores.require(SessionTokenStore.class))
+                    .issue(jwt, owner.id(), null, owner.version(), now, now + 3600)
+                    .token();
             var loader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
             var snapshot = new AtomicReference<>(loader.load());
             var auth = new AuthService(
@@ -201,9 +204,6 @@ class LlmSnapshotCallerTest {
                 assertThat(registry.targetHealth(team, "chat", route.modelVersion()))
                         .extracting(LlmHealthStore.Status::phase)
                         .containsExactly(LlmHealthStore.Phase.HEALTHY);
-                var session = new SessionTokenService(stores.require(SessionTokenStore.class))
-                        .issue(jwt, owner.id(), null, owner.version(), now, now + 3600)
-                        .token();
                 var management = new Router();
                 var audit = new icu.funkye.clever.audit.AuditTrailService(
                         stores.require(icu.funkye.clever.audit.AuditTrailStore.class), identities);
@@ -260,6 +260,61 @@ class LlmSnapshotCallerTest {
                 } finally {
                     release.countDown();
                 }
+                long cooldownDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (accounts.settings("provider").accounts().getFirst().rateLimitCount() != 1) {
+                    assertThat(System.nanoTime()).isLessThan(cooldownDeadline);
+                    Thread.sleep(20);
+                }
+                var original = snapshot.get();
+                var cooled = loader.load();
+                JdbcLlmCompositeSnapshotLoader.Snapshot.preparePublication(original, cooled);
+                assertThat(original.sameData(cooled)).isFalse();
+                assertThat(original.samePolicyGeneration(cooled)).isTrue();
+                snapshot.set(cooled);
+                var refreshedPlan = access.providerAccounts(caller, route);
+                assertThat(refreshedPlan.choices().getFirst().cooldownRemainingMillis())
+                        .isPositive();
+                assertThat(refreshedPlan.choices().getLast().cooldownRemainingMillis())
+                        .isZero();
+                var blockedDispatch = new AtomicInteger();
+                assertThatThrownBy(() -> access.dispatchAccount(
+                                caller, route, plan.choices().getFirst(), (id, model1, adapter1, endpoint, secret) -> {
+                                    blockedDispatch.incrementAndGet();
+                                    return null;
+                                }))
+                        .isInstanceOf(LlmProviderAccountStore.Unavailable.class);
+                assertThat(blockedDispatch).hasValue(0);
+                // A request pinned while the account was cooling must use the newer
+                // same-policy account state when another replica clears that cooldown.
+                var freshAccess = LlmCallerAccess.fromSystemWithSnapshot(
+                        auth,
+                        stores.require(LlmCallerStore.class),
+                        new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
+                        LlmOidcCallers.disabled(),
+                        registry,
+                        accounts,
+                        snapshot::get,
+                        async);
+                var coolingCaller = freshAccess.verify(request);
+                try (var connection = java.sql.DriverManager.getConnection(url, "sa", "");
+                        var clear = connection.prepareStatement(
+                                "UPDATE clever_llm_provider_account_limit SET cooldown_until_ms=0 WHERE provider_id='provider' AND account_id='provider'")) {
+                    assertThat(clear.executeUpdate()).isOne();
+                }
+                var cleared = loader.load();
+                JdbcLlmCompositeSnapshotLoader.Snapshot.preparePublication(cooled, cleared);
+                snapshot.set(cleared);
+                var clearedChoice = freshAccess
+                        .providerAccounts(coolingCaller, route)
+                        .choices()
+                        .getFirst();
+                assertThat(clearedChoice.cooldownRemainingMillis()).isZero();
+                assertThat(freshAccess.<String>dispatchAccount(
+                                coolingCaller,
+                                route,
+                                clearedChoice,
+                                (id, model1, adapter1, endpoint, secret) -> secret))
+                        .isEqualTo("secret");
                 var attempt = new LlmRoutingSignal.Attempt(
                                 LlmRoutingSignal.Kind.CHAT,
                                 route.providerVersion(),
@@ -319,6 +374,42 @@ class LlmSnapshotCallerTest {
                                 attempt,
                                 null))
                         .isInstanceOf(LlmQuotaStore.Exceeded.class);
+
+                // A real security change followed by a revert must not restore the old lease.
+                try (var connection = java.sql.DriverManager.getConnection(url, "sa", "");
+                        var change = connection.prepareStatement(
+                                "UPDATE clever_llm_provider SET enabled=? WHERE id='provider'")) {
+                    change.setBoolean(1, false);
+                    assertThat(change.executeUpdate()).isOne();
+                    var disabled = loader.load();
+                    JdbcLlmCompositeSnapshotLoader.Snapshot.preparePublication(cooled, disabled);
+                    assertThat(cooled.samePolicyGeneration(disabled)).isFalse();
+                    snapshot.set(disabled);
+                    assertThatThrownBy(caller::current)
+                            .isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+                    change.setBoolean(1, true);
+                    assertThat(change.executeUpdate()).isOne();
+                    var restored = loader.load();
+                    JdbcLlmCompositeSnapshotLoader.Snapshot.preparePublication(disabled, restored);
+                    assertThat(cooled.samePolicyGeneration(restored)).isFalse();
+                    snapshot.set(restored);
+                    assertThatThrownBy(caller::current)
+                            .isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+                    var active = access.verify(request);
+                    accounts.replaceSecondary("provider", 0, 1, false, false, null);
+                    var disabledAccount = loader.load();
+                    JdbcLlmCompositeSnapshotLoader.Snapshot.preparePublication(restored, disabledAccount);
+                    assertThat(restored.samePolicyGeneration(disabledAccount)).isFalse();
+                    snapshot.set(disabledAccount);
+                    assertThatThrownBy(active::current)
+                            .isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+                    accounts.replaceSecondary("provider", 0, 2, true, true, "rotated-secret");
+                    var rotatedAccount = loader.load();
+                    JdbcLlmCompositeSnapshotLoader.Snapshot.preparePublication(disabledAccount, rotatedAccount);
+                    assertThat(disabledAccount.samePolicyGeneration(rotatedAccount))
+                            .isFalse();
+                    snapshot.set(rotatedAccount);
+                }
             }
             assertThat(accounts.settings("provider").accounts().getFirst().rateLimitCount())
                     .isOne();

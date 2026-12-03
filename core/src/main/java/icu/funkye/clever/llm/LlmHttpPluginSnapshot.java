@@ -19,7 +19,12 @@ public final class LlmHttpPluginSnapshot {
             if (runtime == null) return null;
             return new Router.McpHttpSelection(
                     new Router.McpHttpSnapshot(
-                            generation, snapshots, plugins.globallyEnabled(runtime) ? runtime : null),
+                            generation,
+                            () -> {
+                                var current = snapshots.get();
+                                return generation.samePolicyGeneration(current) ? generation : current;
+                            },
+                            plugins.globallyEnabled(runtime) ? runtime : null),
                     Router.McpMessageKind.LLM);
         });
     }

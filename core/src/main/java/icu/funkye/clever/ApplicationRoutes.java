@@ -999,7 +999,8 @@ final class ApplicationRoutes {
                         settings.refreshInterval(),
                         settings.maxStaleness(),
                         JdbcLlmCompositeSnapshotLoader.Snapshot::sameData,
-                        settings.outageMaxAge()));
+                        settings.outageMaxAge(),
+                        JdbcLlmCompositeSnapshotLoader.Snapshot::preparePublication));
         snapshot.start();
         return snapshot;
     }

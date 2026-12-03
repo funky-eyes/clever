@@ -21,6 +21,81 @@ class BoundedSnapshotTest {
     private static final long FIVE_SECONDS = Duration.ofSeconds(5).toNanos();
 
     @Test
+    void publicationRechecksPredecessorAfterPreparationAndExpiry() {
+        class Value {
+            Object epoch = new Object();
+        }
+        var monotonic = new AtomicLong();
+        var wall = new AtomicLong(1_000_000);
+        var preparations = new AtomicInteger();
+        var source = new java.util.concurrent.atomic.AtomicReference<BoundedSnapshot<Value>>();
+        try (var snapshot = new BoundedSnapshot<>(
+                Value::new,
+                INTERVAL,
+                BoundedSnapshot.DEFAULT_MAX_STALENESS,
+                monotonic::get,
+                wall::get,
+                (a, b) -> false,
+                Duration.ofSeconds(5),
+                (old, next) -> {
+                    next.epoch = old == null ? new Object() : old.epoch;
+                    if (preparations.incrementAndGet() == 2) {
+                        monotonic.set(Duration.ofSeconds(6).toNanos());
+                        wall.addAndGet(2000);
+                        // Expire and remove the predecessor while this publication still holds it,
+                        // forcing its CAS to fail and retry against an empty slot.
+                        assertThatThrownBy(() -> source.get().get())
+                                .isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+                    }
+                })) {
+            source.set(snapshot);
+            snapshot.refresh();
+            var original = snapshot.get();
+            monotonic.set(Duration.ofSeconds(4).toNanos());
+            wall.addAndGet(4000);
+            snapshot.refresh();
+            assertThat(snapshot.get().epoch).isNotSameAs(original.epoch);
+            assertThat(preparations).hasValue(4);
+        }
+    }
+
+    @Test
+    void failedLoadCannotRenewExpiredPublicationIdentity() {
+        class Value {
+            Object epoch = new Object();
+        }
+        var monotonic = new AtomicLong();
+        var wall = new AtomicLong(1_000_000);
+        var fail = new java.util.concurrent.atomic.AtomicBoolean();
+        try (var snapshot = new BoundedSnapshot<>(
+                () -> {
+                    if (fail.get()) throw new SQLException("test failure", "42P01");
+                    return new Value();
+                },
+                INTERVAL,
+                BoundedSnapshot.DEFAULT_MAX_STALENESS,
+                monotonic::get,
+                wall::get,
+                (a, b) -> false,
+                Duration.ofSeconds(5),
+                (old, next) -> next.epoch = old == null ? new Object() : old.epoch)) {
+            snapshot.refresh();
+            var original = snapshot.get();
+            fail.set(true);
+            monotonic.set(Duration.ofSeconds(1).toNanos());
+            wall.addAndGet(1000);
+            snapshot.refresh();
+            assertThat(snapshot.get().epoch).isSameAs(original.epoch);
+            monotonic.set(Duration.ofSeconds(6).toNanos());
+            wall.addAndGet(5000);
+            assertThatThrownBy(snapshot::get).isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+            fail.set(false);
+            snapshot.refresh();
+            assertThat(snapshot.get().epoch).isNotSameAs(original.epoch);
+        }
+    }
+
+    @Test
     void servesLastSnapshotWhileDatabaseConnectionIsPendingAndPublishesRevocationAfterRecovery() throws Exception {
         var monotonic = new AtomicLong();
         var wall = new AtomicLong(1_000_000);

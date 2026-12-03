@@ -21,9 +21,21 @@ public final class JdbcLlmCompositeSnapshotLoader {
             Map<JdbcLlmUsageStore.PriceKey, LlmSpendStore.Pricing> prices,
             JdbcLlmQuotaSnapshot quotas,
             JdbcLlmBudgetSnapshot budgets,
-            PluginRuntimeStore.Snapshot pluginRuntime) {
+            PluginRuntimeStore.Snapshot pluginRuntime,
+            PolicyGeneration policyGeneration) {
+        public Snapshot(
+                JdbcAuthenticationSnapshotLoader.Snapshot authentication,
+                JdbcLlmRouteSnapshot routes,
+                Map<JdbcLlmUsageStore.PriceKey, LlmSpendStore.Pricing> prices,
+                JdbcLlmQuotaSnapshot quotas,
+                JdbcLlmBudgetSnapshot budgets,
+                PluginRuntimeStore.Snapshot pluginRuntime) {
+            this(authentication, routes, prices, quotas, budgets, pluginRuntime, new PolicyGeneration());
+        }
+
         public Snapshot {
             prices = Map.copyOf(prices);
+            java.util.Objects.requireNonNull(policyGeneration);
         }
 
         public <T> T dispatch(
@@ -50,6 +62,35 @@ public final class JdbcLlmCompositeSnapshotLoader {
                     && budgets.sameConfiguration(other.budgets)
                     && java.util.Objects.equals(pluginRuntime, other.pluginRuntime);
         }
+
+        private boolean samePolicyData(Snapshot other) {
+            return this == other
+                    || (other != null
+                            && authentication.sameData(other.authentication)
+                            && routes.samePolicyData(other.routes)
+                            && prices.equals(other.prices)
+                            && quotas.sameConfiguration(other.quotas)
+                            && budgets.sameConfiguration(other.budgets)
+                            && java.util.Objects.equals(pluginRuntime, other.pluginRuntime));
+        }
+
+        /** Called before each publication attempt; an expired predecessor must never confer its identity. */
+        public static void preparePublication(Snapshot previous, Snapshot candidate) {
+            candidate.policyGeneration.identity = previous != null && previous.samePolicyData(candidate)
+                    ? previous.policyGeneration.identity
+                    : new Object();
+        }
+
+        public boolean samePolicyGeneration(Snapshot other) {
+            return other != null && policyGeneration.identity == other.policyGeneration.identity;
+        }
+    }
+
+    /** Identity changes whenever a published security or policy input changes, including change-and-revert. */
+    public static final class PolicyGeneration {
+        private Object identity = new Object();
+
+        private PolicyGeneration() {}
     }
 
     private final DataSource primary;
