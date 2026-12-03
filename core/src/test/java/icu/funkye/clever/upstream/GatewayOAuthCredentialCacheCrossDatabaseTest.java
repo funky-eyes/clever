@@ -421,15 +421,23 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
                     deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
                     while (successor == null) {
                         try {
-                            successor =
+                            var candidate =
                                     provider.resolveDataPlaneAccessToken(exchangeGateway, principal, null, () -> {});
+                            try {
+                                // A concurrent rejection reload may invalidate the old cache cell after
+                                // resolution. The dispatch fence must reject it, then a fresh lookup recovers.
+                                candidate.check();
+                                successor = candidate;
+                            } catch (icu.funkye.clever.mcp.McpServiceException stale) {
+                                candidate.close();
+                                throw stale;
+                            }
                         } catch (icu.funkye.clever.mcp.McpServiceException pending) {
                             assertThat(System.nanoTime()).isLessThan(deadline);
                             Thread.sleep(10);
                         }
                     }
                     try (var accepted = successor) {
-                        accepted.check();
                         assertThat(accepted.accessToken()).isEqualTo("exchange-2");
                     }
                     assertThat(exchanges).hasValue(2);

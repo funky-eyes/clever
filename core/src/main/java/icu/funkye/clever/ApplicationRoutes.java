@@ -641,8 +641,10 @@ final class ApplicationRoutes {
                     } catch (Exception unavailable) {
                         throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
                     }
-                    // Keep delegated tokens on their established durable authentication path.
-                    if (caller.principal().credentialType() == icu.funkye.clever.auth.CredentialType.API_TOKEN)
+                    // Human delegation requires a durable owner/grant recheck. The verified bootstrap
+                    // subject instead uses the snapshot token and still requires its configured trust anchor.
+                    if (caller.principal().credentialType() == icu.funkye.clever.auth.CredentialType.API_TOKEN
+                            && !"bootstrap".equals(caller.principal().subject()))
                         return new Router.McpHttpSelection(null, Router.McpMessageKind.DIRECT_LEGACY);
                     if (caller.snapshot() != generation
                             || productionSnapshot.snapshot().get() != generation)

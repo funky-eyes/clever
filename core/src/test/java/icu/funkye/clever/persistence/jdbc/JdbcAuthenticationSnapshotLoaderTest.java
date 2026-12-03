@@ -20,6 +20,21 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JdbcAuthenticationSnapshotLoaderTest {
     @Test
+    void bootstrapApiTokenRequiresItsTrustAnchorInTheSnapshot() throws Exception {
+        var ds = new JdbcDataSource();
+        ds.setURL("jdbc:h2:mem:bootstrap_anchor_" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
+        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2).migrate();
+        var token = new ApiTokenRecord(
+                "bootstrap-jti", "bootstrap", "bootstrap", Set.of("tools.read"), null, true, 100, 1000, null);
+        new JdbcApiTokenStore(ds).create(token);
+        var claims =
+                new TokenClaims("bootstrap", "bootstrap-jti", "api", Set.of("tools.read"), null, true, true, 100, 1000);
+        var snapshot = new JdbcAuthenticationSnapshotLoader(ds, () -> 101).load();
+        assertThat(snapshot.authenticate(claims, 101, true).subject()).isEqualTo("bootstrap");
+        assertThatThrownBy(() -> snapshot.authenticate(claims, 101, false)).isInstanceOf(AuthenticationException.class);
+    }
+
+    @Test
     void snapshotPrincipalMatchesJdbcAcrossTeamNarrowingAndAdministrators() throws Exception {
         JdbcDataSource ds = new JdbcDataSource();
         ds.setURL("jdbc:h2:mem:principal_compare_" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
