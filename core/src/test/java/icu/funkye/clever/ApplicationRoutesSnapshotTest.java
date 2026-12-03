@@ -2565,6 +2565,40 @@ class ApplicationRoutesSnapshotTest {
                             assertThat(spoof.body()).contains("Mcp-Method header must match JSON-RPC method");
                             assertThat(calls).hasValue(beforeSpoof);
                             if (httpPlugin && flags == 3) {
+                                int beforeScoped = calls.get();
+                                var scoped = post(netty, "/servers/missing/mcp", bearer, "tools/list", id);
+                                assertThat(scoped.statusCode()).isBetween(400, 499);
+                                assertThat(calls).hasValue(beforeScoped);
+
+                                var listingBody = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\","
+                                        + "\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"}}}";
+                                var directHeaders = Map.of(
+                                        "Accept", List.of("application/json, text/event-stream"),
+                                        "Mcp-Protocol-Version", List.of("2026-07-28"),
+                                        "X-Context-Forge-Gateway-Id", List.of(id));
+                                int beforeNoMethod = calls.get();
+                                var noMethod = netty.post("/mcp", bearer, listingBody, directHeaders);
+                                assertThat(noMethod.statusCode())
+                                        .as(noMethod.body())
+                                        .isEqualTo(400);
+                                assertThat(noMethod.body()).contains("Mcp-Method header must match JSON-RPC method");
+                                assertThat(calls).hasValue(beforeNoMethod);
+
+                                var duplicateHeaders = new java.util.LinkedHashMap<>(directHeaders);
+                                duplicateHeaders.put("Mcp-Method", List.of("tools/list", "tools/list"));
+                                int beforeDuplicate = calls.get();
+                                var duplicate = netty.post("/mcp", bearer, listingBody, duplicateHeaders);
+                                assertThat(duplicate.statusCode()).isBetween(400, 499);
+                                assertThat(calls).hasValue(beforeDuplicate);
+
+                                var untrustedHeaders = new java.util.LinkedHashMap<>(directHeaders);
+                                untrustedHeaders.put("Mcp-Method", List.of("tools/list"));
+                                int beforeUntrusted = calls.get();
+                                var untrusted =
+                                        netty.post("/mcp", "invalid-external-token", listingBody, untrustedHeaders);
+                                assertThat(untrusted.statusCode()).isEqualTo(401);
+                                assertThat(calls).hasValue(beforeUntrusted);
+
                                 var gate = new Gate();
                                 httpPreGate.set(gate);
                                 try (var threads = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
