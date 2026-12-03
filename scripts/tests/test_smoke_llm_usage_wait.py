@@ -96,7 +96,7 @@ class CallerSnapshotWaitTest(unittest.TestCase):
             smoke.wait_caller_snapshots(("peer",), "credential", ("chat",))
         self.assertEqual(reader.call_count, 2)
         self.assertTrue(all(call.args == ("peer", "GET", "/v1/models")
-                            and call.kwargs == {"bearer": "credential", "include_headers": True}
+                            and call.kwargs == {"bearer": "credential", "include_headers": True, "timeout_seconds": 5}
                             for call in reader.call_args_list))
 
     def test_revocation_wait_repeats_only_the_same_read_only_discovery(self):
@@ -123,6 +123,32 @@ class CallerSnapshotWaitTest(unittest.TestCase):
         with patch.object(smoke, "api", return_value=self.policy_change), patch.object(smoke, "time", Clock()):
             with self.assertRaises(AssertionError):
                 smoke.wait_caller_snapshots(("peer",), "credential")
+
+    def test_sleep_crossing_deadline_never_starts_another_probe(self):
+        for waiter in (lambda: smoke.wait_caller_snapshots(("peer",), "credential"),
+                       lambda: smoke.wait_caller_revoked("peer", "credential")):
+            clock = Clock()
+            def near_deadline(*args, **kwargs):
+                clock.now = 14.95
+                return self.policy_change
+            with self.subTest(waiter=waiter), patch.object(smoke, "api", side_effect=near_deadline) as reader, \
+                    patch.object(smoke, "time", clock):
+                with self.assertRaises(AssertionError):
+                    waiter()
+                reader.assert_called_once()
+
+    def test_probe_timeout_never_exceeds_remaining_budget(self):
+        clock = Clock()
+        def advance(*args, **kwargs):
+            clock.now = 14.7
+            return self.policy_change
+        reader = Mock(side_effect=[advance, (200, {"data": [{"id": "chat"}]}, {})])
+        def response(*args, **kwargs):
+            next_value = reader(*args, **kwargs)
+            return next_value(*args, **kwargs) if callable(next_value) else next_value
+        with patch.object(smoke, "api", side_effect=response), patch.object(smoke, "time", clock):
+            smoke.wait_caller_snapshots(("peer",), "credential", ("chat",))
+        self.assertAlmostEqual(reader.call_args_list[1].kwargs["timeout_seconds"], 0.2)
 
     def test_real_http_models_probe_handles_header_and_never_writes(self):
         calls = []
