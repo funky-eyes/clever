@@ -1899,7 +1899,7 @@ class ApplicationRoutesSnapshotTest {
                 .start();
         try {
             String url = "jdbc:h2:tcp://127.0.0.1:" + database.getPort() + "/direct;MODE=MySQL;DATABASE_TO_LOWER=TRUE";
-            verifyDirectProxyListSnapshots(url, "h2", "sa", "", true);
+            verifyDirectProxyListSnapshots(url, "h2", "sa", "", true, false);
         } finally {
             database.stop();
         }
@@ -1915,17 +1915,47 @@ class ApplicationRoutesSnapshotTest {
         verifyExternalDirectProxyList("MYSQL", "mysql");
     }
 
+    @Test
+    void directProxyListHttpPluginsUseSnapshotWithAllTaskSettings(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+        var database = org.h2.tools.Server.createTcpServer(
+                        "-tcpPort", "0", "-baseDir", directory.toString(), "-ifNotExists")
+                .start();
+        try {
+            String url = "jdbc:h2:tcp://127.0.0.1:" + database.getPort() + "/direct;MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+            verifyDirectProxyListSnapshots(url, "h2", "sa", "", true, true);
+        } finally {
+            database.stop();
+        }
+    }
+
+    @Test
+    void directProxyListHttpPluginPostgres() throws Exception {
+        verifyExternalDirectProxyList("POSTGRES", "postgresql", true);
+    }
+
+    @Test
+    void directProxyListHttpPluginMysql() throws Exception {
+        verifyExternalDirectProxyList("MYSQL", "mysql", true);
+    }
+
     private static void verifyExternalDirectProxyList(String database, String dialect) throws Exception {
+        verifyExternalDirectProxyList(database, dialect, false);
+    }
+
+    private static void verifyExternalDirectProxyList(String database, String dialect, boolean httpPlugin)
+            throws Exception {
         org.junit.jupiter.api.Assumptions.assumeTrue("true".equals(System.getenv("CLEVER_SNAPSHOT_ISOLATED_DB")));
         String prefix = "CLEVER_TEST_" + database + "_";
         String url = System.getenv(prefix + "URL");
         org.junit.jupiter.api.Assumptions.assumeTrue(url != null && !url.isBlank());
         verifyDirectProxyListSnapshots(
-                url, dialect, System.getenv(prefix + "USER"), System.getenv(prefix + "PASSWORD"), false);
+                url, dialect, System.getenv(prefix + "USER"), System.getenv(prefix + "PASSWORD"), false, httpPlugin);
     }
 
     private static void verifyDirectProxyListSnapshots(
-            String targetUrl, String dialect, String username, String password, boolean allSettings) throws Exception {
+            String targetUrl, String dialect, String username, String password, boolean allSettings, boolean httpPlugin)
+            throws Exception {
         String jdbcScheme = dialect.equals("h2") ? "jdbc:h2:tcp:" : "jdbc:";
         java.net.URI target = java.net.URI.create(targetUrl.substring(jdbcScheme.length()));
         int port = target.getPort() >= 0 ? target.getPort() : (dialect.equals("postgresql") ? 5432 : 3306);
@@ -1975,6 +2005,9 @@ class ApplicationRoutesSnapshotTest {
                                         core.stores())
                                 .primary()
                                 .unwrap(com.zaxxer.hikari.HikariDataSource.class);
+                        // Shorten the legacy plugin/authentication path during an actual outage;
+                        // the production pool uses a 10-second acquisition timeout.
+                        if (httpPlugin) pool.setConnectionTimeout(1000);
                         pool.setMetricsTrackerFactory((name, stats) -> new com.zaxxer.hikari.metrics.IMetricsTracker() {
                             @Override
                             public void recordConnectionAcquiredNanos(long elapsed) {
@@ -2041,7 +2074,72 @@ class ApplicationRoutesSnapshotTest {
                                         0,
                                         icu.funkye.clever.registry.GatewayMode.DIRECT_PROXY));
                         var gateway = ApplicationComponents.openGateway(core, identity, lifecycle);
-                        var plugins = ApplicationComponents.openPlugins(core, gateway, lifecycle);
+                        var originalPlugins = ApplicationComponents.openPlugins(core, gateway, lifecycle);
+                        var preHttpCalls = new AtomicInteger();
+                        var postHttpCalls = new AtomicInteger();
+                        var httpPreGate = new AtomicReference<Gate>();
+                        var plugin = new CleverPlugin() {
+                            @Override
+                            public String name() {
+                                return "direct-http-snapshot-test";
+                            }
+
+                            @Override
+                            public Set<PluginHook> hooks() {
+                                return Set.of(PluginHook.HTTP_PRE_REQUEST, PluginHook.HTTP_POST_REQUEST);
+                            }
+
+                            @Override
+                            public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
+                                preHttpCalls.incrementAndGet();
+                                Gate gate = httpPreGate.getAndSet(null);
+                                if (gate != null) {
+                                    gate.reached.countDown();
+                                    try {
+                                        if (!gate.resume.await(10, TimeUnit.SECONDS))
+                                            throw new IllegalStateException("HTTP plugin gate timeout");
+                                    } catch (InterruptedException interrupted) {
+                                        Thread.currentThread().interrupt();
+                                        throw new IllegalStateException(interrupted);
+                                    }
+                                }
+                                return PluginDecision.allow(context.headers()
+                                        .put("authorization", "Bearer forged")
+                                        .put("mcp-method", "tools/call")
+                                        .put("x-context-forge-gateway-id", "forged"));
+                            }
+
+                            @Override
+                            public PluginDecision onHttpPostRequest(HttpPostRequestContext context) {
+                                postHttpCalls.incrementAndGet();
+                                return PluginDecision.allow(
+                                        context.responseHeaders().put("x-direct-http-hook", "active"));
+                            }
+                        };
+                        PluginPipeline testPipeline = null;
+                        var plugins = originalPlugins;
+                        if (httpPlugin) {
+                            originalPlugins.pluginRuntimeStore().setGloballyEnabled(true, "test");
+                            originalPlugins
+                                    .pluginRuntimeStore()
+                                    .setPluginMode(plugin.name(), PluginMode.ENFORCE, "test");
+                            var registry =
+                                    new PluginRegistry(true, List.of(plugin), originalPlugins.pluginRuntimeStore());
+                            testPipeline = new PluginPipeline(
+                                    registry,
+                                    new PluginExecutionSettings(java.time.Duration.ofSeconds(10), 0),
+                                    originalPlugins.toolPluginBindings(),
+                                    originalPlugins.a2aPluginBindings());
+                            plugins = new ApplicationComponents.Plugins(
+                                    originalPlugins.pluginRuntimeStore(),
+                                    registry,
+                                    originalPlugins.toolPluginBindings(),
+                                    originalPlugins.a2aPluginBindings(),
+                                    testPipeline,
+                                    originalPlugins.mcpAppsPolicy(),
+                                    originalPlugins.appBridgeCleanup(),
+                                    originalPlugins.appBridgeSessionService());
+                        }
                         var router = ApplicationRoutes.create(
                                         core,
                                         identity,
@@ -2050,7 +2148,9 @@ class ApplicationRoutesSnapshotTest {
                                         lifecycle,
                                         new icu.funkye.clever.mcp.DirectProxySettings(true, taskEnabled, mrtrEnabled))
                                 .router();
-                        try (var netty = new NettyHttp1TestServer(router)) {
+                        var pipelineToClose = testPipeline;
+                        try (pipelineToClose;
+                                var netty = new NettyHttp1TestServer(router)) {
                             int beforeRefresh = driver.refreshCommits.get();
                             awaitRefreshes(driver, beforeRefresh + 2);
                             driver.executions.set(0);
@@ -2067,6 +2167,12 @@ class ApplicationRoutesSnapshotTest {
                             assertThat(driver.borrows)
                                     .as("list must not borrow JDBC, flags=%s", flags)
                                     .hasValue(0);
+                            if (httpPlugin) {
+                                assertThat(preHttpCalls).hasValue(1);
+                                assertThat(postHttpCalls).hasValue(1);
+                                assertThat(list.headers().firstValue("x-direct-http-hook"))
+                                        .contains("active");
+                            }
                             driver.executions.set(0);
                             driver.measuring.set(true);
                             var call = post(netty, "/mcp", bearer, "tools/call", id);
@@ -2078,7 +2184,7 @@ class ApplicationRoutesSnapshotTest {
                                 assertThat(driver.executions.get())
                                         .as("call keeps JDBC path")
                                         .isPositive();
-                            else assertThat(driver.executions).hasValue(0);
+                            else if (!httpPlugin) assertThat(driver.executions).hasValue(0);
                             int beforeSpoof = calls.get();
                             var spoof = netty.post(
                                     "/mcp",
@@ -2098,6 +2204,52 @@ class ApplicationRoutesSnapshotTest {
                             assertThat(spoof.statusCode()).isEqualTo(400);
                             assertThat(spoof.body()).contains("Mcp-Method header must match JSON-RPC method");
                             assertThat(calls).hasValue(beforeSpoof);
+                            if (httpPlugin && flags == 3) {
+                                var gate = new Gate();
+                                httpPreGate.set(gate);
+                                try (var threads = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                                    var stale = threads.submit(() -> post(netty, "/mcp", bearer, "tools/list", id));
+                                    assertThat(gate.reached.await(5, TimeUnit.SECONDS))
+                                            .isTrue();
+                                    originalPlugins.pluginRuntimeStore().setGloballyEnabled(false, "test");
+                                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+                                    boolean observedDisabled = false;
+                                    while (System.nanoTime() < deadline) {
+                                        int before = preHttpCalls.get();
+                                        var probe = post(netty, "/mcp", bearer, "tools/list", id);
+                                        if (probe.statusCode() == 200 && preHttpCalls.get() == before) {
+                                            observedDisabled = true;
+                                            break;
+                                        }
+                                        Thread.sleep(50);
+                                    }
+                                    assertThat(observedDisabled)
+                                            .as("disabled HTTP policy became current")
+                                            .isTrue();
+                                    int beforeStaleDispatch = calls.get();
+                                    gate.resume.countDown();
+                                    assertThat(stale.get(5, TimeUnit.SECONDS).statusCode())
+                                            .isEqualTo(503);
+                                    assertThat(calls).hasValue(beforeStaleDispatch);
+                                } finally {
+                                    gate.resume.countDown();
+                                }
+                                originalPlugins.pluginRuntimeStore().setGloballyEnabled(true, "test");
+                                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+                                boolean observedEnabled = false;
+                                while (System.nanoTime() < deadline) {
+                                    int before = preHttpCalls.get();
+                                    var probe = post(netty, "/mcp", bearer, "tools/list", id);
+                                    if (probe.statusCode() == 200 && preHttpCalls.get() > before) {
+                                        observedEnabled = true;
+                                        break;
+                                    }
+                                    Thread.sleep(50);
+                                }
+                                assertThat(observedEnabled)
+                                        .as("enabled HTTP policy became current")
+                                        .isTrue();
+                            }
                             if (flags != 0) {
                                 driver.executions.set(0);
                                 driver.measuring.set(true);
@@ -2169,6 +2321,8 @@ class ApplicationRoutesSnapshotTest {
                                     assertThat(calls).hasValue(beforeUnavailableHuman);
                                     driver.executions.set(0);
                                     driver.borrows.set(0);
+                                    int preBeforeOutage = preHttpCalls.get();
+                                    int postBeforeOutage = postHttpCalls.get();
                                     driver.measuring.set(true);
                                     var outage = post(netty, "/mcp", bearer, "tools/list", id);
                                     driver.measuring.set(false);
@@ -2179,10 +2333,31 @@ class ApplicationRoutesSnapshotTest {
                                             .hasSize(1);
                                     assertThat(driver.executions).hasValue(0);
                                     assertThat(driver.borrows).hasValue(0);
+                                    if (httpPlugin) {
+                                        assertThat(preHttpCalls).hasValue(preBeforeOutage + 1);
+                                        assertThat(postHttpCalls).hasValue(postBeforeOutage + 1);
+                                        assertThat(outage.headers().firstValue("x-direct-http-hook"))
+                                                .contains("active");
+                                    }
                                 } finally {
                                     driver.measuring.set(false);
                                     proxy.reconnect();
                                 }
+                                // A stale-but-valid snapshot can answer before the pool reconnects.
+                                // Verify a real new database connection before testing durable revocation.
+                                long poolDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                                boolean databaseRecovered = false;
+                                while (System.nanoTime() < poolDeadline) {
+                                    try (var recoveredConnection = pool.getConnection()) {
+                                        databaseRecovered = recoveredConnection.isValid(2);
+                                        if (databaseRecovered) break;
+                                    } catch (SQLException unavailable) {
+                                        Thread.sleep(100);
+                                    }
+                                }
+                                assertThat(databaseRecovered)
+                                        .as("database connection after reconnect")
+                                        .isTrue();
                                 // A successful refresh of another snapshot is not proof that this
                                 // production snapshot recovered. Require the same direct listing to
                                 // succeed again before testing revocation.

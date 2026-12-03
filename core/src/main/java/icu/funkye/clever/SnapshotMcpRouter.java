@@ -345,7 +345,8 @@ final class SnapshotMcpRouter implements GatewayHandler {
                 : classified == icu.funkye.clever.routing.Router.McpMessageKind.CANCELLATION;
     }
 
-    private boolean useSnapshot(GatewayRequest request) {
+    // Shared by HTTP hook selection so both stages use exactly the same routing qualification.
+    boolean useSnapshot(GatewayRequest request) {
         List<String> methods = request.headerValues("mcp-method");
         if (methods.size() > 1) return false;
         String method = methods.isEmpty() ? "notifications/cancelled" : methods.getFirst();
