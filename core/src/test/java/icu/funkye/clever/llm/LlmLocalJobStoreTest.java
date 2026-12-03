@@ -196,6 +196,10 @@ class LlmLocalJobStoreTest {
                             return resources.get();
                         },
                         auth::get);
+                // A second replica has its own resource generation and cannot see the
+                // first replica's queued/confirmed overlay until its snapshot refreshes.
+                var peerResources = new AtomicReference<>(stale);
+                var peer = new LlmLocalJobStore(guarded, durableFiles, queue, peerResources::get, auth::get);
                 try (var ticket = local.reserve()) {
                     snapshotUnavailable.set(true);
                     local.insert(entry, List.of(), ticket);
@@ -212,6 +216,19 @@ class LlmLocalJobStoreTest {
                 assertThat(local.find(team, token.jti(), entry.kind(), entry.id()))
                         .contains(entry);
                 assertThat(unknownCommit).isFalse();
+                assertThat(peer.findBound(team, entry.kind(), entry.id())).isEmpty();
+                assertThat(peer.find(team, token.jti(), entry.kind(), entry.id()))
+                        .isEmpty();
+                assertThat(peer.list(team, token.jti(), entry.kind(), null, 10).data())
+                        .isEmpty();
+                peerResources.set(loader.load());
+                assertThat(peer.findBound(team, entry.kind(), entry.id())).contains(entry);
+                assertThat(peer.find(team, token.jti(), entry.kind(), entry.id()))
+                        .contains(entry);
+                assertThat(peer.list(team, token.jti(), entry.kind(), null, 10).data())
+                        .containsExactly(entry);
+                assertThat(peer.find("another-team", token.jti(), entry.kind(), entry.id()))
+                        .isEmpty();
                 assertThat(local.find("another-team", token.jti(), entry.kind(), entry.id()))
                         .isEmpty();
                 assertThat(local.find(team, token.jti(), "batch", entry.id())).isEmpty();
