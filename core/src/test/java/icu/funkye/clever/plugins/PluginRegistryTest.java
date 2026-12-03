@@ -11,6 +11,41 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class PluginRegistryTest {
     @Test
+    void snapshotGlobalResolutionHonorsConfiguredDefaultAndDurableOverrideWithoutStoreReads() {
+        var reads = new AtomicInteger();
+        PluginRuntimeStore store = new PluginRuntimeStore() {
+            public Snapshot snapshot() {
+                reads.incrementAndGet();
+                throw new AssertionError("must not read store");
+            }
+
+            public Snapshot setGloballyEnabled(boolean enabled, String actor) {
+                throw new AssertionError();
+            }
+
+            public Snapshot setPluginMode(String name, PluginMode mode, String actor) {
+                throw new AssertionError();
+            }
+
+            public Snapshot clearPluginMode(String name, String actor) {
+                throw new AssertionError();
+            }
+        };
+        for (boolean configured : List.of(false, true)) {
+            var registry = new PluginRegistry(configured, List.of(), store);
+            try (var pipeline = new PluginPipeline(registry, PluginExecutionSettings.fromSystem())) {
+                assertThat(pipeline.globallyEnabled(new PluginRuntimeStore.Snapshot(null, Map.of(), 0)))
+                        .isEqualTo(configured);
+                assertThat(pipeline.globallyEnabled(new PluginRuntimeStore.Snapshot(true, Map.of(), 1)))
+                        .isTrue();
+                assertThat(pipeline.globallyEnabled(new PluginRuntimeStore.Snapshot(false, Map.of(), 2)))
+                        .isFalse();
+            }
+        }
+        assertThat(reads).hasValue(0);
+    }
+
+    @Test
     void absentHookSkipsStoreButInstalledDisabledHookStillTracksRuntimeChanges() {
         class RuntimeStore implements PluginRuntimeStore {
             final AtomicInteger reads = new AtomicInteger();

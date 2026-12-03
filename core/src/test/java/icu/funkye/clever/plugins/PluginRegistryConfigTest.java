@@ -7,6 +7,15 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class PluginRegistryConfigTest {
     @Test
+    void discoveredRegistryUsesConfiguredDefaultWhenSnapshotHasNoOverride() {
+        String raw = icu.funkye.clever.config.RuntimeSettings.getenv("CLEVER_PLUGINS_ENABLED");
+        boolean configured = PluginRegistry.parseBooleanSetting("CLEVER_PLUGINS_ENABLED", raw, true);
+        var registry = PluginRegistry.discoverFromSystem();
+        assertThat(registry.globallyEnabled(new PluginRuntimeStore.Snapshot(null, java.util.Map.of(), 0)))
+                .isEqualTo(configured);
+    }
+
+    @Test
     void parsesOnlyExplicitBooleanValues() {
         assertThat(PluginRegistry.parseBooleanSetting("TEST", null, true)).isTrue();
         assertThat(PluginRegistry.parseBooleanSetting("TEST", " ", false)).isFalse();
