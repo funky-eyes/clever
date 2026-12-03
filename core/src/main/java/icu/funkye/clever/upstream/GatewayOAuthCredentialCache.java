@@ -195,7 +195,7 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
         }
         Optional<Snapshot<T>> loaded;
         try {
-            loaded = load(key, cell).get();
+            loaded = loadForMiss(key, cell, current).get();
         } catch (InterruptedException interrupted) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthCredentialCache.java:152", interrupted);
@@ -405,12 +405,30 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
     }
 
     private CompletableFuture<Optional<Snapshot<T>>> load(Key key, Cell<T> cell) {
-        return load(key, cell, null);
+        return load(key, cell, null, null, false);
     }
 
     private CompletableFuture<Optional<Snapshot<T>>> load(Key key, Cell<T> cell, boolean[] newFlight) {
+        return load(key, cell, newFlight, null, false);
+    }
+
+    private CompletableFuture<Optional<Snapshot<T>>> loadForMiss(Key key, Cell<T> cell, Snapshot<T> previous) {
+        return load(key, cell, null, previous, true);
+    }
+
+    private CompletableFuture<Optional<Snapshot<T>>> load(
+            Key key, Cell<T> cell, boolean[] newFlight, Snapshot<T> previous, boolean reuseFresh) {
         for (; ; ) {
             State<T> observed = cell.state.get();
+            Snapshot<T> latest = observed.snapshot();
+            // A different load may have published a fresh snapshot after findInCell
+            // observed its miss but before this thread reached the single-flight CAS.
+            if (reuseFresh
+                    && latest != previous
+                    && latest != null
+                    && !cell.invalidated.get()
+                    && System.nanoTime() - latest.startedNanos() < maxAgeNanos)
+                return CompletableFuture.completedFuture(Optional.of(latest));
             CompletableFuture<Optional<Snapshot<T>>> existing = observed.loading();
             if (existing != null) return existing;
             var created = new CompletableFuture<Optional<Snapshot<T>>>();

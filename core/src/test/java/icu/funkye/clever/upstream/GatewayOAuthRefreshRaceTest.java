@@ -77,6 +77,83 @@ class GatewayOAuthRefreshRaceTest {
     }
 
     @Test
+    @Timeout(10)
+    void staleMissRechecksFreshSnapshotBeforeStartingAnotherLoad() throws Exception {
+        var reads = new AtomicInteger();
+        var cache = new GatewayOAuthCredentialCache<String>(
+                (gateway, user) -> {
+                    reads.incrementAndGet();
+                    return Optional.of("current");
+                },
+                Duration.ofMinutes(1),
+                10);
+        // Model a caller paused after it observed an empty snapshot: by the time it
+        // reaches the load boundary, another caller has published a fresh snapshot.
+        assertThat(cache.find("gateway", "user")).contains("current");
+        var cellsField = GatewayOAuthCredentialCache.class.getDeclaredField("cells");
+        cellsField.setAccessible(true);
+        var entry = ((Map<?, ?>) cellsField.get(cache)).entrySet().iterator().next();
+        var snapshotClass = Class.forName(GatewayOAuthCredentialCache.class.getName() + "$Snapshot");
+        var loadForMiss = GatewayOAuthCredentialCache.class.getDeclaredMethod(
+                "loadForMiss", entry.getKey().getClass(), entry.getValue().getClass(), snapshotClass);
+        loadForMiss.setAccessible(true);
+        var result = (CompletableFuture<?>) loadForMiss.invoke(cache, entry.getKey(), entry.getValue(), null);
+        assertThat((Optional<?>) result.get(5, TimeUnit.SECONDS)).isPresent();
+        assertThat(reads).hasValue(1);
+    }
+
+    @Test
+    @Timeout(10)
+    void staleExpiredSnapshotUsesNewerSuccessfulLoad() throws Exception {
+        var reads = new AtomicInteger();
+        var cache = new GatewayOAuthCredentialCache<String>(
+                (gateway, user) -> Optional.of(reads.incrementAndGet() == 1 ? "old" : "new"),
+                Duration.ofSeconds(1),
+                10);
+        assertThat(cache.find("gateway", "user")).contains("old");
+        var entry = cacheEntry(cache);
+        Object oldSnapshot = snapshot(entry.getValue());
+        Thread.sleep(1_100);
+        assertThat(cache.find("gateway", "user")).contains("new");
+        assertThat(recheckMiss(cache, entry, oldSnapshot).get(5, TimeUnit.SECONDS))
+                .isInstanceOf(Optional.class);
+        assertThat(reads).hasValue(2);
+    }
+
+    @Test
+    @Timeout(10)
+    void staleMissJoinsAnOngoingForcedRefresh() throws Exception {
+        var reads = new AtomicInteger();
+        var refreshEntered = new CountDownLatch(1);
+        var finishRefresh = new CountDownLatch(1);
+        var cache = new GatewayOAuthCredentialCache<String>(
+                (gateway, user) -> {
+                    if (reads.incrementAndGet() == 1) return Optional.of("old");
+                    refreshEntered.countDown();
+                    if (!finishRefresh.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("refresh timed out");
+                    return Optional.of("new");
+                },
+                Duration.ofSeconds(1),
+                10);
+        assertThat(cache.find("gateway", "user")).contains("old");
+        var entry = cacheEntry(cache);
+        Object oldSnapshot = snapshot(entry.getValue());
+        Thread.sleep(1_100);
+        try {
+            cache.refreshNonBlocking("gateway", "user");
+            assertThat(refreshEntered.await(5, TimeUnit.SECONDS)).isTrue();
+            var joined = recheckMiss(cache, entry, oldSnapshot);
+            assertThat(joined).isSameAs(currentLoad(cache));
+            finishRefresh.countDown();
+            assertThat(((Optional<?>) joined.get(5, TimeUnit.SECONDS)).orElseThrow())
+                    .isSameAs(snapshot(entry.getValue()));
+            assertThat(reads).hasValue(2);
+        } finally {
+            finishRefresh.countDown();
+        }
+    }
+
+    @Test
     @Timeout(15)
     void forcedRefreshWaitsForColdNonblockingFlightToComplete() throws Exception {
         var firstRead = new CountDownLatch(1);
@@ -248,6 +325,30 @@ class GatewayOAuthRefreshRaceTest {
         } finally {
             readers.compareAndSet(-1, 0);
         }
+    }
+
+    private static Map.Entry<?, ?> cacheEntry(GatewayOAuthCredentialCache<?> cache) throws Exception {
+        var field = GatewayOAuthCredentialCache.class.getDeclaredField("cells");
+        field.setAccessible(true);
+        return ((Map<?, ?>) field.get(cache)).entrySet().iterator().next();
+    }
+
+    private static Object snapshot(Object cell) throws Exception {
+        var stateField = cell.getClass().getDeclaredField("state");
+        stateField.setAccessible(true);
+        Object state = ((AtomicReference<?>) stateField.get(cell)).get();
+        var method = state.getClass().getDeclaredMethod("snapshot");
+        method.setAccessible(true);
+        return method.invoke(state);
+    }
+
+    private static CompletableFuture<?> recheckMiss(
+            GatewayOAuthCredentialCache<?> cache, Map.Entry<?, ?> entry, Object previous) throws Exception {
+        var snapshotClass = Class.forName(GatewayOAuthCredentialCache.class.getName() + "$Snapshot");
+        var method = GatewayOAuthCredentialCache.class.getDeclaredMethod(
+                "loadForMiss", entry.getKey().getClass(), entry.getValue().getClass(), snapshotClass);
+        method.setAccessible(true);
+        return (CompletableFuture<?>) method.invoke(cache, entry.getKey(), entry.getValue(), previous);
     }
 
     private static Object currentCell(GatewayOAuthCredentialCache<?> cache) throws Exception {
