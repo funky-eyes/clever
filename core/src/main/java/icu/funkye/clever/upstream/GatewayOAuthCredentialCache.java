@@ -405,7 +405,7 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
                         if (boundedRead && System.nanoTime() - started >= maxAgeNanos) {
                             throw new IllegalStateException("OAuth credential load exceeded cache freshness");
                         }
-                        publishLoad(cell, created, loaded.orElse(null), false);
+                        publishLoad(key, cell, created, loaded.orElse(null));
                         created.complete(loaded);
                     } catch (Throwable failure) {
                         icu.funkye.clever.logging.CaughtExceptionLogger.error(
@@ -415,6 +415,7 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
                             if (storeReadCompleted) markLoadAvailable(cell, created);
                             else markLoadUnavailable(cell, created, failure);
                         }
+                        finishLoad(key, cell, created);
                         created.completeExceptionally(failure);
                     } finally {
                         finishLoad(key, cell, created);
@@ -424,19 +425,27 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
             } catch (RuntimeException | Error failure) {
                 icu.funkye.clever.logging.CaughtExceptionLogger.error(
                         "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthCredentialCache.java:292", failure);
-                created.completeExceptionally(failure);
                 finishLoad(key, cell, created);
+                created.completeExceptionally(failure);
             }
             return created;
         }
     }
 
     private void publishLoad(
-            Cell<T> cell, CompletableFuture<Optional<Snapshot<T>>> loading, Snapshot<T> snapshot, boolean unavailable) {
+            Key key, Cell<T> cell, CompletableFuture<Optional<Snapshot<T>>> loading, Snapshot<T> snapshot) {
         while (true) {
             State<T> current = cell.state.get();
             if (current.loading() != loading) return;
-            if (cell.state.compareAndSet(current, new State<>(snapshot, loading, unavailable, false))) return;
+            // Remove empty cells before releasing the flight, so an old cleanup cannot
+            // detach a newly started load. A nonblocking flight retains its negative cache.
+            if (snapshot == null
+                    && !cell.nonBlockingFlight.get()
+                    && (cell.nonBlockingRetryAt == 0 || cell.nonBlockingRetryAt - System.nanoTime() <= 0))
+                cells.remove(key, cell);
+            // Publish and clear the flight together: a caller that observes the new
+            // snapshot must never reuse this load for a subsequent forced refresh.
+            if (cell.state.compareAndSet(current, new State<>(snapshot, null, false, false))) return;
         }
     }
 
@@ -530,7 +539,8 @@ final class GatewayOAuthCredentialCache<T> implements OAuthCacheMaintenance.Cach
             if (candidate.readers.compareAndSet(0, -1)) {
                 boolean removed = false;
                 try {
-                    if (candidate.state.get().loading() == null) removed = cells.remove(entry.getKey(), candidate);
+                    if (candidate.state.get().loading() == null && !candidate.nonBlockingFlight.get())
+                        removed = cells.remove(entry.getKey(), candidate);
                 } finally {
                     if (!removed) candidate.readers.compareAndSet(-1, 0);
                 }
