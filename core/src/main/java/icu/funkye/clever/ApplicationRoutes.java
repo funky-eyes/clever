@@ -134,6 +134,13 @@ import org.slf4j.LoggerFactory;
 /** Registers the public routes in their original order using explicitly assembled services. */
 final class ApplicationRoutes {
     private static final Logger LOG = LoggerFactory.getLogger(CleverApplication.class);
+    private static final java.util.Set<String> MCP_HTTP_NON_CANDIDATE_HEADERS = java.util.Set.of(
+            "tools/call",
+            "tools/list",
+            "server/discover",
+            "resources/list",
+            "resources/templates/list",
+            "prompts/list");
 
     record Routes(
             Router router,
@@ -203,7 +210,8 @@ final class ApplicationRoutes {
                         ApplicationLifecycle.Resource.DIRECT_PROXY_CLEANUP,
                         new DirectProxyMrtrCleanupService(directMrtrStore));
         ProductionSnapshot productionSnapshot = openProductionSnapshot(core, auth, lifecycle);
-        McpSnapshotAccess snapshotAccess = productionSnapshot == null ? null : productionSnapshot.access();
+        McpSnapshotAccess snapshotAccess =
+                productionSnapshot == null ? null : SnapshotMcpRouter.bindPromptView(productionSnapshot.access());
         Router router = new Router(
                 platformMetrics,
                 telemetry,
@@ -402,7 +410,25 @@ final class ApplicationRoutes {
                     throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
                 }
             };
-            GatewayHandler rootToolRouter = new SnapshotMcpRouter(
+            java.util.function.Predicate<McpSnapshotAccess.View> notificationSafe = view -> {
+                var policy = view.snapshot().pluginPolicy();
+                var governance = view.snapshot().governancePolicy();
+                if (policy == null || governance == null) return false;
+                if (pluginPipeline.hasInstalledPlugins()
+                        && (!policy.capabilities().runtime()
+                                || policy.runtime() == null
+                                || pluginPipeline.globallyEnabled(policy.runtime()))) return false;
+                try {
+                    policy.requireProductionSafeExecution();
+                    return governance.globallyEmpty()
+                            || (governance.available()
+                                    && gateway.upstream().governanceService() != null
+                                    && gateway.upstream().governanceService().localEnabled());
+                } catch (IllegalStateException unsupported) {
+                    return false;
+                }
+            };
+            SnapshotMcpRouter rootToolRouter = new SnapshotMcpRouter(
                     rootSnapshot,
                     rootLegacy,
                     identity.jwt(),
@@ -412,7 +438,11 @@ final class ApplicationRoutes {
                     bindingIndependentPolicySafe,
                     false,
                     directSafe,
-                    oidcSafe);
+                    oidcSafe,
+                    productionSnapshot.access(),
+                    ignored -> false,
+                    ignored -> false,
+                    notificationSafe);
             GatewayHandler virtualToolRouter = new SnapshotMcpRouter(
                     virtualSnapshot,
                     virtualLegacy,
@@ -423,7 +453,11 @@ final class ApplicationRoutes {
                     bindingIndependentPolicySafe,
                     false,
                     ignored -> false,
-                    oidcSafe);
+                    oidcSafe,
+                    productionSnapshot.access(),
+                    ignored -> false,
+                    ignored -> false,
+                    notificationSafe);
             ProductionSnapshot listSnapshot = openResourceListSnapshot(core, auth, lifecycle);
             McpSnapshotAccess listAccess = SnapshotMcpRouter.bindPromptView(listSnapshot.access());
             GatewayHandler rootList = new McpGatewayHandler(
@@ -543,6 +577,57 @@ final class ApplicationRoutes {
                     listSnapshot.access(),
                     view -> localExactSafe.test(view, "prompts/get"),
                     view -> localExactSafe.test(view, "resources/read"));
+            router.configureMcpHttpSnapshot((request, rejected) -> {
+                if (!pluginPipeline.hasInstalledPlugins() || !Router.isMcpHttpEndpoint(request)) return null;
+                if (rejected) {
+                    var generation = productionSnapshot.snapshot().get();
+                    var policy = generation.pluginPolicy();
+                    if (policy == null || !policy.capabilities().runtime() || policy.runtime() == null)
+                        throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+                    return new Router.McpHttpSelection(
+                            new Router.McpHttpSnapshot(
+                                    generation,
+                                    productionSnapshot.snapshot()::get,
+                                    pluginPipeline.globallyEnabled(policy.runtime()) ? policy.runtime() : null),
+                            null);
+                }
+                if (!request.headerValues(GatewayDirectProxySelector.HEADER).isEmpty()
+                        || request.headerValues("mcp-method").size() > 1
+                        || (config.oidcIssuer().isPresent() && !rootToolRouter.usesLocalCredential(request)))
+                    return null;
+                var kind = classifyHttpCandidate(request, McpGatewayHandler::classifyHttpCandidate);
+                if (kind == null) return null;
+                var legacy = new Router.McpHttpSelection(null, kind);
+                boolean extension = kind == Router.McpMessageKind.EXTENSION;
+                if (!extension && kind != Router.McpMessageKind.LOCAL_READ) return legacy;
+                var selected = isResourceList(request) ? listSnapshot : productionSnapshot;
+                var generation = selected.snapshot().get();
+                var policy = generation.pluginPolicy();
+                var governance = generation.governancePolicy();
+                if (policy == null
+                        || !policy.capabilities().runtime()
+                        || policy.runtime() == null
+                        || pluginPipeline.globallyEnabled(policy.runtime())
+                        || governance == null) return legacy;
+                String method = request.header("mcp-method");
+                if (isResourceList(request)
+                        && ("prompts/get".equals(method) || "resources/read".equals(method))
+                        && !localExactSafe.test(
+                                new McpSnapshotAccess.View(generation, icu.funkye.clever.auth.Principal.bootstrap()),
+                                method)) return legacy;
+                try {
+                    if (extension) policy.requireProductionSafeExecution();
+                    else policy.requireProductionSafeMcpMethod(method);
+                    if (!governance.globallyEmpty()
+                            && !(governance.available()
+                                    && gateway.upstream().governanceService() != null
+                                    && gateway.upstream().governanceService().localEnabled())) return legacy;
+                } catch (IllegalStateException unsupported) {
+                    return legacy;
+                }
+                return new Router.McpHttpSelection(
+                        new Router.McpHttpSnapshot(generation, selected.snapshot()::get), kind);
+            });
             router.post(
                     "/mcp",
                     request -> warmup.handleMcp(request, isResourceList(request) ? rootListRouter : rootToolRouter));
@@ -704,6 +789,16 @@ final class ApplicationRoutes {
                         || methods.getFirst().equals("prompts/list")
                         || methods.getFirst().equals("prompts/get")
                         || methods.getFirst().equals("resources/read"));
+    }
+
+    /** Avoid pre-parsing ordinary known requests; classify each remaining candidate at most once. */
+    static Router.McpMessageKind classifyHttpCandidate(
+            GatewayRequest request, java.util.function.Function<GatewayRequest, Router.McpMessageKind> classifier) {
+        var headers = request.headerValues("mcp-method");
+        if (headers.size() > 1) return null;
+        String method = headers.isEmpty() ? null : headers.getFirst();
+        if (method != null && MCP_HTTP_NON_CANDIDATE_HEADERS.contains(method)) return null;
+        return classifier.apply(request);
     }
 
     private static ProductionSnapshot openResourceListSnapshot(

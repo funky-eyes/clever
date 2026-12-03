@@ -83,6 +83,19 @@ final class HttpRequestDispatch {
         boolean internal = router.isInternalRequest(original);
         // Check the original wire state before plugins, and check the transformed state again.
         GatewayResponse rejected = guard.validate(original, scheme);
+        if (internal) return dispatchValidated(router, guard, original, scheme, true, rejected);
+        return router.withMcpHttpSnapshot(
+                original, rejected, () -> dispatchValidated(router, guard, original, scheme, false, rejected));
+    }
+
+    private static GatewayResponse dispatchValidated(
+            Router router,
+            HttpSecurityGuard guard,
+            GatewayRequest original,
+            String scheme,
+            boolean internal,
+            GatewayResponse rejected)
+            throws Exception {
         if (rejected != null) return internal ? rejected : router.afterHttp(original, rejected);
         GatewayRequest request = internal ? original : router.beforeHttp(original);
         if (request != original) {
