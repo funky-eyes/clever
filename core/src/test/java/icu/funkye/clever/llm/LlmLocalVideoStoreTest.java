@@ -159,4 +159,78 @@ class LlmLocalVideoStoreTest {
             }
         }
     }
+
+    @Test
+    void platformCallerCanReadOnlyItsAuthorizedVideoAndRevocationTakesEffect() throws Exception {
+        String url = "jdbc:h2:mem:platform-video-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        try (var backend = new JdbcStorageBackend(LlmSnapshotCallerTest.config(url), cipher)) {
+            var stores = backend.stores();
+            var identities = stores.require(IdentityStore.class);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("platform-owner", null, null, "hash", true, List.of());
+            var registry = stores.require(LlmRegistry.class);
+            registry.createProvider(
+                    new LlmRegistry.Provider(
+                            "provider",
+                            LlmRegistry.PLATFORM,
+                            "provider",
+                            "http://127.0.0.1:1234/v1",
+                            "zhipuai",
+                            true,
+                            true,
+                            0),
+                    "secret");
+            registry.createModel(new LlmRegistry.Model(
+                    "model",
+                    LlmRegistry.PLATFORM,
+                    "video",
+                    "provider",
+                    "cogvideox-3",
+                    true,
+                    0,
+                    LlmRegistry.Capability.VIDEO));
+            long now = Instant.now().getEpochSecond();
+            var token = new ApiTokenRecord(
+                    "platform-caller",
+                    owner.id(),
+                    "caller",
+                    Set.of("llm.invoke"),
+                    Set.of(),
+                    true,
+                    now,
+                    now + 3600,
+                    null);
+            stores.require(LlmCallerStore.class).issue(token, Set.of("model"));
+            var entry = new LlmJobStore.Entry(
+                    "video-platform",
+                    "video",
+                    LlmRegistry.PLATFORM,
+                    token.jti(),
+                    "video",
+                    "model",
+                    "provider",
+                    0,
+                    "cogvideox-3",
+                    "native-id",
+                    Map.of(),
+                    now,
+                    0,
+                    new LlmJobStore.Snapshot("{}", "queued", false, null, null, null, null));
+            var authLoader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
+            var auth = new AtomicReference<>(authLoader.load());
+            try (var queue = new LlmResourceWriteQueue(1, Duration.ofSeconds(5))) {
+                var local = new LlmLocalVideoStore(
+                        stores.require(LlmJobStore.class), queue, () -> Map.of(entry.id(), entry), auth::get);
+                assertThat(local.find(LlmRegistry.PLATFORM, token.jti(), "video", entry.id()))
+                        .contains(entry);
+                assertThat(local.find("other-team", token.jti(), "video", entry.id()))
+                        .isEmpty();
+                stores.require(ApiTokenStore.class).revoke(token.jti(), owner.id(), false, now + 1);
+                auth.set(authLoader.load());
+                assertThat(local.find(LlmRegistry.PLATFORM, token.jti(), "video", entry.id()))
+                        .isEmpty();
+            }
+        }
+    }
 }

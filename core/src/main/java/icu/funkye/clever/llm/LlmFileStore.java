@@ -33,6 +33,11 @@ public interface LlmFileStore {
 
     void insert(Entry file) throws SQLException;
 
+    /** Background-only conflict check for a provider's file identifier. */
+    default boolean hasFileBinding(String providerId, String upstreamId) throws SQLException {
+        throw new UnsupportedOperationException();
+    }
+
     /** Loads an ownership binding. The caller must verify the current alias and provider before dispatch. */
     Optional<Entry> find(String teamId, String id) throws SQLException;
 

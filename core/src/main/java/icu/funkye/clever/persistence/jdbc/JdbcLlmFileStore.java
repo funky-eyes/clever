@@ -42,10 +42,44 @@ public final class JdbcLlmFileStore implements LlmFileStore {
         this.db = db;
     }
 
+    boolean usesDataSource(DataSource candidate) {
+        return db == candidate;
+    }
+
+    static Map<String, JdbcLlmResourceSnapshotLoader.FileBinding> loadSnapshot(Connection connection)
+            throws SQLException {
+        String sql =
+                COLUMNS.replace(" FROM clever_llm_file f", ",f.source_job_id,f.output_deleted FROM clever_llm_file f");
+        try (var statement = connection.prepareStatement(sql);
+                var rows = statement.executeQuery()) {
+            var result = new HashMap<String, JdbcLlmResourceSnapshotLoader.FileBinding>();
+            while (rows.next()) {
+                var entry = read(rows);
+                var binding =
+                        new JdbcLlmResourceSnapshotLoader.FileBinding(entry, rows.getString(14), rows.getBoolean(15));
+                if (result.put(entry.id(), binding) != null) throw new SQLException("Duplicate file binding");
+            }
+            return Map.copyOf(result);
+        }
+    }
+
     @Override
     public void insert(Entry file) throws SQLException {
         try (var c = db.getConnection()) {
             insert(c, file, null);
+        }
+    }
+
+    @Override
+    public boolean hasFileBinding(String providerId, String upstreamId) throws SQLException {
+        try (var connection = db.getConnection();
+                var statement = connection.prepareStatement(
+                        "SELECT id FROM clever_llm_file WHERE provider_id=? AND upstream_id_hash=?")) {
+            statement.setString(1, providerId);
+            statement.setString(2, StableKeyHash.sha256(upstreamId));
+            try (var rows = statement.executeQuery()) {
+                return rows.next();
+            }
         }
     }
 

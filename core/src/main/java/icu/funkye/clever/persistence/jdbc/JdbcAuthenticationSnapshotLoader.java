@@ -335,6 +335,22 @@ public final class JdbcAuthenticationSnapshotLoader {
             return token;
         }
 
+        /** Revalidate a resource caller with the same platform/team scope as LLM request routing. */
+        public ApiTokenRecord resourceCaller(String callerId, String team, long now, boolean bootstrapConfigured)
+                throws AuthenticationException {
+            ApiTokenRecord token = tokens.get(callerId);
+            if (token == null) throw new AuthenticationException("Unknown API token");
+            ApiTokenValidation.requireActive(token, now);
+            Set<String> expected = "@platform".equals(team) ? Set.of() : Set.of(team);
+            if (!expected.equals(token.teams())) throw new AuthenticationException("API token scope has changed");
+            if ("bootstrap".equals(token.subject())) {
+                ApiTokenValidation.requireBootstrapDelegation(token, bootstrapConfigured);
+            } else {
+                ApiTokenValidation.requireHumanDelegation(token, principal(token.subject(), token.teams(), true));
+            }
+            return token;
+        }
+
         private Principal principal(String id, Set<String> narrowed, boolean narrowing) throws AuthenticationException {
             User u = users.get(id);
             if (u == null || !u.enabled()) throw new AuthenticationException("User unavailable");

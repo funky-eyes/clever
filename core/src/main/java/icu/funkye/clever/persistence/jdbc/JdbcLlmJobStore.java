@@ -36,6 +36,12 @@ public final class JdbcLlmJobStore implements LlmJobStore {
         }
     }
 
+    static List<Entry> loadResourceSnapshot(Connection connection) throws SQLException {
+        try (var statement = connection.prepareStatement(withInputs("SELECT j.* FROM clever_llm_job j"))) {
+            return read(statement);
+        }
+    }
+
     @Override
     public boolean hasVideoBinding(String providerId, String upstreamId) throws SQLException {
         try (var connection = db.getConnection();

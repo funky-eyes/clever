@@ -180,7 +180,7 @@ public final class LlmLocalVideoStore implements LlmJobStore {
             // The request boundary also verifies the signed bearer and bootstrap trust anchor.
             generation
                     .authentication()
-                    .inferenceCaller(caller, team, java.time.Instant.now().getEpochSecond(), true);
+                    .resourceCaller(caller, team, java.time.Instant.now().getEpochSecond(), true);
         } catch (icu.funkye.clever.auth.AuthenticationException denied) {
             return Optional.empty();
         }

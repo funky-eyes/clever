@@ -583,7 +583,9 @@ final class ApplicationRoutes {
                             usage instanceof LlmAsyncUsageStore async ? async : null);
             managementLlmCallers = callers;
             var jobStore = stores.find(LlmJobStore.class).orElse(null);
+            var fileStore = stores.find(LlmFileStore.class).orElse(null);
             LlmJobStore videoStore = jobStore;
+            LlmFileStore dataPlaneFiles = fileStore;
             if (llmSnapshot != null && jobStore != null) {
                 var videoLoader =
                         icu.funkye.clever.persistence.jdbc.JdbcLlmVideoSnapshotLoader.forVerifiedStores(stores);
@@ -602,6 +604,21 @@ final class ApplicationRoutes {
                         new icu.funkye.clever.llm.LlmResourceWriteQueue(8192, java.time.Duration.ofSeconds(10)));
                 videoStore = new icu.funkye.clever.llm.LlmLocalVideoStore(
                         jobStore, resourceQueue, videoSnapshot::get, llmSnapshot::get);
+                if (fileStore != null) {
+                    var resourceLoader =
+                            icu.funkye.clever.persistence.jdbc.JdbcLlmResourceSnapshotLoader.forVerifiedStores(stores);
+                    var fileSnapshot = lifecycle.own(
+                            ApplicationLifecycle.Resource.LLM_FILE_SNAPSHOT,
+                            new BoundedSnapshot<>(
+                                    resourceLoader::load,
+                                    snapshotSettings.refreshInterval(),
+                                    snapshotSettings.maxStaleness(),
+                                    java.util.Objects::equals,
+                                    snapshotSettings.outageMaxAge()));
+                    fileSnapshot.start();
+                    dataPlaneFiles = new icu.funkye.clever.llm.LlmLocalFileStore(
+                            fileStore, resourceQueue, fileSnapshot::get, llmSnapshot::get);
+                }
             }
             backgroundHealth = LlmBackgroundHealth.fromSystem(registry, callers.healthStore(), adapter, targets);
             if (backgroundHealth != null)
@@ -622,7 +639,7 @@ final class ApplicationRoutes {
                             new LlmChatGuardrails(new LlmExternalChatInspector(client, targets)),
                             sharedChatCache,
                             remoteMedia)
-                    .register(router, stores.find(LlmFileStore.class).orElse(null), jobStore, targets, videoStore);
+                    .register(router, dataPlaneFiles, jobStore, targets, videoStore);
         }
         McpSnapshotAccess invocationSnapshots = productionSnapshot == null
                 ? null

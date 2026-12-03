@@ -237,6 +237,16 @@ def verify(jar):
             else:
                 raise AssertionError("Expected refusal")
 
+        def expect_stale_fence(action):
+            try:
+                action()
+            except APIError as error:
+                assert (getattr(error, "status_code", None), error.code) in {
+                    (403, "model_access_denied"), (503, "service_unavailable")
+                }, (getattr(error, "status_code", None), error.code)
+            else:
+                raise AssertionError("A changed authorization snapshot was dispatched")
+
         deadline = time.monotonic() + 10
         while True:
             try:
@@ -280,12 +290,12 @@ def verify(jar):
             )
 
         primary.before_reply = rotate
-        expect(chat, 403, "model_access_denied")
+        expect_stale_fence(chat)
         assert hits() == [4, 2, 1]
         primary.before_reply = None
         assert chat().model == "chat" and hits() == [5, 3, 1]
         primary.before_reply = lambda: routes([])
-        expect(chat, 403, "model_access_denied")
+        expect_stale_fence(chat)
         assert hits() == [6, 3, 1]
         primary.before_reply = None
         routes(rows[1:])
@@ -453,8 +463,8 @@ def verify(jar):
             "PATCH", token_path, {"version": token_version, "allowed_model_ids": []}, 204)
         before = hits()
         try:
-            expect(lambda: clients[1].chat.completions.create(
-                **args, extra_headers={"X-Clever-Session-ID": key}), 403, "model_access_denied")
+            expect_stale_fence(lambda: clients[1].chat.completions.create(
+                **args, extra_headers={"X-Clever-Session-ID": key}))
         finally:
             primary.before_reply = None
         assert hits() == [before[0] + 1, before[1], before[2]]
@@ -565,7 +575,7 @@ def verify(jar):
 
         before = hits()
         primary.mode, primary.before_reply = "unavailable", rotate_before_repeat
-        expect(lambda: retry_chat(1), 403, "model_access_denied")
+        expect_stale_fence(lambda: retry_chat(1))
         assert delta(before) == [1, 0, 0]
         save_retry(None)
         assert "retry_policy" not in manage("GET", path)

@@ -385,6 +385,188 @@ class LlmDatabaseOutageHttpTest {
         }
     }
 
+    @Test
+    void fileUploadQueuesDuringOutageAndIsUsableAfterOwnershipIsConfirmed(@TempDir Path directory) throws Exception {
+        Server database = Server.createTcpServer("-tcpPort", "0", "-baseDir", directory.toString(), "-ifNotExists")
+                .start();
+        int port = database.getPort();
+        String url = "jdbc:h2:tcp://127.0.0.1:" + port + "/files;MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        var jwt = new LocalJwtService(Optional.of("test-only-file-tcp-outage-signing-key"));
+        try (var upstream = new OpenAiResponsesFilesHttpTest.Provider();
+                var backend = new JdbcStorageBackend(LlmSnapshotCallerTest.config(url), cipher)) {
+            var stores = backend.stores();
+            var identities = stores.require(IdentityStore.class);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("owner-" + UUID.randomUUID(), null, null, "hash", false, List.of());
+            String team = identities
+                    .createTeam("team-" + UUID.randomUUID(), "", owner.id(), List.of())
+                    .id();
+            var registry = stores.require(LlmRegistry.class);
+            registry.createProvider(
+                    new LlmRegistry.Provider(
+                            "provider", team, "provider", upstream.origin("/v1"), "openai", true, true, 0),
+                    "secret");
+            registry.createModel(new LlmRegistry.Model(
+                    "model", team, "files", "provider", "native", true, 0, LlmRegistry.Capability.FILES));
+            long now = Instant.now().getEpochSecond();
+            var token = new ApiTokenRecord(
+                    "caller", owner.id(), "caller", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
+            stores.require(LlmCallerStore.class).issue(token, Set.of("model"));
+            var loader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
+            var resourceLoader =
+                    icu.funkye.clever.persistence.jdbc.JdbcLlmResourceSnapshotLoader.forVerifiedStores(stores);
+            var durableUsage = (JdbcLlmUsageStore) stores.require(LlmUsageStore.class);
+            var durableFiles = stores.require(LlmFileStore.class);
+            try (var snapshot = new BoundedSnapshot<>(
+                            loader::load,
+                            Duration.ofMillis(100),
+                            Duration.ofSeconds(5),
+                            JdbcLlmCompositeSnapshotLoader.Snapshot::sameData,
+                            Duration.ofSeconds(20));
+                    var resources = new BoundedSnapshot<>(
+                            resourceLoader::load,
+                            Duration.ofMillis(100),
+                            Duration.ofSeconds(5),
+                            java.util.Objects::equals,
+                            Duration.ofSeconds(20));
+                    var prices = new LlmPriceSnapshot(durableUsage);
+                    var usageQueue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled());
+                    var resourceQueue = new LlmResourceWriteQueue(1, Duration.ofSeconds(10));
+                    var transport = new ApacheLlmTransport(2, Duration.ofSeconds(3));
+                    var adapter = new OpenAiChatAdapter(
+                            transport,
+                            Duration.ofSeconds(5),
+                            65536,
+                            65536,
+                            PlatformRuntimeMetrics.disabled(),
+                            new LlmAsyncUsageStore(durableUsage, usageQueue, prices))) {
+                snapshot.start();
+                resources.start();
+                awaitSnapshot(snapshot, null);
+                long warmup = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (true) {
+                    try {
+                        resources.get();
+                        break;
+                    } catch (BoundedSnapshot.SnapshotUnavailableException unavailable) {
+                        if (System.nanoTime() >= warmup) throw unavailable;
+                        Thread.sleep(25);
+                    }
+                }
+                var auth = new AuthService(
+                        CleverConfig.fromSystem(),
+                        jwt,
+                        stores.require(ApiTokenStore.class),
+                        identities,
+                        new SessionTokenService(stores.require(SessionTokenStore.class)));
+                var targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+                var access = LlmCallerAccess.fromSystemWithSnapshot(
+                        auth,
+                        stores.require(LlmCallerStore.class),
+                        targets,
+                        LlmOidcCallers.disabled(),
+                        registry,
+                        stores.require(LlmProviderAccountStore.class),
+                        snapshot::get,
+                        new LlmAsyncUsageStore(durableUsage, usageQueue, prices));
+                var local = new LlmLocalFileStore(durableFiles, resourceQueue, resources::get, snapshot::get);
+                var router = new Router();
+                new OpenAiApi(access, adapter, 65536).register(router, local, null, targets, null);
+                try (var gateway = new NettyHttp1TestServer(router);
+                        var client = java.net.http.HttpClient.newHttpClient()) {
+                    String bearer = jwt.issueApiToken(token);
+                    var uri = gateway.get("/v1/models", bearer).uri().resolve("/v1/files");
+                    database.stop();
+                    long failureDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                    while (System.nanoTime() < failureDeadline
+                            && (snapshot.refreshFailures() == 0 || resources.refreshFailures() == 0)) Thread.sleep(25);
+                    assertThat(snapshot.refreshFailures()).isPositive();
+                    assertThat(resources.refreshFailures()).isPositive();
+                    Thread.sleep(5200);
+                    var created = client.send(
+                            OpenAiResponsesFilesHttpTest.upload(uri, bearer),
+                            java.net.http.HttpResponse.BodyHandlers.ofString());
+                    assertThat(created.statusCode()).as(created.body()).isEqualTo(200);
+                    String id = OpenAiChatJson.JSON
+                            .readTree(created.body())
+                            .path("id")
+                            .asText();
+                    assertThat(gateway.get("/v1/files/" + id, bearer).statusCode())
+                            .isEqualTo(404);
+                    int before = upstream.fileCalls.get();
+                    var blocked = client.send(
+                            OpenAiResponsesFilesHttpTest.upload(uri, bearer),
+                            java.net.http.HttpResponse.BodyHandlers.ofString());
+                    assertThat(blocked.statusCode()).as(blocked.body()).isEqualTo(503);
+                    assertThat(upstream.fileCalls).hasValue(before);
+                    database = Server.createTcpServer(
+                                    "-tcpPort",
+                                    Integer.toString(port),
+                                    "-baseDir",
+                                    directory.toString(),
+                                    "-ifNotExists")
+                            .start();
+                    long recovery = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
+                    while (System.nanoTime() < recovery) {
+                        try {
+                            if (durableFiles.find(team, id).isPresent()
+                                    && local.find(team, id).isPresent()) break;
+                        } catch (Exception unavailable) {
+                            /* wait for writer and pool recovery */
+                        }
+                        Thread.sleep(100);
+                    }
+                    assertThat(durableFiles.find(team, id)).isPresent();
+                    var list = gateway.get("/v1/files", bearer);
+                    while (list.statusCode() == 503 && System.nanoTime() < recovery) {
+                        Thread.sleep(100);
+                        list = gateway.get("/v1/files", bearer);
+                    }
+                    assertThat(list.statusCode()).as(list.body()).isEqualTo(200);
+                    assertThat(list.body()).contains(id);
+                    LlmResourceWriteQueue.Reservation freeSlot;
+                    while ((freeSlot = local.reserve()) == null && System.nanoTime() < recovery) Thread.sleep(25);
+                    assertThat(freeSlot).isNotNull();
+                    freeSlot.close();
+                    while (!resources.get().files().containsKey(id) && System.nanoTime() < recovery) Thread.sleep(25);
+                    assertThat(resources.get().files()).containsKey(id);
+                    long oldAuthFailures = snapshot.refreshFailures();
+                    database.stop();
+                    long secondFailure = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                    while (System.nanoTime() < secondFailure && snapshot.refreshFailures() == oldAuthFailures)
+                        Thread.sleep(25);
+                    assertThat(snapshot.refreshFailures()).isGreaterThan(oldAuthFailures);
+                    var deleted = gateway.delete("/v1/files/" + id, bearer);
+                    assertThat(deleted.statusCode()).as(deleted.body()).isEqualTo(200);
+                    assertThat(gateway.get("/v1/files", bearer).body()).doesNotContain(id);
+                    database = Server.createTcpServer(
+                                    "-tcpPort",
+                                    Integer.toString(port),
+                                    "-baseDir",
+                                    directory.toString(),
+                                    "-ifNotExists")
+                            .start();
+                    recovery = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
+                    while (System.nanoTime() < recovery) {
+                        try {
+                            if (durableFiles.find(team, id).isEmpty()) break;
+                        } catch (Exception unavailable) {
+                            /* wait for delete replay */
+                        }
+                        Thread.sleep(100);
+                    }
+                    assertThat(durableFiles.find(team, id)).isEmpty();
+                    stores.require(ApiTokenStore.class).revoke(token.jti(), owner.id(), false, now + 1);
+                    awaitRevoked(snapshot, token.jti(), team, "files");
+                    assertThat(gateway.get("/v1/files", bearer).statusCode()).isEqualTo(401);
+                }
+            }
+        } finally {
+            database.stop();
+        }
+    }
+
     private static JdbcLlmCompositeSnapshotLoader.Snapshot awaitSnapshot(
             BoundedSnapshot<JdbcLlmCompositeSnapshotLoader.Snapshot> source,
             JdbcLlmCompositeSnapshotLoader.Snapshot previous)

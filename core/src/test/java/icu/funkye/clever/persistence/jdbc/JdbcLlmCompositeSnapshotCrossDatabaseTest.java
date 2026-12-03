@@ -7,6 +7,7 @@ import icu.funkye.clever.auth.IdentityStore;
 import icu.funkye.clever.auth.LocalJwtService.TokenClaims;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.llm.LlmCallerStore;
+import icu.funkye.clever.llm.LlmFileStore;
 import icu.funkye.clever.llm.LlmHealthPolicy;
 import icu.funkye.clever.llm.LlmJobStore;
 import icu.funkye.clever.llm.LlmQuotaPolicy;
@@ -124,6 +125,63 @@ class JdbcLlmCompositeSnapshotCrossDatabaseTest {
             stores.require(LlmJobStore.class).insert(video);
             assertThat(JdbcLlmVideoSnapshotLoader.forVerifiedStores(stores).load())
                     .containsEntry(video.id(), video);
+            var files = stores.require(LlmFileStore.class);
+            var input = new LlmFileStore.Entry(
+                    UUID.randomUUID().toString(),
+                    team,
+                    "chat",
+                    modelId,
+                    providerId,
+                    0,
+                    UUID.randomUUID().toString(),
+                    "input.jsonl",
+                    "fine-tune",
+                    3,
+                    now,
+                    "processed",
+                    null);
+            var output = new LlmFileStore.Entry(
+                    UUID.randomUUID().toString(),
+                    team,
+                    "chat",
+                    modelId,
+                    providerId,
+                    0,
+                    UUID.randomUUID().toString(),
+                    "output.jsonl",
+                    "fine-tune-results",
+                    4,
+                    now,
+                    "processed",
+                    null);
+            files.insert(input);
+            var fineTune = new LlmJobStore.Entry(
+                    UUID.randomUUID().toString(),
+                    "fine_tuning",
+                    team,
+                    token.jti(),
+                    "chat",
+                    modelId,
+                    providerId,
+                    0,
+                    "upstream",
+                    UUID.randomUUID().toString(),
+                    Map.of(
+                            "training_file",
+                            new LlmJobStore.Input(input.id(), input.upstreamId(), input.alias(), modelId)),
+                    now,
+                    0,
+                    new LlmJobStore.Snapshot("{}", "completed", true, null, null, null, null));
+            stores.require(LlmJobStore.class).insert(fineTune, List.of(output));
+            stores.require(LlmJobStore.class).rememberEvents(team, fineTune.id(), Map.of("event", "native-event"));
+            assertThat(files.remove(team, output.id())).isTrue();
+            var resourceSnapshot =
+                    JdbcLlmResourceSnapshotLoader.forVerifiedStores(stores).load();
+            assertThat(resourceSnapshot.files().get(input.id()).entry()).isEqualTo(input);
+            assertThat(resourceSnapshot.files().get(output.id()).deleted()).isTrue();
+            assertThat(resourceSnapshot.files().get(output.id()).sourceJobId()).isEqualTo(fineTune.id());
+            assertThat(resourceSnapshot.jobs()).containsEntry(fineTune.id(), fineTune);
+            assertThat(resourceSnapshot.events().get(fineTune.id())).containsEntry("event", "native-event");
             stores.require(LlmQuotaStore.class)
                     .replace(
                             team, LlmQuotaStore.Scope.MODEL, modelId, 0, new LlmQuotaStore.Limits(3L, 2L, 100L, 1000L));
