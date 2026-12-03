@@ -57,6 +57,106 @@ class JdbcCompositeSnapshotCrossDatabaseTest {
     }
 
     @Test
+    void cleanupOnFailureRestoresRuntimeAndPreservesOtherCatalogRows() throws Exception {
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:composite-cleanup-" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
+        try (var source = new HikariDataSource(config)) {
+            new JdbcSchemaMigrator(source, StandardDatabaseDialect.H2).migrate();
+            var cipher = SecretCipher.fromBase64(Optional.empty());
+            var runtime = new JdbcPluginRuntimeStore(source);
+            runtime.setGloballyEnabled(false, "existing-owner");
+            var before = runtime.snapshot();
+            var local = new JdbcLocalCatalogStore(source, cipher);
+            long now = System.currentTimeMillis();
+            String ownResource = UUID.randomUUID().toString();
+            String ownPrompt = UUID.randomUUID().toString();
+            String otherResource = UUID.randomUUID().toString();
+            String gatewayId = UUID.randomUUID().toString();
+            local.createResource(new LocalResourceRecord(
+                    otherResource,
+                    "test://other/" + otherResource,
+                    "other",
+                    null,
+                    "text/plain",
+                    "other",
+                    JSON.createArrayNode(),
+                    JSON.createArrayNode(),
+                    true,
+                    Visibility.PUBLIC,
+                    null,
+                    null,
+                    now,
+                    now,
+                    1));
+            var registry = new JdbcRegistryStore(source, cipher);
+            assertThatThrownBy(() -> {
+                        try (var cleanup = new OwnedCatalogCleanup(source, gatewayId, ownResource, ownPrompt)) {
+                            cleanup.captureRuntime();
+                            runtime.setGloballyEnabled(true, "fixture");
+                            registry.createGateway(new GatewayRecord(
+                                    gatewayId,
+                                    "owned",
+                                    "https://example.invalid",
+                                    "streamable_http",
+                                    "open",
+                                    null,
+                                    true,
+                                    Visibility.PRIVATE,
+                                    null,
+                                    "fixture",
+                                    Map.of(),
+                                    List.of(),
+                                    now,
+                                    now,
+                                    1,
+                                    0,
+                                    0,
+                                    0));
+                            local.createResource(new LocalResourceRecord(
+                                    ownResource,
+                                    "test://own/" + ownResource,
+                                    "own",
+                                    null,
+                                    "text/plain",
+                                    "own",
+                                    JSON.createArrayNode(),
+                                    JSON.createArrayNode(),
+                                    true,
+                                    Visibility.PUBLIC,
+                                    null,
+                                    null,
+                                    now,
+                                    now,
+                                    1));
+                            local.createPrompt(new LocalPromptRecord(
+                                    ownPrompt,
+                                    "own-" + ownPrompt,
+                                    "own",
+                                    null,
+                                    "hello",
+                                    JSON.createArrayNode(),
+                                    JSON.createArrayNode(),
+                                    true,
+                                    Visibility.PUBLIC,
+                                    null,
+                                    null,
+                                    now,
+                                    now,
+                                    1));
+                            throw new IllegalStateException("fixture failure");
+                        }
+                    })
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("fixture failure");
+            assertThat(registry.getGateway(gatewayId)).isEmpty();
+            assertThat(local.getResource(ownResource)).isEmpty();
+            assertThat(local.getPrompt(ownPrompt)).isEmpty();
+            assertThat(local.getResource(otherResource)).isPresent();
+            assertThat(runtime.snapshot()).isEqualTo(before);
+        }
+    }
+
+    @Test
     void postgres() throws Exception {
         exercise("POSTGRES", StandardDatabaseDialect.POSTGRESQL);
     }
@@ -90,7 +190,11 @@ class JdbcCompositeSnapshotCrossDatabaseTest {
         secondConfig.setUsername(user);
         secondConfig.setPassword(password);
         secondConfig.setMaximumPoolSize(4);
+        String gatewayId = UUID.randomUUID().toString();
+        String localResourceId = UUID.randomUUID().toString();
+        String localPromptId = UUID.randomUUID().toString();
         try (var first = new HikariDataSource(config);
+                var ownedCleanup = new OwnedCatalogCleanup(first, gatewayId, localResourceId, localPromptId);
                 var second = new HikariDataSource(secondConfig)) {
             new JdbcSchemaMigrator(first, dialect).migrate();
             var identities = new JdbcIdentityStore(first);
@@ -115,7 +219,6 @@ class JdbcCompositeSnapshotCrossDatabaseTest {
                     sessionUser.id(), sessionId, "session", Set.of(), null, false, false, now, now + 600);
             var roleClaims = new TokenClaims(
                     roleUser.id(), roleSessionId, "session", Set.of(), null, false, false, now, now + 600);
-            String gatewayId = UUID.randomUUID().toString();
             long millis = System.currentTimeMillis();
             var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
             var registry = new JdbcRegistryStore(first, cipher);
@@ -140,8 +243,6 @@ class JdbcCompositeSnapshotCrossDatabaseTest {
                     0));
             String resourceId = UUID.randomUUID().toString(),
                     promptId = UUID.randomUUID().toString();
-            String localResourceId = UUID.randomUUID().toString(),
-                    localPromptId = UUID.randomUUID().toString();
             String uri = "test://" + suffix, promptName = "prompt-" + suffix;
             registry.replaceSnapshot(
                     gatewayId,
@@ -230,6 +331,7 @@ class JdbcCompositeSnapshotCrossDatabaseTest {
             var caps = new JdbcToolDiscoverySnapshotData.Capabilities(true, true, false);
             var pluginCaps = new JdbcPluginPolicySnapshotLoader.Capabilities(true, false, false);
             var governanceCaps = new JdbcGovernanceSnapshotLoader.Capabilities(true);
+            ownedCleanup.captureRuntime();
             new JdbcPluginRuntimeStore(first).setGloballyEnabled(true, "snapshot-test");
             CountDownLatch readStarted = new CountDownLatch(1);
             CountDownLatch writeFinished = new CountDownLatch(1);
@@ -482,6 +584,71 @@ class JdbcCompositeSnapshotCrossDatabaseTest {
                     delete.setString(1, gatewayId);
                     delete.executeUpdate();
                 }
+            }
+        }
+    }
+
+    /** Restore shared global state and delete only this fixture's catalog rows, even on failure. */
+    private static final class OwnedCatalogCleanup implements AutoCloseable {
+        private final DataSource source;
+        private final String gatewayId;
+        private final String resourceId;
+        private final String promptId;
+        private boolean captured;
+        private Boolean enabled;
+        private long updatedAt;
+        private String updatedBy;
+
+        private OwnedCatalogCleanup(DataSource source, String gatewayId, String resourceId, String promptId) {
+            this.source = source;
+            this.gatewayId = gatewayId;
+            this.resourceId = resourceId;
+            this.promptId = promptId;
+        }
+
+        void captureRuntime() throws Exception {
+            try (var connection = source.getConnection();
+                    var query = connection.prepareStatement(
+                            "SELECT globally_enabled,updated_at,updated_by FROM clever_plugin_runtime_global WHERE runtime_key='global'");
+                    var rows = query.executeQuery()) {
+                if (rows.next()) {
+                    enabled = rows.getBoolean(1);
+                    updatedAt = rows.getLong(2);
+                    updatedBy = rows.getString(3);
+                }
+                captured = true;
+            }
+        }
+
+        @Override
+        public void close() throws Exception {
+            try (var connection = source.getConnection()) {
+                connection.setAutoCommit(false);
+                for (var entry : List.of(
+                        Map.entry("clever_local_resource", resourceId),
+                        Map.entry("clever_local_prompt", promptId),
+                        Map.entry("clever_gateway", gatewayId))) {
+                    try (var delete = connection.prepareStatement("DELETE FROM " + entry.getKey() + " WHERE id=?")) {
+                        delete.setString(1, entry.getValue());
+                        delete.executeUpdate();
+                    }
+                }
+                if (captured) {
+                    try (var delete = connection.prepareStatement(
+                            "DELETE FROM clever_plugin_runtime_global WHERE runtime_key='global'")) {
+                        delete.executeUpdate();
+                    }
+                    if (enabled != null) {
+                        try (var insert = connection.prepareStatement(
+                                "INSERT INTO clever_plugin_runtime_global(runtime_key,globally_enabled,updated_at,updated_by) VALUES('global',?,?,?)")) {
+                            insert.setBoolean(1, enabled);
+                            insert.setLong(2, updatedAt);
+                            insert.setString(3, updatedBy);
+                            insert.executeUpdate();
+                        }
+                    }
+                }
+                connection.commit();
             }
         }
     }
