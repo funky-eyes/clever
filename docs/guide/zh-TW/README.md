@@ -148,7 +148,7 @@ OIDC 簽章金鑰及探索位址預設快取 600 秒，可用 `CLEVER_OIDC_JWKS_
 
 Direct Proxy 的 `tools/call` 會套用 Tool 前置外掛，並在轉送前驗證外掛處理後的參數；完成結果與 Task 結果會套用 Tool 後置外掛。多輪互動權杖仍綁定用戶端原始參數。
 
-符合快照條件時，根路徑 Direct Proxy 的開放上游 `tools/list` 和 `tools/call` 使用記憶體快照；停用依使用者覆寫憑證時，靜態 Bearer 和 API Key 上游也可使用快照。撤權與設定變更適用上述正式快照的正常有效期和故障續用規則。超過適用期限後拒絕請求。已送出的請求無法撤回。啟用 Tasks 或 MRTR 後，符合條件的 `tools/list` 仍可使用快照；`tools/call`、任務和互動續傳仍使用既有路徑。OAuth 上游仍使用既有路徑；Vault 憑證查詢仍可能產生網路請求。 根路徑符合條件的 `tools/list` 使用非 API Token 憑證時，已安裝的 HTTP 外掛使用同一策略快照；其他 Direct Proxy HTTP 處理仍可能同步讀取資料庫。 啟用 Tasks 或 MRTR 時，人類委派的 API Token 的清單請求仍需即時讀取資料庫以重新驗證權限。
+符合快照條件時，根路徑 Direct Proxy 的開放上游 `tools/list` 和 `tools/call` 使用記憶體快照；停用依使用者覆寫憑證時，靜態 Bearer 和 API Key 上游也可使用快照。撤權與設定變更適用上述正式快照的正常有效期和故障續用規則。超過適用期限後拒絕請求。已送出的請求無法撤回。啟用 Tasks 或 MRTR 後，符合條件的 `tools/list` 仍可使用快照；`tools/call`、任務和互動續傳仍使用既有路徑。OAuth `client_credentials` 和以 `inbound_user_jwt` 為主體的 `token-exchange` 符合條件；`authorization_code` 和使用 `user_oauth_token` 的權杖交換仍使用既有路徑；Vault 憑證查詢仍可能產生網路請求。 根路徑符合條件的 `tools/list` 使用非 API Token 憑證時，已安裝的 HTTP 外掛使用同一策略快照；其他 Direct Proxy HTTP 處理仍可能同步讀取資料庫。 啟用 Tasks 或 MRTR 時，人類委派的 API Token 的清單請求仍需即時讀取資料庫以重新驗證權限。
 
 根路徑 `/mcp` 的 Direct Proxy `input_required` **預設停用**。僅在使用持久化 JDBC、已設定 `CLEVER_ENCRYPTION_KEY`，且明確開啟 `CLEVER_DIRECT_PROXY_ENABLED=true` 與 `CLEVER_DIRECT_PROXY_MRTR_ENABLED=true` 時啟用。非同步 Tasks 使用獨立開關。上游續傳狀態在資料庫中加密保存，客戶端只取得有效期限兩分鐘的一次性本機不透明權杖；每輪互動核發新權杖，並綁定原始 Tool 參數、身分、Gateway 版本與請求方法。領取權杖後若遇上游失敗或 OAuth 401，**不會自動重試**，請重新啟動 Tool 互動。上游未同時提供非空的 `requestState` 與 `inputRequests` 時將拒絕續傳。本功能不適用於 Virtual Server 或 AppBridge 路由。
 

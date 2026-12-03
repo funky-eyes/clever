@@ -2396,6 +2396,61 @@ class ApplicationRoutesSnapshotTest {
     }
 
     @Test
+    void directProxyClientCredentialsUseProductionSnapshot(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+        var database = org.h2.tools.Server.createTcpServer(
+                        "-tcpPort", "0", "-baseDir", directory.toString(), "-ifNotExists")
+                .start();
+        try {
+            String url = "jdbc:h2:tcp://127.0.0.1:" + database.getPort() + "/direct;MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+            verifyDirectProxyListSnapshots(url, "h2", "sa", "", false, false, "client_credentials");
+        } finally {
+            database.stop();
+        }
+    }
+
+    @Test
+    void directProxyTokenExchangeUsesProductionSnapshot(@org.junit.jupiter.api.io.TempDir java.nio.file.Path directory)
+            throws Exception {
+        var database = org.h2.tools.Server.createTcpServer(
+                        "-tcpPort", "0", "-baseDir", directory.toString(), "-ifNotExists")
+                .start();
+        try {
+            String url = "jdbc:h2:tcp://127.0.0.1:" + database.getPort() + "/direct;MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+            verifyDirectProxyListSnapshots(url, "h2", "sa", "", false, false, "token-exchange");
+        } finally {
+            database.stop();
+        }
+    }
+
+    @Test
+    void directProxyOAuthSnapshotPostgres() throws Exception {
+        verifyExternalDirectOAuth("POSTGRES", "postgresql");
+    }
+
+    @Test
+    void directProxyOAuthSnapshotMysql() throws Exception {
+        verifyExternalDirectOAuth("MYSQL", "mysql");
+    }
+
+    private static void verifyExternalDirectOAuth(String database, String dialect) throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue("true".equals(System.getenv("CLEVER_SNAPSHOT_ISOLATED_DB")));
+        String prefix = "CLEVER_TEST_" + database + "_";
+        String url = System.getenv(prefix + "URL");
+        org.junit.jupiter.api.Assumptions.assumeTrue(url != null && !url.isBlank());
+        for (String grant : List.of("client_credentials", "token-exchange")) {
+            verifyDirectProxyListSnapshots(
+                    url,
+                    dialect,
+                    System.getenv(prefix + "USER"),
+                    System.getenv(prefix + "PASSWORD"),
+                    false,
+                    false,
+                    grant);
+        }
+    }
+
+    @Test
     void directProxyListSnapshotPostgres() throws Exception {
         verifyExternalDirectProxyList("POSTGRES", "postgresql");
     }
@@ -3332,6 +3387,19 @@ class ApplicationRoutesSnapshotTest {
     private static void verifyDirectProxyListSnapshots(
             String targetUrl, String dialect, String username, String password, boolean allSettings, boolean httpPlugin)
             throws Exception {
+        verifyDirectProxyListSnapshots(targetUrl, dialect, username, password, allSettings, httpPlugin, null);
+    }
+
+    private static void verifyDirectProxyListSnapshots(
+            String targetUrl,
+            String dialect,
+            String username,
+            String password,
+            boolean allSettings,
+            boolean httpPlugin,
+            String oauthGrant)
+            throws Exception {
+        boolean oauth = oauthGrant != null;
         String jdbcScheme = dialect.equals("h2") ? "jdbc:h2:tcp:" : "jdbc:";
         java.net.URI target = java.net.URI.create(targetUrl.substring(jdbcScheme.length()));
         int port = target.getPort() >= 0 ? target.getPort() : (dialect.equals("postgresql") ? 5432 : 3306);
@@ -3342,13 +3410,26 @@ class ApplicationRoutesSnapshotTest {
             var driver = new ProbeDriver(proxied);
             DriverManager.registerDriver(driver);
             try {
-                for (int flags : allSettings ? List.of(0, 1, 2, 3) : List.of(3)) {
+                for (int flags : allSettings ? List.of(0, 1, 2, 3) : oauth ? List.of(0) : List.of(3)) {
                     boolean taskEnabled = (flags & 1) != 0;
                     boolean mrtrEnabled = (flags & 2) != 0;
                     var calls = new AtomicInteger();
                     HttpServer upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+                    upstream.createContext("/token", exchange -> {
+                        try (exchange) {
+                            exchange.getRequestBody().readAllBytes();
+                            byte[] body = "{\"access_token\":\"snapshot-token\",\"expires_in\":3600}"
+                                    .getBytes(StandardCharsets.UTF_8);
+                            exchange.getResponseHeaders().set("Content-Type", "application/json");
+                            exchange.sendResponseHeaders(200, body.length);
+                            exchange.getResponseBody().write(body);
+                        }
+                    });
                     upstream.createContext("/mcp", exchange -> {
                         try (exchange) {
+                            if (oauth)
+                                assertThat(exchange.getRequestHeaders().getFirst("Authorization"))
+                                        .isEqualTo("Bearer snapshot-token");
                             calls.incrementAndGet();
                             var req = JSON.readTree(exchange.getRequestBody());
                             var response = JSON.createObjectNode().put("jsonrpc", "2.0");
@@ -3439,8 +3520,19 @@ class ApplicationRoutesSnapshotTest {
                                         "http://127.0.0.1:"
                                                 + upstream.getAddress().getPort() + "/mcp",
                                         "streamable-http",
-                                        "open",
-                                        null,
+                                        oauth ? "oauth" : "open",
+                                        oauth
+                                                ? JSON.createObjectNode()
+                                                        .put("grant_type", oauthGrant)
+                                                        .put("target_audience", "https://audience.example")
+                                                        .put(
+                                                                "token_url",
+                                                                "http://127.0.0.1:"
+                                                                        + upstream.getAddress()
+                                                                                .getPort() + "/token")
+                                                        .put("client_id", "test")
+                                                        .put("client_secret", "secret")
+                                                : null,
                                         true,
                                         Visibility.PUBLIC,
                                         null,
@@ -3581,6 +3673,61 @@ class ApplicationRoutesSnapshotTest {
                                         .as("call keeps JDBC path")
                                         .isPositive();
                             else if (!httpPlugin) assertThat(driver.executions).hasValue(0);
+                            if (oauth)
+                                assertThat(driver.borrows)
+                                        .as("OAuth call must not borrow JDBC")
+                                        .hasValue(0);
+                            if (oauth) {
+                                proxy.disconnect();
+                                try {
+                                    Thread.sleep(5500);
+                                    driver.executions.set(0);
+                                    driver.borrows.set(0);
+                                    driver.measuring.set(true);
+                                    var duringOutage = post(netty, "/mcp", bearer, "tools/call", id);
+                                    driver.measuring.set(false);
+                                    assertThat(JSON.readTree(duringOutage.body())
+                                                    .has("result"))
+                                            .as(duringOutage.body())
+                                            .isTrue();
+                                    assertThat(driver.executions).hasValue(0);
+                                    assertThat(driver.borrows).hasValue(0);
+                                } finally {
+                                    driver.measuring.set(false);
+                                    proxy.reconnect();
+                                }
+                                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                                boolean recovered = false;
+                                while (System.nanoTime() < deadline) {
+                                    try (var c = pool.getConnection()) {
+                                        recovered = c.isValid(2);
+                                        if (recovered) break;
+                                    } catch (SQLException unavailable) {
+                                        Thread.sleep(100);
+                                    }
+                                }
+                                assertThat(recovered).isTrue();
+                                assertThat(core.store().deleteGateway(id)).isTrue();
+                                boolean revoked = false;
+                                while (System.nanoTime() < deadline) {
+                                    int before = calls.get();
+                                    var response = post(netty, "/mcp", bearer, "tools/list", id);
+                                    if (JSON.readTree(response.body())
+                                                    .path("error")
+                                                    .path("code")
+                                                    .asInt()
+                                            == -32601) {
+                                        assertThat(calls).hasValue(before);
+                                        revoked = true;
+                                        break;
+                                    }
+                                    Thread.sleep(100);
+                                }
+                                assertThat(revoked)
+                                        .as("Gateway deletion observed after recovery")
+                                        .isTrue();
+                                continue;
+                            }
                             int beforeSpoof = calls.get();
                             var spoof = netty.post(
                                     "/mcp",

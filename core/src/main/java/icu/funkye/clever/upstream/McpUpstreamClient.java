@@ -377,12 +377,26 @@ public final class McpUpstreamClient implements AutoCloseable {
         client = transport::send;
     }
 
-    /** Static credentials may use a coherent snapshot only without per-user overrides. */
+    /** Select only credential paths that do not wait for durable OAuth storage on a request. */
     public boolean supportsDirectSnapshotAuthentication(GatewayRecord gateway) {
-        return gateway != null
-                && ("open".equals(gateway.authType())
-                        || (GatewayCredentialResolver.isStaticCredential(gateway.authType())
-                                && perUserCredentialProvider == PerUserCredentialProvider.disabled()));
+        if (gateway == null) return false;
+        if ("open".equals(gateway.authType())) return true;
+        if (GatewayCredentialResolver.isStaticCredential(gateway.authType())) {
+            return perUserCredentialProvider == PerUserCredentialProvider.disabled();
+        }
+        if (!"oauth".equals(gateway.authType())
+                || gateway.oauthConfig() == null
+                || !gateway.oauthConfig().isObject()) return false;
+        var grant = gateway.oauthConfig().get("grant_type");
+        if (grant == null || grant.isNull()) return true; // OAuth default is client_credentials.
+        if (!grant.isTextual()) return false;
+        if ("client_credentials".equalsIgnoreCase(grant.asText().trim())) return true;
+        if (!"token-exchange".equalsIgnoreCase(grant.asText().trim())) return false;
+        var source = gateway.oauthConfig().get("subject_token_source");
+        return source == null
+                || source.isNull()
+                || (source.isTextual()
+                        && "inbound_user_jwt".equalsIgnoreCase(source.asText().trim()));
     }
 
     /** Validates static Gateway/IdP egress boundaries without performing caller-scoped authentication. */
