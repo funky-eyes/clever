@@ -71,11 +71,11 @@ class BenchmarkApplicationTest {
 
             assertThat(response.statusCode()).isEqualTo(200);
             assertThat(response.headers().firstValue("content-type").orElse("")).contains("text/plain");
+            // GC pause timers are registered only after a GC notification, which may not occur during startup.
             assertThat(response.body())
                     .contains("jvm_memory_used_bytes")
                     .contains("jvm_memory_committed_bytes")
-                    .contains("jvm_buffer_memory_used_bytes")
-                    .contains("jvm_gc_pause_seconds");
+                    .contains("jvm_buffer_memory_used_bytes");
         }
     }
 
