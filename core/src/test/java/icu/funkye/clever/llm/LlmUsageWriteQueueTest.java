@@ -112,6 +112,8 @@ class LlmUsageWriteQueueTest {
         var chained = new SQLException("pool wrapper", "42000");
         chained.setNextException(new SQLException("authentication rejected", "28000"));
         var caused = new SQLException("pool wrapper", "42000", new SQLException("authentication rejected", "28P01"));
+        Throwable deeplyWrapped = new SQLException("authentication rejected", "28P01");
+        for (int i = 0; i < 130; i++) deeplyWrapped = new IllegalStateException("wrapper", deeplyWrapped);
         var failures = List.<Throwable>of(
                 new SQLException("postgres authentication rejected", "28P01"),
                 new SQLException("mysql authentication rejected", "28000"),
@@ -120,7 +122,8 @@ class LlmUsageWriteQueueTest {
                 new SQLException("database access denied", "42000", 1044),
                 chained,
                 caused,
-                new IllegalStateException("wrapper", new SQLException("authentication rejected", "28P01")));
+                new IllegalStateException("wrapper", new SQLException("authentication rejected", "28P01")),
+                deeplyWrapped);
         for (var failure : failures) {
             var online = new AtomicBoolean();
             var firstAttempt = new CountDownLatch(1);

@@ -135,6 +135,8 @@ public final class LlmUsageWriteQueue implements AutoCloseable {
             }
             if (current.getCause() != null) pending.addLast(current.getCause());
         }
+        // A truncated chain can still conceal a storage failure; retain it.
+        if (!pending.isEmpty()) return true;
         // A state-less wrapper is inconclusive unless a record-specific SQL
         // failure in its chain explains it. Other unknown SQL errors retain the
         // previous conservative retry behavior.
