@@ -35,7 +35,16 @@ jobs:
           version: '25.4'
           distribution: graalvm
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          cache: maven
+
+      # Spotless resolves only a subset of the dependencies used by the test jobs.
+      - name: Cache Spotless Maven dependencies
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-clever-maven-spotless-v1-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            ${{ runner.os }}-clever-maven-spotless-v1-
+            setup-graalvm-${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
 
       - name: Check formatting
         run: mvn -B -ntp spotless:check
