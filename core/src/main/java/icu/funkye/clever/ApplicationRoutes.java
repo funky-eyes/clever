@@ -548,12 +548,9 @@ final class ApplicationRoutes {
                                 ? catalog.supportsLocalOnlyPromptGet()
                                 : "resources/read".equals(method) && catalog.supportsLocalOnlyResourceRead());
                 if (!catalogSafe || policy == null || governance == null) return false;
-                // A plugin may transform the invocation or have side effects; retain the legacy
-                // route unless it is absent or this generation explicitly disables it.
+                // All HTTP, MCP and fetch hooks must resolve against this same generation.
                 if (pluginPipeline.hasInstalledPlugins()
-                        && (!policy.capabilities().runtime()
-                                || policy.runtime() == null
-                                || pluginPipeline.globallyEnabled(policy.runtime()))) return false;
+                        && (!policy.capabilities().runtime() || policy.runtime() == null)) return false;
                 try {
                     policy.requireProductionSafeMcpMethod(method);
                     return governance.globallyEmpty()
@@ -654,7 +651,15 @@ final class ApplicationRoutes {
                 if (kind == null) return null;
                 var legacy = new Router.McpHttpSelection(null, kind);
                 boolean extension = kind == Router.McpMessageKind.EXTENSION;
-                if (!extension && kind != Router.McpMessageKind.LOCAL_READ) return legacy;
+                String method = request.header("mcp-method");
+                boolean localFetch = (kind == Router.McpMessageKind.LOCAL_READ || kind == Router.McpMessageKind.OTHER)
+                        && isResourceList(request)
+                        && ("prompts/get".equals(method) || "resources/read".equals(method));
+                // An invalid request can advertise a local-fetch header while its body fails
+                // validation. Run the same snapshot-backed HTTP hooks, then let MCP reject it.
+                if (!extension
+                        && kind != Router.McpMessageKind.LOCAL_READ
+                        && !(localFetch && kind == Router.McpMessageKind.OTHER)) return legacy;
                 var selected = isResourceList(request) ? listSnapshot : productionSnapshot;
                 var generation = selected.snapshot().get();
                 var policy = generation.pluginPolicy();
@@ -662,11 +667,9 @@ final class ApplicationRoutes {
                 if (policy == null
                         || !policy.capabilities().runtime()
                         || policy.runtime() == null
-                        || pluginPipeline.globallyEnabled(policy.runtime())
+                        || (!localFetch && pluginPipeline.globallyEnabled(policy.runtime()))
                         || governance == null) return legacy;
-                String method = request.header("mcp-method");
-                if (isResourceList(request)
-                        && ("prompts/get".equals(method) || "resources/read".equals(method))
+                if (localFetch
                         && !localExactSafe.test(
                                 new McpSnapshotAccess.View(generation, icu.funkye.clever.auth.Principal.bootstrap()),
                                 method)) return legacy;
@@ -681,7 +684,13 @@ final class ApplicationRoutes {
                     return legacy;
                 }
                 return new Router.McpHttpSelection(
-                        new Router.McpHttpSnapshot(generation, selected.snapshot()::get), kind);
+                        new Router.McpHttpSnapshot(
+                                generation,
+                                selected.snapshot()::get,
+                                localFetch && pluginPipeline.globallyEnabled(policy.runtime())
+                                        ? policy.runtime()
+                                        : null),
+                        kind);
             });
             router.post(
                     "/mcp",
