@@ -998,6 +998,13 @@ public final class McpUpstreamClient implements AutoCloseable {
         }
 
         String inboundAuthorization = inbound == null ? null : inbound.header("authorization");
+        PreDispatchAuthorizationCheck credentialAuthorizationCheck = fastPath == null
+                ? authorizationCheck
+                : () -> {
+                    if (authorizationCheck != null) authorizationCheck.check();
+                    fastPath.checkBeforeDispatch();
+                    if (localGovernance != null) governance.checkLocalView(localGovernance, gateway.id());
+                };
         GatewayOAuthTokenProvider.ResolvedAccessToken oauthCredential = null;
         String diagnosticAuthorization =
                 diagnosticOptions == null ? null : headerIgnoreCase(diagnosticOptions.headers(), "authorization");
@@ -1011,7 +1018,7 @@ public final class McpUpstreamClient implements AutoCloseable {
                         ? oauthTokenProvider.resolveAccessToken(
                                 gateway, upstreamPrincipal, inboundAuthorization, authorizationCheck)
                         : oauthTokenProvider.resolveDataPlaneAccessToken(
-                                gateway, upstreamPrincipal, inboundAuthorization, authorizationCheck);
+                                gateway, upstreamPrincipal, inboundAuthorization, credentialAuthorizationCheck);
                 builder.setHeader("authorization", "Bearer " + oauthCredential.accessToken());
             }
             if (diagnosticOptions != null) {
@@ -1092,7 +1099,7 @@ public final class McpUpstreamClient implements AutoCloseable {
                                 ? oauthTokenProvider.resolveAccessToken(
                                         gateway, upstreamPrincipal, inboundAuthorization, authorizationCheck)
                                 : oauthTokenProvider.resolveDataPlaneAccessToken(
-                                        gateway, upstreamPrincipal, inboundAuthorization, authorizationCheck);
+                                        gateway, upstreamPrincipal, inboundAuthorization, credentialAuthorizationCheck);
                         fenceCredential.set(oauthCredential);
                         builder.setHeader("authorization", "Bearer " + oauthCredential.accessToken());
                         if (authorizationCheck != null) authorizationCheck.check();
@@ -1154,11 +1161,15 @@ public final class McpUpstreamClient implements AutoCloseable {
                     var rejected = oauthCredential;
                     AtomicBoolean secondAttemptStarted = new AtomicBoolean();
                     try {
+                        if (fastPath != null) oauthTokenProvider.markDataPlaneRejectedUserToken(rejected);
                         oauthCredential.close();
                         oauthCredential = null;
                         fenceCredential.set(null);
-                        oauthCredential = oauthTokenProvider.resolveUserAfterUnauthorized(
-                                gateway, upstreamPrincipal, rejected, authorizationCheck);
+                        oauthCredential = fastPath == null
+                                ? oauthTokenProvider.resolveUserAfterUnauthorized(
+                                        gateway, upstreamPrincipal, rejected, authorizationCheck)
+                                : oauthTokenProvider.resolveDataPlaneUserAfterUnauthorized(
+                                        gateway, upstreamPrincipal, rejected, credentialAuthorizationCheck);
                         fenceCredential.set(oauthCredential);
                         builder.setHeader("authorization", "Bearer " + oauthCredential.accessToken());
                         if (authorizationCheck != null) authorizationCheck.check();
@@ -1189,7 +1200,10 @@ public final class McpUpstreamClient implements AutoCloseable {
                     if (response.statusCode() == 401) {
                         finishResponseObservation(response, true);
                         try {
-                            oauthTokenProvider.discardRejectedUserToken(gateway, upstreamPrincipal, oauthCredential);
+                            if (fastPath == null)
+                                oauthTokenProvider.discardRejectedUserToken(
+                                        gateway, upstreamPrincipal, oauthCredential);
+                            else oauthTokenProvider.discardDataPlaneRejectedUserToken(oauthCredential);
                         } catch (Exception invalidationFailure) {
                             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                                     "core/src/main/java/icu/funkye/clever/upstream/McpUpstreamClient.java:831",
@@ -1201,6 +1215,7 @@ public final class McpUpstreamClient implements AutoCloseable {
                             }
                             throw invalidationFailure;
                         }
+                        if (fastPath != null && "tools/call".equals(method)) throw oauthSecondResponseOutcome();
                         throw new McpServiceException(
                                 -32001, "Upstream Gateway rejected a refreshed user OAuth token with HTTP 401");
                     }
