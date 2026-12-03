@@ -134,21 +134,21 @@ class ApplicationRoutesSnapshotTest {
             long now = Instant.now().getEpochSecond();
             var credential = new ApiTokenRecord(
                     UUID.randomUUID().toString(),
-                    user.id(),
+                    "bootstrap",
                     "resource-caller",
                     Set.of("resources.read", "servers.use"),
                     Set.of(),
-                    false,
+                    true,
                     now,
                     now + 3600,
                     null);
             var restricted = new ApiTokenRecord(
                     UUID.randomUUID().toString(),
-                    user.id(),
+                    "bootstrap",
                     "no-resource",
                     Set.of("tools.read"),
                     Set.of(),
-                    false,
+                    true,
                     now,
                     now + 3600,
                     null);
@@ -439,7 +439,7 @@ class ApplicationRoutesSnapshotTest {
                     assertThat(remote.body()).contains("federated");
                     assertThat(upstreamCalls).hasValue(1);
                     previous = driver.refreshCommits.get();
-                    assertThat(identity.tokenStore().revoke(credential.jti(), user.id(), false, now + 1))
+                    assertThat(identity.tokenStore().revoke(credential.jti(), "bootstrap", false, now + 1))
                             .isTrue();
                     awaitRefreshes(driver, previous + 4);
                     assertThat(postResource(netty, "/mcp", bearer, "test://first")
@@ -542,11 +542,11 @@ class ApplicationRoutesSnapshotTest {
             long now = Instant.now().getEpochSecond();
             var credential = new ApiTokenRecord(
                     UUID.randomUUID().toString(),
-                    user.id(),
+                    "bootstrap",
                     "prompt-caller",
                     Set.of("prompts.read", "servers.use"),
                     Set.of(),
-                    false,
+                    true,
                     now,
                     now + 3600,
                     null);
@@ -554,11 +554,11 @@ class ApplicationRoutesSnapshotTest {
             String bearer = identity.jwt().issueApiToken(credential);
             var restricted = new ApiTokenRecord(
                     UUID.randomUUID().toString(),
-                    user.id(),
+                    "bootstrap",
                     "no-prompts",
                     Set.of("tools.read"),
                     Set.of(),
-                    false,
+                    true,
                     now,
                     now + 3600,
                     null);
@@ -905,7 +905,7 @@ class ApplicationRoutesSnapshotTest {
                     assertThat(upstreamCalls).hasValue(1);
 
                     previous = driver.refreshCommits.get();
-                    assertThat(identity.tokenStore().revoke(credential.jti(), user.id(), false, now + 1))
+                    assertThat(identity.tokenStore().revoke(credential.jti(), "bootstrap", false, now + 1))
                             .isTrue();
                     awaitRefreshes(driver, previous + 4);
                     assertThat(postPrompt(netty, bearer).statusCode()).isEqualTo(401);
@@ -1289,16 +1289,28 @@ class ApplicationRoutesSnapshotTest {
             long now = Instant.now().getEpochSecond();
             var record = new ApiTokenRecord(
                     UUID.randomUUID().toString(),
-                    user.id(),
+                    "bootstrap",
                     "direct A2A",
+                    Set.of("a2a.invoke"),
+                    Set.of(),
+                    true,
+                    now,
+                    now + 3600,
+                    null);
+            identity.tokenStore().create(record);
+            String bearer = identity.jwt().issueApiToken(record);
+            var humanRecord = new ApiTokenRecord(
+                    UUID.randomUUID().toString(),
+                    user.id(),
+                    "human A2A",
                     Set.of("a2a.invoke"),
                     Set.of(),
                     false,
                     now,
                     now + 3600,
                     null);
-            identity.tokenStore().create(record);
-            String bearer = identity.jwt().issueApiToken(record);
+            identity.tokenStore().create(humanRecord);
+            String humanBearer = identity.jwt().issueApiToken(humanRecord);
             String endpoint = "http://127.0.0.1:" + upstream.getAddress().getPort() + "/a2a";
             var agent = core.a2aAgents().create(directSnapshotAgent("a2a-id", "planner", endpoint, "old", true, now));
             core.a2aAgents().create(directSnapshotAgent("reserved-id", "disabled", endpoint, "unused", false, now));
@@ -1404,9 +1416,31 @@ class ApplicationRoutesSnapshotTest {
                     }
                     assertThat(upstreamCredential).hasValue("Bearer old");
                     assertThat(upstreamCalls).hasValue(2);
-                    int preHttpBeforeOutage = preHttpCalls.get();
+                    // Permit initial human authentication, then fail its pre-dispatch JDBC recheck.
+                    driver.measuring.set(false);
+                    for (var request : requests.entrySet()) {
+                        driver.liveTokenReadsBeforeFailure.set(1);
+                        var denied = netty.post(request.getKey(), humanBearer, request.getValue());
+                        driver.liveTokenReadsBeforeFailure.set(-1);
+                        assertThat(denied.statusCode()).as(denied.body()).isEqualTo(503);
+                        if (request.getKey().equals(rpcPath)) {
+                            assertThat(JSON.readTree(denied.body()).path("id").asText())
+                                    .isEqualTo("probe");
+                        }
+                    }
+                    assertThat(upstreamCalls).hasValue(2);
+                    driver.measuring.set(true);
                     driver.failDatabaseStatements.set(true);
                     Thread.sleep(6000);
+                    driver.measuring.set(false);
+                    int beforeHuman = upstreamCalls.get();
+                    for (var request : requests.entrySet()) {
+                        var response = netty.post(request.getKey(), humanBearer, request.getValue());
+                        assertThat(response.statusCode()).as(response.body()).isEqualTo(503);
+                    }
+                    assertThat(upstreamCalls).hasValue(beforeHuman);
+                    int preHttpBeforeOutage = preHttpCalls.get();
+                    driver.measuring.set(true);
                     for (var request : requests.entrySet()) {
                         var response = netty.post(request.getKey(), bearer, request.getValue());
                         assertThat(response.statusCode())
@@ -1438,7 +1472,7 @@ class ApplicationRoutesSnapshotTest {
                 assertThat(upstreamCredential).hasValue("Bearer new");
                 assertThat(upstreamCalls).hasValue(5);
 
-                assertThat(identity.tokenStore().revoke(record.jti(), user.id(), false, now + 1))
+                assertThat(identity.tokenStore().revoke(record.jti(), "bootstrap", false, now + 1))
                         .isTrue();
                 awaitRefreshes(driver, driver.refreshCommits.get() + 2);
                 for (var request : requests.entrySet()) {
@@ -1982,16 +2016,28 @@ class ApplicationRoutesSnapshotTest {
                     .token();
             var apiRecord = new ApiTokenRecord(
                     UUID.randomUUID().toString(),
-                    user.id(),
+                    "bootstrap",
                     "probe",
                     Set.of("tools.read", "tools.execute", "servers.use", "resources.read", "prompts.read"),
                     Set.of(),
-                    false,
+                    true,
                     now,
                     now + 3600,
                     null);
             identity.tokenStore().create(apiRecord);
             String api = identity.jwt().issueApiToken(apiRecord);
+            var humanApiRecord = new ApiTokenRecord(
+                    UUID.randomUUID().toString(),
+                    user.id(),
+                    "human-probe",
+                    Set.of("tools.read"),
+                    Set.of(),
+                    false,
+                    now,
+                    now + 3600,
+                    null);
+            identity.tokenStore().create(humanApiRecord);
+            String humanApi = identity.jwt().issueApiToken(humanApiRecord);
             String url = "http://127.0.0.1:" + upstream.getAddress().getPort() + "/mcp";
             var record = new GatewayRecord(
                     "route-g",
@@ -2264,6 +2310,12 @@ class ApplicationRoutesSnapshotTest {
                     driver.pauseRefresh.set(false);
                     awaitStatus(netty, session, 200, 8);
                     awaitListStatus(netty, session, "resources/list", 200, 8);
+                    int beforeHumanFailure = upstreamCalls.get();
+                    driver.liveTokenReadsBeforeFailure.set(1);
+                    var deniedHuman = post(netty, humanApi, "tools/list");
+                    driver.liveTokenReadsBeforeFailure.set(-1);
+                    assertThat(deniedHuman.statusCode()).as(deniedHuman.body()).isEqualTo(503);
+                    assertThat(upstreamCalls).hasValue(beforeHumanFailure);
                     String forgedSession = session.substring(0, session.lastIndexOf('.') + 1) + "AA";
                     for (String path : List.of("/mcp", "/servers/route-s/mcp")) {
                         driver.executions.set(0);
@@ -3398,7 +3450,7 @@ class ApplicationRoutesSnapshotTest {
                 case "storageBackend" -> "jdbc";
                 case "authRequired" -> true;
                 case "jwtSecret" -> Optional.of("route-test-secret-at-least-32-characters");
-                case "managementBootstrapToken" -> Optional.empty();
+                case "managementBootstrapToken" -> Optional.of("route-test-bootstrap-anchor");
                 case "bootstrapAdminUsername", "bootstrapAdminEmail", "bootstrapAdminPassword" -> Optional.empty();
                 case "oidcIssuer" -> Optional.of("https://oidc.example.invalid");
                 case "oidcAudience" -> Optional.of("snapshot-route-test");
@@ -3422,6 +3474,7 @@ class ApplicationRoutesSnapshotTest {
         final AtomicBoolean failToolRefresh = new AtomicBoolean();
         final AtomicBoolean failDatabaseRefresh = new AtomicBoolean();
         final AtomicBoolean failDatabaseStatements = new AtomicBoolean();
+        final AtomicInteger liveTokenReadsBeforeFailure = new AtomicInteger(-1);
         final AtomicBoolean failRefresh = new AtomicBoolean();
         final AtomicBoolean measuring = new AtomicBoolean();
         final AtomicInteger executions = new AtomicInteger();
@@ -3496,6 +3549,20 @@ class ApplicationRoutesSnapshotTest {
                         if (Statement.class.isAssignableFrom(type)
                                 && method.getName().startsWith("execute")) {
                             if (auditWorker) auditExecutions.incrementAndGet();
+                            if (!refresh
+                                    && !auditWorker
+                                    && !priceWorker
+                                    && liveTokenReadsBeforeFailure.get() >= 0
+                                    && java.util.Arrays.stream(
+                                                    Thread.currentThread().getStackTrace())
+                                            .anyMatch(frame -> frame.getClassName()
+                                                            .equals(
+                                                                    "icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore")
+                                                    && frame.getMethodName().equals("find"))) {
+                                int remaining = liveTokenReadsBeforeFailure.getAndUpdate(
+                                        value -> value > 0 ? value - 1 : value);
+                                if (remaining == 0) throw new SQLException("test authorization store failure", "57P01");
+                            }
                             if (refresh && pauseRefresh.get()) {
                                 refreshReached.countDown();
                                 if (!resumeRefresh.await(10, TimeUnit.SECONDS))

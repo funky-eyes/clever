@@ -39,7 +39,11 @@ def verify(jar, engine, container):
         "CLEVER_JWT_SECRET": secrets.token_urlsafe(48),
         "CLEVER_ENCRYPTION_KEY": base64.b64encode(os.urandom(32)).decode(),
         "CLEVER_BOOTSTRAP_ADMIN_PASSWORD": secrets.token_urlsafe(32),
+        "CLEVER_MANAGEMENT_BOOTSTRAP_TOKEN": secrets.token_urlsafe(32),
         "CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS": "250",
+        # This restart scenario explicitly allocates time for database recovery. The default
+        # retry budget is lower; its exhaustion and drop behavior is tested separately.
+        "CLEVER_LLM_USAGE_WRITE_MAX_RETRIES": "120",
         "CLEVER_UPSTREAM_REQUEST_TIMEOUT_MS": "20000",
     }
     if engine == "mysql":
@@ -55,11 +59,19 @@ def verify(jar, engine, container):
         stack.callback(upstream.shutdown)
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         base, session, process = stack.enter_context(gateway(jar, root, settings))
-        token = setup(base, session, f"http://127.0.0.1:{upstream.server_port}/v1/", secrets.token_urlsafe(32),
-                      team_name="outage-" + secrets.token_hex(5))
-        team, = token["token"]["teams"]
+        human_token = setup(base, session, f"http://127.0.0.1:{upstream.server_port}/v1/", secrets.token_urlsafe(32),
+                            team_name="outage-" + secrets.token_hex(5))
+        team, = human_token["token"]["teams"]
+        status, token = api(base, "POST", "/tokens", {
+            "name": "outage-bootstrap", "team_id": team, "permissions": ["llm.invoke"],
+            "allowed_model_ids": human_token["token"]["allowed_model_ids"],
+        }, bearer=settings["CLEVER_MANAGEMENT_BOOTSTRAP_TOKEN"])
+        assert status == 201, (status, token)
+        assert token["token"]["subject"] == "bootstrap"
         client = stack.enter_context(OpenAI(base_url=base + "/v1", api_key=token["access_token"], max_retries=0,
                                            timeout=5))
+        human_client = stack.enter_context(OpenAI(base_url=base + "/v1", api_key=human_token["access_token"],
+                                                 max_retries=0, timeout=20))
         args = {"model": "chat", "messages": [{"role": "user", "content": "outage"}]}
 
         deadline = time.monotonic() + 15
@@ -79,6 +91,15 @@ def verify(jar, engine, container):
             # Exceed the normal snapshot age while retaining the configured outage window.
             time.sleep(6)
             before = len(upstream.calls)
+            # Human-delegated tokens require the live authorization store even with a warm snapshot.
+            # The pool can wait 10 seconds before reporting that the database is unavailable.
+            try:
+                human_client.chat.completions.create(**args)
+            except APIStatusError as error:
+                assert error.status_code == 503, (error.status_code, error.code)
+            else:
+                raise AssertionError(f"{engine}: human-delegated token was accepted during the outage")
+            assert len(upstream.calls) == before, f"{engine}: human request dispatched during the outage"
             requests = []
             for _ in range(2):
                 response = client.chat.completions.with_raw_response.create(**args)

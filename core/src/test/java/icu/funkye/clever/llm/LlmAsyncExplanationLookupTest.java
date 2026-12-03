@@ -79,8 +79,12 @@ class LlmAsyncExplanationLookupTest {
                 durable.finishGuardedStreamExplanation(team, id, LlmUsageStore.GuardedStreamOutcome.BLOCKED);
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
                 LlmAsyncExplanationLookup.View found;
-                while ((found = remote.lookup(team, id, ownerKey)) == null && System.nanoTime() < deadline)
+                do {
+                    found = remote.lookup(team, id, ownerKey);
+                    if (found != null
+                            && "guardrail_blocked".equals(found.explanation().reason())) break;
                     Thread.sleep(25);
+                } while (System.nanoTime() < deadline);
                 assertThat(found).isNotNull();
                 assertThat(found.explanation().reason()).isEqualTo("guardrail_blocked");
                 assertThat(remote.lookup("different-team", id, ownerKey)).isNull();
@@ -92,6 +96,7 @@ class LlmAsyncExplanationLookupTest {
                     assertThat(update.executeUpdate()).isOne();
                 }
                 // An already cached, durably observed record is evicted after database expiry.
+                deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
                 Thread.sleep(1100);
                 while (remote.lookup(team, id, ownerKey) != null && System.nanoTime() < deadline) Thread.sleep(25);
                 assertThat(remote.lookup(team, id, ownerKey)).isNull();

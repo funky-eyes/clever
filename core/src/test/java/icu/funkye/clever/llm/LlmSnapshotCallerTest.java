@@ -415,11 +415,11 @@ class LlmSnapshotCallerTest {
                             new LlmHealthPolicy(1, 250)));
             long now = Instant.now().getEpochSecond();
             var token = new ApiTokenRecord(
-                    "caller", owner.id(), "caller", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
+                    "caller", "bootstrap", "caller", Set.of("llm.invoke"), Set.of(team), true, now, now + 3600, null);
             stores.require(LlmCallerStore.class).issue(token, Set.of("model"));
             var readStores = reader.stores();
             var auth = new AuthService(
-                    CleverConfig.fromSystem(),
+                    bootstrapConfig(),
                     jwt,
                     readStores.require(ApiTokenStore.class),
                     readStores.require(IdentityStore.class),
@@ -503,6 +503,20 @@ class LlmSnapshotCallerTest {
         } finally {
             upstream.stop(0);
         }
+    }
+
+    static CleverConfig bootstrapConfig() throws Exception {
+        var defaults = CleverConfig.fromSystem();
+        var components = CleverConfig.class.getRecordComponents();
+        Class<?>[] types = new Class<?>[components.length];
+        Object[] values = new Object[components.length];
+        for (int i = 0; i < components.length; i++) {
+            types[i] = components[i].getType();
+            values[i] = components[i].getName().equals("managementBootstrapToken")
+                    ? Optional.of("test-only-bootstrap-anchor")
+                    : components[i].getAccessor().invoke(defaults);
+        }
+        return CleverConfig.class.getDeclaredConstructor(types).newInstance(values);
     }
 
     static CleverConfig config(String url) throws Exception {
