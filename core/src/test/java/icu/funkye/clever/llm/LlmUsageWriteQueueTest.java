@@ -312,6 +312,9 @@ class LlmUsageWriteQueueTest {
             assertThat(queue.submitLocal("request-b", other::countDown)).isTrue();
             assertThat(other.await(2, TimeUnit.SECONDS)).isTrue();
             assertThat(order).isEmpty();
+            // The callback signals before its consumer releases the capacity permit.
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (queue.queued() != 2 && System.nanoTime() < deadline) Thread.yield();
             assertThat(queue.queued()).isEqualTo(2);
             online.set(true);
         }
