@@ -20,7 +20,7 @@ import wave
 
 from openai import APIStatusError, OpenAI
 
-from smoke_llm_openai_sdk import api, gateway, wait_caller_snapshots
+from smoke_llm_openai_sdk import api, gateway, wait_attempt_diagnostics, wait_caller_snapshots
 
 TRANSCRIPTION = "/v1/audio/transcriptions"
 TRANSLATION = "/v1/audio/translations"
@@ -212,9 +212,7 @@ def exercise(jar):
                 _, _, warm_connection = check_call(
                     upstream, "/backup" + TRANSCRIPTION, "backup-transcribe", WAV, "audio/wav", wav)
                 request_id = raw.headers["x-clever-request-id"]
-                status, report = api(base, "GET", root_path + "usage/attempts?request_id=" + request_id, bearer=session)
-                assert status == 200
-                primary, fallback = report["attempts"]
+                primary, fallback = wait_attempt_diagnostics(base, session, root_path, request_id, 2)
                 assert primary["outcome"] == "upstream_error" and primary["fallback"] is False
                 assert fallback["outcome"] == "success" and fallback["fallback"] is True
                 assert fallback["tokens"]["total"] == 10

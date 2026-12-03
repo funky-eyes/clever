@@ -25,6 +25,50 @@ import java.util.logging.Logger;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class JdbcGatewayOAuthStoreTest {
+    static void assertSameTokenSuccessorSurvivesLockedDelete(
+            DataSource dataSource, SecretCipher cipher, JdbcGatewayOAuthStore staleReader, GatewayOAuthToken token)
+            throws Exception {
+        GatewayOAuthToken stale =
+                staleReader.findToken(token.gatewayId(), token.userId()).orElseThrow();
+        var started = new java.util.concurrent.CountDownLatch(1);
+        var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try (Connection connection = dataSource.getConnection()) {
+            connection.setAutoCommit(false);
+            try {
+                // Hold a real row lock while publishing a successor with the same bearer but a new issuer.
+                try (var update = connection.prepareStatement(
+                        "UPDATE clever_oauth_token SET issuer=?,access_token_enc=? WHERE gateway_id=? AND user_id=?")) {
+                    update.setString(1, "https://successor.example");
+                    update.setString(2, cipher.encrypt(token.accessToken()));
+                    update.setString(3, token.gatewayId());
+                    update.setString(4, token.userId());
+                    assertThat(update.executeUpdate()).isEqualTo(1);
+                }
+                var delete = executor.submit(() -> {
+                    started.countDown();
+                    return staleReader.deleteTokenIfCurrent(stale);
+                });
+                assertThat(started.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                        .isTrue();
+                Thread.sleep(100);
+                assertThat(delete.isDone()).isFalse();
+                connection.commit();
+                assertThat(delete.get(5, java.util.concurrent.TimeUnit.SECONDS)).isFalse();
+                GatewayOAuthToken successor =
+                        staleReader.findToken(token.gatewayId(), token.userId()).orElseThrow();
+                assertThat(successor.accessToken()).isEqualTo(stale.accessToken());
+                assertThat(successor.issuer()).isEqualTo("https://successor.example");
+                assertThat(successor.storageRevision()).isNotEqualTo(stale.storageRevision());
+                assertThat(staleReader.deleteTokenIfCurrent(successor)).isTrue();
+            } finally {
+                connection.rollback();
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+        staleReader.saveToken(token);
+    }
+
     @Test
     void endpointBindingUpgradePreservesLegacyEncryptedTokenWithoutTrustingIt() throws Exception {
         DataSource ds = new DriverManagerDataSource(
@@ -141,6 +185,7 @@ class JdbcGatewayOAuthStoreTest {
         assertThat(store.findToken("gateway-1", "user-1"))
                 .get()
                 .usingRecursiveComparison()
+                .ignoringFields("storageRevision")
                 .isEqualTo(first);
 
         try (Connection c = ds.getConnection();
@@ -175,6 +220,7 @@ class JdbcGatewayOAuthStoreTest {
         assertThat(store.findToken("gateway-1", "user-1"))
                 .get()
                 .usingRecursiveComparison()
+                .ignoringFields("storageRevision")
                 .isEqualTo(refreshed);
         assertThat(store.tryAcquireRefreshLease("gateway-1", "user-1", "lease-3", 1_300, 1_700))
                 .isTrue();
@@ -193,6 +239,21 @@ class JdbcGatewayOAuthStoreTest {
                 .isTrue();
         assertThat(store.findToken("gateway-1", "user-1")).isEmpty();
         store.saveToken(refreshed);
+
+        // A different store instance publishes an identical plaintext credential in the same second.
+        // The old request must not delete it, even when every externally visible token field is unchanged.
+        GatewayOAuthToken oldRevision = store.findToken("gateway-1", "user-1").orElseThrow();
+        JdbcGatewayOAuthStore peer = new JdbcGatewayOAuthStore(ds, cipher);
+        peer.saveToken(refreshed);
+        GatewayOAuthToken revisionSuccessor =
+                peer.findToken("gateway-1", "user-1").orElseThrow();
+        assertThat(revisionSuccessor.storageRevision()).isNotEqualTo(oldRevision.storageRevision());
+        assertThat(store.deleteTokenIfCurrent(oldRevision)).isFalse();
+        assertThat(store.deleteTokenIfCurrent(refreshed)).isFalse();
+        assertThat(store.findToken("gateway-1", "user-1")).isPresent();
+        assertThat(peer.deleteTokenIfCurrent(revisionSuccessor)).isTrue();
+        store.saveToken(refreshed);
+        assertSameTokenSuccessorSurvivesLockedDelete(ds, cipher, store, refreshed);
 
         assertThat(store.tryAcquireRefreshLease("gateway-1", "user-1", "expired-refresh", 1_800, 1_900))
                 .isTrue();

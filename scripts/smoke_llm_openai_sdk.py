@@ -244,22 +244,30 @@ def expect_error(action, status, code):
         raise AssertionError(f"Expected {status} {code}")
 
 
-def attempt_diagnostics(base, session, team, request_id):
+def wait_attempt_diagnostics(base, session, root, request_id, expected_attempts):
+    """Wait for durable attempt settlement using only read-only management requests."""
     assert str(UUID(request_id)) == request_id
-    path = f"/teams/{team}/llm/usage/attempts?request_id={request_id}"
-    deadline = time.monotonic() + 3
-    while time.monotonic() < deadline:
+    path = root + "usage/attempts?request_id=" + request_id
+    deadline = time.monotonic() + 20
+    while True:
         status, diagnostics = api(base, "GET", path, bearer=session)
         assert status == 200 and diagnostics["request_id"] == request_id
-        first, = diagnostics["attempts"]
-        if first["outcome"] == "success":
-            assert first["attempt"] == 1 and first["operation"] == "chat"
-            assert first["alias"] == "chat" and first["provider_model"] == "vendor-native"
-            assert first["first_content_ns"] > 0 and first["fallback"] is False
-            return first
-        assert first["outcome"] == "pending"
-        time.sleep(0.01)
-    raise TimeoutError("Attempt diagnostics did not record completion")
+        attempts = diagnostics["attempts"]
+        assert len(attempts) <= expected_attempts, attempts
+        if len(attempts) == expected_attempts and all(row["outcome"] != "pending" for row in attempts):
+            return attempts
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"Attempt diagnostics did not settle: {diagnostics}")
+        time.sleep(0.05)
+
+
+def attempt_diagnostics(base, session, team, request_id):
+    first, = wait_attempt_diagnostics(base, session, f"/teams/{team}/llm/", request_id, 1)
+    assert first["outcome"] == "success"
+    assert first["attempt"] == 1 and first["operation"] == "chat"
+    assert first["alias"] == "chat" and first["provider_model"] == "vendor-native"
+    assert first["first_content_ns"] > 0 and first["fallback"] is False
+    return first
 
 
 def exercise(jar):
@@ -274,6 +282,7 @@ def exercise(jar):
             with gateway(jar, Path(root), settings) as (base, session, _):
                 key = secrets.token_urlsafe(32)
                 token = setup(base, session, f"http://127.0.0.1:{upstream.server_port}/tenant/v1/", key)
+                wait_caller_snapshots((base,), token["access_token"], ("chat",))
                 status, error = api(base, "POST", "/v1/chat/completions", {"unsupported": True})
                 assert status == 401 and error["error"]["code"] == "invalid_api_key"
                 with OpenAI(base_url=base + "/v1", api_key=token["access_token"], max_retries=0) as client:
@@ -347,6 +356,7 @@ def exercise(jar):
                     assert upstream.cancelled.wait(1), "provider did not observe client disconnect"
                     status, _ = api(base, "DELETE", "/tokens/" + token["token"]["id"], bearer=session)
                     assert status == 204
+                    wait_caller_revoked(base, token["access_token"])
                     expect_error(client.models.list, 401, "invalid_api_key")
                     expect_error(lambda: chat("revoked"), 401, "invalid_api_key")
                     assert len(upstream.calls) == 11

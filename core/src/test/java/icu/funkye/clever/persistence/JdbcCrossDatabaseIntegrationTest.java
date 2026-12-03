@@ -390,6 +390,19 @@ class JdbcCrossDatabaseIntegrationTest {
                     900,
                     "a".repeat(64));
             oauthStore.saveToken(baseline);
+            GatewayOAuthToken oldRevision =
+                    oauthStore.findToken(gatewayId, userId).orElseThrow();
+            JdbcGatewayOAuthStore otherReplica = new JdbcGatewayOAuthStore(dataSource, secretCipher);
+            otherReplica.saveToken(baseline);
+            GatewayOAuthToken replacement =
+                    otherReplica.findToken(gatewayId, userId).orElseThrow();
+            assertThat(replacement.storageRevision()).isNotEqualTo(oldRevision.storageRevision());
+            assertThat(oauthStore.deleteTokenIfCurrent(oldRevision)).isFalse();
+            assertThat(oauthStore.deleteTokenIfCurrent(baseline)).isFalse();
+            assertThat(otherReplica.deleteTokenIfCurrent(replacement)).isTrue();
+            oauthStore.saveToken(baseline);
+            JdbcGatewayOAuthStoreTest.assertSameTokenSuccessorSurvivesLockedDelete(
+                    dataSource, secretCipher, oauthStore, baseline);
             assertThat(oauthStore.findToken(gatewayId, userId))
                     .get()
                     .extracting(GatewayOAuthToken::endpointBinding)
