@@ -3192,6 +3192,12 @@ class ApplicationRoutesSnapshotTest {
                 assertThat(driver.refreshReached.await(5, TimeUnit.SECONDS)).isTrue();
                 try (var netty = new NettyHttp1TestServer(routes.router())) {
                     assertThat(post(netty, session, "tools/list").statusCode()).isEqualTo(503);
+                    int beforeDirectUnavailable = upstreamCalls.get();
+                    assertThat(post(netty, "/mcp", session, "tools/list", "direct-g")
+                                    .statusCode())
+                            .as("direct listing must fail closed before the first snapshot loads")
+                            .isEqualTo(503);
+                    assertThat(upstreamCalls).hasValue(beforeDirectUnavailable);
                     for (String path : List.of("/mcp", "/servers/route-s/mcp")) {
                         assertThat(cancelNotification(netty, path, session, false)
                                         .statusCode())
@@ -3208,6 +3214,12 @@ class ApplicationRoutesSnapshotTest {
                     assertThat(deniedHuman.statusCode()).as(deniedHuman.body()).isEqualTo(503);
                     assertThat(upstreamCalls).hasValue(beforeHumanFailure);
                     String forgedSession = session.substring(0, session.lastIndexOf('.') + 1) + "AA";
+                    int beforeForgedDirect = upstreamCalls.get();
+                    assertThat(post(netty, "/mcp", forgedSession, "tools/list", "direct-g")
+                                    .statusCode())
+                            .as("direct listing rejects a forged local credential")
+                            .isEqualTo(401);
+                    assertThat(upstreamCalls).hasValue(beforeForgedDirect);
                     for (String path : List.of("/mcp", "/servers/route-s/mcp")) {
                         driver.executions.set(0);
                         driver.commits.set(0);
