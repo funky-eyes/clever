@@ -2808,6 +2808,27 @@ class ApplicationRoutesSnapshotTest {
                                     now,
                                     now,
                                     1));
+                if (oidc) {
+                    // Older JDBC rows can contain IDs the public management API never creates.
+                    for (String legacyId : List.of("", " "))
+                        core.serverStore()
+                                .create(new ServerRecord(
+                                        legacyId,
+                                        "legacy-blank-" + legacyId.length() + "-" + suffix,
+                                        null,
+                                        null,
+                                        List.of(),
+                                        true,
+                                        Visibility.PUBLIC,
+                                        null,
+                                        null,
+                                        Set.of(),
+                                        Set.of(resourceId),
+                                        Set.of(promptId),
+                                        now,
+                                        now,
+                                        1));
+                }
                 var gateway = ApplicationComponents.openGateway(core, identity, lifecycle);
                 var original = ApplicationComponents.openPlugins(core, gateway, lifecycle);
                 var hookCalls = new AtomicInteger();
@@ -2994,11 +3015,21 @@ class ApplicationRoutesSnapshotTest {
                                             .contains("resource-value");
                                     assertThat(postPrompt(netty, path, bearer).body())
                                             .contains("Hello OIDC");
+                                    for (String legacyPath : List.of("/servers//mcp", "/servers/%20/mcp")) {
+                                        assertThat(postResource(netty, legacyPath, bearer, uri)
+                                                        .body())
+                                                .as(legacyPath)
+                                                .contains("resource-value");
+                                        assertThat(postPrompt(netty, legacyPath, bearer)
+                                                        .body())
+                                                .as(legacyPath)
+                                                .contains("Hello OIDC");
+                                    }
                                 }
                             } finally {
                                 driver.measuring.set(false);
                             }
-                            assertThat(hookCalls.get() - before).isEqualTo(oidc ? 20 : 10);
+                            assertThat(hookCalls.get() - before).isEqualTo(oidc ? 40 : 10);
                             assertThat(driver.executions).hasValue(0);
                             assertThat(driver.borrows).hasValue(0);
                             if (oidc && outage) {
@@ -3322,8 +3353,11 @@ class ApplicationRoutesSnapshotTest {
                             assertThat(postResource(netty, "/mcp", bearer, uri).body())
                                     .contains("resource-recovered");
                         }
-                        if (oidc)
+                        if (oidc) {
+                            assertThat(core.serverStore().delete("")).isTrue();
+                            assertThat(core.serverStore().delete(" ")).isTrue();
                             assertThat(core.serverStore().delete(serverId)).isTrue();
+                        }
                         assertThat(core.localCatalog().deleteResource(resourceId))
                                 .isTrue();
                         assertThat(core.localCatalog().deletePrompt(promptId)).isTrue();
@@ -3380,6 +3414,8 @@ class ApplicationRoutesSnapshotTest {
                                 .isTrue();
                         try {
                             if (oidc) {
+                                core.serverStore().delete("");
+                                core.serverStore().delete(" ");
                                 core.serverStore().delete(serverId);
                                 core.localCatalog().deleteResource(otherResourceId);
                             }
@@ -3872,8 +3908,9 @@ class ApplicationRoutesSnapshotTest {
                             originalPlugins
                                     .pluginRuntimeStore()
                                     .setPluginMode(plugin.name(), PluginMode.ENFORCE, "test");
+                            // The durable runtime enables this plugin even though the startup default is off.
                             var registry =
-                                    new PluginRegistry(true, List.of(plugin), originalPlugins.pluginRuntimeStore());
+                                    new PluginRegistry(false, List.of(plugin), originalPlugins.pluginRuntimeStore());
                             testPipeline = new PluginPipeline(
                                     registry,
                                     new PluginExecutionSettings(java.time.Duration.ofSeconds(10), 0),
@@ -4078,6 +4115,14 @@ class ApplicationRoutesSnapshotTest {
                                             .isEqualTo(subjectRevision);
                                 }
                                 if (httpPlugin) {
+                                    for (String path : List.of("/mcp//", "/mcp%2F%2F")) {
+                                        int before = calls.get();
+                                        var unmatched = post(netty, path, bearer, "tools/call", id);
+                                        assertThat(unmatched.statusCode())
+                                                .as(unmatched.body())
+                                                .isEqualTo(404);
+                                        assertThat(calls).hasValue(before);
+                                    }
                                     proxy.disconnect();
                                     try {
                                         Thread.sleep(5500);
@@ -4086,21 +4131,23 @@ class ApplicationRoutesSnapshotTest {
                                         driver.executions.set(0);
                                         driver.borrows.set(0);
                                         driver.measuring.set(true);
-                                        var duringOutage = post(netty, "/mcp", bearer, "tools/call", id);
-                                        var listingDuringOutage = post(netty, "/mcp", bearer, "tools/list", id);
+                                        for (String path : List.of("/mcp", "/mcp/", "/mcp%2F", "/%6dcp%2f")) {
+                                            var duringOutage = post(netty, path, bearer, "tools/call", id);
+                                            var listingDuringOutage = post(netty, path, bearer, "tools/list", id);
+                                            assertThat(JSON.readTree(duringOutage.body())
+                                                            .has("result"))
+                                                    .as(path + " " + duringOutage.body())
+                                                    .isTrue();
+                                            assertThat(JSON.readTree(listingDuringOutage.body())
+                                                            .has("result"))
+                                                    .as(path + " " + listingDuringOutage.body())
+                                                    .isTrue();
+                                        }
                                         driver.measuring.set(false);
-                                        assertThat(JSON.readTree(duringOutage.body())
-                                                        .has("result"))
-                                                .as(duringOutage.body())
-                                                .isTrue();
-                                        assertThat(JSON.readTree(listingDuringOutage.body())
-                                                        .has("result"))
-                                                .as(listingDuringOutage.body())
-                                                .isTrue();
                                         assertThat(driver.executions).hasValue(0);
                                         assertThat(driver.borrows).hasValue(0);
-                                        assertThat(preHttpCalls).hasValue(pre + 2);
-                                        assertThat(postHttpCalls).hasValue(post + 2);
+                                        assertThat(preHttpCalls).hasValue(pre + 8);
+                                        assertThat(postHttpCalls).hasValue(post + 8);
                                         assertThat(observedSecurityHeader).hasValue("security=active");
                                         if (oidc) {
                                             var forgedKey = java.security.KeyPairGenerator.getInstance("RSA");
@@ -4269,6 +4316,113 @@ class ApplicationRoutesSnapshotTest {
                                             driver,
                                             true,
                                             202);
+                                    // Every equivalent route must select the same HTTP and business generation.
+                                    for (String alias : List.of("/mcp/", "/mcp%2F", "/%6dcp%2f")) {
+                                        var slashPreGate = new Gate();
+                                        httpPreGate.set(slashPreGate);
+                                        try (var executor =
+                                                java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                                            var pending =
+                                                    executor.submit(() -> post(netty, alias, bearer, "tools/call", id));
+                                            try {
+                                                assertThat(slashPreGate.reached.await(5, TimeUnit.SECONDS))
+                                                        .isTrue();
+                                                originalPlugins
+                                                        .pluginRuntimeStore()
+                                                        .setGloballyEnabled(false, "test");
+                                                awaitHttpPluginState(
+                                                        () -> postDirectBody(
+                                                                netty,
+                                                                bearer,
+                                                                "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}",
+                                                                id),
+                                                        preHttpCalls,
+                                                        driver,
+                                                        false,
+                                                        202);
+                                                int beforeRelease = calls.get();
+                                                slashPreGate.resume.countDown();
+                                                var response = pending.get(5, TimeUnit.SECONDS);
+                                                assertThat(response.statusCode())
+                                                        .as(response.body())
+                                                        .isEqualTo(503);
+                                                assertThat(calls).hasValue(beforeRelease);
+                                            } finally {
+                                                slashPreGate.resume.countDown();
+                                            }
+                                        }
+                                        originalPlugins.pluginRuntimeStore().setGloballyEnabled(true, "test");
+                                        awaitHttpPluginState(
+                                                () -> postDirectBody(
+                                                        netty,
+                                                        bearer,
+                                                        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}",
+                                                        id),
+                                                preHttpCalls,
+                                                driver,
+                                                true,
+                                                202);
+                                        var slashPostGate = new Gate();
+                                        httpPostGate.set(slashPostGate);
+                                        try (var executor =
+                                                java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                                            int before = calls.get();
+                                            var pending =
+                                                    executor.submit(() -> post(netty, alias, bearer, "tools/call", id));
+                                            try {
+                                                assertThat(slashPostGate.reached.await(5, TimeUnit.SECONDS))
+                                                        .isTrue();
+                                                assertThat(calls).hasValue(before + 2);
+                                                originalPlugins
+                                                        .pluginRuntimeStore()
+                                                        .setGloballyEnabled(false, "test");
+                                                awaitHttpPluginState(
+                                                        () -> postDirectBody(
+                                                                netty,
+                                                                bearer,
+                                                                "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}",
+                                                                id),
+                                                        preHttpCalls,
+                                                        driver,
+                                                        false,
+                                                        202);
+                                                int beforeRelease = calls.get();
+                                                slashPostGate.resume.countDown();
+                                                var response = pending.get(5, TimeUnit.SECONDS);
+                                                var body = JSON.readTree(response.body());
+                                                assertThat(response.statusCode())
+                                                        .as(response.body())
+                                                        .isEqualTo(200);
+                                                assertThat(body.path("id").asInt())
+                                                        .isEqualTo(1);
+                                                assertThat(body.path("error")
+                                                                .path("data")
+                                                                .path("outcome")
+                                                                .asText())
+                                                        .as(response.body())
+                                                        .isEqualTo("unknown");
+                                                assertThat(body.path("error")
+                                                                .path("data")
+                                                                .path("retryable")
+                                                                .asBoolean(true))
+                                                        .isFalse();
+                                                assertThat(calls).hasValue(beforeRelease);
+                                            } finally {
+                                                slashPostGate.resume.countDown();
+                                            }
+                                        }
+                                        originalPlugins.pluginRuntimeStore().setGloballyEnabled(true, "test");
+                                        awaitHttpPluginState(
+                                                () -> postDirectBody(
+                                                        netty,
+                                                        bearer,
+                                                        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}",
+                                                        id),
+                                                preHttpCalls,
+                                                driver,
+                                                true,
+                                                202);
+                                    }
                                     // Invalid requests and notifications must not acquire a fabricated Tool ID
                                     // when a post-hook observes a generation change.
                                     for (String invalidBody : List.of(

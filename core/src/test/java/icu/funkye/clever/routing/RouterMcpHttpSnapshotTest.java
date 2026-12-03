@@ -26,6 +26,32 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class RouterMcpHttpSnapshotTest {
     @Test
+    void rootMcpRecognitionUsesTheSameSingleTrailingSlashAsRouting() {
+        for (String path : List.of("/mcp", "/mcp/"))
+            assertThat(Router.isRootMcpHttpEndpoint(
+                            new GatewayRequest("POST", path, null, Map.of(), new byte[0], null)))
+                    .as(path)
+                    .isTrue();
+        for (String path : List.of("/mcp//", "/servers/s/mcp", "/mcp/other"))
+            assertThat(Router.isRootMcpHttpEndpoint(
+                            new GatewayRequest("POST", path, null, Map.of(), new byte[0], null)))
+                    .as(path)
+                    .isFalse();
+    }
+
+    @Test
+    void virtualMcpRecognitionMatchesParameterizedRouteForLegacyIds() {
+        for (String path : List.of("/servers/id/mcp", "/servers//mcp", "/servers/ /mcp"))
+            assertThat(Router.isMcpHttpEndpoint(new GatewayRequest("POST", path, null, Map.of(), new byte[0], null)))
+                    .as(path)
+                    .isTrue();
+        for (String path : List.of("/servers/mcp", "/servers/id/extra/mcp", "/servers/id/mcp//"))
+            assertThat(Router.isMcpHttpEndpoint(new GatewayRequest("POST", path, null, Map.of(), new byte[0], null)))
+                    .as(path)
+                    .isFalse();
+    }
+
+    @Test
     void existingThreeArgumentSelectionKeepsTheSuppliedStartedFlag() {
         var started = new AtomicBoolean();
         var selection = new Router.McpHttpSelection(null, Router.McpMessageKind.LLM, started);

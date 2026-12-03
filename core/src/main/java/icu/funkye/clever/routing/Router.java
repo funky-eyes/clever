@@ -25,6 +25,7 @@ public final class Router {
         CANCELLATION,
         LOCAL_READ,
         LOCAL_LEGACY,
+        /** Retained for callers compiled against the earlier local-fetch selector. */
         LOCAL_AUTH_REJECTED,
         LLM,
         DIRECT_TOOL_CALL,
@@ -341,10 +342,12 @@ public final class Router {
     public static boolean isMcpHttpEndpoint(GatewayRequest request) {
         if (!"POST".equals(request.method())) return false;
         String path = RequestPathSemantics.normalizeForRouting(request.path());
-        if ("/mcp".equals(path)) return true;
-        if (!path.startsWith(SERVER_MCP_PREFIX) || !path.endsWith(SERVER_MCP_SUFFIX)) return false;
-        String server = path.substring(SERVER_MCP_PREFIX.length(), path.length() - SERVER_MCP_SUFFIX.length());
-        return !server.isBlank() && server.indexOf('/') < 0;
+        return normalizedMcpEndpoint(path);
+    }
+
+    /** Use the routing normalizer when recognizing the root MCP endpoint. */
+    public static boolean isRootMcpHttpEndpoint(GatewayRequest request) {
+        return "/mcp".equals(RequestPathSemantics.normalizeForRouting(request.path()));
     }
 
     public static void requireMcpHttpSnapshot(Object generation) {
@@ -596,11 +599,16 @@ public final class Router {
     }
 
     private static boolean mcpTransportEndpoint(String path) {
-        String normalized = RequestPathSemantics.normalizeForRouting(path);
+        return normalizedMcpEndpoint(RequestPathSemantics.normalizeForRouting(path));
+    }
+
+    private static boolean normalizedMcpEndpoint(String normalized) {
         if ("/mcp".equals(normalized)) return true;
         if (!normalized.startsWith(SERVER_MCP_PREFIX) || !normalized.endsWith(SERVER_MCP_SUFFIX)) return false;
+        if (normalized.length() < SERVER_MCP_PREFIX.length() + SERVER_MCP_SUFFIX.length()) return false;
         String id = normalized.substring(SERVER_MCP_PREFIX.length(), normalized.length() - SERVER_MCP_SUFFIX.length());
-        return !id.isBlank() && id.indexOf('/') < 0;
+        // Parameterized routing permits empty and whitespace-only legacy IDs.
+        return id.indexOf('/') < 0;
     }
 
     private record Route(String method, PathPattern pattern, GatewayHandler handler) {

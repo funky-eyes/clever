@@ -628,7 +628,7 @@ final class ApplicationRoutes {
                 // after proving that this exact request qualifies for the snapshot route.
                 if (!request.headerValues(GatewayDirectProxySelector.HEADER).isEmpty()) {
                     String directMethod = request.header("mcp-method");
-                    if (!"/mcp".equals(request.path())
+                    if (!Router.isRootMcpHttpEndpoint(request)
                             || request.headerValues("mcp-method").size() != 1
                             || !("tools/list".equals(directMethod) || "tools/call".equals(directMethod))) return null;
                     var generation = productionSnapshot.snapshot().get();

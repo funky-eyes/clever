@@ -268,7 +268,7 @@ final class SnapshotMcpRouter implements GatewayHandler {
     @Override
     public GatewayResponse handle(GatewayRequest request) throws Exception {
         if (icu.funkye.clever.routing.Router.mcpMessageKind()
-                == icu.funkye.clever.routing.Router.McpMessageKind.SNAPSHOT_AUTH_REJECTED
+                        == icu.funkye.clever.routing.Router.McpMessageKind.SNAPSHOT_AUTH_REJECTED
                 || icu.funkye.clever.routing.Router.mcpMessageKind()
                         == icu.funkye.clever.routing.Router.McpMessageKind.LOCAL_AUTH_REJECTED)
             return icu.funkye.clever.routing.Router.mcpAuthenticationRejected();
