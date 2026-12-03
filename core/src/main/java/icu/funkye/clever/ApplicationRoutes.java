@@ -360,8 +360,8 @@ final class ApplicationRoutes {
             };
             java.util.function.Predicate<GatewayRequest> directSafe = request -> {
                 if (!directProxySettings.enabled()
-                        || directProxySettings.tasksEnabled()
-                        || directProxySettings.mrtrEnabled()) {
+                        || ((directProxySettings.tasksEnabled() || directProxySettings.mrtrEnabled())
+                                && !"tools/list".equals(request.header("mcp-method")))) {
                     return false;
                 }
                 final String id;
@@ -374,6 +374,20 @@ final class ApplicationRoutes {
                 }
                 if (id == null) return false;
                 var generation = productionSnapshot.snapshot().get();
+                // Human-delegated API tokens require the durable per-request owner and grant fence.
+                // This applies to the newly eligible listing path; other credentials may use snapshots.
+                if (directProxySettings.tasksEnabled() || directProxySettings.mrtrEnabled()) {
+                    try {
+                        if (snapshotAccess.current(request).principal().credentialType()
+                                == icu.funkye.clever.auth.CredentialType.API_TOKEN) return false;
+                    } catch (icu.funkye.clever.auth.AuthenticationException invalidOrUnseen) {
+                        return false;
+                    } catch (icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException unavailable) {
+                        throw unavailable;
+                    } catch (Exception unavailable) {
+                        throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+                    }
+                }
                 var target = generation.catalog().getGateway(id);
                 // Remote Tool names are dynamic. Use the snapshot only when this team's
                 // complete lack of bindings was proved using the database's equality rules.
