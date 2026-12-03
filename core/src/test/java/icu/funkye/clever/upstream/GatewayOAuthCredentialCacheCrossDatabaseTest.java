@@ -421,7 +421,7 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
             writer.saveToken(GatewayOAuthTokenProviderTest.bound(
                     gateway,
                     new GatewayOAuthToken(
-                            gatewayId, userId, "old-access", "refresh", "Bearer", now + 30, List.of(), now, now)));
+                            gatewayId, userId, "old-access", "refresh", "Bearer", now + 120, List.of(), now, now)));
             var policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
             var refreshLeases = new AtomicInteger();
             var leaseStarted = new CountDownLatch(1);
@@ -447,7 +447,7 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
                     policy,
                     wrapped,
                     Duration.ofSeconds(300),
-                    Duration.ofSeconds(60));
+                    Duration.ofSeconds(180));
             var principal = new Principal(userId, CredentialType.SESSION, Set.of(), Set.of(), false);
             var snapshot =
                     new icu.funkye.clever.persistence.jdbc.JdbcGovernanceSnapshotLoader.Snapshot(true, false, false);
@@ -539,7 +539,7 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
                             "same-race-token",
                             "old-refresh",
                             "Bearer",
-                            raceNow + 30,
+                            raceNow + 120,
                             List.of(),
                             raceNow,
                             raceNow)));
@@ -569,7 +569,7 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
                     policy,
                     raceStore,
                     Duration.ofSeconds(300),
-                    Duration.ofSeconds(60));
+                    Duration.ofSeconds(180));
             long raceDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
             GatewayOAuthTokenProvider.ResolvedAccessToken stale;
             while (true) {
@@ -642,7 +642,7 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
                     policy,
                     expiredStore,
                     Duration.ofSeconds(300),
-                    Duration.ofSeconds(60));
+                    Duration.ofSeconds(180));
             try (var client = new McpUpstreamClient(
                             ApacheHttpTestClients.bounded(),
                             Duration.ofSeconds(5),
@@ -708,7 +708,7 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
             writer.saveToken(GatewayOAuthTokenProviderTest.bound(
                     gateway,
                     new GatewayOAuthToken(
-                            gatewayId, userId, "same-access", "refresh", "Bearer", now + 30, List.of(), now, now)));
+                            gatewayId, userId, "same-access", "refresh", "Bearer", now + 120, List.of(), now, now)));
             var deleteAttempted = new CountDownLatch(1);
             var failingDelete = (icu.funkye.clever.oauth.GatewayOAuthStore) java.lang.reflect.Proxy.newProxyInstance(
                     GatewayOAuthCredentialCacheCrossDatabaseTest.class.getClassLoader(),
@@ -732,7 +732,7 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
                     policy,
                     failingDelete,
                     Duration.ofSeconds(300),
-                    Duration.ofSeconds(60));
+                    Duration.ofSeconds(180));
             try (var client = new McpUpstreamClient(
                     ApacheHttpTestClients.bounded(),
                     Duration.ofSeconds(5),

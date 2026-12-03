@@ -75,7 +75,7 @@ public final class GatewayOAuthTokenProvider {
         }
     }
 
-    private record AuthorizationCodeCredential(String accessToken, String issuer) {}
+    private record AuthorizationCodeCredential(String accessToken, String issuer, String revision) {}
 
     public GatewayOAuthTokenProvider(CleverConfig config) {
         this(config, null);
@@ -338,6 +338,7 @@ public final class GatewayOAuthTokenProvider {
                 case "authorization_code" -> {
                     AuthorizationCodeCredential credential =
                             authorizationCodeToken(gateway, config, principal, guard, rejected, nonBlockingUserLookup);
+                    if (rejected != null) guard.check();
                     String expectedEndpoint = endpointBinding(gateway);
                     var pinned = pinUserToken(
                                     gateway.id(),
@@ -347,6 +348,16 @@ public final class GatewayOAuthTokenProvider {
                                             && notExpired(token, Instant.now().getEpochSecond()),
                                     nonBlockingUserLookup)
                             .orElseThrow(() -> authorizationRequired(gateway));
+                    try {
+                        requireKnownSuccessorRevision(rejected, pinned.value());
+                        if (rejected != null
+                                && !java.util.Objects.equals(
+                                        credential.revision(), pinned.value().storageRevision()))
+                            throw new McpServiceException(-32001, "OAuth credential changed before dispatch");
+                    } catch (McpServiceException failure) {
+                        pinned.lease().close();
+                        throw failure;
+                    }
                     if (!MessageDigest.isEqual(
                             credential.accessToken().getBytes(StandardCharsets.UTF_8),
                             pinned.value().accessToken().getBytes(StandardCharsets.UTF_8))) {
@@ -1094,6 +1105,7 @@ public final class GatewayOAuthTokenProvider {
                         : userTokenCache.find(gateway.id(), userId))
                 .orElse(null);
         if (current == null) throw authorizationRequired(gateway);
+        requireKnownSuccessorRevision(rejected, current);
         if (!endpointBinding(gateway).equals(current.endpointBinding())) throw authorizationRequired(gateway);
         observeRejectedRevision(new UserCredentialKey(gateway.id(), userId));
         if (revisionChanged(rejected, current) && !sameIssuer(expectedIssuer, current.issuer()))
@@ -1113,29 +1125,33 @@ public final class GatewayOAuthTokenProvider {
             if (OAuthBackgroundWork.call(() -> store.deleteTokenIfCurrent(current))) {
                 throw authorizationRequired(gateway);
             }
-            GatewayOAuthToken replacement = usableCurrentToken(gateway, userId, expectedIssuer);
-            if (replacement != null) return new AuthorizationCodeCredential(replacement.accessToken(), expectedIssuer);
+            GatewayOAuthToken replacement = usableCurrentToken(gateway, userId, expectedIssuer, rejected);
+            if (replacement != null)
+                return new AuthorizationCodeCredential(
+                        replacement.accessToken(), expectedIssuer, replacement.storageRevision());
             throw new McpServiceException(
                     -32001, "OAuth credential changed while issuer validation was in progress; retry the request");
         }
         long now = Instant.now().getEpochSecond();
         boolean rejectedCurrent = isRejectedRevision(rejected, current);
         if (rejected != null && !rejectedCurrent && notExpired(current, now))
-            return new AuthorizationCodeCredential(current.accessToken(), expectedIssuer);
+            return new AuthorizationCodeCredential(current.accessToken(), expectedIssuer, current.storageRevision());
         if (!rejectedCurrent && freshBeyondSkew(current, now))
-            return new AuthorizationCodeCredential(current.accessToken(), expectedIssuer);
+            return new AuthorizationCodeCredential(current.accessToken(), expectedIssuer, current.storageRevision());
         if (localRefreshConfig) {
             if (current.storageRevision() == null) {
                 throw new McpServiceException(-32001, "OAuth credential revision is unavailable");
             }
             scheduleSnapshotRefresh(gateway, config, userId, expectedIssuer, current, guard.check);
-            if (notExpired(current, now)) return new AuthorizationCodeCredential(current.accessToken(), expectedIssuer);
+            if (notExpired(current, now))
+                return new AuthorizationCodeCredential(
+                        current.accessToken(), expectedIssuer, current.storageRevision());
             throw new McpServiceException(-32001, "OAuth token refresh is in progress; retry the request");
         }
         if (rejected == null
                 && notExpired(current, now)
                 && userTokenCache.servedDuringStoreFailure(gateway.id(), userId, current, nonBlockingUserLookup)) {
-            return new AuthorizationCodeCredential(current.accessToken(), expectedIssuer);
+            return new AuthorizationCodeCredential(current.accessToken(), expectedIssuer, current.storageRevision());
         }
 
         JsonNode resolvedConfig = clientResolver.resolve(gateway, config, false, guard::check, guard::add);
@@ -1203,8 +1219,17 @@ public final class GatewayOAuthTokenProvider {
             throw failure;
         }
         try {
-            return new AuthorizationCodeCredential(
-                    result.get(requestTimeout.toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS), expectedIssuer);
+            String access = result.get(requestTimeout.toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS);
+            if (rejected != null) {
+                GatewayOAuthToken selected = usableCurrentToken(gateway, userId, expectedIssuer, rejected);
+                if (selected == null
+                        || !MessageDigest.isEqual(
+                                access.getBytes(StandardCharsets.UTF_8),
+                                selected.accessToken().getBytes(StandardCharsets.UTF_8)))
+                    throw new McpServiceException(-32001, "OAuth credential changed before dispatch");
+                return new AuthorizationCodeCredential(access, expectedIssuer, selected.storageRevision());
+            }
+            return new AuthorizationCodeCredential(access, expectedIssuer, null);
         } catch (InterruptedException interrupted) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:1032", interrupted);
@@ -1214,7 +1239,8 @@ public final class GatewayOAuthTokenProvider {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/upstream/GatewayOAuthTokenProvider.java:1037", timedOut);
             if (rejected == null && notExpired(initial, Instant.now().getEpochSecond()))
-                return new AuthorizationCodeCredential(initial.accessToken(), expectedIssuer);
+                return new AuthorizationCodeCredential(
+                        initial.accessToken(), expectedIssuer, initial.storageRevision());
             throw new McpServiceException(-32001, "OAuth token refresh is in progress; retry the request");
         } catch (java.util.concurrent.ExecutionException failed) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
@@ -1407,6 +1433,7 @@ public final class GatewayOAuthTokenProvider {
                 if (invalidGrant != null) userTokenCache.invalidate(gateway.id(), userId);
                 throw authorizationRequired(gateway);
             }
+            requireKnownSuccessorRevision(rejected, current);
             if (invalidGrant != null && current.storageRevision() == null)
                 throw new McpServiceException(-32001, "OAuth credential revision is unavailable");
             if (invalidGrant != null && !java.util.Objects.equals(initialRevision, current.storageRevision())) {
@@ -1434,7 +1461,7 @@ public final class GatewayOAuthTokenProvider {
                     leaseOwned = false;
                     throw authorizationRequired(gateway);
                 }
-                GatewayOAuthToken replacement = usableCurrentToken(gateway, userId, expectedIssuer);
+                GatewayOAuthToken replacement = usableCurrentToken(gateway, userId, expectedIssuer, rejected);
                 if (replacement != null) return replacement.accessToken();
                 throw new McpServiceException(-32001, "OAuth token refresh ownership changed; retry the request");
             }
@@ -1475,7 +1502,7 @@ public final class GatewayOAuthTokenProvider {
                         leaseOwned = false;
                         throw authorizationRequired(gateway);
                     }
-                    GatewayOAuthToken replacement = usableCurrentToken(gateway, userId, expectedIssuer);
+                    GatewayOAuthToken replacement = usableCurrentToken(gateway, userId, expectedIssuer, rejected);
                     if (replacement != null) return replacement.accessToken();
                     throw new McpServiceException(-32001, "OAuth token refresh ownership changed; retry the request");
                 }
@@ -1498,7 +1525,7 @@ public final class GatewayOAuthTokenProvider {
                 invalidateAfter = true;
                 return refreshed.accessToken();
             }
-            GatewayOAuthToken replacement = usableCurrentToken(gateway, userId, expectedIssuer);
+            GatewayOAuthToken replacement = usableCurrentToken(gateway, userId, expectedIssuer, rejected);
             if (invalidGrant != null
                     && (replacement == null
                             || !java.util.Objects.equals(initialRevision, replacement.storageRevision()))) {
@@ -1541,6 +1568,7 @@ public final class GatewayOAuthTokenProvider {
                             gateway.id(), userId, Instant.now().getEpochSecond()));
             GatewayOAuthToken latest = findAuthoritativeToken(gateway.id(), userId);
             if (latest == null) throw authorizationRequired(gateway);
+            requireKnownSuccessorRevision(rejected, latest);
             if (!endpointBinding(gateway).equals(latest.endpointBinding())) throw authorizationRequired(gateway);
             if (!sameIssuer(expectedIssuer, latest.issuer())) throw authorizationRequired(gateway);
             boolean changed = !java.util.Objects.equals(initial.accessToken(), latest.accessToken())
@@ -1575,9 +1603,21 @@ public final class GatewayOAuthTokenProvider {
         return token != null && token.storageRevision() != null;
     }
 
-    private GatewayOAuthToken usableCurrentToken(GatewayRecord gateway, String userId, String expectedIssuer)
-            throws Exception {
+    private static void requireKnownSuccessorRevision(GatewayOAuthToken rejected, GatewayOAuthToken candidate)
+            throws McpServiceException {
+        if (rejected != null && !hasStorageRevision(candidate)) {
+            throw new McpServiceException(
+                    -32001, "OAuth credential revision is unavailable; reauthorization is required");
+        }
+    }
+
+    private GatewayOAuthToken usableCurrentToken(
+            GatewayRecord gateway, String userId, String expectedIssuer, GatewayOAuthToken rejected) throws Exception {
         GatewayOAuthToken latest = findAuthoritativeToken(gateway.id(), userId);
+        if (latest != null) requireKnownSuccessorRevision(rejected, latest);
+        if (latest != null && rejected != null && isRejectedRevision(rejected, latest)) {
+            throw new McpServiceException(-32001, "OAuth credential is still the rejected revision");
+        }
         if (latest == null
                 || !endpointBinding(gateway).equals(latest.endpointBinding())
                 || !sameIssuer(expectedIssuer, latest.issuer())) return null;
