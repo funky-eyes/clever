@@ -25,6 +25,7 @@ import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -41,6 +42,10 @@ class LlmCooldownHttpSnapshotTest {
         String provider = "cooldown-provider-" + suffix;
         String modelId = "cooldown-model-" + suffix;
         String modelAlias = "cooldown-chat-" + suffix;
+        var preEntered = new CountDownLatch(1);
+        var releasePre = new CountDownLatch(1);
+        var blockPre = new AtomicBoolean(true);
+        var acceptPrimary = new AtomicBoolean(true);
         var secondaryEntered = new CountDownLatch(1);
         var releaseSecondary = new CountDownLatch(1);
         var hits = Collections.synchronizedList(new ArrayList<String>());
@@ -50,7 +55,7 @@ class LlmCooldownHttpSnapshotTest {
                 String authorization = exchange.getRequestHeaders().getFirst("Authorization");
                 hits.add(authorization);
                 exchange.getRequestBody().readAllBytes();
-                if ("Bearer primary-secret".equals(authorization)) {
+                if ("Bearer primary-secret".equals(authorization) && !acceptPrimary.get()) {
                     byte[] body = "{\"error\":{\"code\":\"rate_limit_exceeded\"}}".getBytes(StandardCharsets.UTF_8);
                     exchange.getResponseHeaders().set("Content-Type", "application/json");
                     exchange.getResponseHeaders().set("Retry-After", "60");
@@ -58,7 +63,7 @@ class LlmCooldownHttpSnapshotTest {
                     exchange.getResponseBody().write(body);
                     return;
                 }
-                if (secondaryEntered.getCount() != 0) {
+                if ("Bearer secondary-secret".equals(authorization) && secondaryEntered.getCount() != 0) {
                     secondaryEntered.countDown();
                     try {
                         if (!releaseSecondary.await(10, TimeUnit.SECONDS))
@@ -145,6 +150,16 @@ class LlmCooldownHttpSnapshotTest {
 
                     public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
                         pre.incrementAndGet();
+                        if (blockPre.compareAndSet(true, false)) {
+                            preEntered.countDown();
+                            try {
+                                if (!releasePre.await(10, TimeUnit.SECONDS))
+                                    throw new IllegalStateException("pre gate timeout");
+                            } catch (InterruptedException interrupted) {
+                                Thread.currentThread().interrupt();
+                                throw new IllegalStateException(interrupted);
+                            }
+                        }
                         return PluginDecision.allow(context.headers());
                     }
 
@@ -164,7 +179,7 @@ class LlmCooldownHttpSnapshotTest {
                                 JdbcLlmCompositeSnapshotLoader.Snapshot::preparePublication);
                         var pipeline = new PluginPipeline(
                                 new PluginRegistry(true, List.of(plugin), runtime),
-                                new PluginExecutionSettings(Duration.ofSeconds(2), Duration.ofSeconds(4), 4));
+                                new PluginExecutionSettings(Duration.ofSeconds(12), Duration.ofSeconds(14), 4));
                         var prices = new LlmPriceSnapshot(durable);
                         var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled());
                         var async = new LlmAsyncUsageStore(durable, queue, prices);
@@ -209,6 +224,62 @@ class LlmCooldownHttpSnapshotTest {
                         String bearer = jwt.issueApiToken(token);
                         String chat = "{\"model\":\"" + modelAlias
                                 + "\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}";
+                        var initial = snapshot.get();
+                        var selectedRoute = initial.routes()
+                                .resolve(token.jti(), team, modelAlias)
+                                .getFirst();
+                        var accountStore = stores.require(LlmProviderAccountStore.class);
+                        var primary = initial.routes()
+                                .accountPlan(selectedRoute)
+                                .choices()
+                                .getFirst();
+                        accountStore.limited(selectedRoute, primary, 60_000, "rate_limited");
+                        deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                        while (snapshot.get() == initial) {
+                            assertThat(System.nanoTime()).isLessThan(deadline);
+                            Thread.sleep(20);
+                        }
+                        var cooled = snapshot.get();
+                        assertThat(cooled.routes()
+                                        .accountPlan(selectedRoute)
+                                        .choices()
+                                        .getFirst()
+                                        .cooldownRemainingMillis())
+                                .isPositive();
+                        var preFlight = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                            try {
+                                return gateway.post("/v1/chat/completions", bearer, chat);
+                            } catch (Exception error) {
+                                throw new java.util.concurrent.CompletionException(error);
+                            }
+                        });
+                        assertThat(preEntered.await(5, TimeUnit.SECONDS)).isTrue();
+                        try (var connection = DriverManager.getConnection(
+                                        config.databaseUrl(), config.databaseUser(), config.databasePassword());
+                                var clear = connection.prepareStatement(
+                                        "DELETE FROM clever_llm_provider_account_limit WHERE provider_id=? AND account_id=?")) {
+                            clear.setString(1, provider);
+                            clear.setString(2, provider);
+                            assertThat(clear.executeUpdate()).isOne();
+                        }
+                        deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                        while (snapshot.get() == cooled) {
+                            assertThat(System.nanoTime()).isLessThan(deadline);
+                            Thread.sleep(20);
+                        }
+                        assertThat(cooled.samePolicyGeneration(snapshot.get())).isTrue();
+                        assertThat(snapshot.get()
+                                        .routes()
+                                        .accountPlan(selectedRoute)
+                                        .choices()
+                                        .getFirst()
+                                        .cooldownRemainingMillis())
+                                .isZero();
+                        releasePre.countDown();
+                        var cleared = preFlight.get(5, TimeUnit.SECONDS);
+                        assertThat(cleared.statusCode()).as(cleared.body()).isEqualTo(200);
+                        assertThat(hits).containsExactly("Bearer primary-secret");
+                        acceptPrimary.set(false);
                         var before = snapshot.get();
                         var inFlight = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
                             try {
@@ -232,13 +303,17 @@ class LlmCooldownHttpSnapshotTest {
                                 .isEqualTo(200);
                         assertThat(hits)
                                 .containsExactly(
-                                        "Bearer primary-secret", "Bearer secondary-secret", "Bearer secondary-secret");
-                        assertThat(pre).hasValue(2);
-                        assertThat(post).hasValue(2);
+                                        "Bearer primary-secret",
+                                        "Bearer primary-secret",
+                                        "Bearer secondary-secret",
+                                        "Bearer secondary-secret");
+                        assertThat(pre).hasValue(3);
+                        assertThat(post).hasValue(3);
                     }
                 }
             }
         } finally {
+            releasePre.countDown();
             releaseSecondary.countDown();
             upstream.stop(0);
         }

@@ -160,9 +160,8 @@ public final class LlmCallerAccess {
         var snapshot = llmSnapshots == null ? null : llmSnapshots.get();
         if (httpPolicy != null && httpPolicy.generation() != snapshot) {
             httpPolicy.requireCurrent();
-            snapshot = (JdbcLlmCompositeSnapshotLoader.Snapshot) httpPolicy.generation();
         }
-        if (snapshot != null) reconcileHealth(snapshot);
+        if (snapshot != null) snapshot = reconcileHealth(snapshot);
         var caller = new Caller(
                 oidcCallers.verify(request, auth, authenticationSnapshots),
                 sourceIp.resolve(request),
@@ -371,13 +370,17 @@ public final class LlmCallerAccess {
         return localHealth;
     }
 
-    private synchronized void reconcileHealth(JdbcLlmCompositeSnapshotLoader.Snapshot snapshot) {
-        if (llmSnapshots.get() != snapshot) throw new BoundedSnapshot.SnapshotUnavailableException();
-        if (healthGeneration == snapshot) return;
+    private synchronized JdbcLlmCompositeSnapshotLoader.Snapshot reconcileHealth(
+            JdbcLlmCompositeSnapshotLoader.Snapshot snapshot) {
+        var latest = llmSnapshots.get();
+        if (!snapshot.samePolicyGeneration(latest)) throw new BoundedSnapshot.SnapshotUnavailableException();
+        snapshot = latest;
+        if (healthGeneration == snapshot) return snapshot;
         if (healthGeneration != null)
             snapshot.routes().changedHealthTargets(healthGeneration.routes()).forEach(localHealth::reset);
         localHealth.retainTargets(snapshot.routes().healthTargets());
         healthGeneration = snapshot;
+        return snapshot;
     }
 
     <T> T dispatch(Caller caller, LlmRegistry.Route route, Dispatch<T> transport) throws Exception {
@@ -426,26 +429,30 @@ public final class LlmCallerAccess {
             requireSource(caller, model.networks());
             return LlmProviderThrottle.inspectOpenAi(adapter, () -> transport.send(id, model, adapter, uri, secret));
         };
-        if (caller.snapshot() != null)
-            return caller.snapshot()
-                    .dispatch(
-                            id,
-                            route,
-                            account,
-                            caller.localTokenOwner(),
-                            targets,
-                            () -> {
-                                recheck(caller, route);
-                                var current = providerAccounts(caller, route);
-                                if (current.pooled()
-                                        && current.choices().stream()
-                                                .noneMatch(choice -> choice.id().equals(account.id())
-                                                        && choice.version() == account.version()
-                                                        && choice.primary() == account.primary()
-                                                        && choice.cooldownRemainingMillis() <= 0))
-                                    throw new LlmProviderAccountStore.Unavailable();
-                            },
-                            guardedTransport);
+        if (caller.snapshot() != null) {
+            caller.current();
+            var latest = caller.snapshots().get();
+            if (!caller.snapshot().samePolicyGeneration(latest))
+                throw new BoundedSnapshot.SnapshotUnavailableException();
+            return latest.dispatch(
+                    id,
+                    route,
+                    account,
+                    caller.localTokenOwner(),
+                    targets,
+                    () -> {
+                        recheck(caller, route);
+                        var current = providerAccounts(caller, route);
+                        if (current.pooled()
+                                && current.choices().stream()
+                                        .noneMatch(choice -> choice.id().equals(account.id())
+                                                && choice.version() == account.version()
+                                                && choice.primary() == account.primary()
+                                                && choice.cooldownRemainingMillis() <= 0))
+                            throw new LlmProviderAccountStore.Unavailable();
+                    },
+                    guardedTransport);
+        }
         return store.dispatchGranted(
                 id, route, account, caller.localTokenOwner(), targets, () -> recheck(caller, route), guardedTransport);
     }

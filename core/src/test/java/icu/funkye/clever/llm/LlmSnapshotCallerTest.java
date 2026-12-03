@@ -284,6 +284,37 @@ class LlmSnapshotCallerTest {
                                 }))
                         .isInstanceOf(LlmProviderAccountStore.Unavailable.class);
                 assertThat(blockedDispatch).hasValue(0);
+                // A request pinned while the account was cooling must use the newer
+                // same-policy account state when another replica clears that cooldown.
+                var freshAccess = LlmCallerAccess.fromSystemWithSnapshot(
+                        auth,
+                        stores.require(LlmCallerStore.class),
+                        new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
+                        LlmOidcCallers.disabled(),
+                        registry,
+                        accounts,
+                        snapshot::get,
+                        async);
+                var coolingCaller = freshAccess.verify(request);
+                try (var connection = java.sql.DriverManager.getConnection(url, "sa", "");
+                        var clear = connection.prepareStatement(
+                                "UPDATE clever_llm_provider_account_limit SET cooldown_until_ms=0 WHERE provider_id='provider' AND account_id='provider'")) {
+                    assertThat(clear.executeUpdate()).isOne();
+                }
+                var cleared = loader.load();
+                JdbcLlmCompositeSnapshotLoader.Snapshot.preparePublication(cooled, cleared);
+                snapshot.set(cleared);
+                var clearedChoice = freshAccess
+                        .providerAccounts(coolingCaller, route)
+                        .choices()
+                        .getFirst();
+                assertThat(clearedChoice.cooldownRemainingMillis()).isZero();
+                assertThat(freshAccess.<String>dispatchAccount(
+                                coolingCaller,
+                                route,
+                                clearedChoice,
+                                (id, model1, adapter1, endpoint, secret) -> secret))
+                        .isEqualTo("secret");
                 var attempt = new LlmRoutingSignal.Attempt(
                                 LlmRoutingSignal.Kind.CHAT,
                                 route.providerVersion(),
