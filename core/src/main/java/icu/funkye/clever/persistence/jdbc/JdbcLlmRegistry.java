@@ -186,6 +186,14 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
         this.health = new JdbcLlmHealthStore(db);
     }
 
+    boolean usesDataSource(DataSource candidate) {
+        return db == candidate;
+    }
+
+    boolean sharesCipher(JdbcLlmProviderAccountStore accounts) {
+        return accounts.usesCipher(cipher);
+    }
+
     @Override
     public LlmHealthStore healthStore() {
         return health;
@@ -361,7 +369,14 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
 
     @Override
     public ChatPolicy chatPolicy(String team, String modelId) throws SQLException {
+        try (var connection = db.getConnection()) {
+            return chatPolicy(connection, team, modelId);
+        }
+    }
+
+    ChatPolicy chatPolicy(Connection connection, String team, String modelId) throws SQLException {
         var policies = query(
+                connection,
                 """
                 SELECT team_id,id,chat_policy_version,chat_guardrails,chat_cache_ttl_seconds,
                        chat_external_guardrails,chat_inspector_secret_enc,chat_semantic_cache,
@@ -805,13 +820,18 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
 
     private List<Route> loadRoutes(String tokenId, String team, String alias) throws SQLException {
         try (var c = db.getConnection()) {
-            var exact = loadRegisteredRoutes(c, tokenId, team, alias, alias, null);
-            if (!exact.isEmpty() || !LlmWildcardAlias.concrete(alias)) return exact;
-            String registration = registrationFor(c, team, alias);
-            if (registration == null || registration.equals(alias)) return List.of();
-            return loadRegisteredRoutes(
-                    c, tokenId, team, alias, registration, LlmWildcardAlias.capture(registration, alias));
+            return loadRoutes(c, tokenId, team, alias);
         }
+    }
+
+    /** Reads route and grant data within the caller's existing transaction. */
+    static List<Route> loadRoutes(Connection c, String tokenId, String team, String alias) throws SQLException {
+        var exact = loadRegisteredRoutes(c, tokenId, team, alias, alias, null);
+        if (!exact.isEmpty() || !LlmWildcardAlias.concrete(alias)) return exact;
+        String registration = registrationFor(c, team, alias);
+        if (registration == null || registration.equals(alias)) return List.of();
+        return loadRegisteredRoutes(
+                c, tokenId, team, alias, registration, LlmWildcardAlias.capture(registration, alias));
     }
 
     private static String registrationFor(Connection c, String team, String alias) throws SQLException {
@@ -1034,6 +1054,82 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             if (selected.wildcard()) c.rollback();
         }
         return dispatch.send(model, adapter, endpoint, secret);
+    }
+
+    JdbcLlmProviderAccountStore.AccountState captureAccounts(Connection c, Route route) throws SQLException {
+        return JdbcLlmProviderAccountStore.capture(c, route, cipher);
+    }
+
+    /** Capture model and primary credential in the same transaction as the route generation. */
+    CapturedRoute captureRoute(Connection c, Route selected) throws SQLException {
+        try (var ps = c.prepareStatement(verificationQuery(c, selected.priority() == 0, false, false, false))) {
+            ps.setString(1, selected.teamId());
+            ps.setString(2, selected.registrationAlias());
+            ps.setString(3, selected.modelId());
+            ps.setLong(4, selected.modelVersion());
+            ps.setString(5, selected.providerId());
+            ps.setLong(6, selected.providerVersion());
+            try (var rows = ps.executeQuery()) {
+                if (!rows.next()
+                        || !selected.registrationAlias().equals(rows.getString(3))
+                        || !selected.baseUrl().equals(rows.getString(11))) throw new Conflict();
+                String adapter = rows.getString(9);
+                String secret = cipher.decrypt(rows.getString(10));
+                if (secret == null || !selected.adapter().equals(adapter)) throw new Conflict();
+                boolean platformAccount =
+                        PLATFORM.equals(rows.getString(14)) && LlmProviderAccountStore.supports(adapter);
+                String accountId = platformAccount ? selected.providerId() : null;
+                var accountTags =
+                        platformAccount ? LlmResourceTags.fromStorage(rows.getString(15)) : Map.<String, String>of();
+                Model model = readModel(
+                        rows,
+                        selected.alias(),
+                        rows.getString(5),
+                        null,
+                        rows.getString(12),
+                        LlmResourceTags.fromStorage(rows.getString(13)),
+                        accountId,
+                        accountTags,
+                        null,
+                        LlmModelNetworks.fromStorage(rows.getString(17), rows.getString(18), rows.getString(19)),
+                        LlmPassthroughMatch.fromStorage(rows.getString("verified_passthrough_match")),
+                        providerParameters(rows.getString(20), adapter));
+                if (!selected.teamId().equals(model.teamId())
+                        || !Objects.equals(selected.providerModel(), model.providerModel())) throw new Conflict();
+                return new CapturedRoute(model, adapter, secret);
+            }
+        }
+    }
+
+    static final class CapturedRoute {
+        private final Model model;
+        private final String adapter;
+        private final String secret;
+
+        CapturedRoute(Model model, String adapter, String secret) {
+            this.model = model;
+            this.adapter = adapter;
+            this.secret = secret;
+        }
+
+        Model model() {
+            return model;
+        }
+
+        String adapter() {
+            return adapter;
+        }
+
+        String secret() {
+            return secret;
+        }
+
+        boolean sameData(CapturedRoute other) {
+            return other != null
+                    && model.equals(other.model)
+                    && adapter.equals(other.adapter)
+                    && secret.equals(other.secret);
+        }
     }
 
     private static PreparedStatement verification(
@@ -1408,8 +1504,13 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     }
 
     private <T> List<T> query(String sql, Row<T> mapper, Object... args) throws SQLException {
-        try (Connection c = db.getConnection();
-                var ps = prepare(c, sql, args);
+        try (Connection c = db.getConnection()) {
+            return query(c, sql, mapper, args);
+        }
+    }
+
+    private static <T> List<T> query(Connection c, String sql, Row<T> mapper, Object... args) throws SQLException {
+        try (var ps = prepare(c, sql, args);
                 var rows = ps.executeQuery()) {
             List<T> result = new ArrayList<>();
             while (rows.next()) result.add(mapper.read(rows));

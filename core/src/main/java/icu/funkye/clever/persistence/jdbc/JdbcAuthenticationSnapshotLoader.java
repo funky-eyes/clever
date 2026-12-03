@@ -230,6 +230,12 @@ public final class JdbcAuthenticationSnapshotLoader {
             return oidc;
         }
 
+        /** Membership used for LLM usage attribution, scoped to this same generation. */
+        public boolean activeMember(String userId, String teamId) {
+            User user = users.get(userId);
+            return user != null && user.enabled() && user.memberships().contains(teamId);
+        }
+
         /** Candidate only: callers must verify the external JWT and handle pending invitations separately. */
         Principal authenticateOidcCandidate(String issuer, String subject, String email, boolean emailVerified)
                 throws AuthenticationException {

@@ -35,10 +35,19 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
 
     public record PriceKey(String provider, String modelKey) {}
 
+    boolean usesDataSource(DataSource candidate) {
+        return db == candidate;
+    }
+
     public Map<PriceKey, LlmSpendStore.Pricing> loadPrices() throws SQLException {
+        try (var c = db.getConnection()) {
+            return loadPrices(c);
+        }
+    }
+
+    static Map<PriceKey, LlmSpendStore.Pricing> loadPrices(Connection c) throws SQLException {
         var prices = new java.util.HashMap<PriceKey, LlmSpendStore.Pricing>();
-        try (var c = db.getConnection();
-                var statement = c.prepareStatement(
+        try (var statement = c.prepareStatement(
                         """
                         SELECT provider_id,model_key,version,currency,input_rate,cached_rate,output_rate,hold_amount,audio_rate
                         FROM clever_llm_price WHERE currency IS NOT NULL
