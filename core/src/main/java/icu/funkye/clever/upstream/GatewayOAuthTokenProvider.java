@@ -1224,6 +1224,7 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
                 if (notExpired(current, now))
                     return new AuthorizationCodeCredential(
                             current.accessToken(), expectedIssuer, current.storageRevision());
+                userTokenCache.refreshNonBlocking(gateway.id(), userId);
                 throw new McpServiceException(-32001, "OAuth access token expired; reauthorization is required");
             }
             if (current.storageRevision() == null) {
@@ -1371,7 +1372,7 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
         if (refreshSweep == null || !refreshSweep.hasNext())
             refreshSweep = snapshotRefreshes.entrySet().iterator();
         long now = System.nanoTime();
-        for (int i = 0; i < 256 && refreshSweep.hasNext(); i++) {
+        for (int i = 0; i < 1024 && refreshSweep.hasNext(); i++) {
             var entry = refreshSweep.next();
             SnapshotRefreshState state = entry.getValue();
             synchronized (state) {
@@ -1425,7 +1426,7 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
         var key = new UserCredentialKey(gateway.id(), userId);
         SnapshotRefreshState state = snapshotRefreshes.get(key);
         if (state == null) {
-            if (!acquireSnapshotRefreshStateSlot()) return;
+            if (!snapshotRefreshStateSlots.tryAcquire()) return;
             SnapshotRefreshState candidate = new SnapshotRefreshState();
             SnapshotRefreshState existing = snapshotRefreshes.putIfAbsent(key, candidate);
             if (existing == null) state = candidate;
@@ -1499,21 +1500,6 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
             snapshotRefreshSlots.release();
             throw failure;
         }
-    }
-
-    private boolean acquireSnapshotRefreshStateSlot() {
-        if (snapshotRefreshStateSlots.tryAcquire()) return true;
-        long now = System.nanoTime();
-        // Reclaim completed cooldowns immediately at capacity; never detach an active single-flight worker.
-        for (var entry : snapshotRefreshes.entrySet()) {
-            SnapshotRefreshState state = entry.getValue();
-            synchronized (state) {
-                if (!state.running && now - state.retryAt >= 0 && snapshotRefreshes.remove(entry.getKey(), state))
-                    snapshotRefreshStateSlots.release();
-            }
-            if (snapshotRefreshStateSlots.tryAcquire()) return true;
-        }
-        return false;
     }
 
     private String performAuthorizationCodeRefresh(

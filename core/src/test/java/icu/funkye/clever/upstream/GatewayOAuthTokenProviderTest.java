@@ -1689,6 +1689,22 @@ class GatewayOAuthTokenProviderTest {
             for (int i = 0; i < 100; i++) {
                 try (var ignored = provider.resolveDataPlaneAccessToken(gateway, a, null, () -> {})) {}
             }
+            long started = System.nanoTime();
+            try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+                var calls = new java.util.ArrayList<Future<String>>();
+                for (int i = 0; i < 100; i++) {
+                    calls.add(executor.submit(() -> {
+                        try (var token = provider.resolveDataPlaneAccessToken(gateway, c, null, () -> {})) {
+                            token.check();
+                            return token.accessToken();
+                        }
+                    }));
+                }
+                for (var call : calls)
+                    assertThat(call.get(2, java.util.concurrent.TimeUnit.SECONDS))
+                            .isEqualTo("old-user-c");
+            }
+            assertThat(System.nanoTime() - started).isLessThan(java.util.concurrent.TimeUnit.SECONDS.toNanos(2));
             assertThat(durable.refreshLeaseAttempts).hasValue(1);
             assertThat(tokenRequests).hasValue(1);
             firstRelease.countDown();

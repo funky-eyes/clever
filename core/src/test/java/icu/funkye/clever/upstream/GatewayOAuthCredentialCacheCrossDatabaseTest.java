@@ -966,6 +966,36 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
             }
             assertThat(noRefreshAttempts).hasValue(0);
             assertThat(refreshCalls).hasValue(endpointCount);
+            long successorNow = Instant.now().getEpochSecond();
+            writer.saveToken(GatewayOAuthTokenProviderTest.bound(
+                    gateway,
+                    new GatewayOAuthToken(
+                            gatewayId,
+                            userId,
+                            "expired-no-refresh",
+                            null,
+                            "Bearer",
+                            successorNow + 3600,
+                            List.of(),
+                            successorNow,
+                            successorNow)));
+            String successorRevision =
+                    reader.findToken(gatewayId, userId).orElseThrow().storageRevision();
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+            while (true) {
+                try (var token =
+                        expiredNoRefreshProvider.resolveDataPlaneAccessToken(gateway, principal, null, () -> {})) {
+                    assertThat(token.userToken().storageRevision()).isEqualTo(successorRevision);
+                    token.check();
+                    break;
+                } catch (icu.funkye.clever.mcp.McpServiceException pending) {
+                    assertThat(pending.code()).isEqualTo(-32001);
+                    assertThat(System.nanoTime()).isLessThan(deadline);
+                    Thread.sleep(20);
+                }
+            }
+            assertThat(noRefreshAttempts).hasValue(0);
+            assertThat(refreshCalls).hasValue(endpointCount);
         } finally {
             allowInvalidGrant.countDown();
             allowRace.countDown();
