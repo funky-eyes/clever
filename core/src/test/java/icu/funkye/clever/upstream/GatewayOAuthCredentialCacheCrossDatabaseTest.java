@@ -116,6 +116,8 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
                 exerciseCorruptCiphertext(first, writer, reader, gatewayId, userId);
                 exerciseIssuerMismatchWithConcurrentSuccessor(first, second, writer, reader, gatewayId, userId);
                 exerciseSnapshotRefreshDuringRealSqlLock(first, writer, reader, gatewayId, userId);
+                exerciseSnapshot401WithConcurrentAuthorization(writer, reader, gatewayId, userId, false);
+                exerciseSnapshot401WithConcurrentAuthorization(writer, reader, gatewayId, userId, true);
                 AtomicLong cacheClock = new AtomicLong(now);
                 var expiring = new GatewayOAuthCredentialCache<GatewayOAuthToken>(
                         writer::findToken,
@@ -160,6 +162,12 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
             } finally {
                 writer.deleteToken(gatewayId, userId);
                 try (var connection = first.getConnection()) {
+                    try (var statement = connection.prepareStatement(
+                            "DELETE FROM clever_oauth_state WHERE gateway_id=? AND user_id=?")) {
+                        statement.setString(1, gatewayId);
+                        statement.setString(2, userId);
+                        statement.executeUpdate();
+                    }
                     try (var statement = connection.prepareStatement("DELETE FROM clever_gateway WHERE id=?")) {
                         statement.setString(1, gatewayId);
                         statement.executeUpdate();
@@ -1249,6 +1257,305 @@ class GatewayOAuthCredentialCacheCrossDatabaseTest {
         @Override
         public Instant instant() {
             return Instant.ofEpochSecond(seconds.get());
+        }
+    }
+
+    private static void exerciseSnapshot401WithConcurrentAuthorization(
+            JdbcGatewayOAuthStore writer,
+            JdbcGatewayOAuthStore reader,
+            String gatewayId,
+            String userId,
+            boolean second401)
+            throws Exception {
+        GatewayOAuthToken original = reader.findToken(gatewayId, userId).orElseThrow();
+        var firstReceived = new CountDownLatch(1);
+        var releaseFirst = new CountDownLatch(1);
+        var leaseEntered = new CountDownLatch(1);
+        var releaseLease = new CountDownLatch(1);
+        var refreshFinished = new CountDownLatch(1);
+        var deleteEntered = new CountDownLatch(1);
+        var deleteFinished = new CountDownLatch(1);
+        var releaseDelete = new CountDownLatch(1);
+        var releaseReads = new CountDownLatch(1);
+        var blockLease = new java.util.concurrent.atomic.AtomicBoolean();
+        var blockDelete = new java.util.concurrent.atomic.AtomicBoolean();
+        var blockReads = new java.util.concurrent.atomic.AtomicBoolean();
+        var calls = new AtomicInteger();
+        var json = JsonMapper.builderWithJackson2Defaults().build();
+        var httpThreads = Executors.newVirtualThreadPerTaskExecutor();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(httpThreads);
+        server.createContext("/mcp", exchange -> {
+            try (exchange) {
+                var request = json.readTree(exchange.getRequestBody().readAllBytes());
+                int attempt = calls.incrementAndGet();
+                if (attempt == 1) {
+                    firstReceived.countDown();
+                    if (second401 && !releaseFirst.await(10, TimeUnit.SECONDS))
+                        throw new IllegalStateException("first response timed out");
+                    if (!second401) blockLease.set(true);
+                    exchange.sendResponseHeaders(401, -1);
+                } else if (second401) {
+                    blockDelete.set(true);
+                    exchange.sendResponseHeaders(401, -1);
+                } else {
+                    var body = json.createObjectNode().put("jsonrpc", "2.0");
+                    body.set("id", request.path("id"));
+                    body.putObject("result").put("resultType", "complete").putArray("content");
+                    byte[] payload = json.writeValueAsBytes(body);
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, payload.length);
+                    exchange.getResponseBody().write(payload);
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(interrupted);
+            }
+        });
+        var callbackTokens = new AtomicInteger();
+        server.createContext("/token", exchange -> {
+            try (exchange) {
+                callbackTokens.incrementAndGet();
+                String form = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+                assertThat(form).contains("grant_type=authorization_code").contains("code=callback-code");
+                byte[] payload =
+                        "{\"access_token\":\"same-access\",\"refresh_token\":\"successor-refresh\",\"token_type\":\"Bearer\",\"expires_in\":3600}"
+                                .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, payload.length);
+                exchange.getResponseBody().write(payload);
+            }
+        });
+        server.start();
+        try {
+            String root = "http://127.0.0.1:" + server.getAddress().getPort();
+            var oauth = json.createObjectNode()
+                    .put("grant_type", "authorization_code")
+                    .put("authorization_url", root + "/authorize")
+                    .put("token_url", root + "/token")
+                    .put("redirect_uri", root + "/callback")
+                    .put("client_id", "client")
+                    .put("client_secret", "secret")
+                    .put("omit_resource", true);
+            var gateway = new GatewayRecord(
+                    gatewayId,
+                    "gateway",
+                    root + "/mcp",
+                    "STREAMABLEHTTP",
+                    "oauth",
+                    oauth,
+                    true,
+                    Visibility.PRIVATE,
+                    null,
+                    userId,
+                    Map.of(),
+                    List.of(),
+                    1,
+                    1,
+                    1,
+                    0,
+                    0,
+                    0);
+            long now = Instant.now().getEpochSecond();
+            writer.saveToken(GatewayOAuthTokenProviderTest.bound(
+                    gateway,
+                    new GatewayOAuthToken(
+                            gatewayId,
+                            userId,
+                            "same-access",
+                            "first-refresh",
+                            "Bearer",
+                            now + 3600,
+                            List.of(),
+                            now,
+                            now)));
+            String firstRevision =
+                    reader.findToken(gatewayId, userId).orElseThrow().storageRevision();
+            var store = (icu.funkye.clever.oauth.GatewayOAuthStore) java.lang.reflect.Proxy.newProxyInstance(
+                    GatewayOAuthCredentialCacheCrossDatabaseTest.class.getClassLoader(),
+                    new Class<?>[] {icu.funkye.clever.oauth.GatewayOAuthStore.class},
+                    (proxy, method, args) -> {
+                        boolean leasing = blockLease.get() && method.getName().equals("tryAcquireRefreshLease");
+                        boolean deleting = blockDelete.get() && method.getName().equals("deleteTokenIfCurrent");
+                        boolean reading = blockReads.get()
+                                && method.getName().equals("findToken")
+                                && Thread.currentThread().getName().startsWith("clever-oauth-snapshot-");
+                        if (leasing) leaseEntered.countDown();
+                        if (deleting) deleteEntered.countDown();
+                        if (leasing && !releaseLease.await(10, TimeUnit.SECONDS))
+                            throw new IllegalStateException("refresh lease timed out");
+                        if (deleting && !releaseDelete.await(10, TimeUnit.SECONDS))
+                            throw new IllegalStateException("conditional delete timed out");
+                        if (reading && !releaseReads.await(10, TimeUnit.SECONDS))
+                            throw new IllegalStateException("background read timed out");
+                        try {
+                            return method.invoke(reader, args);
+                        } catch (java.lang.reflect.InvocationTargetException failure) {
+                            throw failure.getCause();
+                        } finally {
+                            if (deleting) deleteFinished.countDown();
+                            if (method.getName().equals("releaseRefreshLease")
+                                    || method.getName().equals("saveRefreshedToken")) refreshFinished.countDown();
+                        }
+                    });
+            var policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            var provider = new GatewayOAuthTokenProvider(
+                    ApacheHttpTestClients.bounded(),
+                    Duration.ofSeconds(5),
+                    64 * 1024,
+                    0,
+                    policy,
+                    store,
+                    Duration.ofSeconds(300),
+                    Duration.ofSeconds(60));
+            var principal = new Principal(userId, CredentialType.SESSION, Set.of(), Set.of(), false);
+            var snapshot =
+                    new icu.funkye.clever.persistence.jdbc.JdbcGovernanceSnapshotLoader.Snapshot(true, false, false);
+            var fast = new McpUpstreamClient.GovernanceFastPath(snapshot, () -> snapshot);
+            var governanceStore =
+                    (icu.funkye.clever.governance.GatewayGovernanceStore) java.lang.reflect.Proxy.newProxyInstance(
+                            GatewayOAuthCredentialCacheCrossDatabaseTest.class.getClassLoader(),
+                            new Class<?>[] {icu.funkye.clever.governance.GatewayGovernanceStore.class},
+                            (proxy, method, args) -> {
+                                throw new AssertionError("unexpected governance store access");
+                            });
+            var inbound = new icu.funkye.clever.routing.GatewayRequest(
+                            "POST", "/mcp", null, Map.of(), new byte[0], null)
+                    .withPrincipal(principal);
+            try (provider;
+                    var executor = Executors.newVirtualThreadPerTaskExecutor();
+                    var client = new McpUpstreamClient(
+                            ApacheHttpTestClients.bounded(),
+                            Duration.ofSeconds(5),
+                            64 * 1024,
+                            policy,
+                            provider,
+                            icu.funkye.clever.observability.PlatformRuntimeMetrics.disabled(),
+                            icu.funkye.clever.observability.TelemetryTracer.disabled(),
+                            PerUserCredentialProvider.disabled(),
+                            icu.funkye.clever.auth.IdentityPropagationSettings.disabled(),
+                            icu.funkye.clever.auth.IdentityPropagationSigner.disabled(),
+                            new icu.funkye.clever.governance.GatewayGovernanceService(governanceStore))) {
+                awaitSnapshotRevision(provider, gateway, principal, firstRevision);
+                var request = executor.submit(() -> {
+                    try {
+                        client.invoke(
+                                gateway, "tools/call", "echo", json.createObjectNode(), inbound, null, () -> {}, fast);
+                        return (Throwable) null;
+                    } catch (Throwable failure) {
+                        return failure;
+                    }
+                });
+                try {
+                    assertThat(firstReceived.await(5, TimeUnit.SECONDS)).isTrue();
+                    String rejectedRevision = firstRevision;
+                    if (second401) {
+                        writer.saveToken(GatewayOAuthTokenProviderTest.bound(
+                                gateway,
+                                new GatewayOAuthToken(
+                                        gatewayId,
+                                        userId,
+                                        "same-access",
+                                        "second-refresh",
+                                        "Bearer",
+                                        now + 3600,
+                                        List.of(),
+                                        now,
+                                        now)));
+                        rejectedRevision = reader.findToken(gatewayId, userId)
+                                .orElseThrow()
+                                .storageRevision();
+                        assertThat(rejectedRevision).isNotEqualTo(firstRevision);
+                        var invalidate = GatewayOAuthTokenProvider.class.getDeclaredMethod(
+                                "invalidateUserToken", String.class, String.class);
+                        invalidate.setAccessible(true);
+                        invalidate.invoke(provider, gatewayId, userId);
+                        awaitSnapshotRevision(provider, gateway, principal, rejectedRevision);
+                        blockReads.set(true);
+                        releaseFirst.countDown();
+                        assertThat(deleteEntered.await(5, TimeUnit.SECONDS)).isTrue();
+                    } else {
+                        assertThat(leaseEntered.await(5, TimeUnit.SECONDS)).isTrue();
+                    }
+                    Throwable failure = request.get(2, TimeUnit.SECONDS);
+                    assertThat(failure).isInstanceOf(icu.funkye.clever.mcp.McpServiceException.class);
+                    var outcome = (icu.funkye.clever.mcp.McpServiceException) failure;
+                    assertThat(outcome.code()).isEqualTo(-32003);
+                    assertThat(outcome.data()
+                                    .path(second401 ? "second_response_received" : "second_attempt_not_dispatched")
+                                    .asBoolean())
+                            .isTrue();
+                    assertThat(outcome.data().path("retryable").asBoolean(true)).isFalse();
+                    assertThat(calls).hasValue(second401 ? 2 : 1);
+                    if (second401) {
+                        var start = provider.beginAuthorization(gateway, userId);
+                        String rawState = java.util.Arrays.stream(
+                                        start.authorizationUri().getRawQuery().split("&"))
+                                .filter(field -> field.startsWith("state="))
+                                .map(field -> java.net.URLDecoder.decode(field.substring(6), StandardCharsets.UTF_8))
+                                .findFirst()
+                                .orElseThrow();
+                        var consumed = provider.consumeAuthorizationState(rawState);
+                        provider.completeAuthorization(gateway, consumed, "callback-code");
+                        assertThat(callbackTokens).hasValue(1);
+                    } else {
+                        writer.saveToken(GatewayOAuthTokenProviderTest.bound(
+                                gateway,
+                                new GatewayOAuthToken(
+                                        gatewayId,
+                                        userId,
+                                        "same-access",
+                                        "successor-refresh",
+                                        "Bearer",
+                                        now + 3600,
+                                        List.of(),
+                                        now,
+                                        now)));
+                    }
+                    GatewayOAuthToken successor =
+                            reader.findToken(gatewayId, userId).orElseThrow();
+                    assertThat(successor.storageRevision()).isNotEqualTo(rejectedRevision);
+                    releaseLease.countDown();
+                    releaseReads.countDown();
+                    releaseDelete.countDown();
+                    if (second401)
+                        assertThat(deleteFinished.await(5, TimeUnit.SECONDS)).isTrue();
+                    else assertThat(refreshFinished.await(5, TimeUnit.SECONDS)).isTrue();
+                    awaitSnapshotRevision(provider, gateway, principal, successor.storageRevision());
+                    var persisted = reader.findToken(gatewayId, userId).orElseThrow();
+                    assertThat(persisted.storageRevision()).isEqualTo(successor.storageRevision());
+                    assertThat(persisted.refreshToken()).isEqualTo("successor-refresh");
+                    assertThat(calls).hasValue(second401 ? 2 : 1);
+                } finally {
+                    releaseFirst.countDown();
+                    releaseLease.countDown();
+                    releaseReads.countDown();
+                    releaseDelete.countDown();
+                }
+            }
+        } finally {
+            releaseFirst.countDown();
+            releaseLease.countDown();
+            releaseReads.countDown();
+            releaseDelete.countDown();
+            server.stop(0);
+            httpThreads.shutdownNow();
+            writer.saveToken(original);
+        }
+    }
+
+    private static void awaitSnapshotRevision(
+            GatewayOAuthTokenProvider provider, GatewayRecord gateway, Principal principal, String revision)
+            throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (true) {
+            try (var current = provider.resolveDataPlaneAccessToken(gateway, principal, null, () -> {})) {
+                if (revision.equals(current.userToken().storageRevision())) return;
+            } catch (icu.funkye.clever.mcp.McpServiceException pending) {
+                // Wait until the protected snapshot observes the durable authorization.
+            }
+            assertThat(System.nanoTime()).isLessThan(deadline);
+            Thread.sleep(10);
         }
     }
 

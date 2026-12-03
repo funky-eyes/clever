@@ -55,6 +55,8 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
             new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.concurrent.ConcurrentHashMap<UserCredentialKey, RejectedRevision> rejectedRevisions =
             new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentHashMap<RejectedUserKey, RejectedUser> rejectedUserTokens =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.concurrent.Semaphore snapshotRefreshSlots = new java.util.concurrent.Semaphore(64);
     private final java.util.concurrent.Semaphore snapshotRefreshStateSlots;
     private final java.util.concurrent.Semaphore rejectedReloadSlots = new java.util.concurrent.Semaphore(64);
@@ -67,11 +69,27 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
     private final OAuthRuntimeMetrics metrics;
     private java.util.Iterator<java.util.Map.Entry<UserCredentialKey, RejectedRevision>> rejectedSweep;
     private java.util.Iterator<java.util.Map.Entry<UserCredentialKey, SnapshotRefreshState>> refreshSweep;
+    private java.util.Iterator<java.util.Map.Entry<RejectedUserKey, RejectedUser>> rejectedUserSweep;
 
     private record UserRefreshKey(
             String gatewayId, String userId, String endpointBinding, String rejectedFingerprint) {}
 
     private record UserCredentialKey(String gatewayId, String userId) {}
+
+    private record RejectedUserKey(UserCredentialKey credential, String revision) {}
+
+    private static final class RejectedUser {
+        final GatewayOAuthToken token;
+        final java.util.concurrent.atomic.AtomicBoolean deleting = new java.util.concurrent.atomic.AtomicBoolean();
+        final java.util.concurrent.atomic.AtomicBoolean loading = new java.util.concurrent.atomic.AtomicBoolean();
+        volatile boolean denied;
+        int owners;
+        volatile long retryAt;
+
+        RejectedUser(GatewayOAuthToken token) {
+            this.token = token;
+        }
+    }
 
     private record UserTokenSnapshot(GatewayOAuthToken token, boolean refreshable) {}
 
@@ -89,7 +107,17 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
         boolean running;
         String revision;
         long retryAt;
+        PendingSnapshotRefresh pending;
     }
+
+    private record PendingSnapshotRefresh(
+            GatewayRecord gateway,
+            JsonNode config,
+            String userId,
+            String expectedIssuer,
+            GatewayOAuthToken initial,
+            GatewayOAuthToken rejected,
+            McpUpstreamClient.PreDispatchAuthorizationCheck authorizationCheck) {}
 
     private record AuthorizationCodeCredential(String accessToken, String issuer, String revision) {}
 
@@ -380,6 +408,34 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
         return resolveAccessToken(gateway, principal, null, beforeDispatch, rejected.userToken(), false);
     }
 
+    /** The production snapshot route never waits for a user-token refresh after a 401. */
+    ResolvedAccessToken resolveDataPlaneUserAfterUnauthorized(
+            GatewayRecord gateway,
+            Principal principal,
+            ResolvedAccessToken rejected,
+            McpUpstreamClient.PreDispatchAuthorizationCheck beforeDispatch)
+            throws Exception {
+        if (rejected == null || rejected.userToken() == null || principal == null || principal.subject() == null)
+            throw new McpServiceException(
+                    -32001, "OAuth credential revision is unavailable; reauthorization is required");
+        recordRejectedUserToken(rejected, false);
+        if (!hasStorageRevision(rejected.userToken()))
+            throw new McpServiceException(
+                    -32001, "OAuth credential revision is unavailable; reauthorization is required");
+        return resolveAccessToken(gateway, principal, null, beforeDispatch, rejected.userToken(), true);
+    }
+
+    void discardDataPlaneRejectedUserToken(ResolvedAccessToken rejected) throws McpServiceException {
+        if (rejected == null || rejected.userToken() == null)
+            throw new McpServiceException(
+                    -32001, "OAuth credential revision is unavailable; reauthorization is required");
+        recordRejectedUserToken(rejected, true);
+    }
+
+    void markDataPlaneRejectedUserToken(ResolvedAccessToken rejected) throws McpServiceException {
+        recordRejectedUserToken(rejected, false);
+    }
+
     boolean isUserAuthorizationCode(GatewayRecord gateway) throws McpServiceException {
         JsonNode config = oauthConfig(gateway);
         return "authorization_code".equalsIgnoreCase(text(config, "grant_type", "client_credentials"));
@@ -432,8 +488,12 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
                                     nonBlockingUserLookup)
                             .orElseThrow(() -> authorizationRequired(gateway));
                     try {
+                        if (nonBlockingUserLookup && !hasStorageRevision(pinned.value())) {
+                            userTokenCache.refreshNonBlocking(gateway.id(), principal.subject());
+                            throw new McpServiceException(-32001, "OAuth credential revision is unavailable");
+                        }
                         requireKnownSuccessorRevision(rejected, pinned.value());
-                        if (rejected != null
+                        if ((rejected != null || nonBlockingUserLookup)
                                 && !java.util.Objects.equals(
                                         credential.revision(), pinned.value().storageRevision()))
                             throw new McpServiceException(-32001, "OAuth credential changed before dispatch");
@@ -451,11 +511,16 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
                     UserCredentialKey key = new UserCredentialKey(gateway.id(), principal.subject());
                     observeRejectedRevision(key);
                     guard.addCheck(() -> requireNotRejected(key));
+                    RejectedUser rejectedUser = null;
+                    if (nonBlockingUserLookup) {
+                        rejectedUser = reserveRejectedUserToken(pinned.value(), guard);
+                    }
                     if (!sameIssuer(credential.issuer(), pinned.value().issuer())) {
                         pinned.lease().close();
                         throw new McpServiceException(-32001, "OAuth credential issuer changed before dispatch");
                     }
-                    yield new ResolvedAccessToken(credential.accessToken(), null, guard, null, pinned.value());
+                    yield new ResolvedAccessToken(
+                            credential.accessToken(), null, guard, null, pinned.value(), rejectedUser);
                 }
                 case "token-exchange" ->
                     tokenExchange(gateway, config, principal, inboundAuthorization, guard, nonBlockingUserLookup);
@@ -1181,8 +1246,7 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
         }
         String userId = principal.subject();
         observeRejectedRevision(new UserCredentialKey(gateway.id(), userId));
-        if (rejected != null) invalidateUserToken(gateway.id(), userId);
-        boolean localRefreshConfig = nonBlockingUserLookup && rejected == null && explicitlyConfiguredRefresh(config);
+        if (rejected != null && !nonBlockingUserLookup) invalidateUserToken(gateway.id(), userId);
         config = protectedResourceResolver.resolveForAuthorization(gateway, config, guard::check);
         String expectedIssuer = GatewayOAuthProtectedResourceResolver.selectedIssuer(config);
         UserTokenSnapshot cached = (nonBlockingUserLookup
@@ -1191,6 +1255,12 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
                 .orElse(null);
         if (cached == null) throw authorizationRequired(gateway);
         GatewayOAuthToken current = cached.token();
+        if (nonBlockingUserLookup && !hasStorageRevision(current)) {
+            // A 401 cannot be fenced safely without the identity of the dispatched row.
+            // Do not send it; re-read asynchronously so a new authorization can recover.
+            userTokenCache.refreshNonBlocking(gateway.id(), userId);
+            throw new McpServiceException(-32001, "OAuth credential revision is unavailable");
+        }
         requireKnownSuccessorRevision(rejected, current);
         if (!endpointBinding(gateway).equals(current.endpointBinding())) throw authorizationRequired(gateway);
         observeRejectedRevision(new UserCredentialKey(gateway.id(), userId));
@@ -1220,11 +1290,20 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
         }
         long now = Instant.now().getEpochSecond();
         boolean rejectedCurrent = isRejectedRevision(rejected, current);
+        if (nonBlockingUserLookup && rejected == null && isRejectedUserToken(current)) {
+            if (!rejectedUserDeletionPending(current))
+                scheduleSnapshotRefresh(gateway, config, userId, expectedIssuer, current, current, guard.check);
+            throw new McpServiceException(-32001, "OAuth credential was rejected; retry the request");
+        }
         if (rejected != null && !rejectedCurrent && notExpired(current, now))
             return new AuthorizationCodeCredential(current.accessToken(), expectedIssuer, current.storageRevision());
         if (!rejectedCurrent && freshBeyondSkew(current, now))
             return new AuthorizationCodeCredential(current.accessToken(), expectedIssuer, current.storageRevision());
-        if (localRefreshConfig) {
+        if (nonBlockingUserLookup) {
+            if (rejectedCurrent) {
+                scheduleSnapshotRefresh(gateway, config, userId, expectedIssuer, current, rejected, guard.check);
+                throw new McpServiceException(-32001, "OAuth token refresh is in progress; retry the request");
+            }
             if (!cached.refreshable()) {
                 if (notExpired(current, now))
                     return new AuthorizationCodeCredential(
@@ -1235,7 +1314,7 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
             if (current.storageRevision() == null) {
                 throw new McpServiceException(-32001, "OAuth credential revision is unavailable");
             }
-            scheduleSnapshotRefresh(gateway, config, userId, expectedIssuer, current, guard.check);
+            scheduleSnapshotRefresh(gateway, config, userId, expectedIssuer, current, null, guard.check);
             if (notExpired(current, now))
                 return new AuthorizationCodeCredential(
                         current.accessToken(), expectedIssuer, current.storageRevision());
@@ -1345,12 +1424,6 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
         }
     }
 
-    private static boolean explicitlyConfiguredRefresh(JsonNode config) throws McpServiceException {
-        return optionalText(config, "client_id") != null
-                && optionalText(config, "token_url") != null
-                && (optionalText(config, "issuer") != null || optionalText(config, "authorization_url") != null);
-    }
-
     private void observeRejectedRevision(UserCredentialKey key) throws McpServiceException {
         requireOpen();
         RejectedRevision blocked = rejectedRevisions.get(key);
@@ -1366,6 +1439,133 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
         }
     }
 
+    private RejectedUserKey rejectedUserKey(GatewayOAuthToken token) {
+        return new RejectedUserKey(
+                new UserCredentialKey(token.gatewayId(), token.userId()),
+                hasStorageRevision(token) ? token.storageRevision() : "");
+    }
+
+    private boolean isRejectedUserToken(GatewayOAuthToken token) {
+        RejectedUserKey key = rejectedUserKey(token);
+        RejectedUser exact = rejectedUserTokens.get(key);
+        RejectedUser unknown = rejectedUserTokens.get(new RejectedUserKey(key.credential(), ""));
+        return (exact != null && exact.denied) || (unknown != null && unknown.denied);
+    }
+
+    private boolean rejectedUserDeletionPending(GatewayOAuthToken token) {
+        RejectedUserKey key = rejectedUserKey(token);
+        RejectedUser exact = rejectedUserTokens.get(key);
+        RejectedUser unknown = rejectedUserTokens.get(new RejectedUserKey(key.credential(), ""));
+        return (exact != null && exact.denied && exact.deleting.get())
+                || (unknown != null && unknown.denied && unknown.deleting.get());
+    }
+
+    private void requireNotRejectedUserToken(GatewayOAuthToken token) throws McpServiceException {
+        requireOpen();
+        if (isRejectedUserToken(token))
+            throw new McpServiceException(-32001, "OAuth credential was rejected; reauthorization is required");
+    }
+
+    private RejectedUser reserveRejectedUserToken(GatewayOAuthToken token, DispatchGuard guard)
+            throws McpServiceException {
+        requireOpen();
+        RejectedUserKey key = rejectedUserKey(token);
+        for (; ; ) {
+            requireNotRejectedUserToken(token);
+            RejectedUser state = rejectedUserTokens.get(key);
+            if (state == null) {
+                RejectedUser candidate = new RejectedUser(token);
+                RejectedUser previous = rejectedUserTokens.putIfAbsent(key, candidate);
+                if (previous == null) state = candidate;
+                else state = previous;
+            }
+            synchronized (state) {
+                if (rejectedUserTokens.get(key) != state) continue;
+                if (state.denied) throw new McpServiceException(-32001, "OAuth credential was rejected");
+                state.owners++;
+            }
+            RejectedUser selected = state;
+            guard.add(new GatewayOAuthCredentialCache.Lease() {
+                private final java.util.concurrent.atomic.AtomicBoolean released =
+                        new java.util.concurrent.atomic.AtomicBoolean();
+
+                @Override
+                public void check() throws McpServiceException {
+                    if (released.get() || selected.denied)
+                        throw new McpServiceException(-32001, "OAuth credential was rejected");
+                    requireNotRejectedUserToken(token);
+                }
+
+                @Override
+                public void close() {
+                    if (!released.compareAndSet(false, true)) return;
+                    synchronized (selected) {
+                        selected.owners--;
+                        if (selected.owners == 0 && !selected.denied) rejectedUserTokens.remove(key, selected);
+                    }
+                }
+            });
+            requireNotRejectedUserToken(token);
+            return selected;
+        }
+    }
+
+    private void recordRejectedUserToken(ResolvedAccessToken rejected, boolean delete) throws McpServiceException {
+        requireOpen();
+        if (rejected == null || rejected.userToken() == null || rejected.rejectedUser() == null)
+            throw new McpServiceException(-32001, "OAuth credential rejection cannot be recorded");
+        RejectedUserKey key = rejectedUserKey(rejected.userToken());
+        RejectedUser blocked = rejected.rejectedUser();
+        synchronized (blocked) {
+            blocked.denied = true;
+            if (delete) blocked.deleting.set(true);
+        }
+        if (rejectedUserTokens.get(key) == blocked) scheduleRejectedUserReload(key, blocked);
+    }
+
+    private void scheduleRejectedUserReload(RejectedUserKey key, RejectedUser blocked) {
+        if (closed.get()) return;
+        long now = System.nanoTime();
+        if ((blocked.retryAt != 0 && now - blocked.retryAt < 0) || !blocked.loading.compareAndSet(false, true)) return;
+        if (!rejectedReloadSlots.tryAcquire()) {
+            blocked.loading.set(false);
+            return;
+        }
+        try {
+            snapshotWorkers.execute(() -> {
+                try {
+                    requireOpen();
+                    if (blocked.deleting.get() && hasStorageRevision(blocked.token))
+                        store.deleteTokenIfCurrent(blocked.token);
+                    GatewayOAuthToken latest = store.findToken(
+                                    key.credential().gatewayId(),
+                                    key.credential().userId())
+                            .orElse(null);
+                    if (latest == null
+                            || (!key.revision().isEmpty()
+                                    && hasStorageRevision(latest)
+                                    && !key.revision().equals(latest.storageRevision()))) {
+                        userTokenCache.invalidate(
+                                key.credential().gatewayId(), key.credential().userId());
+                        rejectedUserTokens.remove(key, blocked);
+                    }
+                } catch (Exception failure) {
+                    icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                            "OAuth rejected user credential reload", failure);
+                } finally {
+                    blocked.retryAt = System.nanoTime() + Duration.ofSeconds(1).toNanos();
+                    blocked.loading.set(false);
+                    rejectedReloadSlots.release();
+                }
+            });
+        } catch (RuntimeException | Error failure) {
+            blocked.loading.set(false);
+            rejectedReloadSlots.release();
+            if (closed.get() && failure instanceof java.util.concurrent.RejectedExecutionException) return;
+            throw failure;
+        }
+    }
+
     /** Only schedules bounded background reads; the shared maintenance thread never waits on JDBC. */
     @Override
     public synchronized void maintain() {
@@ -1376,6 +1576,13 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
             var entry = rejectedSweep.next();
             if (rejectedRevisions.get(entry.getKey()) == entry.getValue())
                 scheduleRejectedRevisionReload(entry.getKey(), entry.getValue());
+        }
+        if (rejectedUserSweep == null || !rejectedUserSweep.hasNext())
+            rejectedUserSweep = rejectedUserTokens.entrySet().iterator();
+        for (int i = 0; i < 256 && rejectedUserSweep.hasNext(); i++) {
+            var entry = rejectedUserSweep.next();
+            if (entry.getValue().denied && rejectedUserTokens.get(entry.getKey()) == entry.getValue())
+                scheduleRejectedUserReload(entry.getKey(), entry.getValue());
         }
         if (refreshSweep == null || !refreshSweep.hasNext())
             refreshSweep = snapshotRefreshes.entrySet().iterator();
@@ -1433,6 +1640,7 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
             String userId,
             String expectedIssuer,
             GatewayOAuthToken initial,
+            GatewayOAuthToken rejected,
             McpUpstreamClient.PreDispatchAuthorizationCheck authorizationCheck) {
         if (closed.get()) return;
         var key = new UserCredentialKey(gateway.id(), userId);
@@ -1448,7 +1656,13 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
             }
         }
         synchronized (state) {
-            if (snapshotRefreshes.get(key) != state || state.running) return;
+            if (snapshotRefreshes.get(key) != state) return;
+            if (state.running) {
+                if (rejected != null)
+                    state.pending = new PendingSnapshotRefresh(
+                            gateway, config, userId, expectedIssuer, initial, rejected, authorizationCheck);
+                return;
+            }
             if (java.util.Objects.equals(state.revision, initial.storageRevision())
                     && System.nanoTime() - state.retryAt < 0) return;
             state.running = true;
@@ -1481,7 +1695,7 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
                     JsonNode resolved = clientResolver.resolve(
                             gateway, config, false, backgroundGuard::check, backgroundGuard::add);
                     performAuthorizationCodeRefresh(
-                            gateway, resolved, userId, expectedIssuer, initial, null, backgroundGuard, invalid -> {
+                            gateway, resolved, userId, expectedIssuer, initial, rejected, backgroundGuard, invalid -> {
                                 var credentialKey = new UserCredentialKey(gateway.id(), userId);
                                 if (rejectedRevisions.putIfAbsent(
                                                 credentialKey, new RejectedRevision(invalid.storageRevision()))
@@ -1492,9 +1706,13 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
                 } catch (Throwable failure) {
                     icu.funkye.clever.logging.CaughtExceptionLogger.error("OAuth snapshot background refresh", failure);
                 } finally {
+                    PendingSnapshotRefresh pending;
                     synchronized (selectedState) {
-                        selectedState.retryAt =
-                                System.nanoTime() + Duration.ofSeconds(1).toNanos();
+                        pending = selectedState.pending;
+                        selectedState.pending = null;
+                        selectedState.retryAt = pending == null
+                                ? System.nanoTime() + Duration.ofSeconds(1).toNanos()
+                                : 0;
                         selectedState.running = false;
                     }
                     if (!denialRetainsSlot.get()) rejectedRevisionSlots.release();
@@ -1503,6 +1721,15 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
                         RejectedRevision blocked = rejectedRevisions.get(key);
                         if (blocked != null) scheduleRejectedRevisionReload(key, blocked);
                     }
+                    if (pending != null && !closed.get())
+                        scheduleSnapshotRefresh(
+                                pending.gateway(),
+                                pending.config(),
+                                pending.userId(),
+                                pending.expectedIssuer(),
+                                pending.initial(),
+                                pending.rejected(),
+                                pending.authorizationCheck());
                 }
             });
         } catch (RuntimeException | Error failure) {
@@ -2316,10 +2543,11 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
             GatewayOAuthTokenExchangeCache.Key exchangeKey,
             DispatchGuard guard,
             String clientCredentialsKey,
-            GatewayOAuthToken userToken)
+            GatewayOAuthToken userToken,
+            RejectedUser rejectedUser)
             implements AutoCloseable {
         ResolvedAccessToken(String accessToken, GatewayOAuthTokenExchangeCache.Key exchangeKey, DispatchGuard guard) {
-            this(accessToken, exchangeKey, guard, null, null);
+            this(accessToken, exchangeKey, guard, null, null, null);
         }
 
         ResolvedAccessToken(
@@ -2327,7 +2555,16 @@ public final class GatewayOAuthTokenProvider implements OAuthCacheMaintenance.Pe
                 GatewayOAuthTokenExchangeCache.Key exchangeKey,
                 DispatchGuard guard,
                 String clientCredentialsKey) {
-            this(accessToken, exchangeKey, guard, clientCredentialsKey, null);
+            this(accessToken, exchangeKey, guard, clientCredentialsKey, null, null);
+        }
+
+        ResolvedAccessToken(
+                String accessToken,
+                GatewayOAuthTokenExchangeCache.Key exchangeKey,
+                DispatchGuard guard,
+                String clientCredentialsKey,
+                GatewayOAuthToken userToken) {
+            this(accessToken, exchangeKey, guard, clientCredentialsKey, userToken, null);
         }
 
         ResolvedAccessToken {
