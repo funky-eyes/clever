@@ -40,6 +40,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -3463,7 +3464,8 @@ class GatewayOAuthTokenProviderTest {
     @Test
     void concurrentDcrAcrossProvidersRegistersOnlyOneClient() throws Exception {
         AtomicInteger registrationRequests = new AtomicInteger();
-        CountDownLatch peerLeaseRejected = new CountDownLatch(1);
+        AtomicBoolean peerLeaseRejected = new AtomicBoolean();
+        CountDownLatch peerObservedPendingRegistration = new CountDownLatch(1);
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         int port = server.getAddress().getPort();
         String issuer = "http://localhost:" + port;
@@ -3479,7 +3481,7 @@ class GatewayOAuthTokenProviderTest {
         server.createContext("/register", exchange -> {
             registrationRequests.incrementAndGet();
             try {
-                if (!peerLeaseRejected.await(10, TimeUnit.SECONDS)) {
+                if (!peerObservedPendingRegistration.await(10, TimeUnit.SECONDS)) {
                     json(exchange, 503, "{\"error\":\"peer_did_not_compete\"}");
                     return;
                 }
@@ -3500,7 +3502,11 @@ class GatewayOAuthTokenProviderTest {
                     try {
                         Object result = method.invoke(store, args);
                         if (method.getName().equals("tryAcquireRegistrationLease") && Boolean.FALSE.equals(result))
-                            peerLeaseRejected.countDown();
+                            peerLeaseRejected.set(true);
+                        if (method.getName().equals("findRegisteredClient")
+                                && peerLeaseRejected.get()
+                                && result instanceof Optional<?> found
+                                && found.isEmpty()) peerObservedPendingRegistration.countDown();
                         return result;
                     } catch (java.lang.reflect.InvocationTargetException failure) {
                         throw failure.getCause();
@@ -3519,7 +3525,8 @@ class GatewayOAuthTokenProviderTest {
             assertThat(parseForm(b.get().authorizationUri().getRawQuery()))
                     .containsEntry("client_id", "single-dcr-client");
         }
-        assertThat(peerLeaseRejected.getCount()).isZero();
+        assertThat(peerLeaseRejected).isTrue();
+        assertThat(peerObservedPendingRegistration.getCount()).isZero();
         assertThat(registrationRequests.get()).isEqualTo(1);
     }
 
