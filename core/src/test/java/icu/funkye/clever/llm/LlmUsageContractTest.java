@@ -104,10 +104,14 @@ class LlmUsageContractTest {
         try (var db = new HikariDataSource(cfg);
                 var flaky = new HikariDataSource(cfg) {
                     volatile boolean offline;
+                    final CountDownLatch failedBorrow = new CountDownLatch(1);
 
                     @Override
                     public java.sql.Connection getConnection() throws java.sql.SQLException {
-                        if (offline) throw new java.sql.SQLTransientConnectionException("database unavailable");
+                        if (offline) {
+                            failedBorrow.countDown();
+                            throw new java.sql.SQLTransientConnectionException("database unavailable");
+                        }
                         return super.getConnection();
                     }
                 }) {
@@ -116,13 +120,44 @@ class LlmUsageContractTest {
                     .createTeam("async-outage-" + UUID.randomUUID(), "", null, List.of())
                     .id();
             var model = new LlmRegistry.Model("model-a", team, "chat", "provider-a", "vendor-model", true, 1);
+            var registry = new JdbcLlmRegistry(db, SecretCipher.fromBase64(Optional.empty()));
+            registry.createProvider(
+                    new LlmRegistry.Provider(
+                            "provider-a", team, "provider", "https://example.invalid/v1", "openai", true, false, 0),
+                    null);
+            registry.createModel(model);
+            var quotaStore = new JdbcLlmQuotaStore(db);
+            var limits = new LlmQuotaStore.Limits(5L, null, 100L, null);
+            quotaStore.replace(team, LlmQuotaStore.Scope.MODEL, model.id(), 0, limits);
+            var rule = quotaStore.createPolicy(
+                    team,
+                    new LlmQuotaPolicy.Definition(
+                            "rule",
+                            true,
+                            new LlmQuotaPolicy.Match(null, model.id(), null),
+                            LlmQuotaPolicy.Group.TEAM,
+                            LlmQuotaPolicy.Window.HOUR,
+                            10,
+                            List.of()));
+            var quotaKey = new icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot.Key(
+                    team, LlmQuotaStore.Scope.MODEL, model.id());
+            var snapshot = new icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot(
+                    Map.of(
+                            quotaKey,
+                            new icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot.Window(
+                                    1, limits, 0, 0, 0, BigDecimal.ZERO, BigDecimal.ZERO)),
+                    Map.of(team, List.of(rule)),
+                    Map.of());
             var durable = new JdbcLlmUsageStore(flaky);
             var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled());
             var prices = new LlmPriceSnapshot(durable);
             var async = new LlmAsyncUsageStore(durable, queue, prices);
             var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
             flaky.offline = true;
-            assertThat(async.begin(key, "caller-a", model, false, System.currentTimeMillis()))
+            var route = new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.CHAT, 1, 1000, null).withQuotas(snapshot);
+            assertThat(async.beginRoutedAdmission(
+                                    key, "caller-a", model, false, System.currentTimeMillis(), 1000, false, route, null)
+                            .admitted())
                     .isTrue();
             assertThat(async.finish(key, SUCCESS, new LlmUsageStore.Counts(8, 3, 2L, 11), 50, 30L))
                     .isTrue();
@@ -130,12 +165,35 @@ class LlmUsageContractTest {
                             .aggregate(team, "caller-a", "model-a")
                             .attempts())
                     .isZero();
+            assertThat(flaky.failedBorrow.await(2, java.util.concurrent.TimeUnit.SECONDS))
+                    .isTrue();
             flaky.offline = false;
             queue.close();
             prices.close();
             var aggregate = new JdbcLlmUsageStore(db).aggregate(team, "caller-a", "model-a");
             assertThat(aggregate.attempts()).isOne();
             assertThat(aggregate.reported()).isOne();
+            try (var c = db.getConnection();
+                    var s = c.prepareStatement(
+                            "SELECT requests_used,minute_used FROM clever_llm_quota WHERE team_id=? AND scope_kind='MODEL' AND target_id=?")) {
+                s.setString(1, team);
+                s.setString(2, model.id());
+                try (var row = s.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getLong(1)).isOne();
+                    assertThat(row.getBigDecimal(2)).isEqualByComparingTo("11");
+                }
+            }
+            try (var c = db.getConnection();
+                    var s = c.prepareStatement(
+                            "SELECT requests_used FROM clever_llm_rate_counter WHERE policy_id=? AND bucket_id=?")) {
+                s.setString(1, rule.id());
+                s.setString(2, team);
+                try (var row = s.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getLong(1)).isOne();
+                }
+            }
         }
     }
 
