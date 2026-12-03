@@ -4243,6 +4243,7 @@ class ApplicationRoutesSnapshotTest {
                                                             "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}",
                                                             id),
                                                     preHttpCalls,
+                                                    driver,
                                                     false,
                                                     202);
                                             int beforeRelease = calls.get();
@@ -4265,6 +4266,7 @@ class ApplicationRoutesSnapshotTest {
                                                     "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}",
                                                     id),
                                             preHttpCalls,
+                                            driver,
                                             true,
                                             202);
                                     // Invalid requests and notifications must not acquire a fabricated Tool ID
@@ -4294,6 +4296,7 @@ class ApplicationRoutesSnapshotTest {
                                                                 "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}",
                                                                 id),
                                                         preHttpCalls,
+                                                        driver,
                                                         false,
                                                         202);
                                                 invalidGate.resume.countDown();
@@ -4319,6 +4322,7 @@ class ApplicationRoutesSnapshotTest {
                                                         "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}",
                                                         id),
                                                 preHttpCalls,
+                                                driver,
                                                 true,
                                                 202);
                                     }
@@ -6299,6 +6303,7 @@ class ApplicationRoutesSnapshotTest {
     private static void awaitHttpPluginState(
             java.util.concurrent.Callable<java.net.http.HttpResponse<String>> probe,
             AtomicInteger preCalls,
+            ProbeDriver driver,
             boolean enabled,
             int expectedStatus)
             throws Exception {
@@ -6306,9 +6311,21 @@ class ApplicationRoutesSnapshotTest {
         String lastResponse = "no response";
         while (System.nanoTime() < deadline) {
             int before = preCalls.get();
-            var response = probe.call();
-            lastResponse = response.statusCode() + " " + response.body();
-            if (response.statusCode() == expectedStatus && (preCalls.get() > before) == enabled) return;
+            driver.executions.set(0);
+            driver.borrows.set(0);
+            java.net.http.HttpResponse<String> response;
+            driver.measuring.set(true);
+            try {
+                response = probe.call();
+            } finally {
+                driver.measuring.set(false);
+            }
+            lastResponse = response.statusCode() + " " + response.body() + " SQL=" + driver.executions.get()
+                    + " borrows=" + driver.borrows.get();
+            if (response.statusCode() == expectedStatus
+                    && (preCalls.get() > before) == enabled
+                    && driver.executions.get() == 0
+                    && driver.borrows.get() == 0) return;
             Thread.sleep(25);
         }
         throw new AssertionError("HTTP plugin state " + enabled + " not observed; last response: " + lastResponse);
