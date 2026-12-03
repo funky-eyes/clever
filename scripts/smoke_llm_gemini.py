@@ -16,7 +16,7 @@ from google.genai import errors, types
 
 from smoke_llm_batch_jobs import job_gateways
 from smoke_llm_files import Provider as FileProvider
-from smoke_llm_openai_sdk import api, wait_caller_snapshots
+from smoke_llm_openai_sdk import api, wait_attempt_diagnostics, wait_caller_snapshots
 
 
 PUBLIC_ALIAS = "gemini-parity"
@@ -189,8 +189,9 @@ def verify(jar, engine):
         vertex_token = manage("/tokens", {"name": "gemini-vertex-" + secrets.token_hex(5), "team_id": team,
                              "permissions": ["llm.invoke"], "allowed_model_ids": [vertex_id]})["access_token"]
 
-        for caller in (token, foreign_token, vertex_token):
-            wait_caller_snapshots((first, second), caller)
+        for caller, aliases in ((token, ("plain", PUBLIC_ALIAS)), (foreign_token, ("plain",)),
+                                (vertex_token, (VERTEX_ALIAS,))):
+            wait_caller_snapshots((first, second), caller, aliases)
 
         def client(base, key, version):
             return stack.enter_context(genai.Client(
@@ -205,14 +206,15 @@ def verify(jar, engine):
         assert result.text == "東京 你好" and result.model_version == PUBLIC_ALIAS
         assert result.usage_metadata.total_token_count == 10
         assert result.usage_metadata.candidates_token_count == 3
+        assert len(provider.requests) == 1
         dispatched = provider.requests[0]
         assert dispatched["model"] == NATIVE_MODEL and dispatched["max_completion_tokens"] == 32
         assert dispatched["messages"][0]["role"] == "system"
 
         receipt = result.sdk_http_response.headers["x-clever-request-id"]
-        status, diagnostics = api(second, "GET", f"/teams/{team}/llm/usage/attempts?request_id={receipt}", bearer=admin)
-        assert status == 200
-        attempt, = diagnostics["attempts"]
+        attempt, = wait_attempt_diagnostics(second, admin, f"/teams/{team}/llm/", receipt, 1)
+        assert attempt["attempt"] == 1 and attempt["outcome"] == "success"
+        assert attempt["usage_state"] == "provider_reported"
         assert attempt["alias"] == PUBLIC_ALIAS and attempt["tokens"]["total"] == 10
 
         query = message("user", "weather")
