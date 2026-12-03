@@ -1,6 +1,7 @@
 package icu.funkye.clever.persistence.jdbc;
 
 import icu.funkye.clever.llm.LlmCallerStore;
+import icu.funkye.clever.llm.LlmHealthStore;
 import icu.funkye.clever.llm.LlmProviderAccountStore;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmWildcardAlias;
@@ -12,6 +13,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** Immutable token-granted route registrations loaded in the enclosing consistent-read transaction. */
 public final class JdbcLlmRouteSnapshot {
@@ -22,18 +24,21 @@ public final class JdbcLlmRouteSnapshot {
     private final Map<Key, LlmRegistry.ChatPolicy> policies;
     private final Map<String, JdbcLlmProviderAccountStore.AccountState> accounts;
     private final Map<String, List<String>> registrations;
+    private final Map<String, List<LlmCallerStore.PassthroughMount>> mounts;
 
     private JdbcLlmRouteSnapshot(
             Map<Key, List<LlmRegistry.Route>> routes,
             Map<Key, List<JdbcLlmRegistry.CapturedRoute>> credentials,
             Map<Key, LlmRegistry.ChatPolicy> policies,
             Map<String, JdbcLlmProviderAccountStore.AccountState> accounts,
-            Map<String, List<String>> registrations) {
+            Map<String, List<String>> registrations,
+            Map<String, List<LlmCallerStore.PassthroughMount>> mounts) {
         this.routes = Map.copyOf(routes);
         this.credentials = Map.copyOf(credentials);
         this.policies = Map.copyOf(policies);
         this.accounts = Map.copyOf(accounts);
         this.registrations = Map.copyOf(registrations);
+        this.mounts = Map.copyOf(mounts);
     }
 
     static JdbcLlmRouteSnapshot load(Connection connection, JdbcLlmRegistry registry) throws SQLException {
@@ -48,6 +53,8 @@ public final class JdbcLlmRouteSnapshot {
             }
         }
         registrations.replaceAll((team, names) -> List.copyOf(names));
+        var mounts = new LinkedHashMap<String, List<LlmCallerStore.PassthroughMount>>();
+        for (var team : registrations.keySet()) mounts.put(team, JdbcLlmRegistry.passthroughMounts(connection, team));
         var keys = new ArrayList<Key>();
         try (var statement = connection.prepareStatement(
                         """
@@ -84,13 +91,14 @@ public final class JdbcLlmRouteSnapshot {
                                 connection, key.teamId(), selected.getFirst().modelId()));
             }
         }
-        return new JdbcLlmRouteSnapshot(routes, credentials, policies, accounts, registrations);
+        return new JdbcLlmRouteSnapshot(routes, credentials, policies, accounts, registrations, mounts);
     }
 
     boolean sameData(JdbcLlmRouteSnapshot other) {
         if (other == null
                 || !routes.equals(other.routes)
                 || !registrations.equals(other.registrations)
+                || !mounts.equals(other.mounts)
                 || !policies.equals(other.policies)
                 || !credentials.keySet().equals(other.credentials.keySet())
                 || !accounts.keySet().equals(other.accounts.keySet())) return false;
@@ -106,6 +114,46 @@ public final class JdbcLlmRouteSnapshot {
             }
         }
         return true;
+    }
+
+    private record HealthBinding(
+            JdbcLlmRegistry.CapturedRoute route, JdbcLlmProviderAccountStore.AccountState account) {
+        boolean sameData(HealthBinding other) {
+            return other != null
+                    && route.sameData(other.route)
+                    && (account == null ? other.account == null : account.sameData(other.account));
+        }
+    }
+
+    private Map<LlmHealthStore.Target, HealthBinding> healthBindings() {
+        var result = new LinkedHashMap<LlmHealthStore.Target, HealthBinding>();
+        for (var entry : routes.entrySet()) {
+            var captured = credentials.get(entry.getKey());
+            for (int i = 0; i < entry.getValue().size(); i++) {
+                var route = entry.getValue().get(i);
+                if (route.health() != null)
+                    result.putIfAbsent(
+                            route.health().target(),
+                            new HealthBinding(captured.get(i), accounts.get(route.providerId())));
+            }
+        }
+        return result;
+    }
+
+    public Set<LlmHealthStore.Target> healthTargets() {
+        return Set.copyOf(healthBindings().keySet());
+    }
+
+    /** Identify changed credentials without exposing secrets to the caller. */
+    public Set<LlmHealthStore.Target> changedHealthTargets(JdbcLlmRouteSnapshot previous) {
+        if (previous == null) return Set.of();
+        var old = previous.healthBindings();
+        var changed = new java.util.HashSet<LlmHealthStore.Target>();
+        healthBindings().forEach((target, current) -> {
+            var prior = old.get(target);
+            if (prior != null && !current.sameData(prior)) changed.add(target);
+        });
+        return Set.copyOf(changed);
     }
 
     public List<LlmCallerStore.Alias> discover(String tokenId, String teamId) {
@@ -137,6 +185,28 @@ public final class JdbcLlmRouteSnapshot {
 
     public LlmRegistry.ChatPolicy policy(String tokenId, String teamId, String registration) {
         return policies.get(new Key(tokenId, teamId, registration));
+    }
+
+    public LlmRegistry.ChatPolicy policyForRoute(LlmRegistry.Route route) {
+        for (var entry : routes.entrySet()) {
+            if (entry.getKey().teamId().equals(route.teamId())
+                    && entry.getKey().registration().equals(route.registrationAlias())
+                    && entry.getValue().stream()
+                            .anyMatch(candidate -> candidate.modelId().equals(route.modelId()))) {
+                return policies.get(entry.getKey());
+            }
+        }
+        throw new LlmRegistry.Conflict();
+    }
+
+    public LlmCallerStore.PassthroughMount passthroughMount(String team, String host, String path) {
+        LlmCallerStore.PassthroughMount winner = null;
+        for (var mount : mounts.getOrDefault(team, List.of())) {
+            if (!mount.match().matches(host, path)) continue;
+            if (winner != null && mount.match().compareSpecificity(winner.match()) <= 0) continue;
+            winner = mount;
+        }
+        return winner;
     }
 
     public LlmProviderAccountStore.Plan accountPlan(LlmRegistry.Route route) {

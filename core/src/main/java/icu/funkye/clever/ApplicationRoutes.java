@@ -92,6 +92,7 @@ import icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotLoader;
 import icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotStoreDomain;
 import icu.funkye.clever.persistence.jdbc.JdbcGovernanceSnapshotLoader;
 import icu.funkye.clever.persistence.jdbc.JdbcGovernanceSnapshotStoreDomain;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmCompositeSnapshotLoader;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
 import icu.funkye.clever.persistence.jdbc.JdbcPluginSnapshotStoreDomain;
 import icu.funkye.clever.plugins.A2AAgentPluginBindingApi;
@@ -559,16 +560,27 @@ final class ApplicationRoutes {
             backgroundHealth = LlmBackgroundHealth.fromSystem(registry, llm, adapter, targets);
             if (backgroundHealth != null)
                 lifecycle.own(ApplicationLifecycle.Resource.LLM_BACKGROUND_HEALTH, backgroundHealth);
-            var callers = LlmCallerAccess.fromSystem(
-                    auth,
-                    llm,
-                    targets,
-                    oidcCallers,
-                    registry,
-                    stores.find(LlmProviderAccountStore.class).orElse(null),
-                    productionSnapshot == null
-                            ? null
-                            : () -> productionSnapshot.snapshot().get().authentication());
+            var llmSnapshot = openLlmSnapshot(stores, lifecycle);
+            var callers = llmSnapshot == null
+                    ? LlmCallerAccess.fromSystem(
+                            auth,
+                            llm,
+                            targets,
+                            oidcCallers,
+                            registry,
+                            stores.find(LlmProviderAccountStore.class).orElse(null),
+                            productionSnapshot == null
+                                    ? null
+                                    : () -> productionSnapshot.snapshot().get().authentication())
+                    : LlmCallerAccess.fromSystemWithSnapshot(
+                            auth,
+                            llm,
+                            targets,
+                            oidcCallers,
+                            registry,
+                            stores.find(LlmProviderAccountStore.class).orElse(null),
+                            llmSnapshot::get,
+                            usage instanceof LlmAsyncUsageStore async ? async : null);
             realtime = lifecycle.own(
                     ApplicationLifecycle.Resource.LLM_REALTIME,
                     new LlmRealtime(callers, targets, usage, platformMetrics, config.upstreamConnectTimeout(), client));
@@ -719,6 +731,30 @@ final class ApplicationRoutes {
                         settings.refreshInterval(),
                         settings.maxStaleness(),
                         JdbcCompositeSnapshotLoader.Snapshot::sameData,
+                        settings.outageMaxAge()));
+        snapshot.start();
+        return snapshot;
+    }
+
+    private static BoundedSnapshot<JdbcLlmCompositeSnapshotLoader.Snapshot> openLlmSnapshot(
+            icu.funkye.clever.persistence.StoreRegistry stores, ApplicationLifecycle lifecycle) throws Exception {
+        var settings = ProductionSnapshotSettings.fromSystem();
+        if (!settings.enabled()) return null;
+        JdbcLlmCompositeSnapshotLoader loader;
+        try {
+            loader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
+        } catch (IllegalStateException unsupported) {
+            if (settings.explicit()) throw unsupported;
+            LOG.warn("Production LLM snapshot is unavailable for this storage backend; using established routes");
+            return null;
+        }
+        var snapshot = lifecycle.own(
+                ApplicationLifecycle.Resource.LLM_ROUTE_SNAPSHOT,
+                new BoundedSnapshot<>(
+                        loader::load,
+                        settings.refreshInterval(),
+                        settings.maxStaleness(),
+                        JdbcLlmCompositeSnapshotLoader.Snapshot::sameData,
                         settings.outageMaxAge()));
         snapshot.start();
         return snapshot;

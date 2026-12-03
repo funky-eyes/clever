@@ -492,7 +492,8 @@ public final class OpenAiApi {
                 || gemini != null
                 || anthropic == AnthropicAction.GENERATE
                 || responses != null && !stateful && !responses.media().any();
-        var generationPolicy = headroomSurface ? callers.chatPolicy(generationRoute) : LlmRegistry.ChatPolicy.DISABLED;
+        var generationPolicy =
+                headroomSurface ? callers.chatPolicy(caller, generationRoute) : LlmRegistry.ChatPolicy.DISABLED;
         var geminiBridge = gemini == null ? null : geminiBridge(gemini, routes, generationPolicy);
         if (gemini != null) {
             boolean nativeAvailable = !GoogleGemini.requiresChatPolicy(generationPolicy);
@@ -604,7 +605,8 @@ public final class OpenAiApi {
             callers.recheck(caller, chatRoute);
         var abort = request.requestAborted();
         LlmExternalChatInspector.BeforeDispatch guardRevision = () -> recheckChatPolicy(caller, chatRoute, chatPolicy);
-        var rerankPolicy = rerank == null ? LlmRegistry.ChatPolicy.DISABLED : callers.chatPolicy(generationRoute);
+        var rerankPolicy =
+                rerank == null ? LlmRegistry.ChatPolicy.DISABLED : callers.chatPolicy(caller, generationRoute);
         if (rerankPolicy.guardrails() != null || rerankPolicy.externalGuardrails() != null) {
             recheckChatPolicy(caller, generationRoute, rerankPolicy);
             var view = OpenAiRerank.guardrailInput(rerank);
@@ -809,7 +811,7 @@ public final class OpenAiApi {
                         && binding == null
                         && strategy.usesSignals()
                         && (costRanked || strategy != LlmRegistry.RoutingStrategy.LEAST_COST && routes.size() > 1)
-                ? callers.routingSignals(routes, kind, streaming)
+                ? callers.routingSignals(caller, routes, kind, streaming)
                 : Map.of();
         try {
             if (routingDecision == null
@@ -857,7 +859,7 @@ public final class OpenAiApi {
             if (request.requestAborted().isAborted()) throw new IOException("Request aborted");
             LlmProviderAccountStore.Plan accountPlan;
             try {
-                var currentPlan = callers.providerAccounts(route);
+                var currentPlan = callers.providerAccounts(caller, route);
                 // Files are uploaded with the provider's primary credential.
                 accountPlan = responseFiles == null || !currentPlan.pooled()
                         ? currentPlan
@@ -916,7 +918,7 @@ public final class OpenAiApi {
             LlmExternalChatInspector.BeforeDispatch headroomRevision = () -> {
                 try {
                     callers.dispatchAccount(caller, route, account, (id, model, wire, base, secret) -> {
-                        requireCurrentChatPolicy(route, generationPolicy);
+                        requireCurrentChatPolicy(caller, route, generationPolicy);
                         return null;
                     });
                 } catch (LlmProviderAccountStore.Unavailable stale) {
@@ -967,7 +969,8 @@ public final class OpenAiApi {
                         ? effort.chat(preparedBody)
                         : preparedBody;
                 long attemptDeadline = LlmTargetTimeouts.currentDeadline(deadline);
-                if (chat || gemini != null || headroomPolicy != null) requireCurrentChatPolicy(route, generationPolicy);
+                if (chat || gemini != null || headroomPolicy != null)
+                    requireCurrentChatPolicy(caller, route, generationPolicy);
                 boolean bridge =
                         responsesBridge(model.capability(), wire, base.toString(), route.responsesSurface(), responses);
                 if (responses != null
@@ -1027,8 +1030,9 @@ public final class OpenAiApi {
                 }
                 LlmCallerStore.Recheck currentProvider = () -> callers.dispatchAccount(
                         caller, route, account, (freshCredential, freshModel, freshWire, freshBase, freshSecret) -> {
-                            if (rerank != null) requireCurrentChatPolicy(route, rerankPolicy);
-                            else if (chat || headroomPolicy != null) requireCurrentChatPolicy(route, generationPolicy);
+                            if (rerank != null) requireCurrentChatPolicy(caller, route, rerankPolicy);
+                            else if (chat || headroomPolicy != null)
+                                requireCurrentChatPolicy(caller, route, generationPolicy);
                             if (!wire.equals(freshWire)
                                     || !secret.equals(freshSecret)
                                     || !base.equals(freshBase)
@@ -1302,8 +1306,16 @@ public final class OpenAiApi {
             HeadroomDispatch dispatch = (payload, dispatchKey, healthAttempt) -> {
                 try {
                     long lease = adapter.remaining(deadline).toMillis() + 1_000;
-                    var observation =
-                            new LlmRoutingSignal.Attempt(kind, route.providerVersion(), lease, priceVersion, fallback);
+                    var observation = new LlmRoutingSignal.Attempt(
+                            kind,
+                            route.providerVersion(),
+                            lease,
+                            priceVersion,
+                            fallback,
+                            costRanked
+                                    ? signals.get(route.providerId()).price()
+                                    : callers.snapshotPricing(caller, route),
+                            costRanked || callers.hasLlmSnapshot(caller));
                     var budget = route.timeouts().budget(deadline, streaming);
                     var requestDispatch = send.bind(payload, dispatchKey);
                     return LlmRateLimitHeaders.capture(
@@ -1421,7 +1433,7 @@ public final class OpenAiApi {
             trace.skipRemaining(routes, index + 1, "fallback_not_required");
             if (!chat || gemini != null && GoogleGemini.ADAPTER.equals(route.adapter())) return response;
             try {
-                requireCurrentChatPolicy(route, chatPolicy);
+                requireCurrentChatPolicy(caller, route, chatPolicy);
                 if (prepared.turn() != null) return projectGemini(gemini, response);
                 var inspected = guardrails.inspectOutput(
                         chatPolicy.guardrails(),
@@ -1690,7 +1702,7 @@ public final class OpenAiApi {
             boolean chat) {
         return () ->
                 callers.dispatch(caller, route, (freshCredential, freshModel, freshWire, freshBase, freshSecret) -> {
-                    if (chat) requireCurrentChatPolicy(route, policy);
+                    if (chat) requireCurrentChatPolicy(caller, route, policy);
                     if (!wire.equals(freshWire)
                             || !secret.equals(freshSecret)
                             || !endpoint.equals(freshBase)
@@ -1711,7 +1723,13 @@ public final class OpenAiApi {
         if (abort.isAborted()) throw new IOException("Request aborted");
         long leaseMillis = adapter.remaining(deadline).toMillis() + 1_000;
         var observation = new LlmRoutingSignal.Attempt(
-                LlmRoutingSignal.Kind.CHAT, route.providerVersion(), leaseMillis, null, false);
+                LlmRoutingSignal.Kind.CHAT,
+                route.providerVersion(),
+                leaseMillis,
+                null,
+                false,
+                callers.snapshotPricing(caller, route),
+                callers.hasLlmSnapshot(caller));
         LlmHealthAttempt health = null;
         if (route.health() != null) {
             var store = callers.healthStore();
@@ -1724,7 +1742,7 @@ public final class OpenAiApi {
         LlmCallerAccess.Dispatch<GatewayResponse> send = (credential, model, wire, endpoint, secret) -> {
             var outbound =
                     LlmRegistry.openAiChatWire(wire) ? route.effortMapping().chat(body) : body;
-            requireCurrentChatPolicy(route, policy);
+            requireCurrentChatPolicy(caller, route, policy);
             if (abort.isAborted() || Thread.currentThread().isInterrupted()) throw new IOException("Request aborted");
             adapter.remaining(attemptDeadline);
             if ((model.capability() != LlmRegistry.Capability.CHAT
@@ -1760,7 +1778,7 @@ public final class OpenAiApi {
                         false,
                         () -> callers.dispatch(
                                 caller, route, (freshCredential, freshModel, freshWire, freshBase, freshSecret) -> {
-                                    requireCurrentChatPolicy(route, policy);
+                                    requireCurrentChatPolicy(caller, route, policy);
                                     if (abort.isAborted()
                                             || Thread.currentThread().isInterrupted())
                                         throw new IOException("Request aborted");
@@ -1836,7 +1854,7 @@ public final class OpenAiApi {
                 .toList();
         var currentKey = LlmExactChatCache.key(body, caller.cacheIdentity(), eligible, policy.version());
         if (!requestKey.equals(currentKey)) throw new LlmCallerAccess.Denied();
-        requireCurrentChatPolicy(route, policy);
+        requireCurrentChatPolicy(caller, route, policy);
         if (abort.isAborted()) throw new IOException("Request aborted");
         var inspected = guardrails.inspectOutput(
                 policy.guardrails(),
@@ -1873,11 +1891,13 @@ public final class OpenAiApi {
         var current = callers.candidates(caller, route.alias()).getFirst();
         if (!route.modelId().equals(current.modelId()) || route.modelVersion() != current.modelVersion())
             throw new LlmCallerAccess.Denied();
-        requireCurrentChatPolicy(route, policy);
+        requireCurrentChatPolicy(caller, route, policy);
     }
 
-    private void requireCurrentChatPolicy(LlmRegistry.Route route, LlmRegistry.ChatPolicy policy) throws SQLException {
-        var current = callers.chatPolicy(route);
+    private void requireCurrentChatPolicy(
+            LlmCallerAccess.Caller caller, LlmRegistry.Route route, LlmRegistry.ChatPolicy policy)
+            throws SQLException, AuthenticationException {
+        var current = callers.chatPolicy(caller, route);
         if (current.version() != policy.version() || current.cacheBackend() != policy.cacheBackend()) {
             throw new Failure(
                     409,

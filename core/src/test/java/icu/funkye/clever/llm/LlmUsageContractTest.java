@@ -140,6 +140,52 @@ class LlmUsageContractTest {
     }
 
     @Test
+    void retriesAfterUnknownCommitWithoutDuplicatingUsageOrCost() throws Exception {
+        var cfg = new HikariConfig();
+        cfg.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        cfg.setUsername("sa");
+        try (var db = new HikariDataSource(cfg)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var team = new JdbcIdentityStore(db)
+                    .createTeam("unknown-commit-" + UUID.randomUUID(), "", null, List.of())
+                    .id();
+            var provider = UUID.randomUUID().toString();
+            new JdbcLlmRegistry(db, SecretCipher.fromBase64(Optional.empty()))
+                    .createProvider(
+                            new LlmRegistry.Provider(
+                                    provider, team, "priced", "https://example.invalid/v1", "openai", true, false, 0),
+                            null);
+            var model = new LlmRegistry.Model("model-a", team, "chat", provider, "priced", true, 0);
+            var durable = new JdbcLlmUsageStore(db);
+            var price = new LlmSpendStore.Pricing(
+                    1,
+                    new LlmSpendStore.Price(
+                            LlmSpendStore.Currency.USD, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE));
+            var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+            var attempts = new java.util.concurrent.atomic.AtomicInteger();
+            var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled());
+            queue.submit(() -> {
+                durable.recordDeferred(
+                        key, "caller", model, false, System.currentTimeMillis(), 1000, false, null, null, price);
+                if (attempts.getAndIncrement() == 0)
+                    throw new java.sql.SQLTransientConnectionException("lost commit acknowledgement");
+                durable.finish(key, SUCCESS, new LlmUsageStore.Counts(8, 3, 2L, 11), 50, null);
+            });
+            queue.close();
+            assertThat(attempts.get()).isEqualTo(2);
+            assertThat(durable.aggregate(team, "caller", "model-a").attempts()).isOne();
+            try (var c = db.getConnection();
+                    var s = c.prepareStatement("SELECT COUNT(*) FROM clever_llm_spend WHERE request_id=?")) {
+                s.setString(1, key.requestId());
+                try (var row = s.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getLong(1)).isOne();
+                }
+            }
+        }
+    }
+
+    @Test
     void delayedUsageRetainsThePriceObservedAtDispatch() throws Exception {
         var cfg = new HikariConfig();
         cfg.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
@@ -182,6 +228,76 @@ class LlmUsageContractTest {
                     assertThat(row.getLong(1)).isEqualTo(1);
                     assertThat(row.getBigDecimal(2)).isEqualByComparingTo(BigDecimal.ONE);
                     assertThat(row.getString(3)).isEqualTo("estimated");
+                }
+            }
+        }
+    }
+
+    @Test
+    void costRankingUsesItsSelectedPriceAndRejectsDuplicateInFlightAttempts() throws Exception {
+        var cfg = new HikariConfig();
+        cfg.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        cfg.setUsername("sa");
+        try (var db = new HikariDataSource(cfg)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var team = new JdbcIdentityStore(db)
+                    .createTeam("selected-price-" + UUID.randomUUID(), "", null, List.of())
+                    .id();
+            var provider = UUID.randomUUID().toString();
+            new JdbcLlmRegistry(db, SecretCipher.fromBase64(Optional.empty()))
+                    .createProvider(
+                            new LlmRegistry.Provider(
+                                    provider, team, "priced", "https://example.invalid/v1", "openai", true, false, 0),
+                            null);
+            var model = new LlmRegistry.Model("model-a", team, "chat", provider, "priced", true, 0);
+            var durable = new JdbcLlmUsageStore(db);
+            var oldPrice = new LlmSpendStore.Price(
+                    LlmSpendStore.Currency.USD, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE);
+            var newPrice = new LlmSpendStore.Price(
+                    LlmSpendStore.Currency.USD, BigDecimal.TEN, null, BigDecimal.TEN, BigDecimal.TEN);
+            durable.spend().replacePricing(provider, "priced", 0, oldPrice);
+            durable.spend().replacePricing(provider, "priced", 1, newPrice);
+            var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled());
+            var prices = new LlmPriceSnapshot(durable);
+            var async = new LlmAsyncUsageStore(durable, queue, prices);
+            var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+            var selected = new LlmRoutingSignal.Attempt(
+                    LlmRoutingSignal.Kind.CHAT, 1, 1000, 1L, false, new LlmSpendStore.Pricing(1, oldPrice));
+            assertThat(async.beginRoutedAdmission(
+                                    key,
+                                    "caller",
+                                    model,
+                                    false,
+                                    System.currentTimeMillis(),
+                                    1000,
+                                    false,
+                                    selected,
+                                    null)
+                            .admitted())
+                    .isTrue();
+            assertThat(async.beginRoutedAdmission(
+                                    key,
+                                    "caller",
+                                    model,
+                                    false,
+                                    System.currentTimeMillis(),
+                                    1000,
+                                    false,
+                                    selected,
+                                    null)
+                            .admitted())
+                    .isFalse();
+            async.finish(key, SUCCESS, new LlmUsageStore.Counts(8, 3, 2L, 11), 50, null);
+            queue.close();
+            prices.close();
+            try (var c = db.getConnection();
+                    var statement = c.prepareStatement(
+                            "SELECT price_version,input_rate FROM clever_llm_spend WHERE request_id=?")) {
+                statement.setString(1, key.requestId());
+                try (var row = statement.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getLong(1)).isEqualTo(1);
+                    assertThat(row.getBigDecimal(2)).isEqualByComparingTo(BigDecimal.ONE);
                 }
             }
         }
@@ -1519,7 +1635,8 @@ class LlmUsageContractTest {
                                 usd, BigDecimal.valueOf(1_000_000), null, BigDecimal.ZERO, BigDecimal.ONE));
 
         var route = access.candidates(firstCaller, alias).getFirst();
-        var primarySelection = access.providerAccounts(route).choices().getFirst();
+        var primarySelection =
+                access.providerAccounts(firstCaller, route).choices().getFirst();
         var primaryModel =
                 access.dispatchAccount(firstCaller, route, primarySelection, (id, picked, wire, uri, secret) -> {
                     assertThat(secret).isEqualTo("primary-fixture");
@@ -1547,7 +1664,7 @@ class LlmUsageContractTest {
                 .isEqualByComparingTo("1");
 
         var fresh = access.candidates(secondCaller, alias).getFirst();
-        var backup = access.providerAccounts(fresh).choices().getLast();
+        var backup = access.providerAccounts(secondCaller, fresh).choices().getLast();
         var secondModel = access.dispatchAccount(secondCaller, fresh, backup, (id, picked, wire, uri, secret) -> {
             assertThat(secret).isEqualTo("secondary-fixture");
             return picked;

@@ -773,20 +773,34 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
 
     @Override
     public Optional<PassthroughMount> passthroughMount(String team, String host, String path) throws SQLException {
+        try (var c = db.getConnection()) {
+            return passthroughMount(c, team, host, path);
+        }
+    }
+
+    static List<PassthroughMount> passthroughMounts(Connection c, String team) throws SQLException {
         String sql = "SELECT m.id,m.name," + MODEL_VERSION + "," + PASSTHROUGH_MATCH + MODEL_SOURCE
                 + " WHERE m.team_id=? AND " + MODEL_ENABLED
                 + " AND COALESCE(s.capability,m.capability)='passthrough' AND " + PASSTHROUGH_MATCH + " IS NOT NULL"
                 + " ORDER BY m.id";
-        PassthroughMount winner = null;
-        try (var c = db.getConnection();
-                var s = prepare(c, sql, team);
+        var mounts = new ArrayList<PassthroughMount>();
+        try (var s = prepare(c, sql, team);
                 var r = s.executeQuery()) {
             while (r.next()) {
                 var match = LlmPassthroughMatch.fromStorage(r.getString(4));
-                if (!match.matches(host, path)) continue;
-                if (winner != null && match.compareSpecificity(winner.match()) <= 0) continue;
-                winner = new PassthroughMount(r.getString(1), r.getString(2), r.getLong(3), match);
+                mounts.add(new PassthroughMount(r.getString(1), r.getString(2), r.getLong(3), match));
             }
+        }
+        return List.copyOf(mounts);
+    }
+
+    static Optional<PassthroughMount> passthroughMount(Connection c, String team, String host, String path)
+            throws SQLException {
+        PassthroughMount winner = null;
+        for (var mount : passthroughMounts(c, team)) {
+            if (!mount.match().matches(host, path)) continue;
+            if (winner != null && mount.match().compareSpecificity(winner.match()) <= 0) continue;
+            winner = mount;
         }
         return Optional.ofNullable(winner);
     }

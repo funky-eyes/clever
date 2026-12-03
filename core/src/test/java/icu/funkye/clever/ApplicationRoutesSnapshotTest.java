@@ -91,7 +91,8 @@ class ApplicationRoutesSnapshotTest {
                 public void recordConnectionAcquiredNanos(long elapsed) {
                     if (driver.measuring.get()
                             && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
-                            && !Thread.currentThread().getName().equals("clever-data-plane-audit")) {
+                            && !Thread.currentThread().getName().equals("clever-data-plane-audit")
+                            && !Thread.currentThread().getName().equals("clever-llm-price-snapshot")) {
                         driver.borrows.incrementAndGet();
                     }
                 }
@@ -384,7 +385,8 @@ class ApplicationRoutesSnapshotTest {
                 public void recordConnectionAcquiredNanos(long elapsed) {
                     if (driver.measuring.get()
                             && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
-                            && !Thread.currentThread().getName().equals("clever-data-plane-audit")) {
+                            && !Thread.currentThread().getName().equals("clever-data-plane-audit")
+                            && !Thread.currentThread().getName().equals("clever-llm-price-snapshot")) {
                         driver.borrows.incrementAndGet();
                     }
                 }
@@ -779,7 +781,8 @@ class ApplicationRoutesSnapshotTest {
                 public void recordConnectionAcquiredNanos(long elapsed) {
                     if (driver.measuring.get()
                             && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
-                            && !Thread.currentThread().getName().equals("clever-data-plane-audit")) {
+                            && !Thread.currentThread().getName().equals("clever-data-plane-audit")
+                            && !Thread.currentThread().getName().equals("clever-llm-price-snapshot")) {
                         driver.borrows.incrementAndGet();
                     }
                 }
@@ -2263,6 +2266,7 @@ class ApplicationRoutesSnapshotTest {
                     Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type}, (self, method, args) -> {
                         boolean refresh = Thread.currentThread().getName().equals("clever-snapshot-refresh");
                         boolean auditWorker = Thread.currentThread().getName().equals("clever-data-plane-audit");
+                        boolean priceWorker = Thread.currentThread().getName().equals("clever-llm-price-snapshot");
                         if (type == Connection.class
                                 && refresh
                                 && method.getName().equals("prepareStatement")
@@ -2290,7 +2294,7 @@ class ApplicationRoutesSnapshotTest {
                                     && failToolRefresh.get()
                                     && !listRefreshThreads.contains(Thread.currentThread()))
                                 throw new SQLException("test Tool-only snapshot failure");
-                            if (!refresh && !auditWorker && measuring.get()) {
+                            if (!refresh && !auditWorker && !priceWorker && measuring.get()) {
                                 executions.incrementAndGet();
                                 traces.add(java.util.Arrays.stream(
                                                 Thread.currentThread().getStackTrace())
@@ -2305,6 +2309,7 @@ class ApplicationRoutesSnapshotTest {
                                 && method.getName().equals("commit")
                                 && !refresh
                                 && !auditWorker
+                                && !priceWorker
                                 && measuring.get()) {
                             commits.incrementAndGet();
                         }

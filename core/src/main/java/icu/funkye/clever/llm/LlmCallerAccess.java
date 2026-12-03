@@ -5,7 +5,11 @@ import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.DataPlaneAuthenticationSnapshot;
 import icu.funkye.clever.auth.LlmOidcCallers;
+import icu.funkye.clever.persistence.StableKeyHash;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmCompositeSnapshotLoader;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
 import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.snapshot.BoundedSnapshot;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 
 import java.net.InetAddress;
@@ -25,6 +29,8 @@ public final class LlmCallerAccess {
     private final UpstreamTargetPolicy targets;
     private final LlmClientIp sourceIp;
     private final java.util.function.Supplier<DataPlaneAuthenticationSnapshot> authenticationSnapshots;
+    private java.util.function.Supplier<JdbcLlmCompositeSnapshotLoader.Snapshot> llmSnapshots;
+    private LlmAsyncUsageStore asyncUsage;
 
     public LlmCallerAccess(AuthService auth, LlmCallerStore store, UpstreamTargetPolicy targets) {
         this(auth, store, targets, LlmOidcCallers.disabled());
@@ -77,6 +83,24 @@ public final class LlmCallerAccess {
                 auth, store, targets, oidcCallers, registry, providerAccounts, LlmClientIp.fromSystem(), snapshots);
     }
 
+    public static LlmCallerAccess fromSystemWithSnapshot(
+            AuthService auth,
+            LlmCallerStore store,
+            UpstreamTargetPolicy targets,
+            LlmOidcCallers oidcCallers,
+            LlmRegistry registry,
+            LlmProviderAccountStore providerAccounts,
+            java.util.function.Supplier<JdbcLlmCompositeSnapshotLoader.Snapshot> snapshots,
+            LlmAsyncUsageStore asyncUsage) {
+        var access = new LlmCallerAccess(
+                auth, store, targets, oidcCallers, registry, providerAccounts, LlmClientIp.fromSystem(), () -> snapshots
+                        .get()
+                        .authentication());
+        access.llmSnapshots = snapshots;
+        access.asyncUsage = asyncUsage;
+        return access;
+    }
+
     LlmCallerAccess(
             AuthService auth,
             LlmCallerStore store,
@@ -117,11 +141,22 @@ public final class LlmCallerAccess {
 
     List<LlmCallerStore.Alias> discover(Caller caller) throws AuthenticationException, SQLException {
         var record = caller.current();
-        return store.discover(record.jti(), team(record));
+        var result = caller.snapshot() == null
+                ? store.discover(record.jti(), team(record))
+                : caller.snapshot().routes().discover(record.jti(), team(record));
+        caller.current();
+        return result;
     }
 
     Caller verify(GatewayRequest request) throws AuthenticationException {
-        return new Caller(oidcCallers.verify(request, auth, authenticationSnapshots), sourceIp.resolve(request));
+        var snapshot = llmSnapshots == null ? null : llmSnapshots.get();
+        var caller = new Caller(
+                oidcCallers.verify(request, auth, authenticationSnapshots),
+                sourceIp.resolve(request),
+                snapshot,
+                llmSnapshots);
+        caller.current();
+        return caller;
     }
 
     List<LlmCallerStore.Alias> reachableModels(Caller caller) throws AuthenticationException, SQLException {
@@ -130,7 +165,11 @@ public final class LlmCallerAccess {
                 .toList();
     }
 
-    record Caller(AuthService.ApiCaller identity, InetAddress address) {
+    record Caller(
+            AuthService.ApiCaller identity,
+            InetAddress address,
+            JdbcLlmCompositeSnapshotLoader.Snapshot snapshot,
+            java.util.function.Supplier<JdbcLlmCompositeSnapshotLoader.Snapshot> snapshots) {
         String credentialId() {
             return identity.credentialId();
         }
@@ -148,7 +187,10 @@ public final class LlmCallerAccess {
         }
 
         ApiTokenRecord current() throws AuthenticationException {
-            return identity.current();
+            var current = identity.current();
+            if (snapshot != null && snapshots.get() != snapshot)
+                throw new BoundedSnapshot.SnapshotUnavailableException();
+            return current;
         }
     }
 
@@ -161,7 +203,10 @@ public final class LlmCallerAccess {
     }
 
     List<LlmRegistry.Route> candidates(Caller caller, String alias) throws Exception {
-        var routes = store.candidates(caller.credentialId(), singleTeam(caller.teams()), alias);
+        caller.current();
+        var routes = caller.snapshot() == null
+                ? store.candidates(caller.credentialId(), singleTeam(caller.teams()), alias)
+                : caller.snapshot().routes().resolve(caller.credentialId(), singleTeam(caller.teams()), alias);
         if (routes.isEmpty()) {
             caller.current();
             throw new Denied();
@@ -173,18 +218,30 @@ public final class LlmCallerAccess {
             caller.current();
             throw new IpRestricted();
         }
+        caller.current();
         return allowed;
     }
 
     LlmCallerStore.PassthroughMount passthroughMount(Caller caller, String host, String path)
             throws AuthenticationException, SQLException {
-        return store.passthroughMount(team(caller.current()), host, path).orElse(null);
+        String team = team(caller.current());
+        var mount = caller.snapshot() == null
+                ? store.passthroughMount(team, host, path).orElse(null)
+                : caller.snapshot().routes().passthroughMount(team, host, path);
+        caller.current();
+        return mount;
     }
 
-    LlmRegistry.ChatPolicy chatPolicy(LlmRegistry.Route route) throws SQLException {
-        return registry == null
-                ? LlmRegistry.ChatPolicy.DISABLED
-                : registry.chatPolicy(route.teamId(), route.modelId());
+    LlmRegistry.ChatPolicy chatPolicy(Caller caller, LlmRegistry.Route route)
+            throws SQLException, AuthenticationException {
+        caller.current();
+        var policy = caller.snapshot() != null
+                ? caller.snapshot().routes().policyForRoute(route)
+                : registry == null
+                        ? LlmRegistry.ChatPolicy.DISABLED
+                        : registry.chatPolicy(route.teamId(), route.modelId());
+        caller.current();
+        return policy;
     }
 
     LlmRegistry.Route semanticEmbeddingRoute(Caller caller, String team, String modelId) throws Exception {
@@ -211,7 +268,10 @@ public final class LlmCallerAccess {
             java.util.function.Predicate<LlmRegistry.Route> allowed)
             throws Exception {
         if (registry == null || !team.equals(singleTeam(caller.teams()))) return null;
-        var model = registry.model(team, modelId).orElse(null);
+        caller.current();
+        var model = caller.snapshot() == null
+                ? registry.model(team, modelId).orElse(null)
+                : caller.snapshot().routes().model(caller.credentialId(), team, modelId);
         if (model == null
                 || !team.equals(model.teamId())
                 || !modelId.equals(model.id())
@@ -232,8 +292,33 @@ public final class LlmCallerAccess {
         }
     }
 
+    boolean hasLlmSnapshot(Caller caller) {
+        return caller.snapshot() != null;
+    }
+
+    LlmSpendStore.Pricing snapshotPricing(Caller caller, LlmRegistry.Route route) throws AuthenticationException {
+        caller.current();
+        return caller.snapshot() == null
+                ? null
+                : caller.snapshot()
+                        .prices()
+                        .get(new JdbcLlmUsageStore.PriceKey(
+                                route.providerId(), StableKeyHash.sha256(route.providerModel())));
+    }
+
     Map<String, LlmRoutingSignal> routingSignals(
-            List<LlmRegistry.Route> routes, LlmRoutingSignal.Kind kind, boolean streaming) throws SQLException {
+            Caller caller, List<LlmRegistry.Route> routes, LlmRoutingSignal.Kind kind, boolean streaming)
+            throws SQLException, AuthenticationException {
+        if (caller.snapshot() != null && asyncUsage != null) {
+            caller.current();
+            var prices = caller.snapshot().prices();
+            return asyncUsage.routingSignals(
+                    routes,
+                    kind,
+                    streaming,
+                    route -> prices.get(new JdbcLlmUsageStore.PriceKey(
+                            route.providerId(), StableKeyHash.sha256(route.providerModel()))));
+        }
         return store.routingSignals(routes, kind, streaming);
     }
 
@@ -243,23 +328,34 @@ public final class LlmCallerAccess {
 
     <T> T dispatch(Caller caller, LlmRegistry.Route route, Dispatch<T> transport) throws Exception {
         String id = caller.credentialId();
+        var guardedTransport = (LlmRegistry.Dispatch<T>) (model, adapter, uri, key) -> {
+            requireSource(caller, model.networks());
+            return transport.send(id, model, adapter, uri, key);
+        };
+        if (caller.snapshot() != null)
+            return caller.snapshot()
+                    .dispatch(
+                            id,
+                            route,
+                            null,
+                            caller.localTokenOwner(),
+                            targets,
+                            () -> recheck(caller, route),
+                            guardedTransport);
         return store.dispatchGranted(
-                id,
-                route,
-                null,
-                caller.localTokenOwner(),
-                targets,
-                () -> recheck(caller, route),
-                (model, adapter, uri, key) -> {
-                    requireSource(caller, model.networks());
-                    return transport.send(id, model, adapter, uri, key);
-                });
+                id, route, null, caller.localTokenOwner(), targets, () -> recheck(caller, route), guardedTransport);
     }
 
-    LlmProviderAccountStore.Plan providerAccounts(LlmRegistry.Route route) throws SQLException {
-        return providerAccounts == null || !LlmProviderAccountStore.supports(route.adapter())
-                ? new LlmProviderAccountStore.Plan(false, List.of())
-                : providerAccounts.plan(route);
+    LlmProviderAccountStore.Plan providerAccounts(Caller caller, LlmRegistry.Route route)
+            throws SQLException, AuthenticationException {
+        caller.current();
+        var plan = caller.snapshot() != null
+                ? caller.snapshot().routes().accountPlan(route)
+                : providerAccounts == null || !LlmProviderAccountStore.supports(route.adapter())
+                        ? new LlmProviderAccountStore.Plan(false, List.of())
+                        : providerAccounts.plan(route);
+        caller.current();
+        return plan;
     }
 
     <T> T dispatchAccount(
@@ -267,18 +363,22 @@ public final class LlmCallerAccess {
             throws Exception {
         if (account == null) return dispatch(caller, route, transport);
         String id = caller.credentialId();
+        var guardedTransport = (LlmRegistry.Dispatch<T>) (model, adapter, uri, secret) -> {
+            requireSource(caller, model.networks());
+            return LlmProviderThrottle.inspectOpenAi(adapter, () -> transport.send(id, model, adapter, uri, secret));
+        };
+        if (caller.snapshot() != null)
+            return caller.snapshot()
+                    .dispatch(
+                            id,
+                            route,
+                            account,
+                            caller.localTokenOwner(),
+                            targets,
+                            () -> recheck(caller, route),
+                            guardedTransport);
         return store.dispatchGranted(
-                id,
-                route,
-                account,
-                caller.localTokenOwner(),
-                targets,
-                () -> recheck(caller, route),
-                (model, adapter, uri, secret) -> {
-                    requireSource(caller, model.networks());
-                    return LlmProviderThrottle.inspectOpenAi(
-                            adapter, () -> transport.send(id, model, adapter, uri, secret));
-                });
+                id, route, account, caller.localTokenOwner(), targets, () -> recheck(caller, route), guardedTransport);
     }
 
     void accountLimited(

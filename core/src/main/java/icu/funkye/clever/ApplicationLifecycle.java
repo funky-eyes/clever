@@ -13,6 +13,7 @@ final class ApplicationLifecycle implements AutoCloseable {
         LLM_STREAMS,
         LLM_REMOTE_IMAGES,
         LLM_REALTIME,
+        LLM_ROUTE_SNAPSHOT,
         SHADOW_SNAPSHOT,
         PRODUCTION_SNAPSHOT,
         RESOURCE_LIST_SNAPSHOT,

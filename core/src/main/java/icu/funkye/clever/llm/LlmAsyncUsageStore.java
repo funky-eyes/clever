@@ -4,8 +4,11 @@ import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
 
 import java.sql.SQLException;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
+import java.util.function.Function;
 
 /** Submits complete attempt records for background persistence. */
 public final class LlmAsyncUsageStore implements LlmUsageStore {
@@ -25,6 +28,7 @@ public final class LlmAsyncUsageStore implements LlmUsageStore {
     private final LlmPriceSnapshot prices;
     private final Semaphore inFlight = new Semaphore(8192);
     private final ConcurrentHashMap<Key, Started> started = new ConcurrentHashMap<>();
+    private final LlmLocalRoutingSignals observations = new LlmLocalRoutingSignals();
 
     public LlmAsyncUsageStore(JdbcLlmUsageStore durable, LlmUsageWriteQueue queue, LlmPriceSnapshot prices) {
         this.durable = durable;
@@ -61,7 +65,7 @@ public final class LlmAsyncUsageStore implements LlmUsageStore {
             boolean countOnly,
             LlmRoutingSignal.Attempt route,
             String account) {
-        remember(
+        boolean accepted = remember(
                 key,
                 new Started(
                         credential,
@@ -72,17 +76,53 @@ public final class LlmAsyncUsageStore implements LlmUsageStore {
                         countOnly,
                         route,
                         account,
-                        countOnly ? null : prices.get(model)));
-        return Admission.ADMITTED;
+                        countOnly
+                                ? null
+                                : route != null && route.priceCaptured() ? route.selectedPrice() : prices.get(model)));
+        return accepted ? Admission.ADMITTED : Admission.DUPLICATE;
     }
 
     private boolean remember(Key key, Started value) {
+        if (started.containsKey(key)) return false;
         if (!inFlight.tryAcquire()) {
+            evictExpired();
+            if (inFlight.tryAcquire()) return putStarted(key, value);
             queue.drop();
             return true;
         }
-        if (started.putIfAbsent(key, value) != null) inFlight.release();
+        return putStarted(key, value);
+    }
+
+    private boolean putStarted(Key key, Started value) {
+        if (started.putIfAbsent(key, value) != null) {
+            inFlight.release();
+            return false;
+        }
         return true;
+    }
+
+    private void evictExpired() {
+        long now = System.currentTimeMillis();
+        started.forEach((key, event) -> {
+            long age = now - event.started();
+            if (age >= 0 && age >= event.leaseMillis() && started.remove(key, event)) {
+                inFlight.release();
+                queue.drop();
+            }
+        });
+    }
+
+    /** Reads this replica's live attempts without borrowing a database connection. */
+    public Map<String, LlmRoutingSignal> routingSignals(
+            List<LlmRegistry.Route> routes,
+            LlmRoutingSignal.Kind kind,
+            boolean streaming,
+            Function<LlmRegistry.Route, LlmSpendStore.Pricing> prices) {
+        var pending = started.values().stream()
+                .map(event -> new LlmLocalRoutingSignals.Pending(
+                        event.model(), event.route(), event.streaming(), event.started()))
+                .toList();
+        return observations.read(routes, kind, streaming, pending, prices, System.currentTimeMillis());
     }
 
     @Override
@@ -114,6 +154,11 @@ public final class LlmAsyncUsageStore implements LlmUsageStore {
         var event = started.remove(key);
         if (event == null) return true;
         inFlight.release();
+        observations.completed(
+                new LlmLocalRoutingSignals.Pending(event.model(), event.route(), event.streaming(), event.started()),
+                outcome,
+                duration,
+                first);
         queue.submit(() -> {
             durable.recordDeferred(
                     key,

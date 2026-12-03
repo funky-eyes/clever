@@ -22,9 +22,30 @@ public record LlmRoutingSignal(LlmSpendStore.Pricing price, Double latencyNanos,
         PASSTHROUGH
     }
 
-    public record Attempt(Kind kind, long providerVersion, long leaseMillis, Long priceVersion, Boolean fallback) {
+    public record Attempt(
+            Kind kind,
+            long providerVersion,
+            long leaseMillis,
+            Long priceVersion,
+            Boolean fallback,
+            LlmSpendStore.Pricing selectedPrice,
+            boolean priceCaptured) {
+        public Attempt(
+                Kind kind,
+                long providerVersion,
+                long leaseMillis,
+                Long priceVersion,
+                Boolean fallback,
+                LlmSpendStore.Pricing selectedPrice) {
+            this(kind, providerVersion, leaseMillis, priceVersion, fallback, selectedPrice, true);
+        }
+
+        public Attempt(Kind kind, long providerVersion, long leaseMillis, Long priceVersion, Boolean fallback) {
+            this(kind, providerVersion, leaseMillis, priceVersion, fallback, null, false);
+        }
+
         public Attempt(Kind kind, long providerVersion, long leaseMillis, Long priceVersion) {
-            this(kind, providerVersion, leaseMillis, priceVersion, null);
+            this(kind, providerVersion, leaseMillis, priceVersion, null, null, false);
         }
     }
 }

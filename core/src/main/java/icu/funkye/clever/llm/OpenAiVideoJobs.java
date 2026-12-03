@@ -121,7 +121,13 @@ final class OpenAiVideoJobs {
                     default -> OpenAiVideoWire.zhipu(input);
                 };
         var observation = new LlmRoutingSignal.Attempt(
-                LlmRoutingSignal.Kind.VIDEO, route.providerVersion(), timeout.toMillis() + 1000L, null, false);
+                LlmRoutingSignal.Kind.VIDEO,
+                route.providerVersion(),
+                timeout.toMillis() + 1000L,
+                null,
+                false,
+                callers.snapshotPricing(caller, route),
+                callers.hasLlmSnapshot(caller));
         String id = "video_" + UUID.randomUUID().toString().replace("-", "");
         long now = Instant.now().getEpochSecond();
         var prior = OpenAiVideoWire.initial(submit, id, now, now + handleTtl);
