@@ -854,11 +854,29 @@ def verify(jar):
             assert status == 200 and peer.get("strategy", "failover") == strategy
             return peer
 
-        def chosen(replica):
+        def chosen(replica, *, settle=False):
             before = hits()
-            assert retry_chat(replica).model == "chat"
+            if settle:
+                raw = clients[replica].chat.completions.with_raw_response.create(**args)
+                assert raw.parse().model == "chat"
+                request_id = raw.headers["x-clever-request-id"]
+            else:
+                assert retry_chat(replica).model == "chat"
             attempts = delta(before)
             assert sum(attempts) == 1, attempts
+            if settle:
+                # Each replica has an ordered writer. Observing its last request settled
+                # also fences the earlier submissions before taking the shared baseline.
+                deadline = time.monotonic() + 10
+                while True:
+                    status, result = api(first, "GET", root + "usage/attempts?request_id=" + request_id,
+                                         bearer=admin)
+                    assert status == 200, (status, result)
+                    rows = result["attempts"]
+                    if len(rows) == 1 and rows[0]["outcome"] == "success":
+                        break
+                    assert time.monotonic() < deadline, result
+                    time.sleep(0.1)
             return attempts.index(1)
 
         def clear_price(index):
@@ -872,7 +890,7 @@ def verify(jar):
         price(1, "100000")
         assert [chosen(0), chosen(1)] == [1, 1]
         price(1, "500000")
-        assert [chosen(1), chosen(0)] == [0, 0]
+        assert [chosen(1, settle=True), chosen(0, settle=True)] == [0, 0]
 
         totals = manage("GET", root + "usage?model_id=" + model)
         before = hits()
