@@ -824,7 +824,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                 .filter(route -> route.modelVersion() == modelVersion && route.health() != null)
                 .map(route -> new LlmHealthStore.Status(
                         route.providerId(),
-                        local.phase(route.health().target()),
+                        local.managementPhase(route.health().target()),
                         local.background(route.health().target())))
                 .toList();
     }

@@ -42,6 +42,15 @@ public final class LlmLocalHealthStore implements LlmHealthStore {
     /** Report a current local phase without persisting or acquiring a recovery lease. */
     public synchronized Phase phase(Target target) {
         if (allowed != null && !allowed.contains(target)) return Phase.UNHEALTHY;
+        return observedPhase(target);
+    }
+
+    /** Management reports default health when no caller has observed this configured target. */
+    public synchronized Phase managementPhase(Target target) {
+        return observedPhase(target);
+    }
+
+    private Phase observedPhase(Target target) {
         var state = states.get(target);
         if (state == null) return Phase.HEALTHY;
         long time = now.getAsLong();

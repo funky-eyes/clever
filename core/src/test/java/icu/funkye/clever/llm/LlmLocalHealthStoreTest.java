@@ -113,6 +113,14 @@ class LlmLocalHealthStoreTest {
     }
 
     @Test
+    void ungrantedTargetHasDefaultManagementHealthButCannotAcquire() {
+        store.retainTargets(List.of());
+        assertThat(store.phase(target)).isEqualTo(LlmHealthStore.Phase.UNHEALTHY);
+        assertThat(store.acquire(target, 100)).isNull();
+        assertThat(store.managementPhase(target)).isEqualTo(LlmHealthStore.Phase.HEALTHY);
+    }
+
+    @Test
     void resetRejectsInFlightObservationsEvenWhenTheSameTargetReturns() {
         var previous = store.acquire(target, 100);
         store.retainTargets(List.of());
