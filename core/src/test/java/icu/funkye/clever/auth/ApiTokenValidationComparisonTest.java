@@ -81,6 +81,45 @@ class ApiTokenValidationComparisonTest {
     }
 
     @Test
+    void apiCallerRechecksTheCurrentSnapshotWithoutStoreReads() throws Exception {
+        long now = Instant.now().getEpochSecond();
+        var record = record("user", Set.of("llm.invoke"), Set.of("t1"), false, now - 1, now + 1000, null);
+        var jwt = new LocalJwtService(Optional.of("api-shared-policy-test-secret-at-least-32-characters"));
+        var events = new ArrayList<String>();
+        var auth = new AuthService(
+                CleverConfig.fromSystem(),
+                jwt,
+                tokenStore(events, record, true),
+                identityStore(events, owner(Set.of("t1"), Map.of("t1", Set.of("llm.invoke")), false), true),
+                unusedSessions());
+        var active = new java.util.concurrent.atomic.AtomicBoolean(true);
+        DataPlaneAuthenticationSnapshot snapshot = new DataPlaneAuthenticationSnapshot() {
+            @Override
+            public Principal authenticate(LocalJwtService.TokenClaims claims, long current, boolean configured)
+                    throws AuthenticationException {
+                ApiTokenValidation.requireMatchingActive(record, claims, current);
+                if (!active.get()) throw new AuthenticationException("revoked");
+                return owner(Set.of("t1"), Map.of("t1", Set.of("llm.invoke")), false);
+            }
+
+            @Override
+            public ApiTokenRecord apiToken(LocalJwtService.TokenClaims claims, long current, boolean configured)
+                    throws AuthenticationException {
+                authenticate(claims, current, configured);
+                return record;
+            }
+        };
+        var caller = auth.verifyApiCallerSnapshot(bearer(jwt.issueApiToken(record)), () -> snapshot);
+        assertThat(caller.current()).isEqualTo(record);
+        assertThat(events).isEmpty();
+        active.set(false);
+        assertThatThrownBy(caller::current)
+                .isInstanceOf(AuthenticationException.class)
+                .hasMessage("revoked");
+        assertThat(events).isEmpty();
+    }
+
+    @Test
     void realAuthRetainsLookupOrderAndMapsStoreFailures() throws Exception {
         long now = Instant.now().getEpochSecond();
         var record = record("user", Set.of("tools.create"), Set.of("t1"), false, now - 1, now + 1000, null);

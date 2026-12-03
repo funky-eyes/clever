@@ -302,6 +302,16 @@ public final class JdbcAuthenticationSnapshotLoader {
                     t.subject(), CredentialType.API_TOKEN, t.permissions(), t.teams(), t.admin() && t.teams() == null);
         }
 
+        @Override
+        public ApiTokenRecord apiToken(TokenClaims claims, long now, boolean bootstrapConfigured)
+                throws AuthenticationException {
+            if (claims == null || !"api".equals(claims.tokenUse())) {
+                throw new AuthenticationException("An API token is required");
+            }
+            authenticate(claims, now, bootstrapConfigured);
+            return tokens.get(claims.jti());
+        }
+
         private Principal principal(String id, Set<String> narrowed, boolean narrowing) throws AuthenticationException {
             User u = users.get(id);
             if (u == null || !u.enabled()) throw new AuthenticationException("User unavailable");

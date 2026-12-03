@@ -323,6 +323,24 @@ public final class AuthService {
                 () -> requireActiveApiToken(claims));
     }
 
+    /** Authenticate each use against the latest bounded data-plane generation. */
+    public ApiCaller verifyApiCallerSnapshot(
+            GatewayRequest request, java.util.function.Supplier<DataPlaneAuthenticationSnapshot> snapshots)
+            throws AuthenticationException {
+        String raw = requireSingleApiCallerBearer(request);
+        var claims = jwt.verify(raw);
+        if (!"api".equals(claims.tokenUse()) || !claims.teamsClaimPresent()) {
+            throw new AuthenticationException("An API token is required");
+        }
+        var caller = new ApiCaller(claims.jti(), claims.teams(), "local:" + claims.jti(), claims.subject(), () -> {
+            long now = Instant.now().getEpochSecond();
+            jwt.requireCurrentLifetime(claims, now);
+            return snapshots.get().apiToken(claims, now, bootstrapToken.isPresent());
+        });
+        caller.current();
+        return caller;
+    }
+
     static String requireSingleApiCallerBearer(GatewayRequest request) throws AuthenticationException {
         var values = request.headerValues("authorization");
         if (values.size() != 1
