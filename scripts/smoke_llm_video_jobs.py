@@ -354,9 +354,20 @@ def verify(jar, engine, adapter="zhipuai", installer=None):
             try:
                 previous = a.videos.retrieve(queued.id)
             except APIStatusError as error:
-                assert (error.status_code, error.code) == (409, "video_provider_changed")
-                break
-            assert previous.status == "completed" and len(upstream.calls) == calls
+                assert error.status_code == 409
+                if error.code == "policy_changed":
+                    # A snapshot change can fence even this terminal, locally served GET.
+                    # Do not replay an inference; verify zero dispatch before a new read
+                    # observes the rotated provider binding.
+                    body = error.response.json()["error"]
+                    assert body["outcome"] == "unknown" and body["retryable"] is False
+                    assert error.response.headers.get("x-should-retry") == "false"
+                    assert len(upstream.calls) == calls
+                else:
+                    assert error.code == "video_provider_changed"
+                    break
+            else:
+                assert previous.status == "completed" and len(upstream.calls) == calls
             assert time.monotonic() < deadline, "Provider rotation was not observed"
             time.sleep(0.1)
         assert len(upstream.calls) == calls
