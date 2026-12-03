@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class LlmLocalJobStoreTest {
     @Test
@@ -199,6 +200,24 @@ class LlmLocalJobStoreTest {
                 assertThat(local.find(team, token.jti(), entry.kind(), entry.id()))
                         .contains(entry);
                 assertThat(unknownCommit).isFalse();
+                assertThat(local.find("another-team", token.jti(), entry.kind(), entry.id()))
+                        .isEmpty();
+                assertThat(local.find(team, token.jti(), "batch", entry.id())).isEmpty();
+                assertThat(local.list(team, token.jti(), entry.kind(), null, 1).data())
+                        .containsExactly(entry);
+                assertThat(local.list(team, token.jti(), entry.kind(), entry.id(), 1)
+                                .data())
+                        .isEmpty();
+                assertThatThrownBy(() -> local.list(team, token.jti(), entry.kind(), "unknown", 1))
+                        .isInstanceOf(NoSuchElementException.class);
+                assertThatThrownBy(() -> local.list(team, token.jti(), entry.kind(), null, 0))
+                        .isInstanceOf(IllegalArgumentException.class);
+                assertThat(local.eventCursor("another-team", entry.id(), "event-public"))
+                        .isEmpty();
+                try (var ticket = reserve(local, deadline)) {
+                    assertThatThrownBy(() -> local.insert(entry, List.of(), ticket))
+                            .isInstanceOf(IllegalStateException.class);
+                }
                 resources.set(loader.load());
                 unavailable.set(true);
                 var event = Map.of("event-public", "event-native");
@@ -208,6 +227,11 @@ class LlmLocalJobStoreTest {
                 assertThat(local.eventCursor(team, entry.id(), "event-public")).contains("event-native");
                 assertThat(local.reserve()).isNull();
                 unavailable.set(false);
+                try (var ticket = reserve(local, deadline)) {
+                    assertThatThrownBy(() -> local.rememberEvents(
+                                    team, entry.id(), Map.of("event-public", "other-native"), ticket))
+                            .isInstanceOf(IllegalStateException.class);
+                }
                 try (var ticket = reserve(local, deadline)) {
                     var completed = new LlmJobStore.Snapshot("{}", "succeeded", true, null, null, 5L, "trained");
                     assertThat(local.update(entry, completed, List.of(output), ticket)
@@ -230,6 +254,58 @@ class LlmLocalJobStoreTest {
                 resources.set(loader.load());
                 assertThat(local.knowsOutput(team, entry.id(), output.id(), output.upstreamId()))
                         .isTrue();
+                assertThat(local.knowsOutput(team, entry.id(), output.id(), "different-native"))
+                        .isFalse();
+                assertThat(local.knowsOutput("another-team", entry.id(), output.id(), output.upstreamId()))
+                        .isFalse();
+                try (var ticket = reserve(local, deadline)) {
+                    var newer = new LlmJobStore.Snapshot("{}", "cancelled", true, null, null, null, null);
+                    assertThat(local.update(
+                                            local.findBound(team, entry.kind(), entry.id())
+                                                    .orElseThrow(),
+                                            newer,
+                                            List.of(),
+                                            ticket)
+                                    .snapshot()
+                                    .status())
+                            .isEqualTo("succeeded");
+                }
+                // An output already owned by a different job must neither bind nor block later writes.
+                var otherJob = new LlmJobStore.Entry(
+                        "job-other-" + suffix,
+                        entry.kind(),
+                        team,
+                        entry.callerId(),
+                        entry.alias(),
+                        entry.modelId(),
+                        entry.providerId(),
+                        entry.providerVersion(),
+                        entry.providerModel(),
+                        "native-other",
+                        entry.inputs(),
+                        now + 1,
+                        0,
+                        entry.snapshot());
+                try (var ticket = reserve(local, deadline)) {
+                    local.insert(otherJob, List.of(), ticket);
+                }
+                while (local.findBound(team, otherJob.kind(), otherJob.id()).isEmpty() && System.nanoTime() < deadline)
+                    Thread.sleep(25);
+                assertThat(local.findBound(team, otherJob.kind(), otherJob.id()))
+                        .isPresent();
+                try (var ticket = reserve(local, deadline)) {
+                    var completed = new LlmJobStore.Snapshot("{}", "succeeded", true, null, null, null, null);
+                    local.update(otherJob, completed, List.of(output), ticket);
+                }
+                try (var ticket = reserve(local, deadline)) {
+                    assertThat(ticket).isNotNull();
+                }
+                assertThat(durable.findBound(team, otherJob.kind(), otherJob.id())
+                                .orElseThrow()
+                                .snapshot()
+                                .terminal())
+                        .isFalse();
+                assertThat(durableFiles.find(team, output.id())).contains(output);
                 // Another replica may have persisted the same native identifier after this snapshot.
                 resources.set(stale);
                 var duplicate = new LlmJobStore.Entry(

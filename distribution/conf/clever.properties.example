@@ -341,6 +341,7 @@ clever.port=6011
 # === Snapshot freshness and diagnostics ===
 # Enable production snapshot mode; the implementation defaults to true.
 # Explicit enablement rejects unsupported storage; unsupported request modes retain their existing database-backed routes. Environment: CLEVER_SNAPSHOT_ENABLED.
+# JDBC LLM routes always require their own verified snapshot, including when MCP snapshots are disabled.
 # clever.snapshot.enabled=true
 # Maximum normal snapshot age. Integer >= 2 ms, default 5000. Environment: CLEVER_SNAPSHOT_MAX_STALENESS_MS.
 clever.snapshot.max.staleness.ms=5000
