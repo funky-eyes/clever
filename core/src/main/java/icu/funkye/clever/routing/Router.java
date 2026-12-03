@@ -12,10 +12,40 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BiFunction;
 import java.util.function.Supplier;
 
 public final class Router {
+    private static final ScopedValue<McpHttpSelection> MCP_HTTP_SELECTION = ScopedValue.newInstance();
+
+    public enum McpMessageKind {
+        EXTENSION,
+        CANCELLATION,
+        LOCAL_READ,
+        OTHER
+    }
+
+    public record McpHttpSelection(McpHttpSnapshot snapshot, McpMessageKind classification) {}
+
+    /** A selected domain and generation, checked against that same domain throughout dispatch. */
+    public record McpHttpSnapshot(
+            Object generation, Supplier<?> current, PluginRuntimeStore.Snapshot enabledRejectedHooks) {
+        public McpHttpSnapshot(Object generation, Supplier<?> current) {
+            this(generation, current, null);
+        }
+
+        public McpHttpSnapshot {
+            Objects.requireNonNull(generation);
+            Objects.requireNonNull(current);
+        }
+
+        void requireCurrent() {
+            if (current.get() != generation) throw new SnapshotUnavailableException();
+        }
+    }
+
     private static final List<String> REQUEST_INTEGRITY_HEADERS = List.of(
             "host",
             "origin",
@@ -40,6 +70,7 @@ public final class Router {
     private final PluginPipeline httpPlugins;
     private final java.util.function.Predicate<GatewayRequest> internalRequest;
     private final Supplier<PluginRuntimeStore.Snapshot> a2aPluginSnapshot;
+    private BiFunction<GatewayRequest, Boolean, McpHttpSelection> mcpHttpSnapshot;
 
     public Router() {
         this(PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), PluginPipeline.disabled());
@@ -85,7 +116,68 @@ public final class Router {
                 || internalRequest.test(request);
     }
 
+    /** Install before the server starts. Null selections retain the existing HTTP plugin path. */
+    public void configureMcpHttpSnapshot(BiFunction<GatewayRequest, Boolean, McpHttpSelection> selector) {
+        if (mcpHttpSnapshot != null) throw new IllegalStateException("MCP HTTP snapshot already configured");
+        mcpHttpSnapshot = Objects.requireNonNull(selector);
+    }
+
+    public GatewayResponse withMcpHttpSnapshot(
+            GatewayRequest request, GatewayResponse rejected, Callable<GatewayResponse> action) throws Exception {
+        if (mcpHttpSnapshot == null) return action.call();
+        McpHttpSelection selection;
+        try {
+            selection = mcpHttpSnapshot.apply(request, rejected != null);
+        } catch (SnapshotUnavailableException unavailable) {
+            return rejected != null ? rejected : mcpSnapshotUnavailable();
+        }
+        if (selection == null) return action.call();
+        McpHttpSnapshot selected = selection.snapshot();
+        try {
+            return ScopedValue.where(MCP_HTTP_SELECTION, selection).call(() -> {
+                if (selected != null) selected.requireCurrent();
+                GatewayResponse response = action.call();
+                if (selected != null) selected.requireCurrent();
+                return response;
+            });
+        } catch (SnapshotUnavailableException unavailable) {
+            return rejected != null ? rejected : mcpSnapshotUnavailable();
+        }
+    }
+
+    public static boolean hasSelectedMcpHttpSnapshot() {
+        return MCP_HTTP_SELECTION.isBound() && MCP_HTTP_SELECTION.get().snapshot() != null;
+    }
+
+    public static McpMessageKind mcpMessageKind() {
+        return MCP_HTTP_SELECTION.isBound() ? MCP_HTTP_SELECTION.get().classification() : null;
+    }
+
+    public static boolean isMcpHttpEndpoint(GatewayRequest request) {
+        if (!"POST".equals(request.method())) return false;
+        String path = RequestPathSemantics.normalizeForRouting(request.path());
+        if ("/mcp".equals(path)) return true;
+        if (!path.startsWith(SERVER_MCP_PREFIX) || !path.endsWith(SERVER_MCP_SUFFIX)) return false;
+        String server = path.substring(SERVER_MCP_PREFIX.length(), path.length() - SERVER_MCP_SUFFIX.length());
+        return !server.isBlank() && server.indexOf('/') < 0;
+    }
+
+    public static void requireMcpHttpSnapshot(Object generation) {
+        if (!hasSelectedMcpHttpSnapshot()) return;
+        var selected = MCP_HTTP_SELECTION.get().snapshot();
+        selected.requireCurrent();
+        if (selected.generation() != generation) throw new SnapshotUnavailableException();
+    }
+
+    public static GatewayResponse mcpSnapshotUnavailable() {
+        return GatewayResponse.json(503, "{\"detail\":\"Data-plane snapshot unavailable\"}");
+    }
+
     public GatewayRequest beforeHttp(GatewayRequest request) {
+        if (hasSelectedMcpHttpSnapshot()) {
+            MCP_HTTP_SELECTION.get().snapshot().requireCurrent();
+            return request;
+        }
         GatewayRequest transformed;
         try {
             transformed = useA2aPluginSnapshot(request)
@@ -101,10 +193,19 @@ public final class Router {
     public GatewayResponse afterHttp(GatewayRequest request, GatewayResponse response) {
         GatewayResponse transformed;
         try {
-            transformed = useA2aPluginSnapshot(request)
-                    ? httpPlugins.afterHttp(request, response, a2aPluginSnapshot.get())
-                    : httpPlugins.afterHttp(request, response);
+            if (hasSelectedMcpHttpSnapshot()) {
+                var selected = MCP_HTTP_SELECTION.get().snapshot();
+                selected.requireCurrent();
+                transformed = selected.enabledRejectedHooks() == null
+                        ? response
+                        : httpPlugins.afterHttp(request, response, selected.enabledRejectedHooks());
+            } else {
+                transformed = useA2aPluginSnapshot(request)
+                        ? httpPlugins.afterHttp(request, response, a2aPluginSnapshot.get())
+                        : httpPlugins.afterHttp(request, response);
+            }
         } catch (SnapshotUnavailableException unavailable) {
+            if (hasSelectedMcpHttpSnapshot()) throw unavailable;
             transformed = response;
         }
         // A post-response plugin may add ordinary headers, but must never

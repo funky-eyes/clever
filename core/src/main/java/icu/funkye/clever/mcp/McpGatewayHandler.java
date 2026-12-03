@@ -61,6 +61,33 @@ public final class McpGatewayHandler implements GatewayHandler {
         }
     }
 
+    /** Classify only a fully validated extension notification; removed and malformed methods remain unchanged. */
+    public static boolean isExtensionNotification(GatewayRequest request) {
+        try {
+            McpEnvelope envelope = new McpRequestValidator(JSON, PROTOCOL_VERSION).validate(request);
+            return envelope.notification() && !"notifications/cancelled".equals(envelope.method());
+        } catch (McpProtocolException invalid) {
+            // The selected handler will produce the original protocol error once.
+            return false;
+        }
+    }
+
+    /** Classify one fully validated message for the HTTP and MCP routing stages. */
+    public static icu.funkye.clever.routing.Router.McpMessageKind classifyHttpCandidate(GatewayRequest request) {
+        try {
+            McpEnvelope envelope = new McpRequestValidator(JSON, PROTOCOL_VERSION).validate(request);
+            if (envelope.notification())
+                return "notifications/cancelled".equals(envelope.method())
+                        ? icu.funkye.clever.routing.Router.McpMessageKind.CANCELLATION
+                        : icu.funkye.clever.routing.Router.McpMessageKind.EXTENSION;
+            return "prompts/get".equals(envelope.method()) || "resources/read".equals(envelope.method())
+                    ? icu.funkye.clever.routing.Router.McpMessageKind.LOCAL_READ
+                    : icu.funkye.clever.routing.Router.McpMessageKind.OTHER;
+        } catch (McpProtocolException invalid) {
+            return icu.funkye.clever.routing.Router.McpMessageKind.OTHER;
+        }
+    }
+
     public McpGatewayHandler() {
         this(McpGatewayService.empty(JSON), null, false);
     }
