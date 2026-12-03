@@ -2,7 +2,6 @@ package icu.funkye.clever.llm;
 
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.*;
-import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.persistence.JdbcStorageBackend;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmCompositeSnapshotLoader;
@@ -86,7 +85,7 @@ class LlmJobDatabaseOutageHttpTest {
                     "batch", team, "batch", "provider", "native", true, 0, LlmRegistry.Capability.BATCH));
             long now = Instant.now().getEpochSecond();
             var token = new ApiTokenRecord(
-                    "caller", owner.id(), "caller", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
+                    "caller", "bootstrap", "caller", Set.of("llm.invoke"), Set.of(team), true, now, now + 3600, null);
             stores.require(LlmCallerStore.class).issue(token, Set.of("files", "batch"));
             var durableFiles = stores.require(LlmFileStore.class);
             String file = "file-" + UUID.randomUUID().toString().replace("-", "");
@@ -145,7 +144,7 @@ class LlmJobDatabaseOutageHttpTest {
                     }
                 }
                 var auth = new AuthService(
-                        CleverConfig.fromSystem(),
+                        LlmSnapshotCallerTest.bootstrapConfig(),
                         jwt,
                         stores.require(ApiTokenStore.class),
                         identities,
