@@ -109,6 +109,7 @@ def verify(jar):
         "CLEVER_BOOTSTRAP_ADMIN_PASSWORD": "A1!" + secrets.token_urlsafe(24),
         "CLEVER_JWT_SECRET": secrets.token_urlsafe(48),
         "CLEVER_ENCRYPTION_KEY": base64.b64encode(os.urandom(32)).decode(),
+        "CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS": "250",
     }
     with ExitStack() as stack:
         origin = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Provider))
@@ -131,6 +132,9 @@ def verify(jar):
         def manage(method, path, body=None, expect=200, peer=first):
             status, value = api(peer, method, path, body, admin)
             assert status == expect, (method, path, status, expect)
+            if method in {"POST", "PUT", "PATCH", "DELETE"} and 200 <= status < 300:
+                # Give both replicas a chance to publish the new coherent generation.
+                time.sleep(0.8)
             return value
 
         alias = "account-pool-" + secrets.token_hex(6)
@@ -165,6 +169,25 @@ def verify(jar):
             assert all(key not in raw for key in keys.values())
             return data
 
+        def wait_accounts(predicate, peer=second):
+            deadline = time.monotonic() + 10
+            while True:
+                value = view(peer)
+                if predicate(value["accounts"]):
+                    return value["accounts"]
+                assert time.monotonic() < deadline, value
+                time.sleep(0.1)
+
+        def wait_caller(peer):
+            deadline = time.monotonic() + 10
+            while True:
+                status, result = api(peer, "GET", "/v1/models", bearer=caller)
+                if status == 200 and any(row.get("id") == alias for row in result.get("data", [])):
+                    return
+                assert status in (200, 401, 403, 503), (status, result)
+                assert time.monotonic() < deadline, (status, result)
+                time.sleep(0.1)
+
         def replace(current, enabled, key=None, expected=200, peer=first):
             version = next(item["version"] for item in current["accounts"] if item["slot"] == "secondary")
             body = {"provider_version": current["provider_version"], "version": version, "enabled": enabled}
@@ -174,7 +197,13 @@ def verify(jar):
 
         def check_throttle_explanation(request_id, reason, attempt_reasons):
             query = f"?request_id={request_id}"
-            operator = manage("GET", team_llm + "/usage/explain" + query, peer=second)["explanation"]
+            deadline = time.monotonic() + 10
+            while True:
+                operator = manage("GET", team_llm + "/usage/explain" + query, peer=second)["explanation"]
+                if operator is not None and operator.get("reason") == reason:
+                    break
+                assert time.monotonic() < deadline, operator
+                time.sleep(0.1)
             assert operator["reason"] == reason
             assert [attempt.get("reason") for attempt in operator["attempts"]] == attempt_reasons
             assert "private fixture diagnostic" not in json.dumps(operator)
@@ -184,6 +213,8 @@ def verify(jar):
             redacted = json.dumps(result)
             assert all(value not in redacted for value in (provider, secondary, *keys.values(), "private fixture diagnostic"))
 
+        wait_caller(first)
+        wait_caller(second)
         legacy, _ = inference(first, caller, alias)
         initial = view(second)
         primary, missing = initial["accounts"]
@@ -202,7 +233,11 @@ def verify(jar):
         bound, request_id = inference(first, caller, alias)
         assert bound["id"].startswith("resp_clever2_") and secondary not in json.dumps(bound)
         assert [account for account, _ in origin.hits[-2:]] == ["primary", "secondary"]
-        primary_state, secondary_state = view(second)["accounts"]
+        primary_state, secondary_state = wait_accounts(
+            lambda accounts: accounts[0]["last_reason"] == "rate_limited"
+            and accounts[0]["rate_limit_count"] == 1 and accounts[1]["attempts_24h"] >= 1)
+        # The other replica uses the asynchronously persisted cooldown after refresh.
+        time.sleep(0.4)
         assert primary_state["last_reason"] == "rate_limited" and primary_state["rate_limit_count"] == 1
         target_health = manage("GET", f"/llm/models/{model}/fallbacks", peer=second)["target_health"]
         assert target_health == [{"provider_id": provider, "status": "healthy"}]
@@ -243,6 +278,8 @@ def verify(jar):
         assert limited["error"]["code"] == "upstream_rate_limit"
         assert [account for account, _ in origin.hits[baseline:]] == ["secondary"]
         check_throttle_explanation(limited_id, "upstream_rate_limited", ["upstream_rate_limited"])
+        # Let the second replica observe the persisted secondary cooldown.
+        time.sleep(0.4)
         origin.failures.clear()
         baseline = len(origin.hits)
         inference(second, caller, alias, continuation["id"], expect=404)
@@ -259,7 +296,9 @@ def verify(jar):
         current, exhausted_then_retried = inference(second, caller, alias)
         assert [account for account, _ in origin.hits[-2:]] == ["primary", "rotated"]
         check_throttle_explanation(exhausted_then_retried, "completed", ["upstream_quota_exhausted", None])
-        observed = view()["accounts"]
+        observed = wait_accounts(lambda accounts: accounts[0]["last_reason"] == "quota_exhausted"
+                                 and accounts[0]["rate_limit_count"] == 2
+                                 and accounts[1]["attempts_24h"] >= 10, peer=first)
         assert observed[0]["last_reason"] == "quota_exhausted" and observed[0]["rate_limit_count"] == 2
         assert observed[1]["attempts_24h"] == 10
         assert Decimal(str(observed[1]["output_tokens_24h"])) == 9 * USAGE["output_tokens"]
@@ -272,7 +311,13 @@ def verify(jar):
         assert exhausted["error"] == limited["error"]
         assert [account for account, _ in origin.hits[baseline:]] == ["primary"]
         check_throttle_explanation(exhausted_id, "upstream_quota_exhausted", ["upstream_quota_exhausted"])
-        budget = manage("GET", team_llm + "/budget", peer=second)
+        deadline = time.monotonic() + 10
+        while True:
+            budget = manage("GET", team_llm + "/budget", peer=second)
+            if Decimal(budget["estimated"]) == USAGE["total_tokens"] * origin.successes:
+                break
+            assert time.monotonic() < deadline, budget
+            time.sleep(0.1)
         assert Decimal(budget["estimated"]) == USAGE["total_tokens"] * origin.successes
         assert Decimal(budget["held"]) == 0 and Decimal(budget["uncertain"]) == 9
         print("PASS two JVMs: account cooldown, concurrent failover, usage and budget settlement, scoped privacy, "
