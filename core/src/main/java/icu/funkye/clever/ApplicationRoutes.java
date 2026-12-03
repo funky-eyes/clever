@@ -536,7 +536,9 @@ final class ApplicationRoutes {
                             ApplicationLifecycle.Resource.LLM_USAGE_QUEUE, new LlmUsageWriteQueue(platformMetrics));
                     var prices = lifecycle.own(
                             ApplicationLifecycle.Resource.LLM_PRICE_SNAPSHOT, new LlmPriceSnapshot(jdbcUsage));
-                    usage = new LlmAsyncUsageStore(jdbcUsage, queue, prices);
+                    usage = lifecycle.own(
+                            ApplicationLifecycle.Resource.LLM_EXPLANATION_LOOKUP,
+                            new LlmAsyncUsageStore(jdbcUsage, queue, prices));
                 }
                 var datadog = LlmDatadogUsageExporter.fromSystem(client, jdbcUsage);
                 if (datadog != null) lifecycle.own(ApplicationLifecycle.Resource.LLM_DATADOG_USAGE, datadog);

@@ -806,6 +806,12 @@ class LlmUsageContractTest {
                 requestId, new LlmUsageStore.ExplanationOwner(team, callerId, identityKey, true), explanation);
         assertThat(reader.explanation(team, requestId, null, null)).isEqualTo(explanation);
         assertThat(reader.explanation(team, requestId, identityKey, null)).isEqualTo(explanation);
+        var owned = ((JdbcLlmUsageStore) reader).ownedExplanation(team, requestId, identityKey);
+        assertThat(owned.value()).isEqualTo(explanation);
+        assertThat(owned.remainingMillis())
+                .isBetween(1L, java.time.Duration.ofHours(24).toMillis());
+        assertThat(((JdbcLlmUsageStore) reader).ownedExplanation(team, requestId, "2".repeat(64)))
+                .isNull();
         assertThat(reader.explanation(team, requestId, null, owner)).isEqualTo(explanation);
         assertThat(reader.explanation(team, requestId, "2".repeat(64), null)).isNull();
         assertThat(reader.explanation(team, requestId, null, UUID.randomUUID().toString()))
@@ -833,6 +839,8 @@ class LlmUsageContractTest {
             assertThat(update.executeUpdate()).isOne();
         }
         assertThat(reader.explanation(team, requestId, identityKey, null)).isNull();
+        assertThat(((JdbcLlmUsageStore) reader).ownedExplanation(team, requestId, identityKey))
+                .isNull();
         assertThat(reader.purgeExpiredExplanations()).isGreaterThanOrEqualTo(1);
         try (var c = db.getConnection();
                 var row = c.prepareStatement("SELECT 1 FROM clever_llm_route_explanation WHERE request_id=?")) {

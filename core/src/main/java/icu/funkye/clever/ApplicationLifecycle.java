@@ -34,6 +34,7 @@ final class ApplicationLifecycle implements AutoCloseable {
         RATE_LIMIT_CACHE,
         LLM_BUDGET_NOTIFIER,
         LLM_EXPLANATION_CLEANUP,
+        LLM_EXPLANATION_LOOKUP,
         LLM_USAGE_QUEUE,
         LLM_RESOURCE_WRITES,
         LLM_PRICE_SNAPSHOT,

@@ -145,6 +145,14 @@ class LlmDatabaseOutageHttpTest {
                     assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - begin))
                             .isLessThan(5000);
                     assertThat(queue.queued()).isPositive();
+                    String requestId =
+                            during.headers().firstValue("x-clever-request-id").orElseThrow();
+                    long explanationStarted = System.nanoTime();
+                    var explanation = gateway.get("/v1/request-explanations?request_id=" + requestId, bearer);
+                    assertThat(explanation.statusCode()).as(explanation.body()).isEqualTo(200);
+                    assertThat(explanation.body()).contains("completed");
+                    assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - explanationStarted))
+                            .isLessThan(2000);
                     database = Server.createTcpServer(
                                     "-tcpPort",
                                     Integer.toString(port),
@@ -167,6 +175,9 @@ class LlmDatabaseOutageHttpTest {
                     awaitRevoked(snapshot, token.jti(), team, "chat");
                     int before = calls.get();
                     assertThat(gateway.post("/v1/chat/completions", bearer, request)
+                                    .statusCode())
+                            .isEqualTo(401);
+                    assertThat(gateway.get("/v1/request-explanations?request_id=" + requestId, bearer)
                                     .statusCode())
                             .isEqualTo(401);
                     assertThat(calls).hasValue(before);

@@ -195,6 +195,17 @@ def verify(jar):
                 body["secret"] = keys[key]
             return manage("PUT", accounts_path + "/secondary", body, expect=expected, peer=peer)
 
+        def caller_explanation(request_id):
+            query = f"?request_id={request_id}"
+            deadline = time.monotonic() + 10
+            while True:
+                status, result = api(second, "GET", "/v1/request-explanations" + query, bearer=caller)
+                assert status == 200, (status, result)
+                if result["explanation"] is not None:
+                    return result
+                assert time.monotonic() < deadline, result
+                time.sleep(0.1)
+
         def check_throttle_explanation(request_id, reason, attempt_reasons):
             query = f"?request_id={request_id}"
             deadline = time.monotonic() + 10
@@ -207,8 +218,8 @@ def verify(jar):
             assert operator["reason"] == reason
             assert [attempt.get("reason") for attempt in operator["attempts"]] == attempt_reasons
             assert "private fixture diagnostic" not in json.dumps(operator)
-            status, result = api(second, "GET", "/v1/request-explanations" + query, bearer=caller)
-            assert status == 200 and result["explanation"]["reason"] == reason
+            result = caller_explanation(request_id)
+            assert result["explanation"]["reason"] == reason
             assert "attempts" not in result["explanation"]
             redacted = json.dumps(result)
             assert all(value not in redacted for value in (provider, secondary, *keys.values(), "private fixture diagnostic"))
@@ -251,8 +262,8 @@ def verify(jar):
             calls = [workers.submit(inference, peer, caller, alias) for peer in [first, second] * 3]
             assert all(result.result()[0]["model"] == alias for result in calls)
         assert [account for account, _ in origin.hits[baseline:]] == ["secondary"] * 6
-        status, explanation = api(second, "GET", f"/v1/request-explanations?request_id={request_id}", bearer=caller)
-        assert status == 200 and explanation["explanation"] is not None
+        explanation = caller_explanation(request_id)
+        assert explanation["explanation"] is not None
         redacted = json.dumps(explanation)
         assert all(value not in redacted for value in (provider, secondary, *keys.values()))
 

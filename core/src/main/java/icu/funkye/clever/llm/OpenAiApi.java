@@ -291,7 +291,7 @@ public final class OpenAiApi {
         String id = LlmManagementApi.requestId(request);
         if (id == null) throw Failure.invalid("request_id", "Expected exactly one valid request_id.");
         String identity = LlmRequestExplanation.identityKey(caller);
-        return LlmManagementApi.explain(adapter.usageStore(), scope, id, false, identity, null);
+        return LlmManagementApi.explainCaller(adapter.usageStore(), scope, id, identity);
     }
 
     private GatewayResponse chat(GatewayRequest request) throws Exception {

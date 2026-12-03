@@ -11,7 +11,7 @@ import java.util.concurrent.Semaphore;
 import java.util.function.Function;
 
 /** Submits complete attempt records for background persistence. */
-public final class LlmAsyncUsageStore implements LlmUsageStore {
+public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
     private record Started(
             String credential,
             LlmRegistry.Model model,
@@ -28,6 +28,7 @@ public final class LlmAsyncUsageStore implements LlmUsageStore {
     private final JdbcLlmUsageStore durable;
     private final LlmUsageWriteQueue queue;
     private final LlmPriceSnapshot prices;
+    private final LlmAsyncExplanationLookup callerExplanations;
     private final Semaphore inFlight = new Semaphore(8192);
     private final ConcurrentHashMap<Key, Started> started = new ConcurrentHashMap<>();
     private final LlmLocalRoutingSignals observations = new LlmLocalRoutingSignals();
@@ -38,6 +39,7 @@ public final class LlmAsyncUsageStore implements LlmUsageStore {
         this.durable = durable;
         this.queue = queue;
         this.prices = prices;
+        this.callerExplanations = new LlmAsyncExplanationLookup(durable);
     }
 
     @Override
@@ -265,12 +267,23 @@ public final class LlmAsyncUsageStore implements LlmUsageStore {
 
     @Override
     public void saveExplanation(String requestId, ExplanationOwner owner, RouteExplanation explanation) {
+        callerExplanations.remember(requestId, owner, explanation);
         queue.submit(() -> durable.saveExplanation(requestId, owner, explanation));
     }
 
     @Override
     public void finishGuardedStreamExplanation(String scope, String requestId, GuardedStreamOutcome outcome) {
+        callerExplanations.finish(scope, requestId, outcome);
         queue.submit(() -> durable.finishGuardedStreamExplanation(scope, requestId, outcome));
+    }
+
+    LlmAsyncExplanationLookup.View callerExplanation(String scope, String requestId, String identityKey) {
+        return callerExplanations.lookup(scope, requestId, identityKey);
+    }
+
+    @Override
+    public void close() {
+        callerExplanations.close();
     }
 
     @Override

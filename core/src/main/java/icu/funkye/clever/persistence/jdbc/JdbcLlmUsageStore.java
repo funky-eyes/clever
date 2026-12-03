@@ -826,23 +826,52 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                 if (!r.next()
                         || identityKey != null && !identityKey.equals(r.getString(6))
                         || sessionSubject != null && !sessionSubject.equals(r.getString(7))) return null;
-                var metadata = JSON.readTree(r.getString(5));
-                var skips = new ArrayList<RouteSkip>();
-                for (var skip : metadata.path("skips")) {
-                    skips.add(new RouteSkip(
-                            skip.path("provider_id").textValue(),
-                            skip.path("reason").textValue()));
-                }
-                var failures = new ArrayList<RouteAttemptFailure>();
-                for (var failure : metadata.path("attempt_failures")) {
-                    failures.add(new RouteAttemptFailure(
-                            failure.path("attempt").intValue(),
-                            failure.path("reason").textValue()));
-                }
-                return new RouteExplanation(
-                        r.getString(1), r.getString(2), r.getInt(3), r.getString(4), skips, failures);
+                return readExplanation(r);
             }
         }
+    }
+
+    /** Background-only lookup with the database's remaining retention duration. */
+    public record OwnedExplanation(RouteExplanation value, long remainingMillis) {}
+
+    public OwnedExplanation ownedExplanation(String scope, String requestId, String identityKey) throws SQLException {
+        if (identityKey == null) return null;
+        try (var c = db.getConnection();
+                var s = c.prepareStatement(
+                        """
+                        SELECT e.alias_name,e.route_strategy,e.response_status,e.response_reason,e.decisions_json,
+                          e.identity_key,e.recorded_ms,%s
+                        FROM clever_llm_route_explanation e
+                        WHERE e.request_id=? AND e.team_id=? AND e.recorded_ms >= (%s)-%d
+                        """
+                                .formatted(
+                                        JdbcLlmQuotaStore.clockMillis(c),
+                                        JdbcLlmQuotaStore.clockMillis(c),
+                                        DIAGNOSTICS_WINDOW_MILLIS))) {
+            s.setString(1, requestId);
+            s.setString(2, scope);
+            try (var r = s.executeQuery()) {
+                if (!r.next() || !identityKey.equals(r.getString(6))) return null;
+                long remaining = Math.clamp(
+                        DIAGNOSTICS_WINDOW_MILLIS - (r.getLong(8) - r.getLong(7)), 0, DIAGNOSTICS_WINDOW_MILLIS);
+                return new OwnedExplanation(readExplanation(r), remaining);
+            }
+        }
+    }
+
+    private static RouteExplanation readExplanation(java.sql.ResultSet r) throws SQLException {
+        var metadata = JSON.readTree(r.getString(5));
+        var skips = new ArrayList<RouteSkip>();
+        for (var skip : metadata.path("skips")) {
+            skips.add(new RouteSkip(
+                    skip.path("provider_id").textValue(), skip.path("reason").textValue()));
+        }
+        var failures = new ArrayList<RouteAttemptFailure>();
+        for (var failure : metadata.path("attempt_failures")) {
+            failures.add(new RouteAttemptFailure(
+                    failure.path("attempt").intValue(), failure.path("reason").textValue()));
+        }
+        return new RouteExplanation(r.getString(1), r.getString(2), r.getInt(3), r.getString(4), skips, failures);
     }
 
     @Override
