@@ -2022,7 +2022,9 @@ public final class OpenAiApi {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return error(503, "server_error", "request_interrupted", null, "The request was interrupted.");
-            } catch (AuthenticationStoreUnavailableException | SQLException e) {
+            } catch (AuthenticationStoreUnavailableException
+                    | icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException
+                    | SQLException e) {
                 return error(
                         503,
                         "server_error",

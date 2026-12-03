@@ -3,6 +3,7 @@ package icu.funkye.clever.llm;
 import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
+import icu.funkye.clever.auth.DataPlaneAuthenticationSnapshot;
 import icu.funkye.clever.auth.LlmOidcCallers;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
@@ -23,6 +24,7 @@ public final class LlmCallerAccess {
     private final LlmOidcCallers oidcCallers;
     private final UpstreamTargetPolicy targets;
     private final LlmClientIp sourceIp;
+    private final java.util.function.Supplier<DataPlaneAuthenticationSnapshot> authenticationSnapshots;
 
     public LlmCallerAccess(AuthService auth, LlmCallerStore store, UpstreamTargetPolicy targets) {
         this(auth, store, targets, LlmOidcCallers.disabled());
@@ -63,6 +65,18 @@ public final class LlmCallerAccess {
                 auth, store, targets, oidcCallers, registry, providerAccounts, LlmClientIp.fromSystem());
     }
 
+    public static LlmCallerAccess fromSystem(
+            AuthService auth,
+            LlmCallerStore store,
+            UpstreamTargetPolicy targets,
+            LlmOidcCallers oidcCallers,
+            LlmRegistry registry,
+            LlmProviderAccountStore providerAccounts,
+            java.util.function.Supplier<DataPlaneAuthenticationSnapshot> snapshots) {
+        return new LlmCallerAccess(
+                auth, store, targets, oidcCallers, registry, providerAccounts, LlmClientIp.fromSystem(), snapshots);
+    }
+
     LlmCallerAccess(
             AuthService auth,
             LlmCallerStore store,
@@ -71,7 +85,20 @@ public final class LlmCallerAccess {
             LlmRegistry registry,
             LlmProviderAccountStore providerAccounts,
             LlmClientIp sourceIp) {
+        this(auth, store, targets, oidcCallers, registry, providerAccounts, sourceIp, null);
+    }
+
+    private LlmCallerAccess(
+            AuthService auth,
+            LlmCallerStore store,
+            UpstreamTargetPolicy targets,
+            LlmOidcCallers oidcCallers,
+            LlmRegistry registry,
+            LlmProviderAccountStore providerAccounts,
+            LlmClientIp sourceIp,
+            java.util.function.Supplier<DataPlaneAuthenticationSnapshot> authenticationSnapshots) {
         this.auth = auth;
+        this.authenticationSnapshots = authenticationSnapshots;
         this.providerAccounts = providerAccounts;
         this.oidcCallers = oidcCallers;
         this.store = store;
@@ -94,7 +121,7 @@ public final class LlmCallerAccess {
     }
 
     Caller verify(GatewayRequest request) throws AuthenticationException {
-        return new Caller(oidcCallers.verify(request, auth), sourceIp.resolve(request));
+        return new Caller(oidcCallers.verify(request, auth, authenticationSnapshots), sourceIp.resolve(request));
     }
 
     List<LlmCallerStore.Alias> reachableModels(Caller caller) throws AuthenticationException, SQLException {

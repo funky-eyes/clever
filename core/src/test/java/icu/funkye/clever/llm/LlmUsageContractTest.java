@@ -250,6 +250,57 @@ class LlmUsageContractTest {
         contract(dialect, url, System.getenv(prefix + "USER"), System.getenv(prefix + "PASSWORD"));
     }
 
+    private static void verifyAsyncUsageAcrossPools(HikariDataSource writerDb, HikariDataSource readerDb)
+            throws Exception {
+        String suffix = UUID.randomUUID().toString();
+        var team = new JdbcIdentityStore(writerDb)
+                .createTeam("async-matrix-" + suffix, "", null, List.of())
+                .id();
+        var provider = UUID.randomUUID().toString();
+        new JdbcLlmRegistry(writerDb, SecretCipher.fromBase64(Optional.empty()))
+                .createProvider(
+                        new LlmRegistry.Provider(
+                                provider, team, "price", "https://example.invalid/v1", "openai", true, false, 0),
+                        null);
+        var model = new LlmRegistry.Model(UUID.randomUUID().toString(), team, "chat", provider, "priced", true, 0);
+        var durable = new JdbcLlmUsageStore(writerDb);
+        var oldPrice = new LlmSpendStore.Price(
+                LlmSpendStore.Currency.USD, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE);
+        durable.spend().replacePricing(provider, "priced", 0, oldPrice);
+        var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled());
+        var prices = new LlmPriceSnapshot(durable);
+        var async = new LlmAsyncUsageStore(durable, queue, prices);
+        var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        assertThat(async.begin(key, "caller", model, false, System.currentTimeMillis()))
+                .isTrue();
+        durable.spend()
+                .replacePricing(
+                        provider,
+                        "priced",
+                        1,
+                        new LlmSpendStore.Price(
+                                LlmSpendStore.Currency.USD, BigDecimal.TEN, null, BigDecimal.TEN, BigDecimal.TEN));
+        assertThat(async.finish(key, SUCCESS, new LlmUsageStore.Counts(8, 3, 2L, 11), 50, 30L))
+                .isTrue();
+        queue.close();
+        prices.close();
+        assertThat(new JdbcLlmUsageStore(readerDb)
+                        .aggregate(team, "caller", model.id())
+                        .reported())
+                .isOne();
+        try (var c = readerDb.getConnection();
+                var statement = c.prepareStatement(
+                        "SELECT price_version,input_rate,quote_state FROM clever_llm_spend WHERE request_id=?")) {
+            statement.setString(1, key.requestId());
+            try (var row = statement.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                assertThat(row.getLong(1)).isEqualTo(1);
+                assertThat(row.getBigDecimal(2)).isEqualByComparingTo(BigDecimal.ONE);
+                assertThat(row.getString(3)).isEqualTo("estimated");
+            }
+        }
+    }
+
     private void contract(StandardDatabaseDialect dialect, String url, String user, String password) throws Exception {
         var cfg = new HikariConfig();
         cfg.setJdbcUrl(url);
@@ -260,6 +311,7 @@ class LlmUsageContractTest {
                 var replica = new HikariDataSource(cfg);
                 var threads = Executors.newVirtualThreadPerTaskExecutor()) {
             new JdbcSchemaMigrator(db, dialect).migrate();
+            verifyAsyncUsageAcrossPools(db, replica);
             String requestId = UUID.randomUUID().toString();
             var team = new JdbcIdentityStore(db)
                     .createTeam("usage-" + requestId, "", null, List.of())

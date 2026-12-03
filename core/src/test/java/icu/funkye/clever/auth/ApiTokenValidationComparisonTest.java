@@ -109,7 +109,7 @@ class ApiTokenValidationComparisonTest {
                 return record;
             }
         };
-        var caller = auth.verifyApiCallerSnapshot(bearer(jwt.issueApiToken(record)), () -> snapshot);
+        var caller = LlmOidcCallers.disabled().verify(bearer(jwt.issueApiToken(record)), auth, () -> snapshot);
         assertThat(caller.current()).isEqualTo(record);
         assertThat(events).isEmpty();
         active.set(false);
