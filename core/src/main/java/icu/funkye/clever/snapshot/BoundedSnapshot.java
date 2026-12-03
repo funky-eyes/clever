@@ -43,6 +43,7 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
 
     private final SnapshotLoader<T> loader;
     private final BiPredicate<T, T> equivalent;
+    private final java.util.function.BiConsumer<T, T> preparePublication;
     private final long intervalNanos;
     private final long maxStalenessNanos;
     private final long outageMaxAgeNanos;
@@ -88,6 +89,28 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
         this(loader, interval, maxStaleness, System::nanoTime, System::currentTimeMillis, equivalent, outageMaxAge);
     }
 
+    /**
+     * Prepares a fresh, unpublished candidate against the current unexpired predecessor before each CAS attempt.
+     * The loader must return a distinct candidate and the callback must never mutate a published predecessor.
+     */
+    public BoundedSnapshot(
+            SnapshotLoader<T> loader,
+            Duration interval,
+            Duration maxStaleness,
+            BiPredicate<T, T> equivalent,
+            Duration outageMaxAge,
+            java.util.function.BiConsumer<T, T> preparePublication) {
+        this(
+                loader,
+                interval,
+                maxStaleness,
+                System::nanoTime,
+                System::currentTimeMillis,
+                Objects.requireNonNull(equivalent, "equivalent"),
+                outageMaxAge,
+                Objects.requireNonNull(preparePublication, "preparePublication"));
+    }
+
     BoundedSnapshot(SnapshotLoader<T> loader, Duration interval, Duration maxStaleness, LongSupplier ticker) {
         this(loader, interval, maxStaleness, ticker, System::currentTimeMillis, null);
     }
@@ -119,8 +142,21 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
             LongSupplier wallClock,
             BiPredicate<T, T> equivalent,
             Duration outageMaxAge) {
+        this(loader, interval, maxStaleness, ticker, wallClock, equivalent, outageMaxAge, null);
+    }
+
+    BoundedSnapshot(
+            SnapshotLoader<T> loader,
+            Duration interval,
+            Duration maxStaleness,
+            LongSupplier ticker,
+            LongSupplier wallClock,
+            BiPredicate<T, T> equivalent,
+            Duration outageMaxAge,
+            java.util.function.BiConsumer<T, T> preparePublication) {
         this.loader = Objects.requireNonNull(loader, "loader");
         this.equivalent = equivalent;
+        this.preparePublication = preparePublication;
         this.ticker = Objects.requireNonNull(ticker, "ticker");
         this.wallClock = Objects.requireNonNull(wallClock, "wallClock");
         this.intervalNanos = Objects.requireNonNull(interval, "interval").toNanos();
@@ -224,6 +260,34 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
                 }
                 if (reuse && expired(previous.startedNanos(), previous.startedMillis(), publishNanos, publishMillis)) {
                     reuse = false;
+                }
+                if (preparePublication != null) {
+                    T predecessor = previous != null
+                                    && !expired(
+                                            previous.startedNanos(),
+                                            previous.startedMillis(),
+                                            publishNanos,
+                                            publishMillis)
+                            ? previous.data()
+                            : null;
+                    preparePublication.accept(predecessor, value);
+                    long preparedMillis = wallClock.getAsLong();
+                    boolean preparedObserved = observeWallTime(preparedMillis);
+                    if (!preparedObserved) {
+                        preparedMillis = wallClock.getAsLong();
+                        preparedObserved = observeWallTime(preparedMillis);
+                    }
+                    long preparedNanos = ticker.getAsLong();
+                    if (!preparedObserved || expired(startedNanos, startedMillis, preparedNanos, preparedMillis)) {
+                        if (!closed.get()) recordFailure(false);
+                        return;
+                    }
+                    if (predecessor != null
+                            && expired(
+                                    previous.startedNanos(), previous.startedMillis(), preparedNanos, preparedMillis)) {
+                        reuse = false;
+                        preparePublication.accept(null, value);
+                    }
                 }
                 if (current.compareAndSet(
                         previous, new Value<>(reuse ? previous.data() : value, startedNanos, startedMillis, false))) {

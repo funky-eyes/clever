@@ -158,8 +158,10 @@ public final class LlmCallerAccess {
     Caller verify(GatewayRequest request, icu.funkye.clever.routing.Router.McpHttpSnapshot httpPolicy)
             throws AuthenticationException {
         var snapshot = llmSnapshots == null ? null : llmSnapshots.get();
-        if (httpPolicy != null && httpPolicy.generation() != snapshot)
-            throw new BoundedSnapshot.SnapshotUnavailableException();
+        if (httpPolicy != null && httpPolicy.generation() != snapshot) {
+            httpPolicy.requireCurrent();
+            snapshot = (JdbcLlmCompositeSnapshotLoader.Snapshot) httpPolicy.generation();
+        }
         if (snapshot != null) reconcileHealth(snapshot);
         var caller = new Caller(
                 oidcCallers.verify(request, auth, authenticationSnapshots),
@@ -203,7 +205,7 @@ public final class LlmCallerAccess {
             // Surface an observed revocation before rejecting a changed policy generation.
             var current = identity.current();
             if (httpPolicy != null) httpPolicy.requireCurrent();
-            if (snapshot != null && snapshots.get() != snapshot)
+            if (snapshot != null && !snapshot.samePolicyGeneration(snapshots.get()))
                 throw new BoundedSnapshot.SnapshotUnavailableException();
             return current;
         }
@@ -401,12 +403,16 @@ public final class LlmCallerAccess {
     LlmProviderAccountStore.Plan providerAccounts(Caller caller, LlmRegistry.Route route)
             throws SQLException, AuthenticationException {
         caller.current();
-        var plan = caller.snapshot() != null
-                ? caller.snapshot().routes().accountPlan(route)
+        var currentSnapshot =
+                caller.snapshot() == null ? null : caller.snapshots().get();
+        if (caller.snapshot() != null && !caller.snapshot().samePolicyGeneration(currentSnapshot))
+            throw new BoundedSnapshot.SnapshotUnavailableException();
+        var plan = currentSnapshot != null
+                ? currentSnapshot.routes().accountPlan(route)
                 : providerAccounts == null || !LlmProviderAccountStore.supports(route.adapter())
                         ? new LlmProviderAccountStore.Plan(false, List.of())
                         : providerAccounts.plan(route);
-        if (caller.snapshot() != null) plan = accountCooldowns.apply(caller.snapshot(), route, plan);
+        if (currentSnapshot != null) plan = accountCooldowns.apply(currentSnapshot, route, plan);
         caller.current();
         return plan;
     }

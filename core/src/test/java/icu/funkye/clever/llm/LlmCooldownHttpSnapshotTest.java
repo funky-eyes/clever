@@ -1,0 +1,283 @@
+package icu.funkye.clever.llm;
+
+import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.auth.*;
+import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.observability.TelemetryTracer;
+import icu.funkye.clever.persistence.JdbcStorageBackend;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmCompositeSnapshotLoader;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
+import icu.funkye.clever.plugins.*;
+import icu.funkye.clever.routing.Router;
+import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.server.NettyHttp1TestServer;
+import icu.funkye.clever.snapshot.BoundedSnapshot;
+import icu.funkye.clever.upstream.ApacheLlmTransport;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import org.junit.jupiter.api.Test;
+
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.sql.DriverManager;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class LlmCooldownHttpSnapshotTest {
+    @Test
+    void cooldownPublicationDuringFailoverKeepsInFlightHooksAndFreshAccountSelection() throws Exception {
+        String url = "jdbc:h2:mem:llm-cooldown-http-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        verify(LlmSnapshotCallerTest.config(url));
+    }
+
+    static void verify(CleverConfig config) throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 18);
+        String provider = "cooldown-provider-" + suffix;
+        String modelId = "cooldown-model-" + suffix;
+        String modelAlias = "cooldown-chat-" + suffix;
+        var secondaryEntered = new CountDownLatch(1);
+        var releaseSecondary = new CountDownLatch(1);
+        var hits = Collections.synchronizedList(new ArrayList<String>());
+        var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext("/v1/chat/completions", exchange -> {
+            try (exchange) {
+                String authorization = exchange.getRequestHeaders().getFirst("Authorization");
+                hits.add(authorization);
+                exchange.getRequestBody().readAllBytes();
+                if ("Bearer primary-secret".equals(authorization)) {
+                    byte[] body = "{\"error\":{\"code\":\"rate_limit_exceeded\"}}".getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.getResponseHeaders().set("Retry-After", "60");
+                    exchange.sendResponseHeaders(429, body.length);
+                    exchange.getResponseBody().write(body);
+                    return;
+                }
+                if (secondaryEntered.getCount() != 0) {
+                    secondaryEntered.countDown();
+                    try {
+                        if (!releaseSecondary.await(10, TimeUnit.SECONDS))
+                            throw new IllegalStateException("gate timeout");
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(interrupted);
+                    }
+                }
+                byte[] body = ("{\"id\":\"ok\",\"object\":\"chat.completion\",\"created\":1,"
+                                + "\"model\":\"upstream\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\","
+                                + "\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":2,"
+                                + "\"completion_tokens\":1,\"total_tokens\":3}}")
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        upstream.start();
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        var jwt = new LocalJwtService(Optional.of("test-only-llm-cooldown-signing-key"));
+        try (var backend = new JdbcStorageBackend(config, cipher)) {
+            var stores = backend.stores();
+            var identities = stores.require(IdentityStore.class);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("owner-" + suffix, null, null, "hash", true, List.of());
+            var team = identities
+                    .createTeam("team-" + suffix, "", owner.id(), List.of())
+                    .id();
+            var registry = stores.require(LlmRegistry.class);
+            registry.createProvider(
+                    new LlmRegistry.Provider(
+                            provider,
+                            LlmRegistry.PLATFORM,
+                            provider,
+                            "http://127.0.0.1:" + upstream.getAddress().getPort() + "/v1",
+                            "openai",
+                            true,
+                            true,
+                            0),
+                    "primary-secret");
+            var model = new LlmRegistry.Model(modelId, LlmRegistry.PLATFORM, modelAlias, provider, "upstream", true, 0);
+            registry.createModel(model);
+            registry.grantModel(model.id(), team);
+            var granted = registry.models(team, "", 10).getFirst();
+            registry.replaceFallbacks(
+                    LlmRegistry.PLATFORM,
+                    model.id(),
+                    new LlmRegistry.Fallbacks(
+                            0,
+                            List.of(),
+                            LlmRegistry.RoutingStrategy.FAILOVER,
+                            1,
+                            LlmRetryPolicy.DEFAULT,
+                            new LlmHealthPolicy(1, 10_000)));
+            stores.require(LlmProviderAccountStore.class)
+                    .replaceSecondary(provider, 0, 0, true, true, "secondary-secret");
+            long now = Instant.now().getEpochSecond();
+            var token = new ApiTokenRecord(
+                    "caller-" + suffix,
+                    "bootstrap",
+                    "caller",
+                    Set.of("llm.invoke"),
+                    Set.of(team),
+                    true,
+                    now,
+                    now + 3600,
+                    null);
+            stores.require(LlmCallerStore.class).issue(token, Set.of(granted.id()));
+            var runtime = stores.require(PluginRuntimeStore.class);
+            try (var restoreGlobal = GlobalPluginFixture.capture(config)) {
+                runtime.setGloballyEnabled(true, "test");
+                var pre = new AtomicInteger();
+                var post = new AtomicInteger();
+                var plugin = new CleverPlugin() {
+                    public String name() {
+                        return "cooldown-http-test-" + suffix;
+                    }
+
+                    public Set<PluginHook> hooks() {
+                        return Set.of(PluginHook.HTTP_PRE_REQUEST, PluginHook.HTTP_POST_REQUEST);
+                    }
+
+                    public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
+                        pre.incrementAndGet();
+                        return PluginDecision.allow(context.headers());
+                    }
+
+                    public PluginDecision onHttpPostRequest(HttpPostRequestContext context) {
+                        post.incrementAndGet();
+                        return PluginDecision.allow(context.responseHeaders());
+                    }
+                };
+                var loader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
+                var durable = (JdbcLlmUsageStore) stores.require(LlmUsageStore.class);
+                try (var snapshot = new BoundedSnapshot<>(
+                                loader::load,
+                                Duration.ofMillis(100),
+                                Duration.ofSeconds(5),
+                                JdbcLlmCompositeSnapshotLoader.Snapshot::sameData,
+                                Duration.ofSeconds(40),
+                                JdbcLlmCompositeSnapshotLoader.Snapshot::preparePublication);
+                        var pipeline = new PluginPipeline(
+                                new PluginRegistry(true, List.of(plugin), runtime),
+                                new PluginExecutionSettings(Duration.ofSeconds(2), Duration.ofSeconds(4), 4));
+                        var prices = new LlmPriceSnapshot(durable);
+                        var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled());
+                        var async = new LlmAsyncUsageStore(durable, queue, prices);
+                        var transport = new ApacheLlmTransport(2, Duration.ofSeconds(3));
+                        var adapter = new OpenAiChatAdapter(
+                                transport,
+                                Duration.ofSeconds(10),
+                                65536,
+                                65536,
+                                PlatformRuntimeMetrics.disabled(),
+                                async)) {
+                    snapshot.start();
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                    while (true) {
+                        try {
+                            snapshot.get();
+                            break;
+                        } catch (BoundedSnapshot.SnapshotUnavailableException pending) {
+                            assertThat(System.nanoTime()).isLessThan(deadline);
+                            Thread.sleep(20);
+                        }
+                    }
+                    var auth = new AuthService(
+                            LlmDataPlaneJdbcIsolationTest.bootstrapConfig(),
+                            jwt,
+                            stores.require(ApiTokenStore.class),
+                            identities,
+                            new SessionTokenService(stores.require(SessionTokenStore.class)));
+                    var callers = LlmCallerAccess.fromSystemWithSnapshot(
+                            auth,
+                            stores.require(LlmCallerStore.class),
+                            new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
+                            LlmOidcCallers.disabled(),
+                            registry,
+                            stores.require(LlmProviderAccountStore.class),
+                            snapshot::get,
+                            async);
+                    var router = new Router(PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), pipeline);
+                    LlmHttpPluginSnapshot.configure(router, pipeline, snapshot::get);
+                    new OpenAiApi(callers, adapter, 65536).register(router);
+                    try (var gateway = new NettyHttp1TestServer(router)) {
+                        String bearer = jwt.issueApiToken(token);
+                        String chat = "{\"model\":\"" + modelAlias
+                                + "\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}";
+                        var before = snapshot.get();
+                        var inFlight = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                            try {
+                                return gateway.post("/v1/chat/completions", bearer, chat);
+                            } catch (Exception error) {
+                                throw new java.util.concurrent.CompletionException(error);
+                            }
+                        });
+                        assertThat(secondaryEntered.await(5, TimeUnit.SECONDS)).isTrue();
+                        deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                        while (snapshot.get() == before) {
+                            assertThat(System.nanoTime()).isLessThan(deadline);
+                            Thread.sleep(20);
+                        }
+                        assertThat(before.samePolicyGeneration(snapshot.get())).isTrue();
+                        releaseSecondary.countDown();
+                        var first = inFlight.get(5, TimeUnit.SECONDS);
+                        assertThat(first.statusCode()).as(first.body()).isEqualTo(200);
+                        assertThat(gateway.post("/v1/chat/completions", bearer, chat)
+                                        .statusCode())
+                                .isEqualTo(200);
+                        assertThat(hits)
+                                .containsExactly(
+                                        "Bearer primary-secret", "Bearer secondary-secret", "Bearer secondary-secret");
+                        assertThat(pre).hasValue(2);
+                        assertThat(post).hasValue(2);
+                    }
+                }
+            }
+        } finally {
+            releaseSecondary.countDown();
+            upstream.stop(0);
+        }
+    }
+
+    /** Restore the exact pre-test global row even when the HTTP test fails. */
+    private record GlobalPluginFixture(CleverConfig config, Boolean enabled, Long updatedAt, String updatedBy)
+            implements AutoCloseable {
+        static GlobalPluginFixture capture(CleverConfig config) throws Exception {
+            try (var connection = DriverManager.getConnection(
+                            config.databaseUrl(), config.databaseUser(), config.databasePassword());
+                    var query = connection.prepareStatement(
+                            "SELECT globally_enabled,updated_at,updated_by FROM clever_plugin_runtime_global WHERE runtime_key='global'");
+                    var rows = query.executeQuery()) {
+                return rows.next()
+                        ? new GlobalPluginFixture(config, rows.getBoolean(1), rows.getLong(2), rows.getString(3))
+                        : new GlobalPluginFixture(config, null, null, null);
+            }
+        }
+
+        public void close() throws Exception {
+            try (var connection = DriverManager.getConnection(
+                    config.databaseUrl(), config.databaseUser(), config.databasePassword())) {
+                connection.setAutoCommit(false);
+                try (var delete = connection.prepareStatement(
+                        "DELETE FROM clever_plugin_runtime_global WHERE runtime_key='global'")) {
+                    delete.executeUpdate();
+                }
+                if (enabled != null) {
+                    try (var insert = connection.prepareStatement(
+                            "INSERT INTO clever_plugin_runtime_global(runtime_key,globally_enabled,updated_at,updated_by) VALUES('global',?,?,?)")) {
+                        insert.setBoolean(1, enabled);
+                        insert.setLong(2, updatedAt);
+                        insert.setString(3, updatedBy);
+                        insert.executeUpdate();
+                    }
+                }
+                connection.commit();
+            }
+        }
+    }
+}

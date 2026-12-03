@@ -406,6 +406,13 @@ public final class JdbcLlmProviderAccountStore implements LlmProviderAccountStor
         }
 
         boolean sameData(AccountState other) {
+            return sameConfiguration(other)
+                    && Objects.equals(snapshot.primaryLimit(), other.snapshot.primaryLimit())
+                    && Objects.equals(snapshot.secondaryLimit(), other.snapshot.secondaryLimit());
+        }
+
+        /** Credential and selection configuration, excluding operational cooldown observations. */
+        boolean sameConfiguration(AccountState other) {
             if (other == null) return false;
             var a = snapshot;
             var b = other.snapshot;
@@ -417,8 +424,6 @@ public final class JdbcLlmProviderAccountStore implements LlmProviderAccountStor
                     && a.enabled() == b.enabled()
                     && Objects.equals(a.primarySecret(), b.primarySecret())
                     && Objects.equals(a.secondary(), b.secondary())
-                    && Objects.equals(a.primaryLimit(), b.primaryLimit())
-                    && Objects.equals(a.secondaryLimit(), b.secondaryLimit())
                     && a.primaryTags().equals(b.primaryTags());
         }
 

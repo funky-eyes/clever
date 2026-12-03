@@ -179,7 +179,8 @@ class LlmDatabaseOutageHttpTest {
                             Duration.ofMillis(100),
                             Duration.ofSeconds(5),
                             JdbcLlmCompositeSnapshotLoader.Snapshot::sameData,
-                            Duration.ofSeconds(40));
+                            Duration.ofSeconds(40),
+                            JdbcLlmCompositeSnapshotLoader.Snapshot::preparePublication);
                     var pipeline = new PluginPipeline(
                             new PluginRegistry(true, List.of(plugin), trackedRuntime),
                             new PluginExecutionSettings(Duration.ofSeconds(2), Duration.ofSeconds(4), 4));

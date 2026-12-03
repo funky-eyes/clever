@@ -41,7 +41,7 @@ class LlmHttpPluginCrossDatabaseTest {
         }
     }
 
-    private static CleverConfig config(String url, String user, String password, String dialect) throws Exception {
+    static CleverConfig config(String url, String user, String password, String dialect) throws Exception {
         var defaults = CleverConfig.fromSystem();
         var components = CleverConfig.class.getRecordComponents();
         Class<?>[] types = new Class<?>[components.length];

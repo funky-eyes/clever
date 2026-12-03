@@ -110,6 +110,15 @@ public final class JdbcLlmRouteSnapshot {
     }
 
     boolean sameData(JdbcLlmRouteSnapshot other) {
+        return sameData(other, true);
+    }
+
+    /** Compare the routing and credential policy without transient account cooldowns. */
+    public boolean samePolicyData(JdbcLlmRouteSnapshot other) {
+        return sameData(other, false);
+    }
+
+    private boolean sameData(JdbcLlmRouteSnapshot other, boolean includeCooldown) {
         if (other == null
                 || !routes.equals(other.routes)
                 || !registrations.equals(other.registrations)
@@ -119,9 +128,12 @@ public final class JdbcLlmRouteSnapshot {
                 || !accounts.keySet().equals(other.accounts.keySet())
                 || !backgroundHealth.keySet().equals(other.backgroundHealth.keySet())) return false;
         for (var entry : backgroundHealth.entrySet())
-            if (!entry.getValue().sameData(other.backgroundHealth.get(entry.getKey()))) return false;
+            if (!entry.getValue().sameData(other.backgroundHealth.get(entry.getKey()), includeCooldown)) return false;
         for (var entry : accounts.entrySet()) {
-            if (!entry.getValue().sameData(other.accounts.get(entry.getKey()))) return false;
+            var account = other.accounts.get(entry.getKey());
+            if (!(includeCooldown
+                    ? entry.getValue().sameData(account)
+                    : entry.getValue().sameConfiguration(account))) return false;
         }
         for (var entry : credentials.entrySet()) {
             var left = entry.getValue();
@@ -137,10 +149,18 @@ public final class JdbcLlmRouteSnapshot {
     private record HealthBinding(
             JdbcLlmRegistry.CapturedRoute route, JdbcLlmProviderAccountStore.AccountState account, String baseUrl) {
         boolean sameData(HealthBinding other) {
+            return sameData(other, true);
+        }
+
+        boolean sameData(HealthBinding other, boolean includeCooldown) {
             return other != null
                     && route.sameData(other.route)
                     && baseUrl.equals(other.baseUrl)
-                    && (account == null ? other.account == null : account.sameData(other.account));
+                    && (account == null
+                            ? other.account == null
+                            : includeCooldown
+                                    ? account.sameData(other.account)
+                                    : account.sameConfiguration(other.account));
         }
     }
 
