@@ -156,6 +156,26 @@ class LlmSnapshotCallerTest {
                 assertThat(registry.targetHealth(team, "chat", route.modelVersion()))
                         .extracting(LlmHealthStore.Status::phase)
                         .containsExactly(LlmHealthStore.Phase.HEALTHY);
+                var session = new SessionTokenService(stores.require(SessionTokenStore.class))
+                        .issue(jwt, owner.id(), null, owner.version(), now, now + 3600)
+                        .token();
+                var management = new Router();
+                var audit = new icu.funkye.clever.audit.AuditTrailService(
+                        stores.require(icu.funkye.clever.audit.AuditTrailStore.class), identities);
+                new LlmManagementApi(
+                                auth, registry, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false), audit, access)
+                        .register(management);
+                try (var server = new NettyHttp1TestServer(management)) {
+                    var response = server.get("/teams/" + team + "/llm/models/" + granted.id() + "/fallbacks", session);
+                    assertThat(response.statusCode()).isEqualTo(200);
+                    assertThat(OpenAiChatJson.JSON
+                                    .readTree(response.body())
+                                    .path("target_health")
+                                    .get(0)
+                                    .path("status")
+                                    .asText())
+                            .isEqualTo("cooldown");
+                }
                 var plan = access.providerAccounts(caller, route);
                 access.accountLimited(
                         caller,
