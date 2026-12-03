@@ -479,6 +479,274 @@ class ApplicationRoutesSnapshotTest {
     }
 
     @Test
+    void extensionNotificationsRunEnabledMcpHooksFromOneSnapshotThroughDatabaseOutage(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+        var database = org.h2.tools.Server.createTcpServer(
+                        "-tcpPort", "0", "-baseDir", directory.toString(), "-ifNotExists")
+                .start();
+        int port = database.getPort();
+        String rawUrl = "jdbc:h2:tcp://127.0.0.1:" + port + "/notification;MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        var driver = new ProbeDriver(rawUrl);
+        DriverManager.registerDriver(driver);
+        try (var lifecycle = new ApplicationLifecycle()) {
+            var core = ApplicationComponents.openCore(lifecycle, config("jdbc:clever-probe:" + rawUrl));
+            var pool = icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotStoreDomain.verify(core.stores())
+                    .primary()
+                    .unwrap(com.zaxxer.hikari.HikariDataSource.class);
+            pool.setMetricsTrackerFactory((name, stats) -> new com.zaxxer.hikari.metrics.IMetricsTracker() {
+                @Override
+                public void recordConnectionAcquiredNanos(long elapsed) {
+                    if (driver.measuring.get()
+                            && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
+                            && !Thread.currentThread().getName().equals("clever-data-plane-audit")
+                            && !Thread.currentThread().getName().equals("clever-llm-price-snapshot"))
+                        driver.borrows.incrementAndGet();
+                }
+            });
+            var identity = ApplicationComponents.openIdentity(core, lifecycle);
+            var user = identity.identities().createUser("notification-snapshot", null, null, "hash", true, List.of());
+            long now = Instant.now().getEpochSecond();
+            var issuedSession =
+                    identity.sessions().issue(identity.jwt(), user.id(), null, user.version(), now, now + 3600);
+            String session = issuedSession.token();
+            core.serverStore()
+                    .create(new ServerRecord(
+                            "notification-server",
+                            "notification-server",
+                            null,
+                            null,
+                            List.of(),
+                            true,
+                            Visibility.PUBLIC,
+                            null,
+                            null,
+                            Set.of(),
+                            Set.of(),
+                            Set.of(),
+                            now,
+                            now,
+                            1));
+            var gateway = ApplicationComponents.openGateway(core, identity, lifecycle);
+            var original = ApplicationComponents.openPlugins(core, gateway, lifecycle);
+            var calls = new AtomicInteger();
+            var observed = new AtomicInteger();
+            var deny = new AtomicBoolean();
+            var gate = new AtomicReference<Gate>();
+            var first = new CleverPlugin() {
+                @Override
+                public String name() {
+                    return "a-notification-policy";
+                }
+
+                @Override
+                public Set<PluginHook> hooks() {
+                    return Set.of(PluginHook.MCP_PRE_REQUEST);
+                }
+
+                @Override
+                public PluginDecision onMcpPreRequest(icu.funkye.clever.plugins.McpPreRequestContext context) {
+                    if (!context.notification() || !context.method().equals("notifications/progress"))
+                        return PluginDecision.allow(null);
+                    calls.incrementAndGet();
+                    Gate selected = gate.getAndSet(null);
+                    if (selected != null) {
+                        selected.reached.countDown();
+                        try {
+                            if (!selected.resume.await(8, TimeUnit.SECONDS))
+                                throw new IllegalStateException("gate timeout");
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException(interrupted);
+                        }
+                    }
+                    return deny.get() ? PluginDecision.deny("blocked") : PluginDecision.allow(null);
+                }
+            };
+            var second = new CleverPlugin() {
+                @Override
+                public String name() {
+                    return "z-notification-observer";
+                }
+
+                @Override
+                public Set<PluginHook> hooks() {
+                    return Set.of(PluginHook.MCP_PRE_REQUEST);
+                }
+
+                @Override
+                public PluginDecision onMcpPreRequest(icu.funkye.clever.plugins.McpPreRequestContext context) {
+                    if (context.notification() && context.method().equals("notifications/progress"))
+                        observed.incrementAndGet();
+                    return PluginDecision.allow(null);
+                }
+            };
+            var registry = new PluginRegistry(true, List.of(first, second), original.pluginRuntimeStore());
+            try (var pipeline = new PluginPipeline(
+                    registry,
+                    PluginExecutionSettings.fromSystem(),
+                    original.toolPluginBindings(),
+                    original.a2aPluginBindings())) {
+                var plugins = new ApplicationComponents.Plugins(
+                        original.pluginRuntimeStore(),
+                        registry,
+                        original.toolPluginBindings(),
+                        original.a2aPluginBindings(),
+                        pipeline,
+                        original.mcpAppsPolicy(),
+                        original.appBridgeCleanup(),
+                        original.appBridgeSessionService());
+                original.pluginRuntimeStore().setGloballyEnabled(false, "test");
+                try (var netty =
+                        new NettyHttp1TestServer(ApplicationRoutes.create(core, identity, gateway, plugins, lifecycle)
+                                .router())) {
+                    awaitRefreshes(driver, 4);
+                    assertThat(postNotification(netty, "/mcp", session, null).statusCode())
+                            .isEqualTo(202);
+                    assertThat(calls).hasValue(0);
+                    int refresh = driver.refreshCommits.get();
+                    original.pluginRuntimeStore().setGloballyEnabled(true, "test");
+                    awaitRefreshes(driver, refresh + 4);
+                    driver.executions.set(0);
+                    driver.borrows.set(0);
+                    driver.measuring.set(true);
+                    assertThat(postNotification(netty, "/mcp", session, null).statusCode())
+                            .isEqualTo(202);
+                    assertThat(postNotification(
+                                            netty,
+                                            "/servers/notification-server/mcp",
+                                            session,
+                                            "notifications/progress")
+                                    .statusCode())
+                            .isEqualTo(202);
+                    driver.measuring.set(false);
+                    assertThat(calls).hasValue(2);
+                    assertThat(observed).hasValue(2);
+                    assertThat(driver.executions).hasValue(0);
+                    assertThat(driver.borrows).hasValue(0);
+
+                    var invalidId = netty.post(
+                            "/mcp",
+                            session,
+                            "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"notifications/progress\"}",
+                            Map.of("Accept", List.of("application/json, text/event-stream")));
+                    assertThat(invalidId.statusCode()).isNotEqualTo(202);
+                    var invalidMethod = netty.post(
+                            "/mcp",
+                            session,
+                            "{\"jsonrpc\":\"2.0\",\"method\":123}",
+                            Map.of("Accept", List.of("application/json, text/event-stream")));
+                    assertThat(invalidMethod.statusCode()).isNotEqualTo(202);
+                    assertThat(calls).hasValue(2);
+                    assertThat(observed).hasValue(2);
+
+                    deny.set(true);
+                    assertThat(postNotification(netty, "/mcp", session, null).statusCode())
+                            .isEqualTo(202);
+                    assertThat(calls).hasValue(3);
+                    assertThat(observed).hasValue(2);
+                    refresh = driver.refreshCommits.get();
+                    original.pluginRuntimeStore().setPluginMode(first.name(), PluginMode.PERMISSIVE, "test");
+                    awaitRefreshes(driver, refresh + 4);
+                    assertThat(postNotification(netty, "/mcp", session, null).statusCode())
+                            .isEqualTo(202);
+                    assertThat(calls).hasValue(4);
+                    assertThat(observed).hasValue(3);
+                    deny.set(false);
+
+                    Gate held = new Gate();
+                    gate.set(held);
+                    var pending = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                        try {
+                            return postNotification(netty, "/mcp", session, null);
+                        } catch (Exception failure) {
+                            throw new java.util.concurrent.CompletionException(failure);
+                        }
+                    });
+                    assertThat(held.reached.await(5, TimeUnit.SECONDS)).isTrue();
+                    refresh = driver.refreshCommits.get();
+                    original.pluginRuntimeStore().setGloballyEnabled(false, "test");
+                    awaitRefreshes(driver, refresh + 4);
+                    held.resume.countDown();
+                    assertThat(pending.get(8, TimeUnit.SECONDS).statusCode()).isEqualTo(503);
+                    assertThat(calls).hasValue(5);
+                    assertThat(observed).hasValue(4);
+                    refresh = driver.refreshCommits.get();
+                    original.pluginRuntimeStore().setGloballyEnabled(true, "test");
+                    awaitRefreshes(driver, refresh + 4);
+
+                    database.stop();
+                    try {
+                        Thread.sleep(5500);
+                        driver.executions.set(0);
+                        driver.borrows.set(0);
+                        driver.measuring.set(true);
+                        assertThat(postNotification(netty, "/mcp", session, null)
+                                        .statusCode())
+                                .isEqualTo(202);
+                        assertThat(postNotification(
+                                                netty,
+                                                "/servers/notification-server/mcp",
+                                                session,
+                                                "notifications/progress")
+                                        .statusCode())
+                                .isEqualTo(202);
+                        driver.measuring.set(false);
+                        assertThat(calls).hasValue(7);
+                        assertThat(observed).hasValue(6);
+                        assertThat(driver.executions).hasValue(0);
+                        assertThat(driver.borrows).hasValue(0);
+                    } finally {
+                        driver.measuring.set(false);
+                        database = org.h2.tools.Server.createTcpServer(
+                                        "-tcpPort",
+                                        Integer.toString(port),
+                                        "-baseDir",
+                                        directory.toString(),
+                                        "-ifNotExists")
+                                .start();
+                    }
+                    refresh = driver.refreshCommits.get();
+                    original.pluginRuntimeStore().setGloballyEnabled(false, "test");
+                    awaitRefreshes(driver, refresh + 4);
+                    assertThat(postNotification(netty, "/mcp", session, null).statusCode())
+                            .isEqualTo(202);
+                    assertThat(calls).hasValue(7);
+
+                    refresh = driver.refreshCommits.get();
+                    original.pluginRuntimeStore().setGloballyEnabled(true, "test");
+                    awaitRefreshes(driver, refresh + 4);
+                    Gate revocationGate = new Gate();
+                    gate.set(revocationGate);
+                    var beforeRevocation = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                        try {
+                            return postNotification(netty, "/mcp", session, null);
+                        } catch (Exception failure) {
+                            throw new java.util.concurrent.CompletionException(failure);
+                        }
+                    });
+                    assertThat(revocationGate.reached.await(5, TimeUnit.SECONDS))
+                            .isTrue();
+                    refresh = driver.refreshCommits.get();
+                    assertThat(core.stores()
+                                    .require(icu.funkye.clever.auth.SessionTokenStore.class)
+                                    .revoke(issuedSession.record().jti(), user.id(), now + 1))
+                            .isTrue();
+                    awaitRefreshes(driver, refresh + 4);
+                    revocationGate.resume.countDown();
+                    assertThat(beforeRevocation.get(8, TimeUnit.SECONDS).statusCode())
+                            .isEqualTo(503);
+                    assertThat(postNotification(netty, "/mcp", session, null).statusCode())
+                            .isEqualTo(401);
+                    assertThat(calls).hasValue(8);
+                }
+            }
+        } finally {
+            DriverManager.deregisterDriver(driver);
+            database.stop();
+        }
+    }
+
+    @Test
     void localPromptUsesSnapshotThroughOutageAndRetainsLegacyFallbacks(
             @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
         localPromptHttpHooksRespectDisabledSnapshot(directory, true);
@@ -921,7 +1189,7 @@ class ApplicationRoutesSnapshotTest {
         }
     }
 
-    private static java.net.http.HttpResponse<String> postNotification(
+    static java.net.http.HttpResponse<String> postNotification(
             NettyHttp1TestServer netty, String path, String credential, String header) throws Exception {
         var headers = new java.util.HashMap<String, List<String>>();
         headers.put("Accept", List.of("application/json, text/event-stream"));
@@ -3309,7 +3577,7 @@ class ApplicationRoutesSnapshotTest {
         }
     }
 
-    private static void awaitRefreshes(ProbeDriver driver, int expected) throws Exception {
+    static void awaitRefreshes(ProbeDriver driver, int expected) throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
         while (driver.refreshCommits.get() < expected && System.nanoTime() < deadline) Thread.sleep(20);
         assertThat(driver.refreshCommits.get())
@@ -3467,7 +3735,7 @@ class ApplicationRoutesSnapshotTest {
     }
 
     /** Hikari remains the authoritative pool; this test-only driver observes underlying statement execution. */
-    private static final class ProbeDriver implements Driver {
+    static final class ProbeDriver implements Driver {
         private final String rawUrl;
         final AtomicBoolean pauseRefresh = new AtomicBoolean();
         final AtomicBoolean failResourceRefresh = new AtomicBoolean();

@@ -417,7 +417,8 @@ final class ApplicationRoutes {
                 if (pluginPipeline.hasInstalledPlugins()
                         && (!policy.capabilities().runtime()
                                 || policy.runtime() == null
-                                || pluginPipeline.globallyEnabled(policy.runtime()))) return false;
+                                || (pluginPipeline.globallyEnabled(policy.runtime())
+                                        && pluginPipeline.hasInstalledHttpHooks()))) return false;
                 try {
                     policy.requireProductionSafeExecution();
                     return governance.globallyEmpty()
