@@ -2,6 +2,7 @@ package icu.funkye.clever.persistence;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import com.zaxxer.hikari.SQLExceptionOverride;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.security.SecretCipher;
@@ -37,6 +38,18 @@ public final class JdbcStorageBackend implements StorageBackend {
         hikari.setAutoCommit(true);
         hikari.setConnectionTimeout(10_000);
         hikari.setValidationTimeout(5_000);
+        hikari.setExceptionOverride(new SQLExceptionOverride() {
+            @java.lang.Override
+            public SQLExceptionOverride.Override adjudicate(java.sql.SQLException error) {
+                String state = error.getSQLState();
+                // H2 uses vendor SQL states for a closed database and broken connection. Hikari's
+                // default SQLState classes do not evict them, so a restarted H2 server can otherwise
+                // leave the pool repeatedly handing out dead connections.
+                return "90067".equals(state) || "90121".equals(state)
+                        ? SQLExceptionOverride.Override.MUST_EVICT
+                        : SQLExceptionOverride.Override.CONTINUE_EVICT;
+            }
+        });
         this.dataSource = new HikariDataSource(hikari);
         try {
             try (Connection connection = dataSource.getConnection()) {

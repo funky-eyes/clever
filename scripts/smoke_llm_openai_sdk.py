@@ -208,6 +208,29 @@ def setup(base, session, endpoint, key, team_name="SDK smoke"):
                               "allowed_model_ids": [allowed]})
 
 
+def wait_caller_snapshots(bases, bearer, expected_models=()):
+    """Wait for the caller and its expected grants on every tested replica."""
+    for base in dict.fromkeys(bases):
+        deadline = time.monotonic() + 15
+        while True:
+            status, result = api(base, "GET", "/v1/models", bearer=bearer)
+            if status == 200 and set(expected_models) <= {item["id"] for item in result["data"]}:
+                break
+            assert status in (200, 401, 503) and time.monotonic() < deadline, (status, result)
+            time.sleep(0.1)
+
+
+def wait_caller_revoked(base, bearer):
+    """Wait until the tested replica observes a revoked caller."""
+    deadline = time.monotonic() + 15
+    while True:
+        status, result = api(base, "GET", "/v1/models", bearer=bearer)
+        if status == 401:
+            return
+        assert status in (200, 503) and time.monotonic() < deadline, (status, result)
+        time.sleep(0.1)
+
+
 def expect_error(action, status, code):
     try:
         action()

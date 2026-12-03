@@ -109,7 +109,12 @@ def verify(jar):
             )
             assert response.model == "shared-chat"
         assert len(server.calls) == 1
-        status, usage = api(first, "GET", "/llm/usage", bearer=admin)
+        for _ in range(100):
+            status, usage = api(first, "GET", "/llm/usage", bearer=admin)
+            assert status == 200
+            if usage["requests"] == 1:
+                break
+            time.sleep(0.05)
         assert status == 200 and usage["requests"] == 1
         browser(first, operator, "platform-usage")
         browser(first, operator, "platform-pagination")
@@ -192,6 +197,8 @@ def verify(jar):
         client = stack.enter_context(
             OpenAI(base_url=second + "/v1", api_key=issued["token"], max_retries=0)
         )
+        # Configuration updates propagate to each replica through bounded snapshots.
+        time.sleep(5)
         assert [m.id for m in client.models.list().data] == ["chat"]
         args = {
             "model": "chat",
@@ -210,13 +217,25 @@ def verify(jar):
         for _ in range(100):
             status, usage = api(first, "GET", root + "usage", bearer=session)
             assert status == 200
-            if usage["usage_states"]["pending"] == 0:
+            if usage["usage_states"]["pending"] == 0 and usage["tokens"]["total"] == 10:
                 break
             time.sleep(0.05)
         assert usage["tokens"]["total"] == 10
         status, budget = api(second, "GET", root + "budget", bearer=session)
         assert status == 200 and budget["estimated"] == "1" and budget["remaining"] == "9", budget
         denied(lambda: client.chat.completions.create(**args), 429, "quota_exceeded")
+        status, quota = api(first, "GET", root + "quotas/models/" + model["id"], bearer=session)
+        assert status == 200
+        status, _ = api(first, "PUT", root + "quotas/models/" + model["id"], {"version": quota["version"]}, session)
+        assert status == 200
+        status, _ = api(first, "PUT", root + "budget", {
+            "version": budget["version"], "currency": "USD", "daily_limit": "1",
+        }, session)
+        assert status == 200
+        # Both replicas refresh their bounded routing snapshots in the background.
+        time.sleep(5)
+        denied(lambda: client.chat.completions.create(**args), 429, "budget_exceeded")
+        assert len(server.calls) == 2
         for base in (first, second):
             for path in (
                 "providers",
@@ -328,7 +347,20 @@ def verify(jar):
         browser(second, viewer, "reader")
         browser(second, dict(other, team=actor["team"]), "foreign")
         browser(second, actor, "verify")
-        denied(lambda: client.chat.completions.create(**args), 401, "invalid_api_key")
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                client.chat.completions.create(**args)
+            except APIStatusError as error:
+                if (error.status_code, error.code) == (401, "invalid_api_key"):
+                    break
+                assert (error.status_code, error.code) == (429, "budget_exceeded"), (
+                    error.status_code, error.code
+                )
+                assert time.monotonic() < deadline, "Revoked token remained usable in the snapshot"
+                time.sleep(0.1)
+            else:
+                raise AssertionError("Revoked token reached the upstream")
         assert len(server.calls) == 2
         assert all(
             headers.get("Authorization") == "Bearer " + rotated

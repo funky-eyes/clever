@@ -251,6 +251,8 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
                 String state = sql.getSQLState();
                 if (state != null
                         && (state.startsWith("08")
+                                || "90067".equals(state)
+                                || "90121".equals(state)
                                 || "57P01".equals(state)
                                 || "57P02".equals(state)
                                 || "57P03".equals(state))) return true;

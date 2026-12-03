@@ -777,6 +777,32 @@ public interface LlmRegistry {
             return !registrationAlias.equals(alias);
         }
 
+        public Route withHealth(LlmHealthStore.Candidate value) {
+            return new Route(
+                    teamId,
+                    alias,
+                    modelId,
+                    modelVersion,
+                    providerId,
+                    providerVersion,
+                    baseUrl,
+                    priority,
+                    adapter,
+                    strategy,
+                    weight,
+                    retryPolicy,
+                    value,
+                    providerModel,
+                    capability,
+                    priorityTier,
+                    routingTags,
+                    registrationAlias,
+                    timeouts,
+                    networks,
+                    responsesSurface,
+                    effortMapping);
+        }
+
         public Route(
                 String teamId,
                 String alias,
@@ -1172,6 +1198,11 @@ public interface LlmRegistry {
 
     default List<LlmHealthStore.Status> targetHealth(String team, String alias, long modelVersion) throws SQLException {
         return List.of();
+    }
+
+    default List<LlmHealthStore.Status> targetHealth(
+            String team, String alias, long modelVersion, LlmLocalHealthStore local) throws SQLException {
+        return targetHealth(team, alias, modelVersion);
     }
 
     default void replaceFallbacks(String team, String modelId, long version, List<Target> targets) throws SQLException {

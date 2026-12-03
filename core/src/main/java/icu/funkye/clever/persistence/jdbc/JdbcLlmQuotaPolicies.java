@@ -189,6 +189,31 @@ final class JdbcLlmQuotaPolicies {
         return list(connection, team, true);
     }
 
+    /** Persist a locally accepted conditional reservation only for its original live window. */
+    static void reserveDeferred(Connection connection, JdbcLlmQuotaSnapshot.DeferredRate rate, long now)
+            throws SQLException {
+        if (rate.window().slot(now) != rate.slot()) return;
+        try (var statement = connection.prepareStatement(
+                "SELECT version,enabled FROM clever_llm_rate_policy WHERE id=? FOR UPDATE")) {
+            statement.setString(1, rate.policy());
+            try (var row = statement.executeQuery()) {
+                if (!row.next() || row.getLong(1) != rate.version() || !row.getBoolean(2)) return;
+            }
+        }
+        boolean exists;
+        long used;
+        try (var statement = connection.prepareStatement(
+                "SELECT window_slot,requests_used FROM clever_llm_rate_counter WHERE policy_id=? AND bucket_id=? FOR UPDATE")) {
+            statement.setString(1, rate.policy());
+            statement.setString(2, rate.bucket());
+            try (var row = statement.executeQuery()) {
+                exists = row.next();
+                used = exists && row.getLong(1) == rate.slot() ? row.getLong(2) : 0;
+            }
+        }
+        new Counter(rate.policy(), rate.bucket(), rate.slot(), used, exists).reserve(connection);
+    }
+
     record Reservations(List<Counter> counters, long callerWait, long targetWait) {
         private static final Reservations NONE = new Reservations(List.of(), -1, -1);
 

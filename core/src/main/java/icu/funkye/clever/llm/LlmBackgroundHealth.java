@@ -44,11 +44,17 @@ public final class LlmBackgroundHealth implements AutoCloseable {
 
     public static LlmBackgroundHealth fromSystem(
             LlmRegistry registry, LlmCallerStore callers, OpenAiChatAdapter adapter, UpstreamTargetPolicy targets) {
+        return fromSystem(registry, callers.healthStore(), adapter, targets);
+    }
+
+    /** Use the same health state for background probes and caller dispatch. */
+    public static LlmBackgroundHealth fromSystem(
+            LlmRegistry registry, LlmHealthStore health, OpenAiChatAdapter adapter, UpstreamTargetPolicy targets) {
         String value = RuntimeSettings.getenv(ENABLED);
         if (value == null || value.isBlank() || "false".equalsIgnoreCase(value)) return null;
         if (!"true".equalsIgnoreCase(value)) throw new IllegalArgumentException(ENABLED + " must be true or false");
         if (registry == null) throw new IllegalStateException("LLM model registry is unavailable");
-        return new LlmBackgroundHealth(registry, callers.healthStore(), adapter, targets);
+        return new LlmBackgroundHealth(registry, health, adapter, targets);
     }
 
     public void start() {

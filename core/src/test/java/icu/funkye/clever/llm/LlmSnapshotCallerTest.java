@@ -1,0 +1,525 @@
+package icu.funkye.clever.llm;
+
+import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.auth.*;
+import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.persistence.JdbcStorageBackend;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmCompositeSnapshotLoader;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.Router;
+import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.server.NettyHttp1TestServer;
+import icu.funkye.clever.snapshot.BoundedSnapshot;
+import icu.funkye.clever.upstream.ApacheLlmTransport;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import org.junit.jupiter.api.Test;
+
+import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Instant;
+import java.util.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.*;
+
+class LlmSnapshotCallerTest {
+    @Test
+    void backgroundHealthRetainsConfiguredTargetsWithoutCallerGrants() throws Exception {
+        String url = "jdbc:h2:mem:llm-ungranted-health-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        try (var backend = new JdbcStorageBackend(config(url), cipher)) {
+            var stores = backend.stores();
+            var identities = stores.require(IdentityStore.class);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("owner", null, null, "hash", false, List.of());
+            String team =
+                    identities.createTeam("team", "", owner.id(), List.of()).id();
+            var registry = stores.require(LlmRegistry.class);
+            registry.createProvider(
+                    new LlmRegistry.Provider(
+                            "provider", team, "provider", "http://127.0.0.1:1234/v1", "openai", true, true, 0),
+                    "secret");
+            registry.createModel(new LlmRegistry.Model("model", team, "chat", "provider", "upstream", true, 0));
+            var policy = new LlmHealthPolicy(2, 3000, new LlmHealthPolicy.Background(60, 4));
+            registry.replaceFallbacks(
+                    team,
+                    "model",
+                    new LlmRegistry.Fallbacks(
+                            0, List.of(), LlmRegistry.RoutingStrategy.FAILOVER, 1, LlmRetryPolicy.DEFAULT, policy));
+            var loader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
+            var original = loader.load();
+            var target = original.routes().healthTargets().stream()
+                    .filter(value -> value.modelId().equals("model"))
+                    .findFirst()
+                    .orElseThrow();
+            var local = new LlmLocalHealthStore();
+            local.retainTargets(original.routes().healthTargets());
+            assertThat(local.claimBackground(target)).isNotNull();
+            try (var connection = java.sql.DriverManager.getConnection(url, "sa", "");
+                    var change = connection.prepareStatement("UPDATE clever_llm_provider SET base_url=? WHERE id=?")) {
+                change.setString(1, "http://127.0.0.1:5678/v1");
+                change.setString(2, "provider");
+                assertThat(change.executeUpdate()).isOne();
+            }
+            var refreshed = loader.load();
+            assertThat(refreshed.sameData(original)).isFalse();
+            assertThat(refreshed.routes().changedHealthTargets(original.routes()))
+                    .contains(target);
+        }
+    }
+
+    @Test
+    void accountCooldownIsImmediateWhileItsDatabaseWriteWaitsInBackground() throws Exception {
+        String url = "jdbc:h2:mem:llm-limit-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        var jwt = new LocalJwtService(Optional.of("test-only-llm-snapshot-caller-key"));
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        try (var backend = new JdbcStorageBackend(config(url), cipher)) {
+            var stores = backend.stores();
+            var identities = stores.require(IdentityStore.class);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("owner", null, null, "hash", true, List.of());
+            var team = identities.createTeam("team", "", owner.id(), List.of()).id();
+            var registry = stores.require(LlmRegistry.class);
+            registry.createProvider(
+                    new LlmRegistry.Provider(
+                            "provider",
+                            LlmRegistry.PLATFORM,
+                            "provider",
+                            "http://127.0.0.1:1234/v1",
+                            "openai",
+                            true,
+                            true,
+                            0),
+                    "secret");
+            var model = new LlmRegistry.Model("model", LlmRegistry.PLATFORM, "chat", "provider", "upstream", true, 0);
+            registry.createModel(model);
+            registry.grantModel(model.id(), team);
+            var granted = registry.models(team, "", 10).getFirst();
+            registry.replaceFallbacks(
+                    LlmRegistry.PLATFORM,
+                    model.id(),
+                    new LlmRegistry.Fallbacks(
+                            0,
+                            List.of(),
+                            LlmRegistry.RoutingStrategy.FAILOVER,
+                            1,
+                            LlmRetryPolicy.DEFAULT,
+                            new LlmHealthPolicy(1, 10_000)));
+            stores.require(LlmQuotaStore.class)
+                    .replace(
+                            team,
+                            LlmQuotaStore.Scope.MODEL,
+                            granted.id(),
+                            0,
+                            new LlmQuotaStore.Limits(1L, null, null, null));
+            var ratePolicy = stores.require(LlmQuotaStore.class)
+                    .createPolicy(
+                            team,
+                            new LlmQuotaPolicy.Definition(
+                                    "rule",
+                                    true,
+                                    new LlmQuotaPolicy.Match(null, granted.id(), null),
+                                    LlmQuotaPolicy.Group.CALLER,
+                                    LlmQuotaPolicy.Window.HOUR,
+                                    10,
+                                    List.of()));
+            var accounts = stores.require(LlmProviderAccountStore.class);
+            accounts.replaceSecondary("provider", 0, 0, true, true, "second");
+            var spend = stores.require(LlmUsageStore.class).spend();
+            var price = new LlmSpendStore.Price(
+                    LlmSpendStore.Currency.USD,
+                    java.math.BigDecimal.ONE,
+                    null,
+                    java.math.BigDecimal.ONE,
+                    java.math.BigDecimal.ONE);
+            spend.replacePricing("provider", "upstream", 0, price);
+            spend.replaceBudget(
+                    team, new LlmSpendStore.Budget(0, LlmSpendStore.Currency.USD, java.math.BigDecimal.TEN));
+            long now = Instant.now().getEpochSecond();
+            var token = new ApiTokenRecord(
+                    "caller", owner.id(), "caller", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
+            stores.require(LlmCallerStore.class).issue(token, Set.of(granted.id()));
+            var loader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
+            var snapshot = new AtomicReference<>(loader.load());
+            var auth = new AuthService(
+                    CleverConfig.fromSystem(),
+                    jwt,
+                    stores.require(ApiTokenStore.class),
+                    identities,
+                    new SessionTokenService(stores.require(SessionTokenStore.class)));
+            var blocked = (LlmProviderAccountStore) java.lang.reflect.Proxy.newProxyInstance(
+                    getClass().getClassLoader(),
+                    new Class<?>[] {LlmProviderAccountStore.class},
+                    (proxy, method, args) -> {
+                        if (method.getName().equals("limited")) {
+                            entered.countDown();
+                            if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("test timeout");
+                        }
+                        try {
+                            return method.invoke(accounts, args);
+                        } catch (java.lang.reflect.InvocationTargetException failure) {
+                            throw failure.getCause();
+                        }
+                    });
+            var durable = (JdbcLlmUsageStore) stores.require(LlmUsageStore.class);
+            try (var prices = new LlmPriceSnapshot(durable);
+                    var queue =
+                            new LlmUsageWriteQueue(icu.funkye.clever.observability.PlatformRuntimeMetrics.disabled())) {
+                var async = new LlmAsyncUsageStore(durable, queue, prices);
+                var access = LlmCallerAccess.fromSystemWithSnapshot(
+                        auth,
+                        stores.require(LlmCallerStore.class),
+                        new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
+                        LlmOidcCallers.disabled(),
+                        registry,
+                        blocked,
+                        snapshot::get,
+                        async);
+                var request = new GatewayRequest(
+                        "GET",
+                        "/v1/models",
+                        null,
+                        Map.of("authorization", List.of("Bearer " + jwt.issueApiToken(token))),
+                        new byte[0],
+                        null);
+                var caller = access.verify(request);
+                var route = access.candidates(caller, "chat").getFirst();
+                var localHealth = access.localHealthForManagement();
+                localHealth.observe(
+                        localHealth.acquire(route.health().target(), 1_000), LlmHealthStore.Outcome.FAILURE);
+                assertThat(registry.targetHealth(team, "chat", route.modelVersion(), localHealth))
+                        .extracting(LlmHealthStore.Status::phase)
+                        .containsExactly(LlmHealthStore.Phase.COOLDOWN);
+                assertThat(registry.targetHealth(team, "chat", route.modelVersion()))
+                        .extracting(LlmHealthStore.Status::phase)
+                        .containsExactly(LlmHealthStore.Phase.HEALTHY);
+                var session = new SessionTokenService(stores.require(SessionTokenStore.class))
+                        .issue(jwt, owner.id(), null, owner.version(), now, now + 3600)
+                        .token();
+                var management = new Router();
+                var audit = new icu.funkye.clever.audit.AuditTrailService(
+                        stores.require(icu.funkye.clever.audit.AuditTrailStore.class), identities);
+                new LlmManagementApi(
+                                auth, registry, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false), audit, access)
+                        .register(management);
+                try (var server = new NettyHttp1TestServer(management)) {
+                    var response = server.get("/teams/" + team + "/llm/models/" + granted.id() + "/fallbacks", session);
+                    assertThat(response.statusCode()).isEqualTo(200);
+                    assertThat(OpenAiChatJson.JSON
+                                    .readTree(response.body())
+                                    .path("target_health")
+                                    .get(0)
+                                    .path("status")
+                                    .asText())
+                            .isEqualTo("cooldown");
+                }
+                var plan = access.providerAccounts(caller, route);
+                access.accountLimited(
+                        caller,
+                        route,
+                        plan.choices().getFirst(),
+                        OpenAiApi.Failure.rejectedByProvider(429, 10_000),
+                        true);
+                try {
+                    assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
+                    assertThat(access.providerAccounts(caller, route)
+                                    .choices()
+                                    .getFirst()
+                                    .cooldownRemainingMillis())
+                            .isGreaterThan(0);
+                    assertThat(access.providerAccounts(caller, route)
+                                    .choices()
+                                    .getLast()
+                                    .cooldownRemainingMillis())
+                            .isZero();
+                    var outbound = new AtomicInteger();
+                    assertThatThrownBy(() -> access.dispatchAccount(
+                                    caller,
+                                    route,
+                                    plan.choices().getFirst(),
+                                    (id, model1, adapter1, endpoint, secret) -> {
+                                        outbound.incrementAndGet();
+                                        return 0;
+                                    }))
+                            .isInstanceOf(LlmProviderAccountStore.Unavailable.class);
+                    assertThat(outbound).hasValue(0);
+                    assertThat(access.<String>dispatchAccount(
+                                    caller,
+                                    route,
+                                    plan.choices().getLast(),
+                                    (id, model1, adapter1, endpoint, secret) -> secret))
+                            .isEqualTo("second");
+                } finally {
+                    release.countDown();
+                }
+                var attempt = new LlmRoutingSignal.Attempt(
+                                LlmRoutingSignal.Kind.CHAT,
+                                route.providerVersion(),
+                                1000,
+                                null,
+                                false,
+                                access.snapshotPricing(caller, route),
+                                true)
+                        .withQuotas(access.snapshotQuotas(caller))
+                        .withBudgets(access.snapshotBudgets(caller));
+                var window = LlmSpendStore.Period.DAY.window(System.currentTimeMillis(), "UTC");
+                var eurBudget = new LlmSpendStore.Budget(1, LlmSpendStore.Currency.EUR, java.math.BigDecimal.TEN);
+                var zero = new LlmSpendStore.Totals(
+                        LlmSpendStore.Currency.EUR,
+                        java.math.BigDecimal.ZERO,
+                        java.math.BigDecimal.ZERO,
+                        java.math.BigDecimal.ZERO);
+                var incompatible = new icu.funkye.clever.persistence.jdbc.JdbcLlmBudgetSnapshot(
+                        Map.of(
+                                team,
+                                new LlmSpendStore.BudgetState(
+                                        eurBudget, window.startsAtMs(), window.resetsAtMs(), zero)),
+                        Map.of(),
+                        Map.of());
+                var rejected = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+                assertThatThrownBy(() -> async.beginRoutedAdmission(
+                                rejected,
+                                token.jti(),
+                                granted,
+                                false,
+                                System.currentTimeMillis(),
+                                1000,
+                                false,
+                                attempt.withBudgets(incompatible),
+                                null))
+                        .isInstanceOf(LlmSpendStore.PriceRequired.class);
+                var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+                long startedMillis = System.currentTimeMillis();
+                assertThat(async.beginRoutedAdmission(
+                                        key, token.jti(), granted, false, startedMillis, 1000, false, attempt, null)
+                                .admitted())
+                        .isTrue();
+                async.finish(
+                        key,
+                        icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.SUCCESS,
+                        new LlmUsageStore.Counts(1, 1, null, 2),
+                        10,
+                        null);
+                assertThatThrownBy(() -> async.beginRoutedAdmission(
+                                new LlmUsageStore.Key(UUID.randomUUID().toString(), 1),
+                                token.jti(),
+                                granted,
+                                false,
+                                startedMillis,
+                                1000,
+                                false,
+                                attempt,
+                                null))
+                        .isInstanceOf(LlmQuotaStore.Exceeded.class);
+            }
+            assertThat(accounts.settings("provider").accounts().getFirst().rateLimitCount())
+                    .isOne();
+            var db = icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotStoreDomain.verify(stores)
+                    .primary();
+            try (var connection = db.getConnection();
+                    var statement = connection.prepareStatement(
+                            "SELECT requests_used,minute_used,day_used FROM clever_llm_quota WHERE team_id=? AND scope_kind='MODEL' AND target_id=?")) {
+                statement.setString(1, team);
+                statement.setString(2, granted.id());
+                try (var row = statement.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getLong(1)).isOne();
+                    assertThat(row.getBigDecimal(2)).isEqualByComparingTo("2");
+                    assertThat(row.getBigDecimal(3)).isEqualByComparingTo("2");
+                }
+            }
+            try (var connection = db.getConnection();
+                    var statement = connection.prepareStatement(
+                            "SELECT requests_used FROM clever_llm_rate_counter WHERE policy_id=? AND bucket_id=?")) {
+                statement.setString(1, ratePolicy.id());
+                statement.setString(2, token.jti());
+                try (var row = statement.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getLong(1)).isOne();
+                }
+            }
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    void warmRequestsUseSnapshotAfterPoolClosesAndRejectStaleGeneration() throws Exception {
+        String url = "jdbc:h2:mem:llm-caller-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        var jwt = new LocalJwtService(Optional.of("test-only-llm-snapshot-caller-key"));
+        var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var calls = new AtomicInteger();
+        var lastPath = new AtomicReference<String>();
+        upstream.createContext("/v1", exchange -> {
+            try (exchange) {
+                lastPath.set(exchange.getRequestURI().getPath());
+                calls.incrementAndGet();
+                exchange.sendResponseHeaders(204, -1);
+            }
+        });
+        upstream.createContext("/v1/chat/completions", exchange -> {
+            try (exchange) {
+                lastPath.set(exchange.getRequestURI().getPath());
+                calls.incrementAndGet();
+                var response =
+                        """
+                        {"id":"chat-1","object":"chat.completion","created":1,"model":"upstream",
+                         "choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],
+                         "usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}
+                        """
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            }
+        });
+        upstream.start();
+        try (var writer = new JdbcStorageBackend(config(url), cipher);
+                var reader = new JdbcStorageBackend(config(url), cipher);
+                var http = HttpClient.newHttpClient()) {
+            var stores = writer.stores();
+            var identities = stores.require(IdentityStore.class);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("owner", null, null, "hash", false, List.of());
+            var team = identities.createTeam("team", "", owner.id(), List.of()).id();
+            var registry = stores.require(LlmRegistry.class);
+            var provider = new LlmRegistry.Provider(
+                    "provider",
+                    team,
+                    "provider",
+                    "http://127.0.0.1:" + upstream.getAddress().getPort() + "/v1",
+                    "openai",
+                    true,
+                    true,
+                    0);
+            registry.createProvider(provider, "secret");
+            registry.createModel(new LlmRegistry.Model("model", team, "chat", "provider", "upstream", true, 0));
+            registry.replaceFallbacks(
+                    team,
+                    "model",
+                    new LlmRegistry.Fallbacks(
+                            0,
+                            List.of(),
+                            LlmRegistry.RoutingStrategy.FAILOVER,
+                            1,
+                            LlmRetryPolicy.DEFAULT,
+                            new LlmHealthPolicy(1, 250)));
+            long now = Instant.now().getEpochSecond();
+            var token = new ApiTokenRecord(
+                    "caller", owner.id(), "caller", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
+            stores.require(LlmCallerStore.class).issue(token, Set.of("model"));
+            var readStores = reader.stores();
+            var auth = new AuthService(
+                    CleverConfig.fromSystem(),
+                    jwt,
+                    readStores.require(ApiTokenStore.class),
+                    readStores.require(IdentityStore.class),
+                    new SessionTokenService(readStores.require(SessionTokenStore.class)));
+            var loader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
+            var current = new AtomicReference<>(loader.load());
+            var access = LlmCallerAccess.fromSystemWithSnapshot(
+                    auth,
+                    readStores.require(LlmCallerStore.class),
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
+                    LlmOidcCallers.disabled(),
+                    readStores.require(LlmRegistry.class),
+                    readStores.require(LlmProviderAccountStore.class),
+                    current::get,
+                    null);
+            var request = new GatewayRequest(
+                    "GET",
+                    "/v1/models",
+                    null,
+                    Map.of("authorization", List.of("Bearer " + jwt.issueApiToken(token))),
+                    new byte[0],
+                    null);
+            reader.close();
+            assertThat(access.discover(request))
+                    .extracting(LlmCallerStore.Alias::name)
+                    .containsExactly("chat");
+            var stale = access.verify(request);
+            var initialRoute = access.candidates(stale, "chat").getFirst();
+            var health = access.healthStore();
+            var permit = health.acquire(initialRoute.health().target(), 1000);
+            health.observe(permit, LlmHealthStore.Outcome.FAILURE);
+            assertThat(access.candidates(stale, "chat").getFirst().health().phase())
+                    .isEqualTo(LlmHealthStore.Phase.COOLDOWN);
+            Thread.sleep(300);
+            var route = access.candidates(stale, "chat").getFirst();
+            assertThat(route.health().phase()).isEqualTo(LlmHealthStore.Phase.RECOVERY_DUE);
+            assertThat(access.<Integer>dispatch(stale, route, (id, model, adapter, endpoint, secret) -> {
+                        assertThat(secret).isEqualTo("secret");
+                        return http.send(
+                                        HttpRequest.newBuilder(endpoint).build(),
+                                        HttpResponse.BodyHandlers.discarding())
+                                .statusCode();
+                    }))
+                    .isEqualTo(204);
+            var durable = (JdbcLlmUsageStore) stores.require(LlmUsageStore.class);
+            try (var prices = new LlmPriceSnapshot(durable);
+                    var queue =
+                            new LlmUsageWriteQueue(icu.funkye.clever.observability.PlatformRuntimeMetrics.disabled());
+                    var transport = new ApacheLlmTransport(2, java.time.Duration.ofSeconds(5));
+                    var adapter = new OpenAiChatAdapter(
+                            transport,
+                            java.time.Duration.ofSeconds(5),
+                            65536,
+                            65536,
+                            icu.funkye.clever.observability.PlatformRuntimeMetrics.disabled(),
+                            new LlmAsyncUsageStore(durable, queue, prices))) {
+                var router = new Router();
+                new OpenAiApi(access, adapter, 65536).register(router);
+                try (var gateway = new NettyHttp1TestServer(router)) {
+                    var response = gateway.post(
+                            "/v1/chat/completions",
+                            jwt.issueApiToken(token),
+                            "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}");
+                    assertThat(response.statusCode())
+                            .as("body=%s upstream_calls=%d path=%s", response.body(), calls.get(), lastPath.get())
+                            .isEqualTo(200);
+                    assertThat(response.body()).contains("ok");
+                }
+            }
+            assertThat(durable.aggregate(team, token.jti(), "model").attempts()).isOne();
+            registry.updateProvider(provider, true, "rotated");
+            current.set(loader.load());
+            assertThatThrownBy(() -> access.dispatch(stale, route, (id, model, adapter, endpoint, secret) -> {
+                        calls.incrementAndGet();
+                        return 0;
+                    }))
+                    .isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+            assertThat(calls).hasValue(2);
+            assertThat(access.<String>invoke(request, "chat", (id, model, adapter, endpoint, secret) -> secret))
+                    .isEqualTo("rotated");
+        } finally {
+            upstream.stop(0);
+        }
+    }
+
+    static CleverConfig config(String url) throws Exception {
+        CleverConfig defaults = CleverConfig.fromSystem();
+        var components = CleverConfig.class.getRecordComponents();
+        Class<?>[] types = new Class<?>[components.length];
+        Object[] values = new Object[components.length];
+        for (int i = 0; i < components.length; i++) {
+            types[i] = components[i].getType();
+            values[i] = switch (components[i].getName()) {
+                case "databaseUrl" -> url;
+                case "databaseDialect" -> "h2";
+                case "databaseUser" -> "sa";
+                case "databasePassword" -> "";
+                default -> components[i].getAccessor().invoke(defaults);
+            };
+        }
+        return CleverConfig.class.getDeclaredConstructor(types).newInstance(values);
+    }
+}

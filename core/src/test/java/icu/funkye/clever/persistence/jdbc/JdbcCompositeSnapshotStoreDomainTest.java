@@ -9,6 +9,10 @@ import icu.funkye.clever.auth.WorkloadStore;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.governance.GatewayGovernanceStore;
 import icu.funkye.clever.grpc.GrpcServiceStore;
+import icu.funkye.clever.llm.LlmCallerStore;
+import icu.funkye.clever.llm.LlmProviderAccountStore;
+import icu.funkye.clever.llm.LlmRegistry;
+import icu.funkye.clever.llm.LlmUsageStore;
 import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.persistence.JdbcStorageBackend;
 import icu.funkye.clever.persistence.StoreRegistry;
@@ -54,6 +58,20 @@ class JdbcCompositeSnapshotStoreDomainTest {
                     .load();
             assertThat(included.resourcesAndPrompts()).isNotNull();
             assertThat(included.resourcesAndPrompts().hasLocalCatalog()).isTrue();
+
+            var llm = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
+            var llmFirst = llm.load();
+            assertThat(llmFirst.sameData(llm.load())).isTrue();
+            for (var type : List.of(
+                    LlmCallerStore.class, LlmRegistry.class, LlmProviderAccountStore.class, LlmUsageStore.class)) {
+                assertThatThrownBy(() -> JdbcLlmCompositeSnapshotLoader.forVerifiedStores(
+                                copy(stores, type, second.stores().require(type))))
+                        .as("different LLM transaction domain for %s", type.getSimpleName())
+                        .isInstanceOf(IllegalStateException.class);
+                assertThatThrownBy(() -> JdbcLlmCompositeSnapshotLoader.forVerifiedStores(copy(stores, type, null)))
+                        .as("missing LLM store %s", type.getSimpleName())
+                        .isInstanceOf(IllegalStateException.class);
+            }
 
             var noLocal = copy(stores, LocalCatalogStore.class, null);
             var withoutLocal = JdbcCompositeSnapshotLoader.forVerifiedResourcePrompts(noLocal, cipher)
@@ -121,6 +139,115 @@ class JdbcCompositeSnapshotStoreDomainTest {
             assertThatThrownBy(() ->
                             JdbcCompositeSnapshotStoreDomain.verify(copy(stores, WorkloadCredentialStore.class, null)))
                     .isInstanceOf(IllegalStateException.class);
+        }
+    }
+
+    @Test
+    void llmSnapshotSurvivesTemporaryOutageAndRejectsRotatedCredentialAfterRefresh() throws Exception {
+        String url = "jdbc:h2:mem:llm-domain-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        var cipher = SecretCipher.fromBase64(
+                Optional.of(java.util.Base64.getEncoder().encodeToString(new byte[32])));
+        try (var backend = new JdbcStorageBackend(config(url), cipher)) {
+            var stores = backend.stores();
+            var identities = stores.require(IdentityStore.class);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("llm-owner", null, null, "hash", false, List.of());
+            var team =
+                    identities.createTeam("llm-team", "", owner.id(), List.of()).id();
+            var registry = stores.require(LlmRegistry.class);
+            var provider = new LlmRegistry.Provider(
+                    "provider", team, "provider", "http://127.0.0.1:1234/v1", "openai", true, true, 0);
+            registry.createProvider(provider, "old-secret");
+            var model = new LlmRegistry.Model("model", team, "chat", "provider", "upstream", true, 0);
+            registry.createModel(model);
+            long now = java.time.Instant.now().getEpochSecond();
+            var token = new icu.funkye.clever.auth.ApiTokenRecord(
+                    "caller",
+                    owner.id(),
+                    "caller",
+                    java.util.Set.of("llm.invoke"),
+                    java.util.Set.of(team),
+                    false,
+                    now,
+                    now + 3600,
+                    null);
+            stores.require(LlmCallerStore.class).issue(token, java.util.Set.of(model.id()));
+            var loader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
+            var offline = new java.util.concurrent.atomic.AtomicBoolean();
+            var failed = new java.util.concurrent.CountDownLatch(1);
+            try (var snapshots = new icu.funkye.clever.snapshot.BoundedSnapshot<>(
+                    () -> {
+                        if (offline.get()) {
+                            failed.countDown();
+                            throw new java.sql.SQLTransientConnectionException("simulated outage");
+                        }
+                        return loader.load();
+                    },
+                    java.time.Duration.ofMillis(50),
+                    java.time.Duration.ofMillis(500),
+                    JdbcLlmCompositeSnapshotLoader.Snapshot::sameData,
+                    java.time.Duration.ofSeconds(5))) {
+                snapshots.start();
+                JdbcLlmCompositeSnapshotLoader.Snapshot initial = null;
+                long end = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(3);
+                while (initial == null && System.nanoTime() < end) {
+                    try {
+                        initial = snapshots.get();
+                    } catch (icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException unavailable) {
+                        Thread.sleep(10);
+                    }
+                }
+                assertThat(initial).isNotNull();
+                var selected = initial.routes().resolve("caller", team, "chat").getFirst();
+                var policy = new icu.funkye.clever.upstream.UpstreamTargetPolicy(java.util.Set.of("127.0.0.1"), false);
+                offline.set(true);
+                assertThat(failed.await(3, java.util.concurrent.TimeUnit.SECONDS))
+                        .isTrue();
+                registry.updateProvider(provider, true, "new-secret");
+                var old = snapshots.get();
+                assertThat(old.<String>dispatch(
+                                "caller",
+                                selected,
+                                null,
+                                owner.id(),
+                                policy,
+                                () -> {},
+                                (actual, adapter, endpoint, secret) -> secret))
+                        .isEqualTo("old-secret");
+                offline.set(false);
+                JdbcLlmCompositeSnapshotLoader.Snapshot refreshed = null;
+                end = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(3);
+                while (System.nanoTime() < end) {
+                    var candidate = snapshots.get();
+                    if (!candidate.sameData(old)) {
+                        refreshed = candidate;
+                        break;
+                    }
+                    Thread.sleep(20);
+                }
+                assertThat(refreshed).isNotNull();
+                var current = refreshed.routes().resolve("caller", team, "chat").getFirst();
+                assertThat(current.providerVersion()).isGreaterThan(selected.providerVersion());
+                assertThat(refreshed.<String>dispatch(
+                                "caller",
+                                current,
+                                null,
+                                owner.id(),
+                                policy,
+                                () -> {},
+                                (actual, adapter, endpoint, secret) -> secret))
+                        .isEqualTo("new-secret");
+                var latest = refreshed;
+                assertThatThrownBy(() -> latest.dispatch(
+                                "caller",
+                                selected,
+                                null,
+                                owner.id(),
+                                policy,
+                                () -> {},
+                                (actual, adapter, endpoint, secret) -> secret))
+                        .isInstanceOf(LlmRegistry.Conflict.class);
+            }
         }
     }
 

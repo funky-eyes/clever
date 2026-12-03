@@ -54,13 +54,24 @@ public final class LlmManagementApi {
     private final LlmRegistry registry;
     private final UpstreamTargetPolicy targets;
     private final AuditTrailService audit;
+    private final LlmCallerAccess callers;
 
     public LlmManagementApi(
             AuthService auth, LlmRegistry registry, UpstreamTargetPolicy targets, AuditTrailService audit) {
+        this(auth, registry, targets, audit, null);
+    }
+
+    public LlmManagementApi(
+            AuthService auth,
+            LlmRegistry registry,
+            UpstreamTargetPolicy targets,
+            AuditTrailService audit,
+            LlmCallerAccess callers) {
         this.auth = auth;
         this.registry = registry;
         this.targets = targets;
         this.audit = audit;
+        this.callers = callers;
     }
 
     public void register(Router router, LlmUsageStore usage) {
@@ -154,10 +165,35 @@ public final class LlmManagementApi {
     static GatewayResponse explain(
             LlmUsageStore usage, String scope, String id, boolean operator, String identityKey, String sessionSubject)
             throws SQLException {
-        var result = JSON.createObjectNode().put("request_id", id).putNull("explanation");
         if (!(operator || identityKey != null || sessionSubject != null))
-            return json(200, result).withNoStore();
+            return json(200, JSON.createObjectNode().put("request_id", id).putNull("explanation"))
+                    .withNoStore();
         var explanation = usage.explanation(scope, id, identityKey, operator ? null : sessionSubject);
+        return renderExplanation(usage, scope, id, operator, explanation, null);
+    }
+
+    static GatewayResponse explainCaller(LlmUsageStore usage, String scope, String id, String identityKey)
+            throws SQLException {
+        if (!(usage instanceof LlmAsyncUsageStore async)) return explain(usage, scope, id, false, identityKey, null);
+        var view = async.callerExplanation(scope, id, identityKey);
+        return renderExplanation(
+                usage,
+                scope,
+                id,
+                false,
+                view == null ? null : view.explanation(),
+                view == null ? java.util.List.of() : view.attempts());
+    }
+
+    private static GatewayResponse renderExplanation(
+            LlmUsageStore usage,
+            String scope,
+            String id,
+            boolean operator,
+            LlmUsageStore.RouteExplanation explanation,
+            java.util.List<LlmUsageStore.Attempt> callerAttempts)
+            throws SQLException {
+        var result = JSON.createObjectNode().put("request_id", id).putNull("explanation");
         if (explanation == null) {
             if (operator) {
                 var attempts = usage.explanationAttempts(scope, id);
@@ -192,7 +228,7 @@ public final class LlmManagementApi {
         }
         boolean streaming = "stream_opened".equals(explanation.reason());
         if (operator || streaming) {
-            var attempts = usage.explanationAttempts(scope, id);
+            var attempts = callerAttempts == null ? usage.explanationAttempts(scope, id) : callerAttempts;
             // Semantic probes use a separately registered embedding alias, but share the request ID.
             var inference = attempts.reversed().stream()
                     .filter(attempt -> !LlmRoutingSignal.Kind.EMBEDDINGS.name().equals(attempt.operation())
@@ -908,7 +944,11 @@ public final class LlmManagementApi {
                 result.set("health_policy", current.healthPolicy().toJson());
                 var entry = registry.model(team(r), id(r)).orElseThrow();
                 var targetHealth = result.putArray("target_health");
-                for (var target : registry.targetHealth(team(r), entry.name(), current.version())) {
+                var local = callers == null ? null : callers.localHealthForManagement();
+                var health = local == null
+                        ? registry.targetHealth(team(r), entry.name(), current.version())
+                        : registry.targetHealth(team(r), entry.name(), current.version(), local);
+                for (var target : health) {
                     var state = targetHealth
                             .addObject()
                             .put("provider_id", target.providerId())

@@ -17,7 +17,7 @@ import time
 from openai import OpenAI
 
 from smoke_llm_files import Provider as FileProvider, denied
-from smoke_llm_openai_sdk import api, gateway
+from smoke_llm_openai_sdk import api, gateway, wait_caller_snapshots
 
 
 def start_provider(stack, provider_class):
@@ -35,6 +35,7 @@ def start_provider(stack, provider_class):
 def job_gateways(jar, engine, provider_class, *, installer=None):
     """Start an authorized HTTP provider and two JVM replicas for each real shared database."""
     settings = {
+        "CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS": "250",
         "CLEVER_JWT_SECRET": secrets.token_urlsafe(48),
         "CLEVER_ENCRYPTION_KEY": base64.b64encode(os.urandom(32)).decode(),
         "CLEVER_BOOTSTRAP_ADMIN_PASSWORD": "A1!" + secrets.token_urlsafe(24),
@@ -139,8 +140,10 @@ def verify(jar, engine):
                     "provider_model": "provider-model"})["id"]
 
             def token(*grants):
-                return manage("POST", "/tokens", {"name": "batch-" + secrets.token_hex(5), "team_id": team,
+                bearer = manage("POST", "/tokens", {"name": "batch-" + secrets.token_hex(5), "team_id": team,
                               "permissions": ["llm.invoke"], "allowed_model_ids": [models[x] for x in grants]})["access_token"]
+                wait_caller_snapshots((first, second), bearer)
+                return bearer
             return root + "providers/" + provider["id"], token
 
         def client(base, token):
@@ -203,6 +206,21 @@ def verify(jar, engine):
         assert job.metadata == {"test": "sdk"} and "private_payload" not in job.model_dump()
         assert job.object == "batch" and job.endpoint == endpoint
         baseline = len(upstream.calls)
+        def await_jobs(client, *, present=(), absent=(), statuses=None):
+            deadline = time.monotonic() + 15
+            baseline = len(upstream.calls)
+            while True:
+                visible = {item.id: item.status for item in client.batches.list(limit=100)}
+                if (set(present) <= visible.keys() and set(absent).isdisjoint(visible)
+                        and all(visible.get(key) == value for key, value in (statuses or {}).items())):
+                    break
+                assert time.monotonic() < deadline, (present, absent, statuses, visible)
+                time.sleep(0.1)
+            assert len(upstream.calls) == baseline
+
+        await_jobs(a, present=(job.id, cancel_me.id))
+        await_jobs(b, present=(job.id, cancel_me.id))
+        assert len(upstream.calls) == baseline
         page = b.batches.list(limit=1)
         assert len(page.data) == 1 and page.has_next_page()
         assert {entry.id for entry in page} == {job.id, cancel_me.id}
@@ -234,6 +252,19 @@ def verify(jar, engine):
         assert (finished.usage.input_tokens, finished.usage.output_tokens, finished.usage.total_tokens) == (7, 3, 10)
         assert finished.usage.input_tokens_details.cached_tokens == 1
         assert finished.output_file_id != native_output and finished.output_file_id.startswith("file-")
+        # The generated output binding is persisted asynchronously before it can be read.
+        def await_files(client, *, present=(), absent=()):
+            baseline = len(upstream.calls)
+            deadline = time.monotonic() + 15
+            while True:
+                visible = {item.id for item in client.files.list(limit=100)}
+                if set(present) <= visible and set(absent).isdisjoint(visible):
+                    break
+                assert time.monotonic() < deadline, (present, absent, visible)
+                time.sleep(0.1)
+            assert len(upstream.calls) == baseline
+
+        await_files(b, present=(finished.output_file_id,))
         assert a.batches.retrieve(job.id).output_file_id == finished.output_file_id
         assert a.batches.retrieve(job.id).usage.total_tokens == 10
         assert b.files.content(finished.output_file_id).read() == raw_output
@@ -247,6 +278,7 @@ def verify(jar, engine):
 
         # Providers may omit a previously published partial output until the final observation.
         partial_job = create(a, good.id)
+        await_jobs(b, present=(partial_job.id,))
         partial = upstream.jobs[next(reversed(upstream.jobs))]
         partial_id = "file-provider-partial-" + secrets.token_hex(12)
         metadata_call = ("GET", "/v1/files/" + partial_id)
@@ -254,6 +286,7 @@ def verify(jar, engine):
         partial.update(status="in_progress", output_file_id=partial_id)
         partial_public = b.batches.retrieve(partial_job.id).output_file_id
         assert partial_public != partial_id and upstream.calls.count(metadata_call) == 1
+        await_files(a, present=(partial_public,))
         assert a.files.delete(partial_public).deleted and partial_id not in upstream.files
         partial.pop("output_file_id")
         assert b.batches.retrieve(partial_job.id).output_file_id is None
@@ -261,12 +294,15 @@ def verify(jar, engine):
                        request_counts=dict(total=1, completed=1, failed=0), usage=upstream.jobs[native]["usage"])
         final = a.batches.retrieve(partial_job.id)
         assert final.status == "completed" and final.output_file_id == partial_public and final.usage.total_tokens == 10
+        await_jobs(b, statuses={partial_job.id: "completed"})
+        await_files(b, absent=(partial_public,))
         baseline = len(upstream.calls)
         assert b.batches.retrieve(partial_job.id).usage.total_tokens == 10
         denied(lambda: b.files.content(partial_public), 404)
         assert upstream.calls.count(metadata_call) == 1 and len(upstream.calls) == baseline
 
         expired_file_job = create(b, good.id)
+        await_jobs(a, present=(expired_file_job.id,))
         missing = "file-provider-expired-" + secrets.token_hex(12)
         upstream.jobs[next(reversed(upstream.jobs))].update(
             status="completed", completed_at=int(time.time()), error_file_id=missing,
@@ -274,10 +310,12 @@ def verify(jar, engine):
         expired_file = a.batches.retrieve(expired_file_job.id)
         assert expired_file.status == "completed" and expired_file.error_file_id is None
         assert expired_file.usage.total_tokens == 10 and upstream.calls.count(("GET", "/v1/files/" + missing)) == 1
+        await_jobs(b, statuses={expired_file_job.id: "completed"})
         baseline = len(upstream.calls)
         assert b.batches.retrieve(expired_file_job.id).error_file_id is None and len(upstream.calls) == baseline
 
         failed_job = create(a, good.id)
+        await_jobs(b, present=(failed_job.id,))
         failed_native = next(reversed(upstream.jobs))
         upstream.jobs[failed_native].update(status="failed", failed_at=int(time.time()), errors={
             "object": "list", "data": [{"code": "bad", "message": "private provider internals"}]})
@@ -288,6 +326,7 @@ def verify(jar, engine):
         new_key = secrets.token_urlsafe(30)
         manage("PUT", path, {"version": 0, "secret": new_key}, 200)
         upstream.key = new_key
+        await_jobs(b, absent=(job.id, cancel_me.id, partial_job.id, expired_file_job.id, failed_job.id, live.id))
         for operation in (b.batches.retrieve, b.batches.cancel):
             denied(lambda: operation(live.id), 403, 404, 409)
         assert list(b.batches.list(limit=1)) == [] and len(upstream.calls) == baseline

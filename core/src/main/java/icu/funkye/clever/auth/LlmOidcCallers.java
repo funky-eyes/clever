@@ -97,9 +97,23 @@ public final class LlmOidcCallers {
     }
 
     public AuthService.ApiCaller verify(GatewayRequest request, AuthService auth) throws AuthenticationException {
-        if (issuers.isEmpty()) return auth.verifyApiCaller(request);
+        return verify(request, auth, null);
+    }
+
+    public AuthService.ApiCaller verify(
+            GatewayRequest request,
+            AuthService auth,
+            java.util.function.Supplier<DataPlaneAuthenticationSnapshot> snapshots)
+            throws AuthenticationException {
+        if (issuers.isEmpty()) {
+            return snapshots == null ? auth.verifyApiCaller(request) : auth.verifyApiCallerSnapshot(request, snapshots);
+        }
         String token = AuthService.requireSingleApiCallerBearer(request);
-        if (AuthService.isLocalJwtAlgorithm(token)) return auth.verifyApiCallerBearer(token);
+        if (AuthService.isLocalJwtAlgorithm(token)) {
+            return snapshots == null
+                    ? auth.verifyApiCallerBearer(token)
+                    : auth.verifyApiCallerSnapshot(request, snapshots);
+        }
         Issuer issuer = issuers.get(OidcAuthenticator.inferenceIssuerHint(token));
         if (issuer == null) throw new AuthenticationException("OIDC issuer is not approved for inference");
         var jwt = issuer.verifier().verifyInference(token);
@@ -108,12 +122,12 @@ public final class LlmOidcCallers {
         if (binding != null) {
             if (!binding.enabled()) throw new AuthenticationException("OIDC inference caller is not enabled");
             return auth.oidcBoundLlmCaller(
-                    binding.target().callerId(), binding.target().teamId(), verified);
+                    binding.target().callerId(), binding.target().teamId(), verified, snapshots);
         }
         for (ClaimMapping mapping : issuer.mappings()) {
             if (mapping.matches(jwt.claims())) {
                 return auth.oidcBoundLlmCaller(
-                        mapping.target().callerId(), mapping.target().teamId(), verified);
+                        mapping.target().callerId(), mapping.target().teamId(), verified, snapshots);
             }
         }
         throw new AuthenticationException("OIDC inference caller is not enabled");

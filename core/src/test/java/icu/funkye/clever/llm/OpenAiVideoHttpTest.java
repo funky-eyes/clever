@@ -530,10 +530,10 @@ class OpenAiVideoHttpTest {
         return UUID.randomUUID().toString();
     }
 
-    private static final class NativeProvider implements AutoCloseable {
+    static final class NativeProvider implements AutoCloseable {
         private final boolean wan;
         private final HttpServer server;
-        private final AtomicInteger calls = new AtomicInteger();
+        final AtomicInteger calls = new AtomicInteger();
         private final AtomicInteger submissions = new AtomicInteger();
         private final AtomicReference<JsonNode> submission = new AtomicReference<>();
         private final AtomicReference<String> pollId = new AtomicReference<>(NATIVE_ID);
@@ -541,7 +541,7 @@ class OpenAiVideoHttpTest {
         private final java.util.concurrent.atomic.AtomicBoolean completed =
                 new java.util.concurrent.atomic.AtomicBoolean();
 
-        private NativeProvider(String wire, String assetUrl) throws IOException {
+        NativeProvider(String wire, String assetUrl) throws IOException {
             wan = WanVideoWire.ADAPTER.equals(wire);
             resultUrl = new AtomicReference<>(assetUrl);
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -594,11 +594,11 @@ class OpenAiVideoHttpTest {
             }
         }
 
-        private String base() {
+        String base() {
             return "http://127.0.0.1:" + server.getAddress().getPort() + (wan ? "/compatible-mode/v1/" : "/api/v3/");
         }
 
-        private String model() {
+        String model() {
             return wan ? "wan2.6-t2v" : "doubao-seedance-2-0-260128";
         }
 
@@ -700,7 +700,7 @@ class OpenAiVideoHttpTest {
         }
     }
 
-    private static final class Provider implements AutoCloseable {
+    static final class Provider implements AutoCloseable {
         private final HttpServer server;
         final AtomicInteger calls = new AtomicInteger();
         final AtomicInteger statusCode = new AtomicInteger(200);

@@ -37,6 +37,14 @@ public final class JdbcLlmProviderAccountStore implements LlmProviderAccountStor
         this.cipher = cipher;
     }
 
+    boolean usesDataSource(DataSource candidate) {
+        return db == candidate;
+    }
+
+    boolean usesCipher(SecretCipher candidate) {
+        return cipher == candidate;
+    }
+
     @Override
     public Plan plan(LlmRegistry.Route route) throws SQLException {
         if (!LlmProviderAccountStore.supports(route.adapter())) return new Plan(false, List.of());
@@ -335,6 +343,106 @@ public final class JdbcLlmProviderAccountStore implements LlmProviderAccountStor
                 ls.cooldown_until_ms,ls.last_rate_limit_at_ms,ls.rate_limit_count,ls.last_reason,%s,p.primary_account_tags,a.tags
                 """
                 .formatted(JdbcLlmQuotaStore.clockMillis(c));
+    }
+
+    static final class AccountState {
+        private final Snapshot snapshot;
+        private final SecretCipher cipher;
+        private final long capturedNanos;
+
+        private AccountState(Snapshot snapshot, SecretCipher cipher) {
+            this.snapshot = snapshot;
+            this.cipher = cipher;
+            this.capturedNanos = System.nanoTime();
+        }
+
+        LlmProviderAccountStore.Plan plan(LlmRegistry.Route route) {
+            var current = current();
+            if (!matches(current, route)) throw new LlmProviderAccountStore.Unavailable();
+            boolean pooled = current.pooled();
+            var primary = new Selection(
+                    current.id(),
+                    current.version(),
+                    true,
+                    pooled ? remaining(current.primaryLimit(), current.now()) : 0);
+            return pooled
+                    ? new Plan(
+                            true,
+                            List.of(
+                                    primary,
+                                    new Selection(
+                                            current.secondary().id(),
+                                            current.secondary().version(),
+                                            false,
+                                            remaining(current.secondaryLimit(), current.now()))))
+                    : new Plan(false, List.of(primary));
+        }
+
+        VerifiedCredential credential(LlmRegistry.Route route, Selection selection) {
+            var current = current();
+            String secret = checkedSecret(current, route, selection, cipher);
+            var tags = selection.primary()
+                    ? current.primaryTags()
+                    : current.secondary().tags();
+            return new VerifiedCredential(secret, tags);
+        }
+
+        private Snapshot current() {
+            long elapsed =
+                    Math.max(0, java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - capturedNanos));
+            return new Snapshot(
+                    snapshot.id(),
+                    snapshot.team(),
+                    snapshot.version(),
+                    snapshot.adapter(),
+                    snapshot.baseUrl(),
+                    snapshot.enabled(),
+                    snapshot.primarySecret(),
+                    snapshot.secondary(),
+                    snapshot.primaryLimit(),
+                    snapshot.secondaryLimit(),
+                    Math.addExact(snapshot.now(), elapsed),
+                    snapshot.primaryTags());
+        }
+
+        boolean sameData(AccountState other) {
+            if (other == null) return false;
+            var a = snapshot;
+            var b = other.snapshot;
+            return a.id().equals(b.id())
+                    && a.team().equals(b.team())
+                    && a.version() == b.version()
+                    && a.adapter().equals(b.adapter())
+                    && a.baseUrl().equals(b.baseUrl())
+                    && a.enabled() == b.enabled()
+                    && Objects.equals(a.primarySecret(), b.primarySecret())
+                    && Objects.equals(a.secondary(), b.secondary())
+                    && Objects.equals(a.primaryLimit(), b.primaryLimit())
+                    && Objects.equals(a.secondaryLimit(), b.secondaryLimit())
+                    && a.primaryTags().equals(b.primaryTags());
+        }
+
+        boolean sameCredential(AccountState other) {
+            if (other == null) return false;
+            var a = snapshot;
+            var b = other.snapshot;
+            return a.id().equals(b.id())
+                    && a.team().equals(b.team())
+                    && a.version() == b.version()
+                    && a.adapter().equals(b.adapter())
+                    && a.baseUrl().equals(b.baseUrl())
+                    && a.enabled() == b.enabled()
+                    && Objects.equals(a.primarySecret(), b.primarySecret())
+                    && Objects.equals(a.secondary(), b.secondary());
+        }
+    }
+
+    static AccountState capture(Connection connection, LlmRegistry.Route route, SecretCipher cipher)
+            throws SQLException {
+        if (!LlmProviderAccountStore.supports(route.adapter())) return null;
+        var current = snapshot(connection, route.providerId());
+        if (!matches(current, route)) throw new LlmProviderAccountStore.Unavailable();
+        return current.platform() ? new AccountState(current, cipher) : null;
     }
 
     private static Snapshot snapshot(Connection c, String id) throws SQLException {

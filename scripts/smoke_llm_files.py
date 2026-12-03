@@ -18,7 +18,7 @@ import time
 import httpx
 from openai import APIStatusError, OpenAI
 
-from smoke_llm_openai_sdk import api, gateway
+from smoke_llm_openai_sdk import api, gateway, wait_caller_snapshots
 
 
 REQUEST_LIMIT = 256 * 1024
@@ -143,6 +143,7 @@ def denied(action, *statuses):
 
 def verify(jar, engine):
     settings = {
+        "CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS": "250",
         "CLEVER_JWT_SECRET": secrets.token_urlsafe(48),
         "CLEVER_ENCRYPTION_KEY": base64.b64encode(os.urandom(32)).decode(),
         "CLEVER_BOOTSTRAP_ADMIN_PASSWORD": "A1!" + secrets.token_urlsafe(24),
@@ -193,8 +194,10 @@ def verify(jar, engine):
             })["id"] for name in ("input", "private")]
 
             def token(grants):
-                return manage("POST", "/tokens", {"name": "files-" + secrets.token_hex(5), "team_id": team,
+                bearer = manage("POST", "/tokens", {"name": "files-" + secrets.token_hex(5), "team_id": team,
                               "permissions": ["llm.invoke"], "allowed_model_ids": grants})["access_token"]
+                wait_caller_snapshots((first, second), bearer)
+                return bearer
 
             return root + "providers/" + provider["id"], token(models), token(models[1:])
 
@@ -214,12 +217,24 @@ def verify(jar, engine):
                 headers["X-Clever-Model"] = alias
             return resource.create(file=(name, data, "application/octet-stream"), purpose=purpose, extra_headers=headers)
 
+        def await_list(resource, *, present=(), absent=()):
+            deadline = time.monotonic() + 15
+            while True:
+                observed = {item.id for item in resource.list(limit=100)}
+                if set(present) <= observed and set(absent).isdisjoint(observed):
+                    return
+                assert time.monotonic() < deadline, (present, absent, observed)
+                time.sleep(0.1)
+
         one = upload(a, "first.jsonl")
         two = upload(b, "second.jsonl")
         hidden = upload(other_alias, "private.jsonl", alias=None, purpose="fine-tune")
         assert len({one.id, two.id, hidden.id}) == 3
         assert one.id not in upstream.files and len(upstream.files) == 3
         assert one.object == "file" and one.filename == "first.jsonl" and one.bytes == len(payload)
+        # Resource writes are queued; wait until each replica observes the bindings.
+        await_list(a, present=(one.id, two.id, hidden.id))
+        await_list(b, present=(one.id, two.id, hidden.id))
         assert b.retrieve(one.id).id == one.id
         with b.with_streaming_response.content(one.id) as response:
             assert "x-provider-private" not in response.headers
@@ -270,17 +285,22 @@ def verify(jar, engine):
         deleted = a.delete(one.id)
         assert deleted.deleted and deleted.id == one.id and deleted.object == "file"
         before = len(upstream.calls)
+        await_list(b, absent=(one.id,))
+        assert len(upstream.calls) == before
         denied(lambda: b.retrieve(one.id), 404)
         assert len(upstream.calls) == before
 
         new_key = secrets.token_urlsafe(30)
         manage("PUT", path, {"version": 0, "secret": new_key}, 200)
         upstream.key = new_key
+        await_list(b, absent=(two.id, hidden.id))
+        assert len(upstream.calls) == before, "List dispatched while waiting for provider rotation"
         for operation in (b.retrieve, b.content, b.delete):
             denied(lambda: operation(two.id), 403, 404, 409)
         assert list(b.list(limit=1)) == [], "Stale provider metadata remained visible after rotation"
         assert len(upstream.calls) == before, "Stale upstream file handle dispatched after provider rotation"
         fresh = upload(b, "new.jsonl")
+        await_list(a, present=(fresh.id,))
         assert a.retrieve(fresh.id).filename == "new.jsonl" and a.delete(fresh.id).deleted
         print(f"PASS {engine}: SDK upload/list/get/content/delete; pagination, tenant and alias isolation, "
               "stream cancellation/size bounds, provider rotation", flush=True)

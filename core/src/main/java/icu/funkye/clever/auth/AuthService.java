@@ -323,6 +323,24 @@ public final class AuthService {
                 () -> requireActiveApiToken(claims));
     }
 
+    /** Authenticate each use against the latest bounded data-plane generation. */
+    public ApiCaller verifyApiCallerSnapshot(
+            GatewayRequest request, java.util.function.Supplier<DataPlaneAuthenticationSnapshot> snapshots)
+            throws AuthenticationException {
+        String raw = requireSingleApiCallerBearer(request);
+        var claims = jwt.verify(raw);
+        if (!"api".equals(claims.tokenUse()) || !claims.teamsClaimPresent()) {
+            throw new AuthenticationException("An API token is required");
+        }
+        var caller = new ApiCaller(claims.jti(), claims.teams(), "local:" + claims.jti(), claims.subject(), () -> {
+            long now = Instant.now().getEpochSecond();
+            jwt.requireCurrentLifetime(claims, now);
+            return snapshots.get().apiToken(claims, now, bootstrapToken.isPresent());
+        });
+        caller.current();
+        return caller;
+    }
+
     static String requireSingleApiCallerBearer(GatewayRequest request) throws AuthenticationException {
         var values = request.headerValues("authorization");
         if (values.size() != 1
@@ -333,6 +351,14 @@ public final class AuthService {
     }
 
     ApiCaller oidcBoundLlmCaller(String callerId, String teamId, OidcAuthenticator.VerifiedIdentity verified) {
+        return oidcBoundLlmCaller(callerId, teamId, verified, null);
+    }
+
+    ApiCaller oidcBoundLlmCaller(
+            String callerId,
+            String teamId,
+            OidcAuthenticator.VerifiedIdentity verified,
+            java.util.function.Supplier<DataPlaneAuthenticationSnapshot> snapshots) {
         var teams = Set.of(teamId);
         var identity = verified.identity();
         var utf8 = StandardCharsets.UTF_8.newEncoder();
@@ -346,12 +372,19 @@ public final class AuthService {
         return new ApiCaller(callerId, teams, cacheIdentity, null, () -> {
             long now = Instant.now().getEpochSecond();
             if (oidcExpiresAt <= now) throw new AuthenticationException("OIDC JWT expired");
-            ApiTokenRecord record = findApiToken(callerId);
-            ApiTokenValidation.requireActive(record, Instant.now().getEpochSecond());
-            if (!teams.equals(record.teams())) {
-                throw new AuthenticationException("OIDC caller team does not match the authoritative catalog");
+            ApiTokenRecord record;
+            if (snapshots == null) {
+                record = findApiToken(callerId);
+                ApiTokenValidation.requireActive(record, Instant.now().getEpochSecond());
+                if (!teams.equals(record.teams())) {
+                    throw new AuthenticationException("OIDC caller team does not match the authoritative catalog");
+                }
+                requireCurrentApiTokenDelegation(record);
+            } else {
+                record = snapshots
+                        .get()
+                        .inferenceCaller(callerId, teamId, Instant.now().getEpochSecond(), bootstrapToken.isPresent());
             }
-            requireCurrentApiTokenDelegation(record);
             if (oidcExpiresAt <= Instant.now().getEpochSecond()) {
                 throw new AuthenticationException("OIDC JWT expired");
             }

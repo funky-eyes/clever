@@ -20,7 +20,7 @@ public final class ApiTokenValidation {
         }
     }
 
-    static void requireActive(ApiTokenRecord record, long now) throws AuthenticationException {
+    public static void requireActive(ApiTokenRecord record, long now) throws AuthenticationException {
         if (record.revoked() || record.expiresAt() <= now)
             throw new AuthenticationException("API token revoked or expired");
         if (record.suspended()) throw new AuthenticationException("API token suspended");

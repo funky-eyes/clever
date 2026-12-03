@@ -232,6 +232,19 @@ try {
     await tab('Model aliases');
     await modelRow.getByRole('button', { name: 'Routing policy' }).click();
     await dialog.getByRole('button', { name: 'OK', exact: true }).and(page.locator('button:enabled')).waitFor();
+    const healthDeadline = Date.now() + 10000;
+    while (true) {
+      try {
+        await dialog.getByText('Primary · Healthy', { exact: true }).waitFor({ timeout: 1000 });
+        break;
+      } catch (error) {
+        if (error.name !== 'TimeoutError' || Date.now() >= healthDeadline) throw error;
+        await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+        await dialog.waitFor({ state: 'hidden' });
+        await modelRow.getByRole('button', { name: 'Routing policy' }).click();
+        await dialog.getByRole('button', { name: 'OK', exact: true }).and(page.locator('button:enabled')).waitFor();
+      }
+    }
     await dialog.getByText('Lowest load', { exact: true }).waitFor();
     assert.equal(await dialog.getByRole('spinbutton', { name: /Primary target weight/ }).inputValue(), '2');
     assert.equal(await maxFallbacks.inputValue(), '1');
@@ -242,7 +255,6 @@ try {
     assert.equal(await healthSwitch.getAttribute('aria-checked'), 'true');
     assert.equal(await threshold.inputValue(), '2');
     assert.equal(await cooldown.inputValue(), '1200');
-    await dialog.getByText('Primary · Healthy', { exact: true }).waitFor();
     await dialog.getByText('Standby · Healthy', { exact: true }).waitFor();
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await dialog.waitFor({ state: 'hidden' });

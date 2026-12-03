@@ -16,7 +16,7 @@ from zlib import compress, crc32
 import httpx
 from openai import APIStatusError, OpenAI
 
-from smoke_llm_openai_sdk import api, expect_error, gateway
+from smoke_llm_openai_sdk import api, expect_error, gateway, wait_caller_snapshots
 
 
 PATH = "/v1/images/edits"
@@ -147,12 +147,14 @@ def run(jar):
         worker.start()
         try:
             settings = {
+        "CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS": "250",
                 "CLEVER_MAX_REQUEST_BYTES": "2097152",
                 "CLEVER_UPSTREAM_REQUEST_TIMEOUT_MS": "5000",
                 "CLEVER_UPSTREAM_MAX_RESPONSE_BYTES": "16384",
             }
             with gateway(jar, Path(tmp), settings) as (base, session, _):
                 root, token = setup(base, session, f"http://127.0.0.1:{server.server_port}")
+                wait_caller_snapshots((base,), token, ("editor", "generator"))
                 captured = []
 
                 def capture(request):

@@ -33,6 +33,42 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
         this.spend = new JdbcLlmSpendStore(db);
     }
 
+    public record PriceKey(String provider, String modelKey) {}
+
+    boolean usesDataSource(DataSource candidate) {
+        return db == candidate;
+    }
+
+    public Map<PriceKey, LlmSpendStore.Pricing> loadPrices() throws SQLException {
+        try (var c = db.getConnection()) {
+            return loadPrices(c);
+        }
+    }
+
+    static Map<PriceKey, LlmSpendStore.Pricing> loadPrices(Connection c) throws SQLException {
+        var prices = new java.util.HashMap<PriceKey, LlmSpendStore.Pricing>();
+        try (var statement = c.prepareStatement(
+                        """
+                        SELECT provider_id,model_key,version,currency,input_rate,cached_rate,output_rate,hold_amount,audio_rate
+                        FROM clever_llm_price WHERE currency IS NOT NULL
+                        """);
+                var rows = statement.executeQuery()) {
+            while (rows.next()) {
+                var price = new LlmSpendStore.Price(
+                        LlmSpendStore.Currency.valueOf(rows.getString(4)),
+                        rows.getBigDecimal(5),
+                        rows.getBigDecimal(6),
+                        rows.getBigDecimal(7),
+                        rows.getBigDecimal(8),
+                        rows.getBigDecimal(9));
+                prices.put(
+                        new PriceKey(rows.getString(1), rows.getString(2)),
+                        new LlmSpendStore.Pricing(rows.getLong(3), price));
+            }
+        }
+        return Map.copyOf(prices);
+    }
+
     @Override
     public LlmSpendStore spend() {
         return spend;
@@ -281,6 +317,141 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                         accountId);
             }
             throw e;
+        }
+    }
+
+    /**
+     * Records a previously dispatched attempt without running admission against current quotas.
+     * Retries are idempotent even when the prior commit result was lost.
+     */
+    public void recordDeferred(
+            Key key,
+            String credential,
+            LlmRegistry.Model model,
+            boolean streaming,
+            long started,
+            long leaseMillis,
+            boolean countOnly,
+            LlmRoutingSignal.Attempt attempt,
+            String accountId,
+            LlmSpendStore.Pricing pricing)
+            throws SQLException {
+        recordDeferred(
+                key,
+                credential,
+                model,
+                streaming,
+                started,
+                leaseMillis,
+                countOnly,
+                attempt,
+                accountId,
+                pricing,
+                java.util.List.of());
+    }
+
+    public void recordDeferred(
+            Key key,
+            String credential,
+            LlmRegistry.Model model,
+            boolean streaming,
+            long started,
+            long leaseMillis,
+            boolean countOnly,
+            LlmRoutingSignal.Attempt attempt,
+            String accountId,
+            LlmSpendStore.Pricing pricing,
+            java.util.List<LlmQuotaStore.Scope> quotaScopes)
+            throws SQLException {
+        recordDeferred(
+                key,
+                credential,
+                model,
+                streaming,
+                started,
+                leaseMillis,
+                countOnly,
+                attempt,
+                accountId,
+                pricing,
+                quotaScopes,
+                java.util.List.of());
+    }
+
+    public void recordDeferred(
+            Key key,
+            String credential,
+            LlmRegistry.Model model,
+            boolean streaming,
+            long started,
+            long leaseMillis,
+            boolean countOnly,
+            LlmRoutingSignal.Attempt attempt,
+            String accountId,
+            LlmSpendStore.Pricing pricing,
+            java.util.List<LlmQuotaStore.Scope> quotaScopes,
+            java.util.List<JdbcLlmQuotaSnapshot.DeferredRate> rates)
+            throws SQLException {
+        try (var c = db.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                if (exists(c, key)) {
+                    c.commit();
+                    return;
+                }
+                if (!LlmRegistry.PLATFORM.equals(model.teamId())) {
+                    JdbcLlmRegistry.ensureTeamScope(c, model.teamId());
+                }
+                long now = quotaScopes.isEmpty() && rates.isEmpty() ? 0 : JdbcLlmQuotaStore.now(c);
+                boolean metered = !countOnly && (attempt == null || attempt.kind() != LlmRoutingSignal.Kind.FUN_ASR);
+                Long callerLease = null, modelLease = null, targetLease = null;
+                for (var scope : LlmQuotaStore.Scope.values()) {
+                    if (!quotaScopes.contains(scope)) continue;
+                    String id =
+                            switch (scope) {
+                                case CALLER -> credential;
+                                case MODEL -> model.id();
+                                case TARGET -> model.providerId();
+                            };
+                    if (!JdbcLlmQuotaStore.reserveDeferred(c, model.teamId(), scope, id, started, now, metered))
+                        continue;
+                    long expires = Math.addExact(started, leaseMillis);
+                    switch (scope) {
+                        case CALLER -> callerLease = expires;
+                        case MODEL -> modelLease = expires;
+                        case TARGET -> targetLease = expires;
+                    }
+                }
+                for (var rate : rates) JdbcLlmQuotaPolicies.reserveDeferred(c, rate, now);
+                insert(
+                        c,
+                        key,
+                        credential,
+                        model,
+                        streaming,
+                        started,
+                        callerLease,
+                        modelLease,
+                        targetLease,
+                        false,
+                        false,
+                        attempt,
+                        accountId);
+                recordTags(c, key, "clever_llm_usage_provider_tag", model.selectedProviderTags());
+                recordTags(c, key, "clever_llm_usage_account_tag", model.selectedAccountTags());
+                if (!countOnly
+                        && pricing != null
+                        && pricing.price() != null
+                        && (attempt == null || attempt.kind() != LlmRoutingSignal.Kind.PASSTHROUGH)) {
+                    JdbcLlmSpendStore.recordDeferredQuote(c, key, model, started, leaseMillis, pricing);
+                }
+                c.commit();
+            } catch (SQLException | RuntimeException failure) {
+                c.rollback();
+                throw failure;
+            }
+        } catch (SQLException failure) {
+            if (!JdbcLlmQuotaStore.duplicate(failure)) throw failure;
         }
     }
 
@@ -655,23 +826,52 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                 if (!r.next()
                         || identityKey != null && !identityKey.equals(r.getString(6))
                         || sessionSubject != null && !sessionSubject.equals(r.getString(7))) return null;
-                var metadata = JSON.readTree(r.getString(5));
-                var skips = new ArrayList<RouteSkip>();
-                for (var skip : metadata.path("skips")) {
-                    skips.add(new RouteSkip(
-                            skip.path("provider_id").textValue(),
-                            skip.path("reason").textValue()));
-                }
-                var failures = new ArrayList<RouteAttemptFailure>();
-                for (var failure : metadata.path("attempt_failures")) {
-                    failures.add(new RouteAttemptFailure(
-                            failure.path("attempt").intValue(),
-                            failure.path("reason").textValue()));
-                }
-                return new RouteExplanation(
-                        r.getString(1), r.getString(2), r.getInt(3), r.getString(4), skips, failures);
+                return readExplanation(r);
             }
         }
+    }
+
+    /** Background-only lookup with the database's remaining retention duration. */
+    public record OwnedExplanation(RouteExplanation value, long remainingMillis) {}
+
+    public OwnedExplanation ownedExplanation(String scope, String requestId, String identityKey) throws SQLException {
+        if (identityKey == null) return null;
+        try (var c = db.getConnection();
+                var s = c.prepareStatement(
+                        """
+                        SELECT e.alias_name,e.route_strategy,e.response_status,e.response_reason,e.decisions_json,
+                          e.identity_key,e.recorded_ms,%s
+                        FROM clever_llm_route_explanation e
+                        WHERE e.request_id=? AND e.team_id=? AND e.recorded_ms >= (%s)-%d
+                        """
+                                .formatted(
+                                        JdbcLlmQuotaStore.clockMillis(c),
+                                        JdbcLlmQuotaStore.clockMillis(c),
+                                        DIAGNOSTICS_WINDOW_MILLIS))) {
+            s.setString(1, requestId);
+            s.setString(2, scope);
+            try (var r = s.executeQuery()) {
+                if (!r.next() || !identityKey.equals(r.getString(6))) return null;
+                long remaining = Math.clamp(
+                        DIAGNOSTICS_WINDOW_MILLIS - (r.getLong(8) - r.getLong(7)), 0, DIAGNOSTICS_WINDOW_MILLIS);
+                return new OwnedExplanation(readExplanation(r), remaining);
+            }
+        }
+    }
+
+    private static RouteExplanation readExplanation(java.sql.ResultSet r) throws SQLException {
+        var metadata = JSON.readTree(r.getString(5));
+        var skips = new ArrayList<RouteSkip>();
+        for (var skip : metadata.path("skips")) {
+            skips.add(new RouteSkip(
+                    skip.path("provider_id").textValue(), skip.path("reason").textValue()));
+        }
+        var failures = new ArrayList<RouteAttemptFailure>();
+        for (var failure : metadata.path("attempt_failures")) {
+            failures.add(new RouteAttemptFailure(
+                    failure.path("attempt").intValue(), failure.path("reason").textValue()));
+        }
+        return new RouteExplanation(r.getString(1), r.getString(2), r.getInt(3), r.getString(4), skips, failures);
     }
 
     @Override

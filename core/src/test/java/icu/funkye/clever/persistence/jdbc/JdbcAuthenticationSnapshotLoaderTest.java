@@ -120,6 +120,15 @@ class JdbcAuthenticationSnapshotLoaderTest {
         assertThat(first.authenticate(session, 101, false).hasPermission("tools.create", "t2"))
                 .isFalse();
         assertThat(first.authenticate(api, 101, false).teams()).containsExactly("t1");
+        assertThat(first.apiToken(api, 101, false))
+                .isEqualTo(apiStore.find("a1").orElseThrow());
+        assertThat(first.inferenceCaller("a1", "t1", 101, false))
+                .isEqualTo(apiStore.find("a1").orElseThrow());
+        assertThatThrownBy(() -> first.inferenceCaller("missing", "t1", 101, false))
+                .isInstanceOf(AuthenticationException.class);
+        assertThatThrownBy(() -> first.inferenceCaller("a1", "t2", 101, false))
+                .isInstanceOf(AuthenticationException.class);
+        assertThatThrownBy(() -> first.apiToken(session, 101, false)).isInstanceOf(AuthenticationException.class);
         var forged =
                 new TokenClaims(user.id(), "a1", "api", Set.of("tools.create"), Set.of("t2"), true, false, 100, 1000);
         assertThatThrownBy(() -> first.authenticate(forged, 101, false)).isInstanceOf(AuthenticationException.class);
@@ -160,6 +169,9 @@ class JdbcAuthenticationSnapshotLoaderTest {
         var revoked = loader.load();
         assertThatThrownBy(() -> revoked.authenticate(session, 103, false)).isInstanceOf(AuthenticationException.class);
         assertThatThrownBy(() -> revoked.authenticate(api, 103, false)).isInstanceOf(AuthenticationException.class);
+        assertThatThrownBy(() -> revoked.apiToken(api, 103, false)).isInstanceOf(AuthenticationException.class);
+        assertThatThrownBy(() -> revoked.inferenceCaller("a1", "t1", 103, false))
+                .isInstanceOf(AuthenticationException.class);
         assertThatThrownBy(() -> first.authenticate(session, 1000, false)).isInstanceOf(AuthenticationException.class);
         assertThat(sessions.createForUserVersion(new SessionTokenRecord("s2", user.id(), 100, 1000, 0), user.version()))
                 .isTrue();

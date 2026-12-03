@@ -45,6 +45,11 @@ public final class LlmModelNetworks {
         return configured.isEmpty() ? null : OpenAiChatJson.JSON.writeValueAsString(configured);
     }
 
+    /** Return the alias and catalog restrictions without a selected target restriction. */
+    public LlmModelNetworks withoutTarget() {
+        return target.isEmpty() ? this : new LlmModelNetworks(configured, inherited, List.of());
+    }
+
     public List<String> configured() {
         return configured;
     }

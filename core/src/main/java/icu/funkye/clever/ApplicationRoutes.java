@@ -41,6 +41,7 @@ import icu.funkye.clever.grpc.GrpcMcpToolProvider;
 import icu.funkye.clever.grpc.GrpcReflectionClient;
 import icu.funkye.clever.grpc.GrpcReflectionService;
 import icu.funkye.clever.grpc.GrpcServiceStore;
+import icu.funkye.clever.llm.LlmAsyncUsageStore;
 import icu.funkye.clever.llm.LlmBackgroundHealth;
 import icu.funkye.clever.llm.LlmBudgetNotifier;
 import icu.funkye.clever.llm.LlmCallerAccess;
@@ -52,6 +53,7 @@ import icu.funkye.clever.llm.LlmFileStore;
 import icu.funkye.clever.llm.LlmJdbcChatCache;
 import icu.funkye.clever.llm.LlmJobStore;
 import icu.funkye.clever.llm.LlmManagementApi;
+import icu.funkye.clever.llm.LlmPriceSnapshot;
 import icu.funkye.clever.llm.LlmProviderAccountStore;
 import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRealtime;
@@ -59,6 +61,7 @@ import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmRequestExplanationCleanup;
 import icu.funkye.clever.llm.LlmSharedChatCache;
 import icu.funkye.clever.llm.LlmUsageStore;
+import icu.funkye.clever.llm.LlmUsageWriteQueue;
 import icu.funkye.clever.llm.OpenAiApi;
 import icu.funkye.clever.llm.OpenAiChatAdapter;
 import icu.funkye.clever.localcatalog.LocalCatalogManagementApi;
@@ -89,6 +92,7 @@ import icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotLoader;
 import icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotStoreDomain;
 import icu.funkye.clever.persistence.jdbc.JdbcGovernanceSnapshotLoader;
 import icu.funkye.clever.persistence.jdbc.JdbcGovernanceSnapshotStoreDomain;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmCompositeSnapshotLoader;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
 import icu.funkye.clever.persistence.jdbc.JdbcPluginSnapshotStoreDomain;
 import icu.funkye.clever.plugins.A2AAgentPluginBindingApi;
@@ -514,6 +518,7 @@ final class ApplicationRoutes {
         LlmBackgroundHealth backgroundHealth = null;
         LlmRequestExplanationCleanup explanationCleanup = null;
         WebSocketEndpoint realtime = null;
+        LlmCallerAccess managementLlmCallers = null;
         LlmCallerStore llm = stores.find(LlmCallerStore.class).orElse(null);
         if (llm != null) {
             var oidcCallers = LlmOidcCallers.fromSystem(config, core.apacheHttp());
@@ -522,8 +527,19 @@ final class ApplicationRoutes {
             var client = lifecycle.own(
                     ApplicationLifecycle.Resource.LLM_HTTP,
                     new ApacheLlmTransport(core.apacheHttp(), config.upstreamConnectTimeout()));
-            var usage = stores.require(LlmUsageStore.class);
-            if (usage instanceof JdbcLlmUsageStore jdbcUsage) {
+            var llmSnapshot = openLlmSnapshot(stores, lifecycle);
+            var durableUsage = stores.require(LlmUsageStore.class);
+            LlmUsageStore usage = durableUsage;
+            if (durableUsage instanceof JdbcLlmUsageStore jdbcUsage) {
+                if (llmSnapshot != null) {
+                    var queue = lifecycle.own(
+                            ApplicationLifecycle.Resource.LLM_USAGE_QUEUE, new LlmUsageWriteQueue(platformMetrics));
+                    var prices = lifecycle.own(
+                            ApplicationLifecycle.Resource.LLM_PRICE_SNAPSHOT, new LlmPriceSnapshot(jdbcUsage));
+                    usage = lifecycle.own(
+                            ApplicationLifecycle.Resource.LLM_EXPLANATION_LOOKUP,
+                            new LlmAsyncUsageStore(jdbcUsage, queue, prices));
+                }
                 var datadog = LlmDatadogUsageExporter.fromSystem(client, jdbcUsage);
                 if (datadog != null) lifecycle.own(ApplicationLifecycle.Resource.LLM_DATADOG_USAGE, datadog);
             }
@@ -547,16 +563,71 @@ final class ApplicationRoutes {
                             platformMetrics,
                             usage));
             var registry = stores.find(LlmRegistry.class).orElse(null);
-            backgroundHealth = LlmBackgroundHealth.fromSystem(registry, llm, adapter, targets);
+            var callers = llmSnapshot == null
+                    ? LlmCallerAccess.fromSystem(
+                            auth,
+                            llm,
+                            targets,
+                            oidcCallers,
+                            registry,
+                            stores.find(LlmProviderAccountStore.class).orElse(null),
+                            productionSnapshot == null
+                                    ? null
+                                    : () -> productionSnapshot.snapshot().get().authentication())
+                    : LlmCallerAccess.fromSystemWithSnapshot(
+                            auth,
+                            llm,
+                            targets,
+                            oidcCallers,
+                            registry,
+                            stores.find(LlmProviderAccountStore.class).orElse(null),
+                            llmSnapshot::get,
+                            usage instanceof LlmAsyncUsageStore async ? async : null);
+            managementLlmCallers = callers;
+            var jobStore = stores.find(LlmJobStore.class).orElse(null);
+            var fileStore = stores.find(LlmFileStore.class).orElse(null);
+            LlmJobStore videoStore = jobStore;
+            LlmJobStore dataPlaneJobs = jobStore;
+            LlmFileStore dataPlaneFiles = fileStore;
+            if (llmSnapshot != null && jobStore != null) {
+                var videoLoader =
+                        icu.funkye.clever.persistence.jdbc.JdbcLlmVideoSnapshotLoader.forVerifiedStores(stores);
+                var snapshotSettings = ProductionSnapshotSettings.fromSystem();
+                var videoSnapshot = lifecycle.own(
+                        ApplicationLifecycle.Resource.LLM_VIDEO_SNAPSHOT,
+                        new BoundedSnapshot<>(
+                                videoLoader::load,
+                                snapshotSettings.refreshInterval(),
+                                snapshotSettings.maxStaleness(),
+                                java.util.Map::equals,
+                                snapshotSettings.outageMaxAge()));
+                videoSnapshot.start();
+                var resourceQueue = lifecycle.own(
+                        ApplicationLifecycle.Resource.LLM_RESOURCE_WRITES,
+                        new icu.funkye.clever.llm.LlmResourceWriteQueue(8192, java.time.Duration.ofSeconds(10)));
+                videoStore = new icu.funkye.clever.llm.LlmLocalVideoStore(
+                        jobStore, resourceQueue, videoSnapshot::get, llmSnapshot::get);
+                if (fileStore != null) {
+                    var resourceLoader =
+                            icu.funkye.clever.persistence.jdbc.JdbcLlmResourceSnapshotLoader.forVerifiedStores(stores);
+                    var fileSnapshot = lifecycle.own(
+                            ApplicationLifecycle.Resource.LLM_FILE_SNAPSHOT,
+                            new BoundedSnapshot<>(
+                                    resourceLoader::load,
+                                    snapshotSettings.refreshInterval(),
+                                    snapshotSettings.maxStaleness(),
+                                    java.util.Objects::equals,
+                                    snapshotSettings.outageMaxAge()));
+                    fileSnapshot.start();
+                    dataPlaneFiles = new icu.funkye.clever.llm.LlmLocalFileStore(
+                            fileStore, resourceQueue, fileSnapshot::get, llmSnapshot::get);
+                    dataPlaneJobs = new icu.funkye.clever.llm.LlmLocalJobStore(
+                            jobStore, fileStore, resourceQueue, fileSnapshot::get, llmSnapshot::get);
+                }
+            }
+            backgroundHealth = LlmBackgroundHealth.fromSystem(registry, callers.healthStore(), adapter, targets);
             if (backgroundHealth != null)
                 lifecycle.own(ApplicationLifecycle.Resource.LLM_BACKGROUND_HEALTH, backgroundHealth);
-            var callers = LlmCallerAccess.fromSystem(
-                    auth,
-                    llm,
-                    targets,
-                    oidcCallers,
-                    registry,
-                    stores.find(LlmProviderAccountStore.class).orElse(null));
             realtime = lifecycle.own(
                     ApplicationLifecycle.Resource.LLM_REALTIME,
                     new LlmRealtime(callers, targets, usage, platformMetrics, config.upstreamConnectTimeout(), client));
@@ -573,17 +644,13 @@ final class ApplicationRoutes {
                             new LlmChatGuardrails(new LlmExternalChatInspector(client, targets)),
                             sharedChatCache,
                             remoteMedia)
-                    .register(
-                            router,
-                            stores.find(LlmFileStore.class).orElse(null),
-                            stores.find(LlmJobStore.class).orElse(null),
-                            targets);
+                    .register(router, dataPlaneFiles, dataPlaneJobs, targets, videoStore);
         }
         McpSnapshotAccess invocationSnapshots = productionSnapshot == null
                 ? null
                 : authenticateAgainstSnapshot(auth, productionSnapshot.snapshot(), true);
         GrpcReflectionService grpcReflection =
-                registerManagement(router, core, identity, gateway, plugins, invocationSnapshots);
+                registerManagement(router, core, identity, gateway, plugins, invocationSnapshots, managementLlmCallers);
         registerConfiguration(router, core, identity, gateway, grpcReflection);
         return new Routes(router, directMrtrCleanup, budgetNotifier, backgroundHealth, explanationCleanup, realtime);
     }
@@ -712,16 +779,49 @@ final class ApplicationRoutes {
         return snapshot;
     }
 
+    private static BoundedSnapshot<JdbcLlmCompositeSnapshotLoader.Snapshot> openLlmSnapshot(
+            icu.funkye.clever.persistence.StoreRegistry stores, ApplicationLifecycle lifecycle) throws Exception {
+        return openLlmSnapshot(stores, lifecycle, ProductionSnapshotSettings.fromSystem());
+    }
+
+    static BoundedSnapshot<JdbcLlmCompositeSnapshotLoader.Snapshot> openLlmSnapshot(
+            icu.funkye.clever.persistence.StoreRegistry stores,
+            ApplicationLifecycle lifecycle,
+            ProductionSnapshotSettings settings)
+            throws Exception {
+        boolean jdbc = stores.find(LlmUsageStore.class).orElse(null) instanceof JdbcLlmUsageStore;
+        if (!settings.enabled() && !jdbc) return null;
+        JdbcLlmCompositeSnapshotLoader loader;
+        try {
+            loader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
+        } catch (IllegalStateException unsupported) {
+            if (jdbc || settings.explicit()) throw unsupported;
+            LOG.warn("Production LLM snapshot is unavailable for this storage backend; using established routes");
+            return null;
+        }
+        var snapshot = lifecycle.own(
+                ApplicationLifecycle.Resource.LLM_ROUTE_SNAPSHOT,
+                new BoundedSnapshot<>(
+                        loader::load,
+                        settings.refreshInterval(),
+                        settings.maxStaleness(),
+                        JdbcLlmCompositeSnapshotLoader.Snapshot::sameData,
+                        settings.outageMaxAge()));
+        snapshot.start();
+        return snapshot;
+    }
+
     private static GrpcReflectionService registerManagement(
             Router router,
             ApplicationComponents.Core core,
             ApplicationComponents.Identity identity,
             ApplicationComponents.Gateway gateway,
             ApplicationComponents.Plugins pluginComponents,
-            McpSnapshotAccess snapshotAccess)
+            McpSnapshotAccess snapshotAccess,
+            LlmCallerAccess llmCallers)
             throws Exception {
-        GrpcReflectionService grpcReflection =
-                registerGatewayManagement(router, core, identity, gateway, pluginComponents, snapshotAccess);
+        GrpcReflectionService grpcReflection = registerGatewayManagement(
+                router, core, identity, gateway, pluginComponents, snapshotAccess, llmCallers);
         registerIdentityManagement(router, core, identity, gateway);
         registerCatalogManagement(router, core, identity, gateway, pluginComponents);
         return grpcReflection;
@@ -733,7 +833,8 @@ final class ApplicationRoutes {
             ApplicationComponents.Identity identity,
             ApplicationComponents.Gateway gateway,
             ApplicationComponents.Plugins pluginComponents,
-            McpSnapshotAccess snapshotAccess)
+            McpSnapshotAccess snapshotAccess,
+            LlmCallerAccess llmCallers)
             throws Exception {
         CleverConfig config = core.config();
         RegistryStore store = core.store();
@@ -776,7 +877,8 @@ final class ApplicationRoutes {
                     registry,
                     new UpstreamTargetPolicy(
                             config.upstreamAllowedPrivateHosts(), config.upstreamAllowPrivateNetworks()),
-                    audit);
+                    audit,
+                    llmCallers);
             management.register(
                     router,
                     core.stores().require(LlmUsageStore.class),

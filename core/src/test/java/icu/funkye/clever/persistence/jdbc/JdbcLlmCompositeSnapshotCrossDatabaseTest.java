@@ -1,0 +1,368 @@
+package icu.funkye.clever.persistence.jdbc;
+
+import icu.funkye.clever.auth.ApiTokenRecord;
+import icu.funkye.clever.auth.ApiTokenStore;
+import icu.funkye.clever.auth.AuthenticationException;
+import icu.funkye.clever.auth.IdentityStore;
+import icu.funkye.clever.auth.LocalJwtService.TokenClaims;
+import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.llm.LlmCallerStore;
+import icu.funkye.clever.llm.LlmFileStore;
+import icu.funkye.clever.llm.LlmHealthPolicy;
+import icu.funkye.clever.llm.LlmJobStore;
+import icu.funkye.clever.llm.LlmQuotaPolicy;
+import icu.funkye.clever.llm.LlmQuotaStore;
+import icu.funkye.clever.llm.LlmRegistry;
+import icu.funkye.clever.llm.LlmRetryPolicy;
+import icu.funkye.clever.llm.LlmSpendStore;
+import icu.funkye.clever.llm.LlmUsageStore;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
+import icu.funkye.clever.persistence.JdbcStorageBackend;
+import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import org.junit.jupiter.api.Test;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+class JdbcLlmCompositeSnapshotCrossDatabaseTest {
+    @Test
+    void postgres() throws Exception {
+        verify("POSTGRES", "postgresql");
+    }
+
+    @Test
+    void mysql() throws Exception {
+        verify("MYSQL", "mysql");
+    }
+
+    private static void verify(String engine, String dialect) throws Exception {
+        assumeTrue("true".equals(System.getenv("CLEVER_SNAPSHOT_ISOLATED_DB")));
+        String prefix = "CLEVER_TEST_" + engine + "_";
+        String url = System.getenv(prefix + "URL");
+        assumeTrue(url != null && !url.isBlank());
+        var config = config(url, System.getenv(prefix + "USER"), System.getenv(prefix + "PASSWORD"), dialect);
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        try (var first = new JdbcStorageBackend(config, cipher);
+                var second = new JdbcStorageBackend(config, cipher)) {
+            var stores = first.stores();
+            var identities = stores.require(IdentityStore.class);
+            identities.ensureBuiltInRoles();
+            String suffix = UUID.randomUUID().toString();
+            var owner = identities.createUser("llm-snapshot-" + suffix, null, null, "hash", false, List.of());
+            String team = identities
+                    .createTeam("llm-snapshot-" + suffix, "", owner.id(), List.of())
+                    .id();
+            var registry = stores.require(LlmRegistry.class);
+            String providerId = UUID.randomUUID().toString();
+            String modelId = UUID.randomUUID().toString();
+            var provider = new LlmRegistry.Provider(
+                    providerId, team, "provider", "http://127.0.0.1:1234/v1", "openai", true, true, 0);
+            registry.createProvider(provider, "old-secret");
+            registry.createModel(new LlmRegistry.Model(modelId, team, "chat", providerId, "upstream", true, 0));
+            String backgroundProvider = UUID.randomUUID().toString();
+            String backgroundModel = UUID.randomUUID().toString();
+            registry.createProvider(
+                    new LlmRegistry.Provider(
+                            backgroundProvider,
+                            team,
+                            "background",
+                            "http://127.0.0.1:1234/v1",
+                            "openai",
+                            true,
+                            true,
+                            0),
+                    "background-secret");
+            registry.createModel(new LlmRegistry.Model(
+                    backgroundModel, team, "background", backgroundProvider, "upstream", true, 0));
+            registry.replaceFallbacks(
+                    team,
+                    backgroundModel,
+                    new LlmRegistry.Fallbacks(
+                            0,
+                            List.of(),
+                            LlmRegistry.RoutingStrategy.FAILOVER,
+                            1,
+                            LlmRetryPolicy.DEFAULT,
+                            new LlmHealthPolicy(2, 3000, new LlmHealthPolicy.Background(60, 4))));
+            long now = Instant.now().getEpochSecond();
+            var token = new ApiTokenRecord(
+                    UUID.randomUUID().toString(),
+                    owner.id(),
+                    "caller",
+                    Set.of("llm.invoke"),
+                    Set.of(team),
+                    false,
+                    now,
+                    now + 3600,
+                    null);
+            stores.require(LlmCallerStore.class).issue(token, Set.of(modelId));
+            var video = new LlmJobStore.Entry(
+                    UUID.randomUUID().toString(),
+                    "video",
+                    team,
+                    token.jti(),
+                    "chat",
+                    modelId,
+                    providerId,
+                    0,
+                    "upstream",
+                    UUID.randomUUID().toString(),
+                    Map.of(),
+                    now,
+                    0,
+                    new LlmJobStore.Snapshot("{}", "queued", false, null, null, null, null));
+            stores.require(LlmJobStore.class).insert(video);
+            assertThat(JdbcLlmVideoSnapshotLoader.forVerifiedStores(stores).load())
+                    .containsEntry(video.id(), video);
+            var files = stores.require(LlmFileStore.class);
+            var input = new LlmFileStore.Entry(
+                    UUID.randomUUID().toString(),
+                    team,
+                    "chat",
+                    modelId,
+                    providerId,
+                    0,
+                    UUID.randomUUID().toString(),
+                    "input.jsonl",
+                    "fine-tune",
+                    3,
+                    now,
+                    "processed",
+                    null);
+            var output = new LlmFileStore.Entry(
+                    UUID.randomUUID().toString(),
+                    team,
+                    "chat",
+                    modelId,
+                    providerId,
+                    0,
+                    UUID.randomUUID().toString(),
+                    "output.jsonl",
+                    "fine-tune-results",
+                    4,
+                    now,
+                    "processed",
+                    null);
+            files.insert(input);
+            var fineTune = new LlmJobStore.Entry(
+                    UUID.randomUUID().toString(),
+                    "fine_tuning",
+                    team,
+                    token.jti(),
+                    "chat",
+                    modelId,
+                    providerId,
+                    0,
+                    "upstream",
+                    UUID.randomUUID().toString(),
+                    Map.of(
+                            "training_file",
+                            new LlmJobStore.Input(input.id(), input.upstreamId(), input.alias(), modelId)),
+                    now,
+                    0,
+                    new LlmJobStore.Snapshot("{}", "completed", true, null, null, null, null));
+            stores.require(LlmJobStore.class).insert(fineTune, List.of(output));
+            stores.require(LlmJobStore.class).rememberEvents(team, fineTune.id(), Map.of("event", "native-event"));
+            assertThat(files.remove(team, output.id())).isTrue();
+            var resourceSnapshot =
+                    JdbcLlmResourceSnapshotLoader.forVerifiedStores(stores).load();
+            assertThat(resourceSnapshot.files().get(input.id()).entry()).isEqualTo(input);
+            assertThat(resourceSnapshot.files().get(output.id()).deleted()).isTrue();
+            assertThat(resourceSnapshot.files().get(output.id()).sourceJobId()).isEqualTo(fineTune.id());
+            assertThat(resourceSnapshot.jobs()).containsEntry(fineTune.id(), fineTune);
+            assertThat(resourceSnapshot.events().get(fineTune.id())).containsEntry("event", "native-event");
+            stores.require(LlmQuotaStore.class)
+                    .replace(
+                            team, LlmQuotaStore.Scope.MODEL, modelId, 0, new LlmQuotaStore.Limits(3L, 2L, 100L, 1000L));
+            var policy = stores.require(LlmQuotaStore.class)
+                    .createPolicy(
+                            team,
+                            new LlmQuotaPolicy.Definition(
+                                    "cross-db",
+                                    true,
+                                    new LlmQuotaPolicy.Match(null, modelId, null),
+                                    LlmQuotaPolicy.Group.TEAM,
+                                    LlmQuotaPolicy.Window.HOUR,
+                                    5,
+                                    List.of()));
+            var spend = stores.require(LlmUsageStore.class).spend();
+            var price = new LlmSpendStore.Price(
+                    LlmSpendStore.Currency.USD, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE);
+            spend.replacePricing(providerId, "upstream", 0, price);
+            spend.replaceBudget(team, new LlmSpendStore.Budget(0, LlmSpendStore.Currency.USD, BigDecimal.TEN));
+            spend.replaceScopedBudget(
+                    team,
+                    LlmSpendStore.Scope.PROVIDER,
+                    providerId,
+                    new LlmSpendStore.ScopedBudget(
+                            0, LlmSpendStore.Currency.USD, BigDecimal.TEN, LlmSpendStore.Enforcement.BLOCK, List.of()));
+            spend.createConditionalBudget(
+                    team,
+                    new LlmQuotaPolicy.Match(null, modelId, null),
+                    new LlmSpendStore.ConditionalTerms(
+                            LlmSpendStore.Currency.USD, BigDecimal.TEN, LlmSpendStore.Period.DAY, "UTC"));
+            var claims = new TokenClaims(
+                    owner.id(), token.jti(), "api", token.permissions(), token.teams(), true, false, now, now + 3600);
+            var firstLoader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
+            var secondLoader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(second.stores());
+            var firstGeneration = firstLoader.load();
+            var secondGeneration = secondLoader.load();
+            assertThat(firstGeneration.routes().healthTargets())
+                    .anyMatch(target -> target.modelId().equals(backgroundModel));
+            assertThat(firstGeneration.authentication().apiToken(claims, now, false))
+                    .isEqualTo(token);
+            assertThat(firstGeneration.routes().resolve(token.jti(), team, "chat"))
+                    .hasSize(1);
+            assertThat(firstGeneration.sameData(secondGeneration)).isTrue();
+            assertThat(firstGeneration
+                            .quotas()
+                            .limits()
+                            .get(new JdbcLlmQuotaSnapshot.Key(team, LlmQuotaStore.Scope.MODEL, modelId))
+                            .limits()
+                            .rpm())
+                    .isEqualTo(3L);
+
+            var usage = (JdbcLlmUsageStore) stores.require(LlmUsageStore.class);
+            var usageKey = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+            var selectedModel = registry.model(team, modelId).orElseThrow();
+            long started = System.currentTimeMillis();
+            usage.recordDeferred(
+                    usageKey,
+                    token.jti(),
+                    selectedModel,
+                    false,
+                    started,
+                    1000,
+                    false,
+                    null,
+                    null,
+                    new LlmSpendStore.Pricing(1, price),
+                    List.of(LlmQuotaStore.Scope.MODEL),
+                    List.of(new JdbcLlmQuotaSnapshot.DeferredRate(
+                            policy.id(),
+                            policy.version(),
+                            team,
+                            LlmQuotaPolicy.Window.HOUR,
+                            LlmQuotaPolicy.Window.HOUR.slot(started))));
+            usage.recordDeferred(
+                    usageKey,
+                    token.jti(),
+                    selectedModel,
+                    false,
+                    started,
+                    1000,
+                    false,
+                    null,
+                    null,
+                    new LlmSpendStore.Pricing(1, price),
+                    List.of(LlmQuotaStore.Scope.MODEL),
+                    List.of(new JdbcLlmQuotaSnapshot.DeferredRate(
+                            policy.id(),
+                            policy.version(),
+                            team,
+                            LlmQuotaPolicy.Window.HOUR,
+                            LlmQuotaPolicy.Window.HOUR.slot(started))));
+            usage.finish(usageKey, LlmStreamOutcome.SUCCESS, new LlmUsageStore.Counts(4, 2, null, 6), 10, null);
+            var afterReplay = secondLoader.load();
+            var persisted = afterReplay
+                    .quotas()
+                    .limits()
+                    .get(new JdbcLlmQuotaSnapshot.Key(team, LlmQuotaStore.Scope.MODEL, modelId));
+            assertThat(persisted.requests()).isOne();
+            assertThat(persisted.minuteTokens()).isEqualByComparingTo("6");
+            assertThat(afterReplay
+                            .quotas()
+                            .counters()
+                            .get(new JdbcLlmQuotaSnapshot.CounterKey(policy.id(), team))
+                            .used())
+                    .isOne();
+            assertThat(afterReplay.budgets().teams().get(team).totals().charged())
+                    .isEqualByComparingTo("0.000006");
+            var budgetKey = new JdbcLlmBudgetSnapshot.ScopedKey(
+                    team, LlmSpendStore.Scope.PROVIDER, icu.funkye.clever.persistence.StableKeyHash.sha256(providerId));
+            assertThat(afterReplay.budgets().scoped().get(budgetKey).totals().charged())
+                    .isEqualByComparingTo("0.000006");
+            assertThat(afterReplay
+                            .budgets()
+                            .conditional()
+                            .get(team)
+                            .getFirst()
+                            .totals()
+                            .charged())
+                    .isEqualByComparingTo("0.000006");
+            assertThat(firstGeneration.sameData(afterReplay)).isTrue();
+
+            second.stores().require(LlmRegistry.class).updateProvider(provider, true, "rotated-secret");
+            var refreshed = secondLoader.load();
+            assertThat(firstGeneration.sameData(refreshed)).isFalse();
+            var oldRoute =
+                    firstGeneration.routes().resolve(token.jti(), team, "chat").getFirst();
+            var freshRoute =
+                    refreshed.routes().resolve(token.jti(), team, "chat").getFirst();
+            var targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            assertThat(firstGeneration.<String>dispatch(
+                            token.jti(),
+                            oldRoute,
+                            null,
+                            owner.id(),
+                            targets,
+                            () -> {},
+                            (actual, adapter, endpoint, secret) -> secret))
+                    .isEqualTo("old-secret");
+            assertThat(refreshed.<String>dispatch(
+                            token.jti(),
+                            freshRoute,
+                            null,
+                            owner.id(),
+                            targets,
+                            () -> {},
+                            (actual, adapter, endpoint, secret) -> secret))
+                    .isEqualTo("rotated-secret");
+            assertThatThrownBy(() -> refreshed.dispatch(
+                            token.jti(),
+                            oldRoute,
+                            null,
+                            owner.id(),
+                            targets,
+                            () -> {},
+                            (actual, adapter, endpoint, secret) -> secret))
+                    .isInstanceOf(LlmRegistry.Conflict.class);
+
+            second.stores().require(ApiTokenStore.class).revoke(token.jti(), owner.id(), false, now + 1);
+            var revoked = firstLoader.load();
+            assertThat(revoked.routes().resolve(token.jti(), team, "chat")).isEmpty();
+            assertThatThrownBy(() -> revoked.authentication().apiToken(claims, now + 1, false))
+                    .isInstanceOf(AuthenticationException.class);
+        }
+    }
+
+    private static CleverConfig config(String url, String user, String password, String dialect) throws Exception {
+        var defaults = CleverConfig.fromSystem();
+        var components = CleverConfig.class.getRecordComponents();
+        Class<?>[] types = new Class<?>[components.length];
+        Object[] values = new Object[components.length];
+        for (int i = 0; i < components.length; i++) {
+            types[i] = components[i].getType();
+            values[i] = switch (components[i].getName()) {
+                case "databaseUrl" -> url;
+                case "databaseDialect" -> dialect;
+                case "databaseUser" -> user;
+                case "databasePassword" -> password;
+                case "databaseMaxPoolSize" -> 4;
+                default -> components[i].getAccessor().invoke(defaults);
+            };
+        }
+        return CleverConfig.class.getDeclaredConstructor(types).newInstance(values);
+    }
+}

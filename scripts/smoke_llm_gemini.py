@@ -16,7 +16,7 @@ from google.genai import errors, types
 
 from smoke_llm_batch_jobs import job_gateways
 from smoke_llm_files import Provider as FileProvider
-from smoke_llm_openai_sdk import api
+from smoke_llm_openai_sdk import api, wait_caller_snapshots
 
 
 PUBLIC_ALIAS = "gemini-parity"
@@ -188,6 +188,9 @@ def verify(jar, engine):
             "capability": "gemini_generate", "provider_model": VERTEX_MODEL})["id"]
         vertex_token = manage("/tokens", {"name": "gemini-vertex-" + secrets.token_hex(5), "team_id": team,
                              "permissions": ["llm.invoke"], "allowed_model_ids": [vertex_id]})["access_token"]
+
+        for caller in (token, foreign_token, vertex_token):
+            wait_caller_snapshots((first, second), caller)
 
         def client(base, key, version):
             return stack.enter_context(genai.Client(

@@ -25,6 +25,50 @@ public final class JdbcLlmJobStore implements LlmJobStore {
         this.db = db;
     }
 
+    boolean usesDataSource(DataSource candidate) {
+        return db == candidate;
+    }
+
+    static List<Entry> loadVideoSnapshot(Connection connection) throws SQLException {
+        try (var statement =
+                connection.prepareStatement(withInputs("SELECT j.* FROM clever_llm_job j WHERE j.kind='video'"))) {
+            return read(statement);
+        }
+    }
+
+    static List<Entry> loadResourceSnapshot(Connection connection) throws SQLException {
+        try (var statement = connection.prepareStatement(withInputs("SELECT j.* FROM clever_llm_job j"))) {
+            return read(statement);
+        }
+    }
+
+    @Override
+    public boolean hasVideoBinding(String providerId, String upstreamId) throws SQLException {
+        try (var connection = db.getConnection();
+                var statement = connection.prepareStatement(
+                        "SELECT id FROM clever_llm_job WHERE provider_id=? AND kind='video' AND upstream_id_hash=?")) {
+            statement.setString(1, providerId);
+            statement.setString(2, StableKeyHash.sha256(upstreamId));
+            try (var rows = statement.executeQuery()) {
+                return rows.next();
+            }
+        }
+    }
+
+    @Override
+    public boolean hasJobBinding(String kind, String providerId, String upstreamId) throws SQLException {
+        try (var connection = db.getConnection();
+                var statement = connection.prepareStatement(
+                        "SELECT id FROM clever_llm_job WHERE provider_id=? AND kind=? AND upstream_id_hash=?")) {
+            statement.setString(1, providerId);
+            statement.setString(2, kind);
+            statement.setString(3, StableKeyHash.sha256(upstreamId));
+            try (var rows = statement.executeQuery()) {
+                return rows.next();
+            }
+        }
+    }
+
     @Override
     public void insert(Entry job, List<LlmFileStore.Entry> outputs) throws SQLException {
         try (var c = db.getConnection()) {

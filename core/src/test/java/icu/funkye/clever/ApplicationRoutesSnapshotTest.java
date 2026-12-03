@@ -56,6 +56,38 @@ class ApplicationRoutesSnapshotTest {
             JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
+    void jdbcLlmSnapshotRemainsRequiredWhenMcpSnapshotsAreDisabled() throws Exception {
+        String url = "jdbc:h2:mem:llm-snapshot-required-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        var disabled =
+                icu.funkye.clever.snapshot.ProductionSnapshotSettings.from(Map.of("CLEVER_SNAPSHOT_ENABLED", "false"));
+        try (var lifecycle = new ApplicationLifecycle()) {
+            var core = ApplicationComponents.openCore(lifecycle, config(url));
+            var snapshot = ApplicationRoutes.openLlmSnapshot(core.stores(), lifecycle, disabled);
+            assertThat(snapshot).isNotNull();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (true) {
+                try {
+                    assertThat(snapshot.get()).isNotNull();
+                    break;
+                } catch (icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException waiting) {
+                    if (System.nanoTime() >= deadline) throw waiting;
+                    Thread.sleep(25);
+                }
+            }
+        }
+        var missingAuthority = icu.funkye.clever.persistence.StoreRegistry.builder()
+                .add(
+                        icu.funkye.clever.llm.LlmUsageStore.class,
+                        new icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore(new org.h2.jdbcx.JdbcDataSource()))
+                .build();
+        try (var lifecycle = new ApplicationLifecycle()) {
+            org.assertj.core.api.Assertions.assertThatThrownBy(
+                            () -> ApplicationRoutes.openLlmSnapshot(missingAuthority, lifecycle, disabled))
+                    .isInstanceOf(IllegalStateException.class);
+        }
+    }
+
+    @Test
     void directA2aInvocationsUseTheSnapshotDuringDatabaseOutageAndObserveRevocation() throws Exception {
         String rawUrl = "jdbc:h2:mem:direct-a2a-routes-" + UUID.randomUUID()
                 + ";MODE=MySQL;IGNORECASE=TRUE;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1";
@@ -91,7 +123,8 @@ class ApplicationRoutesSnapshotTest {
                 public void recordConnectionAcquiredNanos(long elapsed) {
                     if (driver.measuring.get()
                             && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
-                            && !Thread.currentThread().getName().equals("clever-data-plane-audit")) {
+                            && !Thread.currentThread().getName().equals("clever-data-plane-audit")
+                            && !Thread.currentThread().getName().equals("clever-llm-price-snapshot")) {
                         driver.borrows.incrementAndGet();
                     }
                 }
@@ -384,7 +417,8 @@ class ApplicationRoutesSnapshotTest {
                 public void recordConnectionAcquiredNanos(long elapsed) {
                     if (driver.measuring.get()
                             && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
-                            && !Thread.currentThread().getName().equals("clever-data-plane-audit")) {
+                            && !Thread.currentThread().getName().equals("clever-data-plane-audit")
+                            && !Thread.currentThread().getName().equals("clever-llm-price-snapshot")) {
                         driver.borrows.incrementAndGet();
                     }
                 }
@@ -779,7 +813,8 @@ class ApplicationRoutesSnapshotTest {
                 public void recordConnectionAcquiredNanos(long elapsed) {
                     if (driver.measuring.get()
                             && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
-                            && !Thread.currentThread().getName().equals("clever-data-plane-audit")) {
+                            && !Thread.currentThread().getName().equals("clever-data-plane-audit")
+                            && !Thread.currentThread().getName().equals("clever-llm-price-snapshot")) {
                         driver.borrows.incrementAndGet();
                     }
                 }
@@ -2263,6 +2298,7 @@ class ApplicationRoutesSnapshotTest {
                     Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type}, (self, method, args) -> {
                         boolean refresh = Thread.currentThread().getName().equals("clever-snapshot-refresh");
                         boolean auditWorker = Thread.currentThread().getName().equals("clever-data-plane-audit");
+                        boolean priceWorker = Thread.currentThread().getName().equals("clever-llm-price-snapshot");
                         if (type == Connection.class
                                 && refresh
                                 && method.getName().equals("prepareStatement")
@@ -2290,7 +2326,7 @@ class ApplicationRoutesSnapshotTest {
                                     && failToolRefresh.get()
                                     && !listRefreshThreads.contains(Thread.currentThread()))
                                 throw new SQLException("test Tool-only snapshot failure");
-                            if (!refresh && !auditWorker && measuring.get()) {
+                            if (!refresh && !auditWorker && !priceWorker && measuring.get()) {
                                 executions.incrementAndGet();
                                 traces.add(java.util.Arrays.stream(
                                                 Thread.currentThread().getStackTrace())
@@ -2305,6 +2341,7 @@ class ApplicationRoutesSnapshotTest {
                                 && method.getName().equals("commit")
                                 && !refresh
                                 && !auditWorker
+                                && !priceWorker
                                 && measuring.get()) {
                             commits.incrementAndGet();
                         }
@@ -2313,7 +2350,12 @@ class ApplicationRoutesSnapshotTest {
                             if (type == Connection.class
                                     && method.getName().equals("commit")
                                     && refresh
-                                    && !listRefreshThreads.contains(Thread.currentThread())) {
+                                    && java.util.Arrays.stream(
+                                                    Thread.currentThread().getStackTrace())
+                                            .anyMatch(
+                                                    frame -> frame.getClassName()
+                                                            .equals(
+                                                                    "icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotLoader"))) {
                                 refreshCommits.incrementAndGet();
                             }
                             if (value instanceof PreparedStatement statement)

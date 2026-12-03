@@ -15,7 +15,7 @@ import time
 from urllib.parse import urlencode
 
 from openai import APIError, OpenAI
-from smoke_llm_openai_sdk import api, expect_error, gateway, setup
+from smoke_llm_openai_sdk import api, expect_error, gateway, setup, wait_caller_snapshots
 
 
 def tool(name):
@@ -152,6 +152,7 @@ def verify(jar):
         "CLEVER_ENCRYPTION_KEY": base64.b64encode(os.urandom(32)).decode(),
         "CLEVER_BOOTSTRAP_ADMIN_PASSWORD": secrets.token_urlsafe(32),
         "CLEVER_UPSTREAM_REQUEST_TIMEOUT_MS": "8000",
+        "CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS": "250",
     }
     with ExitStack() as stack:
         providers = []
@@ -208,6 +209,9 @@ def verify(jar):
             admin,
         )
         assert status == 200
+        # Discovery verifies the token and model without dispatching inference.
+        wait_caller_snapshots((first, second), token["access_token"], ("chat",))
+        assert not primary.hits and not backup.hits
         sdk = stack.enter_context(
             OpenAI(
                 base_url=second + "/v1", api_key=token["access_token"], max_retries=0
@@ -334,7 +338,7 @@ def verify(jar):
         for _ in range(100):
             status, usage = api(first, "GET", root + "usage?" + query, bearer=admin)
             assert status == 200
-            if usage["usage_states"]["pending"] == 0:
+            if (usage["requests"], usage["attempts"], usage["usage_states"]["pending"]) == (8, 8, 0):
                 break
             time.sleep(0.05)
         assert (usage["requests"], usage["attempts"], usage["first_content_events"]) == (8, 8, 4), usage

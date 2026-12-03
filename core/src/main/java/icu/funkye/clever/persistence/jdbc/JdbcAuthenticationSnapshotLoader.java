@@ -230,6 +230,12 @@ public final class JdbcAuthenticationSnapshotLoader {
             return oidc;
         }
 
+        /** Membership used for LLM usage attribution, scoped to this same generation. */
+        public boolean activeMember(String userId, String teamId) {
+            User user = users.get(userId);
+            return user != null && user.enabled() && user.memberships().contains(teamId);
+        }
+
         /** Candidate only: callers must verify the external JWT and handle pending invitations separately. */
         Principal authenticateOidcCandidate(String issuer, String subject, String email, boolean emailVerified)
                 throws AuthenticationException {
@@ -300,6 +306,49 @@ public final class JdbcAuthenticationSnapshotLoader {
             }
             return new Principal(
                     t.subject(), CredentialType.API_TOKEN, t.permissions(), t.teams(), t.admin() && t.teams() == null);
+        }
+
+        @Override
+        public ApiTokenRecord apiToken(TokenClaims claims, long now, boolean bootstrapConfigured)
+                throws AuthenticationException {
+            if (claims == null || !"api".equals(claims.tokenUse())) {
+                throw new AuthenticationException("An API token is required");
+            }
+            authenticate(claims, now, bootstrapConfigured);
+            return tokens.get(claims.jti());
+        }
+
+        @Override
+        public ApiTokenRecord inferenceCaller(String callerId, String team, long now, boolean bootstrapConfigured)
+                throws AuthenticationException {
+            ApiTokenRecord token = tokens.get(callerId);
+            if (token == null) throw new AuthenticationException("Unknown API token");
+            ApiTokenValidation.requireActive(token, now);
+            if (!Set.of(team).equals(token.teams())) {
+                throw new AuthenticationException("OIDC caller team does not match the authoritative catalog");
+            }
+            if ("bootstrap".equals(token.subject())) {
+                ApiTokenValidation.requireBootstrapDelegation(token, bootstrapConfigured);
+            } else {
+                ApiTokenValidation.requireHumanDelegation(token, principal(token.subject(), token.teams(), true));
+            }
+            return token;
+        }
+
+        /** Revalidate a resource caller with the same platform/team scope as LLM request routing. */
+        public ApiTokenRecord resourceCaller(String callerId, String team, long now, boolean bootstrapConfigured)
+                throws AuthenticationException {
+            ApiTokenRecord token = tokens.get(callerId);
+            if (token == null) throw new AuthenticationException("Unknown API token");
+            ApiTokenValidation.requireActive(token, now);
+            Set<String> expected = "@platform".equals(team) ? Set.of() : Set.of(team);
+            if (!expected.equals(token.teams())) throw new AuthenticationException("API token scope has changed");
+            if ("bootstrap".equals(token.subject())) {
+                ApiTokenValidation.requireBootstrapDelegation(token, bootstrapConfigured);
+            } else {
+                ApiTokenValidation.requireHumanDelegation(token, principal(token.subject(), token.teams(), true));
+            }
+            return token;
         }
 
         private Principal principal(String id, Set<String> narrowed, boolean narrowing) throws AuthenticationException {

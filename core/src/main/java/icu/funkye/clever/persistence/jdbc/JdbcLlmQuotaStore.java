@@ -265,6 +265,35 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
         }
     }
 
+    /** Record an already accepted local reservation without re-admitting it against today's limits. */
+    static boolean reserveDeferred(
+            Connection c, String team, Scope scope, String id, long started, long now, boolean meteredTokens)
+            throws SQLException {
+        var window = lock(c, team, scope, id);
+        if (window == null) return false;
+        boolean sameMinute = started / MINUTE == now / MINUTE;
+        boolean sameDay = started / DAY == now / DAY;
+        long requests = window.minute() == now / MINUTE ? window.requests() : 0;
+        BigDecimal minuteTokens = window.minute() == now / MINUTE ? window.minuteTokens() : BigDecimal.ZERO;
+        BigDecimal dayTokens = window.day() == now / DAY ? window.dayTokens() : BigDecimal.ZERO;
+        if (sameMinute) {
+            requests++;
+            if (meteredTokens) minuteTokens = minuteTokens.add(BigDecimal.ONE);
+        }
+        if (sameDay && meteredTokens) dayTokens = dayTokens.add(BigDecimal.ONE);
+        try (var s = c.prepareStatement("UPDATE clever_llm_quota SET minute_slot=?,day_slot=?,requests_used=?,"
+                + "minute_used=?,day_used=?" + MATCH)) {
+            s.setLong(1, now / MINUTE);
+            s.setLong(2, now / DAY);
+            s.setLong(3, requests);
+            s.setBigDecimal(4, minuteTokens);
+            s.setBigDecimal(5, dayTokens);
+            bindTarget(s, 6, team, scope, id);
+            s.executeUpdate();
+        }
+        return true;
+    }
+
     static void reconcile(Connection c, String team, Scope scope, String id, long started, long delta)
             throws SQLException {
         try (var s = c.prepareStatement(

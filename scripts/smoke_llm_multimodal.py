@@ -21,6 +21,7 @@ from smoke_llm_openai_sdk import (
     expect_error,
     gateway,
     setup,
+    wait_caller_snapshots,
 )
 
 PIXEL = (
@@ -82,6 +83,7 @@ def verify(jar):
         "CLEVER_ENCRYPTION_KEY": base64.b64encode(os.urandom(32)).decode(),
         "CLEVER_BOOTSTRAP_ADMIN_PASSWORD": secrets.token_urlsafe(32),
         "CLEVER_UPSTREAM_REQUEST_TIMEOUT_MS": "5000",
+        "CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS": "250",
     }
     with ExitStack() as stack:
         source = stack.enter_context(socket.socket())
@@ -105,6 +107,7 @@ def verify(jar):
         token = setup(
             first, admin, f"http://127.0.0.1:{upstream.server_port}/v1", upstream.key
         )
+        wait_caller_snapshots((first, second), token["access_token"], ("chat",))
         client = stack.enter_context(
             OpenAI(
                 base_url=second + "/v1", api_key=token["access_token"], max_retries=0

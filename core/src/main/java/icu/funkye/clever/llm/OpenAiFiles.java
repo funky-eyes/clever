@@ -52,42 +52,45 @@ final class OpenAiFiles {
         var upload = OpenAiFilesWire.upload(request, maxUploadBytes);
         var route = uploadRoute(caller, request);
         long deadline = System.nanoTime() + timeout.toNanos();
-        var outgoing = transport.prepare(
-                caller,
-                route,
-                "POST",
-                "files",
-                request.body(),
-                upload.type(),
-                "application/json",
-                deadline,
-                request.requestAborted(),
-                null);
-        var response = http.send(
-                outgoing, OpenAiResourceTransport.remaining(deadline), maxResponseBytes, request.requestAborted());
-        var object = providerJson(response, true);
-        var remote = OpenAiFilesWire.metadata(
-                object,
-                upload.filename(),
-                upload.purpose(),
-                upload.size(),
-                AzureOpenAi.ADAPTER.equals(route.adapter()));
-        var entry = new LlmFileStore.Entry(
-                "file-" + UUID.randomUUID().toString().replace("-", ""),
-                route.teamId(),
-                route.alias(),
-                route.modelId(),
-                route.providerId(),
-                route.providerVersion(),
-                remote.upstreamId(),
-                upload.filename(),
-                upload.purpose(),
-                upload.size(),
-                remote.createdAt(),
-                remote.status(),
-                remote.expiresAt());
-        store.insert(entry);
-        return OpenAiApi.json(200, OpenAiFilesWire.json(entry, entry.status(), entry.expiresAt()));
+        try (var reservation = reserve()) {
+            var outgoing = transport.prepare(
+                    caller,
+                    route,
+                    "POST",
+                    "files",
+                    request.body(),
+                    upload.type(),
+                    "application/json",
+                    deadline,
+                    request.requestAborted(),
+                    null);
+            var response = http.send(
+                    outgoing, OpenAiResourceTransport.remaining(deadline), maxResponseBytes, request.requestAborted());
+            var object = providerJson(response, true);
+            var remote = OpenAiFilesWire.metadata(
+                    object,
+                    upload.filename(),
+                    upload.purpose(),
+                    upload.size(),
+                    AzureOpenAi.ADAPTER.equals(route.adapter()));
+            var entry = new LlmFileStore.Entry(
+                    "file-" + UUID.randomUUID().toString().replace("-", ""),
+                    route.teamId(),
+                    route.alias(),
+                    route.modelId(),
+                    route.providerId(),
+                    route.providerVersion(),
+                    remote.upstreamId(),
+                    upload.filename(),
+                    upload.purpose(),
+                    upload.size(),
+                    remote.createdAt(),
+                    remote.status(),
+                    remote.expiresAt());
+            if (store instanceof LlmLocalFileStore local) local.insert(entry, reservation);
+            else store.insert(entry);
+            return OpenAiApi.json(200, OpenAiFilesWire.json(entry, entry.status(), entry.expiresAt()));
+        }
     }
 
     private LlmRegistry.Route uploadRoute(LlmCallerAccess.Caller caller, GatewayRequest request) throws Exception {
@@ -161,7 +164,7 @@ final class OpenAiFiles {
     }
 
     GatewayResponse get(GatewayRequest request) throws Exception {
-        return existing(request, "GET", false, (entry, route, outgoing, deadline) -> {
+        return existing(request, "GET", false, (entry, route, outgoing, deadline, reservation) -> {
             var response = http.send(
                     outgoing, OpenAiResourceTransport.remaining(deadline), maxResponseBytes, request.requestAborted());
             var body = providerJson(response, false);
@@ -182,17 +185,17 @@ final class OpenAiFiles {
                 request,
                 "GET",
                 true,
-                (entry, route, outgoing, deadline) ->
+                (entry, route, outgoing, deadline, reservation) ->
                         streams.openFileContent(outgoing, entry.bytes(), request.requestAborted(), deadline));
     }
 
     GatewayResponse delete(GatewayRequest request) throws Exception {
-        return existing(request, "DELETE", false, (entry, route, outgoing, deadline) -> {
+        return existing(request, "DELETE", false, (entry, route, outgoing, deadline, reservation) -> {
             var response = http.send(
                     outgoing, OpenAiResourceTransport.remaining(deadline), maxResponseBytes, request.requestAborted());
             if (response.statusCode() == 404) {
                 // Reconcile a confirmed absence even if a previous deletion lost its acknowledgement.
-                store.remove(entry.teamId(), entry.id());
+                remove(entry, reservation);
                 throw notFound();
             }
             var body = providerJson(response, false);
@@ -200,7 +203,7 @@ final class OpenAiFiles {
                     || !entry.upstreamId().equals(body.path("id").textValue())
                     || !body.path("deleted").isBoolean()
                     || !body.path("deleted").booleanValue()) throw Failure.provider();
-            store.remove(entry.teamId(), entry.id());
+            remove(entry, reservation);
             return OpenAiApi.json(
                     200,
                     OpenAiChatJson.JSON
@@ -211,10 +214,44 @@ final class OpenAiFiles {
         });
     }
 
+    private LlmResourceWriteQueue.Reservation reserve() {
+        if (!(store instanceof LlmLocalFileStore local)) return null;
+        var reservation = local.reserve();
+        if (reservation == null)
+            throw new Failure(
+                    503,
+                    "server_error",
+                    "resource_storage_unavailable",
+                    null,
+                    "File storage is temporarily unavailable.");
+        return reservation;
+    }
+
+    private LlmLocalFileStore.DeleteReservation reserveDelete(LlmLocalFileStore local, String team, String id) {
+        var reservation = local.reserveDelete(team, id);
+        if (reservation == null)
+            throw new Failure(
+                    503,
+                    "server_error",
+                    "resource_storage_unavailable",
+                    null,
+                    "File storage is temporarily unavailable.");
+        return reservation;
+    }
+
+    private void remove(LlmFileStore.Entry entry, LlmLocalFileStore.DeleteReservation reservation) throws Exception {
+        if (store instanceof LlmLocalFileStore local) local.remove(reservation);
+        else store.remove(entry.teamId(), entry.id());
+    }
+
     @FunctionalInterface
     private interface FileOperation {
         GatewayResponse run(
-                LlmFileStore.Entry entry, LlmRegistry.Route route, ApacheLlmTransport.Request request, long deadline)
+                LlmFileStore.Entry entry,
+                LlmRegistry.Route route,
+                ApacheLlmTransport.Request request,
+                long deadline,
+                LlmLocalFileStore.DeleteReservation reservation)
                 throws Exception;
     }
 
@@ -240,20 +277,24 @@ final class OpenAiFiles {
                     null,
                     "The original file provider configuration has changed.");
         long deadline = System.nanoTime() + timeout.toNanos();
-        var outgoing = transport.prepare(
-                caller,
-                route,
-                method,
-                path(entry) + (content ? "/content" : ""),
-                NO_BODY,
-                null,
-                content ? "application/octet-stream" : "application/json",
-                deadline,
-                request.requestAborted(),
-                () -> {
-                    if (!store.originVisible(team, caller.credentialId(), entry.id())) throw notFound();
-                });
-        return operation.run(entry, route, outgoing, deadline);
+        try (var reservation = "DELETE".equals(method) && store instanceof LlmLocalFileStore local
+                ? reserveDelete(local, team, id)
+                : null) {
+            var outgoing = transport.prepare(
+                    caller,
+                    route,
+                    method,
+                    path(entry) + (content ? "/content" : ""),
+                    NO_BODY,
+                    null,
+                    content ? "application/octet-stream" : "application/json",
+                    deadline,
+                    request.requestAborted(),
+                    () -> {
+                        if (!store.originVisible(team, caller.credentialId(), entry.id())) throw notFound();
+                    });
+            return operation.run(entry, route, outgoing, deadline, reservation);
+        }
     }
 
     private static void requireNoQuery(GatewayRequest request) {

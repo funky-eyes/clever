@@ -103,26 +103,42 @@ final class OpenAiJobs {
         String publicId = prefix() + UUID.randomUUID().toString().replace("-", "");
         // Creation and cancellation are dispatched once, with no failover or transport replay.
         LlmCallerStore.Recheck ownership = () -> jobFiles.recheckInputs(inputs);
-        var remote = ex.json(target, "POST", path(), outgoing, ownership);
-        String nativeId = OpenAiFilesWire.upstreamId(remote.path("id").stringValue(null));
-        var observation = project(jobFiles, publicId, target, inputs, remote, body, ownership);
-        var entry = new LlmJobStore.Entry(
-                publicId,
-                capability.wireName(),
-                ex.team,
-                ex.caller.credentialId(),
-                target.alias(),
-                target.modelId(),
-                target.providerId(),
-                target.providerVersion(),
-                target.providerModel(),
-                nativeId,
-                inputs,
-                observation.body.path("created_at").longValue(),
-                0,
-                observation.snapshot);
-        store.insert(entry, observation.outputs);
-        return result(observation.body);
+        try (var ticket = reserve()) {
+            var remote = ex.json(target, "POST", path(), outgoing, ownership);
+            String nativeId = OpenAiFilesWire.upstreamId(remote.path("id").stringValue(null));
+            var observation = project(jobFiles, publicId, target, inputs, remote, body, ownership);
+            var entry = new LlmJobStore.Entry(
+                    publicId,
+                    capability.wireName(),
+                    ex.team,
+                    ex.caller.credentialId(),
+                    target.alias(),
+                    target.modelId(),
+                    target.providerId(),
+                    target.providerVersion(),
+                    target.providerModel(),
+                    nativeId,
+                    inputs,
+                    observation.body.path("created_at").longValue(),
+                    0,
+                    observation.snapshot);
+            if (store instanceof LlmLocalJobStore local) local.insert(entry, observation.outputs, ticket);
+            else store.insert(entry, observation.outputs);
+            return result(observation.body);
+        }
+    }
+
+    private LlmResourceWriteQueue.Reservation reserve() {
+        if (!(store instanceof LlmLocalJobStore local)) return null;
+        var ticket = local.reserve();
+        if (ticket == null)
+            throw new Failure(
+                    503,
+                    "server_error",
+                    "resource_storage_unavailable",
+                    null,
+                    "Job storage is temporarily unavailable.");
+        return ticket;
     }
 
     GatewayResponse get(GatewayRequest request) throws Exception {
@@ -170,26 +186,35 @@ final class OpenAiJobs {
             }
             String path = boundPath + "/events?limit=" + page.limit()
                     + (after == null ? "" : "&after=" + OpenAiFilesWire.upstreamId(after));
-            var remote = ex.json(route, "GET", path, null, ownership);
-            if (!remote.path("data").isArray() || remote.path("data").size() > page.limit()) throw Failure.provider();
-            for (var event : remote.path("data")) {
-                if (after != null && after.equals(event.path("id").stringValue(null))) throw Failure.provider();
+            try (var ticket = reserve()) {
+                var remote = ex.json(route, "GET", path, null, ownership);
+                if (!remote.path("data").isArray() || remote.path("data").size() > page.limit())
+                    throw Failure.provider();
+                for (var event : remote.path("data")) {
+                    if (after != null && after.equals(event.path("id").stringValue(null))) throw Failure.provider();
+                }
+                var cursors = new LinkedHashMap<String, String>();
+                var publicEvents = OpenAiFineTuningJobs.events(remote, id, cursors);
+                var response = result(publicEvents);
+                if (store instanceof LlmLocalJobStore local) local.rememberEvents(ex.team, id, cursors, ticket);
+                else store.rememberEvents(ex.team, id, cursors);
+                return response;
             }
-            var cursors = new LinkedHashMap<String, String>();
-            var publicEvents = OpenAiFineTuningJobs.events(remote, id, cursors);
-            var response = result(publicEvents);
-            store.rememberEvents(ex.team, id, cursors);
-            return response;
         }
         ObjectNode prior = snapshot(entry);
         if (entry.snapshot().terminal()) return result(prior);
-        var remote = ex.json(route, cancel ? "POST" : "GET", boundPath + (cancel ? "/cancel" : ""), null, ownership);
-        if (!entry.upstreamId().equals(remote.path("id").stringValue(null))
-                || !remote.path("created_at").isIntegralNumber()
-                || remote.path("created_at").longValue() != entry.createdAt()) throw Failure.provider();
-        var observation = project(jobFiles, id, route, entry.inputs(), remote, prior, ownership);
-        var winner = store.update(entry, observation.snapshot, observation.outputs);
-        return result(snapshot(winner));
+        try (var ticket = reserve()) {
+            var remote =
+                    ex.json(route, cancel ? "POST" : "GET", boundPath + (cancel ? "/cancel" : ""), null, ownership);
+            if (!entry.upstreamId().equals(remote.path("id").stringValue(null))
+                    || !remote.path("created_at").isIntegralNumber()
+                    || remote.path("created_at").longValue() != entry.createdAt()) throw Failure.provider();
+            var observation = project(jobFiles, id, route, entry.inputs(), remote, prior, ownership);
+            var winner = store instanceof LlmLocalJobStore local
+                    ? local.update(entry, observation.snapshot, observation.outputs, ticket)
+                    : store.update(entry, observation.snapshot, observation.outputs);
+            return result(snapshot(winner));
+        }
     }
 
     private record Observation(ObjectNode body, LlmJobStore.Snapshot snapshot, List<LlmFileStore.Entry> outputs) {}

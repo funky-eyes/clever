@@ -35,6 +35,16 @@ final class JdbcLlmBackgroundHealth {
 
     record Due(String team, String alias) {}
 
+    static List<Due> configured(Connection c) throws SQLException {
+        String sql = "SELECT m.team_id,m.name " + ELIGIBLE + " WHERE " + SELECTABLE + " ORDER BY m.id";
+        try (var statement = prepare(c, sql, LlmRegistry.PLATFORM, BACKGROUND_POLICY);
+                var rows = statement.executeQuery()) {
+            var targets = new ArrayList<Due>();
+            while (rows.next()) targets.add(new Due(rows.getString(1), rows.getString(2)));
+            return targets;
+        }
+    }
+
     List<Due> due(int limit) throws SQLException {
         try (var c = db.getConnection()) {
             long now = databaseTime(c);

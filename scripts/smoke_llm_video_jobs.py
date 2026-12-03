@@ -19,7 +19,7 @@ from openai import APIConnectionError, APIStatusError, OpenAI
 
 from smoke_llm_batch_jobs import start_provider
 from smoke_llm_files import Provider as HttpFixture
-from smoke_llm_openai_sdk import api, gateway
+from smoke_llm_openai_sdk import api, gateway, wait_caller_snapshots
 
 
 MP4 = bytes.fromhex("00000018667479706d703432000000006d70343269736f6d")
@@ -168,6 +168,7 @@ def verify(jar, engine, adapter="zhipuai", installer=None):
         upstream = start_provider(stack, RunwayProvider if runway else Provider)
         upstream.submissions = []
         settings = {
+            "CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS": "250",
             "CLEVER_JWT_SECRET": secrets.token_urlsafe(48),
             "CLEVER_ENCRYPTION_KEY": base64.b64encode(os.urandom(32)).decode(),
             "CLEVER_BOOTSTRAP_ADMIN_PASSWORD": "A1!" + secrets.token_urlsafe(24),
@@ -214,15 +215,17 @@ def verify(jar, engine, adapter="zhipuai", installer=None):
                 invalid_model.update(capability="chat", provider_model="gen4.5" if runway else MODEL)
                 manage("POST", root + "models", invalid_model, expected=400)
                 aliases = {}
-                for name in ("clip", "limited"):
+                for name in ("clip", "limited", "limited-peer"):
                     aliases[name] = manage("POST", root + "models", {
                         "provider_id": provider["id"], "name": name, "capability": "video",
                         "provider_model": "gen4.5" if runway else MODEL})["id"]
 
                 def issue(*names):
-                    return manage("POST", "/tokens", {"name": "video-" + secrets.token_hex(5), "team_id": team,
+                    bearer = manage("POST", "/tokens", {"name": "video-" + secrets.token_hex(5), "team_id": team,
                                   "permissions": ["llm.invoke"],
                                   "allowed_model_ids": [aliases[name] for name in names]})["access_token"]
+                    wait_caller_snapshots((first, second), bearer)
+                    return bearer
                 return root, provider, aliases, issue
 
             def sdk(base, token):
@@ -233,11 +236,11 @@ def verify(jar, engine, adapter="zhipuai", installer=None):
 
             root, provider, aliases, own = tenant("own")
             _, _, _, stranger = tenant("stranger")
-            a = sdk(first, own("clip", "limited"))
-            b = sdk(second, own("clip", "limited"))
+            a = sdk(first, own("clip", "limited", "limited-peer"))
+            b = sdk(second, own("clip", "limited", "limited-peer"))
             foreign = sdk(second, stranger("clip"))
             no_grant = sdk(second, own("limited"))
-            assert {model.id for model in b.models.list()} == {"clip", "limited"}
+            assert {model.id for model in b.models.list()} == {"clip", "limited", "limited-peer"}
             assert {model.id for model in no_grant.models.list()} == {"limited"}
 
             expect_error(lambda: create(a, seconds="11" if runway else "4"), 400)
@@ -253,6 +256,18 @@ def verify(jar, engine, adapter="zhipuai", installer=None):
             assert sent["duration"] == int(seconds) and sent["promptText" if runway else "prompt"] == "一朵花在阳光下绽放。"
             assert queued.id not in upstream.jobs and sent.get("request_id") != queued.id
             calls = len(upstream.calls)
+            deadline = time.monotonic() + 15
+            while True:
+                try:
+                    observed = b.videos.retrieve(queued.id)
+                    break
+                except APIStatusError as error:
+                    # A pre-dispatch miss can be retried; never replay a dispatched call.
+                    assert error.status_code == 404 and len(upstream.calls) == calls
+                    assert time.monotonic() < deadline, error
+                    time.sleep(0.1)
+            assert observed.status == "in_progress" and len(upstream.calls) == calls + 1
+            calls = len(upstream.calls)
             expect_error(lambda: foreign.videos.retrieve(queued.id), 404, "video_not_found")
             expect_error(lambda: foreign.videos.download_content(queued.id), 404, "video_not_found")
             expect_error(lambda: no_grant.videos.download_content(queued.id), 403)
@@ -261,7 +276,6 @@ def verify(jar, engine, adapter="zhipuai", installer=None):
             assert len(upstream.calls) == calls
 
             native = next(iter(upstream.jobs.values()))
-            assert b.videos.retrieve(queued.id).status == "in_progress"
             expect_error(lambda: b.videos.download_content(queued.id), 409, "video_not_ready")
             if runway:
                 native["status"] = "SUCCEEDED"
@@ -312,12 +326,14 @@ def verify(jar, engine, adapter="zhipuai", installer=None):
             assert asset.cancelled.wait(8), "Upstream video transfer did not close after the SDK disconnected"
             assert not asset.credentials_forwarded
 
-            quota = root + "quotas/models/" + aliases["limited"]
-            manage("PUT", quota, {"version": 0, "rpm": 1}, expected=200)
-            create(a, model="limited")
-            calls = len(upstream.calls)
-            expect_error(lambda: create(b, model="limited"), 429, "quota_exceeded")
-            assert len(upstream.calls) == calls
+            for name in ("limited", "limited-peer"):
+                manage("PUT", root + "quotas/models/" + aliases[name], {"version": 0, "rpm": 1}, expected=200)
+            time.sleep(0.8)  # Three 250 ms fixture refresh intervals.
+            for client, name in ((a, "limited"), (b, "limited-peer")):
+                create(client, model=name)
+                calls = len(upstream.calls)
+                expect_error(lambda: create(client, model=name), 429, "quota_exceeded")
+                assert len(upstream.calls) == calls
             issued = own("clip")
             if engine != "h2":
                 expiring = create(b)
@@ -333,7 +349,16 @@ def verify(jar, engine, adapter="zhipuai", installer=None):
         manage("PUT", root + "providers/" + provider["id"], {"version": provider["version"], "secret": "rotated"},
                expected=200)
         calls = len(upstream.calls)
-        expect_error(lambda: a.videos.retrieve(queued.id), 409, "video_provider_changed")
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                previous = a.videos.retrieve(queued.id)
+            except APIStatusError as error:
+                assert (error.status_code, error.code) == (409, "video_provider_changed")
+                break
+            assert previous.status == "completed" and len(upstream.calls) == calls
+            assert time.monotonic() < deadline, "Provider rotation was not observed"
+            time.sleep(0.1)
         assert len(upstream.calls) == calls
         print(f"PASS {engine} {adapter}: SDK video submit/status/content, quotas, foreign isolation, TLS, download cap/abort, "
               f"terminal binding and provider rotation" + (", expiry and replica restart" if engine != "h2" else ""))

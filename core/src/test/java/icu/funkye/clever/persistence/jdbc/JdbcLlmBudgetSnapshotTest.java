@@ -1,0 +1,94 @@
+package icu.funkye.clever.persistence.jdbc;
+
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.llm.LlmQuotaPolicy;
+import icu.funkye.clever.llm.LlmRegistry;
+import icu.funkye.clever.llm.LlmSpendStore;
+import icu.funkye.clever.llm.LlmUsageStore;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
+import icu.funkye.clever.persistence.JdbcSchemaMigrator;
+import icu.funkye.clever.persistence.StableKeyHash;
+import icu.funkye.clever.persistence.StandardDatabaseDialect;
+import icu.funkye.clever.security.SecretCipher;
+import org.junit.jupiter.api.Test;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class JdbcLlmBudgetSnapshotTest {
+    @Test
+    void loadsTeamScopedAndConditionalChargedBaselinesWithoutChangingConfiguration() throws Exception {
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        try (var db = new HikariDataSource(config)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var team = new JdbcIdentityStore(db)
+                    .createTeam("budget-" + UUID.randomUUID(), "", null, List.of())
+                    .id();
+            var registry = new JdbcLlmRegistry(db, SecretCipher.fromBase64(Optional.empty()));
+            registry.createProvider(
+                    new LlmRegistry.Provider(
+                            "provider", team, "provider", "https://example.invalid/v1", "openai", true, false, 0),
+                    null);
+            var model = new LlmRegistry.Model("model", team, "chat", "provider", "upstream", true, 0);
+            registry.createModel(model);
+            var usage = new JdbcLlmUsageStore(db);
+            var price = new LlmSpendStore.Price(
+                    LlmSpendStore.Currency.USD, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE);
+            usage.spend().replacePricing("provider", "upstream", 0, price);
+            usage.spend().replaceBudget(team, new LlmSpendStore.Budget(0, LlmSpendStore.Currency.USD, BigDecimal.TEN));
+            usage.spend()
+                    .replaceScopedBudget(
+                            team,
+                            LlmSpendStore.Scope.PROVIDER,
+                            "provider",
+                            new LlmSpendStore.ScopedBudget(
+                                    0,
+                                    LlmSpendStore.Currency.USD,
+                                    BigDecimal.TEN,
+                                    LlmSpendStore.Enforcement.BLOCK,
+                                    List.of()));
+            usage.spend()
+                    .createConditionalBudget(
+                            team,
+                            new LlmQuotaPolicy.Match(null, "model", null),
+                            new LlmSpendStore.ConditionalTerms(
+                                    LlmSpendStore.Currency.USD, BigDecimal.TEN, LlmSpendStore.Period.DAY, "UTC"));
+            JdbcLlmBudgetSnapshot initial;
+            try (var c = db.getConnection()) {
+                initial = JdbcLlmBudgetSnapshot.load(c);
+            }
+            var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+            usage.recordDeferred(
+                    key,
+                    "caller",
+                    model,
+                    false,
+                    System.currentTimeMillis(),
+                    1000,
+                    false,
+                    null,
+                    null,
+                    new LlmSpendStore.Pricing(1, price));
+            usage.finish(
+                    key, LlmStreamOutcome.SUCCESS, new LlmUsageStore.Counts(1_000_000, 0, null, 1_000_000), 10, null);
+            try (var c = db.getConnection()) {
+                var loaded = JdbcLlmBudgetSnapshot.load(c);
+                assertThat(initial.sameConfiguration(loaded)).isTrue();
+                assertThat(loaded.teams().get(team).totals().charged()).isEqualByComparingTo("1");
+                var scoped = loaded.scoped()
+                        .get(new JdbcLlmBudgetSnapshot.ScopedKey(
+                                team, LlmSpendStore.Scope.PROVIDER, StableKeyHash.sha256("provider")));
+                assertThat(scoped.totals().charged()).isEqualByComparingTo("1");
+                assertThat(loaded.conditional().get(team).getFirst().totals().charged())
+                        .isEqualByComparingTo("1");
+            }
+        }
+    }
+}

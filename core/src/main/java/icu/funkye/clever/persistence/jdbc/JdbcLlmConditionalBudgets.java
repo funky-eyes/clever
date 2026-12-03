@@ -213,7 +213,7 @@ final class JdbcLlmConditionalBudgets {
         }
     }
 
-    private static List<ConditionalBudget> list(Connection c, String team, boolean activeOnly) throws SQLException {
+    static List<ConditionalBudget> list(Connection c, String team, boolean activeOnly) throws SQLException {
         try (var s = statement(c, SELECT + (activeOnly ? " AND spend_limit IS NOT NULL" : "") + " ORDER BY id", team);
                 var row = s.executeQuery()) {
             var result = new ArrayList<ConditionalBudget>();
@@ -239,7 +239,7 @@ final class JdbcLlmConditionalBudgets {
                         row.getString(9)));
     }
 
-    private static ConditionalBudgetState state(Connection c, String team, ConditionalBudget budget, long now)
+    static ConditionalBudgetState state(Connection c, String team, ConditionalBudget budget, long now)
             throws SQLException {
         var terms = budget.terms();
         var window = terms.period().window(now, terms.timezone());

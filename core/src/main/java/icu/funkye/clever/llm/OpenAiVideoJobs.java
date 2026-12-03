@@ -121,91 +121,114 @@ final class OpenAiVideoJobs {
                     default -> OpenAiVideoWire.zhipu(input);
                 };
         var observation = new LlmRoutingSignal.Attempt(
-                LlmRoutingSignal.Kind.VIDEO, route.providerVersion(), timeout.toMillis() + 1000L, null, false);
+                        LlmRoutingSignal.Kind.VIDEO,
+                        route.providerVersion(),
+                        timeout.toMillis() + 1000L,
+                        null,
+                        false,
+                        callers.snapshotPricing(caller, route),
+                        callers.hasLlmSnapshot(caller))
+                .withQuotas(callers.snapshotQuotas(caller))
+                .withBudgets(callers.snapshotBudgets(caller));
         String id = "video_" + UUID.randomUUID().toString().replace("-", "");
         long now = Instant.now().getEpochSecond();
         var prior = OpenAiVideoWire.initial(submit, id, now, now + handleTtl);
-        return LlmUsageAttempt.withRoute(
-                observation,
-                telemetry,
-                route.adapter(),
-                () -> callers.dispatch(caller, route, (credential, model, adapter, base, secret) -> {
-                    // Video admission reserves requests and active submissions without token-based billing.
-                    var attempt = usage == null
-                            ? null
-                            : LlmUsageAttempt.beginCount(
-                                    usage, key, credential, model, observation.leaseMillis(), metrics);
-                    try {
-                        var remote =
-                                callers.dispatch(caller, route, (fresh, current, wire, endpoint, providerSecret) -> {
-                                    if (!route.adapter().equals(wire)
-                                            || !model.equals(current)
-                                            || !base.equals(endpoint)
-                                            || !secret.equals(providerSecret)) throw new LlmRegistry.Conflict();
-                                    var outgoing =
-                                            switch (wire) {
-                                                case RunwayVideoWire.ADAPTER ->
-                                                    RunwayVideoWire.submit(
-                                                            endpoint, providerSecret, current.providerModel(), submit);
-                                                case WanVideoWire.ADAPTER ->
-                                                    WanVideoWire.submit(
-                                                            endpoint, providerSecret, current.providerModel(), submit);
-                                                case SeedanceVideoWire.ADAPTER ->
-                                                    SeedanceVideoWire.submit(
-                                                            endpoint, providerSecret, current.providerModel(), submit);
-                                                default ->
-                                                    OpenAiFiles.outgoing(
-                                                            endpoint,
-                                                            "videos/generations",
-                                                            providerSecret,
-                                                            "POST",
-                                                            JSON.writeValueAsBytes(submit.upstream(
-                                                                    current.providerModel(),
-                                                                    OpenAiVideoWire.requestId(id))),
-                                                            ContentType.APPLICATION_JSON,
-                                                            "application/json");
-                                            };
-                                    var budget = remaining(request, deadline);
-                                    if (attempt != null) attempt.dispatched();
-                                    return json(
-                                            http.send(outgoing, budget, maxResponseBytes, request.requestAborted()),
-                                            false);
-                                });
-                        String nativeId = WanVideoWire.ADAPTER.equals(route.adapter())
-                                ? WanVideoWire.taskId(remote)
-                                : OpenAiFilesWire.upstreamId(remote.path("id").stringValue(null));
-                        var projected = project(route.adapter(), remote, prior, model.providerModel(), nativeId, true);
-                        var snapshot = snapshot(projected);
-                        jobs.insert(new LlmJobStore.Entry(
-                                id,
-                                OpenAiVideoWire.KIND,
-                                team,
-                                credential,
-                                model.name(),
-                                model.id(),
-                                route.providerId(),
-                                route.providerVersion(),
-                                model.providerModel(),
-                                nativeId,
-                                Map.of(),
-                                now,
-                                0,
-                                snapshot));
-                        if (attempt != null) {
-                            attempt.content();
-                            attempt.finish(SUCCESS, null, null);
+        try (var reservation = reserve(true)) {
+            return LlmUsageAttempt.withRoute(
+                    observation,
+                    telemetry,
+                    route.adapter(),
+                    () -> callers.dispatch(caller, route, (credential, model, adapter, base, secret) -> {
+                        // Video admission reserves requests and active submissions without token-based billing.
+                        var attempt = usage == null
+                                ? null
+                                : LlmUsageAttempt.beginCount(
+                                        usage, key, credential, model, observation.leaseMillis(), metrics);
+                        try {
+                            var remote = callers.dispatch(
+                                    caller, route, (fresh, current, wire, endpoint, providerSecret) -> {
+                                        if (!route.adapter().equals(wire)
+                                                || !model.equals(current)
+                                                || !base.equals(endpoint)
+                                                || !secret.equals(providerSecret)) throw new LlmRegistry.Conflict();
+                                        var outgoing =
+                                                switch (wire) {
+                                                    case RunwayVideoWire.ADAPTER ->
+                                                        RunwayVideoWire.submit(
+                                                                endpoint,
+                                                                providerSecret,
+                                                                current.providerModel(),
+                                                                submit);
+                                                    case WanVideoWire.ADAPTER ->
+                                                        WanVideoWire.submit(
+                                                                endpoint,
+                                                                providerSecret,
+                                                                current.providerModel(),
+                                                                submit);
+                                                    case SeedanceVideoWire.ADAPTER ->
+                                                        SeedanceVideoWire.submit(
+                                                                endpoint,
+                                                                providerSecret,
+                                                                current.providerModel(),
+                                                                submit);
+                                                    default ->
+                                                        OpenAiFiles.outgoing(
+                                                                endpoint,
+                                                                "videos/generations",
+                                                                providerSecret,
+                                                                "POST",
+                                                                JSON.writeValueAsBytes(submit.upstream(
+                                                                        current.providerModel(),
+                                                                        OpenAiVideoWire.requestId(id))),
+                                                                ContentType.APPLICATION_JSON,
+                                                                "application/json");
+                                                };
+                                        var budget = remaining(request, deadline);
+                                        if (attempt != null) attempt.dispatched();
+                                        return json(
+                                                http.send(outgoing, budget, maxResponseBytes, request.requestAborted()),
+                                                false);
+                                    });
+                            String nativeId = WanVideoWire.ADAPTER.equals(route.adapter())
+                                    ? WanVideoWire.taskId(remote)
+                                    : OpenAiFilesWire.upstreamId(
+                                            remote.path("id").stringValue(null));
+                            var projected =
+                                    project(route.adapter(), remote, prior, model.providerModel(), nativeId, true);
+                            var snapshot = snapshot(projected);
+                            var binding = new LlmJobStore.Entry(
+                                    id,
+                                    OpenAiVideoWire.KIND,
+                                    team,
+                                    credential,
+                                    model.name(),
+                                    model.id(),
+                                    route.providerId(),
+                                    route.providerVersion(),
+                                    model.providerModel(),
+                                    nativeId,
+                                    Map.of(),
+                                    now,
+                                    0,
+                                    snapshot);
+                            if (jobs instanceof LlmLocalVideoStore local) local.insert(binding, reservation);
+                            else jobs.insert(binding);
+                            if (attempt != null) {
+                                attempt.content();
+                                attempt.finish(SUCCESS, null, null);
+                            }
+                            return result(projected);
+                        } catch (Exception e) {
+                            if (attempt != null) {
+                                var outcome = request.requestAborted().isAborted()
+                                        ? CLIENT_CLOSED
+                                        : e instanceof HttpTimeoutException ? TIMEOUT : UPSTREAM_ERROR;
+                                attempt.finishBeforeRetry(outcome, OpenAiApi.refundableRejection(e));
+                            }
+                            throw e;
                         }
-                        return result(projected);
-                    } catch (Exception e) {
-                        if (attempt != null) {
-                            var outcome = request.requestAborted().isAborted()
-                                    ? CLIENT_CLOSED
-                                    : e instanceof HttpTimeoutException ? TIMEOUT : UPSTREAM_ERROR;
-                            attempt.finishBeforeRetry(outcome, OpenAiApi.refundableRejection(e));
-                        }
-                        throw e;
-                    }
-                }));
+                    }));
+        }
     }
 
     GatewayResponse get(GatewayRequest request) throws Exception {
@@ -233,63 +256,91 @@ final class OpenAiVideoJobs {
                 || route.providerVersion() != bound.providerVersion()
                 || !bound.providerModel().equals(route.providerModel())) throw changed();
         var entry = authorized(team, caller.credentialId(), id);
+        if (jobs instanceof LlmLocalVideoStore local
+                && !"zhipuai".equals(route.adapter())
+                && !local.bindingConfirmed(entry))
+            throw new Failure(
+                    503,
+                    "server_error",
+                    "resource_storage_unavailable",
+                    null,
+                    "Video binding is awaiting storage confirmation.");
         var prior = read(entry);
         if (!content && entry.snapshot().terminal()) return result(prior);
         if (content && "failed".equals(entry.snapshot().status())) throw OpenAiVideoWire.assetNotFound();
-        var remote = callers.dispatch(caller, route, (credential, model, wire, base, secret) -> {
-            if (!route.adapter().equals(wire)) throw changed();
-            authorized(team, credential, id);
-            String nativeId = entry.upstreamId();
-            var outgoing =
-                    switch (wire) {
-                        case RunwayVideoWire.ADAPTER -> RunwayVideoWire.poll(base, secret, nativeId);
-                        case WanVideoWire.ADAPTER -> WanVideoWire.poll(base, secret, nativeId);
-                        case SeedanceVideoWire.ADAPTER -> SeedanceVideoWire.poll(base, secret, nativeId);
-                        default ->
-                            OpenAiFiles.outgoing(
-                                    base,
-                                    "async-result/" + OpenAiFilesWire.upstreamId(nativeId),
-                                    secret,
-                                    "GET",
-                                    EMPTY,
-                                    null,
-                                    "application/json");
+        try (var reservation = reserve(!entry.snapshot().terminal())) {
+            var remote = callers.dispatch(caller, route, (credential, model, wire, base, secret) -> {
+                if (!route.adapter().equals(wire)) throw changed();
+                authorized(team, credential, id);
+                String nativeId = entry.upstreamId();
+                var outgoing =
+                        switch (wire) {
+                            case RunwayVideoWire.ADAPTER -> RunwayVideoWire.poll(base, secret, nativeId);
+                            case WanVideoWire.ADAPTER -> WanVideoWire.poll(base, secret, nativeId);
+                            case SeedanceVideoWire.ADAPTER -> SeedanceVideoWire.poll(base, secret, nativeId);
+                            default ->
+                                OpenAiFiles.outgoing(
+                                        base,
+                                        "async-result/" + OpenAiFilesWire.upstreamId(nativeId),
+                                        secret,
+                                        "GET",
+                                        EMPTY,
+                                        null,
+                                        "application/json");
+                        };
+                return json(
+                        http.send(outgoing, remaining(request, deadline), maxResponseBytes, request.requestAborted()),
+                        true);
+            });
+            var projected = project(route.adapter(), remote, prior, entry.providerModel(), entry.upstreamId(), false);
+            var winner = entry.snapshot().terminal()
+                    ? entry
+                    : jobs instanceof LlmLocalVideoStore local
+                            ? local.update(entry, snapshot(projected), reservation)
+                            : jobs.update(entry, snapshot(projected));
+            var state = read(winner);
+            requireUnexpired(state);
+            if (!content) return result(state);
+            if ("failed".equals(winner.snapshot().status())) throw OpenAiVideoWire.assetNotFound();
+            if (!"completed".equals(winner.snapshot().status())
+                    || !"completed".equals(projected.path("status").stringValue(null)))
+                throw new Failure(409, "invalid_request_error", "video_not_ready", null, "The video is not ready.");
+            URI asset =
+                    switch (route.adapter()) {
+                        case RunwayVideoWire.ADAPTER -> RunwayVideoWire.asset(remote, runwayAssetOrigins);
+                        case WanVideoWire.ADAPTER ->
+                            OpenAiVideoWire.assetUri(WanVideoWire.assetUrl(remote), wanAssetOrigins);
+                        case SeedanceVideoWire.ADAPTER ->
+                            OpenAiVideoWire.assetUri(SeedanceVideoWire.assetUrl(remote), seedanceAssetOrigins);
+                        default -> OpenAiVideoWire.asset(remote, assetOrigins);
                     };
-            return json(
-                    http.send(outgoing, remaining(request, deadline), maxResponseBytes, request.requestAborted()),
-                    true);
-        });
-        var projected = project(route.adapter(), remote, prior, entry.providerModel(), entry.upstreamId(), false);
-        var winner = entry.snapshot().terminal() ? entry : jobs.update(entry, snapshot(projected));
-        var state = read(winner);
-        requireUnexpired(state);
-        if (!content) return result(state);
-        if ("failed".equals(winner.snapshot().status())) throw OpenAiVideoWire.assetNotFound();
-        if (!"completed".equals(winner.snapshot().status())
-                || !"completed".equals(projected.path("status").stringValue(null)))
-            throw new Failure(409, "invalid_request_error", "video_not_ready", null, "The video is not ready.");
-        URI asset =
-                switch (route.adapter()) {
-                    case RunwayVideoWire.ADAPTER -> RunwayVideoWire.asset(remote, runwayAssetOrigins);
-                    case WanVideoWire.ADAPTER ->
-                        OpenAiVideoWire.assetUri(WanVideoWire.assetUrl(remote), wanAssetOrigins);
-                    case SeedanceVideoWire.ADAPTER ->
-                        OpenAiVideoWire.assetUri(SeedanceVideoWire.assetUrl(remote), seedanceAssetOrigins);
-                    default -> OpenAiVideoWire.asset(remote, assetOrigins);
-                };
-        try {
-            targets.validate(asset.toASCIIString());
-        } catch (IllegalArgumentException invalidTarget) {
-            throw Failure.provider();
+            try {
+                targets.validate(asset.toASCIIString());
+            } catch (IllegalArgumentException invalidTarget) {
+                throw Failure.provider();
+            }
+            // Recheck after resolving the asset host. Only the video MIME type goes to its separate origin.
+            return callers.dispatch(caller, route, (credential, model, wire, base, secret) -> {
+                if (!route.adapter().equals(wire)) throw changed();
+                authorized(team, credential, id);
+                remaining(request, deadline);
+                var outgoing = new ApacheLlmTransport.Request(asset, Map.of("Accept", "video/mp4"), EMPTY, null, "GET");
+                return streams.openVideo(outgoing, request.requestAborted(), deadline, assetByteLimit);
+            });
         }
-        // Recheck after resolving the asset host. Only the video MIME type goes to its separate origin.
-        return callers.dispatch(caller, route, (credential, model, wire, base, secret) -> {
-            if (!route.adapter().equals(wire)) throw changed();
-            authorized(team, credential, id);
-            remaining(request, deadline);
-            var outgoing = new ApacheLlmTransport.Request(asset, Map.of("Accept", "video/mp4"), EMPTY, null, "GET");
-            return streams.openVideo(outgoing, request.requestAborted(), deadline, assetByteLimit);
-        });
+    }
+
+    private LlmResourceWriteQueue.Reservation reserve(boolean required) {
+        if (!required || !(jobs instanceof LlmLocalVideoStore local)) return null;
+        var reservation = local.reserve();
+        if (reservation == null)
+            throw new Failure(
+                    503,
+                    "server_error",
+                    "resource_storage_unavailable",
+                    null,
+                    "Video storage is temporarily unavailable.");
+        return reservation;
     }
 
     private static ObjectNode project(

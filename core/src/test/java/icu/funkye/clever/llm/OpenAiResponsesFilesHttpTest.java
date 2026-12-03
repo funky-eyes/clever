@@ -241,7 +241,7 @@ class OpenAiResponsesFilesHttpTest {
         return request.toString();
     }
 
-    private static HttpRequest upload(java.net.URI uri, String bearer) {
+    static HttpRequest upload(java.net.URI uri, String bearer) {
         String body = "--pdf\r\nContent-Disposition: form-data; name=\"purpose\"\r\n\r\nuser_data\r\n"
                 + "--pdf\r\nContent-Disposition: form-data; name=\"file\"; filename=\"input.pdf\"\r\n"
                 + "Content-Type: application/pdf\r\n\r\n" + PDF + "\r\n--pdf--\r\n";
@@ -326,9 +326,10 @@ class OpenAiResponsesFilesHttpTest {
 
     private record Attempt(String path, String authorization, JsonNode body) {}
 
-    private static final class Provider implements AutoCloseable {
+    static final class Provider implements AutoCloseable {
         private final HttpServer server;
         private final LinkedBlockingQueue<Attempt> attempts = new LinkedBlockingQueue<>();
+        final java.util.concurrent.atomic.AtomicInteger fileCalls = new java.util.concurrent.atomic.AtomicInteger();
         private volatile boolean throttlePrimary;
 
         Provider() throws IOException {
@@ -346,7 +347,15 @@ class OpenAiResponsesFilesHttpTest {
                 String path = exchange.getRequestURI().getPath();
                 byte[] request = exchange.getRequestBody().readAllBytes();
                 String body;
-                if (path.endsWith("/files")) {
+                if ("DELETE".equals(exchange.getRequestMethod()) && path.endsWith("/files/" + FILE)) {
+                    fileCalls.incrementAndGet();
+                    body = JSON.createObjectNode()
+                            .put("id", FILE)
+                            .put("object", "file")
+                            .put("deleted", true)
+                            .toString();
+                } else if (path.endsWith("/files")) {
+                    fileCalls.incrementAndGet();
                     body = JSON.createObjectNode()
                             .put("id", FILE)
                             .put("object", "file")

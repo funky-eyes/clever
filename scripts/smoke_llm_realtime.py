@@ -20,7 +20,7 @@ from openai import OpenAI
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.sync.server import serve
 
-from smoke_llm_openai_sdk import api, gateway
+from smoke_llm_openai_sdk import api, gateway, wait_caller_snapshots, wait_caller_revoked
 from smoke_llm_video_jobs import cert_files
 
 
@@ -81,6 +81,7 @@ def verify(jar, engine, installer=None):
         stack.callback(supplier.shutdown)
         port = supplier.socket.getsockname()[1]
         settings = {
+            "CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS": "250",
             "CLEVER_JWT_SECRET": secrets.token_urlsafe(48),
             "CLEVER_ENCRYPTION_KEY": base64.b64encode(os.urandom(32)).decode(),
             "CLEVER_BOOTSTRAP_ADMIN_PASSWORD": "A1!" + secrets.token_urlsafe(24),
@@ -117,6 +118,8 @@ def verify(jar, engine, installer=None):
                                                "provider_model": MODEL, "capability": "realtime"})
         token = manage("POST", "/tokens", {"name": "realtime-" + secrets.token_hex(6), "team_id": team,
                                           "permissions": ["llm.invoke"], "allowed_model_ids": [model["id"]]})
+
+        wait_caller_snapshots((first, second), token["access_token"], (ALIAS,))
 
         def sdk(api_key):
             return stack.enter_context(OpenAI(api_key=api_key, base_url=second + "/v1", max_retries=0,
@@ -194,6 +197,7 @@ def verify(jar, engine, installer=None):
         with connect(caller) as connection:
             session_created(connection)
             manage("PATCH", f"/tokens/{token['token']['id']}", {"version": 0, "suspended": True}, expected=204)
+            wait_caller_revoked(second, token["access_token"])
             connection.response.create()
             expect_close(connection, 1008)
         closed.get(timeout=5)
