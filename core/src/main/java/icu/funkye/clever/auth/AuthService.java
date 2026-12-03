@@ -174,7 +174,12 @@ public final class AuthService {
         }
         long now = Instant.now().getEpochSecond();
         jwt.requireCurrentLifetime(verified.claims, now);
-        return new McpAuthentication(snapshot.authenticate(verified.claims, now, bootstrapToken.isPresent()), verified);
+        Principal principal = snapshot.authenticate(verified.claims, now, bootstrapToken.isPresent());
+        if ("api".equals(verified.claims.tokenUse()) && !"bootstrap".equals(verified.claims.subject())) {
+            ApiTokenRecord fromSnapshot = snapshot.apiToken(verified.claims, now, bootstrapToken.isPresent());
+            requireSameApiToken(fromSnapshot, requireActiveApiToken(verified.claims));
+        }
+        return new McpAuthentication(principal, verified);
     }
 
     /** Opaque capability: only this service can create a verified token for a particular credential. */
@@ -335,7 +340,11 @@ public final class AuthService {
         var caller = new ApiCaller(claims.jti(), claims.teams(), "local:" + claims.jti(), claims.subject(), () -> {
             long now = Instant.now().getEpochSecond();
             jwt.requireCurrentLifetime(claims, now);
-            return snapshots.get().apiToken(claims, now, bootstrapToken.isPresent());
+            ApiTokenRecord fromSnapshot = snapshots.get().apiToken(claims, now, bootstrapToken.isPresent());
+            if (!"bootstrap".equals(fromSnapshot.subject())) {
+                requireSameApiToken(fromSnapshot, requireActiveApiToken(claims));
+            }
+            return fromSnapshot;
         });
         caller.current();
         return caller;
@@ -384,6 +393,12 @@ public final class AuthService {
                 record = snapshots
                         .get()
                         .inferenceCaller(callerId, teamId, Instant.now().getEpochSecond(), bootstrapToken.isPresent());
+                if (!"bootstrap".equals(record.subject())) {
+                    ApiTokenRecord current = findApiToken(callerId);
+                    ApiTokenValidation.requireActive(current, Instant.now().getEpochSecond());
+                    requireCurrentApiTokenDelegation(current);
+                    requireSameApiToken(record, current);
+                }
             }
             if (oidcExpiresAt <= Instant.now().getEpochSecond()) {
                 throw new AuthenticationException("OIDC JWT expired");
@@ -451,6 +466,13 @@ public final class AuthService {
         ApiTokenValidation.requireMatchingActive(record, claims, now);
         requireCurrentApiTokenDelegation(record);
         return record;
+    }
+
+    private static void requireSameApiToken(ApiTokenRecord snapshot, ApiTokenRecord current)
+            throws AuthenticationException {
+        if (!snapshot.equals(current)) {
+            throw new AuthenticationException("API token changed since the authorization snapshot");
+        }
     }
 
     private ApiTokenRecord findApiToken(String callerId) throws AuthenticationException {

@@ -12,6 +12,8 @@ Local `resources/read` can use a snapshot only when there are no federated Resou
 
 Fully validated extension notifications without an `Mcp-Method` header or with an extension header can use the authentication snapshot when plugins are absent or globally disabled, authentication and policy are supported, and Direct Proxy is not selected. Other notifications retain their existing routes; `notifications/initialized` remains unsupported.
 
+Human-delegated API Tokens still check the current token, account status, team membership, and role grants in the database on every request, including OIDC LLM calls bound to such a token. If the authorization store is unavailable before dispatch, the gateway returns HTTP 503 without sending upstream; already-sent requests cannot be recalled. Bootstrap-subject API Tokens still require a configured bootstrap trust anchor.
+
 For eligible local Prompt/Resource reads and validated extension notifications, installed HTTP hooks also use the selected snapshot when globally disabled. Other routes may still access the database synchronously.
 
 Snapshot-backed gRPC Tool listings and calls read registrations and Reflection results from memory. The gRPC management API, Tool Preview, and legacy MCP gRPC path still read the database on request. Eligible direct A2A calls on a running instance use the same outage window and recheck the caller and Agent against the current snapshot before dispatch. A missing or expired snapshot returns HTTP 503. Legacy A2A calls and process startup require a database connection. [Database outage behavior by route](../../CONFIGURATION.md#database-outage-behavior-by-route)

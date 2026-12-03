@@ -11,13 +11,16 @@ import icu.funkye.clever.routing.GatewayRequest;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -45,7 +48,7 @@ class McpSnapshotAuthenticationTest {
     }
 
     @Test
-    void verifiesJwtAndRechecksCurrentSnapshotWithoutAccessingLiveStores() throws Exception {
+    void rechecksHumanApiTokenAgainstLiveStoresAndSessionAgainstSnapshot() throws Exception {
         JdbcDataSource ds = new JdbcDataSource();
         ds.setURL("jdbc:h2:mem:snapshot_auth_" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
         new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2).migrate();
@@ -68,11 +71,13 @@ class McpSnapshotAuthenticationTest {
         String api = jwt.issueApiToken(token);
         var loader = new JdbcAuthenticationSnapshotLoader(ds);
         var first = loader.load();
+        var unavailable = new AtomicBoolean();
+        var liveTokens = controlled(tokens, unavailable);
         AuthService auth = new AuthService(
                 CleverConfig.fromSystem(),
                 jwt,
-                failing(ApiTokenStore.class),
-                failing(IdentityStore.class),
+                liveTokens,
+                identity,
                 new SessionTokenService(failing(SessionTokenStore.class)));
 
         assertThat(auth.authenticateMcpSnapshot(bearer(session), first)
@@ -82,6 +87,14 @@ class McpSnapshotAuthenticationTest {
         assertThat(auth.authenticateMcpSnapshot(bearer(api), first).credentialType())
                 .isEqualTo(CredentialType.API_TOKEN);
         var apiRequest = bearer(api);
+        // Team-scoped LLM callers require a teams claim; use a second token for that contract.
+        var llmToken = new ApiTokenRecord(
+                "api-llm", user.id(), "llm", Set.of("llm.invoke"), Set.of(), true, now - 1, now + 600, null);
+        tokens.create(llmToken);
+        var llmSnapshot = loader.load();
+        var llmRequest = bearer(jwt.issueApiToken(llmToken));
+        var llmCaller = auth.verifyApiCallerSnapshot(llmRequest, () -> llmSnapshot);
+        assertThat(llmCaller.current()).isEqualTo(llmToken);
         var cached = auth.authenticateMcpSnapshot(apiRequest, first, null);
         var rechecked = auth.authenticateMcpSnapshot(apiRequest, first, cached.verified());
         assertThat(rechecked.verified()).isSameAs(cached.verified());
@@ -91,6 +104,13 @@ class McpSnapshotAuthenticationTest {
         assertThat(different.verified()).isNotSameAs(cached.verified());
         assertThatThrownBy(() -> auth.authenticateMcpSnapshot(bearer(api + ".tampered"), first, cached.verified()))
                 .isInstanceOf(AuthenticationException.class);
+        unavailable.set(true);
+        assertThatThrownBy(() -> auth.authenticateMcpSnapshot(apiRequest, first, cached.verified()))
+                .isInstanceOf(AuthenticationStoreUnavailableException.class);
+        assertThatThrownBy(llmCaller::current).isInstanceOf(AuthenticationStoreUnavailableException.class);
+        assertThat(auth.authenticateMcpSnapshot(bearer(session), first).credentialType())
+                .isEqualTo(CredentialType.SESSION);
+        unavailable.set(false);
         assertThatThrownBy(() -> jwt.requireCurrentLifetime(jwt.verify(api), token.expiresAt()))
                 .isInstanceOf(AuthenticationException.class)
                 .hasMessageContaining("expired");
@@ -126,6 +146,8 @@ class McpSnapshotAuthenticationTest {
 
         assertThat(sessions.revoke(claims.jti(), user.id(), now)).isTrue();
         assertThat(tokens.revoke(token.jti(), user.id(), false, now)).isTrue();
+        assertThat(tokens.revoke(llmToken.jti(), user.id(), false, now)).isTrue();
+        assertThatThrownBy(llmCaller::current).isInstanceOf(AuthenticationException.class);
         var revoked = loader.load();
         assertThatThrownBy(() -> auth.authenticateMcpSnapshot(bearer(session), revoked))
                 .isInstanceOf(AuthenticationException.class);
@@ -133,7 +155,10 @@ class McpSnapshotAuthenticationTest {
                 .isInstanceOf(AuthenticationException.class);
         assertThatThrownBy(() -> auth.authenticateMcpSnapshot(apiRequest, revoked, cached.verified()))
                 .isInstanceOf(AuthenticationException.class);
-        // A previous view is not revoked synchronously; its provider must enforce the configured age bound.
+        // Human-delegated API tokens are revoked immediately even while the snapshot is unchanged.
+        assertThatThrownBy(() -> auth.authenticateMcpSnapshot(bearer(api), first))
+                .isInstanceOf(AuthenticationException.class);
+        // A previous session view remains bounded by the snapshot provider's age policy.
         assertThat(auth.authenticateMcpSnapshot(bearer(session), first).authenticated())
                 .isTrue();
     }
@@ -141,6 +166,18 @@ class McpSnapshotAuthenticationTest {
     private static GatewayRequest bearer(String token) {
         return new GatewayRequest(
                 "POST", "/mcp", null, Map.of("authorization", List.of("Bearer " + token)), new byte[0], null);
+    }
+
+    private static ApiTokenStore controlled(ApiTokenStore delegate, AtomicBoolean unavailable) {
+        return (ApiTokenStore) Proxy.newProxyInstance(
+                ApiTokenStore.class.getClassLoader(), new Class<?>[] {ApiTokenStore.class}, (proxy, method, args) -> {
+                    if (unavailable.get()) throw new SQLException("test database unavailable");
+                    try {
+                        return method.invoke(delegate, args);
+                    } catch (InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
     }
 
     @SuppressWarnings("unchecked")

@@ -12,6 +12,8 @@ Agent 外掛的 `on_error: fail` 和 `ignore` 綁定也可在同一交易中預�
 
 正式 MCP 快照與影子模式互相獨立。全域停用的外掛重新啟用後，使用快照的請求可能在重新整理或快照到期前仍看到停用狀態；正常最長有效期為 5 秒，可用 `CLEVER_SNAPSHOT_MAX_STALENESS_MS` 調整。資料庫無法提供新鮮快照時，正式 MCP 可繼續使用上一次成功的快照，預設最多一小時，可用 `CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS` 調整。這段期間可能還未反映撤權。資料庫代理或複寫延遲需另行驗證。
 
+人類使用者委派的 API Token 即使使用快照，每次請求仍會即時驗證資料庫中的令牌、使用者狀態、團隊成員關係和角色授權；綁定此類令牌的 OIDC LLM 呼叫亦同。派送前授權儲存無法使用時回傳 HTTP 503，不會傳送上游請求；已傳送的請求無法撤回。Bootstrap 主體的 API Token 仍須設定有效的 bootstrap 信任錨。
+
 本機 `prompts/get` 僅在沒有任何聯邦 Prompt、本機 Prompt 雜湊符合規範且唯一、外掛未安裝或全域停用，且驗證與政策路徑受支援時可使用快照。其他 Prompt 請求仍走既有資料庫路徑。
 
 本機 `resources/read` 僅在沒有任何聯邦 Resource、本機 Resource URI 雜湊符合規範且唯一、外掛未安裝或全域停用，且驗證與政策路徑受支援時可使用快照。其他 Resource 請求仍走既有資料庫路徑。

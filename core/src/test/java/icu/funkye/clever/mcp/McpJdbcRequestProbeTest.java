@@ -329,7 +329,13 @@ class McpJdbcRequestProbeTest {
                         assertThat(JSON.readTree(response.body()).has("result"))
                                 .as(response.body())
                                 .isTrue();
-                        assertThat(counts).isEqualTo(new JdbcRequestProbe.Counts(0, 0, 0));
+                        if (credential.equals(session)) {
+                            assertThat(counts).isEqualTo(new JdbcRequestProbe.Counts(0, 0, 0));
+                        } else {
+                            assertThat(counts.connections()).isPositive();
+                            assertThat(counts.executions()).isPositive();
+                            assertThat(counts.commits()).isZero();
+                        }
                         probe.start();
                         var virtual = netty.post("/servers/server-1/mcp", credential, rpc.toString(), headers);
                         var virtualCounts = probe.stop();
@@ -337,7 +343,13 @@ class McpJdbcRequestProbeTest {
                         assertThat(JSON.readTree(virtual.body()).has("result"))
                                 .as(virtual.body())
                                 .isTrue();
-                        assertThat(virtualCounts).isEqualTo(new JdbcRequestProbe.Counts(0, 0, 0));
+                        if (credential.equals(session)) {
+                            assertThat(virtualCounts).isEqualTo(new JdbcRequestProbe.Counts(0, 0, 0));
+                        } else {
+                            assertThat(virtualCounts.connections()).isPositive();
+                            assertThat(virtualCounts.executions()).isPositive();
+                            assertThat(virtualCounts.commits()).isZero();
+                        }
                     }
                 }
                 var params = JSON.createObjectNode();
