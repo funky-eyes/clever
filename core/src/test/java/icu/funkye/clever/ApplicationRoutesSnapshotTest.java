@@ -2591,6 +2591,95 @@ class ApplicationRoutesSnapshotTest {
                             assertThat(driver.executions).hasValue(0);
                             assertThat(driver.borrows).hasValue(0);
                         }
+                        proxy.reconnect();
+                        long recoveryDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                        boolean connected = false;
+                        while (System.nanoTime() < recoveryDeadline) {
+                            try (var connection = pool.getConnection()) {
+                                if (connection.isValid(2)) {
+                                    connected = true;
+                                    break;
+                                }
+                            } catch (SQLException unavailable) {
+                                Thread.sleep(100);
+                            }
+                        }
+                        assertThat(connected).as("database connection restored").isTrue();
+                        // Changed content proves that this specific Resource/Prompt snapshot refreshed after recovery.
+                        try (var connection = pool.getConnection();
+                                var resourceUpdate = connection.prepareStatement(
+                                        "UPDATE clever_local_resource SET content=?,version=version+1 WHERE id=?");
+                                var promptUpdate = connection.prepareStatement(
+                                        "UPDATE clever_local_prompt SET template=?,version=version+1 WHERE id=?")) {
+                            resourceUpdate.setString(1, "resource-recovered");
+                            resourceUpdate.setString(2, resourceId);
+                            assertThat(resourceUpdate.executeUpdate()).isOne();
+                            promptUpdate.setString(1, "Recovered {{who}}");
+                            promptUpdate.setString(2, promptId);
+                            assertThat(promptUpdate.executeUpdate()).isOne();
+                        }
+                        driver.executions.set(0);
+                        driver.borrows.set(0);
+                        driver.measuring.set(true);
+                        boolean observedRecovery = false;
+                        long snapshotRecoveryDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                        try {
+                            while (System.nanoTime() < snapshotRecoveryDeadline) {
+                                var resource = postResource(netty, "/mcp", bearer, uri);
+                                var prompt = postPrompt(netty, bearer);
+                                if (resource.body().contains("resource-recovered")
+                                        && prompt.body().contains("Recovered Ada")) {
+                                    observedRecovery = true;
+                                    break;
+                                }
+                                Thread.sleep(100);
+                            }
+                        } finally {
+                            driver.measuring.set(false);
+                        }
+                        assertThat(observedRecovery)
+                                .as("resource and prompt refreshed after reconnect")
+                                .isTrue();
+                        assertThat(driver.executions).hasValue(0);
+                        assertThat(driver.borrows).hasValue(0);
+
+                        assertThat(core.localCatalog().deleteResource(resourceId))
+                                .isTrue();
+                        assertThat(core.localCatalog().deletePrompt(promptId)).isTrue();
+                        long revokeDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                        boolean observedRevocation = false;
+                        driver.executions.set(0);
+                        driver.borrows.set(0);
+                        driver.measuring.set(true);
+                        try {
+                            while (System.nanoTime() < revokeDeadline) {
+                                var resource = postResource(netty, "/mcp", bearer, uri);
+                                var prompt = postPrompt(netty, bearer);
+                                if (JSON.readTree(resource.body())
+                                                        .path("error")
+                                                        .path("code")
+                                                        .asInt()
+                                                == -32602
+                                        && JSON.readTree(prompt.body())
+                                                        .path("error")
+                                                        .path("code")
+                                                        .asInt()
+                                                == -32602) {
+                                    assertThat(resource.body()).doesNotContain("resource-recovered", "resource-value");
+                                    assertThat(prompt.body()).doesNotContain("Recovered Ada", "Hello Ada");
+                                    observedRevocation = true;
+                                    break;
+                                }
+                                Thread.sleep(100);
+                            }
+                        } finally {
+                            driver.measuring.set(false);
+                        }
+                        assertThat(observedRevocation)
+                                .as("deleted resource and prompt no longer exposed")
+                                .isTrue();
+                        assertThat(driver.executions).hasValue(0);
+                        assertThat(driver.borrows).hasValue(0);
                     } finally {
                         proxy.reconnect();
                         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);

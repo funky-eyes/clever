@@ -6,9 +6,9 @@
 
 生产 MCP 快照与影子模式独立。插件全局关闭后重新启用时，使用快照的请求可能在刷新或快照到期前仍看到关闭状态；正常最大有效期为 5 秒，可通过 `CLEVER_SNAPSHOT_MAX_STALENESS_MS` 调整。数据库无法提供新鲜快照时，生产 MCP 可继续使用上一次成功的快照，默认最多一小时，可通过 `CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS` 调整。窗口内可能尚未看到撤权。数据库代理或复制延迟需要单独验证。
 
-本地 `prompts/get` 仅在没有任何联邦 Prompt、本地 Prompt 哈希规范且唯一且认证与策略路径受支持时可使用快照。其他 Prompt 请求仍走现有数据库路径。
+本地 `prompts/get` 仅在没有任何联邦 Prompt、本地 Prompt 哈希规范且唯一，并且认证与策略路径受支持时可使用快照。其他 Prompt 请求仍走现有数据库路径。
 
-本地 `resources/read` 仅在没有任何联邦 Resource、本地 Resource URI 哈希规范且唯一且认证与策略路径受支持时可使用快照。其他 Resource 请求仍走现有数据库路径。
+本地 `resources/read` 仅在没有任何联邦 Resource、本地 Resource URI 哈希规范且唯一，并且认证与策略路径受支持时可使用快照。其他 Resource 请求仍走现有数据库路径。
 
 完整校验通过、没有 `Mcp-Method` 请求头或使用扩展请求头的扩展通知，在插件未安装或全局关闭、认证和策略受支持且未选择 Direct Proxy 时可使用认证快照。其他通知保持现有路径；`notifications/initialized` 仍不受支持。 未安装 HTTP 前置或后置钩子时，受支持的通知也可以在全局 MCP 插件启用时使用已验证的生产快照，并按所选代次执行 MCP 前置钩子。在整个插件链执行前后检查代次和调用方，不在各个钩子之间检查；观察到代次变化或撤权时拒绝请求，不会重放钩子。
 
