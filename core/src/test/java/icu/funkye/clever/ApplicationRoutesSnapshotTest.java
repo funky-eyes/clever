@@ -56,6 +56,31 @@ class ApplicationRoutesSnapshotTest {
             JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
+    void httpCandidateClassificationSkipsKnownHotRequestsAndRunsOnceForUnknownHeaders() {
+        var calls = new AtomicInteger();
+        java.util.function.Function<
+                        icu.funkye.clever.routing.GatewayRequest, icu.funkye.clever.routing.Router.McpMessageKind>
+                classifier = request -> {
+                    calls.incrementAndGet();
+                    return icu.funkye.clever.routing.Router.McpMessageKind.EXTENSION;
+                };
+        var call = new icu.funkye.clever.routing.GatewayRequest(
+                "POST", "/mcp", "", Map.of("Mcp-Method", List.of("tools/call")), new byte[0], null);
+        assertThat(ApplicationRoutes.classifyHttpCandidate(call, classifier)).isNull();
+        assertThat(calls).hasValue(0);
+        var extension = new icu.funkye.clever.routing.GatewayRequest(
+                "POST", "/mcp", "", Map.of("Mcp-Method", List.of("notifications/progress")), new byte[0], null);
+        assertThat(ApplicationRoutes.classifyHttpCandidate(extension, classifier))
+                .isEqualTo(icu.funkye.clever.routing.Router.McpMessageKind.EXTENSION);
+        assertThat(calls).hasValue(1);
+        var ambiguous = new icu.funkye.clever.routing.GatewayRequest(
+                "POST", "/mcp", "", Map.of("Mcp-Method", List.of("tools/list", "resources/list")), new byte[0], null);
+        assertThat(ApplicationRoutes.classifyHttpCandidate(ambiguous, classifier))
+                .isNull();
+        assertThat(calls).hasValue(1);
+    }
+
+    @Test
     void localResourceSnapshotPreservesScopePluginsAndFederationAcrossDatabaseRestart(
             @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
         var database = org.h2.tools.Server.createTcpServer(
@@ -183,6 +208,7 @@ class ApplicationRoutesSnapshotTest {
             var gateway = ApplicationComponents.openGateway(core, identity, lifecycle);
             var originalPlugins = ApplicationComponents.openPlugins(core, gateway, lifecycle);
             var pluginCalls = new AtomicInteger();
+            var resourceHttpCalls = new AtomicInteger();
             var deny = new AtomicBoolean();
             var plugin = new CleverPlugin() {
                 @Override
@@ -192,7 +218,20 @@ class ApplicationRoutesSnapshotTest {
 
                 @Override
                 public Set<PluginHook> hooks() {
-                    return Set.of(PluginHook.RESOURCE_PRE_FETCH);
+                    return Set.of(
+                            PluginHook.RESOURCE_PRE_FETCH, PluginHook.HTTP_PRE_REQUEST, PluginHook.HTTP_POST_REQUEST);
+                }
+
+                @Override
+                public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
+                    resourceHttpCalls.incrementAndGet();
+                    return PluginDecision.allow(context.headers());
+                }
+
+                @Override
+                public PluginDecision onHttpPostRequest(HttpPostRequestContext context) {
+                    resourceHttpCalls.incrementAndGet();
+                    return PluginDecision.allow(context.responseHeaders());
                 }
 
                 @Override
@@ -204,7 +243,8 @@ class ApplicationRoutesSnapshotTest {
                     return PluginDecision.allow(payload);
                 }
             };
-            var pluginRegistry = new PluginRegistry(false, List.of(plugin), originalPlugins.pluginRuntimeStore());
+            originalPlugins.pluginRuntimeStore().setGloballyEnabled(false, "test");
+            var pluginRegistry = new PluginRegistry(true, List.of(plugin), originalPlugins.pluginRuntimeStore());
             try (var pipeline = new PluginPipeline(
                     pluginRegistry,
                     PluginExecutionSettings.fromSystem(),
@@ -233,6 +273,7 @@ class ApplicationRoutesSnapshotTest {
                     driver.measuring.set(false);
                     assertThat(root.body()).contains("first-content");
                     assertThat(scoped.body()).contains("first-content");
+                    assertThat(resourceHttpCalls).hasValue(0);
                     assertThat(JSON.readTree(outside.body())
                                     .path("error")
                                     .path("code")
@@ -260,6 +301,7 @@ class ApplicationRoutesSnapshotTest {
                         assertThat(scopedOutage.body()).contains("first-content");
                         assertThat(driver.executions).hasValue(0);
                         assertThat(driver.borrows).hasValue(0);
+                        assertThat(resourceHttpCalls).hasValue(0);
                     } finally {
                         driver.measuring.set(false);
                         database = org.h2.tools.Server.createTcpServer(
@@ -303,6 +345,7 @@ class ApplicationRoutesSnapshotTest {
                     driver.measuring.set(false);
                     assertThat(transformed.body()).contains("second-content");
                     assertThat(pluginCalls).hasValue(1);
+                    assertThat(resourceHttpCalls).hasValue(2);
                     assertThat(driver.executions.get()).isPositive();
                     var rejectedTransform = postResource(netty, "/servers/resource-server/mcp", bearer, "test://first");
                     assertThat(JSON.readTree(rejectedTransform.body())
@@ -438,6 +481,17 @@ class ApplicationRoutesSnapshotTest {
     @Test
     void localPromptUsesSnapshotThroughOutageAndRetainsLegacyFallbacks(
             @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+        localPromptHttpHooksRespectDisabledSnapshot(directory, true);
+    }
+
+    @Test
+    void localPromptHttpHooksRespectDisabledStartupDefault(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+        localPromptHttpHooksRespectDisabledSnapshot(directory, false);
+    }
+
+    private void localPromptHttpHooksRespectDisabledSnapshot(java.nio.file.Path directory, boolean configuredEnabled)
+            throws Exception {
         var database = org.h2.tools.Server.createTcpServer(
                         "-tcpPort", "0", "-baseDir", directory.toString(), "-ifNotExists")
                 .start();
@@ -548,6 +602,8 @@ class ApplicationRoutesSnapshotTest {
             var gateway = ApplicationComponents.openGateway(core, identity, lifecycle);
             var originalPlugins = ApplicationComponents.openPlugins(core, gateway, lifecycle);
             var pluginCalls = new AtomicInteger();
+            var preHttpCalls = new AtomicInteger();
+            var postHttpCalls = new AtomicInteger();
             var denyPlugin = new AtomicBoolean();
             var plugin = new CleverPlugin() {
                 @Override
@@ -557,7 +613,20 @@ class ApplicationRoutesSnapshotTest {
 
                 @Override
                 public Set<PluginHook> hooks() {
-                    return Set.of(PluginHook.MCP_PRE_REQUEST);
+                    return Set.of(
+                            PluginHook.MCP_PRE_REQUEST, PluginHook.HTTP_PRE_REQUEST, PluginHook.HTTP_POST_REQUEST);
+                }
+
+                @Override
+                public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
+                    preHttpCalls.incrementAndGet();
+                    return PluginDecision.allow(context.headers());
+                }
+
+                @Override
+                public PluginDecision onHttpPostRequest(HttpPostRequestContext context) {
+                    postHttpCalls.incrementAndGet();
+                    return PluginDecision.allow(context.responseHeaders());
                 }
 
                 @Override
@@ -566,8 +635,10 @@ class ApplicationRoutesSnapshotTest {
                     return denyPlugin.get() ? PluginDecision.deny("prompt blocked") : PluginDecision.allow(null);
                 }
             };
-            // Equivalent to CLEVER_PLUGINS_ENABLED=false with no database override.
-            var pluginRegistry = new PluginRegistry(false, List.of(plugin), originalPlugins.pluginRuntimeStore());
+            // Test both the disabled startup default and a durable override of an enabled default.
+            if (configuredEnabled) originalPlugins.pluginRuntimeStore().setGloballyEnabled(false, "test");
+            var pluginRegistry =
+                    new PluginRegistry(configuredEnabled, List.of(plugin), originalPlugins.pluginRuntimeStore());
             try (var pipeline = new PluginPipeline(
                     pluginRegistry,
                     PluginExecutionSettings.fromSystem(),
@@ -599,6 +670,73 @@ class ApplicationRoutesSnapshotTest {
                     assertThat(driver.executions).hasValue(0);
                     assertThat(driver.borrows).hasValue(0);
                     assertThat(pluginCalls).hasValue(0);
+                    assertThat(preHttpCalls).hasValue(0);
+                    assertThat(postHttpCalls).hasValue(0);
+                    driver.executions.set(0);
+                    driver.borrows.set(0);
+                    driver.measuring.set(true);
+                    assertThat(postNotification(netty, "/mcp", bearer, null).statusCode())
+                            .isEqualTo(202);
+                    assertThat(postNotification(netty, "/servers/prompt-server/mcp", bearer, "notifications/progress")
+                                    .statusCode())
+                            .isEqualTo(202);
+                    assertThat(postNotification(netty, "/mcp", bearer, "notifications/other")
+                                    .statusCode())
+                            .isEqualTo(202);
+                    driver.measuring.set(false);
+                    assertThat(driver.executions).hasValue(0);
+                    assertThat(driver.borrows).hasValue(0);
+                    assertThat(pluginCalls).hasValue(0);
+                    // Notifications with known request headers retain their established routing.
+                    assertThat(postNotification(netty, "/mcp", bearer, "tools/list")
+                                    .statusCode())
+                            .isEqualTo(202);
+                    assertThat(postNotification(netty, "/mcp", bearer, "resources/list")
+                                    .statusCode())
+                            .isEqualTo(202);
+                    var notificationHeaders = Map.of("Accept", List.of("application/json, text/event-stream"));
+                    var explicitNullId = netty.post(
+                            "/mcp",
+                            bearer,
+                            "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"notifications/progress\"}",
+                            notificationHeaders);
+                    assertThat(explicitNullId.statusCode()).isNotEqualTo(202);
+                    var requestId = netty.post(
+                            "/mcp",
+                            bearer,
+                            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"notifications/progress\"}",
+                            notificationHeaders);
+                    assertThat(requestId.statusCode()).isNotEqualTo(202);
+                    var initialized = netty.post(
+                            "/mcp",
+                            bearer,
+                            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
+                            notificationHeaders);
+                    assertThat(initialized.statusCode()).isEqualTo(404);
+                    var duplicateMethod = netty.post(
+                            "/mcp",
+                            bearer,
+                            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}",
+                            Map.of(
+                                    "Accept",
+                                    List.of("application/json, text/event-stream"),
+                                    "Mcp-Method",
+                                    List.of("tools/list", "resources/list")));
+                    assertThat(duplicateMethod.statusCode()).isEqualTo(202);
+                    driver.executions.set(0);
+                    driver.borrows.set(0);
+                    driver.measuring.set(true);
+                    var deniedOrigin = netty.post(
+                            "/mcp",
+                            bearer,
+                            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}",
+                            Map.of("Origin", List.of("null")));
+                    driver.measuring.set(false);
+                    assertThat(deniedOrigin.statusCode()).isEqualTo(403);
+                    assertThat(driver.executions).hasValue(0);
+                    assertThat(driver.borrows).hasValue(0);
+                    assertThat(preHttpCalls).hasValue(0);
+                    assertThat(postHttpCalls).hasValue(0);
                     driver.executions.set(0);
                     driver.measuring.set(true);
                     var denied = postPrompt(netty, restrictedBearer);
@@ -619,13 +757,22 @@ class ApplicationRoutesSnapshotTest {
                         driver.measuring.set(true);
                         var duringOutage = postPrompt(netty, bearer);
                         var scopedOutage = postPrompt(netty, "/servers/prompt-server/mcp", bearer);
-                        driver.measuring.set(false);
                         assertThat(duringOutage.statusCode()).isEqualTo(200);
                         assertThat(duringOutage.body()).contains("Hello Ada");
                         assertThat(scopedOutage.statusCode()).isEqualTo(200);
                         assertThat(scopedOutage.body()).contains("Hello Ada");
+                        assertThat(postNotification(netty, "/mcp", bearer, null).statusCode())
+                                .isEqualTo(202);
+                        assertThat(postNotification(
+                                                netty, "/servers/prompt-server/mcp", bearer, "notifications/progress")
+                                        .statusCode())
+                                .isEqualTo(202);
+                        assertGuardRejections(netty, bearer);
+                        driver.measuring.set(false);
                         assertThat(driver.executions).hasValue(0);
                         assertThat(driver.borrows).hasValue(0);
+                        assertThat(preHttpCalls).hasValue(0);
+                        assertThat(postHttpCalls).hasValue(0);
                     } finally {
                         driver.measuring.set(false);
                         database = org.h2.tools.Server.createTcpServer(
@@ -647,6 +794,17 @@ class ApplicationRoutesSnapshotTest {
                     assertThat(withPlugin.statusCode()).isEqualTo(200);
                     assertThat(withPlugin.body()).contains("Hello Ada");
                     assertThat(pluginCalls).hasValue(1);
+                    assertThat(preHttpCalls).hasValue(1);
+                    assertThat(postHttpCalls).hasValue(1);
+                    assertThat(driver.executions.get()).isPositive();
+                    driver.executions.set(0);
+                    driver.measuring.set(true);
+                    assertThat(postNotification(netty, "/mcp", bearer, null).statusCode())
+                            .isEqualTo(202);
+                    driver.measuring.set(false);
+                    assertThat(pluginCalls).hasValue(2);
+                    assertThat(preHttpCalls).hasValue(2);
+                    assertThat(postHttpCalls).hasValue(2);
                     assertThat(driver.executions.get()).isPositive();
                     denyPlugin.set(true);
                     var blocked = postPrompt(netty, bearer);
@@ -655,7 +813,21 @@ class ApplicationRoutesSnapshotTest {
                                     .path("code")
                                     .asInt())
                             .isEqualTo(-32004);
-                    assertThat(pluginCalls).hasValue(2);
+                    assertThat(pluginCalls).hasValue(3);
+                    assertThat(postNotification(netty, "/mcp", bearer, null).statusCode())
+                            .isEqualTo(202);
+                    assertThat(pluginCalls).hasValue(4);
+                    assertThat(preHttpCalls).hasValue(4);
+                    assertThat(postHttpCalls).hasValue(4);
+                    driver.executions.set(0);
+                    driver.borrows.set(0);
+                    driver.measuring.set(true);
+                    assertGuardRejections(netty, bearer);
+                    driver.measuring.set(false);
+                    assertThat(preHttpCalls).hasValue(4);
+                    assertThat(postHttpCalls).hasValue(7);
+                    assertThat(driver.executions).hasValue(0);
+                    assertThat(driver.borrows).hasValue(0);
 
                     previous = driver.refreshCommits.get();
                     plugins.pluginRuntimeStore().setGloballyEnabled(false, "test");
@@ -726,7 +898,7 @@ class ApplicationRoutesSnapshotTest {
                             .isEqualTo(-32002);
                     assertThat(upstreamCalls).hasValue(0);
                     assertThat(driver.executions.get()).isPositive();
-                    assertThat(pluginCalls).hasValue(2);
+                    assertThat(pluginCalls).hasValue(4);
                     var remote = postPrompt(netty, "/mcp", bearer, "remote");
                     assertThat(remote.statusCode()).isEqualTo(200);
                     assertThat(remote.body()).contains("federated");
@@ -737,6 +909,8 @@ class ApplicationRoutesSnapshotTest {
                             .isTrue();
                     awaitRefreshes(driver, previous + 4);
                     assertThat(postPrompt(netty, bearer).statusCode()).isEqualTo(401);
+                    assertThat(postNotification(netty, "/mcp", bearer, null).statusCode())
+                            .isEqualTo(401);
                 }
             }
         } finally {
@@ -744,6 +918,38 @@ class ApplicationRoutesSnapshotTest {
             database.stop();
             upstream.stop(0);
             assertThat(database.isRunning(false)).isFalse();
+        }
+    }
+
+    private static java.net.http.HttpResponse<String> postNotification(
+            NettyHttp1TestServer netty, String path, String credential, String header) throws Exception {
+        var headers = new java.util.HashMap<String, List<String>>();
+        headers.put("Accept", List.of("application/json, text/event-stream"));
+        if (header != null) headers.put("Mcp-Method", List.of(header));
+        return netty.post(
+                path, credential, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}", headers);
+    }
+
+    private static void assertGuardRejections(NettyHttp1TestServer netty, String credential) throws Exception {
+        String body = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}";
+        var duplicate = netty.post(
+                "/mcp",
+                credential,
+                body,
+                Map.of("Origin", List.of("null"), "Mcp-Method", List.of("tools/list", "resources/list")));
+        var direct = netty.post(
+                "/mcp",
+                credential,
+                body,
+                Map.of("Origin", List.of("null"), "X-Context-Forge-Gateway-Id", List.of("gateway")));
+        var external = netty.post(
+                "/mcp",
+                null,
+                body,
+                Map.of("Origin", List.of("null"), "Authorization", List.of("Bearer external.oidc.token")));
+        for (var response : List.of(duplicate, direct, external)) {
+            assertThat(response.statusCode()).isEqualTo(403);
+            assertThat(response.body()).contains("origin_not_allowed");
         }
     }
 
@@ -868,6 +1074,139 @@ class ApplicationRoutesSnapshotTest {
             assertThat(failure.handle(resourceRequest).status()).isEqualTo(503);
             assertThat(calls).hasValue(3); // A recovered source must not be read after selection failed.
             assertThat(legacy).hasValue(0);
+
+            var notificationRouter = new SnapshotMcpRouter(
+                    cached,
+                    ignored -> {
+                        legacy.incrementAndGet();
+                        return icu.funkye.clever.routing.GatewayResponse.empty(205);
+                    },
+                    jwt,
+                    false,
+                    Optional.empty(),
+                    () -> true,
+                    () -> true,
+                    false,
+                    ignored -> false,
+                    ignored -> false,
+                    ignored -> first,
+                    ignored -> false,
+                    ignored -> false,
+                    ignored -> true);
+            var realRouter = new icu.funkye.clever.routing.Router();
+            realRouter.post("/mcp", notificationRouter);
+            try (var netty = new NettyHttp1TestServer(realRouter)) {
+                assertThat(postNotification(netty, "/mcp", null, null).statusCode())
+                        .isEqualTo(503);
+                assertThat(postNotification(netty, "/mcp", null, "notifications/progress")
+                                .statusCode())
+                        .isEqualTo(503);
+            }
+            assertThat(calls).hasValue(5);
+            assertThat(legacy).hasValue(0);
+            var activePluginRouter = new SnapshotMcpRouter(
+                    cached,
+                    ignored -> {
+                        legacy.incrementAndGet();
+                        return icu.funkye.clever.routing.GatewayResponse.empty(205);
+                    },
+                    jwt,
+                    false,
+                    Optional.empty(),
+                    () -> true,
+                    () -> true,
+                    false,
+                    ignored -> false,
+                    ignored -> false,
+                    ignored -> first,
+                    ignored -> false,
+                    ignored -> false,
+                    ignored -> false);
+            var activeRouter = new icu.funkye.clever.routing.Router();
+            activeRouter.post("/mcp", activePluginRouter);
+            try (var netty = new NettyHttp1TestServer(activeRouter)) {
+                assertThat(postNotification(netty, "/mcp", null, null).statusCode())
+                        .isEqualTo(205);
+            }
+            assertThat(legacy).hasValue(1);
+            assertThat(calls).hasValue(5);
+            var directRequest = new icu.funkye.clever.routing.GatewayRequest(
+                    "POST",
+                    "/mcp",
+                    "",
+                    Map.of(
+                            "Accept",
+                            List.of("application/json, text/event-stream"),
+                            "Content-Type",
+                            List.of("application/json"),
+                            "X-Context-Forge-Gateway-Id",
+                            List.of("gateway")),
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}"
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                    null);
+            assertThat(notificationRouter.handle(directRequest).status()).isEqualTo(205);
+            assertThat(legacy).hasValue(2);
+            assertThat(calls).hasValue(5);
+            var notificationFailure = new SnapshotMcpRouter(
+                    cached,
+                    ignored -> {
+                        legacy.incrementAndGet();
+                        return icu.funkye.clever.routing.GatewayResponse.empty(205);
+                    },
+                    jwt,
+                    false,
+                    Optional.empty(),
+                    () -> true,
+                    () -> true,
+                    false,
+                    ignored -> false,
+                    ignored -> false,
+                    ignored -> {
+                        throw new icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException();
+                    },
+                    ignored -> false,
+                    ignored -> false,
+                    ignored -> true);
+            var failureRouter = new icu.funkye.clever.routing.Router();
+            failureRouter.post("/mcp", notificationFailure);
+            try (var netty = new NettyHttp1TestServer(failureRouter)) {
+                assertThat(postNotification(netty, "/mcp", null, null).statusCode())
+                        .isEqualTo(503);
+            }
+            assertThat(calls).hasValue(5);
+            assertThat(legacy).hasValue(2);
+
+            var classifications = new AtomicInteger();
+            var cachedClassified = new SnapshotMcpRouter(
+                    ignored -> icu.funkye.clever.routing.GatewayResponse.empty(204),
+                    ignored -> icu.funkye.clever.routing.GatewayResponse.empty(205),
+                    jwt,
+                    false,
+                    Optional.empty(),
+                    () -> true,
+                    () -> true,
+                    false,
+                    ignored -> false,
+                    ignored -> false,
+                    ignored -> first,
+                    ignored -> false,
+                    ignored -> false,
+                    ignored -> true);
+            var classificationRouter = new icu.funkye.clever.routing.Router();
+            classificationRouter.configureMcpHttpSnapshot(
+                    (incoming, rejected) -> new icu.funkye.clever.routing.Router.McpHttpSelection(
+                            null, ApplicationRoutes.classifyHttpCandidate(incoming, ignored -> {
+                                classifications.incrementAndGet();
+                                return icu.funkye.clever.routing.Router.McpMessageKind.EXTENSION;
+                            })));
+            classificationRouter.post("/mcp", cachedClassified);
+            try (var netty = new NettyHttp1TestServer(classificationRouter)) {
+                // The fake classification deliberately disagrees with the body, so a second
+                // validator pass inside the router would select legacy instead of cached.
+                assertThat(netty.post("/mcp", null, "{}", Map.of()).statusCode())
+                        .isEqualTo(204);
+            }
+            assertThat(classifications).hasValue(1);
         }
     }
 

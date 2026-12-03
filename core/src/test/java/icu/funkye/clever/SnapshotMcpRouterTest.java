@@ -18,6 +18,34 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class SnapshotMcpRouterTest {
     @Test
+    void extensionNotificationClassificationRequiresTheFullProtocolValidator() {
+        var headers = Map.of(
+                "Content-Type", List.of("application/json"), "Accept", List.of("application/json, text/event-stream"));
+        java.util.function.Predicate<String> classified =
+                body -> icu.funkye.clever.mcp.McpGatewayHandler.isExtensionNotification(new GatewayRequest(
+                        "POST", "/mcp", "", headers, body.getBytes(java.nio.charset.StandardCharsets.UTF_8), null));
+        assertThat(classified.test("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}"))
+                .isTrue();
+        assertThat(classified.test("{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"notifications/progress\"}"))
+                .isFalse();
+        assertThat(classified.test("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"notifications/progress\"}"))
+                .isFalse();
+        assertThat(classified.test("{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\"}"))
+                .isFalse();
+        assertThat(classified.test("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"))
+                .isFalse();
+        assertThat(classified.test(
+                        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}"))
+                .isFalse();
+        assertThat(classified.test("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":null}"))
+                .isFalse();
+        assertThat(classified.test("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"method\":\"x\"}"))
+                .isFalse();
+        assertThat(classified.test("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"} {}"))
+                .isFalse();
+    }
+
+    @Test
     void oidcRoutingRequiresExplicitEligibilityAndStaleSnapshotFailsClosed() throws Exception {
         var jwt = new LocalJwtService(Optional.of("01234567890123456789012345678901"));
         var selectorCalls = new java.util.concurrent.atomic.AtomicInteger();
