@@ -1,12 +1,31 @@
 """Exercise the read-only settlement barrier used by SDK smoke tests."""
 
+import importlib.util
 import sys
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import smoke_llm_openai_sdk as smoke
+# Only the SDK imports are stubbed; the actual smoke module and waiter run unchanged.
+sdk = types.ModuleType("openai")
+sdk.APIError = type("APIError", (Exception,), {})
+sdk.APIStatusError = type("APIStatusError", (sdk.APIError,), {})
+sdk.OpenAI = object
+spec = importlib.util.spec_from_file_location(
+    "smoke_llm_openai_sdk_under_test", Path(__file__).resolve().parents[1] / "smoke_llm_openai_sdk.py"
+)
+smoke = importlib.util.module_from_spec(spec)
+missing_sdk = object()
+previous_sdk = sys.modules.get("openai", missing_sdk)
+sys.modules["openai"] = sdk
+try:
+    spec.loader.exec_module(smoke)
+finally:
+    if previous_sdk is missing_sdk:
+        del sys.modules["openai"]
+    else:
+        sys.modules["openai"] = previous_sdk
 
 
 REQUEST_ID = "12345678-1234-1234-1234-123456789abc"
