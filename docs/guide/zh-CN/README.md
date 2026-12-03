@@ -1,6 +1,6 @@
 # Clever 部署与使用指南
 
-已注册的 LLM HTTP 路由以及 Realtime/FunASR WebSocket 建连，在使用已验证的 JDBC 运行时策略时，从与调用方授权和路由相同的后台事务快照读取插件状态：启用的 HTTP 钩子正常执行，关闭的钩子跳过。代次变化或快照不可用时请求被拒绝，不会重放钩子或上游调用。自定义运行时存储保留原有行为；开启的 LLM 缓存仍可能在请求时访问数据库。挂载透传候选路径也使用该策略，因此快照不可用时未知路径可能返回 503。 如果处理开始后策略发生变化，网关返回结果未知的 HTTP 409，包含 `retryable:false` 和 `x-should-retry:false`，不会重放请求；尚未发送的流式响应会中止。客户端应将结果视为不确定，不能自动重试。
+已注册的 LLM HTTP 路由以及 Realtime/FunASR WebSocket 建连，在使用已验证的 JDBC 运行时策略时，从与调用方授权和路由相同的后台事务快照读取插件状态：启用的 HTTP 钩子正常执行，关闭的钩子跳过。代次变化或快照不可用时请求被拒绝，不会重放钩子或上游调用。自定义运行时存储保留原有行为；开启的 LLM 缓存仍可能在请求时访问数据库。挂载透传候选路径也使用该策略，因此快照不可用时未知路径可能返回 503。 如果 LLM HTTP handler 开始处理后策略发生变化，网关返回结果未知的 HTTP 409，包含 `retryable:false` 和 `x-should-retry:false`，不会重放请求；尚未发送的流式响应会中止。客户端应将结果视为不确定，不能自动重试。FunASR 握手尚未升级时若策略代次发生变化，返回 HTTP 503。
 
 实验性的 Gateway/Tool 快照影子模式默认关闭，仅用于后台读取，**不会减少 MCP 请求的数据库查询**。配置方法及限制见 [快照影子模式](../../snapshot-shadow.md)。
 
@@ -122,7 +122,7 @@ curl -fsS http://127.0.0.1:6011/health
 
 ### 上游 OAuth 凭据缓存
 
-用户 OAuth access token 与动态注册客户端分别使用进程内缓存，重新读取存储的间隔默认均为 300 秒，可通过 `CLEVER_OAUTH_USER_TOKEN_CACHE_TTL_SECONDS` 和 `CLEVER_OAUTH_DCR_CLIENT_CACHE_TTL_SECONDS` 调整；各自保留的条目默认上限为 10,000，可通过 `CLEVER_OAUTH_USER_TOKEN_CACHE_MAX_ENTRIES` 和 `CLEVER_OAUTH_DCR_CLIENT_CACHE_MAX_ENTRIES` 调整。这是缓存容量，不是请求并发限制；活跃请求持有的条目可能暂时超过保留目标，请求结束后会后台回收。在已验证快照路由中，用户 token 冷缓存未命中会启动后台读取并返回 JSON-RPC 错误 `-32001`（HTTP 200），调用方须重试，且不会发送上游请求。确认发生可恢复的数据库连接故障时，可继续使用之前加载且实际尚未过期的 access token；解析、解密和认证失败会拒绝请求。动态客户端注册（DCR）、令牌刷新、刷新租约、交互式授权及 legacy 路由仍可能等待持久化存储。与 [AISIX](https://github.com/api7/aisix/blob/1e5bc7b93f5bf8e58fdc2f119ac8db6bad9415da/crates/aisix-mcp/src/user_oauth/mod.rs) 一致，存储故障时可能继续使用本地 access token；因此故障期间其他副本的撤销可能超过缓存间隔才生效，未知 token 过期时间时无法给出撤销上限。后台会清理明确已过期且空闲的访问令牌快照，进行中的请求可能暂时持有快照至结束。存储恢复后会再次检查，用户 OAuth 的 MCP 请求收到 HTTP 401 后，会刷新凭据并最多重发一次；不可重放的交互式续接仍只发送一次。已发送的请求无法撤回。应分别验证实际副本和数据库代理拓扑的时效。
+用户 OAuth access token 与动态注册客户端分别使用进程内缓存，重新读取存储的间隔默认均为 300 秒，可通过 `CLEVER_OAUTH_USER_TOKEN_CACHE_TTL_SECONDS` 和 `CLEVER_OAUTH_DCR_CLIENT_CACHE_TTL_SECONDS` 调整；各自保留的条目默认上限为 10,000，可通过 `CLEVER_OAUTH_USER_TOKEN_CACHE_MAX_ENTRIES` 和 `CLEVER_OAUTH_DCR_CLIENT_CACHE_MAX_ENTRIES` 调整。这是缓存容量，不是请求并发限制；活跃请求持有的条目可能暂时超过保留目标，请求结束后会后台回收。在已验证快照路由中，用户 token 冷缓存未命中会启动后台读取并返回 JSON-RPC 错误 `-32001`（HTTP 200），调用方须重试，且不会发送上游请求。确认发生可恢复的数据库连接故障时，可继续使用之前加载且实际尚未过期的 access token；解析、解密和认证失败会拒绝请求。动态客户端注册（DCR）、令牌刷新、刷新租约、交互式授权及 legacy 路由仍可能等待持久化存储。与 [AISIX](https://github.com/api7/aisix/blob/1e5bc7b93f5bf8e58fdc2f119ac8db6bad9415da/crates/aisix-mcp/src/user_oauth/mod.rs) 一致，存储故障时可能继续使用本地 access token；因此故障期间其他副本的撤销可能超过缓存间隔才生效，未知 token 过期时间时无法给出撤销上限。后台会清理明确已过期且空闲的访问令牌快照，进行中的请求可能暂时持有快照至结束。存储恢复后会再次检查，用户 OAuth 的 MCP 请求收到 HTTP 401 后，仅在符合条件时才会刷新凭据并最多重发一次；若自定义存储未提供可信的凭据 revision，则直接拒绝且不重放；不可重放的交互式续接仍只发送一次。已发送的请求无法撤回。应分别验证实际副本和数据库代理拓扑的时效。
 
 已验证快照路由遇到 OAuth 签发方不匹配时，立即返回需要授权（`-32004`），不会派发上游，并安排有界后台重读。失配的持久凭据会保留，避免误删使用相同 access token 的并发新授权；后续有效授权会覆盖它。其他副本通过各自的缓存刷新观察变化。
 
