@@ -211,6 +211,7 @@ class ApplicationRoutesSnapshotTest {
             var originalPlugins = ApplicationComponents.openPlugins(core, gateway, lifecycle);
             var pluginCalls = new AtomicInteger();
             var resourceHttpCalls = new AtomicInteger();
+            var resourceRewrite = new AtomicReference<>("test://second");
             var deny = new AtomicBoolean();
             var enteredResourceHook = new AtomicReference<CountDownLatch>();
             var releaseResourceHook = new AtomicReference<CountDownLatch>();
@@ -257,7 +258,7 @@ class ApplicationRoutesSnapshotTest {
                     }
                     if (deny.get()) return PluginDecision.deny("resource blocked");
                     var payload = context.payload();
-                    payload.put("uri", "test://second");
+                    payload.put("uri", resourceRewrite.get());
                     return PluginDecision.allow(payload);
                 }
             };
@@ -548,6 +549,31 @@ class ApplicationRoutesSnapshotTest {
                                     List.of());
                     awaitRefreshes(driver, previous + 4);
                     driver.executions.set(0);
+                    driver.borrows.set(0);
+                    driver.measuring.set(true);
+                    var unrelated = postResource(netty, "/mcp", bearer, "test://second");
+                    driver.measuring.set(false);
+                    assertThat(unrelated.body()).contains("second-content");
+                    assertThat(driver.executions).hasValue(0);
+                    assertThat(driver.borrows).hasValue(0);
+                    var spoof = JSON.createObjectNode()
+                            .put("jsonrpc", "2.0")
+                            .put("id", 8)
+                            .put("method", "resources/read");
+                    spoof.putObject("params").put("uri", "test://first");
+                    var spoofed = netty.post(
+                            "/mcp",
+                            bearer,
+                            spoof.toString(),
+                            Map.of(
+                                    "Accept", List.of("application/json, text/event-stream"),
+                                    "Mcp-Protocol-Version", List.of("2026-07-28"),
+                                    "Mcp-Method", List.of("resources/read"),
+                                    "Mcp-Name", List.of("test://second")));
+                    assertThat(spoofed.statusCode()).isEqualTo(400);
+                    assertThat(spoofed.body()).doesNotContain("first-content", "second-content", "federated");
+                    assertThat(upstreamCalls).hasValue(0);
+                    driver.executions.set(0);
                     driver.measuring.set(true);
                     var collision = postResource(netty, "/mcp", bearer, "test://first");
                     driver.measuring.set(false);
@@ -561,6 +587,23 @@ class ApplicationRoutesSnapshotTest {
                     assertThat(pluginCalls).hasValue(5);
                     var remote = postResource(netty, "/mcp", bearer, "test://remote");
                     assertThat(remote.body()).contains("federated");
+                    assertThat(upstreamCalls).hasValue(1);
+                    // An enabled plugin can rewrite a safe local target to an ambiguous
+                    // federated target. It must continue through the established route.
+                    resourceRewrite.set("test://first");
+                    previous = driver.refreshCommits.get();
+                    plugins.pluginRuntimeStore().setGloballyEnabled(true, "test");
+                    awaitRefreshes(driver, previous + 4);
+                    driver.executions.set(0);
+                    driver.measuring.set(true);
+                    var rewrittenCollision = postResource(netty, "/mcp", bearer, "test://second");
+                    driver.measuring.set(false);
+                    assertThat(JSON.readTree(rewrittenCollision.body())
+                                    .path("error")
+                                    .path("code")
+                                    .asInt())
+                            .isEqualTo(-32002);
+                    assertThat(driver.executions.get()).isPositive();
                     assertThat(upstreamCalls).hasValue(1);
                     previous = driver.refreshCommits.get();
                     assertThat(identity.tokenStore().revoke(credential.jti(), "bootstrap", false, now + 1))
@@ -1332,7 +1375,31 @@ class ApplicationRoutesSnapshotTest {
                                                     now,
                                                     now,
                                                     1)));
+                    core.localCatalog()
+                            .createPrompt(new icu.funkye.clever.localcatalog.LocalPromptRecord(
+                                    "local-p2",
+                                    "second",
+                                    "second",
+                                    null,
+                                    "Hello {{who}}",
+                                    definition,
+                                    JSON.createArrayNode(),
+                                    true,
+                                    Visibility.PUBLIC,
+                                    null,
+                                    null,
+                                    now,
+                                    now,
+                                    1));
                     awaitRefreshes(driver, previous + 4);
+                    driver.executions.set(0);
+                    driver.borrows.set(0);
+                    driver.measuring.set(true);
+                    var unrelated = postPrompt(netty, "/mcp", bearer, "second");
+                    driver.measuring.set(false);
+                    assertThat(unrelated.body()).contains("Hello Ada");
+                    assertThat(driver.executions).hasValue(0);
+                    assertThat(driver.borrows).hasValue(0);
                     driver.executions.set(0);
                     driver.measuring.set(true);
                     var collision = postPrompt(netty, bearer);
@@ -3330,6 +3397,7 @@ class ApplicationRoutesSnapshotTest {
                 String resourceId = UUID.randomUUID().toString();
                 String promptId = UUID.randomUUID().toString();
                 String otherResourceId = UUID.randomUUID().toString();
+                String mixedGatewayId = UUID.randomUUID().toString();
                 String uri = "test://" + suffix;
                 String otherUri = "test://other-" + suffix;
                 core.localCatalog()
@@ -3699,6 +3767,122 @@ class ApplicationRoutesSnapshotTest {
                         assertThat(driver.executions).hasValue(0);
                         assertThat(driver.borrows).hasValue(0);
 
+                        // An unrelated federated row must not force an otherwise local fetch
+                        // onto JDBC while no target-transforming plugins are enabled.
+                        core.store()
+                                .createGateway(new GatewayRecord(
+                                        mixedGatewayId,
+                                        "mixed-" + suffix,
+                                        "https://example.invalid/mcp",
+                                        "streamable-http",
+                                        "open",
+                                        null,
+                                        true,
+                                        Visibility.PUBLIC,
+                                        null,
+                                        null,
+                                        Map.of(),
+                                        List.of(),
+                                        now,
+                                        now,
+                                        now,
+                                        1,
+                                        0,
+                                        0));
+                        core.store()
+                                .replaceSnapshot(
+                                        mixedGatewayId,
+                                        List.of(),
+                                        List.of(new icu.funkye.clever.registry.ResourceRecord(
+                                                UUID.randomUUID().toString(),
+                                                mixedGatewayId,
+                                                "test://remote-" + suffix,
+                                                "remote",
+                                                null,
+                                                "text/plain",
+                                                null,
+                                                true,
+                                                Visibility.PUBLIC,
+                                                null,
+                                                null,
+                                                now,
+                                                now,
+                                                1)),
+                                        List.of(new icu.funkye.clever.registry.PromptRecord(
+                                                UUID.randomUUID().toString(),
+                                                mixedGatewayId,
+                                                "remote-" + suffix,
+                                                null,
+                                                JSON.createArrayNode(),
+                                                null,
+                                                true,
+                                                Visibility.PUBLIC,
+                                                null,
+                                                null,
+                                                now,
+                                                now,
+                                                1)));
+                        original.pluginRuntimeStore().setGloballyEnabled(false, "test");
+                        long mixedDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                        boolean mixedReady = false;
+                        while (System.nanoTime() < mixedDeadline) {
+                            driver.executions.set(0);
+                            driver.borrows.set(0);
+                            driver.measuring.set(true);
+                            try {
+                                var mixedResource = postResource(netty, "/mcp", bearer, uri);
+                                var mixedPrompt = postPrompt(netty, bearer);
+                                mixedReady = mixedResource.body().contains("resource-recovered")
+                                        && mixedPrompt.body().contains("Recovered Ada")
+                                        && driver.executions.get() == 0
+                                        && driver.borrows.get() == 0;
+                            } finally {
+                                driver.measuring.set(false);
+                            }
+                            if (mixedReady) break;
+                            Thread.sleep(100);
+                        }
+                        assertThat(mixedReady)
+                                .as("mixed catalog uses local snapshot")
+                                .isTrue();
+                        proxy.disconnect();
+                        try {
+                            Thread.sleep(5500);
+                            driver.executions.set(0);
+                            driver.borrows.set(0);
+                            driver.measuring.set(true);
+                            try {
+                                assertThat(postResource(netty, "/mcp", bearer, uri)
+                                                .body())
+                                        .contains("resource-recovered");
+                                assertThat(postPrompt(netty, bearer).body()).contains("Recovered Ada");
+                            } finally {
+                                driver.measuring.set(false);
+                            }
+                            assertThat(driver.executions).hasValue(0);
+                            assertThat(driver.borrows).hasValue(0);
+                        } finally {
+                            proxy.reconnect();
+                        }
+                        long mixedRecoveryDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                        boolean mixedConnected = false;
+                        while (System.nanoTime() < mixedRecoveryDeadline) {
+                            try (var connection = pool.getConnection()) {
+                                if (connection.isValid(2)) {
+                                    mixedConnected = true;
+                                    break;
+                                }
+                            } catch (SQLException unavailable) {
+                                Thread.sleep(100);
+                            }
+                        }
+                        assertThat(mixedConnected)
+                                .as("mixed catalog database restored")
+                                .isTrue();
+                        assertThat(core.store().deleteGateway(mixedGatewayId)).isTrue();
+                        original.pluginRuntimeStore().setGloballyEnabled(true, "test");
+                        awaitRefreshes(driver, driver.refreshCommits.get() + 4);
+
                         if (oidc) {
                             for (String body : List.of(
                                     "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{}}}",
@@ -4007,6 +4191,7 @@ class ApplicationRoutesSnapshotTest {
                                 .as("database recovered before cleanup")
                                 .isTrue();
                         try {
+                            core.store().deleteGateway(mixedGatewayId);
                             if (oidc) {
                                 core.serverStore().delete("");
                                 core.serverStore().delete(" ");

@@ -244,6 +244,29 @@ class JdbcResourcePromptContractTest {
 
                 var firstSnapshot = snapshot(ds, dialect);
                 assertViewMatches(firstSnapshot, registry, local, prefix, gateway, base, prompt, r1, p1);
+                var mixed = listSnapshot(ds, dialect);
+                assertThat(mixed.supportsLocalOnlyResourceRead(base + "local-a"))
+                        .isTrue();
+                assertThat(mixed.findLocalOnlyResourceByUri(base + "local-a"))
+                        .get()
+                        .extracting(LocalResourceRecord::id)
+                        .isEqualTo(lr1);
+                assertThat(mixed.supportsLocalOnlyPromptGet(prompt + "local-a")).isTrue();
+                assertThat(mixed.findLocalOnlyPromptByName(prompt + "local-a"))
+                        .get()
+                        .extracting(LocalPromptRecord::id)
+                        .isEqualTo(lp1);
+                // Even an inactive or mismatched federated record sharing the stored hash
+                // forces the durable lookup, regardless of visibility or display value.
+                updateText(ds, "clever_resource", "uri_hash", StableKeyHash.sha256(base + "local-a"), r2);
+                updateText(ds, "clever_prompt", "name_hash", StableKeyHash.sha256(prompt + "local-a"), p2);
+                var ambiguous = listSnapshot(ds, dialect);
+                assertThat(ambiguous.supportsLocalOnlyResourceRead(base + "local-a"))
+                        .isFalse();
+                assertThat(ambiguous.supportsLocalOnlyPromptGet(prompt + "local-a"))
+                        .isFalse();
+                updateText(ds, "clever_resource", "uri_hash", StableKeyHash.sha256(base + "b"), r2);
+                updateText(ds, "clever_prompt", "name_hash", StableKeyHash.sha256(prompt + "b"), p2);
                 assertThat(firstSnapshot.sameData(snapshot(ds, dialect))).isTrue();
                 String secondGateway = prefix + "-g2",
                         duplicateResource = prefix + "-r0",
@@ -400,6 +423,8 @@ class JdbcResourcePromptContractTest {
                         .isInstanceOf(IllegalStateException.class)
                         .hasMessage("Noncanonical catalog hash");
                 var lists = listSnapshot(ds, dialect);
+                assertThat(lists.supportsLocalOnlyResourceRead(base + "local-a"))
+                        .isFalse();
                 assertThat(lists.listResources(true).stream()
                                 .filter(v -> gateway.equals(v.gatewayId()))
                                 .toList())
