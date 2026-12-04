@@ -103,6 +103,7 @@ jobs:
       - name: Verify snapshot and OAuth contracts on both databases
         env:
           CLEVER_SNAPSHOT_ISOLATED_DB: 'true'
+          CLEVER_DATA_PLANE_AUDIT_ENABLED: 'true'
           CLEVER_TEST_POSTGRES_URL: jdbc:postgresql://127.0.0.1:5432/clever_snapshot_matrix
           CLEVER_TEST_MYSQL_URL: jdbc:mysql://127.0.0.1:3306/clever_snapshot_matrix?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
         run: |

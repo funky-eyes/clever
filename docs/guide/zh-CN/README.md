@@ -35,7 +35,7 @@ MCP 和 Tool 限流默认关闭，只有配置后才生效。每个副本使用 
 
 MCP 的 `requests` 指每个 `window` 补充的令牌数，桶容量也是 `requests`；空闲后可一次放行至多该数量。它不是精确滑动窗口，也不是副本间共享的配额。
 
-可选的 MCP 数据面审计使用容量为 4,096 条的内存队列并在后台写入。队列满时会丢弃记录，进程崩溃也可能丢失尚未落库的记录；请监控 `clever_audit_data_plane_dropped_total` 和 `clever_audit_writes_failed_total`。此机制不提供零丢失保证。
+可选的 MCP 数据面审计使用容量为 4,096 条的内存队列并在后台写入。队列满时会丢弃记录；数据库写入失败的记录会直接丢弃，不会重试；进程崩溃也可能丢失尚未落库的记录。请监控 `clever_audit_data_plane_dropped_total` 和 `clever_audit_writes_failed_total`。此机制不提供零丢失保证。
 
 直接 A2A 调用审计不受 MCP 审计开关影响，始终使用同一队列异步写入。
 
