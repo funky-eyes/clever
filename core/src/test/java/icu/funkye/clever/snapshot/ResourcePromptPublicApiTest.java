@@ -42,10 +42,20 @@ class ResourcePromptPublicApiTest {
                         "findLocalPromptByName",
                         "getLocalPrompt",
                         "supportsLocalOnlyPromptGet",
+                        "supportsLocalOnlyPromptGet",
                         "findLocalOnlyPromptByName",
+                        "supportsLocalOnlyResourceRead",
                         "supportsLocalOnlyResourceRead",
                         "findLocalOnlyResourceByUri",
                         "hasLocalCatalog");
+        assertThat(JdbcResourcePromptSnapshot.class
+                        .getMethod("supportsLocalOnlyPromptGet", String.class)
+                        .getReturnType())
+                .isEqualTo(boolean.class);
+        assertThat(JdbcResourcePromptSnapshot.class
+                        .getMethod("supportsLocalOnlyResourceRead", String.class)
+                        .getReturnType())
+                .isEqualTo(boolean.class);
         assertThat(JdbcCompositeSnapshotLoader.class.getMethod(
                         "forVerifiedResourcePrompts", StoreRegistry.class, SecretCipher.class))
                 .isNotNull();

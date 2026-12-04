@@ -567,6 +567,40 @@ final class ApplicationRoutes {
                     return false;
                 }
             };
+            java.util.function.BiPredicate<McpSnapshotAccess.View, GatewayRequest> requestExactSafe =
+                    (view, request) -> {
+                        String method = request.header("mcp-method");
+                        if (localExactSafe.test(view, method)) return true;
+                        var generation = view.snapshot();
+                        var catalog = generation.resourcesAndPrompts();
+                        var policy = generation.pluginPolicy();
+                        var governance = generation.governancePolicy();
+                        if (catalog == null || policy == null || governance == null) return false;
+                        // A fetch plugin could change the target after this proof. Keep the
+                        // established route whenever installed plugins are globally enabled.
+                        if (pluginPipeline.hasInstalledPlugins()
+                                && (!policy.capabilities().runtime()
+                                        || policy.runtime() == null
+                                        || pluginPipeline.globallyEnabled(policy.runtime()))) return false;
+                        var target = McpGatewayHandler.validatedLocalFetchTarget(request, method);
+                        if (target.isEmpty()) return false;
+                        boolean local = "prompts/get".equals(method)
+                                ? catalog.supportsLocalOnlyPromptGet(target.get())
+                                : "resources/read".equals(method)
+                                        && catalog.supportsLocalOnlyResourceRead(target.get());
+                        if (!local) return false;
+                        try {
+                            policy.requireProductionSafeMcpMethod(method);
+                            return governance.globallyEmpty()
+                                    || (governance.available()
+                                            && gateway.upstream().governanceService() != null
+                                            && gateway.upstream()
+                                                    .governanceService()
+                                                    .localEnabled());
+                        } catch (IllegalStateException unsupported) {
+                            return false;
+                        }
+                    };
             java.util.function.Predicate<GatewayRequest> localFetchOidcSafe = request -> {
                 String method = request.header("mcp-method");
                 if (!("prompts/get".equals(method) || "resources/read".equals(method))) return false;
@@ -594,8 +628,10 @@ final class ApplicationRoutes {
                     ignored -> false,
                     localFetchOidcSafe,
                     listSnapshot.access(),
-                    view -> localExactSafe.test(view, "prompts/get"),
-                    view -> localExactSafe.test(view, "resources/read"));
+                    null, // requestExactSafe handles both local fetch methods.
+                    null,
+                    ignored -> false,
+                    requestExactSafe);
             GatewayHandler virtualListRouter = new SnapshotMcpRouter(
                     virtualList,
                     virtualLegacy,
@@ -608,8 +644,10 @@ final class ApplicationRoutes {
                     ignored -> false,
                     localFetchOidcSafe,
                     listSnapshot.access(),
-                    view -> localExactSafe.test(view, "prompts/get"),
-                    view -> localExactSafe.test(view, "resources/read"));
+                    null, // requestExactSafe handles both local fetch methods.
+                    null,
+                    ignored -> false,
+                    requestExactSafe);
             router.configureMcpHttpSnapshot((request, rejected) -> {
                 if (!pluginPipeline.hasInstalledPlugins() || !Router.isMcpHttpEndpoint(request)) return null;
                 if (rejected) {
@@ -751,9 +789,9 @@ final class ApplicationRoutes {
                         || (!localFetch && pluginPipeline.globallyEnabled(policy.runtime()))
                         || governance == null) return legacy;
                 if (localFetch
-                        && !localExactSafe.test(
+                        && !requestExactSafe.test(
                                 new McpSnapshotAccess.View(generation, icu.funkye.clever.auth.Principal.bootstrap()),
-                                method)) return legacy;
+                                request)) return legacy;
                 try {
                     if (extension) policy.requireProductionSafeExecution();
                     else policy.requireProductionSafeMcpMethod(method);

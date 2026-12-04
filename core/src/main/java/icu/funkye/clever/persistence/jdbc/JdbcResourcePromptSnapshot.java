@@ -48,6 +48,10 @@ public final class JdbcResourcePromptSnapshot {
     private final boolean lookupsAvailable;
     private final Map<String, Local<LocalPromptRecord>> localOnlyPrompts;
     private final Map<String, Local<LocalResourceRecord>> localOnlyResources;
+    private final Map<String, Local<LocalPromptRecord>> canonicalLocalPrompts;
+    private final Map<String, Local<LocalResourceRecord>> canonicalLocalResources;
+    private final java.util.Set<String> federatedPromptHashes;
+    private final java.util.Set<String> federatedResourceHashes;
 
     private JdbcResourcePromptSnapshot(
             List<Federated<ResourceRecord>> resources,
@@ -77,10 +81,12 @@ public final class JdbcResourcePromptSnapshot {
         // List snapshots must continue to accept historical noncanonical hashes. A
         // separate narrow lookup is safe only when there are no federated prompts
         // and every local hash is canonical and unique.
-        this.localOnlyPrompts =
-                !lookupsAvailable && localCatalog && prompts.isEmpty() ? canonicalLocalEntries(localPrompts) : null;
-        this.localOnlyResources =
-                !lookupsAvailable && localCatalog && resources.isEmpty() ? canonicalLocalEntries(localResources) : null;
+        this.canonicalLocalPrompts = !lookupsAvailable && localCatalog ? canonicalLocalEntries(localPrompts) : null;
+        this.canonicalLocalResources = !lookupsAvailable && localCatalog ? canonicalLocalEntries(localResources) : null;
+        this.localOnlyPrompts = prompts.isEmpty() ? canonicalLocalPrompts : null;
+        this.localOnlyResources = resources.isEmpty() ? canonicalLocalResources : null;
+        this.federatedPromptHashes = canonicalFederatedHashes(prompts);
+        this.federatedResourceHashes = canonicalFederatedHashes(resources);
     }
 
     static JdbcResourcePromptSnapshot load(Connection connection, boolean localCatalog) throws Exception {
@@ -209,10 +215,21 @@ public final class JdbcResourcePromptSnapshot {
         return localOnlyPrompts != null;
     }
 
+    /** A mixed catalog is eligible only when no federated hash can match the validated name. */
+    public boolean supportsLocalOnlyPromptGet(String name) {
+        if (supportsLocalOnlyPromptGet()) return true;
+        var entries = canonicalLocalPrompts;
+        if (entries == null || federatedPromptHashes == null || name == null) return false;
+        String key = StableKeyHash.sha256(name);
+        var local = entries.get(key);
+        return local != null && local.value().name().equals(name) && !federatedPromptHashes.contains(key);
+    }
+
     /** Restricted local-only lookup; the normal list snapshot lookup contract remains unchanged. */
     public Optional<LocalPromptRecord> findLocalOnlyPromptByName(String name) {
-        if (localOnlyPrompts == null) throw new IllegalStateException("Local-only Prompt lookup unavailable");
-        return Optional.ofNullable(localOnlyPrompts.get(StableKeyHash.sha256(name)))
+        if (!supportsLocalOnlyPromptGet(name)) throw new IllegalStateException("Local-only Prompt lookup unavailable");
+        var entries = canonicalLocalPrompts;
+        return Optional.ofNullable(entries.get(StableKeyHash.sha256(name)))
                 .map(Local::value)
                 .filter(value -> value.name().equals(name))
                 .map(JdbcResourcePromptSnapshot::copy);
@@ -223,10 +240,22 @@ public final class JdbcResourcePromptSnapshot {
         return localOnlyResources != null;
     }
 
+    /** A mixed catalog is eligible only when no federated hash can match the validated URI. */
+    public boolean supportsLocalOnlyResourceRead(String uri) {
+        if (supportsLocalOnlyResourceRead()) return true;
+        var entries = canonicalLocalResources;
+        if (entries == null || federatedResourceHashes == null || uri == null) return false;
+        String key = StableKeyHash.sha256(uri);
+        var local = entries.get(key);
+        return local != null && local.value().uri().equals(uri) && !federatedResourceHashes.contains(key);
+    }
+
     /** Restricted local-only lookup; ordinary list snapshot lookups remain unavailable. */
     public Optional<LocalResourceRecord> findLocalOnlyResourceByUri(String uri) {
-        if (localOnlyResources == null) throw new IllegalStateException("Local-only Resource lookup unavailable");
-        return Optional.ofNullable(localOnlyResources.get(StableKeyHash.sha256(uri)))
+        if (!supportsLocalOnlyResourceRead(uri))
+            throw new IllegalStateException("Local-only Resource lookup unavailable");
+        var entries = canonicalLocalResources;
+        return Optional.ofNullable(entries.get(StableKeyHash.sha256(uri)))
                 .map(Local::value)
                 .filter(value -> value.uri().equals(uri))
                 .map(JdbcResourcePromptSnapshot::copy);
@@ -506,6 +535,20 @@ public final class JdbcResourcePromptSnapshot {
             if (result.putIfAbsent(value, entry) != null) return null;
         }
         return Map.copyOf(result);
+    }
+
+    private static <T> java.util.Set<String> canonicalFederatedHashes(List<Federated<T>> entries) {
+        var result = new java.util.HashSet<String>();
+        for (var entry : entries) {
+            String value = entry.hash();
+            if (value == null || value.length() != 64) return null;
+            for (int i = 0; i < value.length(); i++) {
+                char c = value.charAt(i);
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return null;
+            }
+            result.add(value);
+        }
+        return java.util.Set.copyOf(result);
     }
 
     private static JsonNode copy(JsonNode node) {

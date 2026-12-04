@@ -14,8 +14,9 @@ import threading
 import time
 from urllib.parse import urlencode
 
-from openai import APIError, OpenAI
-from smoke_llm_openai_sdk import api, expect_error, gateway, setup, wait_caller_snapshots
+from openai import APIError, APIStatusError, OpenAI
+from smoke_llm_openai_sdk import (api, expect_error, gateway, policy_changed_probe, setup,
+                                  wait_caller_snapshots)
 
 
 def tool(name):
@@ -41,6 +42,13 @@ def call(index, name, arguments):
 
 USAGE = {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}
 ARGUMENTS = '{"place":"東京"}'
+
+
+class TrackingProviderServer(ThreadingHTTPServer):
+    def get_request(self):
+        connection = super().get_request()
+        self.accepted.append(True)
+        return connection
 
 
 class Provider(BaseHTTPRequestHandler):
@@ -142,6 +150,42 @@ class Provider(BaseHTTPRequestHandler):
             pass
 
 
+def expect_invalid_without_dispatch(action, providers, wait_for_snapshot):
+    """Validate malformed input only; never replay inference or an observed provider dispatch."""
+    def assert_no_dispatch():
+        assert all(not provider.accepted and not provider.hits for provider in providers), (
+            "invalid request reached a provider"
+        )
+
+    for attempt in range(3):
+        assert_no_dispatch()
+        try:
+            action()
+        except APIStatusError as exc:
+            assert_no_dispatch()
+            detail = exc.response.json()
+            if exc.status_code == 400:
+                error = detail["error"]
+                assert error["code"] == "invalid_request" and set(error) == {"type", "code", "param", "message"}
+                assert "private diagnostic" not in exc.response.text
+                assert "x-provider-private" not in exc.response.headers
+                return
+            # The local mock providers prove there was no dispatch. Treat the exact
+            # unknown-outcome response as no result, then issue a new validation
+            # only after read-only discovery; never retry a real inference request.
+            assert isinstance(detail, dict) and set(detail) == {"error"} and policy_changed_probe(
+                exc.status_code, detail, exc.response.headers
+            ), (exc.status_code, detail)
+            assert attempt < 2, "invalid request validation did not settle"
+            wait_for_snapshot()
+            time.sleep(0.3)
+            wait_for_snapshot()
+            assert_no_dispatch()
+        else:
+            raise AssertionError("Expected 400 invalid_request")
+    raise AssertionError("invalid request validation did not settle")
+
+
 def verify(jar):
     settings = {
         "CLEVER_DB_DIALECT": "postgresql",
@@ -158,8 +202,9 @@ def verify(jar):
         providers = []
         for _ in range(2):
             upstream = stack.enter_context(
-                ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+                TrackingProviderServer(("127.0.0.1", 0), Provider)
             )
+            upstream.accepted = []
             upstream.key, upstream.hits, upstream.release = (
                 secrets.token_urlsafe(32),
                 [],
@@ -232,7 +277,10 @@ def verify(jar):
                 "tool_choice": {"type": "function", "function": {"name": "missing"}},
             },
         ):
-            expect_error(lambda: chat("invalid", **bad), 400, "invalid_request")
+            expect_invalid_without_dispatch(
+                lambda: chat("invalid", **bad), providers,
+                lambda: wait_caller_snapshots((first, second), token["access_token"], ("chat",)),
+            )
         status, _ = api(
             second,
             "POST",

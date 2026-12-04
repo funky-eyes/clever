@@ -89,6 +89,19 @@ public final class McpGatewayHandler implements GatewayHandler {
         }
     }
 
+    /** Returns a local fetch target only after full body and singleton metadata validation. */
+    public static java.util.Optional<String> validatedLocalFetchTarget(GatewayRequest request, String method) {
+        try {
+            McpEnvelope envelope = new McpRequestValidator(JSON, PROTOCOL_VERSION).validate(request);
+            if (envelope.notification() || !method.equals(envelope.method())) return java.util.Optional.empty();
+            String field = "resources/read".equals(method) ? "uri" : "prompts/get".equals(method) ? "name" : null;
+            if (field == null || !envelope.params().path(field).isTextual()) return java.util.Optional.empty();
+            return java.util.Optional.of(envelope.params().path(field).asText());
+        } catch (McpProtocolException invalid) {
+            return java.util.Optional.empty();
+        }
+    }
+
     public McpGatewayHandler() {
         this(McpGatewayService.empty(JSON), null, false);
     }

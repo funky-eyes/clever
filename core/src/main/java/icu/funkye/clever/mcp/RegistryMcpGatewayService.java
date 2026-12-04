@@ -1931,7 +1931,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         }
         Principal principal = view.principal();
         ServerRecord server = snapshotServer(view, principal);
-        boolean localOnly = catalog.supportsLocalOnlyResourceRead();
+        boolean localOnly = catalog.supportsLocalOnlyResourceRead(uri);
         List<ResourceRecord> federated = (localOnly
                         ? List.<ResourceRecord>of()
                         : catalog.findResourcesByUri(uri, false))
@@ -2107,7 +2107,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         }
         var policy = pluginPolicy(view);
         requireSamePluginPolicy(view, policy);
-        boolean localOnly = catalog.supportsLocalOnlyPromptGet();
+        boolean localOnly = catalog.supportsLocalOnlyPromptGet(name);
         List<PromptRecord> federated = (localOnly ? List.<PromptRecord>of() : catalog.findPromptsByName(name))
                 .stream()
                         .filter(value ->

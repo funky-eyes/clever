@@ -47,6 +47,7 @@ final class SnapshotMcpRouter implements GatewayHandler {
     private final Predicate<McpSnapshotAccess.View> promptSafe;
     private final Predicate<McpSnapshotAccess.View> resourceSafe;
     private final Predicate<McpSnapshotAccess.View> notificationSafe;
+    private final java.util.function.BiPredicate<McpSnapshotAccess.View, GatewayRequest> exactFetchSafe;
 
     SnapshotMcpRouter(
             GatewayHandler cached,
@@ -214,6 +215,40 @@ final class SnapshotMcpRouter implements GatewayHandler {
             Predicate<McpSnapshotAccess.View> promptSafe,
             Predicate<McpSnapshotAccess.View> resourceSafe,
             Predicate<McpSnapshotAccess.View> notificationSafe) {
+        this(
+                cached,
+                legacy,
+                jwt,
+                oidcConfigured,
+                bootstrap,
+                policySafe,
+                bindingIndependentPolicySafe,
+                resourceLists,
+                directSafe,
+                oidcSafe,
+                promptAccess,
+                promptSafe,
+                resourceSafe,
+                notificationSafe,
+                null);
+    }
+
+    SnapshotMcpRouter(
+            GatewayHandler cached,
+            GatewayHandler legacy,
+            LocalJwtService jwt,
+            boolean oidcConfigured,
+            Optional<String> bootstrap,
+            BooleanSupplier policySafe,
+            BooleanSupplier bindingIndependentPolicySafe,
+            boolean resourceLists,
+            Predicate<GatewayRequest> directSafe,
+            Predicate<GatewayRequest> oidcSafe,
+            McpSnapshotAccess promptAccess,
+            Predicate<McpSnapshotAccess.View> promptSafe,
+            Predicate<McpSnapshotAccess.View> resourceSafe,
+            Predicate<McpSnapshotAccess.View> notificationSafe,
+            java.util.function.BiPredicate<McpSnapshotAccess.View, GatewayRequest> exactFetchSafe) {
         this.cached = cached;
         this.legacy = legacy;
         this.jwt = jwt;
@@ -228,6 +263,7 @@ final class SnapshotMcpRouter implements GatewayHandler {
         this.promptSafe = promptSafe;
         this.resourceSafe = resourceSafe;
         this.notificationSafe = notificationSafe;
+        this.exactFetchSafe = exactFetchSafe;
     }
 
     /** Bind the initial authenticated selection to every subsequent access in the synchronous handler. */
@@ -328,8 +364,10 @@ final class SnapshotMcpRouter implements GatewayHandler {
                 return ScopedValue.where(PROMPT_FAILURE, unavailableOrUnauthenticated)
                         .call(() -> cached.handle(request));
             }
-            if (!("prompts/get".equals(method) ? promptSafe : resourceSafe).test(selected))
-                return legacyOrUnavailable(request);
+            boolean eligible = exactFetchSafe != null
+                    ? exactFetchSafe.test(selected, request)
+                    : ("prompts/get".equals(method) ? promptSafe : resourceSafe).test(selected);
+            if (!eligible) return legacyOrUnavailable(request);
             return ScopedValue.where(PROMPT_VIEW, selected).call(() -> cached.handle(request));
         }
         boolean safe;
