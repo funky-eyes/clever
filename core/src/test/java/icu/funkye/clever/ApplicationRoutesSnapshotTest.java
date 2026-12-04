@@ -4099,6 +4099,261 @@ class ApplicationRoutesSnapshotTest {
         }
     }
 
+    @Test
+    void directGatewayFixtureRemovesOnlyItsOwnEncryptedGatewayAfterFailure() throws Exception {
+        String url = "jdbc:h2:mem:gateway-fixture-" + UUID.randomUUID()
+                + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1";
+        verifyDirectGatewayCleanupAfterFailure(url, "h2", "sa", "");
+    }
+
+    @Test
+    void directGatewayFixtureCleanupPostgres() throws Exception {
+        verifyExternalDirectGatewayCleanup("POSTGRES", "postgresql");
+    }
+
+    @Test
+    void directGatewayFixtureCleanupMysql() throws Exception {
+        verifyExternalDirectGatewayCleanup("MYSQL", "mysql");
+    }
+
+    private static void verifyExternalDirectGatewayCleanup(String database, String dialect) throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue("true".equals(System.getenv("CLEVER_SNAPSHOT_ISOLATED_DB")));
+        String prefix = "CLEVER_TEST_" + database + "_";
+        String url = System.getenv(prefix + "URL");
+        org.junit.jupiter.api.Assumptions.assumeTrue(url != null && !url.isBlank());
+        verifyDirectGatewayCleanupAfterFailure(
+                url, dialect, System.getenv(prefix + "USER"), System.getenv(prefix + "PASSWORD"));
+    }
+
+    private static void verifyDirectGatewayCleanupAfterFailure(String url, String dialect, String user, String password)
+            throws Exception {
+        try (var lifecycle = new ApplicationLifecycle()) {
+            var core = ApplicationComponents.openCore(lifecycle, config(url, dialect, user, password));
+            String ownedId = UUID.randomUUID().toString();
+            String otherId = UUID.randomUUID().toString();
+            String ownedMarker = "fixture-" + UUID.randomUUID();
+            String otherMarker = "fixture-" + UUID.randomUUID();
+            var datasource = icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotStoreDomain.verify(core.stores())
+                    .primary();
+            try (var ownedCleanup = new OwnedGatewayFixture(datasource, ownedId, ownedMarker);
+                    var otherCleanup = new OwnedGatewayFixture(datasource, otherId, otherMarker)) {
+                for (String id : List.of(ownedId, otherId)) {
+                    core.store()
+                            .createGateway(new GatewayRecord(
+                                    id,
+                                    id.equals(ownedId) ? ownedMarker : otherMarker,
+                                    "http://127.0.0.1/mcp",
+                                    "streamable-http",
+                                    id.equals(ownedId) ? "oauth" : "open",
+                                    id.equals(ownedId)
+                                            ? JSON.createObjectNode().put("client_secret", "test-secret")
+                                            : null,
+                                    true,
+                                    Visibility.PUBLIC,
+                                    null,
+                                    null,
+                                    Map.of(),
+                                    List.of(),
+                                    1L,
+                                    1L,
+                                    1L,
+                                    0,
+                                    0,
+                                    0));
+                }
+                try (var connection = DriverManager.getConnection(url, user, password);
+                        var query =
+                                connection.prepareStatement("SELECT oauth_config_enc FROM clever_gateway WHERE id=?")) {
+                    query.setString(1, ownedId);
+                    try (var row = query.executeQuery()) {
+                        assertThat(row.next()).isTrue();
+                        assertThat(row.getString(1)).isNotBlank().doesNotContain("test-secret");
+                    }
+                }
+                assertThatThrownBy(() -> {
+                            try (var ignored = new OwnedGatewayFixture(datasource, ownedId, ownedMarker)) {
+                                throw new IllegalStateException("simulate assertion failure");
+                            }
+                        })
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessage("simulate assertion failure");
+                assertThat(core.store().getGateway(ownedId)).isEmpty();
+                assertThat(core.store().getGateway(otherId)).isPresent();
+
+                String partialId = UUID.randomUUID().toString();
+                String partialMarker = "fixture-" + UUID.randomUUID();
+                var partial = new GatewayRecord(
+                        partialId,
+                        partialMarker,
+                        "http://127.0.0.1/mcp",
+                        "streamable-http",
+                        "oauth",
+                        JSON.createObjectNode().put("client_secret", "partial-secret"),
+                        true,
+                        Visibility.PUBLIC,
+                        null,
+                        null,
+                        Map.of(),
+                        List.of(),
+                        1L,
+                        1L,
+                        1L,
+                        0,
+                        0,
+                        0);
+                var connections = new AtomicInteger();
+                var failingDatasource = (javax.sql.DataSource) Proxy.newProxyInstance(
+                        javax.sql.DataSource.class.getClassLoader(),
+                        new Class<?>[] {javax.sql.DataSource.class},
+                        (self, method, args) -> {
+                            if (method.getName().equals("getConnection") && connections.incrementAndGet() == 2)
+                                throw new SQLException("simulated gateway readback failure");
+                            try {
+                                return method.invoke(datasource, args);
+                            } catch (InvocationTargetException failure) {
+                                throw failure.getCause();
+                            }
+                        });
+                var failingStore = new icu.funkye.clever.persistence.jdbc.JdbcRegistryStore(
+                        failingDatasource,
+                        icu.funkye.clever.security.SecretCipher.fromBase64(
+                                Optional.of(java.util.Base64.getEncoder().encodeToString(new byte[32]))));
+                try (var ignored = new OwnedGatewayFixture(datasource, partialId, partialMarker)) {
+                    assertThatThrownBy(() -> failingStore.createGateway(partial))
+                            .isInstanceOf(SQLException.class)
+                            .hasMessage("simulated gateway readback failure");
+                    assertThat(core.store().getGateway(partialId)).isPresent();
+                }
+                assertThat(core.store().getGateway(partialId)).isEmpty();
+
+                String collisionMarker = "fixture-" + UUID.randomUUID();
+                try (var ignored = new OwnedGatewayFixture(datasource, otherId, collisionMarker)) {
+                    var collision = new GatewayRecord(
+                            otherId,
+                            collisionMarker,
+                            "http://127.0.0.1/mcp",
+                            "streamable-http",
+                            "open",
+                            null,
+                            true,
+                            Visibility.PUBLIC,
+                            null,
+                            null,
+                            Map.of(),
+                            List.of(),
+                            1L,
+                            1L,
+                            1L,
+                            0,
+                            0,
+                            0);
+                    assertThatThrownBy(() -> core.store().createGateway(collision))
+                            .isInstanceOf(SQLException.class);
+                }
+                assertThat(core.store().getGateway(otherId)).isPresent();
+
+                // Recreate the same id/version while cleanup is waiting on the old row's lock.
+                // The old fixture must observe the new marker and leave the replacement alone.
+                String replacementMarker = "fixture-" + UUID.randomUUID();
+                try (var replacementCleanup = new OwnedGatewayFixture(datasource, otherId, replacementMarker);
+                        var connection = datasource.getConnection();
+                        var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                    connection.setAutoCommit(false);
+                    try {
+                        try (var lock =
+                                connection.prepareStatement("SELECT id FROM clever_gateway WHERE id=? FOR UPDATE")) {
+                            lock.setString(1, otherId);
+                            try (var row = lock.executeQuery()) {
+                                assertThat(row.next()).isTrue();
+                            }
+                        }
+                        var queryStarted = new CountDownLatch(1);
+                        var observedDatasource = (javax.sql.DataSource) Proxy.newProxyInstance(
+                                javax.sql.DataSource.class.getClassLoader(),
+                                new Class<?>[] {javax.sql.DataSource.class},
+                                (self, method, args) -> {
+                                    try {
+                                        Object value = method.invoke(datasource, args);
+                                        if (!(value instanceof Connection delegate)
+                                                || !method.getName().equals("getConnection")) return value;
+                                        return Proxy.newProxyInstance(
+                                                Connection.class.getClassLoader(),
+                                                new Class<?>[] {Connection.class},
+                                                (unused, connectionMethod, connectionArgs) -> {
+                                                    try {
+                                                        Object result =
+                                                                connectionMethod.invoke(delegate, connectionArgs);
+                                                        if (!(result instanceof PreparedStatement statement)
+                                                                || !connectionMethod
+                                                                        .getName()
+                                                                        .equals("prepareStatement")
+                                                                || !String.valueOf(connectionArgs[0])
+                                                                        .contains("FOR UPDATE")) return result;
+                                                        return Proxy.newProxyInstance(
+                                                                PreparedStatement.class.getClassLoader(),
+                                                                new Class<?>[] {PreparedStatement.class},
+                                                                (ignored, statementMethod, statementArgs) -> {
+                                                                    if (statementMethod
+                                                                            .getName()
+                                                                            .equals("executeQuery"))
+                                                                        queryStarted.countDown();
+                                                                    try {
+                                                                        return statementMethod.invoke(
+                                                                                statement, statementArgs);
+                                                                    } catch (InvocationTargetException failure) {
+                                                                        throw failure.getCause();
+                                                                    }
+                                                                });
+                                                    } catch (InvocationTargetException failure) {
+                                                        throw failure.getCause();
+                                                    }
+                                                });
+                                    } catch (InvocationTargetException failure) {
+                                        throw failure.getCause();
+                                    }
+                                });
+                        var pending = executor.submit(() -> {
+                            new OwnedGatewayFixture(observedDatasource, otherId, otherMarker).close();
+                            return null;
+                        });
+                        assertThat(queryStarted.await(5, TimeUnit.SECONDS)).isTrue();
+                        assertThatThrownBy(() -> pending.get(100, TimeUnit.MILLISECONDS))
+                                .isInstanceOf(java.util.concurrent.TimeoutException.class);
+                        try (var delete = connection.prepareStatement("DELETE FROM clever_gateway WHERE id=?")) {
+                            delete.setString(1, otherId);
+                            assertThat(delete.executeUpdate()).isEqualTo(1);
+                        }
+                        try (var insert = connection.prepareStatement(
+                                "INSERT INTO clever_gateway (id,name,url,transport,auth_type,gateway_mode,enabled,visibility,remove_headers_json,created_at,updated_at,version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                            insert.setString(1, otherId);
+                            insert.setString(2, replacementMarker);
+                            insert.setString(3, "http://127.0.0.1/mcp");
+                            insert.setString(4, "streamable-http");
+                            insert.setString(5, "open");
+                            insert.setString(6, "catalog");
+                            insert.setBoolean(7, true);
+                            insert.setString(8, "public");
+                            insert.setString(9, "[]");
+                            insert.setLong(10, 1L);
+                            insert.setLong(11, 1L);
+                            insert.setLong(12, 1L);
+                            assertThat(insert.executeUpdate()).isEqualTo(1);
+                        }
+                        connection.commit();
+                        pending.get(5, TimeUnit.SECONDS);
+                        assertThat(core.store()
+                                        .getGateway(otherId)
+                                        .orElseThrow()
+                                        .name())
+                                .isEqualTo(replacementMarker);
+                    } finally {
+                        connection.rollback();
+                    }
+                }
+            }
+        }
+    }
+
     private static void verifyExternalDirectProxyList(String database, String dialect) throws Exception {
         verifyExternalDirectProxyList(database, dialect, false);
     }
@@ -4258,10 +4513,15 @@ class ApplicationRoutesSnapshotTest {
                     });
                     upstream.start();
                     var priorPluginRuntime = new AtomicReference<PluginRuntimeFixture>();
+                    var ownedGateway = new AtomicReference<OwnedGatewayFixture>();
                     try (var lifecycle = new ApplicationLifecycle();
                             AutoCloseable restorePluginRuntime = () -> {
                                 var previous = priorPluginRuntime.get();
                                 if (previous != null) previous.close();
+                            };
+                            AutoCloseable cleanupGateway = () -> {
+                                var owned = ownedGateway.get();
+                                if (owned != null) owned.close();
                             }) {
                         var baseConfig = config("jdbc:clever-probe:" + proxied, dialect, username, password);
                         if (oauth) baseConfig = withResourceMetadata(baseConfig);
@@ -4338,9 +4598,10 @@ class ApplicationRoutesSnapshotTest {
                                 .issue(identity.jwt(), user.id(), null, user.version(), now, now + 3600);
                         String bearer = oidc ? oidcRouteToken(oidcKeys, issuer) : session.token();
                         String id = suffix;
+                        String gatewayMarker = "fixture-" + UUID.randomUUID();
                         var directGateway = new GatewayRecord(
                                 id,
-                                id,
+                                gatewayMarker,
                                 "http://127.0.0.1:" + upstream.getAddress().getPort() + "/mcp",
                                 "streamable-http",
                                 oauth ? "oauth" : "open",
@@ -4388,6 +4649,7 @@ class ApplicationRoutesSnapshotTest {
                                 0,
                                 0,
                                 icu.funkye.clever.registry.GatewayMode.DIRECT_PROXY);
+                        ownedGateway.set(new OwnedGatewayFixture(pool, id, gatewayMarker));
                         core.store().createGateway(directGateway);
                         var gateway = ApplicationComponents.openGateway(core, identity, lifecycle);
                         if (userCredential) {
@@ -4711,11 +4973,40 @@ class ApplicationRoutesSnapshotTest {
                                 if (httpPlugin) {
                                     for (String path : List.of("/mcp//", "/mcp%2F%2F")) {
                                         int before = calls.get();
-                                        var unmatched = post(netty, path, bearer, "tools/call", id);
+                                        long pathDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                                        java.net.http.HttpResponse<String> unmatched = null;
+                                        while (true) {
+                                            long remaining = pathDeadline - System.nanoTime();
+                                            if (remaining <= 0) break;
+                                            // This reserved, unmatched path cannot dispatch to MCP or an LLM
+                                            // provider. Each probe is independent; production never retries a 409.
+                                            unmatched = post(
+                                                    netty, path, bearer, "tools/call", id, Duration.ofNanos(remaining));
+                                            assertThat(calls).hasValue(before);
+                                            if (unmatched.statusCode() == 404) break;
+                                            if (unmatched.statusCode() == 409) {
+                                                assertThat(JSON.readTree(unmatched.body()))
+                                                        .isEqualTo(
+                                                                JSON.readTree(
+                                                                        "{\"error\":{\"code\":\"policy_changed\",\"outcome\":\"unknown\",\"retryable\":false}}"));
+                                                assertThat(unmatched.headers().allValues("x-should-retry"))
+                                                        .containsExactly("false");
+                                            } else {
+                                                assertThat(unmatched.statusCode())
+                                                        .as(unmatched.body())
+                                                        .isEqualTo(503);
+                                                assertThat(JSON.readTree(unmatched.body()))
+                                                        .isEqualTo(JSON.readTree(
+                                                                "{\"detail\":\"Data-plane snapshot unavailable\"}"));
+                                            }
+                                            Thread.sleep(50);
+                                        }
+                                        assertThat(unmatched)
+                                                .as("path probe did not start before deadline")
+                                                .isNotNull();
                                         assertThat(unmatched.statusCode())
                                                 .as(unmatched.body())
                                                 .isEqualTo(404);
-                                        assertThat(calls).hasValue(before);
                                     }
                                     proxy.disconnect();
                                     try {
@@ -6902,6 +7193,43 @@ class ApplicationRoutesSnapshotTest {
         }
     }
 
+    private record OwnedGatewayFixture(javax.sql.DataSource datasource, String id, String marker)
+            implements AutoCloseable {
+        @Override
+        public void close() throws Exception {
+            // The lock keeps ownership verification and deletion in one transaction, even if an
+            // unrelated writer removes and recreates the same id. This fixture never associates Servers.
+            try (var connection = datasource.getConnection()) {
+                connection.setAutoCommit(false);
+                try {
+                    boolean owned;
+                    try (var select =
+                            connection.prepareStatement("SELECT id, name FROM clever_gateway WHERE id=? FOR UPDATE")) {
+                        select.setString(1, id);
+                        try (var rows = select.executeQuery()) {
+                            owned = rows.next() && id.equals(rows.getString(1)) && marker.equals(rows.getString(2));
+                        }
+                    }
+                    if (owned) {
+                        try (var delete = connection.prepareStatement("DELETE FROM clever_gateway WHERE id=?")) {
+                            delete.setString(1, id);
+                            if (delete.executeUpdate() != 1)
+                                throw new SQLException("Fixture gateway changed during cleanup: " + id);
+                        }
+                    }
+                    connection.commit();
+                } catch (Exception failure) {
+                    try {
+                        connection.rollback();
+                    } catch (SQLException rollback) {
+                        failure.addSuppressed(rollback);
+                    }
+                    throw failure;
+                }
+            }
+        }
+    }
+
     private static final class PluginRuntimeFixture implements AutoCloseable {
         private record Global(boolean enabled, long updatedAt, String updatedBy) {}
 
@@ -7119,6 +7447,17 @@ class ApplicationRoutesSnapshotTest {
     private static java.net.http.HttpResponse<String> post(
             NettyHttp1TestServer netty, String path, String credential, String method, String directGateway)
             throws Exception {
+        return post(netty, path, credential, method, directGateway, Duration.ofSeconds(15));
+    }
+
+    private static java.net.http.HttpResponse<String> post(
+            NettyHttp1TestServer netty,
+            String path,
+            String credential,
+            String method,
+            String directGateway,
+            Duration timeout)
+            throws Exception {
         var params = JSON.createObjectNode();
         if (method.equals("tools/call")) {
             params.put("name", "echo");
@@ -7135,7 +7474,7 @@ class ApplicationRoutesSnapshotTest {
         headers.put("Mcp-Method", List.of(method));
         if (method.equals("tools/call")) headers.put("Mcp-Name", List.of("echo"));
         if (directGateway != null) headers.put("X-Context-Forge-Gateway-Id", List.of(directGateway));
-        return netty.post(path, credential, body.toString(), headers);
+        return netty.post(path, credential, body.toString(), headers, timeout);
     }
 
     private static void awaitStatus(NettyHttp1TestServer netty, String credential, int status, int seconds)

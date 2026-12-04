@@ -96,6 +96,56 @@ class LlmPassthroughHttpTest {
     }
 
     @Test
+    void mountConfigurationRejectsAmbiguousHostsAndUnsafePaths() {
+        for (String path : List.of("/mcp", "/MCP", "/mcp//", "/mount//item", "/mount/%2F")) {
+            assertThatThrownBy(() -> new LlmPassthroughMatch(path, List.of()))
+                    .as(path)
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        for (String json : List.of(
+                "[]",
+                "{\"path_prefix\":42}",
+                "{\"path_prefix\":\"/mount\",\"hosts\":[]}",
+                "{\"path_prefix\":\"/mount\",\"hosts\":[true]}",
+                "{\"path_prefix\":\"/mount\",\"hosts\":[\"bad..example\"]}",
+                "{\"path_prefix\":\"/mount\",\"hosts\":[\"*.localhost\"]}")) {
+            assertThatThrownBy(() -> LlmPassthroughMatch.parse(OpenAiChatJson.JSON.readTree(json)))
+                    .as(json)
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThatThrownBy(() -> new LlmPassthroughMatch("/mount/", List.of()))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new LlmPassthroughMatch("/mount", null)).isInstanceOf(IllegalArgumentException.class);
+        var tooManyHosts = OpenAiChatJson.JSON.createObjectNode().put("path_prefix", "/mount");
+        var hosts = tooManyHosts.putArray("hosts");
+        for (int i = 0; i < 9; i++) hosts.add("host" + i + ".example.test");
+        assertThatThrownBy(() -> LlmPassthroughMatch.parse(tooManyHosts)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(LlmPassthroughMatch.canonicalPath(null, 1024)).isFalse();
+        assertThat(LlmPassthroughMatch.canonicalPath("", 1024)).isFalse();
+        assertThat(LlmPassthroughMatch.canonicalPath("relative", 1024)).isFalse();
+        assertThat(LlmPassthroughMatch.canonicalPath("/" + "x".repeat(1024), 1024))
+                .isFalse();
+        assertThat(LlmPassthroughMatch.canonicalPath("/", 1024)).isTrue();
+        var pathOnly = new LlmPassthroughMatch("/mount", List.of());
+        var hostOnly = new LlmPassthroughMatch(null, List.of("*.api.example.test"));
+        var hostAndPath = new LlmPassthroughMatch("/mount/deep", List.of("*.api.example.test"));
+        assertThat(hostOnly.compareSpecificity(pathOnly)).isPositive();
+        assertThat(pathOnly.compareSpecificity(hostOnly)).isNegative();
+        assertThat(hostAndPath.compareSpecificity(hostOnly)).isPositive();
+        assertThat(hostAndPath.matches(null, "/mount/deep/item")).isFalse();
+        assertThat(hostAndPath.matches("one.api.example.test", "/mount/deep/item"))
+                .isTrue();
+        assertThat(hostAndPath.matches("api.example.test", "/mount/deep/item")).isFalse();
+        assertThat(LlmPassthroughMatch.requestHost(List.of())).isNull();
+        assertThat(LlmPassthroughMatch.requestHost(List.of("one.example.test", "two.example.test")))
+                .isNull();
+        assertThat(LlmPassthroughMatch.requestHost(List.of("one.example.test:65536")))
+                .isNull();
+        assertThat(LlmPassthroughMatch.requestHost(List.of("ONE.EXAMPLE.TEST:443")))
+                .isEqualTo("one.example.test");
+    }
+
+    @Test
     @Timeout(20)
     void mountsOnlyTheScopedWinningHostAndPathWithCanonicalSuffixes() throws Exception {
         try (var fixture = new Fixture()) {
@@ -131,6 +181,12 @@ class LlmPassthroughHttpTest {
                     .startsWith("HTTP/1.1 404");
             assertThat(fixture.raw("GET", "/mounted//one", "one.api.example.test", all))
                     .startsWith("HTTP/1.1 404");
+            assertThat(fixture.raw("GET", "/mcp//", "full.api.example.test", all))
+                    .startsWith("HTTP/1.1 404");
+            assertThat(fixture.provider.calls).hasValue(0);
+            assertThat(fixture.raw("GET", "/mcp%2F%2F", "full.api.example.test", all))
+                    .startsWith("HTTP/1.1 404");
+            assertThat(fixture.provider.calls).hasValue(0);
             assertThat(fixture.raw("GET", "/mounted/one?token=private", "one.api.example.test", all))
                     .startsWith("HTTP/1.1 400");
             assertThat(fixture.raw("GET", "/mounted/one", "one.api.example.test\r\nhost: other.example.test", all))

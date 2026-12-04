@@ -52,6 +52,57 @@ class RouterMcpHttpSnapshotTest {
     }
 
     @Test
+    void unmatchedMcpAliasesUseFallbackAndNeverDispatchMcpAcrossPolicyChanges() throws Exception {
+        var generation = new AtomicReference<Object>(new Object());
+        var changeGeneration = new AtomicBoolean();
+        var unavailable = new AtomicBoolean();
+        var mcpCalls = new AtomicInteger();
+        var fallbackCalls = new AtomicInteger();
+        var router = new Router();
+        router.configureLlmHttpSnapshot((request, rejected) -> {
+            if (unavailable.get()) throw new SnapshotUnavailableException();
+            return new Router.McpHttpSelection(
+                    new Router.McpHttpSnapshot(generation.get(), generation::get), Router.McpMessageKind.LLM);
+        });
+        router.post("/mcp", request -> {
+            mcpCalls.incrementAndGet();
+            return GatewayResponse.json(200, "{}");
+        });
+        router.fallback(request -> {
+            fallbackCalls.incrementAndGet();
+            if (changeGeneration.get()) generation.set(new Object());
+            return null;
+        });
+        try (var netty = new NettyHttp1TestServer(router)) {
+            for (String path : List.of("/mcp//", "/mcp%2F%2F")) {
+                changeGeneration.set(false);
+                var missing = netty.post(path, null, "{}", Map.of());
+                assertThat(missing.statusCode()).as(path).isEqualTo(404);
+                assertThat(mcpCalls).hasValue(0);
+                int beforeUnavailable = fallbackCalls.get();
+                unavailable.set(true);
+                var rejected = netty.post(path, null, "{}", Map.of());
+                assertThat(rejected.statusCode()).as(path).isEqualTo(503);
+                assertThat(rejected.body()).isEqualTo("{\"detail\":\"Data-plane snapshot unavailable\"}");
+                assertThat(fallbackCalls).hasValue(beforeUnavailable);
+                assertThat(mcpCalls).hasValue(0);
+                unavailable.set(false);
+                changeGeneration.set(true);
+                var changed = netty.post(path, null, "{}", Map.of());
+                assertThat(changed.statusCode()).as(path).isEqualTo(409);
+                assertThat(changed.body())
+                        .isEqualTo(
+                                "{\"error\":{\"code\":\"policy_changed\",\"outcome\":\"unknown\",\"retryable\":false}}");
+                assertThat(changed.headers().allValues("x-should-retry")).containsExactly("false");
+                assertThat(mcpCalls).hasValue(0);
+            }
+            assertThat(fallbackCalls).hasValue(4);
+            assertThat(netty.post("/mcp", null, "{}", Map.of()).statusCode()).isEqualTo(200);
+            assertThat(mcpCalls).hasValue(1);
+        }
+    }
+
+    @Test
     void existingThreeArgumentSelectionKeepsTheSuppliedStartedFlag() {
         var started = new AtomicBoolean();
         var selection = new Router.McpHttpSelection(null, Router.McpMessageKind.LLM, started);

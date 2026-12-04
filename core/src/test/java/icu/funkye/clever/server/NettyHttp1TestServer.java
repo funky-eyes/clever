@@ -99,8 +99,14 @@ public final class NettyHttp1TestServer implements AutoCloseable {
     /** Sends real HTTP/1 requests, preserving repeated header values. */
     public HttpResponse<String> post(
             String path, String bearer, String json, Map<String, List<String>> additionalHeaders) throws Exception {
+        return post(path, bearer, json, additionalHeaders, Duration.ofSeconds(15));
+    }
+
+    public HttpResponse<String> post(
+            String path, String bearer, String json, Map<String, List<String>> additionalHeaders, Duration timeout)
+            throws Exception {
         HttpRequest.Builder request = HttpRequest.newBuilder(baseUri.resolve(path))
-                .timeout(Duration.ofSeconds(15))
+                .timeout(timeout)
                 .header("content-type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8));
         if (bearer != null) request.header("authorization", "Bearer " + bearer);
