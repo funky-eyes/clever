@@ -3879,6 +3879,60 @@ class ApplicationRoutesSnapshotTest {
                         assertThat(mixedConnected)
                                 .as("mixed catalog database restored")
                                 .isTrue();
+                        try (var connection = pool.getConnection();
+                                var disableResource = connection.prepareStatement(
+                                        "UPDATE clever_local_resource SET enabled=FALSE,version=version+1 WHERE id=?");
+                                var disablePrompt = connection.prepareStatement(
+                                        "UPDATE clever_local_prompt SET enabled=FALSE,version=version+1 WHERE id=?")) {
+                            disableResource.setString(1, resourceId);
+                            assertThat(disableResource.executeUpdate()).isOne();
+                            disablePrompt.setString(1, promptId);
+                            assertThat(disablePrompt.executeUpdate()).isOne();
+                        }
+                        long mixedRevokeDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                        boolean mixedRevoked = false;
+                        while (System.nanoTime() < mixedRevokeDeadline) {
+                            driver.executions.set(0);
+                            driver.borrows.set(0);
+                            driver.measuring.set(true);
+                            try {
+                                var resource = postResource(netty, "/mcp", bearer, uri);
+                                var prompt = postPrompt(netty, bearer);
+                                mixedRevoked = JSON.readTree(resource.body())
+                                                        .path("error")
+                                                        .path("code")
+                                                        .asInt()
+                                                == -32602
+                                        && JSON.readTree(prompt.body())
+                                                        .path("error")
+                                                        .path("code")
+                                                        .asInt()
+                                                == -32602
+                                        && driver.executions.get() == 0
+                                        && driver.borrows.get() == 0;
+                                if (mixedRevoked) {
+                                    assertThat(resource.body()).doesNotContain("resource-recovered");
+                                    assertThat(prompt.body()).doesNotContain("Recovered Ada");
+                                }
+                            } finally {
+                                driver.measuring.set(false);
+                            }
+                            if (mixedRevoked) break;
+                            Thread.sleep(100);
+                        }
+                        assertThat(mixedRevoked)
+                                .as("mixed catalog revocation observed without JDBC")
+                                .isTrue();
+                        try (var connection = pool.getConnection();
+                                var enableResource = connection.prepareStatement(
+                                        "UPDATE clever_local_resource SET enabled=TRUE,version=version+1 WHERE id=?");
+                                var enablePrompt = connection.prepareStatement(
+                                        "UPDATE clever_local_prompt SET enabled=TRUE,version=version+1 WHERE id=?")) {
+                            enableResource.setString(1, resourceId);
+                            assertThat(enableResource.executeUpdate()).isOne();
+                            enablePrompt.setString(1, promptId);
+                            assertThat(enablePrompt.executeUpdate()).isOne();
+                        }
                         assertThat(core.store().deleteGateway(mixedGatewayId)).isTrue();
                         original.pluginRuntimeStore().setGloballyEnabled(true, "test");
                         awaitRefreshes(driver, driver.refreshCommits.get() + 4);
