@@ -112,7 +112,7 @@ jobs:
           docker exec "${{ job.services.mysql.id }}" mysql -uroot -pclever \
             -e 'CREATE DATABASE clever_snapshot_matrix'
           mvn -B -ntp -pl core -am -Dskip.installnodenpm -Dskip.npm \
-            '-Dtest=GatewayOAuthCredentialCacheCrossDatabaseTest#postgres+mysql,JdbcOAuthExchangeCleanupCrossDatabaseTest#postgres+mysql,JdbcCompositeSnapshotCrossDatabaseTest#postgres+mysql,JdbcLlmCompositeSnapshotCrossDatabaseTest#postgres+mysql,LlmCooldownHttpCrossDatabaseTest#postgres+mysql,HumanDelegationFenceCrossDatabaseTest#postgres+mysql,JdbcDiscoverySnapshotCrossDatabaseTest#postgres+mysql,JdbcGovernanceSnapshotCrossDatabaseTest,JdbcPluginPolicySnapshotCrossDatabaseTest,JdbcJsonScopeCrossDatabaseTest,JdbcToolSnapshotHashContractTest#postgres+mysql,JdbcOidcIdentitySnapshotTest#postgres+mysql,JdbcResourcePromptContractTest#postgresContract+mysqlContract,JdbcLlmAccountingConcurrencyTest#postgres+mysql,McpNotificationPluginCrossDatabaseTest#postgres+mysql,ApplicationRoutesSnapshotTest#directProxyListSnapshotPostgres+directProxyListSnapshotMysql+directProxyListHttpPluginPostgres+directProxyListHttpPluginMysql+localFetchPluginPostgres+localFetchPluginMysql+oidcLocalFetchPluginPostgres+oidcLocalFetchPluginMysql+directProxyOAuthSnapshotPostgres+directProxyOAuthSnapshotMysql+directProxyOAuthHttpPluginPostgres+directProxyOAuthHttpPluginMysql+catalogHttpPluginPostgres+catalogHttpPluginMysql' \
+            '-Dtest=GatewayOAuthCredentialCacheCrossDatabaseTest#postgres+mysql,JdbcOAuthExchangeCleanupCrossDatabaseTest#postgres+mysql,JdbcCompositeSnapshotCrossDatabaseTest#postgres+mysql,JdbcLlmCompositeSnapshotCrossDatabaseTest#postgres+mysql,LlmCooldownHttpCrossDatabaseTest#postgres+mysql,HumanDelegationFenceCrossDatabaseTest#postgres+mysql,JdbcDiscoverySnapshotCrossDatabaseTest#postgres+mysql,JdbcGovernanceSnapshotCrossDatabaseTest,JdbcPluginPolicySnapshotCrossDatabaseTest,JdbcJsonScopeCrossDatabaseTest,JdbcToolSnapshotHashContractTest#postgres+mysql,JdbcOidcIdentitySnapshotTest#postgres+mysql,JdbcResourcePromptContractTest#postgresContract+mysqlContract,JdbcLlmAccountingConcurrencyTest#postgres+mysql,McpNotificationPluginCrossDatabaseTest#postgres+mysql,ApplicationRoutesSnapshotTest#directProxyListSnapshotPostgres+directProxyListSnapshotMysql+directProxyListHttpPluginPostgres+directProxyListHttpPluginMysql+localFetchPluginPostgres+localFetchPluginMysql+oidcLocalFetchPluginPostgres+oidcLocalFetchPluginMysql+directProxyOAuthSnapshotPostgres+directProxyOAuthSnapshotMysql+directProxyOAuthHttpPluginPostgres+directProxyOAuthHttpPluginMysql+catalogHttpPluginPostgres+catalogHttpPluginMysql+directGatewayFixtureCleanupPostgres+directGatewayFixtureCleanupMysql' \
             -Dsurefire.failIfNoSpecifiedTests=false test
           python3 - <<'PY'
           from pathlib import Path
@@ -143,7 +143,8 @@ jobs:
                   'oidcLocalFetchPluginPostgres', 'oidcLocalFetchPluginMysql',
                   'directProxyOAuthSnapshotPostgres', 'directProxyOAuthSnapshotMysql',
                   'directProxyOAuthHttpPluginPostgres', 'directProxyOAuthHttpPluginMysql',
-                  'catalogHttpPluginPostgres', 'catalogHttpPluginMysql'},
+                  'catalogHttpPluginPostgres', 'catalogHttpPluginMysql',
+                  'directGatewayFixtureCleanupPostgres', 'directGatewayFixtureCleanupMysql'},
               'JdbcLlmAccountingConcurrencyTest': {'postgres', 'mysql'},
               'McpNotificationPluginCrossDatabaseTest': {'postgres', 'mysql'},
           }

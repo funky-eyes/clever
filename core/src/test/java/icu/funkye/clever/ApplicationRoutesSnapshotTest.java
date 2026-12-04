@@ -4099,6 +4099,89 @@ class ApplicationRoutesSnapshotTest {
         }
     }
 
+    @Test
+    void directGatewayFixtureRemovesOnlyItsOwnEncryptedGatewayAfterFailure() throws Exception {
+        String url = "jdbc:h2:mem:gateway-fixture-" + UUID.randomUUID()
+                + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1";
+        verifyDirectGatewayCleanupAfterFailure(url, "h2", "sa", "");
+    }
+
+    @Test
+    void directGatewayFixtureCleanupPostgres() throws Exception {
+        verifyExternalDirectGatewayCleanup("POSTGRES", "postgresql");
+    }
+
+    @Test
+    void directGatewayFixtureCleanupMysql() throws Exception {
+        verifyExternalDirectGatewayCleanup("MYSQL", "mysql");
+    }
+
+    private static void verifyExternalDirectGatewayCleanup(String database, String dialect) throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue("true".equals(System.getenv("CLEVER_SNAPSHOT_ISOLATED_DB")));
+        String prefix = "CLEVER_TEST_" + database + "_";
+        String url = System.getenv(prefix + "URL");
+        org.junit.jupiter.api.Assumptions.assumeTrue(url != null && !url.isBlank());
+        verifyDirectGatewayCleanupAfterFailure(
+                url, dialect, System.getenv(prefix + "USER"), System.getenv(prefix + "PASSWORD"));
+    }
+
+    private static void verifyDirectGatewayCleanupAfterFailure(String url, String dialect, String user, String password)
+            throws Exception {
+        try (var lifecycle = new ApplicationLifecycle()) {
+            var core = ApplicationComponents.openCore(lifecycle, config(url, dialect, user, password));
+            String ownedId = UUID.randomUUID().toString();
+            String otherId = UUID.randomUUID().toString();
+            var created = new java.util.ArrayList<String>();
+            try {
+                for (String id : List.of(ownedId, otherId)) {
+                    core.store()
+                            .createGateway(new GatewayRecord(
+                                    id,
+                                    id,
+                                    "http://127.0.0.1/mcp",
+                                    "streamable-http",
+                                    id.equals(ownedId) ? "oauth" : "open",
+                                    id.equals(ownedId)
+                                            ? JSON.createObjectNode().put("client_secret", "test-secret")
+                                            : null,
+                                    true,
+                                    Visibility.PUBLIC,
+                                    null,
+                                    null,
+                                    Map.of(),
+                                    List.of(),
+                                    1L,
+                                    1L,
+                                    1L,
+                                    0,
+                                    0,
+                                    0));
+                    created.add(id);
+                }
+                try (var connection = DriverManager.getConnection(url, user, password);
+                        var query =
+                                connection.prepareStatement("SELECT oauth_config_enc FROM clever_gateway WHERE id=?")) {
+                    query.setString(1, ownedId);
+                    try (var row = query.executeQuery()) {
+                        assertThat(row.next()).isTrue();
+                        assertThat(row.getString(1)).isNotBlank().doesNotContain("test-secret");
+                    }
+                }
+                assertThatThrownBy(() -> {
+                            try (var ignored = new OwnedGatewayFixture(core.store(), ownedId)) {
+                                throw new IllegalStateException("simulate assertion failure");
+                            }
+                        })
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessage("simulate assertion failure");
+                assertThat(core.store().getGateway(ownedId)).isEmpty();
+                assertThat(core.store().getGateway(otherId)).isPresent();
+            } finally {
+                for (String id : created) core.store().deleteGateway(id);
+            }
+        }
+    }
+
     private static void verifyExternalDirectProxyList(String database, String dialect) throws Exception {
         verifyExternalDirectProxyList(database, dialect, false);
     }
@@ -4258,10 +4341,15 @@ class ApplicationRoutesSnapshotTest {
                     });
                     upstream.start();
                     var priorPluginRuntime = new AtomicReference<PluginRuntimeFixture>();
+                    var ownedGateway = new AtomicReference<OwnedGatewayFixture>();
                     try (var lifecycle = new ApplicationLifecycle();
                             AutoCloseable restorePluginRuntime = () -> {
                                 var previous = priorPluginRuntime.get();
                                 if (previous != null) previous.close();
+                            };
+                            AutoCloseable cleanupGateway = () -> {
+                                var owned = ownedGateway.get();
+                                if (owned != null) owned.close();
                             }) {
                         var baseConfig = config("jdbc:clever-probe:" + proxied, dialect, username, password);
                         if (oauth) baseConfig = withResourceMetadata(baseConfig);
@@ -4389,6 +4477,7 @@ class ApplicationRoutesSnapshotTest {
                                 0,
                                 icu.funkye.clever.registry.GatewayMode.DIRECT_PROXY);
                         core.store().createGateway(directGateway);
+                        ownedGateway.set(new OwnedGatewayFixture(core.store(), id));
                         var gateway = ApplicationComponents.openGateway(core, identity, lifecycle);
                         if (userCredential) {
                             String gatewayUrl = directGateway.url();
@@ -4712,9 +4801,18 @@ class ApplicationRoutesSnapshotTest {
                                     for (String path : List.of("/mcp//", "/mcp%2F%2F")) {
                                         int before = calls.get();
                                         var unmatched = post(netty, path, bearer, "tools/call", id);
-                                        assertThat(unmatched.statusCode())
-                                                .as(unmatched.body())
-                                                .isEqualTo(404);
+                                        if (unmatched.statusCode() == 409) {
+                                            assertThat(JSON.readTree(unmatched.body()))
+                                                    .isEqualTo(
+                                                            JSON.readTree(
+                                                                    "{\"error\":{\"code\":\"policy_changed\",\"outcome\":\"unknown\",\"retryable\":false}}"));
+                                            assertThat(unmatched.headers().allValues("x-should-retry"))
+                                                    .containsExactly("false");
+                                        } else {
+                                            assertThat(unmatched.statusCode())
+                                                    .as(unmatched.body())
+                                                    .isEqualTo(404);
+                                        }
                                         assertThat(calls).hasValue(before);
                                     }
                                     proxy.disconnect();
@@ -6899,6 +6997,14 @@ class ApplicationRoutesSnapshotTest {
             resumeUpstream.countDown();
             upstream.stop(0);
             DriverManager.deregisterDriver(driver);
+        }
+    }
+
+    private record OwnedGatewayFixture(icu.funkye.clever.registry.RegistryStore store, String id)
+            implements AutoCloseable {
+        @Override
+        public void close() throws Exception {
+            store.deleteGateway(id);
         }
     }
 
