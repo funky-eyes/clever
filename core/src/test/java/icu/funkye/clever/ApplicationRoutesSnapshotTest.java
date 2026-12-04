@@ -4973,20 +4973,34 @@ class ApplicationRoutesSnapshotTest {
                                 if (httpPlugin) {
                                     for (String path : List.of("/mcp//", "/mcp%2F%2F")) {
                                         int before = calls.get();
-                                        var unmatched = post(netty, path, bearer, "tools/call", id);
-                                        if (unmatched.statusCode() == 409) {
-                                            assertThat(JSON.readTree(unmatched.body()))
-                                                    .isEqualTo(
-                                                            JSON.readTree(
-                                                                    "{\"error\":{\"code\":\"policy_changed\",\"outcome\":\"unknown\",\"retryable\":false}}"));
-                                            assertThat(unmatched.headers().allValues("x-should-retry"))
-                                                    .containsExactly("false");
-                                        } else {
-                                            assertThat(unmatched.statusCode())
-                                                    .as(unmatched.body())
-                                                    .isEqualTo(404);
-                                        }
-                                        assertThat(calls).hasValue(before);
+                                        long pathDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                                        java.net.http.HttpResponse<String> unmatched;
+                                        do {
+                                            // This reserved, unmatched path cannot dispatch to MCP or an LLM
+                                            // provider. Each probe is independent; production never retries a 409.
+                                            unmatched = post(netty, path, bearer, "tools/call", id);
+                                            assertThat(calls).hasValue(before);
+                                            if (unmatched.statusCode() == 404) break;
+                                            if (unmatched.statusCode() == 409) {
+                                                assertThat(JSON.readTree(unmatched.body()))
+                                                        .isEqualTo(
+                                                                JSON.readTree(
+                                                                        "{\"error\":{\"code\":\"policy_changed\",\"outcome\":\"unknown\",\"retryable\":false}}"));
+                                                assertThat(unmatched.headers().allValues("x-should-retry"))
+                                                        .containsExactly("false");
+                                            } else {
+                                                assertThat(unmatched.statusCode())
+                                                        .as(unmatched.body())
+                                                        .isEqualTo(503);
+                                                assertThat(JSON.readTree(unmatched.body()))
+                                                        .isEqualTo(JSON.readTree(
+                                                                "{\"detail\":\"Data-plane snapshot unavailable\"}"));
+                                            }
+                                            Thread.sleep(50);
+                                        } while (System.nanoTime() < pathDeadline);
+                                        assertThat(unmatched.statusCode())
+                                                .as(unmatched.body())
+                                                .isEqualTo(404);
                                     }
                                     proxy.disconnect();
                                     try {
