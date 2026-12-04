@@ -628,8 +628,8 @@ final class ApplicationRoutes {
                     ignored -> false,
                     localFetchOidcSafe,
                     listSnapshot.access(),
-                    view -> localExactSafe.test(view, "prompts/get"),
-                    view -> localExactSafe.test(view, "resources/read"),
+                    null, // requestExactSafe handles both local fetch methods.
+                    null,
                     ignored -> false,
                     requestExactSafe);
             GatewayHandler virtualListRouter = new SnapshotMcpRouter(
@@ -644,8 +644,8 @@ final class ApplicationRoutes {
                     ignored -> false,
                     localFetchOidcSafe,
                     listSnapshot.access(),
-                    view -> localExactSafe.test(view, "prompts/get"),
-                    view -> localExactSafe.test(view, "resources/read"),
+                    null, // requestExactSafe handles both local fetch methods.
+                    null,
                     ignored -> false,
                     requestExactSafe);
             router.configureMcpHttpSnapshot((request, rejected) -> {
