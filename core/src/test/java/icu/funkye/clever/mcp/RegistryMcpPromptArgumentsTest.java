@@ -66,4 +66,27 @@ class RegistryMcpPromptArgumentsTest {
                         JSON.createObjectNode(), definitions, -32602, "invalid prompt"))
                 .doesNotThrowAnyException();
     }
+
+    @Test
+    void rejectsNonObjectPluginArgumentsAndToleratesLegacyDefinitions() {
+        for (var invalid : new tools.jackson.databind.JsonNode[] {null, JSON.createArrayNode()}) {
+            assertThatThrownBy(() -> RegistryMcpGatewayService.validatePromptInvocationArguments(
+                            invalid, JSON.createArrayNode(), -32603, "plugin invalid"))
+                    .isInstanceOf(McpServiceException.class)
+                    .satisfies(error ->
+                            assertThat(((McpServiceException) error).code()).isEqualTo(-32603))
+                    .hasMessageContaining("arguments must be an object");
+        }
+        var definitions = JSON.createArrayNode();
+        definitions.addNull();
+        definitions.add("legacy");
+        definitions.addObject().put("required", true);
+        definitions.addObject().put("name", "optional").put("required", false);
+        assertThatCode(() -> RegistryMcpGatewayService.validatePromptInvocationArguments(
+                        JSON.createObjectNode(), definitions, -32602, "invalid prompt"))
+                .doesNotThrowAnyException();
+        assertThatCode(() -> RegistryMcpGatewayService.validatePromptInvocationArguments(
+                        JSON.createObjectNode(), null, -32602, "invalid prompt"))
+                .doesNotThrowAnyException();
+    }
 }

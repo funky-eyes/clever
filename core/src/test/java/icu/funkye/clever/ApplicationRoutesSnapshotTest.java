@@ -3500,6 +3500,7 @@ class ApplicationRoutesSnapshotTest {
                 var fetchCalls = new AtomicInteger();
                 var redirectResource = new AtomicBoolean();
                 var denyPrompt = new AtomicBoolean();
+                var invalidPrompt = new AtomicBoolean();
                 var fetchGate = new AtomicReference<Gate>();
                 var httpGate = new AtomicReference<Gate>();
                 var mcpGate = new AtomicReference<Gate>();
@@ -3580,6 +3581,7 @@ class ApplicationRoutesSnapshotTest {
                         hookCalls.incrementAndGet();
                         fetchCalls.incrementAndGet();
                         if (denyPrompt.get()) return PluginDecision.deny("prompt blocked");
+                        if (invalidPrompt.get()) return PluginDecision.allow(JSON.createObjectNode());
                         if (!oidc) return PluginDecision.allow(context.arguments());
                         var arguments = (tools.jackson.databind.node.ObjectNode)
                                 context.arguments().deepCopy();
@@ -3890,6 +3892,24 @@ class ApplicationRoutesSnapshotTest {
                         } finally {
                             driver.measuring.set(false);
                             denyPrompt.set(false);
+                        }
+                        assertThat(driver.executions).hasValue(0);
+                        assertThat(driver.borrows).hasValue(0);
+                        invalidPrompt.set(true);
+                        driver.executions.set(0);
+                        driver.borrows.set(0);
+                        driver.measuring.set(true);
+                        try {
+                            var invalid = postPrompt(netty, bearer);
+                            assertThat(JSON.readTree(invalid.body())
+                                            .path("error")
+                                            .path("code")
+                                            .asInt())
+                                    .isEqualTo(-32603);
+                            assertThat(invalid.body()).doesNotContain("Recovered Ada", "Recovered OIDC");
+                        } finally {
+                            driver.measuring.set(false);
+                            invalidPrompt.set(false);
                         }
                         assertThat(driver.executions).hasValue(0);
                         assertThat(driver.borrows).hasValue(0);

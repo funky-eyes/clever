@@ -28,6 +28,8 @@ class LlmUsageWriteQueueTest {
     @Test
     void retrySettingsDefaultAndValidateOperatorValues() {
         assertThat(LlmUsageWriteQueue.capacityFrom(Map.of())).isEqualTo(10_000);
+        assertThat(LlmUsageWriteQueue.capacityFrom(Map.of("CLEVER_LLM_USAGE_WRITE_QUEUE_CAPACITY", "  ")))
+                .isEqualTo(10_000);
         assertThat(LlmUsageWriteQueue.capacityFrom(Map.of("CLEVER_LLM_USAGE_WRITE_QUEUE_CAPACITY", "7")))
                 .isEqualTo(7);
         assertThatThrownBy(() -> LlmUsageWriteQueue.capacityFrom(Map.of("CLEVER_LLM_USAGE_WRITE_QUEUE_CAPACITY", "0")))
@@ -190,6 +192,8 @@ class LlmUsageWriteQueueTest {
         var chained = new SQLException("pool wrapper", "42000");
         chained.setNextException(new SQLException("authentication rejected", "28000"));
         var caused = new SQLException("pool wrapper", "42000", new SQLException("authentication rejected", "28P01"));
+        var cyclic = new SQLException("cyclic pool failure", "42000");
+        cyclic.setNextException(cyclic);
         Throwable deeplyWrapped = new SQLException("authentication rejected", "28P01");
         for (int i = 0; i < 130; i++) deeplyWrapped = new IllegalStateException("wrapper", deeplyWrapped);
         var failures = List.<Throwable>of(
@@ -198,6 +202,7 @@ class LlmUsageWriteQueueTest {
                 new SQLInvalidAuthorizationSpecException("authentication rejected"),
                 new SQLNonTransientConnectionException("connection unavailable", "08001"),
                 new SQLException("database access denied", "42000", 1044),
+                new SQLException("login denied", "42000", 1045),
                 new SQLException("table access denied", "42000", 1142),
                 new SQLException("column access denied", "42000", 1143),
                 new SQLException("privilege denied", "42000", 1227),
@@ -206,6 +211,7 @@ class LlmUsageWriteQueueTest {
                 new SQLException("schema temporarily unavailable", "42P01"),
                 chained,
                 caused,
+                cyclic,
                 new IllegalStateException("wrapper", new SQLException("authentication rejected", "28P01")),
                 deeplyWrapped);
         for (var failure : failures) {
@@ -244,7 +250,11 @@ class LlmUsageWriteQueueTest {
     @Test
     void permanentConstraintFailureDoesNotBlockSubsequentWrites() throws Exception {
         var wrapped = new SQLException("store wrapper", new java.sql.SQLIntegrityConstraintViolationException());
-        for (var failure : List.of(new SQLException("constraint violation", "23503"), wrapped)) {
+        for (var failure : List.of(
+                new SQLException("constraint violation", "23503"),
+                new SQLException("invalid data", "22001"),
+                new java.sql.SQLDataException("invalid data"),
+                wrapped)) {
             var completed = new CountDownLatch(1);
             try (var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled(), 4, Duration.ofSeconds(3))) {
                 assertThat(queue.submit(() -> {
@@ -254,6 +264,22 @@ class LlmUsageWriteQueueTest {
                 assertThat(queue.submit(completed::countDown)).isTrue();
                 assertThat(completed.await(2, TimeUnit.SECONDS)).isTrue();
             }
+        }
+    }
+
+    @Test
+    void programmingFailureIsDiscardedWithoutBlockingLaterUsage() throws Exception {
+        var attempts = new AtomicInteger();
+        var completed = new CountDownLatch(1);
+        try (var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled(), 2, Duration.ofSeconds(3))) {
+            assertThat(queue.submit(() -> {
+                        attempts.incrementAndGet();
+                        throw new IllegalStateException("invalid event");
+                    }))
+                    .isTrue();
+            assertThat(queue.submit(completed::countDown)).isTrue();
+            assertThat(completed.await(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(attempts).hasValue(1);
         }
     }
 
