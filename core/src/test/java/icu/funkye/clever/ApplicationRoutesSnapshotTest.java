@@ -3499,6 +3499,8 @@ class ApplicationRoutesSnapshotTest {
                 var hookCalls = new AtomicInteger();
                 var fetchCalls = new AtomicInteger();
                 var redirectResource = new AtomicBoolean();
+                var denyPrompt = new AtomicBoolean();
+                var invalidPrompt = new AtomicBoolean();
                 var fetchGate = new AtomicReference<Gate>();
                 var httpGate = new AtomicReference<Gate>();
                 var mcpGate = new AtomicReference<Gate>();
@@ -3578,6 +3580,8 @@ class ApplicationRoutesSnapshotTest {
                     public PluginDecision onPromptPreFetch(icu.funkye.clever.plugins.PromptPreFetchContext context) {
                         hookCalls.incrementAndGet();
                         fetchCalls.incrementAndGet();
+                        if (denyPrompt.get()) return PluginDecision.deny("prompt blocked");
+                        if (invalidPrompt.get()) return PluginDecision.allow(JSON.createObjectNode());
                         if (!oidc) return PluginDecision.allow(context.arguments());
                         var arguments = (tools.jackson.databind.node.ObjectNode)
                                 context.arguments().deepCopy();
@@ -3848,6 +3852,96 @@ class ApplicationRoutesSnapshotTest {
                             if (System.nanoTime() >= governanceDeadline)
                                 throw new AssertionError("mixed governance did not refresh");
                             Thread.sleep(20);
+                        }
+                        // Prompt hooks can rewrite arguments but cannot change the target name.
+                        // In a mixed catalog they must still execute from the captured runtime.
+                        long enabledPromptDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                        boolean enabledPromptReady = false;
+                        while (System.nanoTime() < enabledPromptDeadline) {
+                            driver.executions.set(0);
+                            driver.borrows.set(0);
+                            int beforeFetch = fetchCalls.get();
+                            driver.measuring.set(true);
+                            try {
+                                var prompt = postPrompt(netty, bearer);
+                                enabledPromptReady = prompt.body().contains(oidc ? "Recovered OIDC" : "Recovered Ada")
+                                        && fetchCalls.get() > beforeFetch
+                                        && driver.executions.get() == 0
+                                        && driver.borrows.get() == 0;
+                            } finally {
+                                driver.measuring.set(false);
+                            }
+                            if (enabledPromptReady) break;
+                            Thread.sleep(100);
+                        }
+                        assertThat(enabledPromptReady)
+                                .as("mixed prompt executes enabled plugins from snapshot")
+                                .isTrue();
+                        denyPrompt.set(true);
+                        driver.executions.set(0);
+                        driver.borrows.set(0);
+                        driver.measuring.set(true);
+                        try {
+                            var denied = postPrompt(netty, bearer);
+                            assertThat(JSON.readTree(denied.body())
+                                            .path("error")
+                                            .path("code")
+                                            .asInt())
+                                    .isEqualTo(-32003);
+                            assertThat(denied.body()).doesNotContain("Recovered Ada", "Recovered OIDC");
+                        } finally {
+                            driver.measuring.set(false);
+                            denyPrompt.set(false);
+                        }
+                        assertThat(driver.executions).hasValue(0);
+                        assertThat(driver.borrows).hasValue(0);
+                        invalidPrompt.set(true);
+                        driver.executions.set(0);
+                        driver.borrows.set(0);
+                        driver.measuring.set(true);
+                        try {
+                            var invalid = postPrompt(netty, bearer);
+                            assertThat(JSON.readTree(invalid.body())
+                                            .path("error")
+                                            .path("code")
+                                            .asInt())
+                                    .isEqualTo(-32603);
+                            assertThat(invalid.body()).doesNotContain("Recovered Ada", "Recovered OIDC");
+                        } finally {
+                            driver.measuring.set(false);
+                            invalidPrompt.set(false);
+                        }
+                        assertThat(driver.executions).hasValue(0);
+                        assertThat(driver.borrows).hasValue(0);
+                        proxy.disconnect();
+                        try {
+                            Thread.sleep(5500);
+                            driver.executions.set(0);
+                            driver.borrows.set(0);
+                            int beforeFetch = fetchCalls.get();
+                            driver.measuring.set(true);
+                            try {
+                                assertThat(postPrompt(netty, bearer).body())
+                                        .contains(oidc ? "Recovered OIDC" : "Recovered Ada");
+                            } finally {
+                                driver.measuring.set(false);
+                            }
+                            assertThat(fetchCalls.get()).isGreaterThan(beforeFetch);
+                            assertThat(driver.executions).hasValue(0);
+                            assertThat(driver.borrows).hasValue(0);
+                        } finally {
+                            proxy.reconnect();
+                        }
+                        long enabledReconnectDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                        while (true) {
+                            try (var connection = pool.getConnection()) {
+                                if (connection.isValid(2)) break;
+                            } catch (SQLException unavailable) {
+                                // Wait for the test proxy and pool to reconnect before writing runtime policy.
+                            }
+                            if (System.nanoTime() >= enabledReconnectDeadline)
+                                throw new AssertionError("database did not reconnect");
+                            Thread.sleep(100);
                         }
                         original.pluginRuntimeStore().setGloballyEnabled(false, "test");
                         long mixedDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
@@ -5706,6 +5800,35 @@ class ApplicationRoutesSnapshotTest {
                                             assertThat(core.store().deleteGateway(id))
                                                     .isTrue();
                                             awaitRefreshes(driver, refresh + 2);
+                                            // Refresh commits span multiple snapshot domains. Observe this
+                                            // Gateway's removal through the actual Direct snapshot route
+                                            // before releasing the already-dispatched request.
+                                            long observedDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(6);
+                                            boolean observedRemoval = false;
+                                            while (System.nanoTime() < observedDeadline) {
+                                                int beforeProbe = calls.get();
+                                                driver.executions.set(0);
+                                                driver.borrows.set(0);
+                                                driver.measuring.set(true);
+                                                try {
+                                                    var probe = post(netty, "/mcp", bearer, "tools/list", id);
+                                                    observedRemoval = JSON.readTree(probe.body())
+                                                                            .path("error")
+                                                                            .path("code")
+                                                                            .asInt()
+                                                                    == -32601
+                                                            && calls.get() == beforeProbe
+                                                            && driver.executions.get() == 0
+                                                            && driver.borrows.get() == 0;
+                                                } finally {
+                                                    driver.measuring.set(false);
+                                                }
+                                                if (observedRemoval) break;
+                                                Thread.sleep(25);
+                                            }
+                                            assertThat(observedRemoval)
+                                                    .as("Direct snapshot observed Gateway removal")
+                                                    .isTrue();
                                             int beforeRelease = calls.get();
                                             postGate.resume.countDown();
                                             var response = pending.get(5, TimeUnit.SECONDS);
