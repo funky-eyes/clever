@@ -107,8 +107,6 @@ class LlmPassthroughHttpTest {
                 "{\"path_prefix\":42}",
                 "{\"path_prefix\":\"/mount\",\"hosts\":[]}",
                 "{\"path_prefix\":\"/mount\",\"hosts\":[true]}",
-                "{\"path_prefix\":\"/mount\",\"query_parameters\":[false]}",
-                "{\"path_prefix\":\"/mount\",\"query_parameters\":[\"token\"]}",
                 "{\"path_prefix\":\"/mount\",\"hosts\":[\"bad..example\"]}",
                 "{\"path_prefix\":\"/mount\",\"hosts\":[\"*.localhost\"]}")) {
             assertThatThrownBy(() -> LlmPassthroughMatch.parse(OpenAiChatJson.JSON.readTree(json)))
@@ -118,22 +116,16 @@ class LlmPassthroughHttpTest {
         assertThatThrownBy(() -> new LlmPassthroughMatch("/mount/", List.of()))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new LlmPassthroughMatch("/mount", null)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new LlmPassthroughMatch("/mount", List.of(), null))
-                .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new LlmPassthroughMatch("/mount", List.of(), List.of("cursor", "cursor")))
-                .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new LlmPassthroughMatch(
-                        null, List.of(), List.of("cursor"), LlmPassthroughMatch.BufferedUsage.RERANK))
-                .isInstanceOf(IllegalArgumentException.class);
         var tooManyHosts = OpenAiChatJson.JSON.createObjectNode().put("path_prefix", "/mount");
         var hosts = tooManyHosts.putArray("hosts");
         for (int i = 0; i < 9; i++) hosts.add("host" + i + ".example.test");
         assertThatThrownBy(() -> LlmPassthroughMatch.parse(tooManyHosts)).isInstanceOf(IllegalArgumentException.class);
-        var tooManyParameters = OpenAiChatJson.JSON.createObjectNode().put("path_prefix", "/mount");
-        var parameters = tooManyParameters.putArray("query_parameters");
-        for (int i = 0; i < 17; i++) parameters.add("param" + i);
-        assertThatThrownBy(() -> LlmPassthroughMatch.parse(tooManyParameters))
-                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(LlmPassthroughMatch.canonicalPath(null, 1024)).isFalse();
+        assertThat(LlmPassthroughMatch.canonicalPath("", 1024)).isFalse();
+        assertThat(LlmPassthroughMatch.canonicalPath("relative", 1024)).isFalse();
+        assertThat(LlmPassthroughMatch.canonicalPath("/" + "x".repeat(1024), 1024))
+                .isFalse();
+        assertThat(LlmPassthroughMatch.canonicalPath("/", 1024)).isTrue();
         var pathOnly = new LlmPassthroughMatch("/mount", List.of());
         var hostOnly = new LlmPassthroughMatch(null, List.of("*.api.example.test"));
         var hostAndPath = new LlmPassthroughMatch("/mount/deep", List.of("*.api.example.test"));

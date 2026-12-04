@@ -4974,11 +4974,14 @@ class ApplicationRoutesSnapshotTest {
                                     for (String path : List.of("/mcp//", "/mcp%2F%2F")) {
                                         int before = calls.get();
                                         long pathDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-                                        java.net.http.HttpResponse<String> unmatched;
-                                        do {
+                                        java.net.http.HttpResponse<String> unmatched = null;
+                                        while (true) {
+                                            long remaining = pathDeadline - System.nanoTime();
+                                            if (remaining <= 0) break;
                                             // This reserved, unmatched path cannot dispatch to MCP or an LLM
                                             // provider. Each probe is independent; production never retries a 409.
-                                            unmatched = post(netty, path, bearer, "tools/call", id);
+                                            unmatched = post(
+                                                    netty, path, bearer, "tools/call", id, Duration.ofNanos(remaining));
                                             assertThat(calls).hasValue(before);
                                             if (unmatched.statusCode() == 404) break;
                                             if (unmatched.statusCode() == 409) {
@@ -4997,7 +5000,10 @@ class ApplicationRoutesSnapshotTest {
                                                                 "{\"detail\":\"Data-plane snapshot unavailable\"}"));
                                             }
                                             Thread.sleep(50);
-                                        } while (System.nanoTime() < pathDeadline);
+                                        }
+                                        assertThat(unmatched)
+                                                .as("path probe did not start before deadline")
+                                                .isNotNull();
                                         assertThat(unmatched.statusCode())
                                                 .as(unmatched.body())
                                                 .isEqualTo(404);
@@ -7441,6 +7447,17 @@ class ApplicationRoutesSnapshotTest {
     private static java.net.http.HttpResponse<String> post(
             NettyHttp1TestServer netty, String path, String credential, String method, String directGateway)
             throws Exception {
+        return post(netty, path, credential, method, directGateway, Duration.ofSeconds(15));
+    }
+
+    private static java.net.http.HttpResponse<String> post(
+            NettyHttp1TestServer netty,
+            String path,
+            String credential,
+            String method,
+            String directGateway,
+            Duration timeout)
+            throws Exception {
         var params = JSON.createObjectNode();
         if (method.equals("tools/call")) {
             params.put("name", "echo");
@@ -7457,7 +7474,7 @@ class ApplicationRoutesSnapshotTest {
         headers.put("Mcp-Method", List.of(method));
         if (method.equals("tools/call")) headers.put("Mcp-Name", List.of("echo"));
         if (directGateway != null) headers.put("X-Context-Forge-Gateway-Id", List.of(directGateway));
-        return netty.post(path, credential, body.toString(), headers);
+        return netty.post(path, credential, body.toString(), headers, timeout);
     }
 
     private static void awaitStatus(NettyHttp1TestServer netty, String credential, int status, int seconds)
