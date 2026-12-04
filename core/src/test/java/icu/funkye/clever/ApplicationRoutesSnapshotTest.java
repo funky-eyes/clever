@@ -3499,6 +3499,7 @@ class ApplicationRoutesSnapshotTest {
                 var hookCalls = new AtomicInteger();
                 var fetchCalls = new AtomicInteger();
                 var redirectResource = new AtomicBoolean();
+                var denyPrompt = new AtomicBoolean();
                 var fetchGate = new AtomicReference<Gate>();
                 var httpGate = new AtomicReference<Gate>();
                 var mcpGate = new AtomicReference<Gate>();
@@ -3578,6 +3579,7 @@ class ApplicationRoutesSnapshotTest {
                     public PluginDecision onPromptPreFetch(icu.funkye.clever.plugins.PromptPreFetchContext context) {
                         hookCalls.incrementAndGet();
                         fetchCalls.incrementAndGet();
+                        if (denyPrompt.get()) return PluginDecision.deny("prompt blocked");
                         if (!oidc) return PluginDecision.allow(context.arguments());
                         var arguments = (tools.jackson.databind.node.ObjectNode)
                                 context.arguments().deepCopy();
@@ -3873,6 +3875,24 @@ class ApplicationRoutesSnapshotTest {
                         assertThat(enabledPromptReady)
                                 .as("mixed prompt executes enabled plugins from snapshot")
                                 .isTrue();
+                        denyPrompt.set(true);
+                        driver.executions.set(0);
+                        driver.borrows.set(0);
+                        driver.measuring.set(true);
+                        try {
+                            var denied = postPrompt(netty, bearer);
+                            assertThat(JSON.readTree(denied.body())
+                                            .path("error")
+                                            .path("code")
+                                            .asInt())
+                                    .isEqualTo(-32003);
+                            assertThat(denied.body()).doesNotContain("Recovered Ada", "Recovered OIDC");
+                        } finally {
+                            driver.measuring.set(false);
+                            denyPrompt.set(false);
+                        }
+                        assertThat(driver.executions).hasValue(0);
+                        assertThat(driver.borrows).hasValue(0);
                         proxy.disconnect();
                         try {
                             Thread.sleep(5500);
