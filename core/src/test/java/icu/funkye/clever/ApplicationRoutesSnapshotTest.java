@@ -5780,6 +5780,35 @@ class ApplicationRoutesSnapshotTest {
                                             assertThat(core.store().deleteGateway(id))
                                                     .isTrue();
                                             awaitRefreshes(driver, refresh + 2);
+                                            // Refresh commits span multiple snapshot domains. Observe this
+                                            // Gateway's removal through the actual Direct snapshot route
+                                            // before releasing the already-dispatched request.
+                                            long observedDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(6);
+                                            boolean observedRemoval = false;
+                                            while (System.nanoTime() < observedDeadline) {
+                                                int beforeProbe = calls.get();
+                                                driver.executions.set(0);
+                                                driver.borrows.set(0);
+                                                driver.measuring.set(true);
+                                                try {
+                                                    var probe = post(netty, "/mcp", bearer, "tools/list", id);
+                                                    observedRemoval = JSON.readTree(probe.body())
+                                                                            .path("error")
+                                                                            .path("code")
+                                                                            .asInt()
+                                                                    == -32601
+                                                            && calls.get() == beforeProbe
+                                                            && driver.executions.get() == 0
+                                                            && driver.borrows.get() == 0;
+                                                } finally {
+                                                    driver.measuring.set(false);
+                                                }
+                                                if (observedRemoval) break;
+                                                Thread.sleep(25);
+                                            }
+                                            assertThat(observedRemoval)
+                                                    .as("Direct snapshot observed Gateway removal")
+                                                    .isTrue();
                                             int beforeRelease = calls.get();
                                             postGate.resume.countDown();
                                             var response = pending.get(5, TimeUnit.SECONDS);
