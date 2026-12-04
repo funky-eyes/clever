@@ -4131,13 +4131,15 @@ class ApplicationRoutesSnapshotTest {
             var core = ApplicationComponents.openCore(lifecycle, config(url, dialect, user, password));
             String ownedId = UUID.randomUUID().toString();
             String otherId = UUID.randomUUID().toString();
-            var created = new java.util.ArrayList<String>();
-            try {
+            String ownedMarker = "fixture-" + UUID.randomUUID();
+            String otherMarker = "fixture-" + UUID.randomUUID();
+            try (var ownedCleanup = new OwnedGatewayFixture(core.store(), ownedId, ownedMarker);
+                    var otherCleanup = new OwnedGatewayFixture(core.store(), otherId, otherMarker)) {
                 for (String id : List.of(ownedId, otherId)) {
                     core.store()
                             .createGateway(new GatewayRecord(
                                     id,
-                                    id,
+                                    id.equals(ownedId) ? ownedMarker : otherMarker,
                                     "http://127.0.0.1/mcp",
                                     "streamable-http",
                                     id.equals(ownedId) ? "oauth" : "open",
@@ -4156,7 +4158,6 @@ class ApplicationRoutesSnapshotTest {
                                     0,
                                     0,
                                     0));
-                    created.add(id);
                 }
                 try (var connection = DriverManager.getConnection(url, user, password);
                         var query =
@@ -4168,7 +4169,7 @@ class ApplicationRoutesSnapshotTest {
                     }
                 }
                 assertThatThrownBy(() -> {
-                            try (var ignored = new OwnedGatewayFixture(core.store(), ownedId)) {
+                            try (var ignored = new OwnedGatewayFixture(core.store(), ownedId, ownedMarker)) {
                                 throw new IllegalStateException("simulate assertion failure");
                             }
                         })
@@ -4176,8 +4177,81 @@ class ApplicationRoutesSnapshotTest {
                         .hasMessage("simulate assertion failure");
                 assertThat(core.store().getGateway(ownedId)).isEmpty();
                 assertThat(core.store().getGateway(otherId)).isPresent();
-            } finally {
-                for (String id : created) core.store().deleteGateway(id);
+
+                String partialId = UUID.randomUUID().toString();
+                String partialMarker = "fixture-" + UUID.randomUUID();
+                var partial = new GatewayRecord(
+                        partialId,
+                        partialMarker,
+                        "http://127.0.0.1/mcp",
+                        "streamable-http",
+                        "oauth",
+                        JSON.createObjectNode().put("client_secret", "partial-secret"),
+                        true,
+                        Visibility.PUBLIC,
+                        null,
+                        null,
+                        Map.of(),
+                        List.of(),
+                        1L,
+                        1L,
+                        1L,
+                        0,
+                        0,
+                        0);
+                var datasource = icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotStoreDomain.verify(
+                                core.stores())
+                        .primary();
+                var connections = new AtomicInteger();
+                var failingDatasource = (javax.sql.DataSource) Proxy.newProxyInstance(
+                        javax.sql.DataSource.class.getClassLoader(),
+                        new Class<?>[] {javax.sql.DataSource.class},
+                        (self, method, args) -> {
+                            if (method.getName().equals("getConnection") && connections.incrementAndGet() == 2)
+                                throw new SQLException("simulated gateway readback failure");
+                            try {
+                                return method.invoke(datasource, args);
+                            } catch (InvocationTargetException failure) {
+                                throw failure.getCause();
+                            }
+                        });
+                var failingStore = new icu.funkye.clever.persistence.jdbc.JdbcRegistryStore(
+                        failingDatasource,
+                        icu.funkye.clever.security.SecretCipher.fromBase64(
+                                Optional.of(java.util.Base64.getEncoder().encodeToString(new byte[32]))));
+                try (var ignored = new OwnedGatewayFixture(core.store(), partialId, partialMarker)) {
+                    assertThatThrownBy(() -> failingStore.createGateway(partial))
+                            .isInstanceOf(SQLException.class)
+                            .hasMessage("simulated gateway readback failure");
+                    assertThat(core.store().getGateway(partialId)).isPresent();
+                }
+                assertThat(core.store().getGateway(partialId)).isEmpty();
+
+                String collisionMarker = "fixture-" + UUID.randomUUID();
+                try (var ignored = new OwnedGatewayFixture(core.store(), otherId, collisionMarker)) {
+                    var collision = new GatewayRecord(
+                            otherId,
+                            collisionMarker,
+                            "http://127.0.0.1/mcp",
+                            "streamable-http",
+                            "open",
+                            null,
+                            true,
+                            Visibility.PUBLIC,
+                            null,
+                            null,
+                            Map.of(),
+                            List.of(),
+                            1L,
+                            1L,
+                            1L,
+                            0,
+                            0,
+                            0);
+                    assertThatThrownBy(() -> core.store().createGateway(collision))
+                            .isInstanceOf(SQLException.class);
+                }
+                assertThat(core.store().getGateway(otherId)).isPresent();
             }
         }
     }
@@ -4426,9 +4500,10 @@ class ApplicationRoutesSnapshotTest {
                                 .issue(identity.jwt(), user.id(), null, user.version(), now, now + 3600);
                         String bearer = oidc ? oidcRouteToken(oidcKeys, issuer) : session.token();
                         String id = suffix;
+                        String gatewayMarker = "fixture-" + UUID.randomUUID();
                         var directGateway = new GatewayRecord(
                                 id,
-                                id,
+                                gatewayMarker,
                                 "http://127.0.0.1:" + upstream.getAddress().getPort() + "/mcp",
                                 "streamable-http",
                                 oauth ? "oauth" : "open",
@@ -4476,8 +4551,8 @@ class ApplicationRoutesSnapshotTest {
                                 0,
                                 0,
                                 icu.funkye.clever.registry.GatewayMode.DIRECT_PROXY);
+                        ownedGateway.set(new OwnedGatewayFixture(core.store(), id, gatewayMarker));
                         core.store().createGateway(directGateway);
-                        ownedGateway.set(new OwnedGatewayFixture(core.store(), id));
                         var gateway = ApplicationComponents.openGateway(core, identity, lifecycle);
                         if (userCredential) {
                             String gatewayUrl = directGateway.url();
@@ -7000,11 +7075,15 @@ class ApplicationRoutesSnapshotTest {
         }
     }
 
-    private record OwnedGatewayFixture(icu.funkye.clever.registry.RegistryStore store, String id)
+    private record OwnedGatewayFixture(icu.funkye.clever.registry.RegistryStore store, String id, String marker)
             implements AutoCloseable {
         @Override
         public void close() throws Exception {
-            store.deleteGateway(id);
+            var current = store.getGateway(id);
+            if (current.isPresent()
+                    && marker.equals(current.orElseThrow().name())
+                    && !store.deleteGatewayIfVersion(id, current.orElseThrow().version()))
+                throw new IllegalStateException("Fixture gateway changed during cleanup: " + id);
         }
     }
 
