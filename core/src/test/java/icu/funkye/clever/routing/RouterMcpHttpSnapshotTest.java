@@ -62,6 +62,46 @@ class RouterMcpHttpSnapshotTest {
     }
 
     @Test
+    void rejectedSnapshotAuthenticationDoesNotDispatchOrOverrideAnEarlierHttpRejection() throws Exception {
+        var hooks = new AtomicInteger();
+        var dispatches = new AtomicInteger();
+        var plugin = new CleverPlugin() {
+            public String name() {
+                return "snapshot-auth-rejection";
+            }
+
+            public Set<PluginHook> hooks() {
+                return Set.of(PluginHook.HTTP_PRE_REQUEST);
+            }
+
+            public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
+                hooks.incrementAndGet();
+                return PluginDecision.allow(context.headers());
+            }
+        };
+        try (var plugins = new PluginPipeline(
+                new PluginRegistry(true, List.of(plugin)), new PluginExecutionSettings(Duration.ofSeconds(1)))) {
+            var router = new Router(PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), plugins);
+            router.configureMcpHttpSnapshot((request, rejected) -> {
+                throw new Router.McpHttpAuthenticationRejected();
+            });
+            router.post("/mcp", request -> {
+                dispatches.incrementAndGet();
+                return GatewayResponse.json(200, "{}");
+            });
+            try (var netty = new NettyHttp1TestServer(router)) {
+                assertThat(netty.post("/mcp", null, "{}", Map.of()).statusCode())
+                        .isEqualTo(401);
+                var rejected = netty.post("/mcp", null, "{}", Map.of("Origin", List.of("null")));
+                assertThat(rejected.statusCode()).isEqualTo(403);
+                assertThat(rejected.body()).contains("origin_not_allowed");
+                assertThat(dispatches).hasValue(0);
+                assertThat(hooks).hasValue(0);
+            }
+        }
+    }
+
+    @Test
     void mountedFallbackFencesPolicyAndAbortsUnsentStreamWithoutAffectingRegisteredPaths() throws Exception {
         var generation = new AtomicReference<Object>(new Object());
         var unavailable = new AtomicBoolean();

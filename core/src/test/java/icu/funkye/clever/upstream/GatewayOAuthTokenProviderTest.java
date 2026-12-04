@@ -106,6 +106,42 @@ class GatewayOAuthTokenProviderTest {
     }
 
     @Test
+    void storedAuthorizationDiagnosticsRejectMissingUnboundExpiredAndRevokedTokens() throws Exception {
+        var gateway = gateway("http://localhost:7777/mcp", authorizationCodeConfig(7777));
+        var store = new InMemoryOAuthStore();
+        var provider = provider(1024 * 1024, 0, store);
+        var user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        long now = Instant.now().getEpochSecond();
+
+        assertThatThrownBy(() -> provider.readStoredAuthorizationCodeToken(gateway, null))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("stored OAuth authorization is required");
+        assertThatThrownBy(() -> provider.readStoredAuthorizationCodeToken(gateway, user))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("authorization is required");
+        store.saveToken(new GatewayOAuthToken(
+                "g1", "user-1", "legacy-access", "refresh", "Bearer", now + 3600, List.of(), now, now));
+        assertThatThrownBy(() -> provider.readStoredAuthorizationCodeToken(gateway, user))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("authorization is required");
+        store.saveToken(bound(
+                gateway,
+                new GatewayOAuthToken("g1", "user-1", "expired", "refresh", "Bearer", now - 1, List.of(), now, now)));
+        assertThatThrownBy(() -> provider.readStoredAuthorizationCodeToken(gateway, user))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("expired or invalid");
+        store.saveToken(bound(
+                gateway,
+                new GatewayOAuthToken("g1", "user-1", "valid", "refresh", "Bearer", now + 3600, List.of(), now, now)));
+        try (var pinned = provider.readStoredAuthorizationCodeToken(gateway, user)) {
+            assertThat(pinned.accessToken()).isEqualTo("valid");
+            pinned.check();
+            assertThat(provider.revokeLocalAuthorization("g1", "user-1")).isTrue();
+            assertThatThrownBy(pinned::check).isInstanceOf(McpServiceException.class);
+        }
+    }
+
+    @Test
     void authorizationCodeMetadataLookupRechecksFenceBeforeNetwork() throws Exception {
         AtomicInteger requests = new AtomicInteger();
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
