@@ -4267,13 +4267,58 @@ class ApplicationRoutesSnapshotTest {
                                 assertThat(row.next()).isTrue();
                             }
                         }
-                        var started = new CountDownLatch(1);
+                        var queryStarted = new CountDownLatch(1);
+                        var observedDatasource = (javax.sql.DataSource) Proxy.newProxyInstance(
+                                javax.sql.DataSource.class.getClassLoader(),
+                                new Class<?>[] {javax.sql.DataSource.class},
+                                (self, method, args) -> {
+                                    try {
+                                        Object value = method.invoke(datasource, args);
+                                        if (!(value instanceof Connection delegate)
+                                                || !method.getName().equals("getConnection")) return value;
+                                        return Proxy.newProxyInstance(
+                                                Connection.class.getClassLoader(),
+                                                new Class<?>[] {Connection.class},
+                                                (unused, connectionMethod, connectionArgs) -> {
+                                                    try {
+                                                        Object result =
+                                                                connectionMethod.invoke(delegate, connectionArgs);
+                                                        if (!(result instanceof PreparedStatement statement)
+                                                                || !connectionMethod
+                                                                        .getName()
+                                                                        .equals("prepareStatement")
+                                                                || !String.valueOf(connectionArgs[0])
+                                                                        .contains("FOR UPDATE")) return result;
+                                                        return Proxy.newProxyInstance(
+                                                                PreparedStatement.class.getClassLoader(),
+                                                                new Class<?>[] {PreparedStatement.class},
+                                                                (ignored, statementMethod, statementArgs) -> {
+                                                                    if (statementMethod
+                                                                            .getName()
+                                                                            .equals("executeQuery"))
+                                                                        queryStarted.countDown();
+                                                                    try {
+                                                                        return statementMethod.invoke(
+                                                                                statement, statementArgs);
+                                                                    } catch (InvocationTargetException failure) {
+                                                                        throw failure.getCause();
+                                                                    }
+                                                                });
+                                                    } catch (InvocationTargetException failure) {
+                                                        throw failure.getCause();
+                                                    }
+                                                });
+                                    } catch (InvocationTargetException failure) {
+                                        throw failure.getCause();
+                                    }
+                                });
                         var pending = executor.submit(() -> {
-                            started.countDown();
-                            otherCleanup.close();
+                            new OwnedGatewayFixture(observedDatasource, otherId, otherMarker).close();
                             return null;
                         });
-                        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+                        assertThat(queryStarted.await(5, TimeUnit.SECONDS)).isTrue();
+                        assertThatThrownBy(() -> pending.get(100, TimeUnit.MILLISECONDS))
+                                .isInstanceOf(java.util.concurrent.TimeoutException.class);
                         try (var delete = connection.prepareStatement("DELETE FROM clever_gateway WHERE id=?")) {
                             delete.setString(1, otherId);
                             assertThat(delete.executeUpdate()).isEqualTo(1);
