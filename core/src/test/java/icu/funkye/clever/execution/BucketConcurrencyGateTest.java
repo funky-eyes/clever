@@ -59,6 +59,37 @@ class BucketConcurrencyGateTest {
         assertThat(admitted).containsExactly(1, 2);
     }
 
+    @Test
+    void interruptingQueuedFollowerDoesNotBlockHeadWaiter() throws Exception {
+        var gate = new BucketConcurrencyGate(1);
+        assertThat(gate.tryAcquire()).isTrue();
+        var admitted = new java.util.concurrent.ConcurrentLinkedQueue<Integer>();
+        var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        var interrupted = new java.util.concurrent.atomic.AtomicBoolean();
+        Thread first = Thread.ofVirtual().start(() -> enterAndRelease(gate, 1, admitted, failure));
+        awaitParked(first);
+        Thread follower = Thread.ofVirtual().start(() -> {
+            try {
+                gate.tryAcquire(TimeUnit.SECONDS.toNanos(4));
+                failure.set(new AssertionError("Interrupted follower unexpectedly acquired a permit"));
+            } catch (InterruptedException expected) {
+                interrupted.set(true);
+            }
+        });
+        awaitParked(follower);
+        follower.interrupt();
+        follower.join(2_000);
+        assertThat(follower.isAlive()).isFalse();
+        assertThat(interrupted).isTrue();
+        gate.release();
+        first.join(5_000);
+        assertThat(first.isAlive()).isFalse();
+        assertThat(failure.get()).isNull();
+        assertThat(admitted).containsExactly(1);
+        assertThat(gate.tryAcquire()).isTrue();
+        gate.release();
+    }
+
     private static void enterAndRelease(
             BucketConcurrencyGate gate,
             int id,

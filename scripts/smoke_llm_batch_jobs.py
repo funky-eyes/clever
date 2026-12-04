@@ -333,7 +333,13 @@ def verify(jar, engine):
         assert len(secondary.calls) == before_secondary and not secondary.jobs
         alternate_job = create(alternates, other_input.id, "hidden")
         assert alternate_job.id and len(secondary.jobs) == 1 and len(upstream.calls) == baseline
-        assert client(first, issue("hidden", "other-files")).batches.retrieve(alternate_job.id).id == alternate_job.id
+        alternate_reader = client(first, issue("hidden", "other-files"))
+        secondary_before_list = len(secondary.calls)
+        # Creation is queued on the other replica. Its confirmed binding must reach
+        # this replica's snapshot before a single retrieve can use the new public ID.
+        await_jobs(alternate_reader, present=(alternate_job.id,))
+        assert len(secondary.calls) == secondary_before_list and len(upstream.calls) == baseline
+        assert alternate_reader.batches.retrieve(alternate_job.id).id == alternate_job.id
         print(f"PASS {engine}: SDK batch create/list/get/cancel; credential grants, cross-team isolation, "
               "row validation, provider affinity, output download/deletion, terminal usage and provider rotation", flush=True)
 

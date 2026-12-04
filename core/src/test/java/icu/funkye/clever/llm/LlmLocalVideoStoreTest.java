@@ -129,6 +129,15 @@ class LlmLocalVideoStoreTest {
                                 .terminal())
                         .isTrue();
                 assertThat(unknownCommit).isFalse();
+                // The committed overlay remains readable while the replica snapshot is still stale.
+                while (!local.bindingConfirmed(entry) && System.nanoTime() < deadline) Thread.sleep(25);
+                assertThat(local.bindingConfirmed(entry)).isTrue();
+                assertThat(videos.get()).isEmpty();
+                assertThat(local.findBound(team, "video", entry.id())
+                                .orElseThrow()
+                                .snapshot()
+                                .terminal())
+                        .isTrue();
                 videos.set(videoLoader.load());
                 assertThat(local.findBound(team, "video", entry.id())
                                 .orElseThrow()
