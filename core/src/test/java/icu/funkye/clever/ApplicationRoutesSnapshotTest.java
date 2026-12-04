@@ -3822,6 +3822,30 @@ class ApplicationRoutesSnapshotTest {
                                                 now,
                                                 now,
                                                 1)));
+                        // A real nonempty governance snapshot must not force unrelated local
+                        // fetches onto JDBC, including during an outage and after recovery.
+                        var mixedGovernance =
+                                core.stores().require(icu.funkye.clever.governance.GatewayGovernanceStore.class);
+                        mixedGovernance.saveHeaderPolicy(
+                                new icu.funkye.clever.governance.GatewayGovernanceStore.HeaderPolicy(
+                                        mixedGatewayId, Set.of("x-mixed-probe"), Set.of(), 0, 0),
+                                null);
+                        awaitRefreshes(driver, driver.refreshCommits.get() + 4);
+                        long governanceDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                        while (true) {
+                            try {
+                                if (!gateway.upstream()
+                                        .governanceService()
+                                        .localView(mixedGatewayId)
+                                        .headers()
+                                        .isEmpty()) break;
+                            } catch (icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException ignored) {
+                                // The independently refreshed local view may still be publishing.
+                            }
+                            if (System.nanoTime() >= governanceDeadline)
+                                throw new AssertionError("mixed governance did not refresh");
+                            Thread.sleep(20);
+                        }
                         original.pluginRuntimeStore().setGloballyEnabled(false, "test");
                         long mixedDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
                         boolean mixedReady = false;
@@ -3933,6 +3957,13 @@ class ApplicationRoutesSnapshotTest {
                             enablePrompt.setString(1, promptId);
                             assertThat(enablePrompt.executeUpdate()).isOne();
                         }
+                        assertThat(mixedGovernance.deleteHeaderPolicy(
+                                        mixedGatewayId,
+                                        mixedGovernance
+                                                .headerPolicy(mixedGatewayId)
+                                                .orElseThrow()
+                                                .version()))
+                                .isTrue();
                         assertThat(core.store().deleteGateway(mixedGatewayId)).isTrue();
                         original.pluginRuntimeStore().setGloballyEnabled(true, "test");
                         awaitRefreshes(driver, driver.refreshCommits.get() + 4);
@@ -4245,6 +4276,13 @@ class ApplicationRoutesSnapshotTest {
                                 .as("database recovered before cleanup")
                                 .isTrue();
                         try {
+                            var mixedGovernanceCleanup =
+                                    core.stores().require(icu.funkye.clever.governance.GatewayGovernanceStore.class);
+                            var mixedPolicy = mixedGovernanceCleanup.headerPolicy(mixedGatewayId);
+                            if (mixedPolicy.isPresent())
+                                mixedGovernanceCleanup.deleteHeaderPolicy(
+                                        mixedGatewayId,
+                                        mixedPolicy.orElseThrow().version());
                             core.store().deleteGateway(mixedGatewayId);
                             if (oidc) {
                                 core.serverStore().delete("");
