@@ -18,6 +18,8 @@
 
 符合条件的本地 Prompt/Resource 读取在插件启用时也使用同一快照执行 HTTP、MCP 和资源或 Prompt 钩子。钩子执行期间观察到快照代次变化会拒绝请求，不重放钩子；插件自身的外部访问不受此保证。已校验扩展通知仍有单独的快照条件，其他路径仍可能同步访问数据库。
 
+符合条件的根路径和虚拟服务器目录 Tool `tools/list`、`tools/call` 使用同一代调用者和 HTTP 插件策略，包括已验证且已映射的 OIDC 用户。Tool 处理开始后若代际变化，关联请求 ID 的 MCP 错误包含 `outcome: unknown` 和 `retryable: false`，客户端不要自动重发。不支持的策略固定走完整数据库路径，人类委托 API Token 仍需实时授权；OIDC 首次建号、邀请兑现和 Task 持久化保留既有数据库路径。
+
 走生产 MCP 快照的 gRPC Tool 列表和调用从内存读取服务注册与 Reflection 结果。gRPC 管理接口、工具预览和旧版 MCP 的 gRPC 路径仍在请求时查库。满足条件的直连 A2A 在已运行实例上享有同样的断库续用时限，派发前会对照当前快照重新检查调用者和 Agent。快照缺失或过期时返回 HTTP 503。旧版 A2A 路径和进程启动仍需要数据库连接。[各路径的断库行为](../../CONFIGURATION.md#database-outage-behavior-by-route)
 
 存在 Tool 或 A2A 插件绑定时，受支持的 MCP 列表、服务发现和取消通知仍可使用快照并执行全局 MCP 钩子；`tools/call` 仍可能回退到数据库路径。
@@ -148,7 +150,7 @@ OIDC 签名密钥及发现地址默认缓存 600 秒，可用 `CLEVER_OIDC_JWKS_
 
 Direct Proxy 的 `tools/call` 应用 Tool 前置插件，并在转发前校验插件处理后的参数；完成结果和 Task 结果应用 Tool 后置插件。多轮交互令牌仍绑定客户端原始参数。
 
-在满足快照条件时，根路径 Direct Proxy 的开放上游 `tools/list` 和 `tools/call` 使用内存快照；关闭按用户凭据覆盖时，静态 Bearer 和 API Key 上游也可使用快照。撤权和配置变更适用上述生产快照的正常有效期和故障续用规则。超过适用期限后拒绝请求。已发送的请求无法撤回。启用 Tasks 或 MRTR 后，符合条件的 `tools/list` 仍可使用快照；`tools/call`、任务和交互续传仍使用原有路径。OAuth 上游仍使用原有路径；Vault 凭据查询仍可能产生网络请求。 根路径符合条件的 `tools/list` 使用非 API Token 凭据时，已安装的 HTTP 插件使用同一策略快照；其他 Direct Proxy HTTP 处理仍可能同步读取数据库。 启用 Tasks 或 MRTR 时，人类委托的 API Token 的列表请求仍需实时读取数据库以重验权限。
+在满足快照条件时，根路径 Direct Proxy 的开放上游 `tools/list` 和 `tools/call` 使用内存快照；关闭按用户凭据覆盖时，静态 Bearer 和 API Key 上游也可使用快照。撤权和配置变更适用上述生产快照的正常有效期和故障续用规则。超过适用期限后拒绝请求。已发送的请求无法撤回。启用 Tasks 或 MRTR 后，符合条件的 `tools/list` 仍可使用快照；`tools/call`、任务和交互续传仍使用原有路径。OAuth `client_credentials`、`authorization_code` 以及使用 `inbound_user_jwt` 或 `user_oauth_token` 为主体的 `token-exchange` 上游符合条件。用户令牌适用上文独立的缓存及故障、撤销边界，用户令牌的缓存和故障规则独立于生产快照故障期限；Vault 凭据查询仍可能产生网络请求。 根路径符合条件的 `tools/list` 和 `tools/call` 使用同一 HTTP 插件策略快照，已验证且已映射的 OIDC 用户也适用。Tool 处理开始后若快照变化，返回关联请求 ID 且包含 `outcome: unknown`、`retryable: false` 的 MCP 错误，客户端不要自动重发。其他 Direct Proxy HTTP 路径仍可能同步读取数据库。人类委托的 API Token 仍需实时数据库重验；OIDC 首次建号和邀请兑现仍走既有数据库路径。
 
 根路径 `/mcp` 的 Direct Proxy `input_required` **默认关闭**。仅在使用持久化 JDBC、已配置 `CLEVER_ENCRYPTION_KEY`，并显式设置 `CLEVER_DIRECT_PROXY_ENABLED=true` 与 `CLEVER_DIRECT_PROXY_MRTR_ENABLED=true` 时启用。异步 Tasks 使用独立开关。上游续传状态在数据库中加密保存，客户端只能拿到有效期两分钟的一次性本地不透明令牌；每轮交互生成新令牌，并绑定原始 Tool 参数、身份、Gateway 版本及请求方法。令牌领取后如遇上游失败或 OAuth 401，**不会自动重试**，应重新发起 Tool 交互。上游未同时返回非空的 `requestState` 与 `inputRequests` 时拒绝续传。此功能不开放给 Virtual Server 或 AppBridge 路由。
 

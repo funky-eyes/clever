@@ -120,7 +120,7 @@ class Provider(BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n")
 
 
-def api(base, method, path, data=None, bearer=None):
+def api(base, method, path, data=None, bearer=None, *, include_headers=False, timeout_seconds=5):
     headers = {"Content-Type": "application/json"}
     if bearer:
         headers["Authorization"] = "Bearer " + bearer
@@ -128,12 +128,15 @@ def api(base, method, path, data=None, bearer=None):
         data = json.dumps(data).encode()
     request = Request(base + path, method=method, headers=headers, data=data)
     try:
-        response = urlopen(request, timeout=5)
+        response = urlopen(request, timeout=timeout_seconds)
     except HTTPError as error:
         response = error
     with response:
         raw = response.read()
-        return response.status, json.loads(raw) if raw else None
+        result = json.loads(raw) if raw else None
+        if include_headers:
+            return response.status, result, {key.lower(): value for key, value in response.headers.items()}
+        return response.status, result
 
 
 @contextmanager
@@ -213,10 +216,14 @@ def wait_caller_snapshots(bases, bearer, expected_models=()):
     for base in dict.fromkeys(bases):
         deadline = time.monotonic() + 15
         while True:
-            status, result = api(base, "GET", "/v1/models", bearer=bearer)
+            remaining = deadline - time.monotonic()
+            assert remaining > 0, "caller snapshot probe deadline exceeded"
+            status, result, headers = api(base, "GET", "/v1/models", bearer=bearer,
+                                          include_headers=True, timeout_seconds=min(5, remaining))
             if status == 200 and set(expected_models) <= {item["id"] for item in result["data"]}:
                 break
-            assert status in (200, 401, 503) and time.monotonic() < deadline, (status, result)
+            assert (status in (200, 401, 503) or policy_changed_probe(status, result, headers)) \
+                and time.monotonic() < deadline, (status, result, headers)
             time.sleep(0.1)
 
 
@@ -224,11 +231,25 @@ def wait_caller_revoked(base, bearer):
     """Wait until the tested replica observes a revoked caller."""
     deadline = time.monotonic() + 15
     while True:
-        status, result = api(base, "GET", "/v1/models", bearer=bearer)
+        remaining = deadline - time.monotonic()
+        assert remaining > 0, "caller revocation probe deadline exceeded"
+        status, result, headers = api(base, "GET", "/v1/models", bearer=bearer,
+                                      include_headers=True, timeout_seconds=min(5, remaining))
         if status == 401:
             return
-        assert status in (200, 503) and time.monotonic() < deadline, (status, result)
+        assert (status in (200, 503) or policy_changed_probe(status, result, headers)) \
+            and time.monotonic() < deadline, (status, result, headers)
         time.sleep(0.1)
+
+
+def policy_changed_probe(status, result, headers):
+    """A later read-only model discovery probe is safe; never replay a write on this response."""
+    error = result.get("error") if isinstance(result, dict) else None
+    return (status == 409 and isinstance(result, dict)
+            and isinstance(error, dict) and set(error) == {"code", "outcome", "retryable"}
+            and error.get("code") == "policy_changed" and error.get("outcome") == "unknown"
+            and error.get("retryable") is False
+            and headers.get("x-should-retry") == "false")
 
 
 def expect_error(action, status, code):

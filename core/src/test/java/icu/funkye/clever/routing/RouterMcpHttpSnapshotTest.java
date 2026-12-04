@@ -26,6 +26,82 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class RouterMcpHttpSnapshotTest {
     @Test
+    void rootMcpRecognitionUsesTheSameSingleTrailingSlashAsRouting() {
+        for (String path : List.of("/mcp", "/mcp/"))
+            assertThat(Router.isRootMcpHttpEndpoint(
+                            new GatewayRequest("POST", path, null, Map.of(), new byte[0], null)))
+                    .as(path)
+                    .isTrue();
+        for (String path : List.of("/mcp//", "/servers/s/mcp", "/mcp/other"))
+            assertThat(Router.isRootMcpHttpEndpoint(
+                            new GatewayRequest("POST", path, null, Map.of(), new byte[0], null)))
+                    .as(path)
+                    .isFalse();
+    }
+
+    @Test
+    void virtualMcpRecognitionMatchesParameterizedRouteForLegacyIds() {
+        for (String path : List.of("/servers/id/mcp", "/servers//mcp", "/servers/ /mcp"))
+            assertThat(Router.isMcpHttpEndpoint(new GatewayRequest("POST", path, null, Map.of(), new byte[0], null)))
+                    .as(path)
+                    .isTrue();
+        for (String path : List.of("/servers/mcp", "/servers/id/extra/mcp", "/servers/id/mcp//"))
+            assertThat(Router.isMcpHttpEndpoint(new GatewayRequest("POST", path, null, Map.of(), new byte[0], null)))
+                    .as(path)
+                    .isFalse();
+    }
+
+    @Test
+    void existingThreeArgumentSelectionKeepsTheSuppliedStartedFlag() {
+        var started = new AtomicBoolean();
+        var selection = new Router.McpHttpSelection(null, Router.McpMessageKind.LLM, started);
+        assertThat(selection.actionStarted()).isSameAs(started);
+        started.set(true);
+        assertThat(selection.actionStarted()).isTrue();
+        assertThat(selection.mcpRequestId().get()).isNull();
+    }
+
+    @Test
+    void rejectedSnapshotAuthenticationDoesNotDispatchOrOverrideAnEarlierHttpRejection() throws Exception {
+        var hooks = new AtomicInteger();
+        var dispatches = new AtomicInteger();
+        var plugin = new CleverPlugin() {
+            public String name() {
+                return "snapshot-auth-rejection";
+            }
+
+            public Set<PluginHook> hooks() {
+                return Set.of(PluginHook.HTTP_PRE_REQUEST);
+            }
+
+            public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
+                hooks.incrementAndGet();
+                return PluginDecision.allow(context.headers());
+            }
+        };
+        try (var plugins = new PluginPipeline(
+                new PluginRegistry(true, List.of(plugin)), new PluginExecutionSettings(Duration.ofSeconds(1)))) {
+            var router = new Router(PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), plugins);
+            router.configureMcpHttpSnapshot((request, rejected) -> {
+                throw new Router.McpHttpAuthenticationRejected();
+            });
+            router.post("/mcp", request -> {
+                dispatches.incrementAndGet();
+                return GatewayResponse.json(200, "{}");
+            });
+            try (var netty = new NettyHttp1TestServer(router)) {
+                assertThat(netty.post("/mcp", null, "{}", Map.of()).statusCode())
+                        .isEqualTo(401);
+                var rejected = netty.post("/mcp", null, "{}", Map.of("Origin", List.of("null")));
+                assertThat(rejected.statusCode()).isEqualTo(403);
+                assertThat(rejected.body()).contains("origin_not_allowed");
+                assertThat(dispatches).hasValue(0);
+                assertThat(hooks).hasValue(0);
+            }
+        }
+    }
+
+    @Test
     void mountedFallbackFencesPolicyAndAbortsUnsentStreamWithoutAffectingRegisteredPaths() throws Exception {
         var generation = new AtomicReference<Object>(new Object());
         var unavailable = new AtomicBoolean();

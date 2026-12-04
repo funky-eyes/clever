@@ -46,6 +46,57 @@ class McpUpstreamOAuthTest {
     }
 
     @Test
+    void directSnapshotEligibilityRestrictsGrantsAndSubjectSources() throws Exception {
+        var policy = new UpstreamTargetPolicy(Set.of("localhost"), false);
+        var provider = new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(), Duration.ofSeconds(3), 64 * 1024, 0, policy);
+        try (var client = new McpUpstreamClient(
+                ApacheHttpTestClients.bounded(), Duration.ofSeconds(3), 64 * 1024, policy, provider)) {
+            var config = JSON.createObjectNode();
+            java.util.function.Function<tools.jackson.databind.JsonNode, GatewayRecord> gateway =
+                    oauth -> new GatewayRecord(
+                            "g",
+                            "g",
+                            "http://localhost/mcp",
+                            "streamable-http",
+                            "oauth",
+                            oauth,
+                            true,
+                            Visibility.PUBLIC,
+                            null,
+                            null,
+                            Map.of(),
+                            List.of(),
+                            1,
+                            1,
+                            1,
+                            0,
+                            0,
+                            0);
+            assertThat(client.supportsDirectSnapshotAuthentication(gateway.apply(config)))
+                    .isTrue();
+            config.put("grant_type", "client_credentials");
+            assertThat(client.supportsDirectSnapshotAuthentication(gateway.apply(config)))
+                    .isTrue();
+            config.put("grant_type", "token-exchange");
+            assertThat(client.supportsDirectSnapshotAuthentication(gateway.apply(config)))
+                    .isTrue();
+            config.put("subject_token_source", "inbound_user_jwt");
+            assertThat(client.supportsDirectSnapshotAuthentication(gateway.apply(config)))
+                    .isTrue();
+            config.put("subject_token_source", "user_oauth_token");
+            assertThat(client.supportsDirectSnapshotAuthentication(gateway.apply(config)))
+                    .isTrue();
+            config.put("grant_type", "authorization_code");
+            assertThat(client.supportsDirectSnapshotAuthentication(gateway.apply(config)))
+                    .isTrue();
+            config.put("grant_type", 7);
+            assertThat(client.supportsDirectSnapshotAuthentication(gateway.apply(config)))
+                    .isFalse();
+        }
+    }
+
+    @Test
     void clientCredentials401InvalidatesForNextCallWithoutReplayingTool() throws Exception {
         var tokenRequests = new AtomicInteger();
         var upstreamRequests = new AtomicInteger();

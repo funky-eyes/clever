@@ -25,17 +25,34 @@ public final class Router {
         CANCELLATION,
         LOCAL_READ,
         LOCAL_LEGACY,
+        /** Retained for callers compiled against the earlier local-fetch selector. */
         LOCAL_AUTH_REJECTED,
         LLM,
+        DIRECT_TOOL_CALL,
+        DIRECT_LEGACY,
+        SNAPSHOT_AUTH_REJECTED,
         OTHER
     }
 
     public record McpHttpSelection(
             McpHttpSnapshot snapshot,
             McpMessageKind classification,
-            java.util.concurrent.atomic.AtomicBoolean actionStarted) {
+            java.util.concurrent.atomic.AtomicBoolean actionStarted,
+            java.util.concurrent.atomic.AtomicReference<String> mcpRequestId) {
         public McpHttpSelection(McpHttpSnapshot snapshot, McpMessageKind classification) {
-            this(snapshot, classification, new java.util.concurrent.atomic.AtomicBoolean());
+            this(
+                    snapshot,
+                    classification,
+                    new java.util.concurrent.atomic.AtomicBoolean(),
+                    new java.util.concurrent.atomic.AtomicReference<>());
+        }
+
+        /** Preserve the previously published constructor for callers tracking handler start. */
+        public McpHttpSelection(
+                McpHttpSnapshot snapshot,
+                McpMessageKind classification,
+                java.util.concurrent.atomic.AtomicBoolean actionStarted) {
+            this(snapshot, classification, actionStarted, new java.util.concurrent.atomic.AtomicReference<>());
         }
     }
 
@@ -142,6 +159,9 @@ public final class Router {
         llmHttpSnapshot = Objects.requireNonNull(selector);
     }
 
+    /** Authentication failed on the selected, current MCP snapshot; never retry it through JDBC. */
+    public static final class McpHttpAuthenticationRejected extends RuntimeException {}
+
     public GatewayResponse withMcpHttpSnapshot(
             GatewayRequest request, GatewayResponse rejected, Callable<GatewayResponse> action) throws Exception {
         var selector = isLlmHttpCandidate(request) ? llmHttpSnapshot : mcpHttpSnapshot;
@@ -149,6 +169,8 @@ public final class Router {
         McpHttpSelection selection;
         try {
             selection = selector.apply(request, rejected != null);
+        } catch (McpHttpAuthenticationRejected invalid) {
+            return rejected != null ? rejected : mcpAuthenticationRejected();
         } catch (SnapshotUnavailableException unavailable) {
             return rejected != null ? rejected : mcpSnapshotUnavailable();
         }
@@ -168,10 +190,12 @@ public final class Router {
             });
         } catch (SnapshotUnavailableException unavailable) {
             if (rejected != null) return rejected;
-            return selection.classification() == McpMessageKind.LLM
-                            && selection.actionStarted().get()
-                    ? llmOutcomeUnknown()
-                    : mcpSnapshotUnavailable();
+            if (selection.classification() == McpMessageKind.LLM
+                    && selection.actionStarted().get()) return llmOutcomeUnknown();
+            if (selection.classification() == McpMessageKind.DIRECT_TOOL_CALL
+                    && selection.actionStarted().get())
+                return mcpToolOutcomeUnknown(selection.mcpRequestId().get());
+            return mcpSnapshotUnavailable();
         }
     }
 
@@ -199,6 +223,25 @@ public final class Router {
     public static void markLlmHandlerStarted() {
         if (MCP_HTTP_SELECTION.isBound() && MCP_HTTP_SELECTION.get().classification() == McpMessageKind.LLM)
             MCP_HTTP_SELECTION.get().actionStarted().set(true);
+    }
+
+    /** Called only after the MCP parser has validated the complete request and its required ID. */
+    public static void markDirectToolCallStarted(tools.jackson.databind.JsonNode id) {
+        if (MCP_HTTP_SELECTION.isBound()
+                && MCP_HTTP_SELECTION.get().classification() == McpMessageKind.DIRECT_TOOL_CALL
+                && id != null) {
+            MCP_HTTP_SELECTION.get().mcpRequestId().set(id.toString());
+            MCP_HTTP_SELECTION.get().actionStarted().set(true);
+        }
+    }
+
+    private static GatewayResponse mcpToolOutcomeUnknown(String id) {
+        return GatewayResponse.json(
+                        200,
+                        "{\"jsonrpc\":\"2.0\",\"id\":" + id
+                                + ",\"error\":{\"code\":-32003,\"message\":\"Authorization changed during Tool execution; do not retry automatically\","
+                                + "\"data\":{\"outcome\":\"unknown\",\"retryable\":false}}}")
+                .withHeaders(Map.of("content-type", "application/json; charset=utf-8", "x-should-retry", "false"));
     }
 
     public static GatewayResponse llmOutcomeUnknown() {
@@ -299,10 +342,12 @@ public final class Router {
     public static boolean isMcpHttpEndpoint(GatewayRequest request) {
         if (!"POST".equals(request.method())) return false;
         String path = RequestPathSemantics.normalizeForRouting(request.path());
-        if ("/mcp".equals(path)) return true;
-        if (!path.startsWith(SERVER_MCP_PREFIX) || !path.endsWith(SERVER_MCP_SUFFIX)) return false;
-        String server = path.substring(SERVER_MCP_PREFIX.length(), path.length() - SERVER_MCP_SUFFIX.length());
-        return !server.isBlank() && server.indexOf('/') < 0;
+        return normalizedMcpEndpoint(path);
+    }
+
+    /** Use the routing normalizer when recognizing the root MCP endpoint. */
+    public static boolean isRootMcpHttpEndpoint(GatewayRequest request) {
+        return "/mcp".equals(RequestPathSemantics.normalizeForRouting(request.path()));
     }
 
     public static void requireMcpHttpSnapshot(Object generation) {
@@ -554,11 +599,16 @@ public final class Router {
     }
 
     private static boolean mcpTransportEndpoint(String path) {
-        String normalized = RequestPathSemantics.normalizeForRouting(path);
+        return normalizedMcpEndpoint(RequestPathSemantics.normalizeForRouting(path));
+    }
+
+    private static boolean normalizedMcpEndpoint(String normalized) {
         if ("/mcp".equals(normalized)) return true;
         if (!normalized.startsWith(SERVER_MCP_PREFIX) || !normalized.endsWith(SERVER_MCP_SUFFIX)) return false;
+        if (normalized.length() < SERVER_MCP_PREFIX.length() + SERVER_MCP_SUFFIX.length()) return false;
         String id = normalized.substring(SERVER_MCP_PREFIX.length(), normalized.length() - SERVER_MCP_SUFFIX.length());
-        return !id.isBlank() && id.indexOf('/') < 0;
+        // Parameterized routing permits empty and whitespace-only legacy IDs.
+        return id.indexOf('/') < 0;
     }
 
     private record Route(String method, PathPattern pattern, GatewayHandler handler) {
