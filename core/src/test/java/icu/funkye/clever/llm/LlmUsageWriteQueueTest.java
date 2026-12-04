@@ -188,6 +188,38 @@ class LlmUsageWriteQueueTest {
     }
 
     @Test
+    void shutdownDeadlineReturnsWhenAWriteCannotFinishAndRejectsNewWrites() throws Exception {
+        var entered = new CountDownLatch(1);
+        var interrupted = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var finished = new CountDownLatch(1);
+        var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled(), 2, Duration.ofMillis(100));
+        try {
+            assertThat(queue.submit(() -> {
+                        entered.countDown();
+                        while (release.getCount() != 0) {
+                            try {
+                                release.await();
+                            } catch (InterruptedException expected) {
+                                interrupted.countDown();
+                            }
+                        }
+                        finished.countDown();
+                    }))
+                    .isTrue();
+            assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
+            long start = System.nanoTime();
+            queue.close();
+            assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)).isLessThan(2000);
+            assertThat(interrupted.await(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(queue.submit(() -> {})).isFalse();
+        } finally {
+            release.countDown();
+            assertThat(finished.await(2, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    @Test
     void authorizationAndWrappedConnectionFailuresRetainFifoUntilStorageRecovers() throws Exception {
         var chained = new SQLException("pool wrapper", "42000");
         chained.setNextException(new SQLException("authentication rejected", "28000"));
