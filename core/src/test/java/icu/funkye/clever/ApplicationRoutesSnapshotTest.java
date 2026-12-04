@@ -5414,6 +5414,12 @@ class ApplicationRoutesSnapshotTest {
                                                 .as(unmatched.body())
                                                 .isEqualTo(404);
                                     }
+                                    long failedAuditBeforeOutage = gateway.dataPlaneAudit()
+                                                    .enabled()
+                                            ? metricCounter(
+                                                    core.platformMetrics().prometheus(),
+                                                    "clever_audit_writes_failed_total")
+                                            : 0;
                                     proxy.disconnect();
                                     try {
                                         Thread.sleep(5500);
@@ -5440,6 +5446,22 @@ class ApplicationRoutesSnapshotTest {
                                         assertThat(preHttpCalls).hasValue(pre + 8);
                                         assertThat(postHttpCalls).hasValue(post + 8);
                                         assertThat(observedSecurityHeader).hasValue("security=active");
+                                        if (gateway.dataPlaneAudit().enabled()) {
+                                            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(35);
+                                            while (metricCounter(
+                                                                    core.platformMetrics()
+                                                                            .prometheus(),
+                                                                    "clever_audit_writes_failed_total")
+                                                            <= failedAuditBeforeOutage
+                                                    && System.nanoTime() < deadline) Thread.sleep(25);
+                                            assertThat(metricCounter(
+                                                            core.platformMetrics()
+                                                                    .prometheus(),
+                                                            "clever_audit_writes_failed_total"))
+                                                    .as(
+                                                            "audit persistence failed off the request path during database outage")
+                                                    .isGreaterThan(failedAuditBeforeOutage);
+                                        }
                                         if (oidc) {
                                             var forgedKey = java.security.KeyPairGenerator.getInstance("RSA");
                                             forgedKey.initialize(2048);
@@ -5491,6 +5513,38 @@ class ApplicationRoutesSnapshotTest {
                                     assertThat(humanRevalidated)
                                             .as("human token revalidates with JDBC")
                                             .isTrue();
+                                    if (gateway.dataPlaneAudit().enabled()) {
+                                        String correlation = "audit-recovered-" + UUID.randomUUID();
+                                        var recovered = post(
+                                                netty,
+                                                "/mcp",
+                                                bearer,
+                                                "tools/list",
+                                                id,
+                                                Duration.ofSeconds(15),
+                                                correlation);
+                                        assertThat(JSON.readTree(recovered.body())
+                                                        .has("result"))
+                                                .as(recovered.body())
+                                                .isTrue();
+                                        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                                        boolean persisted = false;
+                                        while (System.nanoTime() < deadline) {
+                                            try (var c = pool.getConnection();
+                                                    var statement = c.prepareStatement(
+                                                            "SELECT COUNT(*) FROM clever_audit_trail WHERE correlation_id=?")) {
+                                                statement.setString(1, correlation);
+                                                try (var rows = statement.executeQuery()) {
+                                                    persisted = rows.next() && rows.getLong(1) == 1;
+                                                }
+                                            }
+                                            if (persisted) break;
+                                            Thread.sleep(50);
+                                        }
+                                        assertThat(persisted)
+                                                .as("new audit record persists after recovery")
+                                                .isTrue();
+                                    }
                                     if (!oidc) {
                                         var bindings = core.stores()
                                                 .require(icu.funkye.clever.plugins.A2AAgentPluginBindingStore.class);
@@ -7917,6 +7971,18 @@ class ApplicationRoutesSnapshotTest {
             String directGateway,
             Duration timeout)
             throws Exception {
+        return post(netty, path, credential, method, directGateway, timeout, null);
+    }
+
+    private static java.net.http.HttpResponse<String> post(
+            NettyHttp1TestServer netty,
+            String path,
+            String credential,
+            String method,
+            String directGateway,
+            Duration timeout,
+            String correlation)
+            throws Exception {
         var params = JSON.createObjectNode();
         if (method.equals("tools/call")) {
             params.put("name", "echo");
@@ -7933,7 +7999,18 @@ class ApplicationRoutesSnapshotTest {
         headers.put("Mcp-Method", List.of(method));
         if (method.equals("tools/call")) headers.put("Mcp-Name", List.of("echo"));
         if (directGateway != null) headers.put("X-Context-Forge-Gateway-Id", List.of(directGateway));
+        if (correlation != null) headers.put("X-Correlation-Id", List.of(correlation));
         return netty.post(path, credential, body.toString(), headers, timeout);
+    }
+
+    private static long metricCounter(String exposition, String name) {
+        return exposition
+                .lines()
+                .filter(line -> line.startsWith(name + " "))
+                .mapToLong(
+                        line -> Long.parseLong(line.substring(name.length() + 1).trim()))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("missing metric: " + name));
     }
 
     private static void awaitStatus(NettyHttp1TestServer netty, String credential, int status, int seconds)

@@ -35,7 +35,7 @@ MCP and Tool rate limits are disabled unless configured. Each replica uses indep
 
 For MCP, `requests` is both the number of tokens refilled per `window` and the bucket capacity; after an idle period up to that many requests can be admitted in a burst. This is neither an exact sliding window nor a quota shared among replicas.
 
-Optional MCP data-plane audit uses a bounded 4,096-event in-memory queue and background persistence. A full queue drops events and a crash can lose events that have not been stored. Monitor `clever_audit_data_plane_dropped_total` and `clever_audit_writes_failed_total`; this is not lossless audit.
+Optional MCP data-plane audit uses a bounded 4,096-event in-memory queue and background persistence. A full queue drops events, failed database writes are discarded without retry, and a crash can lose events that have not been stored. Monitor `clever_audit_data_plane_dropped_total` and `clever_audit_writes_failed_total`; this is not lossless audit.
 
 Direct A2A invocation audit remains enabled independently of the MCP audit switch and uses the same queue.
 
