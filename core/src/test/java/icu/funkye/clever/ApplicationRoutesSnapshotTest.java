@@ -4133,8 +4133,10 @@ class ApplicationRoutesSnapshotTest {
             String otherId = UUID.randomUUID().toString();
             String ownedMarker = "fixture-" + UUID.randomUUID();
             String otherMarker = "fixture-" + UUID.randomUUID();
-            try (var ownedCleanup = new OwnedGatewayFixture(core.store(), ownedId, ownedMarker);
-                    var otherCleanup = new OwnedGatewayFixture(core.store(), otherId, otherMarker)) {
+            var datasource = icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotStoreDomain.verify(core.stores())
+                    .primary();
+            try (var ownedCleanup = new OwnedGatewayFixture(datasource, ownedId, ownedMarker);
+                    var otherCleanup = new OwnedGatewayFixture(datasource, otherId, otherMarker)) {
                 for (String id : List.of(ownedId, otherId)) {
                     core.store()
                             .createGateway(new GatewayRecord(
@@ -4169,7 +4171,7 @@ class ApplicationRoutesSnapshotTest {
                     }
                 }
                 assertThatThrownBy(() -> {
-                            try (var ignored = new OwnedGatewayFixture(core.store(), ownedId, ownedMarker)) {
+                            try (var ignored = new OwnedGatewayFixture(datasource, ownedId, ownedMarker)) {
                                 throw new IllegalStateException("simulate assertion failure");
                             }
                         })
@@ -4199,9 +4201,6 @@ class ApplicationRoutesSnapshotTest {
                         0,
                         0,
                         0);
-                var datasource = icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotStoreDomain.verify(
-                                core.stores())
-                        .primary();
                 var connections = new AtomicInteger();
                 var failingDatasource = (javax.sql.DataSource) Proxy.newProxyInstance(
                         javax.sql.DataSource.class.getClassLoader(),
@@ -4219,7 +4218,7 @@ class ApplicationRoutesSnapshotTest {
                         failingDatasource,
                         icu.funkye.clever.security.SecretCipher.fromBase64(
                                 Optional.of(java.util.Base64.getEncoder().encodeToString(new byte[32]))));
-                try (var ignored = new OwnedGatewayFixture(core.store(), partialId, partialMarker)) {
+                try (var ignored = new OwnedGatewayFixture(datasource, partialId, partialMarker)) {
                     assertThatThrownBy(() -> failingStore.createGateway(partial))
                             .isInstanceOf(SQLException.class)
                             .hasMessage("simulated gateway readback failure");
@@ -4228,7 +4227,7 @@ class ApplicationRoutesSnapshotTest {
                 assertThat(core.store().getGateway(partialId)).isEmpty();
 
                 String collisionMarker = "fixture-" + UUID.randomUUID();
-                try (var ignored = new OwnedGatewayFixture(core.store(), otherId, collisionMarker)) {
+                try (var ignored = new OwnedGatewayFixture(datasource, otherId, collisionMarker)) {
                     var collision = new GatewayRecord(
                             otherId,
                             collisionMarker,
@@ -4252,6 +4251,60 @@ class ApplicationRoutesSnapshotTest {
                             .isInstanceOf(SQLException.class);
                 }
                 assertThat(core.store().getGateway(otherId)).isPresent();
+
+                // Recreate the same id/version while cleanup is waiting on the old row's lock.
+                // The old fixture must observe the new marker and leave the replacement alone.
+                String replacementMarker = "fixture-" + UUID.randomUUID();
+                try (var replacementCleanup = new OwnedGatewayFixture(datasource, otherId, replacementMarker);
+                        var connection = datasource.getConnection();
+                        var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                    connection.setAutoCommit(false);
+                    try {
+                        try (var lock =
+                                connection.prepareStatement("SELECT id FROM clever_gateway WHERE id=? FOR UPDATE")) {
+                            lock.setString(1, otherId);
+                            try (var row = lock.executeQuery()) {
+                                assertThat(row.next()).isTrue();
+                            }
+                        }
+                        var started = new CountDownLatch(1);
+                        var pending = executor.submit(() -> {
+                            started.countDown();
+                            otherCleanup.close();
+                            return null;
+                        });
+                        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+                        try (var delete = connection.prepareStatement("DELETE FROM clever_gateway WHERE id=?")) {
+                            delete.setString(1, otherId);
+                            assertThat(delete.executeUpdate()).isEqualTo(1);
+                        }
+                        try (var insert = connection.prepareStatement(
+                                "INSERT INTO clever_gateway (id,name,url,transport,auth_type,gateway_mode,enabled,visibility,remove_headers_json,created_at,updated_at,version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                            insert.setString(1, otherId);
+                            insert.setString(2, replacementMarker);
+                            insert.setString(3, "http://127.0.0.1/mcp");
+                            insert.setString(4, "streamable-http");
+                            insert.setString(5, "open");
+                            insert.setString(6, "catalog");
+                            insert.setBoolean(7, true);
+                            insert.setString(8, "public");
+                            insert.setString(9, "[]");
+                            insert.setLong(10, 1L);
+                            insert.setLong(11, 1L);
+                            insert.setLong(12, 1L);
+                            assertThat(insert.executeUpdate()).isEqualTo(1);
+                        }
+                        connection.commit();
+                        pending.get(5, TimeUnit.SECONDS);
+                        assertThat(core.store()
+                                        .getGateway(otherId)
+                                        .orElseThrow()
+                                        .name())
+                                .isEqualTo(replacementMarker);
+                    } finally {
+                        connection.rollback();
+                    }
+                }
             }
         }
     }
@@ -4551,7 +4604,7 @@ class ApplicationRoutesSnapshotTest {
                                 0,
                                 0,
                                 icu.funkye.clever.registry.GatewayMode.DIRECT_PROXY);
-                        ownedGateway.set(new OwnedGatewayFixture(core.store(), id, gatewayMarker));
+                        ownedGateway.set(new OwnedGatewayFixture(pool, id, gatewayMarker));
                         core.store().createGateway(directGateway);
                         var gateway = ApplicationComponents.openGateway(core, identity, lifecycle);
                         if (userCredential) {
@@ -7075,15 +7128,40 @@ class ApplicationRoutesSnapshotTest {
         }
     }
 
-    private record OwnedGatewayFixture(icu.funkye.clever.registry.RegistryStore store, String id, String marker)
+    private record OwnedGatewayFixture(javax.sql.DataSource datasource, String id, String marker)
             implements AutoCloseable {
         @Override
         public void close() throws Exception {
-            var current = store.getGateway(id);
-            if (current.isPresent()
-                    && marker.equals(current.orElseThrow().name())
-                    && !store.deleteGatewayIfVersion(id, current.orElseThrow().version()))
-                throw new IllegalStateException("Fixture gateway changed during cleanup: " + id);
+            // The lock keeps ownership verification and deletion in one transaction, even if an
+            // unrelated writer removes and recreates the same id. This fixture never associates Servers.
+            try (var connection = datasource.getConnection()) {
+                connection.setAutoCommit(false);
+                try {
+                    boolean owned;
+                    try (var select =
+                            connection.prepareStatement("SELECT id, name FROM clever_gateway WHERE id=? FOR UPDATE")) {
+                        select.setString(1, id);
+                        try (var rows = select.executeQuery()) {
+                            owned = rows.next() && id.equals(rows.getString(1)) && marker.equals(rows.getString(2));
+                        }
+                    }
+                    if (owned) {
+                        try (var delete = connection.prepareStatement("DELETE FROM clever_gateway WHERE id=?")) {
+                            delete.setString(1, id);
+                            if (delete.executeUpdate() != 1)
+                                throw new SQLException("Fixture gateway changed during cleanup: " + id);
+                        }
+                    }
+                    connection.commit();
+                } catch (Exception failure) {
+                    try {
+                        connection.rollback();
+                    } catch (SQLException rollback) {
+                        failure.addSuppressed(rollback);
+                    }
+                    throw failure;
+                }
+            }
         }
     }
 
