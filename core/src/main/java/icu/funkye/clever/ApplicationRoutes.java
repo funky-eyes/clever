@@ -576,12 +576,13 @@ final class ApplicationRoutes {
                         var policy = generation.pluginPolicy();
                         var governance = generation.governancePolicy();
                         if (catalog == null || policy == null || governance == null) return false;
-                        // A fetch plugin could change the target after this proof. Keep the
-                        // established route whenever installed plugins are globally enabled.
+                        // Prompt plugins can transform arguments, but not the name. Resource
+                        // pre-fetch plugins may change the URI after the target proof.
                         if (pluginPipeline.hasInstalledPlugins()
                                 && (!policy.capabilities().runtime()
                                         || policy.runtime() == null
-                                        || pluginPipeline.globallyEnabled(policy.runtime()))) return false;
+                                        || ("resources/read".equals(method)
+                                                && pluginPipeline.globallyEnabled(policy.runtime())))) return false;
                         var target = McpGatewayHandler.validatedLocalFetchTarget(request, method);
                         if (target.isEmpty()) return false;
                         boolean local = "prompts/get".equals(method)
