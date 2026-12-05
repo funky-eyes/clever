@@ -222,6 +222,43 @@ class AsyncDataPlaneAuditTest {
     }
 
     @Test
+    void shutdownInterruptsRetryAndDiscardsPendingRecords() throws Exception {
+        var attempted = new CountDownLatch(1);
+        AuditTrailStore store = new AuditTrailStore() {
+            public void append(AuditRecord record) throws Exception {
+                attempted.countDown();
+                throw new java.sql.SQLException("database unavailable", "08006");
+            }
+
+            public Optional<AuditRecord> get(String id) {
+                return Optional.empty();
+            }
+
+            public List<AuditRecord> search(AuditQuery query) {
+                return List.of();
+            }
+        };
+        var metrics = new PlatformRuntimeMetrics();
+        var audit = new DataPlaneAuditService(
+                new AuditTrailService(store, null, metrics), new DataPlaneAuditSettings(true, 10, 3, 60_000));
+        var request = new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null);
+        try {
+            audit.success(request, null, "tools/list", DataPlaneAuditService.toolsList());
+            assertThat(attempted.await(5, TimeUnit.SECONDS)).isTrue();
+            audit.success(request, null, "tools/list", DataPlaneAuditService.toolsList());
+        } finally {
+            audit.close();
+        }
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (!metrics.prometheus().contains("clever_audit_data_plane_dropped_total 2\n")
+                && System.nanoTime() < deadline) Thread.sleep(10);
+        assertThat(metrics.prometheus())
+                .contains("clever_audit_writes_failed_total 1\n")
+                .contains("clever_audit_writes_succeeded_total 0\n")
+                .contains("clever_audit_data_plane_dropped_total 2\n");
+    }
+
+    @Test
     void legacyQueueDrainsDuringNormalJvmShutdown(@org.junit.jupiter.api.io.TempDir java.nio.file.Path directory)
             throws Exception {
         var result = directory.resolve("audit.txt");
