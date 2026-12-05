@@ -151,39 +151,74 @@ public final class AuditTrailService {
                 serializedContext(enrichActorContext(context, principal)));
     }
 
+    /** Resolve the email once on the worker so retries keep the exact same record. */
+    AuditRecord enrichDataPlane(AuditRecord r) {
+        return new AuditRecord(
+                r.id(),
+                r.timestamp(),
+                r.correlationId(),
+                r.action(),
+                r.resourceType(),
+                r.resourceId(),
+                r.resourceName(),
+                r.userId(),
+                resolveEmail(r.userId()),
+                r.teamId(),
+                r.clientIp(),
+                r.userAgent(),
+                r.requestPath(),
+                r.requestMethod(),
+                r.authMethod(),
+                r.dataClassification(),
+                r.requiresReview(),
+                r.success(),
+                r.errorMessage(),
+                r.contextJson());
+    }
+
     /** Runs only on the data-plane audit worker; management logging keeps its existing behavior. */
-    void persistDataPlane(AuditRecord r) {
+    boolean persistDataPlane(AuditRecord r) {
         try {
-            store.append(new AuditRecord(
-                    r.id(),
-                    r.timestamp(),
-                    r.correlationId(),
-                    r.action(),
-                    r.resourceType(),
-                    r.resourceId(),
-                    r.resourceName(),
-                    r.userId(),
-                    resolveEmail(r.userId()),
-                    r.teamId(),
-                    r.clientIp(),
-                    r.userAgent(),
-                    r.requestPath(),
-                    r.requestMethod(),
-                    r.authMethod(),
-                    r.dataClassification(),
-                    r.requiresReview(),
-                    r.success(),
-                    r.errorMessage(),
-                    r.contextJson()));
+            store.append(r);
             metrics.auditWriteSucceeded();
+            return true;
         } catch (Exception failure) {
+            // An INSERT can commit before its acknowledgement is lost. The same event ID
+            // is reused on retry; accept a duplicate only when the stored record matches.
+            if (duplicateKey(failure)) {
+                try {
+                    if (store.get(r.id()).filter(r::equals).isPresent()) {
+                        metrics.auditWriteSucceeded();
+                        return true;
+                    }
+                } catch (Exception unavailable) {
+                    // A failed readback is not proof that the write committed.
+                }
+            }
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/audit/AuditTrailService.java:179", failure);
             metrics.auditWriteFailed();
             LOG.warn(
                     "Data-plane audit persistence failed: {}",
                     failure.getClass().getSimpleName());
+            return false;
         }
+    }
+
+    private static boolean duplicateKey(Throwable failure) {
+        var pending = new java.util.ArrayDeque<Throwable>();
+        var seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Throwable, Boolean>());
+        pending.add(failure);
+        while (!pending.isEmpty() && seen.size() < 128) {
+            var current = pending.removeFirst();
+            if (!seen.add(current)) continue;
+            if (current instanceof java.sql.SQLException sql) {
+                if ("23505".equals(sql.getSQLState()) || sql.getErrorCode() == 1062) return true;
+                if (sql.getNextException() != null) pending.add(sql.getNextException());
+            }
+            if (current.getCause() != null) pending.add(current.getCause());
+        }
+        return false;
     }
 
     void dataPlaneDropped() {

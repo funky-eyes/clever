@@ -59,7 +59,32 @@ public final class ManagementAuditSupport {
             String resourceType,
             String permission,
             GatewayResponse response) {
-        if (audit == null || request == null || action == null || resourceType == null || response == null) return;
+        recordDataPlane(audit, null, request, action, resourceType, permission, response);
+    }
+
+    public static void recordLegacyDataPlane(
+            AuditTrailService audit,
+            GatewayRequest request,
+            AuditAction action,
+            String resourceType,
+            String permission,
+            GatewayResponse response) {
+        recordDataPlane(null, audit, request, action, resourceType, permission, response);
+    }
+
+    private static void recordDataPlane(
+            DataPlaneAuditService audit,
+            AuditTrailService legacy,
+            GatewayRequest request,
+            AuditAction action,
+            String resourceType,
+            String permission,
+            GatewayResponse response) {
+        if ((audit == null && legacy == null)
+                || request == null
+                || action == null
+                || resourceType == null
+                || response == null) return;
         String resourceId = blankToNull(request.pathParam("id"));
         String resourceName = blankToNull(request.pathParam("name"));
         if (response.status() < 400) {
@@ -67,7 +92,11 @@ public final class ManagementAuditSupport {
             if (resourceId == null) resourceId = projection.id();
             if (resourceName == null) resourceName = projection.name();
         }
-        audit.directA2A(request, action, resourceType, resourceId, resourceName, permission, response.status());
+        if (audit != null)
+            audit.directA2A(request, action, resourceType, resourceId, resourceName, permission, response.status());
+        else
+            DataPlaneAuditService.legacyDirectA2A(
+                    legacy, request, action, resourceType, resourceId, resourceName, permission, response.status());
     }
 
     private static ResourceProjection responseProjection(GatewayResponse response) {

@@ -35,7 +35,7 @@ MCP 및 Tool 속도 제한은 설정하지 않으면 비활성화됩니다. 각 
 
 MCP의 `requests`는 `window`마다 보충되는 토큰 수이자 버킷 용량입니다. 유휴 상태 후에는 최대 그 수만큼 한꺼번에 허용합니다. 이는 정확한 슬라이딩 윈도나 복제본 간 공유 할당량이 아닙니다.
 
-선택적인 MCP 데이터 평면 감사는 최대 4,096건의 메모리 큐와 백그라운드 저장을 사용합니다. 큐가 가득 차면 기록을 버리고 데이터베이스 쓰기에 실패한 기록은 재시도 없이 버립니다. 프로세스가 종료되면 미저장 기록이 손실될 수 있습니다. `clever_audit_data_plane_dropped_total` 및 `clever_audit_writes_failed_total`을 모니터링하세요. 무손실은 보장되지 않습니다.
+선택적인 MCP 데이터 평면 감사는 제한된 메모리 큐에서 백그라운드로 저장하며 직접 A2A 감사는 별도로 활성화됩니다. 큐 기본 크기는 10,000건(`CLEVER_DATA_PLANE_AUDIT_QUEUE_CAPACITY`)이며 가득 차면 새 기록을 버립니다. 쓰기 실패 후 기본적으로 최대 3회 재시도하고(`CLEVER_DATA_PLANE_AUDIT_MAX_RETRIES`) 간격은 1초(`CLEVER_DATA_PLANE_AUDIT_RETRY_INTERVAL_MS`, 밀리초 단위)입니다. 재시도에 같은 기록 ID를 사용하며 횟수를 소진하면 버립니다. 종료 시 제한된 시간 동안 큐 비우기를 시도하지만 충돌이나 강제 종료로 기록이 손실될 수 있습니다. `clever_audit_data_plane_dropped_total` 및 `clever_audit_writes_failed_total`을 모니터링하세요. 무손실은 보장되지 않습니다.
 
 직접 A2A 호출 감사는 MCP 감사 설정과 관계없이 활성화되며 같은 큐를 사용합니다.
 

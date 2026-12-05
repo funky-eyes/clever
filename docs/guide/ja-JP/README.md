@@ -35,7 +35,7 @@ MCP と Tool のレート制限は設定するまで無効です。各レプリ�
 
 MCP の `requests` は `window` ごとに補充されるトークン数とバケット容量の両方を表します。アイドル後には最大その数の要求を一度に受け付けます。これは厳密な移動ウィンドウやレプリカ間の共有クォータではありません。
 
-任意の MCP データプレーン監査は最大 4,096 件のメモリーキューを使い、バックグラウンドで保存します。キュー満杯時は記録を破棄し、データベースへの書き込みに失敗した記録は再試行せずに破棄します。プロセスのクラッシュ時には未保存の記録が失われる場合があります。`clever_audit_data_plane_dropped_total` と `clever_audit_writes_failed_total` を監視してください。損失ゼロは保証されません。
+任意の MCP データプレーン監査は有界メモリーキューからバックグラウンドで保存し、直接 A2A 監査は別途有効です。キューの既定値は 10,000 件（`CLEVER_DATA_PLANE_AUDIT_QUEUE_CAPACITY`）で、満杯時は新規記録を破棄します。書き込み失敗後は既定で最大 3 回再試行し（`CLEVER_DATA_PLANE_AUDIT_MAX_RETRIES`）、間隔は 1 秒（`CLEVER_DATA_PLANE_AUDIT_RETRY_INTERVAL_MS`、ミリ秒単位）です。再試行には同じ記録 ID を使い、回数を使い切ると破棄します。終了時は限られた時間内で排出を試みますが、クラッシュや強制終了で記録が失われる場合があります。`clever_audit_data_plane_dropped_total` と `clever_audit_writes_failed_total` を監視してください。損失ゼロは保証されません。
 
 直接 A2A 呼び出しの監査は MCP 監査スイッチとは無関係に有効で、同じキューを使います。
 

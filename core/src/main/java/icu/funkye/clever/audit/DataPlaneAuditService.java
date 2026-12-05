@@ -20,27 +20,55 @@ import java.util.Objects;
  */
 public final class DataPlaneAuditService implements AutoCloseable {
     private static final int MAX_NAME = 1024;
-    private static final int DEFAULT_QUEUE_CAPACITY = 4096;
     private final AuditTrailService audit;
     private final boolean enabled;
     private final int capacity;
-    private final java.util.concurrent.ConcurrentLinkedQueue<AuditRecord> queue =
+    private final int maxRetries;
+    private final int retryIntervalMillis;
+
+    private record Queued(AuditTrailService audit, AuditRecord record) {}
+
+    private final java.util.concurrent.ConcurrentLinkedQueue<Queued> queue =
             new java.util.concurrent.ConcurrentLinkedQueue<>();
     private final java.util.concurrent.atomic.AtomicInteger pending = new java.util.concurrent.atomic.AtomicInteger();
     private final java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
     private final Thread worker;
 
     public DataPlaneAuditService(AuditTrailService audit, DataPlaneAuditSettings settings) {
-        this(audit, settings, DEFAULT_QUEUE_CAPACITY);
+        this(audit, settings, settings.queueCapacity());
     }
 
     DataPlaneAuditService(AuditTrailService audit, DataPlaneAuditSettings settings, int capacity) {
-        this.audit = Objects.requireNonNull(audit, "audit");
+        this(audit, settings, capacity, false);
+    }
+
+    private DataPlaneAuditService(
+            AuditTrailService audit, DataPlaneAuditSettings settings, int capacity, boolean shared) {
+        this.audit = shared ? audit : Objects.requireNonNull(audit, "audit");
         this.enabled = Objects.requireNonNull(settings, "settings").enabled();
         if (capacity < 1) throw new IllegalArgumentException("audit queue capacity must be positive");
         this.capacity = capacity;
+        this.maxRetries = settings.maxRetries();
+        this.retryIntervalMillis = settings.retryIntervalMillis();
         this.worker =
                 Thread.ofPlatform().daemon(true).name("clever-data-plane-audit").start(this::runWorker);
+    }
+
+    /** One bounded process-wide worker for legacy A2A constructors, drained at JVM shutdown. */
+    private static final class LegacyHolder {
+        static final DataPlaneAuditService INSTANCE = create();
+
+        private static DataPlaneAuditService create() {
+            var settings = DataPlaneAuditSettings.fromSystem();
+            var service = new DataPlaneAuditService(null, settings, settings.queueCapacity(), true);
+            try {
+                Runtime.getRuntime().addShutdownHook(new Thread(service::close, "clever-legacy-a2a-audit-shutdown"));
+            } catch (IllegalStateException shuttingDown) {
+                // A request racing JVM shutdown must not fall back to a synchronous write.
+                service.close();
+            }
+            return service;
+        }
     }
 
     public static DataPlaneAuditService fromSystem(AuditTrailService audit) {
@@ -76,6 +104,7 @@ public final class DataPlaneAuditService implements AutoCloseable {
         if (serverId != null && !serverId.isBlank()) context.put("server_id", truncate(serverId, 64));
         context.put("data_plane", true);
         enqueue(
+                audit,
                 request,
                 target.action(),
                 target.resourceType(),
@@ -95,6 +124,32 @@ public final class DataPlaneAuditService implements AutoCloseable {
             String resourceName,
             String permission,
             int status) {
+        directA2A(audit, request, action, resourceType, resourceId, resourceName, permission, status);
+    }
+
+    public static void legacyDirectA2A(
+            AuditTrailService audit,
+            GatewayRequest request,
+            AuditAction action,
+            String resourceType,
+            String resourceId,
+            String resourceName,
+            String permission,
+            int status) {
+        if (audit == null) return;
+        LegacyHolder.INSTANCE.directA2A(
+                audit, request, action, resourceType, resourceId, resourceName, permission, status);
+    }
+
+    private void directA2A(
+            AuditTrailService destination,
+            GatewayRequest request,
+            AuditAction action,
+            String resourceType,
+            String resourceId,
+            String resourceName,
+            String permission,
+            int status) {
         if (request == null || action == null || resourceType == null) return;
         ObjectNode context = AuditTrailService.context();
         context.put("permission", permission == null ? "" : permission);
@@ -102,6 +157,7 @@ public final class DataPlaneAuditService implements AutoCloseable {
         context.put("data_plane", true);
         boolean success = status < 400;
         enqueue(
+                destination,
                 request,
                 action,
                 resourceType,
@@ -113,6 +169,7 @@ public final class DataPlaneAuditService implements AutoCloseable {
     }
 
     private void enqueue(
+            AuditTrailService destination,
             GatewayRequest request,
             AuditAction action,
             String resourceType,
@@ -122,24 +179,24 @@ public final class DataPlaneAuditService implements AutoCloseable {
             String errorMessage,
             ObjectNode context) {
         if (!reserve()) {
-            audit.dataPlaneDropped();
+            destination.dataPlaneDropped();
             return;
         }
         try {
-            AuditRecord record = audit.prepareDataPlane(
+            AuditRecord record = destination.prepareDataPlane(
                     request, action, resourceType, resourceId, resourceName, success, errorMessage, context);
             if (closed.get()) {
                 pending.decrementAndGet();
-                audit.dataPlaneDropped();
+                destination.dataPlaneDropped();
                 return;
             }
-            queue.offer(record);
+            queue.offer(new Queued(destination, record));
             java.util.concurrent.locks.LockSupport.unpark(worker);
         } catch (Exception failure) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/audit/DataPlaneAuditService.java:138", failure);
             pending.decrementAndGet();
-            audit.dataPlaneDropped();
+            destination.dataPlaneDropped();
         }
     }
 
@@ -154,15 +211,38 @@ public final class DataPlaneAuditService implements AutoCloseable {
 
     private void runWorker() {
         while (!closed.get() || pending.get() != 0) {
-            AuditRecord record = queue.poll();
-            if (record == null) {
+            Queued next = queue.poll();
+            if (next == null) {
                 Thread.interrupted();
                 java.util.concurrent.locks.LockSupport.parkNanos(
                         java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(10));
                 continue;
             }
             pending.decrementAndGet();
-            audit.persistDataPlane(record);
+            AuditRecord record;
+            try {
+                record = next.audit().enrichDataPlane(next.record());
+            } catch (RuntimeException failure) {
+                next.audit().dataPlaneDropped();
+                continue;
+            }
+            boolean written = false;
+            for (int retries = 0; ; retries++) {
+                if (next.audit().persistDataPlane(record)) {
+                    written = true;
+                    break;
+                }
+                if (retries == maxRetries) break;
+                try {
+                    Thread.sleep(retryIntervalMillis);
+                } catch (InterruptedException stopping) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            // Queue overflow, shutdown and exhausted retries are deliberately lossy.
+            if (!written) next.audit().dataPlaneDropped();
+            if (Thread.currentThread().isInterrupted()) return;
         }
     }
 
@@ -179,9 +259,10 @@ public final class DataPlaneAuditService implements AutoCloseable {
         }
         if (worker.isAlive()) {
             worker.interrupt();
-            while (queue.poll() != null) {
+            Queued discarded;
+            while ((discarded = queue.poll()) != null) {
                 pending.decrementAndGet();
-                audit.dataPlaneDropped();
+                discarded.audit().dataPlaneDropped();
             }
         }
     }

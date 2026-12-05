@@ -71,8 +71,17 @@ class A2ACacheControlTest {
         var auditRecords = new java.util.concurrent.CopyOnWriteArrayList<icu.funkye.clever.audit.AuditRecord>();
         var wrongAuditThread = new AtomicInteger();
         var synchronousManagementAudits = new AtomicInteger();
+        var blockLegacyAudit = new java.util.concurrent.atomic.AtomicBoolean();
+        var legacyAuditEntered = new java.util.concurrent.CountDownLatch(1);
+        var legacyAuditRelease = new java.util.concurrent.CountDownLatch(1);
+        var legacyAuditFinished = new java.util.concurrent.CountDownLatch(1);
         icu.funkye.clever.audit.AuditTrailStore auditStore = new icu.funkye.clever.audit.AuditTrailStore() {
-            public void append(icu.funkye.clever.audit.AuditRecord record) {
+            public void append(icu.funkye.clever.audit.AuditRecord record) throws Exception {
+                if (record.action() == icu.funkye.clever.audit.AuditAction.EXECUTE && blockLegacyAudit.get()) {
+                    legacyAuditEntered.countDown();
+                    if (!legacyAuditRelease.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                        throw new IllegalStateException("legacy audit test timed out");
+                }
                 auditRecords.add(record);
                 if (record.action() == icu.funkye.clever.audit.AuditAction.EXECUTE
                         && !Thread.currentThread().getName().equals("clever-data-plane-audit"))
@@ -80,6 +89,8 @@ class A2ACacheControlTest {
                 if (record.action() == icu.funkye.clever.audit.AuditAction.CREATE
                         && !Thread.currentThread().getName().equals("clever-data-plane-audit"))
                     synchronousManagementAudits.incrementAndGet();
+                if (record.action() == icu.funkye.clever.audit.AuditAction.EXECUTE && blockLegacyAudit.get())
+                    legacyAuditFinished.countDown();
             }
 
             public Optional<icu.funkye.clever.audit.AuditRecord> get(String id) {
@@ -270,6 +281,32 @@ class A2ACacheControlTest {
                 assertThat(realHttp.statusCode()).isEqualTo(200);
             }
             dataAudit.close();
+            // The old public constructor supplies only a synchronous AuditTrailService.
+            // Its direct A2A request must return while the audit database is blocked.
+            var legacyRouter = new Router();
+            new A2AManagementApi(store, null, auth, identities, executor, targetPolicy, null, auditTrail)
+                    .register(legacyRouter);
+            blockLegacyAudit.set(true);
+            try (var legacyServer = new icu.funkye.clever.server.NettyHttp1TestServer(legacyRouter)) {
+                var response = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                    try {
+                        return legacyServer.post("/a2a/planner/invoke", adminSession, "{\"parameters\":{}}");
+                    } catch (Exception failure) {
+                        throw new java.util.concurrent.CompletionException(failure);
+                    }
+                });
+                try {
+                    assertThat(legacyAuditEntered.await(3, java.util.concurrent.TimeUnit.SECONDS))
+                            .isTrue();
+                    assertThat(response.get(2, java.util.concurrent.TimeUnit.SECONDS)
+                                    .statusCode())
+                            .isEqualTo(200);
+                } finally {
+                    legacyAuditRelease.countDown();
+                }
+                assertThat(legacyAuditFinished.await(3, java.util.concurrent.TimeUnit.SECONDS))
+                        .isTrue();
+            }
             assertThat(wrongAuditThread).hasValue(0);
             assertThat(synchronousManagementAudits.get()).isPositive();
             assertThat(auditRecords.stream()
