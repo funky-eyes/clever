@@ -35,7 +35,7 @@ MCP 和 Tool 限流預設關閉，僅設定後生效。各副本使用 Bucket4j 
 
 MCP 的 `requests` 同時表示每個 `window` 補充的權杖數及桶容量；閒置後最多可一次放行該數量。這不是精確滑動視窗，也不是副本間共用的配額。
 
-選用的 MCP 資料平面稽核使用容量 4,096 筆的記憶體佇列並在背景寫入。佇列滿時會丟棄紀錄；資料庫寫入失敗的紀錄會直接丟棄，不會重試；程序崩潰也可能遺失尚未寫入的紀錄。請監控 `clever_audit_data_plane_dropped_total` 和 `clever_audit_writes_failed_total`。此機制不保證零遺失。
+選用的 MCP 資料平面稽核使用有界記憶體佇列在背景寫入；直接 A2A 稽核獨立啟用。佇列預設 10,000 筆（`CLEVER_DATA_PLANE_AUDIT_QUEUE_CAPACITY`），滿時丟棄新紀錄。寫入失敗後預設額外重試最多 3 次（`CLEVER_DATA_PLANE_AUDIT_MAX_RETRIES`），每次間隔 1 秒（`CLEVER_DATA_PLANE_AUDIT_RETRY_INTERVAL_MS`，單位毫秒），耗盡後丟棄；重試使用相同紀錄 ID。關閉時在有限時間內盡力清空，崩潰或強制終止可能遺失紀錄。請監控 `clever_audit_data_plane_dropped_total` 和 `clever_audit_writes_failed_total`；此機制不保證零遺失。
 
 直接 A2A 呼叫稽核不受 MCP 稽核開關影響，一律使用相同佇列非同步寫入。
 

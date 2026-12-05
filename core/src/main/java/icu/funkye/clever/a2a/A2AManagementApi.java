@@ -235,9 +235,14 @@ public final class A2AManagementApi {
             String permission,
             GatewayResponse response,
             boolean dataPlane) {
-        if (dataPlane && dataPlaneAudit != null)
-            ManagementAuditSupport.recordDataPlane(dataPlaneAudit, request, action, resourceType, permission, response);
-        else ManagementAuditSupport.record(audit, request, action, resourceType, permission, response);
+        if (dataPlane) {
+            if (dataPlaneAudit != null)
+                ManagementAuditSupport.recordDataPlane(
+                        dataPlaneAudit, request, action, resourceType, permission, response);
+            else
+                ManagementAuditSupport.recordLegacyDataPlane(
+                        audit, request, action, resourceType, permission, response);
+        } else ManagementAuditSupport.record(audit, request, action, resourceType, permission, response);
     }
 
     private GatewayResponse list(GatewayRequest request) throws Exception {

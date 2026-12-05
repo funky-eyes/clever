@@ -106,7 +106,7 @@ Use your own stable JWT signing secret and initial administrator password, and p
 | LLM budget webhook | `CLEVER_LLM_BUDGET_WEBHOOK_URL`, `CLEVER_LLM_BUDGET_WEBHOOK_BEARER` | Opt-in threshold delivery to an operator-controlled HTTPS endpoint, with an optional bearer credential. See [scoped budgets](llm-registry.md#caller-and-provider-spend-budgets). |
 | OIDC | `CLEVER_OIDC_ISSUER`, `CLEVER_OIDC_AUDIENCE`, `CLEVER_OIDC_JWKS_URI` | Issuer and audience must be configured together |
 | Gateway OAuth | `CLEVER_OAUTH_*`, `CLEVER_DCR_*` | Discovery, protected-resource metadata, DCR and exchange bounds; see [OAuth/security](OAUTH_SECURITY.md) |
-| Telemetry | `CLEVER_OTEL_*`, `CLEVER_DATA_PLANE_AUDIT_ENABLED` | Opt-in tracing / asynchronous best-effort data-plane audit; see [operations](OPERATIONS.md) |
+| Telemetry | `CLEVER_OTEL_*`, `CLEVER_DATA_PLANE_AUDIT_*` | Opt-in tracing / asynchronous best-effort data-plane audit and configurable queue/retries; see [operations](OPERATIONS.md) |
 | JDBC snapshots | `CLEVER_SNAPSHOT_ENABLED`, `CLEVER_SNAPSHOT_MAX_STALENESS_MS` (5000), `CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS`, `CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS` (3600000) | Configure refresh cadence, normal maximum age and outage age |
 | Plugin concurrency | `CLEVER_PLUGIN_MAX_CONCURRENT` (0) | Zero or an omitted value imposes no plugin concurrency limit; set 1–4096 to enforce a shared semaphore limit |
 | jq filter workers | `CLEVER_JQ_FILTER_WORKERS` (0) | Zero or an omitted value imposes no concurrent worker limit; set 1–32 to enforce a semaphore limit. Input/output size and timeout limits remain active. |

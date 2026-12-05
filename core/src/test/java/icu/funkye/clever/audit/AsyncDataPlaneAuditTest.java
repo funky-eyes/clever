@@ -39,7 +39,7 @@ class AsyncDataPlaneAuditTest {
         };
         var metrics = new PlatformRuntimeMetrics();
         var audit = new DataPlaneAuditService(
-                new AuditTrailService(store, null, metrics), new DataPlaneAuditSettings(true), 1);
+                new AuditTrailService(store, null, metrics), new DataPlaneAuditSettings(true, 1, 0, 1), 1);
         var request = new GatewayRequest(
                 "POST",
                 "/mcp",
@@ -80,7 +80,7 @@ class AsyncDataPlaneAuditTest {
         };
         var metrics = new PlatformRuntimeMetrics();
         var audit = new DataPlaneAuditService(
-                new AuditTrailService(store, null, metrics), new DataPlaneAuditSettings(true), 1);
+                new AuditTrailService(store, null, metrics), new DataPlaneAuditSettings(true, 1, 0, 1), 1);
         audit.success(
                 new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null),
                 null,
@@ -88,5 +88,205 @@ class AsyncDataPlaneAuditTest {
                 DataPlaneAuditService.toolsList());
         audit.close();
         assertThat(metrics.prometheus()).contains("clever_audit_writes_failed_total 1\n");
+    }
+
+    @Test
+    void retriesTransientFailureAndDiscardsAfterTheConfiguredBudget() {
+        var attempts = new java.util.concurrent.atomic.AtomicInteger();
+        var ids = new CopyOnWriteArrayList<String>();
+        var times = new CopyOnWriteArrayList<Long>();
+        AuditTrailStore store = new AuditTrailStore() {
+            public void append(AuditRecord record) throws Exception {
+                ids.add(record.id());
+                times.add(System.nanoTime());
+                attempts.incrementAndGet();
+                throw new java.sql.SQLException("database unavailable", "08006");
+            }
+
+            public Optional<AuditRecord> get(String id) {
+                return Optional.empty();
+            }
+
+            public List<AuditRecord> search(AuditQuery query) {
+                return List.of();
+            }
+        };
+        var metrics = new PlatformRuntimeMetrics();
+        var audit = new DataPlaneAuditService(
+                new AuditTrailService(store, null, metrics), new DataPlaneAuditSettings(true, 10, 3, 10));
+        audit.success(
+                new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null),
+                null,
+                "tools/list",
+                DataPlaneAuditService.toolsList());
+        audit.close();
+        assertThat(attempts).hasValue(4);
+        assertThat(ids).hasSize(4).containsOnly(ids.getFirst());
+        for (int i = 1; i < times.size(); i++)
+            assertThat(TimeUnit.NANOSECONDS.toMillis(times.get(i) - times.get(i - 1)))
+                    .isGreaterThanOrEqualTo(8);
+        assertThat(metrics.prometheus())
+                .contains("clever_audit_writes_failed_total 4\n")
+                .contains("clever_audit_data_plane_dropped_total 1\n");
+    }
+
+    @Test
+    void retriesAfterLostAcknowledgementWithoutDuplicatingCommittedAudit() {
+        var attempts = new java.util.concurrent.atomic.AtomicInteger();
+        var stored = new AtomicReference<AuditRecord>();
+        AuditTrailStore store = new AuditTrailStore() {
+            public void append(AuditRecord record) throws Exception {
+                if (attempts.incrementAndGet() == 1) {
+                    stored.set(record);
+                    throw new java.sql.SQLException("ack lost", "08006");
+                }
+                throw new java.sql.SQLException("duplicate", "23505");
+            }
+
+            public Optional<AuditRecord> get(String id) {
+                return Optional.ofNullable(stored.get());
+            }
+
+            public List<AuditRecord> search(AuditQuery query) {
+                return List.of();
+            }
+        };
+        var metrics = new PlatformRuntimeMetrics();
+        var audit = new DataPlaneAuditService(
+                new AuditTrailService(store, null, metrics), new DataPlaneAuditSettings(true, 10, 3, 10));
+        audit.success(
+                new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null),
+                null,
+                "tools/list",
+                DataPlaneAuditService.toolsList());
+        audit.close();
+        assertThat(attempts).hasValue(2);
+        assertThat(metrics.prometheus())
+                .contains("clever_audit_writes_failed_total 1\n")
+                .contains("clever_audit_writes_succeeded_total 1\n")
+                .contains("clever_audit_data_plane_dropped_total 0\n");
+    }
+
+    @Test
+    void duplicateIdWithDifferentContentsIsNeverCountedAsSuccess() {
+        var attempts = new java.util.concurrent.atomic.AtomicInteger();
+        var existing = new AtomicReference<AuditRecord>();
+        AuditTrailStore store = new AuditTrailStore() {
+            public void append(AuditRecord record) throws Exception {
+                attempts.incrementAndGet();
+                existing.set(new AuditRecord(
+                        record.id(),
+                        record.timestamp(),
+                        record.correlationId(),
+                        record.action(),
+                        record.resourceType(),
+                        record.resourceId(),
+                        "different",
+                        record.userId(),
+                        record.userEmail(),
+                        record.teamId(),
+                        record.clientIp(),
+                        record.userAgent(),
+                        record.requestPath(),
+                        record.requestMethod(),
+                        record.authMethod(),
+                        record.dataClassification(),
+                        record.requiresReview(),
+                        record.success(),
+                        record.errorMessage(),
+                        record.contextJson()));
+                throw new java.sql.SQLException("duplicate", "23505");
+            }
+
+            public Optional<AuditRecord> get(String id) {
+                return Optional.of(existing.get());
+            }
+
+            public List<AuditRecord> search(AuditQuery query) {
+                return List.of();
+            }
+        };
+        var metrics = new PlatformRuntimeMetrics();
+        var audit = new DataPlaneAuditService(
+                new AuditTrailService(store, null, metrics), new DataPlaneAuditSettings(true, 10, 1, 10));
+        audit.success(
+                new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null),
+                null,
+                "tools/list",
+                DataPlaneAuditService.toolsList());
+        audit.close();
+        assertThat(attempts).hasValue(2);
+        assertThat(metrics.prometheus())
+                .contains("clever_audit_writes_succeeded_total 0\n")
+                .contains("clever_audit_data_plane_dropped_total 1\n");
+    }
+
+    @Test
+    void legacyQueueDrainsDuringNormalJvmShutdown(@org.junit.jupiter.api.io.TempDir java.nio.file.Path directory)
+            throws Exception {
+        var result = directory.resolve("audit.txt");
+        var log = directory.resolve("child.log");
+        var process = new ProcessBuilder(
+                        java.nio.file.Path.of(System.getProperty("java.home"), "bin", "java")
+                                .toString(),
+                        "-cp",
+                        System.getProperty("java.class.path"),
+                        LegacyShutdownFixture.class.getName(),
+                        result.toString())
+                .redirectErrorStream(true)
+                .redirectOutput(log.toFile())
+                .start();
+        try {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (process.isAlive()
+                    && System.nanoTime() < deadline
+                    && (!java.nio.file.Files.exists(log)
+                            || !java.nio.file.Files.readString(log).contains("AUDIT_READY"))) Thread.sleep(25);
+            assertThat(java.nio.file.Files.readString(log)).contains("AUDIT_READY");
+            process.destroy();
+            assertThat(process.waitFor(10, TimeUnit.SECONDS)).isTrue();
+            assertThat(java.nio.file.Files.readString(result)).isEqualTo("legacy-a2a");
+        } finally {
+            if (process.isAlive()) {
+                process.destroyForcibly();
+                process.waitFor(5, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    public static final class LegacyShutdownFixture {
+        public static void main(String[] args) throws Exception {
+            var entered = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            AuditTrailStore store = new AuditTrailStore() {
+                public void append(AuditRecord record) throws Exception {
+                    entered.countDown();
+                    if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("shutdown test timeout");
+                    java.nio.file.Files.writeString(java.nio.file.Path.of(args[0]), record.resourceName());
+                }
+
+                public Optional<AuditRecord> get(String id) {
+                    return Optional.empty();
+                }
+
+                public List<AuditRecord> search(AuditQuery query) {
+                    return List.of();
+                }
+            };
+            Runtime.getRuntime().addShutdownHook(new Thread(release::countDown));
+            DataPlaneAuditService.legacyDirectA2A(
+                    new AuditTrailService(store, null),
+                    new GatewayRequest("POST", "/a2a/legacy-a2a/invoke", null, Map.of(), new byte[0], null),
+                    AuditAction.EXECUTE,
+                    "a2a_agent",
+                    null,
+                    "legacy-a2a",
+                    "a2a.invoke",
+                    200);
+            if (!entered.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("audit worker did not start");
+            System.out.println("AUDIT_READY");
+            System.out.flush();
+            Thread.sleep(TimeUnit.MINUTES.toMillis(1));
+        }
     }
 }
