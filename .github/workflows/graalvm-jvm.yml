@@ -1,4 +1,4 @@
-name: GraalVM 25 JVM and Native Static Checks
+name: Clever CI
 
 on:
   push:
@@ -59,6 +59,7 @@ jobs:
     uses: ./.github/workflows/storage-matrix.yml
 
   jvm:
+    name: GraalVM 25 JVM and Native Static Checks
     needs: [changes, spotless]
     if: needs.changes.outputs.docs_only != 'true' && inputs.suite != 'storage'
     runs-on: ubuntu-24.04
