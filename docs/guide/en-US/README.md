@@ -1,5 +1,7 @@
 # Clever deployment and usage guide
 
+For step-by-step console workflows and screenshots, see the [illustrated console guide](console.md).
+
 The experimental Gateway/Tool snapshot shadow mode is disabled by default and does not reduce MCP request database queries. See [snapshot shadow mode](../../snapshot-shadow.md) for configuration and limitations.
 
 Production MCP snapshots are separate from shadow mode. After globally disabled plugins are re-enabled, snapshot-backed requests can still observe the disabled state until refresh or expiry. The normal maximum age is five seconds, configurable with `CLEVER_SNAPSHOT_MAX_STALENESS_MS`. While the database cannot provide a fresh snapshot, production MCP can serve the last successful one for up to one hour by default, configurable with `CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS`. Revocations can remain unseen during that window. Verify database-proxy and replication lag separately.
