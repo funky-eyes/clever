@@ -157,8 +157,8 @@ generation. Resource and prompt list requests use a separate generation. Snapsho
 and A2A calls recheck the current generation before each dispatch attempt. Revocations take
 effect when the refreshed generation is observed and cannot recall an already-sent request.
 Direct Proxy, external OIDC authentication, plugin bindings, and Gateway governance can affect
-whether a request qualifies for snapshot routing. Task persistence, audit, and OAuth leases have
-their own storage requirements.
+whether a request qualifies for snapshot routing. Task persistence and OAuth leases have their own
+storage requirements; best-effort data-plane audit and LLM usage writes use separate queues.
 
 #### Database outage behavior by route
 
@@ -175,6 +175,14 @@ The outage continuation described below applies only when the caller and route a
 | gRPC management, Tool Preview, and legacy MCP gRPC Tools | These paths read the registry or saved discovery results synchronously. `POST /grpc/{id}/reflect` probes the upstream and persists a new result. | These paths depend on the database and receive no outage extension from the production snapshot. |
 | Snapshot-backed direct A2A `POST /a2a/{name}/invoke` and `POST /a2a/{name}/jsonrpc` | A single generation supplies the caller and Agent. After request preparation, the gateway reauthenticates against the current generation and compares its Agent registration before outbound HTTP. | A running instance can use its last successful generation within the configured outage window while the upstream remains reachable. A missing or expired snapshot returns HTTP 503. If the dispatch check observes a loss of access or a changed registration, it returns HTTP 409. |
 | Legacy direct and MCP A2A, and A2A management | Legacy invocation rereads the authoritative Agent before dispatch. Management continues to use the database. | These paths depend on the database. A failed registration read stops legacy invocation. |
+| MCP Apps / AppBridge sessions | Creation, lookup and lifecycle transitions use the session store, including database-backed coordination of initialization. | Session operations can fail when the database is unavailable; the audit queue does not make session state available offline. |
+| Snapshot-backed LLM inference and Realtime | Eligible requests use a verified in-memory routing and authorization generation. Usage and cost records are queued for background persistence with the price captured for the attempt. | An already running instance can serve eligible requests within the snapshot outage window while the upstream is reachable. A full usage queue or exhausted retries drops accounting records; see [LLM registry operations](llm-registry.md). |
+
+Optional MCP data-plane audit and direct A2A invocation audit also enqueue writes off the request
+path. Full queues and exhausted retries discard records; management audit keeps its existing
+database path. For OAuth, executing a storage operation on a background thread does not by itself
+mean the request can proceed without its result: some credential and lease operations still wait
+for database-backed state. See [operations](OPERATIONS.md) and [OAuth security](OAUTH_SECURITY.md).
 
 Reflection results can be replaced at the same registration version, including when a new probe
 marks the service unreachable. Any additional gRPC cache needs to track both the registration and
