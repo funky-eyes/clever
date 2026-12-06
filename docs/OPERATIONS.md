@@ -87,6 +87,32 @@ CLEVER_AUDIT_RETENTION_REQUIRED_ARCHIVE_DESTINATION=compliance-primary
 
 Use the archive destination fence for compliance: only rows with a durable acknowledgement for **that exact destination** may be deleted. Other destinations' receipts and timestamp-only watermarks cannot justify deletion. Without a required destination, retention follows the explicitly configured bounded policy; review legal/operational requirements before enabling.
 
+### Security events
+
+[Context Forge OSS](https://github.com/IBM/mcp-context-forge/blob/1c082902352c6fd6c9ad8cfbf450eb8388749c0f/mcpgateway/config.py#L2504-L2518)
+defaults security logging to off and offers failures-only, all-event, and high-severity modes.
+Clever uses an opt-in failure stream with a separate switch for successful interactive logins.
+
+Set `CLEVER_SECURITY_AUDIT_ENABLED=true` to record credential rejections from local login/session routes,
+MCP POST ingress (legacy and snapshot), AppBridge, direct A2A ingress, and the LLM HTTP handler.
+This includes OIDC credential rejections on those ingress paths. The LLM handler also records its
+authorization denials and local quota or budget rejections. Add `CLEVER_SECURITY_AUDIT_LOGIN_SUCCESS=true`
+to record successful local interactive logins. Both settings default to false. Filter the audit reader
+using `resource_type=security_event` with the existing global audit permission.
+
+Each event has a generated ID, timestamp, fixed operation, category, reason and HTTP status.
+Audit records omit identities, passwords, bearer material, claims, raw paths, headers and request or
+response bodies. Invalid, expired and revoked credentials use the same rejection reason. There is one
+event per covered outcome. Routine successful token checks, malformed requests, application or
+storage errors, upstream provider throttles, and protocol/operation denials already audited elsewhere
+are outside this stream. OIDC provisioning transitions retain their existing handling.
+
+Security events use the same asynchronous writer and bounded queue described above, independently
+of the MCP audit switch. One replica's queue can hold the configured number of pending records plus
+the write currently in flight. There is no per-user aggregation or sampling. Under sustained failure
+traffic, new events are dropped once the shared queue fills. Retries preserve the event ID and audit
+writer problems never change the request's authentication or authorization decision.
+
 ## Outbox and subscription health
 
 Monitor `clever_notification_outbox_ready`, `clever_notification_outbox_oldest_ready_age_seconds` and `clever_notification_outbox_status_last_success_unixtime_seconds` together. Old `pending` rows may simply be poison rows in backoff; **stale samples must not drive architectural changes**.

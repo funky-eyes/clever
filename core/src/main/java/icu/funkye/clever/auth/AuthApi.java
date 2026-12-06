@@ -1,5 +1,7 @@
 package icu.funkye.clever.auth;
 
+import icu.funkye.clever.audit.SecurityAuditService;
+import icu.funkye.clever.audit.SecurityAuditService.Operation;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
@@ -79,11 +81,17 @@ public final class AuthApi {
     }
 
     public void register(Router router) {
-        router.post("/auth/login", this::login);
-        router.post("/auth/logout", this::logout);
-        router.post("/auth/logout-all", this::logoutAll);
-        router.get("/auth/sessions", this::listSessions);
-        router.delete("/auth/sessions/{sessionId}", this::revokeSession);
+        register(router, SecurityAuditService.disabled());
+    }
+
+    public void register(Router router, SecurityAuditService securityAudit) {
+        router.post("/auth/login", securityAudit.authentication(Operation.LOCAL_LOGIN, this::login));
+        router.post("/auth/logout", securityAudit.authentication(Operation.LOCAL_SESSION, this::logout));
+        router.post("/auth/logout-all", securityAudit.authentication(Operation.LOCAL_SESSION, this::logoutAll));
+        router.get("/auth/sessions", securityAudit.authentication(Operation.LOCAL_SESSION, this::listSessions));
+        router.delete(
+                "/auth/sessions/{sessionId}",
+                securityAudit.authentication(Operation.LOCAL_SESSION, this::revokeSession));
     }
 
     GatewayResponse login(GatewayRequest request) {

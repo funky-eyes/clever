@@ -53,6 +53,11 @@ clever.auth.required=true
 # Delay between audit write retries in milliseconds (positive integer). Default: 1000. Environment: CLEVER_DATA_PLANE_AUDIT_RETRY_INTERVAL_MS.
 # clever.data.plane.audit.retry.interval.ms=
 
+# Enable best-effort security events. Boolean, default false. Environment: CLEVER_SECURITY_AUDIT_ENABLED.
+# clever.security.audit.enabled=
+# Include successful local login when security auditing is enabled. Boolean, default false. Environment: CLEVER_SECURITY_AUDIT_LOGIN_SUCCESS.
+# clever.security.audit.login.success=
+
 # === Database ===
 # SQL dialect: auto, h2, postgresql or mysql. Direct JVM default: auto; installed profile: postgresql unless URL supplied. Environment: CLEVER_DB_DIALECT.
 # clever.db.dialect=

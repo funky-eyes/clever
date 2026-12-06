@@ -9,6 +9,7 @@ import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.function.Supplier;
 
 /**
  * Best-effort asynchronous audit adapter for MCP and direct A2A data-plane operations.
@@ -26,7 +27,7 @@ public final class DataPlaneAuditService implements AutoCloseable {
     private final int maxRetries;
     private final int retryIntervalMillis;
 
-    private record Queued(AuditTrailService audit, AuditRecord record) {}
+    private record Queued(AuditTrailService audit, AuditRecord record, boolean enrich) {}
 
     private final java.util.concurrent.ConcurrentLinkedQueue<Queued> queue =
             new java.util.concurrent.ConcurrentLinkedQueue<>();
@@ -178,19 +179,35 @@ public final class DataPlaneAuditService implements AutoCloseable {
             boolean success,
             String errorMessage,
             ObjectNode context) {
+        enqueue(
+                destination,
+                () -> destination.prepareDataPlane(
+                        request, action, resourceType, resourceId, resourceName, success, errorMessage, context),
+                true);
+    }
+
+    void enqueueSecurity(Supplier<AuditRecord> record) {
+        enqueue(audit, record::get, false);
+    }
+
+    @FunctionalInterface
+    private interface PrepareRecord {
+        AuditRecord prepare() throws Exception;
+    }
+
+    private void enqueue(AuditTrailService destination, PrepareRecord prepare, boolean enrich) {
         if (!reserve()) {
             destination.dataPlaneDropped();
             return;
         }
         try {
-            AuditRecord record = destination.prepareDataPlane(
-                    request, action, resourceType, resourceId, resourceName, success, errorMessage, context);
+            AuditRecord record = prepare.prepare();
             if (closed.get()) {
                 pending.decrementAndGet();
                 destination.dataPlaneDropped();
                 return;
             }
-            queue.offer(new Queued(destination, record));
+            queue.offer(new Queued(destination, record, enrich));
             java.util.concurrent.locks.LockSupport.unpark(worker);
         } catch (Exception failure) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
@@ -221,7 +238,7 @@ public final class DataPlaneAuditService implements AutoCloseable {
             pending.decrementAndGet();
             AuditRecord record;
             try {
-                record = next.audit().enrichDataPlane(next.record());
+                record = next.enrich() ? next.audit().enrichDataPlane(next.record()) : next.record();
             } catch (RuntimeException failure) {
                 next.audit().dataPlaneDropped();
                 continue;

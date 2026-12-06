@@ -1,5 +1,8 @@
 package icu.funkye.clever.llm;
 
+import icu.funkye.clever.audit.SecurityAuditService;
+import icu.funkye.clever.audit.SecurityAuditService.Operation;
+import icu.funkye.clever.audit.SecurityAuditService.Outcome;
 import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.AuthenticationStoreUnavailableException;
 import icu.funkye.clever.observability.TelemetryTracer;
@@ -45,6 +48,7 @@ public final class OpenAiApi {
     private final int maxUploadBytes;
     private final LlmResponsesAffinity affinity;
     private final TelemetryTracer telemetry;
+    private final SecurityAuditService securityAudit;
 
     private enum AnthropicAction {
         GENERATE,
@@ -124,6 +128,31 @@ public final class OpenAiApi {
             LlmChatGuardrails guardrails,
             LlmJdbcChatCache sharedCache,
             ApacheRemoteMediaClient remoteMedia) {
+        this(
+                callers,
+                adapter,
+                maxRequestBytes,
+                maxUploadBytes,
+                secretCipher,
+                telemetry,
+                guardrails,
+                sharedCache,
+                remoteMedia,
+                SecurityAuditService.disabled());
+    }
+
+    public OpenAiApi(
+            LlmCallerAccess callers,
+            OpenAiChatAdapter adapter,
+            int maxRequestBytes,
+            int maxUploadBytes,
+            SecretCipher secretCipher,
+            TelemetryTracer telemetry,
+            LlmChatGuardrails guardrails,
+            LlmJdbcChatCache sharedCache,
+            ApacheRemoteMediaClient remoteMedia,
+            SecurityAuditService securityAudit) {
+        this.securityAudit = java.util.Objects.requireNonNull(securityAudit);
         this.chatCache = new LlmExactChatCache(sharedCache);
         this.remoteMedia = remoteMedia;
         this.sharedCache = sharedCache;
@@ -264,7 +293,7 @@ public final class OpenAiApi {
         };
     }
 
-    private static GatewayHandler anthropicRoute(GatewayHandler handler) {
+    private GatewayHandler anthropicRoute(GatewayHandler handler) {
         var guarded = guarded(handler);
         return request -> {
             var response = guarded.handle(request);
@@ -2014,14 +2043,16 @@ public final class OpenAiApi {
         return response.withHeaders(headers).withNoStore();
     }
 
-    private static GatewayHandler guarded(GatewayHandler handler) {
+    private GatewayHandler guarded(GatewayHandler handler) {
         return request -> {
             try {
                 return handler.handle(request);
             } catch (AuthenticationException e) {
+                securityAudit.record(Operation.LLM, Outcome.CREDENTIAL_REJECTED);
                 return error(
                         401, "authentication_error", "invalid_api_key", null, "A valid Clever API token is required.");
             } catch (LlmCallerAccess.IpRestricted e) {
+                securityAudit.record(Operation.LLM, Outcome.ACCESS_DENIED);
                 return error(
                         403,
                         "permission_error",
@@ -2029,8 +2060,10 @@ public final class OpenAiApi {
                         "model",
                         "The client IP is not allowed for this model.");
             } catch (LlmCallerAccess.Denied | LlmRegistry.Conflict e) {
+                securityAudit.record(Operation.LLM, Outcome.ACCESS_DENIED);
                 return error(403, "permission_error", "model_access_denied", "model", "Model access denied.");
             } catch (LlmSpendStore.Exceeded e) {
+                securityAudit.record(Operation.LLM, Outcome.BUDGET_EXCEEDED);
                 var response = error(429, "rate_limit_error", "budget_exceeded", null, e.getMessage());
                 return spendLimitHeaders(response, e);
             } catch (LlmSpendStore.PriceChanged e) {
@@ -2040,6 +2073,7 @@ public final class OpenAiApi {
                 return error(503, "server_error", "budget_price_unavailable", null, e.getMessage())
                         .withNoStore();
             } catch (LlmQuotaStore.Exceeded e) {
+                securityAudit.record(Operation.LLM, Outcome.QUOTA_EXCEEDED);
                 return LlmRateLimitHeaders.rejected(
                         error(429, "rate_limit_error", "quota_exceeded", null, "LLM quota exceeded."), e);
             } catch (Failure e) {

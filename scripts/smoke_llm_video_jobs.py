@@ -19,7 +19,7 @@ from openai import APIConnectionError, APIStatusError, OpenAI
 
 from smoke_llm_batch_jobs import start_provider
 from smoke_llm_files import Provider as HttpFixture
-from smoke_llm_openai_sdk import api, gateway, wait_caller_snapshots
+from smoke_llm_openai_sdk import api, gateway, policy_changed_probe, wait_caller_snapshots
 
 
 MP4 = bytes.fromhex("00000018667479706d703432000000006d70343269736f6d")
@@ -345,7 +345,21 @@ def verify(jar, engine, adapter="zhipuai", installer=None):
 
         if engine != "h2":
             restart, _, _ = replica()
-            assert sdk(restart, issued).videos.retrieve(queued.id).status == "completed"
+            wait_caller_snapshots((restart,), issued)
+            restarted = sdk(restart, issued)
+            calls = len(upstream.calls)
+            deadline = time.monotonic() + 15
+            while True:
+                try:
+                    restored = restarted.videos.retrieve(queued.id)
+                    break
+                except APIStatusError as error:
+                    # Probe the terminal record again only after a fenced read with no provider call.
+                    assert policy_changed_probe(error.status_code, error.response.json(), error.response.headers), error
+                    assert len(upstream.calls) == calls
+                    assert time.monotonic() < deadline, error
+                    time.sleep(0.1)
+            assert restored.status == "completed" and len(upstream.calls) == calls
         manage("PUT", root + "providers/" + provider["id"], {"version": provider["version"], "secret": "rotated"},
                expected=200)
         calls = len(upstream.calls)
