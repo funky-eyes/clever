@@ -1,5 +1,7 @@
 # Clever agent development instructions
 
+**Instruction synchronization:** `AGENTS.md` and `CLAUDE.md` must remain byte-for-byte identical. Update both in the same commit whenever repository agent instructions change, including generated GitNexus instructions.
+
 ## Runtime and build baseline
 
 - Develop, compile, and test only on **GraalVM JDK 25**. The CI toolchain is the **GraalVM 25.4** release line. Never add a JDK 21 compatibility matrix or lower `maven.compiler.release=25`.
@@ -88,6 +90,16 @@ cross-report candidate SHA, version, Maven/npm input digest and shaded JAR diges
    ```
 4. Run focused Maven/JUnit tests locally on GraalVM JDK 25 when available. The automatic **GraalVM 25 JVM and Native Static Checks** workflow runs the full JVM test suite once. **Storage Matrix** alone tests real PostgreSQL/MySQL contracts.
 5. **Do not run `native-image`, `mvn -Pnative package`, or `./scripts/build-native.sh` on routine development commits or on PR/main auto triggers.** Preserve this separation when editing workflows.
+
+## Mandatory test-driven development (TDD)
+
+- **MUST use Red → Green → Refactor** for every new feature, behavior change and bug fix. Before changing production behavior, add or extend a focused automated test, run it on GraalVM JDK 25 and observe it fail for the intended behavioral reason (not a compilation, environment or fixture failure). For bugs, reproduce the defect first. Then implement the minimum correct change, rerun the test to green, refactor and rerun affected tests. Do not claim TDD if the red phase was not observed.
+- **MUST add both unit and integration coverage** for changed behavior at the appropriate boundaries. Unit tests must cover normal, boundary, invalid-input and failure paths; integration tests must exercise actual component wiring, protocol serialization, persistence and externally observable effects where affected. Pure documentation or behavior-preserving changes do not require artificial tests; explain why in the PR.
+- Target at least **90% line coverage and 85% branch coverage for changed executable production code** in unit tests, using JaCoCo data and the changed executable lines/branches as the denominator. These are review requirements, not a claim that existing CI enforces these thresholds automatically. Report unavailable measurements or justified exceptions explicitly and obtain maintainer approval before merge. Never lower the existing project-wide coverage gate.
+- Test security and authorization denials, malformed input, zero-write/zero-dispatch guarantees, concurrency races, retries, timeouts, resource cleanup and compatibility whenever the change affects those contracts. Use deterministic synchronization and bounded deadlines rather than arbitrary sleeps. Assert observable outcomes and side effects, not merely successful execution.
+- Prefer focused JUnit tests and real loopback HTTP for transport/protocol behavior. For persistence changes, use the existing fast JDBC tests and real PostgreSQL/MySQL Storage Matrix for affected supported engines. Mock only external boundaries where necessary; do not mock away the behavior under test or substitute in-memory tests for required database verification.
+- Never weaken assertions, remove regression cases, add unjustified exclusions, skip failing tests, inflate coverage with trivial assertions or change production behavior solely to satisfy a test. Keep tests deterministic, isolated and maintainable.
+- PRs must record the red-phase command and expected failure, green-phase commands and actual results, affected unit/integration scenarios, changed-code coverage and any gaps or exceptions. Distinguish local verification from pending CI; never report unexecuted tests as passing. Follow the existing GraalVM 25 JVM and Storage Matrix workflow split; do not add routine Native Image builds or duplicate full suites.
 
 ## Pull request coverage gate
 
