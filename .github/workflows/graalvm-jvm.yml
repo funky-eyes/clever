@@ -23,19 +23,44 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect Changed Files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.detect.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 (Node 24)
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test documentation classifier
+        run: python3 -m unittest discover -s scripts/tests -p 'test_ci_docs_only.py'
+      - name: Detect documentation-only changes
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: python3 scripts/ci_docs_only.py
+
   spotless:
     name: Spotless Check
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     uses: ./.github/workflows/spotless-check.yml
 
   storage:
     name: Storage Matrix
-    needs: spotless
-    if: inputs.suite != 'jvm'
+    needs: [changes, spotless]
+    if: needs.changes.outputs.docs_only != 'true' && inputs.suite != 'jvm'
     uses: ./.github/workflows/storage-matrix.yml
 
   jvm:
-    needs: spotless
-    if: inputs.suite != 'storage'
+    needs: [changes, spotless]
+    if: needs.changes.outputs.docs_only != 'true' && inputs.suite != 'storage'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
