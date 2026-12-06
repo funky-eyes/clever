@@ -40,18 +40,18 @@ Clever는 Java/GraalVM 데이터 플레인과 JDBC 기반 제어 플레인을 �
 
 | Runtime | Package | Notes |
 | --- | --- | --- |
-| JVM | `clever-0.3.42-RC2-jvm.tar.gz` | 호환되는 Java 25 런타임이 필요합니다(빌드 검증에는 GraalVM JDK 25 사용). JDK는 패키지에 포함되지 않습니다. |
+| JVM | `clever-0.3.42-jvm.tar.gz` | 호환되는 Java 25 런타임이 필요합니다(빌드 검증에는 GraalVM JDK 25 사용). JDK는 패키지에 포함되지 않습니다. |
 | AOT | `clever-<version>-aot-linux-amd64.tar.gz` | Java 없이 실행되는 Linux amd64 네이티브 바이너리입니다. 호환되는 시스템 라이브러리와 별도의 Native Image 릴리스 검증이 필요합니다. |
 
 JVM 패키지에는 PostgreSQL과 개발용 H2가 포함되며, MySQL을 사용하려면 별도로 구한 Connector/J를 `libs/`에 넣어야 합니다. Native는 PostgreSQL만 지원합니다. Connector/J를 네이티브 실행 파일에 재배포할 권한이 확인되지 않았고 H2도 PostgreSQL 전용 배포 범위에 포함되지 않기 때문입니다. 이는 배포 범위의 선택이며 GraalVM의 제약이 아닙니다. 두 설치 패키지는 PostgreSQL 및 보안 기본값과 설정 파일·환경 변수 우선순위가 같으며, Native 실행 파일을 직접 실행할 때는 PostgreSQL을 명시적으로 설정해야 합니다.
 
-> RC2의 GitHub Release는 `lib/clever-core.jar`가 포함된 JVM 설치 패키지를 제공합니다. 설치 패키지에는 프로젝트의 `LICENSE`와 `NOTICE`가 포함됩니다. Native Image는 별도의 릴리스 검증을 거칩니다. [0.3.42-RC2](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2)
+> 0.3.42의 GitHub Release는 `lib/clever-core.jar`가 포함된 JVM 설치 패키지를 제공합니다. 설치 패키지에는 프로젝트의 `LICENSE`와 `NOTICE`가 포함됩니다. Native Image는 별도의 릴리스 검증을 거칩니다. [0.3.42](https://github.com/funky-eyes/clever/releases/tag/0.3.42)
 
 <a id="압축-해제-및-실행"></a>
 
 ## 다운로드 및 압축 해제
 
-릴리스 페이지에서 `clever-0.3.42-RC2-jvm.tar.gz`, `jvm-checksums.sha256`, `jvm-build-provenance.json`을 같은 디렉터리에 다운로드합니다. 검증이 끝나면 압축을 풉니다.
+릴리스 페이지에서 `clever-0.3.42-jvm.tar.gz`, `jvm-checksums.sha256`, `jvm-build-provenance.json`을 같은 디렉터리에 다운로드합니다. 검증이 끝나면 압축을 풉니다.
 
 ```bash
 sha256sum -c jvm-checksums.sha256
@@ -60,8 +60,8 @@ sha256sum -c jvm-checksums.sha256
 macOS에서는 `shasum -a 256 -c jvm-checksums.sha256`을 사용합니다. 두 파일 모두 확인되면 압축을 풉니다.
 
 ```sh
-tar -xzf clever-0.3.42-RC2-jvm.tar.gz
-cd clever-0.3.42-RC2-jvm
+tar -xzf clever-0.3.42-jvm.tar.gz
+cd clever-0.3.42-jvm
 ```
 
 ## 안전한 설정
@@ -85,7 +85,7 @@ clever.bootstrap.admin.username=admin
 clever.bootstrap.admin.password=<generated-admin-password>
 ```
 
-설치 패키지는 PostgreSQL을 기본으로 사용합니다. 배포할 때 `clever.db.url`, `clever.db.user`, `clever.db.password`, 유지할 `clever.encryption.key` 및 TLS를 설정합니다. `CLEVER_DB_URL`, `CLEVER_AUTH_REQUIRED` 등의 환경 변수는 대응하는 파일 설정보다 우선합니다. [로컬 H2 실행 예제](https://github.com/funky-eyes/clever/blob/0.3.42-RC2/README.ko-KR.md#2-로컬-인스턴스-실행)
+설치 패키지는 PostgreSQL을 기본으로 사용합니다. 배포할 때 `clever.db.url`, `clever.db.user`, `clever.db.password`, 유지할 `clever.encryption.key` 및 TLS를 설정합니다. `CLEVER_DB_URL`, `CLEVER_AUTH_REQUIRED` 등의 환경 변수는 대응하는 파일 설정보다 우선합니다. [로컬 H2 실행 예제](https://github.com/funky-eyes/clever/blob/0.3.42/README.ko-KR.md#2-로컬-인스턴스-실행)
 
 ## Clever 시작 및 준비 상태 확인
 

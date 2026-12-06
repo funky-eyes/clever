@@ -40,18 +40,18 @@ Clever 是採用 Java/GraalVM 資料平面及 JDBC 持久化控制平面的 MCP 
 
 | Runtime | Package | Notes |
 | --- | --- | --- |
-| JVM | `clever-0.3.42-RC2-jvm.tar.gz` | 需要相容的 Java 25 執行環境（建置驗證採用 GraalVM JDK 25），套件不包含 JDK。 |
+| JVM | `clever-0.3.42-jvm.tar.gz` | 需要相容的 Java 25 執行環境（建置驗證採用 GraalVM JDK 25），套件不包含 JDK。 |
 | AOT | `clever-<version>-aot-linux-amd64.tar.gz` | 以 Linux amd64 原生執行檔運作，不需要 Java，但仍須具備相容的系統函式庫，並通過獨立的 Native Image 發行驗證。 |
 
 JVM 套件包含 PostgreSQL 與供開發使用的 H2；使用 MySQL 時，需自行取得 Connector/J 並放入 `libs/`。Native 僅支援 PostgreSQL：未將 Connector/J 隨原生程式散布，因其獨立的再散布授權尚未確認；H2 也不在此 PostgreSQL-only 發行範圍內。這是發行選擇，並非 GraalVM 不支援。兩種安裝套件的 PostgreSQL、安全預設值及設定檔與環境變數優先順序一致；直接執行 Native 時需明確設定 PostgreSQL。
 
-> RC2 的 GitHub Release 提供 JVM 安裝套件，內含 `lib/clever-core.jar`。安裝套件隨附專案的 `LICENSE` 與 `NOTICE`。Native Image 採獨立發行驗證。 [0.3.42-RC2](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2)
+> 0.3.42 的 GitHub Release 提供 JVM 安裝套件，內含 `lib/clever-core.jar`。安裝套件隨附專案的 `LICENSE` 與 `NOTICE`。Native Image 採獨立發行驗證。 [0.3.42](https://github.com/funky-eyes/clever/releases/tag/0.3.42)
 
 <a id="解壓縮與啟動"></a>
 
 ## 下載與解壓縮
 
-從發行頁將 `clever-0.3.42-RC2-jvm.tar.gz`、`jvm-checksums.sha256` 與 `jvm-build-provenance.json` 下載至同一目錄，先驗證再解壓縮。
+從發行頁將 `clever-0.3.42-jvm.tar.gz`、`jvm-checksums.sha256` 與 `jvm-build-provenance.json` 下載至同一目錄，先驗證再解壓縮。
 
 ```bash
 sha256sum -c jvm-checksums.sha256
@@ -60,8 +60,8 @@ sha256sum -c jvm-checksums.sha256
 在 macOS 上使用 `shasum -a 256 -c jvm-checksums.sha256`。兩個檔案均驗證通過後再解壓縮。
 
 ```sh
-tar -xzf clever-0.3.42-RC2-jvm.tar.gz
-cd clever-0.3.42-RC2-jvm
+tar -xzf clever-0.3.42-jvm.tar.gz
+cd clever-0.3.42-jvm
 ```
 
 ## 安全設定
@@ -85,7 +85,7 @@ clever.bootstrap.admin.username=admin
 clever.bootstrap.admin.password=<generated-admin-password>
 ```
 
-安裝套件預設使用 PostgreSQL。正式部署時設定 `clever.db.url`、`clever.db.user`、`clever.db.password`、固定的 `clever.encryption.key` 及 TLS。`CLEVER_DB_URL`、`CLEVER_AUTH_REQUIRED` 等環境變數優先於對應的檔案設定。[可執行的本機 H2 範例](https://github.com/funky-eyes/clever/blob/0.3.42-RC2/README.md#configure-and-run-locally)
+安裝套件預設使用 PostgreSQL。正式部署時設定 `clever.db.url`、`clever.db.user`、`clever.db.password`、固定的 `clever.encryption.key` 及 TLS。`CLEVER_DB_URL`、`CLEVER_AUTH_REQUIRED` 等環境變數優先於對應的檔案設定。[可執行的本機 H2 範例](https://github.com/funky-eyes/clever/blob/0.3.42/README.md#configure-and-run-locally)
 
 ## 啟動並檢查就緒狀態
 

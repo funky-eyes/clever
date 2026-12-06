@@ -399,6 +399,7 @@ class FrontendAntDesignContractTest(unittest.TestCase):
         self.assertIn("--with-distribution --artifacts release-artifacts", workflow)
         self.assertIn("      - '0.3.42-RC2'", workflow)
         self.assertIn('"$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" == \'0.3.42-RC2\'', workflow)
+        self.assertIn('"$EXPECTED_VERSION" == \'0.3.42\'', workflow)
         self.assertIn("platform=portable", workflow)
         self.assertIn("platform=linux-amd64", workflow)
         download_check = workflow.split(

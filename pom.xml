@@ -32,7 +32,7 @@
   </modules>
 
   <properties>
-    <revision>0.3.42-RC2</revision>
+    <revision>0.3.42</revision>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <maven.compiler.release>25</maven.compiler.release>
     <maven.compiler.parameters>true</maven.compiler.parameters>

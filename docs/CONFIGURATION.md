@@ -14,7 +14,7 @@ JSON is formatted as well.
 ```bash
 mvn clean test
 mvn clean package
-java -jar core/target/clever-core-0.3.42-RC2.jar
+java -jar core/target/clever-core-0.3.42.jar
 ```
 
 The Maven build runs the pinned npm toolchain and packages the generated React console at `/console/`.

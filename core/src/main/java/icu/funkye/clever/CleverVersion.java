@@ -5,7 +5,7 @@ package icu.funkye.clever;
  * Keep in sync with the Maven reactor version; enforced by the release contract test.
  */
 public final class CleverVersion {
-    public static final String VERSION = "0.3.42-RC2";
+    public static final String VERSION = "0.3.42";
 
     private CleverVersion() {}
 }

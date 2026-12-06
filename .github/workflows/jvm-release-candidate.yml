@@ -208,7 +208,7 @@ jobs:
           set -euo pipefail
           tree=$(git rev-parse HEAD^{tree})
           platform=linux-amd64
-          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" == '0.3.42-RC2' ]]; then
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" == '0.3.42-RC2' ]] || [[ "$EXPECTED_VERSION" == '0.3.42' ]]; then
             platform=portable
           fi
           archive=$(python3 -c \

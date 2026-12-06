@@ -6,7 +6,7 @@ Clever 是基于 Java 25 和 Netty 的 MCP、Agent 与大模型网关，提供�
 
 [能力总览](#能力总览) · [快速开始](#快速开始) · [运行参数](#运行参数) · [文档](#文档)
 
-**发布状态**　`0.3.42-RC2` 是提供 POSIX 启动脚本的 Java 25 JVM 预发行版本。[GitHub Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2) · [RC2 发布说明](docs/releases/0.3.42-RC2.md) · [发布与验证](docs/README.zh-CN.md#发布与验证)
+**发布状态**　`0.3.42` 是提供 POSIX 启动脚本的 Java 25 JVM 发行版本。[GitHub Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42) · [0.3.42 发布说明](docs/releases/0.3.42.md) · [发布与验证](docs/README.zh-CN.md#发布与验证)
 
 ## 能力总览
 
@@ -24,7 +24,7 @@ Clever 是基于 Java 25 和 Netty 的 MCP、Agent 与大模型网关，提供�
 
 ### 1. 下载、校验并解压 JVM 安装包
 
-从 [RC2 Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2) 下载 `clever-0.3.42-RC2-jvm.tar.gz`、`jvm-checksums.sha256` 和 `jvm-build-provenance.json`，并放在同一目录。安装包内含 `lib/clever-core.jar`。从源码开发构建请参见[发行包指南](distribution/README.md)。
+从 [0.3.42 Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42) 下载 `clever-0.3.42-jvm.tar.gz`、`jvm-checksums.sha256` 和 `jvm-build-provenance.json`，并放在同一目录。安装包内含 `lib/clever-core.jar`。从源码开发构建请参见[发行包指南](distribution/README.md)。
 
 ```bash
 sha256sum -c jvm-checksums.sha256
@@ -33,8 +33,8 @@ sha256sum -c jvm-checksums.sha256
 在 macOS 上使用 `shasum -a 256 -c jvm-checksums.sha256`。两个文件均校验通过后再解包。
 
 ```sh
-tar -xzf clever-0.3.42-RC2-jvm.tar.gz
-cd clever-0.3.42-RC2-jvm
+tar -xzf clever-0.3.42-jvm.tar.gz
+cd clever-0.3.42-jvm
 ```
 
 <a id="配置并在本机运行"></a>
@@ -70,7 +70,7 @@ EOF
 
 ### 3. 启动 Clever 并检查健康状态
 
-保存 `conf/clever.properties` 后，在解压得到的安装目录 `clever-0.3.42-RC2-jvm/` 下运行以下命令。
+保存 `conf/clever.properties` 后，在解压得到的安装目录 `clever-0.3.42-jvm/` 下运行以下命令。
 
 ```sh
 ./bin/clever run

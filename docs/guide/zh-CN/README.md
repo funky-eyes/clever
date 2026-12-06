@@ -40,18 +40,18 @@ Clever 是使用 Java/GraalVM 数据平面、JDBC 持久化控制面的 MCP 网�
 
 | Runtime | Package | Notes |
 | --- | --- | --- |
-| JVM | `clever-0.3.42-RC2-jvm.tar.gz` | 需要兼容的 Java 25 运行时（构建验证采用 GraalVM JDK 25）；安装包不捆绑 JDK。 |
+| JVM | `clever-0.3.42-jvm.tar.gz` | 需要兼容的 Java 25 运行时（构建验证采用 GraalVM JDK 25）；安装包不捆绑 JDK。 |
 | AOT | `clever-<version>-aot-linux-amd64.tar.gz` | 以 Linux amd64 原生可执行文件运行，无需 Java，但仍要求兼容的系统库并完成独立 Native Image 发行验收。 |
 
 JVM 包内置 PostgreSQL 和供开发使用的 H2；使用 MySQL 时，需自行取得 Connector/J 并放入 `libs/`。Native 仅支持 PostgreSQL：未将 Connector/J 随原生程序分发，是因为其独立的再分发授权尚未确认；H2 则不在此 PostgreSQL-only 发行范围内。这是发行选择，并非 GraalVM 不支持。两种安装包的 PostgreSQL、安全默认值以及配置文件和环境变量优先级一致；直接运行 Native 可执行文件时需显式配置 PostgreSQL。
 
-> RC2 的 GitHub Release 提供 JVM 安装包，包内包含 `lib/clever-core.jar`。安装包随附项目的 `LICENSE` 和 `NOTICE`。Native Image 有独立发布门槛。 [0.3.42-RC2](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2)
+> 0.3.42 的 GitHub Release 提供 JVM 安装包，包内包含 `lib/clever-core.jar`。安装包随附项目的 `LICENSE` 和 `NOTICE`。Native Image 有独立发布门槛。 [0.3.42](https://github.com/funky-eyes/clever/releases/tag/0.3.42)
 
 <a id="解压与启动"></a>
 
 ## 下载与解压
 
-从发布页将 `clever-0.3.42-RC2-jvm.tar.gz`、`jvm-checksums.sha256` 和 `jvm-build-provenance.json` 下载到同一目录，校验后解压。
+从发布页将 `clever-0.3.42-jvm.tar.gz`、`jvm-checksums.sha256` 和 `jvm-build-provenance.json` 下载到同一目录，校验后解压。
 
 ```bash
 sha256sum -c jvm-checksums.sha256
@@ -60,8 +60,8 @@ sha256sum -c jvm-checksums.sha256
 在 macOS 上使用 `shasum -a 256 -c jvm-checksums.sha256`。两个文件均校验通过后再解包。
 
 ```sh
-tar -xzf clever-0.3.42-RC2-jvm.tar.gz
-cd clever-0.3.42-RC2-jvm
+tar -xzf clever-0.3.42-jvm.tar.gz
+cd clever-0.3.42-jvm
 ```
 
 ## 安全配置
@@ -85,7 +85,7 @@ clever.bootstrap.admin.username=admin
 clever.bootstrap.admin.password=<generated-admin-password>
 ```
 
-安装包默认使用 PostgreSQL。正式部署时配置 `clever.db.url`、`clever.db.user`、`clever.db.password`、稳定的 `clever.encryption.key` 和 TLS。`CLEVER_DB_URL`、`CLEVER_AUTH_REQUIRED` 等环境变量优先于对应的文件设置。[可运行的本机 H2 示例](https://github.com/funky-eyes/clever/blob/0.3.42-RC2/README.zh-CN.md#配置并在本机运行)
+安装包默认使用 PostgreSQL。正式部署时配置 `clever.db.url`、`clever.db.user`、`clever.db.password`、稳定的 `clever.encryption.key` 和 TLS。`CLEVER_DB_URL`、`CLEVER_AUTH_REQUIRED` 等环境变量优先于对应的文件设置。[可运行的本机 H2 示例](https://github.com/funky-eyes/clever/blob/0.3.42/README.zh-CN.md#配置并在本机运行)
 
 ## 启动并检查就绪状态
 

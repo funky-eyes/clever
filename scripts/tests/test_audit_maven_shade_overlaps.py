@@ -388,7 +388,11 @@ class MavenShadeOverlapAuditTest(unittest.TestCase):
                 self.assertLess(text.index("name: Fingerprint packaged JVM binary resources"),
                                 text.index("name: Record shaded dependency resource overlaps"))
                 self.assertLess(text.index("name: Record shaded dependency resource overlaps"),
-                                text.index("name: Preserve separate SHA-bound third-party audit Draft"))
+                                text.index("name: Verify third-party audit evidence before upload"))
+                self.assertLess(text.index("name: Verify third-party audit evidence before upload"),
+                                text.index("name: Upload verified third-party audit artifact"))
+                self.assertLess(text.index("name: Upload verified third-party audit artifact"),
+                                text.index("name: Verify downloaded third-party audit evidence"))
 
 
 if __name__ == "__main__":

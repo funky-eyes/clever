@@ -40,18 +40,18 @@ Clever は Java/GraalVM のデータプレーンと JDBC 永続化コントロ�
 
 | Runtime | Package | Notes |
 | --- | --- | --- |
-| JVM | `clever-0.3.42-RC2-jvm.tar.gz` | 互換性のある Java 25 ランタイムが必要です（ビルド検証には GraalVM JDK 25 を使用）。JDK は同梱されません。 |
+| JVM | `clever-0.3.42-jvm.tar.gz` | 互換性のある Java 25 ランタイムが必要です（ビルド検証には GraalVM JDK 25 を使用）。JDK は同梱されません。 |
 | AOT | `clever-<version>-aot-linux-amd64.tar.gz` | Java を必要としない Linux amd64 向けネイティブ実行ファイルです。互換性のあるシステムライブラリと、独立した Native Image リリース検証が必要です。 |
 
 JVM パッケージには PostgreSQL と開発用 H2 が含まれ、MySQL には別途入手した Connector/J を `libs/` に配置します。Native は PostgreSQL のみをサポートします。Connector/J のネイティブ実行ファイルへの再配布権が未確認であり、H2 も PostgreSQL 限定の配布対象外だからです。これは配布方針であり、GraalVM の制限ではありません。両インストーラーの PostgreSQL・セキュリティ既定値と設定ファイル／環境変数の優先順位は同じです。Native 実行ファイルを直接起動する場合は PostgreSQL を明示的に設定してください。
 
-> RC2 の GitHub Release は `lib/clever-core.jar` を含む JVM パッケージを提供します。パッケージにはプロジェクトの `LICENSE` と `NOTICE` が含まれます。Native Image には独立したリリース検証があります。 [0.3.42-RC2](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2)
+> 0.3.42 の GitHub Release は `lib/clever-core.jar` を含む JVM パッケージを提供します。パッケージにはプロジェクトの `LICENSE` と `NOTICE` が含まれます。Native Image には独立したリリース検証があります。 [0.3.42](https://github.com/funky-eyes/clever/releases/tag/0.3.42)
 
 <a id="展開と起動"></a>
 
 ## ダウンロードと展開
 
-リリースページから `clever-0.3.42-RC2-jvm.tar.gz`、`jvm-checksums.sha256`、`jvm-build-provenance.json` を同じディレクトリにダウンロードし、検証してから展開します。
+リリースページから `clever-0.3.42-jvm.tar.gz`、`jvm-checksums.sha256`、`jvm-build-provenance.json` を同じディレクトリにダウンロードし、検証してから展開します。
 
 ```bash
 sha256sum -c jvm-checksums.sha256
@@ -60,8 +60,8 @@ sha256sum -c jvm-checksums.sha256
 macOS では `shasum -a 256 -c jvm-checksums.sha256` を使います。両方の検証に成功したら展開します。
 
 ```sh
-tar -xzf clever-0.3.42-RC2-jvm.tar.gz
-cd clever-0.3.42-RC2-jvm
+tar -xzf clever-0.3.42-jvm.tar.gz
+cd clever-0.3.42-jvm
 ```
 
 ## 安全な設定
@@ -85,7 +85,7 @@ clever.bootstrap.admin.username=admin
 clever.bootstrap.admin.password=<generated-admin-password>
 ```
 
-インストーラーの既定データベースは PostgreSQL です。デプロイでは `clever.db.url`、`clever.db.user`、`clever.db.password`、継続して使う `clever.encryption.key`、TLS を設定します。`CLEVER_DB_URL` や `CLEVER_AUTH_REQUIRED` などの環境変数が対応するファイル設定より優先されます。[ローカル H2 の実行例](https://github.com/funky-eyes/clever/blob/0.3.42-RC2/README.ja-JP.md#2-ローカルインスタンスの起動)
+インストーラーの既定データベースは PostgreSQL です。デプロイでは `clever.db.url`、`clever.db.user`、`clever.db.password`、継続して使う `clever.encryption.key`、TLS を設定します。`CLEVER_DB_URL` や `CLEVER_AUTH_REQUIRED` などの環境変数が対応するファイル設定より優先されます。[ローカル H2 の実行例](https://github.com/funky-eyes/clever/blob/0.3.42/README.ja-JP.md#2-ローカルインスタンスの起動)
 
 ## Clever の起動と準備状態の確認
 

@@ -19,7 +19,7 @@ From the repository root, with JDK 25 and Maven installed:
 
 ```sh
 mvn -pl examples/mcp-benchmark-server -am verify
-java -jar examples/mcp-benchmark-server/target/mcp-benchmark-server-0.3.42-RC2.jar
+java -jar examples/mcp-benchmark-server/target/mcp-benchmark-server-0.3.42.jar
 ```
 
 The default listener is `127.0.0.1:18081`; the MCP endpoint is `/mcp`. For containers, build the JAR first, then build and push an image reachable by the test cluster:

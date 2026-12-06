@@ -6,7 +6,7 @@ Clever는 Java 25와 Netty를 기반으로 하는 AI 게이트웨이입니다. M
 
 [주요 기능](#capabilities) · [빠른 시작](#quick-start) · [런타임 설정](#runtime-settings) · [문서](#문서) · [벤치마크](#mcp-ha-soak-2026-11-29)
 
-`0.3.42-RC2`는 POSIX 실행 스크립트를 포함하는 Java 25용 JVM 프리릴리스입니다. [GitHub Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2) · [RC2 릴리스 노트](docs/releases/0.3.42-RC2.md) · [릴리스와 검증](docs/README.ko-KR.md#릴리스-및-검증)
+`0.3.42`는 POSIX 실행 스크립트를 포함하는 Java 25용 JVM 릴리스입니다. [GitHub Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42) · [0.3.42 릴리스 노트](docs/releases/0.3.42.md) · [릴리스와 검증](docs/README.ko-KR.md#릴리스-및-검증)
 
 <a id="capabilities"></a>
 
@@ -29,7 +29,7 @@ Clever는 Java 25와 Netty를 기반으로 하는 AI 게이트웨이입니다. M
 
 ### 1. JVM 설치 패키지 다운로드, 검증 및 압축 해제
 
-[RC2 Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2)에서 `clever-0.3.42-RC2-jvm.tar.gz`, `jvm-checksums.sha256`, `jvm-build-provenance.json`을 같은 디렉터리에 다운로드합니다. 패키지에 `lib/clever-core.jar`가 들어 있습니다. 소스 빌드는 [배포 가이드](distribution/README.md)를 참고하세요.
+[0.3.42 Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42)에서 `clever-0.3.42-jvm.tar.gz`, `jvm-checksums.sha256`, `jvm-build-provenance.json`을 같은 디렉터리에 다운로드합니다. 패키지에 `lib/clever-core.jar`가 들어 있습니다. 소스 빌드는 [배포 가이드](distribution/README.md)를 참고하세요.
 
 ```bash
 sha256sum -c jvm-checksums.sha256
@@ -38,8 +38,8 @@ sha256sum -c jvm-checksums.sha256
 macOS에서는 `shasum -a 256 -c jvm-checksums.sha256`을 사용합니다. 두 파일 모두 확인되면 압축을 풉니다.
 
 ```sh
-tar -xzf clever-0.3.42-RC2-jvm.tar.gz
-cd clever-0.3.42-RC2-jvm
+tar -xzf clever-0.3.42-jvm.tar.gz
+cd clever-0.3.42-jvm
 ```
 
 <a id="2-로컬-인스턴스-실행"></a>
@@ -75,7 +75,7 @@ EOF
 
 ### 3. Clever 시작 및 상태 확인
 
-`conf/clever.properties`를 저장한 후 압축을 푼 설치 디렉터리(`clever-0.3.42-RC2-jvm/`)에서 다음 명령을 실행합니다.
+`conf/clever.properties`를 저장한 후 압축을 푼 설치 디렉터리(`clever-0.3.42-jvm/`)에서 다음 명령을 실행합니다.
 
 ```sh
 ./bin/clever run

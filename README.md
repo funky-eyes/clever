@@ -6,7 +6,7 @@ Clever is a Java 25 / Netty gateway for MCP tools, agents and model providers. I
 
 [Capabilities](#capabilities) · [Quick start](#quick-start) · [Runtime settings](#runtime-settings) · [Documentation](#documentation)
 
-**Release status.** The `0.3.42-RC2` JVM prerelease requires Java 25 and includes a POSIX launcher. [GitHub Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2) · [RC2 release notes](docs/releases/0.3.42-RC2.md) · [Release runbooks](docs/README.md#release-and-validation)
+**Release status.** The `0.3.42` JVM release requires Java 25 and includes a POSIX launcher. [GitHub Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42) · [0.3.42 release notes](docs/releases/0.3.42.md) · [Release runbooks](docs/README.md#release-and-validation)
 
 ## Capabilities
 
@@ -24,7 +24,7 @@ Use a compatible POSIX host and a Java 25 runtime. RC2 was built and tested on t
 
 ### 1. Download, verify, and extract the JVM installer
 
-Download `clever-0.3.42-RC2-jvm.tar.gz`, `jvm-checksums.sha256` and `jvm-build-provenance.json` together from the [RC2 Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2). The installer includes `lib/clever-core.jar`. The [distribution guide](distribution/README.md#build-an-installation-archive-with-maven) covers development builds from source.
+Download `clever-0.3.42-jvm.tar.gz`, `jvm-checksums.sha256` and `jvm-build-provenance.json` together from the [0.3.42 Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42). The installer includes `lib/clever-core.jar`. The [distribution guide](distribution/README.md#build-an-installation-archive-with-maven) covers development builds from source.
 
 ```bash
 sha256sum -c jvm-checksums.sha256
@@ -33,8 +33,8 @@ sha256sum -c jvm-checksums.sha256
 On macOS, use `shasum -a 256 -c jvm-checksums.sha256`. After both digests verify, unpack the installer.
 
 ```sh
-tar -xzf clever-0.3.42-RC2-jvm.tar.gz
-cd clever-0.3.42-RC2-jvm
+tar -xzf clever-0.3.42-jvm.tar.gz
+cd clever-0.3.42-jvm
 ```
 
 <a id="configure-and-run-locally"></a>
@@ -70,7 +70,7 @@ EOF
 
 ### 3. Start Clever and check health
 
-After saving `conf/clever.properties`, run this command from the extracted installer directory (`clever-0.3.42-RC2-jvm/`).
+After saving `conf/clever.properties`, run this command from the extracted installer directory (`clever-0.3.42-jvm/`).
 
 ```sh
 ./bin/clever run
