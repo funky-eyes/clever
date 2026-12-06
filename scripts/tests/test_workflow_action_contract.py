@@ -145,7 +145,7 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
             with self.subTest(workflow=path.name):
                 content = path.read_text()
                 checkouts = content.split(f"uses: actions/checkout@{CHECKOUT}")[1:]
-                expected = 2 if path.name in ("jvm-release-candidate.yml", "release-candidate.yml") else 1
+                expected = 2 if path.name in ("graalvm-jvm.yml", "jvm-release-candidate.yml", "release-candidate.yml") else 1
                 self.assertEqual(expected, len(checkouts))
                 for checkout in checkouts:
                     options = checkout.split("\n      - name:", 1)[0]
@@ -164,11 +164,31 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
                 source = (WORKFLOWS / name).read_text()
                 job_list = re.split(r"^  ([\w-]+):\n", source.split("\njobs:\n", 1)[1], flags=re.M)
                 jobs = dict(zip(job_list[1::2], job_list[2::2]))
-                self.assertEqual({"spotless", *gated_jobs}, jobs.keys())
+                routine = name == "graalvm-jvm.yml"
+                expected_jobs = {"spotless", *gated_jobs}
+                if routine:
+                    expected_jobs.add("changes")
+                self.assertEqual(expected_jobs, jobs.keys())
                 self.assertIn("    uses: ./.github/workflows/spotless-check.yml\n", jobs["spotless"])
-                self.assertNotRegex(jobs["spotless"], r"(?m)^    (if|continue-on-error):")
+                if routine:
+                    self.assertIn("    needs: changes\n", jobs["spotless"])
+                    self.assertIn("    if: needs.changes.outputs.docs_only != 'true'\n", jobs["spotless"])
+                    self.assertIn("docs_only: ${{ steps.detect.outputs.docs_only }}", jobs["changes"])
+                    self.assertIn("fetch-depth: 0", jobs["changes"])
+                    self.assertIn("run: python3 scripts/ci_docs_only.py", jobs["changes"])
+                    self.assertIn("test_ci_docs_only.py", jobs["changes"])
+                    self.assertNotRegex(jobs["changes"], r"(?m)^    (if|continue-on-error):")
+                    self.assertNotRegex(jobs["spotless"], r"(?m)^    continue-on-error:")
+                else:
+                    self.assertNotRegex(jobs["spotless"], r"(?m)^    (if|continue-on-error):")
                 for job in gated_jobs:
-                    self.assertIn("    needs: spotless\n", jobs[job])
+                    if routine:
+                        self.assertIn("    needs: [changes, spotless]\n", jobs[job])
+                        excluded = "storage" if job == "jvm" else "jvm"
+                        self.assertIn("    if: needs.changes.outputs.docs_only != 'true'"
+                                      f" && inputs.suite != '{excluded}'\n", jobs[job])
+                    else:
+                        self.assertIn("    needs: spotless\n", jobs[job])
                     self.assertNotRegex(jobs[job], r"(?m)^    if:.*\b(always|cancelled|failure)\(")
                 if name.endswith("release-candidate.yml"):
                     ref = "ref: ${{ inputs.expected_sha || github.sha }}\n"
