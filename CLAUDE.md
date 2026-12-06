@@ -103,7 +103,9 @@ cross-report candidate SHA, version, Maven/npm input digest and shaded JAR diges
 
 ## Pull request coverage gate
 
-- Merge a PR only when `codecov/project` passes and the PR's overall JVM unit-test coverage meets or exceeds the current target branch's coverage, as measured by the same JaCoCo suite and scope. Verify that the comparison uses the current PR head and the latest coverage report for the target branch head. Missing, pending, failed, or stale coverage results block merging until a valid comparison confirms no decrease.
+- Documentation-only changes classified by the `Detect Changed Files` job may skip Spotless, JVM and Storage Matrix and are exempt from fresh coverage evidence. Only the explicit documentation allowlist qualifies; mixed changes, unknown diffs and manual dispatch retain normal checks. For code changes, compare against the latest valid target-branch coverage report; an intervening verified documentation-only commit does not invalidate an otherwise equivalent coverage baseline. Do not waive required GitHub checks manually.
+
+- For PRs that are not documentation-only, merge only when `codecov/project` passes and the PR's overall JVM unit-test coverage meets or exceeds the current target branch's coverage, as measured by the same JaCoCo suite and scope. Verify that the comparison uses the current PR head and the latest valid coverage report for the target branch as described above. Missing, pending, failed, or stale coverage results block merging until a valid comparison confirms no decrease.
 
 ## GA-only binary evidence
 
