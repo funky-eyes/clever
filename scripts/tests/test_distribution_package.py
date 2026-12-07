@@ -272,7 +272,7 @@ class DualDistributionTest(unittest.TestCase):
         res = subprocess.run([str(launcher), "run", "hello"],
                              env=env, capture_output=True, text=True, timeout=10)
         self.assertEqual(0, res.returncode, res.stderr)
-        self.assertEqual([str(base), "-XX:+UseG1GC", "-Xms2048m", "-Xmx2048m", "-Xss512k",
+        self.assertEqual([str(base), "-XX:+UseG1GC", "-XX:+UseCompactObjectHeaders", "-Xms2048m", "-Xmx2048m", "-Xss512k",
                           "-jar", str(base / "lib/clever-core.jar"), "hello"],
                          res.stdout.splitlines())
         (base / "meta/runtime").write_text("aot\n")
@@ -366,7 +366,7 @@ class DualDistributionTest(unittest.TestCase):
                                 capture_output=True, text=True, timeout=8)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(),
-                         ["-XX:+UseG1GC", "-Xms2048m", "-Xmx2048m", "-Xss512k",
+                         ["-XX:+UseG1GC", "-XX:+UseCompactObjectHeaders", "-Xms2048m", "-Xmx2048m", "-Xss512k",
                           "-cp", str(base / "lib/clever-core.jar") + ":" + str(driver),
                           "icu.funkye.clever.CleverApplication", "hello"])
         for invalid in ("not-absolute.jar", str(self.root / "missing.jar")):
@@ -411,7 +411,7 @@ class DualDistributionTest(unittest.TestCase):
         # PostgreSQL with no external JAR keeps the regular executable JAR.
         empty = run()
         self.assertEqual(empty.returncode, 0, empty.stderr)
-        jvm_options = ["-XX:+UseG1GC", "-Xms2048m", "-Xmx2048m", "-Xss512k"]
+        jvm_options = ["-XX:+UseG1GC", "-XX:+UseCompactObjectHeaders", "-Xms2048m", "-Xmx2048m", "-Xss512k"]
         self.assertEqual(empty.stdout.splitlines(),
                          jvm_options + ["-jar", str(base / "lib/clever-core.jar")])
         driver = base / "libs/mysql-connector-j-9.7.0.jar"
@@ -746,7 +746,7 @@ class DualDistributionTest(unittest.TestCase):
                                           capture_output=True, text=True, timeout=8)
                 self.assertEqual(launched.returncode, 0, launched.stderr)
                 expected = [exclusion] if affected else []
-                self.assertEqual(launched.stdout.splitlines()[5:],
+                self.assertEqual(launched.stdout.splitlines()[6:],
                                  [*expected, "-jar", str(base / "lib/clever-core.jar"), "app argument"])
 
         # AOT must have no Java dependency at all, even with invalid CLEVER_JAVA.
