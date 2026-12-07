@@ -161,6 +161,11 @@ load_environment() {
     JVM_XMS=${CLEVER_JVM_XMS:-2048m}
     JVM_XMX=${CLEVER_JVM_XMX:-2048m}
     JVM_XSS=${CLEVER_JVM_XSS:-512k}
+    case "${CLEVER_JVM_COMPACT_OBJECT_HEADERS:-true}" in
+      true) JVM_HEADER_FLAG=-XX:+UseCompactObjectHeaders ;;
+      false) JVM_HEADER_FLAG=-XX:-UseCompactObjectHeaders ;;
+      *) echo "CLEVER_JVM_COMPACT_OBJECT_HEADERS must be true or false" >&2; exit 2 ;;
+    esac
     case "$JVM_GC" in
       G1) JVM_GC_FLAG=-XX:+UseG1GC ;;
       Parallel) JVM_GC_FLAG=-XX:+UseParallelGC ;;
@@ -320,7 +325,7 @@ run_foreground() {
     if [ -n "$JVM_AES_KEY_SCHEDULE_OPTION" ]; then
       set -- "$JVM_AES_KEY_SCHEDULE_OPTION" "$@"
     fi
-    exec "$JAVA_CMD" "$JVM_GC_FLAG" "-Xms$JVM_XMS" "-Xmx$JVM_XMX" "-Xss$JVM_XSS" "$@"
+    exec "$JAVA_CMD" "$JVM_GC_FLAG" "$JVM_HEADER_FLAG" "-Xms$JVM_XMS" "-Xmx$JVM_XMX" "-Xss$JVM_XSS" "$@"
   else
     set -- "-XX:StackSize=$AOT_STACK_SIZE" "$@"
     if [ -n "$AOT_XMS" ]; then set -- "-Xms$AOT_XMS" "$@"; fi
@@ -369,7 +374,7 @@ start_background() {
     fi
     (
       cd "$ROOT"
-      nohup "$JAVA_CMD" "$JVM_GC_FLAG" "-Xms$JVM_XMS" "-Xmx$JVM_XMX" "-Xss$JVM_XSS" "$@" \
+      nohup "$JAVA_CMD" "$JVM_GC_FLAG" "$JVM_HEADER_FLAG" "-Xms$JVM_XMS" "-Xmx$JVM_XMX" "-Xss$JVM_XSS" "$@" \
         > /dev/null 2>> "$LOG_DIR/clever.log" < /dev/null &
       echo "$!" > "$RUN_DIR/clever.pid.pending"
     )
