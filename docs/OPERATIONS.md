@@ -73,6 +73,7 @@ separately configured durable audit trail.
 
 ## Durable audit
 
+- For the audited event boundaries, selected Context Forge comparison, and loss accounting, see [audit coverage](AUDIT_COVERAGE.md).
 - `GET /audit` and `GET /audit/{id}` require global `audit.read`; `GET /audit/export` uses global `audit.export`. Archive acknowledgement uses global `audit.archive.ack`. Team-narrowed permissions do not implicitly become global.
 - Control-plane mutation audit retains its existing JDBC path. MCP data-plane audit is optional (`CLEVER_DATA_PLANE_AUDIT_ENABLED=true`, default off); direct A2A invocation audit remains enabled independently of that switch. Production MCP and direct A2A share a bounded in-memory queue; legacy A2A constructors share one separate process-wide queue with a JVM shutdown hook. Each queue defaults to 10,000 entries (`CLEVER_DATA_PLANE_AUDIT_QUEUE_CAPACITY`). Full queues drop new events. Failed writes retry up to 3 times (`CLEVER_DATA_PLANE_AUDIT_MAX_RETRIES`), with a 1,000 ms interval (`CLEVER_DATA_PLANE_AUDIT_RETRY_INTERVAL_MS`), then are discarded. Shutdown attempts a bounded drain; a crash can lose events not yet stored. Monitor `clever_audit_data_plane_dropped_total` and `clever_audit_writes_failed_total`.
 - The [AuditRetentionService](../core/src/main/java/icu/funkye/clever/audit/AuditRetentionService.java) **exists** and can delete old records in bounded batches after startup; it is not an unimplemented TODO.
