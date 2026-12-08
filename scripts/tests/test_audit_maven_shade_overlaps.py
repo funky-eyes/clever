@@ -357,7 +357,9 @@ class MavenShadeOverlapAuditTest(unittest.TestCase):
         if not path.is_file():
             self.skipTest("full checkout required")
         source = path.read_text(encoding="utf-8")
-        self.assertIn('mvn -B -ntp -DskipTests package 2>&1 | tee', source)
+        self.assertIn('test -s console/target/frontend-dist/assets/third-party-licenses.json', source)
+        self.assertIn('mvn -B -ntp -DskipTests -Dskip.installnodenpm -Dskip.npm package 2>&1 | tee', source)
+        self.assertIn('jar.read(FRONTEND_LICENSE_REPORT) != report.read_bytes()', source)
         self.assertEqual(source.count(
             "name: Reconcile real Shade legal collisions with source JARs"), 1)
         self.assertIn("--build-log \"$RUNNER_TEMP/clever-pr-package.log\"", source)
