@@ -18,11 +18,31 @@ import time
 import httpx
 from openai import APIStatusError, OpenAI
 
-from smoke_llm_openai_sdk import api, gateway, wait_caller_snapshots
+from smoke_llm_openai_sdk import api, gateway, policy_changed_probe, wait_caller_snapshots
 
 
 REQUEST_LIMIT = 256 * 1024
 RESPONSE_LIMIT = 64 * 1024
+
+
+def await_list(resource, *, present=(), absent=()):
+    """Poll the read-only list until the required snapshot state is visible."""
+    deadline = time.monotonic() + 15
+    while True:
+        if time.monotonic() >= deadline:
+            raise TimeoutError("file list snapshot did not settle")
+        try:
+            observed = {item.id for item in resource.list(limit=100)}
+        except APIStatusError as error:
+            # Repeating GET is safe; never generalize this to upload/delete.
+            if not policy_changed_probe(error.status_code, error.response.json(), error.response.headers):
+                raise
+        else:
+            if set(present) <= observed and set(absent).isdisjoint(observed):
+                return
+        if time.monotonic() >= deadline:
+            raise TimeoutError("file list snapshot did not settle")
+        time.sleep(0.1)
 
 
 class Provider(BaseHTTPRequestHandler):
@@ -216,15 +236,6 @@ def verify(jar, engine):
             if alias is not None:
                 headers["X-Clever-Model"] = alias
             return resource.create(file=(name, data, "application/octet-stream"), purpose=purpose, extra_headers=headers)
-
-        def await_list(resource, *, present=(), absent=()):
-            deadline = time.monotonic() + 15
-            while True:
-                observed = {item.id for item in resource.list(limit=100)}
-                if set(present) <= observed and set(absent).isdisjoint(observed):
-                    return
-                assert time.monotonic() < deadline, (present, absent, observed)
-                time.sleep(0.1)
 
         one = upload(a, "first.jsonl")
         two = upload(b, "second.jsonl")

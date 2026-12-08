@@ -195,7 +195,10 @@ jobs:
       - name: Package JVM JAR and verify embedded legal bytes
         run: |
           set -euo pipefail
-          mvn -B -ntp -DskipTests package 2>&1 | tee "$RUNNER_TEMP/clever-pr-package.log"
+          # The full JVM test already built the console from npm ci. Reuse those
+          # exact assets for the shaded JAR; fail if the first build did not run.
+          test -s console/target/frontend-dist/assets/third-party-licenses.json
+          mvn -B -ntp -DskipTests -Dskip.installnodenpm -Dskip.npm package 2>&1 | tee "$RUNNER_TEMP/clever-pr-package.log"
           python3 - <<'PY'
           from pathlib import Path
           import sys
