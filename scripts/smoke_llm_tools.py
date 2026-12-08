@@ -221,11 +221,15 @@ def verify(jar):
 
         first, admin = replica()
         second, _ = replica()
-        def configure_fallback(team, model_id):
+        model_id = None
+
+        def configure_fallback(team, allowed_model_id):
+            nonlocal model_id
+            model_id = allowed_model_id
             root = f"/teams/{team}/llm/"
             status, models = api(first, "GET", root + "models", bearer=admin)
             assert status == 200
-            model = next(m for m in models["items"] if m["id"] == model_id)
+            model = next(m for m in models["items"] if m["id"] == allowed_model_id)
             status, alternate = api(
                 first,
                 "POST",
@@ -394,7 +398,7 @@ def verify(jar):
             for auth, path, p in primary.hits
         )
 
-        query = urlencode({"model_id": model["id"]})
+        query = urlencode({"model_id": model_id})
         for _ in range(100):
             status, usage = api(first, "GET", root + "usage?" + query, bearer=admin)
             assert status == 200
