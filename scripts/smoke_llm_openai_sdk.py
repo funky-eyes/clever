@@ -193,7 +193,7 @@ def gateway(jar, root, settings, *, installed=False, startup_timeout=40):
                 proc.wait()
 
 
-def setup(base, session, endpoint, key, team_name="SDK smoke"):
+def setup(base, session, endpoint, key, team_name="SDK smoke", *, before_token=None):
     def create(path, payload):
         status, result = api(base, "POST", path, payload, session)
         assert status == 201, (path, status)
@@ -207,6 +207,8 @@ def setup(base, session, endpoint, key, team_name="SDK smoke"):
 
     allowed = model("chat")
     model("hidden")
+    if before_token is not None:
+        before_token(team, allowed)
     return create("/tokens", {"name": "sdk", "team_id": team, "permissions": ["llm.invoke"],
                               "allowed_model_ids": [allowed]})
 
