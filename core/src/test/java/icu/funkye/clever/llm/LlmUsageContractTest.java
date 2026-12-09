@@ -136,6 +136,20 @@ class LlmUsageContractTest {
 
     @Test
     void queuesUsageWhileDatabaseIsUnavailableAndReplaysAfterRecovery() throws Exception {
+        verifyUsageReplayAfterOutage(0);
+    }
+
+    @Test
+    void replayAfterMinuteRolloverDoesNotCountExpiredMinute() throws Exception {
+        verifyUsageReplayAfterOutage(TimeUnit.MINUTES.toMillis(2));
+    }
+
+    @Test
+    void replayAfterHourRolloverDoesNotCountExpiredPolicyWindow() throws Exception {
+        verifyUsageReplayAfterOutage(TimeUnit.HOURS.toMillis(2));
+    }
+
+    private void verifyUsageReplayAfterOutage(long requestAgeMillis) throws Exception {
         var cfg = new HikariConfig();
         cfg.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
         cfg.setUsername("sa");
@@ -191,20 +205,13 @@ class LlmUsageContractTest {
             var prices = new LlmPriceSnapshot(durable);
             var async = new LlmAsyncUsageStore(durable, queue, prices);
             var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+            long started = System.currentTimeMillis() - requestAgeMillis;
+            long recoveryStarted;
             try {
                 flaky.offline = true;
                 var route =
                         new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.CHAT, 1, 1000, null).withQuotas(snapshot);
-                assertThat(async.beginRoutedAdmission(
-                                        key,
-                                        "caller-a",
-                                        model,
-                                        false,
-                                        System.currentTimeMillis(),
-                                        1000,
-                                        false,
-                                        route,
-                                        null)
+                assertThat(async.beginRoutedAdmission(key, "caller-a", model, false, started, 1000, false, route, null)
                                 .admitted())
                         .isTrue();
                 assertThat(async.finish(key, SUCCESS, new LlmUsageStore.Counts(8, 3, 2L, 11), 50, 30L))
@@ -216,6 +223,7 @@ class LlmUsageContractTest {
                 assertThat(flaky.failedBorrow.await(2, java.util.concurrent.TimeUnit.SECONDS))
                         .isTrue();
             } finally {
+                recoveryStarted = System.currentTimeMillis();
                 flaky.offline = false;
                 try {
                     queue.close();
@@ -223,28 +231,49 @@ class LlmUsageContractTest {
                     prices.close();
                 }
             }
+            long recoveryEnded = System.currentTimeMillis();
             var aggregate = new JdbcLlmUsageStore(db).aggregate(team, "caller-a", "model-a");
             assertThat(aggregate.attempts()).isOne();
             assertThat(aggregate.reported()).isOne();
             try (var c = db.getConnection();
                     var s = c.prepareStatement(
-                            "SELECT requests_used,minute_used FROM clever_llm_quota WHERE team_id=? AND scope_kind='MODEL' AND target_id=?")) {
+                            "SELECT requests_used,minute_used,minute_slot,day_used,day_slot FROM clever_llm_quota WHERE team_id=? AND scope_kind='MODEL' AND target_id=?")) {
                 s.setString(1, team);
                 s.setString(2, model.id());
                 try (var row = s.executeQuery()) {
                     assertThat(row.next()).isTrue();
-                    assertThat(row.getLong(1)).isOne();
-                    assertThat(row.getBigDecimal(2)).isEqualByComparingTo("11");
+                    long minute = row.getLong(3);
+                    assertThat(minute).isBetween(recoveryStarted / 60_000, recoveryEnded / 60_000);
+                    if (requestAgeMillis >= TimeUnit.MINUTES.toMillis(2)) {
+                        assertThat(minute).isGreaterThan(started / 60_000);
+                    }
+                    boolean sameMinute = minute == started / 60_000;
+                    assertThat(row.getLong(1)).isEqualTo(sameMinute ? 1 : 0);
+                    assertThat(row.getBigDecimal(2)).isEqualByComparingTo(sameMinute ? "11" : "0");
+                    assertThat(row.getLong(5)).isBetween(recoveryStarted / 86_400_000, recoveryEnded / 86_400_000);
+                    assertThat(row.getBigDecimal(4))
+                            .isEqualByComparingTo(row.getLong(5) == started / 86_400_000 ? "11" : "0");
                 }
             }
             try (var c = db.getConnection();
                     var s = c.prepareStatement(
-                            "SELECT requests_used FROM clever_llm_rate_counter WHERE policy_id=? AND bucket_id=?")) {
+                            "SELECT requests_used,window_slot FROM clever_llm_rate_counter WHERE policy_id=? AND bucket_id=?")) {
                 s.setString(1, rule.id());
                 s.setString(2, team);
                 try (var row = s.executeQuery()) {
-                    assertThat(row.next()).isTrue();
-                    assertThat(row.getLong(1)).isOne();
+                    long requestSlot = LlmQuotaPolicy.Window.HOUR.slot(started);
+                    long firstRecoverySlot = LlmQuotaPolicy.Window.HOUR.slot(recoveryStarted);
+                    long lastRecoverySlot = LlmQuotaPolicy.Window.HOUR.slot(recoveryEnded);
+                    boolean exists = row.next();
+                    if (requestSlot == firstRecoverySlot && requestSlot == lastRecoverySlot) {
+                        assertThat(exists).isTrue();
+                    } else if (requestSlot != firstRecoverySlot && requestSlot != lastRecoverySlot) {
+                        assertThat(exists).isFalse();
+                    }
+                    if (exists) {
+                        assertThat(row.getLong(1)).isOne();
+                        assertThat(row.getLong(2)).isEqualTo(requestSlot);
+                    }
                 }
             }
         }
