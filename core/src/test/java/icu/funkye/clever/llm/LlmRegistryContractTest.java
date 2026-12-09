@@ -80,6 +80,61 @@ public class LlmRegistryContractTest {
     }
 
     @Test
+    void optionalManagementReadAuditPreservesTeamIsolation() throws Exception {
+        HikariConfig config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        config.setPassword("");
+        try (var db = new HikariDataSource(config)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+            var registry = registry(db, StandardDatabaseDialect.H2, cipher);
+            var identities = new JdbcIdentityStore(db);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("audit-owner", null, null, "hash", false, List.of());
+            String team = identities
+                    .createTeam("audit-own", "", owner.id(), List.of())
+                    .id();
+            String other =
+                    identities.createTeam("audit-other", "", null, List.of()).id();
+            var jwt = new LocalJwtService(Optional.of("llm-read-audit-session-key-used-only-for-tests"));
+            var sessions = new SessionTokenService(new JdbcSessionTokenStore(db));
+            var auth = new AuthService(CleverConfig.fromSystem(), jwt, new JdbcApiTokenStore(db), identities, sessions);
+            long now = Instant.now().getEpochSecond();
+            String token = sessions.issue(jwt, owner.id(), null, owner.version(), now, now + 3600)
+                    .token();
+            var store = new JdbcAuditTrailStore(db);
+            Router enabled = new Router();
+            new LlmManagementApi(
+                            auth,
+                            registry,
+                            POLICY,
+                            new AuditTrailService(store, identities, PlatformRuntimeMetrics.disabled(), true))
+                    .register(enabled);
+            call(enabled, "GET", "/teams/" + team + "/llm/providers", token, "", 200);
+            call(enabled, "GET", "/teams/" + other + "/llm/providers", token, "", 403);
+            var events = store.search(AuditQuery.latest(20));
+            assertThat(events).hasSize(2);
+            assertThat(events).allSatisfy(event -> {
+                assertThat(event.action()).isEqualTo(icu.funkye.clever.audit.AuditAction.READ);
+                assertThat(event.userId()).isEqualTo(owner.id());
+                assertThat(event.resourceType()).isEqualTo("llm_provider");
+                assertThat(event.contextJson()).doesNotContain(token);
+            });
+            assertThat(events).extracting(event -> event.success()).containsExactlyInAnyOrder(true, false);
+            Router disabled = new Router();
+            new LlmManagementApi(
+                            auth,
+                            registry,
+                            POLICY,
+                            new AuditTrailService(store, identities, PlatformRuntimeMetrics.disabled(), false))
+                    .register(disabled);
+            call(disabled, "GET", "/teams/" + team + "/llm/providers", token, "", 200);
+            assertThat(store.search(AuditQuery.latest(20))).hasSize(2);
+        }
+    }
+
+    @Test
     void postgres() throws Exception {
         external(StandardDatabaseDialect.POSTGRESQL, "POSTGRES");
     }
