@@ -14,10 +14,33 @@ import tempfile
 import threading
 import time
 
-from openai import OpenAI
+from openai import APIStatusError, OpenAI
 
 from smoke_llm_files import Provider as FileProvider, denied
-from smoke_llm_openai_sdk import api, gateway, wait_caller_snapshots
+from smoke_llm_openai_sdk import api, gateway, policy_changed_probe, wait_caller_snapshots
+
+
+def await_jobs(client, upstream, secondary, *, present=(), absent=(), statuses=None):
+    """Poll local Batch state; reject dispatch before repeating a fenced read."""
+    baseline = (len(upstream.calls), len(secondary.calls))
+    deadline = time.monotonic() + 15
+    while True:
+        if time.monotonic() >= deadline:
+            raise TimeoutError("batch list snapshot did not settle")
+        try:
+            visible = {item.id: item.status for item in client.batches.list(limit=100)}
+        except APIStatusError as error:
+            if not policy_changed_probe(error.status_code, error.response.json(), error.response.headers):
+                raise
+            assert (len(upstream.calls), len(secondary.calls)) == baseline, "Batch list dispatched upstream"
+        else:
+            assert (len(upstream.calls), len(secondary.calls)) == baseline, "Batch list dispatched upstream"
+            if (set(present) <= visible.keys() and set(absent).isdisjoint(visible)
+                    and all(visible.get(key) == value for key, value in (statuses or {}).items())):
+                return
+        if time.monotonic() >= deadline:
+            raise TimeoutError("batch list snapshot did not settle")
+        time.sleep(0.1)
 
 
 def start_provider(stack, provider_class):
@@ -206,20 +229,9 @@ def verify(jar, engine):
         assert job.metadata == {"test": "sdk"} and "private_payload" not in job.model_dump()
         assert job.object == "batch" and job.endpoint == endpoint
         baseline = len(upstream.calls)
-        def await_jobs(client, *, present=(), absent=(), statuses=None):
-            deadline = time.monotonic() + 15
-            baseline = len(upstream.calls)
-            while True:
-                visible = {item.id: item.status for item in client.batches.list(limit=100)}
-                if (set(present) <= visible.keys() and set(absent).isdisjoint(visible)
-                        and all(visible.get(key) == value for key, value in (statuses or {}).items())):
-                    break
-                assert time.monotonic() < deadline, (present, absent, statuses, visible)
-                time.sleep(0.1)
-            assert len(upstream.calls) == baseline
 
-        await_jobs(a, present=(job.id, cancel_me.id))
-        await_jobs(b, present=(job.id, cancel_me.id))
+        await_jobs(a, upstream, secondary, present=(job.id, cancel_me.id))
+        await_jobs(b, upstream, secondary, present=(job.id, cancel_me.id))
         assert len(upstream.calls) == baseline
         page = b.batches.list(limit=1)
         assert len(page.data) == 1 and page.has_next_page()
@@ -278,7 +290,7 @@ def verify(jar, engine):
 
         # Providers may omit a previously published partial output until the final observation.
         partial_job = create(a, good.id)
-        await_jobs(b, present=(partial_job.id,))
+        await_jobs(b, upstream, secondary, present=(partial_job.id,))
         partial = upstream.jobs[next(reversed(upstream.jobs))]
         partial_id = "file-provider-partial-" + secrets.token_hex(12)
         metadata_call = ("GET", "/v1/files/" + partial_id)
@@ -294,7 +306,7 @@ def verify(jar, engine):
                        request_counts=dict(total=1, completed=1, failed=0), usage=upstream.jobs[native]["usage"])
         final = a.batches.retrieve(partial_job.id)
         assert final.status == "completed" and final.output_file_id == partial_public and final.usage.total_tokens == 10
-        await_jobs(b, statuses={partial_job.id: "completed"})
+        await_jobs(b, upstream, secondary, statuses={partial_job.id: "completed"})
         await_files(b, absent=(partial_public,))
         baseline = len(upstream.calls)
         assert b.batches.retrieve(partial_job.id).usage.total_tokens == 10
@@ -302,7 +314,7 @@ def verify(jar, engine):
         assert upstream.calls.count(metadata_call) == 1 and len(upstream.calls) == baseline
 
         expired_file_job = create(b, good.id)
-        await_jobs(a, present=(expired_file_job.id,))
+        await_jobs(a, upstream, secondary, present=(expired_file_job.id,))
         missing = "file-provider-expired-" + secrets.token_hex(12)
         upstream.jobs[next(reversed(upstream.jobs))].update(
             status="completed", completed_at=int(time.time()), error_file_id=missing,
@@ -310,12 +322,12 @@ def verify(jar, engine):
         expired_file = a.batches.retrieve(expired_file_job.id)
         assert expired_file.status == "completed" and expired_file.error_file_id is None
         assert expired_file.usage.total_tokens == 10 and upstream.calls.count(("GET", "/v1/files/" + missing)) == 1
-        await_jobs(b, statuses={expired_file_job.id: "completed"})
+        await_jobs(b, upstream, secondary, statuses={expired_file_job.id: "completed"})
         baseline = len(upstream.calls)
         assert b.batches.retrieve(expired_file_job.id).error_file_id is None and len(upstream.calls) == baseline
 
         failed_job = create(a, good.id)
-        await_jobs(b, present=(failed_job.id,))
+        await_jobs(b, upstream, secondary, present=(failed_job.id,))
         failed_native = next(reversed(upstream.jobs))
         upstream.jobs[failed_native].update(status="failed", failed_at=int(time.time()), errors={
             "object": "list", "data": [{"code": "bad", "message": "private provider internals"}]})
@@ -326,7 +338,7 @@ def verify(jar, engine):
         new_key = secrets.token_urlsafe(30)
         manage("PUT", path, {"version": 0, "secret": new_key}, 200)
         upstream.key = new_key
-        await_jobs(b, absent=(job.id, cancel_me.id, partial_job.id, expired_file_job.id, failed_job.id, live.id))
+        await_jobs(b, upstream, secondary, absent=(job.id, cancel_me.id, partial_job.id, expired_file_job.id, failed_job.id, live.id))
         for operation in (b.batches.retrieve, b.batches.cancel):
             denied(lambda: operation(live.id), 403, 404, 409)
         assert list(b.batches.list(limit=1)) == [] and len(upstream.calls) == baseline
@@ -337,7 +349,7 @@ def verify(jar, engine):
         secondary_before_list = len(secondary.calls)
         # Creation is queued on the other replica. Its confirmed binding must reach
         # this replica's snapshot before a single retrieve can use the new public ID.
-        await_jobs(alternate_reader, present=(alternate_job.id,))
+        await_jobs(alternate_reader, upstream, secondary, present=(alternate_job.id,))
         assert len(secondary.calls) == secondary_before_list and len(upstream.calls) == baseline
         assert alternate_reader.batches.retrieve(alternate_job.id).id == alternate_job.id
         print(f"PASS {engine}: SDK batch create/list/get/cancel; credential grants, cross-team isolation, "

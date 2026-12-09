@@ -221,39 +221,49 @@ def verify(jar):
 
         first, admin = replica()
         second, _ = replica()
+        model_id = None
+
+        def configure_fallback(team, allowed_model_id):
+            nonlocal model_id
+            model_id = allowed_model_id
+            root = f"/teams/{team}/llm/"
+            status, models = api(first, "GET", root + "models", bearer=admin)
+            assert status == 200
+            model = next(m for m in models["items"] if m["id"] == allowed_model_id)
+            status, alternate = api(
+                first,
+                "POST",
+                root + "providers",
+                {
+                    "name": "backup",
+                    "base_url": f"http://127.0.0.1:{backup.server_port}/v1",
+                    "secret": backup.key,
+                },
+                admin,
+            )
+            assert status == 201
+            status, _ = api(
+                first,
+                "PUT",
+                root + "models/" + model["id"] + "/fallbacks",
+                {
+                    "version": model["version"],
+                    "targets": [
+                        {"provider_id": alternate["id"], "provider_model": "backup-native"}
+                    ],
+                },
+                admin,
+            )
+            assert status == 200
+
+        # Publish the credential last. A replica that discovers it in the
+        # repeatable-read snapshot must also see the committed fallback route.
         token = setup(
-            first, admin, f"http://127.0.0.1:{primary.server_port}/v1", primary.key
+            first, admin, f"http://127.0.0.1:{primary.server_port}/v1", primary.key,
+            before_token=configure_fallback,
         )
         team = token["token"]["teams"][0]
         root = f"/teams/{team}/llm/"
-        status, models = api(first, "GET", root + "models", bearer=admin)
-        assert status == 200
-        model = next(m for m in models["items"] if m["name"] == "chat")
-        status, alternate = api(
-            first,
-            "POST",
-            root + "providers",
-            {
-                "name": "backup",
-                "base_url": f"http://127.0.0.1:{backup.server_port}/v1",
-                "secret": backup.key,
-            },
-            admin,
-        )
-        assert status == 201
-        status, _ = api(
-            first,
-            "PUT",
-            root + "models/" + model["id"] + "/fallbacks",
-            {
-                "version": model["version"],
-                "targets": [
-                    {"provider_id": alternate["id"], "provider_model": "backup-native"}
-                ],
-            },
-            admin,
-        )
-        assert status == 200
         # Discovery verifies the token and model without dispatching inference.
         wait_caller_snapshots((first, second), token["access_token"], ("chat",))
         assert not primary.hits and not backup.hits
@@ -294,9 +304,15 @@ def verify(jar):
         assert status == 400 and not primary.hits and not backup.hits
 
         choice = {"type": "function", "function": {"name": "weather"}}
-        buffered = chat(
-            "buffered", tools=tools, tool_choice=choice, parallel_tool_calls=False
-        )
+        try:
+            buffered = chat(
+                "buffered", tools=tools, tool_choice=choice, parallel_tool_calls=False
+            )
+        except APIStatusError:
+            # Keep only connection/request counts; never replay unknown outcomes.
+            print("Initial tools inference failed; provider accepted/request counts:",
+                  [(len(p.accepted), len(p.hits)) for p in providers], flush=True)
+            raise
         item = buffered.choices[0]
         emitted = item.message.tool_calls[0]
         assert (
@@ -382,7 +398,7 @@ def verify(jar):
             for auth, path, p in primary.hits
         )
 
-        query = urlencode({"model_id": model["id"]})
+        query = urlencode({"model_id": model_id})
         for _ in range(100):
             status, usage = api(first, "GET", root + "usage?" + query, bearer=admin)
             assert status == 200
