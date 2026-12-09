@@ -85,7 +85,9 @@ public final class AuthApi {
     }
 
     public void register(Router router, SecurityAuditService securityAudit) {
-        router.post("/auth/login", securityAudit.authentication(Operation.LOCAL_LOGIN, this::login));
+        router.post(
+                "/auth/login",
+                securityAudit.authentication(Operation.LOCAL_LOGIN, request -> login(request, securityAudit)));
         router.post("/auth/logout", securityAudit.authentication(Operation.LOCAL_SESSION, this::logout));
         router.post("/auth/logout-all", securityAudit.authentication(Operation.LOCAL_SESSION, this::logoutAll));
         router.get("/auth/sessions", securityAudit.authentication(Operation.LOCAL_SESSION, this::listSessions));
@@ -95,6 +97,10 @@ public final class AuthApi {
     }
 
     GatewayResponse login(GatewayRequest request) {
+        return login(request, SecurityAuditService.disabled());
+    }
+
+    private GatewayResponse login(GatewayRequest request, SecurityAuditService securityAudit) {
         if (!jwt.configured())
             return error(503, "CLEVER_JWT_SECRET is required before interactive sessions can be issued");
         long startedNanos = nanoTime.getAsLong();
@@ -145,8 +151,10 @@ public final class AuthApi {
             body.put("token_type", "bearer");
             body.put("token_use", "session");
             body.put("expires_in", sessionTtlSeconds);
-            return new GatewayResponse(
-                    200, SENSITIVE_JSON_HEADERS, body.toString().getBytes(StandardCharsets.UTF_8));
+            return securityAudit.loginSucceeded(
+                    user.id(),
+                    new GatewayResponse(
+                            200, SENSITIVE_JSON_HEADERS, body.toString().getBytes(StandardCharsets.UTF_8)));
         } catch (IllegalArgumentException e) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:142", e);

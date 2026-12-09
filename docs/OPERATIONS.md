@@ -103,17 +103,26 @@ to record successful local interactive logins. Both settings default to false. F
 using `resource_type=security_event` with the existing global audit permission.
 
 Each event has a generated ID, timestamp, fixed operation, category, reason and HTTP status.
-Audit records omit identities, passwords, bearer material, claims, raw paths, headers and request or
-response bodies. Invalid, expired and revoked credentials use the same rejection reason. There is one
+Successful local logins retain the verified internal user ID in `user_id` and return the generated
+correlation UUID in `x-correlation-id`. Authenticated LLM denials retain the verified local token
+owner ID, or `llm-caller:<internal caller ID>` for a registered OIDC caller. LLM events use the
+server-generated `x-clever-request-id` returned with the response. Identifiers are limited to 128
+ASCII letters, digits, dots, hyphens, underscores and colons. The audit reader supports filtering
+these values with `user_id`. Credential rejections omit the subject, including after revocation.
+Audit records omit names, email addresses, passwords, bearer material, raw claims, paths, headers and
+request or response bodies. Invalid, expired and revoked credentials use the same rejection reason. There is one
 event per covered outcome. Routine successful token checks, malformed requests, application or
-storage errors, upstream provider throttles, and protocol/operation denials already audited elsewhere
+storage errors, stale-configuration conflicts, upstream provider throttles, and protocol/operation denials already audited elsewhere
 are outside this stream. OIDC provisioning transitions retain their existing handling.
 
-Security events use the same asynchronous writer and bounded queue described above, independently
-of the MCP audit switch. One replica's queue can hold the configured number of pending records plus
-the write currently in flight. There is no per-user aggregation or sampling. Under sustained failure
-traffic, new events are dropped once the shared queue fills. Retries preserve the event ID and audit
-writer problems never change the request's authentication or authorization decision.
+Security events use a separate bounded queue and worker, independently of the MCP audit switch.
+Each event class has its own `CLEVER_DATA_PLANE_AUDIT_QUEUE_CAPACITY` pending-record limit and one
+in-flight write. A security flood cannot consume operation-queue capacity or block its worker.
+The workers share the configured database pool and audit storage, so database saturation can still
+affect both. There is no per-user aggregation or sampling. Full queues drop new events of their own
+class. Monitor `clever_audit_security_dropped_total` separately from
+`clever_audit_data_plane_dropped_total`. Retries preserve the event ID and audit writer problems never
+change the request's authentication or authorization decision.
 
 ## Outbox and subscription health
 

@@ -50,7 +50,7 @@ clever.auth.required=true
 # === Data-plane audit ===
 # Enable best-effort asynchronous MCP data-plane audit writes. Boolean, default false. Environment: CLEVER_DATA_PLANE_AUDIT_ENABLED.
 # clever.data.plane.audit.enabled=
-# Maximum queued data-plane audit records (positive integer). Default: 10000. Full queues discard new records. Environment: CLEVER_DATA_PLANE_AUDIT_QUEUE_CAPACITY.
+# Maximum queued records per data-plane/security audit queue (positive integer). Default: 10000 each. Full queues discard new records of that class. Environment: CLEVER_DATA_PLANE_AUDIT_QUEUE_CAPACITY.
 # clever.data.plane.audit.queue.capacity=
 # Retries after an initial failed audit write (nonnegative integer). Default: 3. Environment: CLEVER_DATA_PLANE_AUDIT_MAX_RETRIES.
 # clever.data.plane.audit.max.retries=

@@ -21,6 +21,7 @@ final class LlmRequestExplanation {
     private final List<LlmUsageStore.RouteSkip> skips = new ArrayList<>();
     private final List<LlmUsageStore.RouteAttemptFailure> attemptFailures = new ArrayList<>();
     private LlmUsageStore.ExplanationOwner owner;
+    private String auditSubject;
     private String alias;
     private String strategy;
     private String reason;
@@ -46,6 +47,14 @@ final class LlmRequestExplanation {
         return explanation;
     }
 
+    static void authenticated(LlmCallerAccess.Caller caller) {
+        if (!CURRENT.isBound()) return;
+        // Local token owners are verified against the identity store. OIDC uses its
+        // configured internal caller ID, without copying the external JWT subject.
+        current().auditSubject =
+                caller.localTokenOwner() == null ? "llm-caller:" + caller.credentialId() : caller.localTokenOwner();
+    }
+
     void caller(LlmCallerAccess.Caller caller) {
         String scope;
         try {
@@ -56,6 +65,10 @@ final class LlmRequestExplanation {
         var identity = caller.cacheIdentity();
         owner = new LlmUsageStore.ExplanationOwner(
                 scope, caller.credentialId(), identityKey(caller), identity != null && identity.startsWith("local:"));
+    }
+
+    String auditSubject() {
+        return auditSubject;
     }
 
     static String identityKey(LlmCallerAccess.Caller caller) {

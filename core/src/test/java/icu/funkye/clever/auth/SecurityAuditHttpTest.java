@@ -21,6 +21,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -31,6 +32,69 @@ import static org.assertj.core.api.Assertions.assertThat;
 class SecurityAuditHttpTest {
     private static final JsonMapper JSON =
             JsonMapper.builderWithJackson2Defaults().build();
+
+    @Test
+    void successfulUsersHaveSearchableIdentitiesAndResponseCorrelation() throws Exception {
+        var dataSource = dataSource();
+        try (var database = dataSource.getConnection()) {
+            new JdbcSchemaMigrator(dataSource, StandardDatabaseDialect.H2).migrate();
+            var store = new JdbcAuditTrailStore(dataSource);
+            var identities = new JdbcIdentityStore(dataSource);
+            identities.ensureBuiltInRoles();
+            var users = List.of(
+                    identities.createUser(
+                            "first-login",
+                            "first@example.invalid",
+                            null,
+                            PasswordHasher.hash("first-password".toCharArray()),
+                            false,
+                            List.of()),
+                    identities.createUser(
+                            "second-login",
+                            "second@example.invalid",
+                            null,
+                            PasswordHasher.hash("second-password".toCharArray()),
+                            false,
+                            List.of()));
+            var correlations = new ArrayList<String>();
+            var tokens = new ArrayList<String>();
+            try (var queue = new DataPlaneAuditService(
+                            new AuditTrailService(store, identities), new DataPlaneAuditSettings(false));
+                    var http = gateway(dataSource, identities, jwt(), new SecurityAuditService(queue, true, true))) {
+                for (var name : List.of("first", "second")) {
+                    var response = http.post(
+                            "/auth/login",
+                            null,
+                            "{\"username\":\"" + name + "-login\",\"password\":\"" + name + "-password\"}");
+                    assertThat(response.statusCode()).isEqualTo(200);
+                    correlations.add(
+                            response.headers().firstValue("x-correlation-id").orElseThrow());
+                    tokens.add(
+                            JSON.readTree(response.body()).path("access_token").asText());
+                }
+            }
+            for (int i = 0; i < users.size(); i++) {
+                var events = store.search(
+                        new AuditQuery(users.get(i).id(), null, "security_event", null, true, null, null, 10, 0));
+                assertThat(events).singleElement().satisfies(event -> {
+                    assertThat(event.userEmail()).isNull();
+                    assertThat(event.requestPath()).isNull();
+                });
+                assertThat(events.getFirst().correlationId()).isEqualTo(correlations.get(i));
+            }
+            assertThat(correlations).doesNotHaveDuplicates();
+            assertThat(store.search(AuditQuery.latest(10)).toString())
+                    .doesNotContain(
+                            "first-password",
+                            "second-password",
+                            "first-login",
+                            "second-login",
+                            "first@example.invalid",
+                            "second@example.invalid",
+                            tokens.get(0),
+                            tokens.get(1));
+        }
+    }
 
     @Test
     void failedLoginEmitsAnEventWithoutTheSubmittedCredentials() throws Exception {
@@ -62,12 +126,13 @@ class SecurityAuditHttpTest {
     }
 
     @Test
-    void loginSuccessOptInAndSessionRejectionsWriteOnlyFixedFields() throws Exception {
+    void loginSuccessHasVerifiedSubjectWhileSessionRejectionsOmitIdentity() throws Exception {
         var dataSource = dataSource();
         try (var database = dataSource.getConnection()) {
             new JdbcSchemaMigrator(dataSource, StandardDatabaseDialect.H2).migrate();
             var store = new JdbcAuditTrailStore(dataSource);
             var identities = new JdbcIdentityStore(dataSource);
+            identities.ensureBuiltInRoles();
             var jwt = jwt();
             var user = identities.createUser(
                     "private-test-user",
@@ -101,20 +166,20 @@ class SecurityAuditHttpTest {
 
             var events = store.search(AuditQuery.latest(10));
             assertThat(events).hasSize(4);
-            assertThat(events)
-                    .filteredOn(AuditRecord::success)
-                    .singleElement()
-                    .extracting(AuditRecord::resourceName)
-                    .isEqualTo("local_login");
+            assertThat(events).filteredOn(AuditRecord::success).singleElement().satisfies(event -> {
+                assertThat(event.resourceName()).isEqualTo("local_login");
+                assertThat(event.userId()).isEqualTo(user.id());
+            });
             assertThat(events)
                     .filteredOn(event -> !event.success())
                     .extracting(AuditRecord::resourceName)
                     .containsExactly("local_session", "local_session", "local_session");
+            assertThat(events).filteredOn(event -> !event.success()).allSatisfy(event -> assertThat(event.userId())
+                    .isNull());
             assertThat(events.toString())
                     .doesNotContain(
                             token,
                             expired,
-                            user.id(),
                             "private-test-user",
                             "private@example.invalid",
                             "test-login-password",

@@ -154,6 +154,26 @@ def expect_error(action, status, code=None):
     raise AssertionError(f"Expected HTTP {status}")
 
 
+def await_terminal_video(client, job_id, upstream):
+    calls = len(upstream.calls)
+    deadline = time.monotonic() + 15
+    while True:
+        try:
+            restored = client.videos.retrieve(job_id)
+            break
+        except APIStatusError as error:
+            # Probe the terminal record again only after a fenced read with no provider call.
+            body = error.response.json()
+            snapshot_unavailable = error.status_code == 503 and body == {"detail": "Data-plane snapshot unavailable"}
+            assert snapshot_unavailable or policy_changed_probe(
+                error.status_code, body, error.response.headers), error
+            assert len(upstream.calls) == calls
+            assert time.monotonic() < deadline, error
+            time.sleep(0.1)
+    assert restored.status == "completed" and len(upstream.calls) == calls
+    return restored
+
+
 def verify(jar, engine, adapter="zhipuai", installer=None):
     runway = adapter == "runwayml"
     with ExitStack() as stack:
@@ -347,19 +367,7 @@ def verify(jar, engine, adapter="zhipuai", installer=None):
             restart, _, _ = replica()
             wait_caller_snapshots((restart,), issued)
             restarted = sdk(restart, issued)
-            calls = len(upstream.calls)
-            deadline = time.monotonic() + 15
-            while True:
-                try:
-                    restored = restarted.videos.retrieve(queued.id)
-                    break
-                except APIStatusError as error:
-                    # Probe the terminal record again only after a fenced read with no provider call.
-                    assert policy_changed_probe(error.status_code, error.response.json(), error.response.headers), error
-                    assert len(upstream.calls) == calls
-                    assert time.monotonic() < deadline, error
-                    time.sleep(0.1)
-            assert restored.status == "completed" and len(upstream.calls) == calls
+            await_terminal_video(restarted, queued.id, upstream)
         manage("PUT", root + "providers/" + provider["id"], {"version": provider["version"], "secret": "rotated"},
                expected=200)
         calls = len(upstream.calls)

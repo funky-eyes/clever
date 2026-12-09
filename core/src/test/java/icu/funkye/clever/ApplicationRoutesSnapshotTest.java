@@ -169,7 +169,7 @@ class ApplicationRoutesSnapshotTest {
                 public void recordConnectionAcquiredNanos(long elapsed) {
                     if (driver.measuring.get()
                             && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
-                            && !Thread.currentThread().getName().equals("clever-data-plane-audit")
+                            && !isAuditWorker()
                             && !Thread.currentThread().getName().equals("clever-llm-price-snapshot"))
                         driver.borrows.incrementAndGet();
                 }
@@ -708,7 +708,7 @@ class ApplicationRoutesSnapshotTest {
                 public void recordConnectionAcquiredNanos(long elapsed) {
                     if (driver.measuring.get()
                             && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
-                            && !Thread.currentThread().getName().equals("clever-data-plane-audit")
+                            && !isAuditWorker()
                             && !Thread.currentThread().getName().equals("clever-llm-price-snapshot"))
                         driver.borrows.incrementAndGet();
                 }
@@ -1010,7 +1010,7 @@ class ApplicationRoutesSnapshotTest {
                 public void recordConnectionAcquiredNanos(long elapsed) {
                     if (driver.measuring.get()
                             && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
-                            && !Thread.currentThread().getName().equals("clever-data-plane-audit")
+                            && !isAuditWorker()
                             && !Thread.currentThread().getName().equals("clever-llm-price-snapshot"))
                         driver.borrows.incrementAndGet();
                 }
@@ -1835,7 +1835,7 @@ class ApplicationRoutesSnapshotTest {
                 public void recordConnectionAcquiredNanos(long elapsed) {
                     if (driver.measuring.get()
                             && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
-                            && !Thread.currentThread().getName().equals("clever-data-plane-audit")
+                            && !isAuditWorker()
                             && !Thread.currentThread().getName().equals("clever-llm-price-snapshot")) {
                         driver.borrows.incrementAndGet();
                     }
@@ -2163,7 +2163,7 @@ class ApplicationRoutesSnapshotTest {
                 public void recordConnectionAcquiredNanos(long elapsed) {
                     if (driver.measuring.get()
                             && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
-                            && !Thread.currentThread().getName().equals("clever-data-plane-audit")
+                            && !isAuditWorker()
                             && !Thread.currentThread().getName().equals("clever-llm-price-snapshot")) {
                         driver.borrows.incrementAndGet();
                     }
@@ -2617,7 +2617,7 @@ class ApplicationRoutesSnapshotTest {
                     public void recordConnectionAcquiredNanos(long elapsed) {
                         if (driver.measuring.get()
                                 && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
-                                && !Thread.currentThread().getName().equals("clever-data-plane-audit")
+                                && !isAuditWorker()
                                 && !Thread.currentThread().getName().equals("clever-llm-price-snapshot"))
                             driver.borrows.incrementAndGet();
                     }
@@ -3395,7 +3395,7 @@ class ApplicationRoutesSnapshotTest {
                     public void recordConnectionAcquiredNanos(long elapsed) {
                         if (driver.measuring.get()
                                 && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
-                                && !Thread.currentThread().getName().equals("clever-data-plane-audit")
+                                && !isAuditWorker()
                                 && !Thread.currentThread().getName().equals("clever-llm-price-snapshot"))
                             driver.borrows.incrementAndGet();
                     }
@@ -5003,7 +5003,7 @@ class ApplicationRoutesSnapshotTest {
                             public void recordConnectionAcquiredNanos(long elapsed) {
                                 if (driver.measuring.get()
                                         && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
-                                        && !Thread.currentThread().getName().equals("clever-data-plane-audit")
+                                        && !isAuditWorker()
                                         && !Thread.currentThread().getName().equals("clever-llm-price-snapshot"))
                                     driver.borrows.incrementAndGet();
                             }
@@ -6460,7 +6460,7 @@ class ApplicationRoutesSnapshotTest {
                 public void recordConnectionAcquiredNanos(long elapsed) {
                     if (driver.measuring.get()
                             && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
-                            && !Thread.currentThread().getName().equals("clever-data-plane-audit")
+                            && !isAuditWorker()
                             && !Thread.currentThread().getName().equals("clever-llm-price-snapshot")) {
                         driver.borrows.incrementAndGet();
                     }
@@ -8163,6 +8163,11 @@ class ApplicationRoutesSnapshotTest {
         return CleverConfig.class.getDeclaredConstructor(types).newInstance(values);
     }
 
+    private static boolean isAuditWorker() {
+        String name = Thread.currentThread().getName();
+        return name.equals("clever-data-plane-audit") || name.equals("clever-security-audit");
+    }
+
     /** Hikari remains the authoritative pool; this test-only driver observes underlying statement execution. */
     static final class ProbeDriver implements Driver {
         private final String rawUrl;
@@ -8230,7 +8235,7 @@ class ApplicationRoutesSnapshotTest {
             return type.cast(
                     Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type}, (self, method, args) -> {
                         boolean refresh = Thread.currentThread().getName().equals("clever-snapshot-refresh");
-                        boolean auditWorker = Thread.currentThread().getName().equals("clever-data-plane-audit");
+                        boolean auditWorker = isAuditWorker();
                         boolean priceWorker = Thread.currentThread().getName().equals("clever-llm-price-snapshot");
                         if (type == Connection.class
                                 && refresh

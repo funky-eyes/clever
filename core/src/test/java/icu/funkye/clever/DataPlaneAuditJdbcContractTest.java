@@ -156,15 +156,21 @@ class DataPlaneAuditJdbcContractTest {
                 return jdbc.search(query);
             }
         };
+        String userId = UUID.randomUUID().toString();
+        String correlationId = UUID.randomUUID().toString();
         try {
             try (var queue = new DataPlaneAuditService(
                     new AuditTrailService(store, null), new DataPlaneAuditSettings(false, 10, 0, 1))) {
-                new SecurityAuditService(queue, true, false)
-                        .record(
-                                SecurityAuditService.Operation.LOCAL_SESSION,
-                                SecurityAuditService.Outcome.CREDENTIAL_REJECTED);
+                var security = new SecurityAuditService(queue, true, false);
+                security.record(
+                        SecurityAuditService.Operation.LOCAL_SESSION, SecurityAuditService.Outcome.CREDENTIAL_REJECTED);
+                security.record(
+                        SecurityAuditService.Operation.LLM,
+                        SecurityAuditService.Outcome.ACCESS_DENIED,
+                        userId,
+                        correlationId);
             }
-            assertThat(eventIds).hasSize(1);
+            assertThat(eventIds).hasSize(2);
             assertThat(jdbc.get(eventIds.getFirst())).hasValueSatisfying(event -> {
                 assertThat(event.correlationId()).isEqualTo(event.id());
                 assertThat(event.resourceType()).isEqualTo("security_event");
@@ -174,6 +180,14 @@ class DataPlaneAuditJdbcContractTest {
                 assertThat(event.success()).isFalse();
                 assertThat(event.contextJson()).contains("credential_rejected");
             });
+            assertThat(jdbc.search(new AuditQuery(userId, null, "security_event", null, false, null, null, 10, 0)))
+                    .singleElement()
+                    .satisfies(event -> {
+                        assertThat(event.id()).isEqualTo(eventIds.get(1));
+                        assertThat(event.correlationId()).isEqualTo(correlationId);
+                        assertThat(event.userEmail()).isNull();
+                        assertThat(event.contextJson()).contains("access_denied");
+                    });
         } finally {
             try (var connection = pool.getConnection();
                     var delete = connection.prepareStatement("DELETE FROM clever_audit_trail WHERE id=?")) {

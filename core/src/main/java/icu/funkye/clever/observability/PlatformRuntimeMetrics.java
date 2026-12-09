@@ -209,6 +209,7 @@ public final class PlatformRuntimeMetrics {
     private final LongAdder auditWritesSucceeded = new LongAdder();
     private final LongAdder auditWritesFailed = new LongAdder();
     private final LongAdder auditDataPlaneDropped = new LongAdder();
+    private final LongAdder auditSecurityDropped = new LongAdder();
     private final LongAdder telemetrySpansEnqueued = new LongAdder();
     private final LongAdder telemetrySpansDropped = new LongAdder();
     private final LongAdder telemetrySpansExported = new LongAdder();
@@ -811,6 +812,10 @@ public final class PlatformRuntimeMetrics {
 
     public void auditDataPlaneDropped() {
         if (enabled) auditDataPlaneDropped.increment();
+    }
+
+    public void auditSecurityDropped() {
+        if (enabled) auditSecurityDropped.increment();
     }
 
     public void telemetrySpanEnqueued() {
@@ -1529,6 +1534,11 @@ public final class PlatformRuntimeMetrics {
                 "clever_audit_data_plane_dropped_total",
                 "Data-plane audit events dropped before persistence.",
                 auditDataPlaneDropped.sum());
+        scalarCounter(
+                out,
+                "clever_audit_security_dropped_total",
+                "Security audit events dropped before persistence.",
+                auditSecurityDropped.sum());
     }
 
     private void appendTelemetry(StringBuilder out) {

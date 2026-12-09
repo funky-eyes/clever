@@ -236,7 +236,7 @@ public final class OpenAiApi {
             router.get("/v1/files/{id}/content", correlated(guarded(files::content)));
             router.delete("/v1/files/{id}", correlated(guarded(files::delete)));
         }
-        router.get("/v1/models", guarded(this::models));
+        router.get("/v1/models", correlated(guarded(this::models)));
         var generateContent = guarded(request -> {
             var parsed = GeminiGenerateContent.parse(request, maxRequestBytes);
             return invoke(parsed.caller(), LlmRegistry.Capability.GEMINI_GENERATE, null, false, parsed, null);
@@ -2048,22 +2048,24 @@ public final class OpenAiApi {
             try {
                 return handler.handle(request);
             } catch (AuthenticationException e) {
-                securityAudit.record(Operation.LLM, Outcome.CREDENTIAL_REJECTED);
+                recordSecurity(Outcome.CREDENTIAL_REJECTED);
                 return error(
                         401, "authentication_error", "invalid_api_key", null, "A valid Clever API token is required.");
             } catch (LlmCallerAccess.IpRestricted e) {
-                securityAudit.record(Operation.LLM, Outcome.ACCESS_DENIED);
+                recordSecurity(Outcome.ACCESS_DENIED);
                 return error(
                         403,
                         "permission_error",
                         "ip_restricted",
                         "model",
                         "The client IP is not allowed for this model.");
-            } catch (LlmCallerAccess.Denied | LlmRegistry.Conflict e) {
-                securityAudit.record(Operation.LLM, Outcome.ACCESS_DENIED);
+            } catch (LlmCallerAccess.Denied e) {
+                recordSecurity(Outcome.ACCESS_DENIED);
+                return error(403, "permission_error", "model_access_denied", "model", "Model access denied.");
+            } catch (LlmRegistry.Conflict e) {
                 return error(403, "permission_error", "model_access_denied", "model", "Model access denied.");
             } catch (LlmSpendStore.Exceeded e) {
-                securityAudit.record(Operation.LLM, Outcome.BUDGET_EXCEEDED);
+                recordSecurity(Outcome.BUDGET_EXCEEDED);
                 var response = error(429, "rate_limit_error", "budget_exceeded", null, e.getMessage());
                 return spendLimitHeaders(response, e);
             } catch (LlmSpendStore.PriceChanged e) {
@@ -2073,7 +2075,7 @@ public final class OpenAiApi {
                 return error(503, "server_error", "budget_price_unavailable", null, e.getMessage())
                         .withNoStore();
             } catch (LlmQuotaStore.Exceeded e) {
-                securityAudit.record(Operation.LLM, Outcome.QUOTA_EXCEEDED);
+                recordSecurity(Outcome.QUOTA_EXCEEDED);
                 return LlmRateLimitHeaders.rejected(
                         error(429, "rate_limit_error", "quota_exceeded", null, "LLM quota exceeded."), e);
             } catch (Failure e) {
@@ -2103,6 +2105,12 @@ public final class OpenAiApi {
                 return error(500, "server_error", "internal_error", null, "The request could not be completed.");
             }
         };
+    }
+
+    private void recordSecurity(Outcome outcome) {
+        String correlation = REQUEST_ID.isBound() ? REQUEST_ID.get() : null;
+        String subject = REQUEST_ID.isBound() ? LlmRequestExplanation.current().auditSubject() : null;
+        securityAudit.record(Operation.LLM, outcome, subject, correlation);
     }
 
     static GatewayResponse json(int status, JsonNode value) {

@@ -2,12 +2,13 @@ package icu.funkye.clever.audit;
 
 import icu.funkye.clever.config.RuntimeSettings;
 import icu.funkye.clever.routing.GatewayHandler;
+import icu.funkye.clever.routing.GatewayResponse;
 
 import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
 
-/** Records terminal security outcomes using only fixed, low-cardinality fields. */
+/** Records terminal security outcomes with bounded authenticated identifiers and credential-free metadata. */
 public final class SecurityAuditService {
     private static final SecurityAuditService DISABLED = new SecurityAuditService(null, false, false);
 
@@ -64,16 +65,27 @@ public final class SecurityAuditService {
         if (!enabled) return handler;
         return request -> {
             var response = handler.handle(request);
-            if (response != null) {
-                if (response.status() == 401) record(operation, Outcome.CREDENTIAL_REJECTED);
-                if (operation == Operation.LOCAL_LOGIN && response.status() == 200)
-                    record(operation, Outcome.LOGIN_SUCCEEDED);
-            }
+            if (response != null && response.status() == 401) record(operation, Outcome.CREDENTIAL_REJECTED);
             return response;
         };
     }
 
     public void record(Operation operation, Outcome outcome) {
+        record(operation, outcome, null, null);
+    }
+
+    /** Called only after password verification and successful session issuance. */
+    public GatewayResponse loginSucceeded(String userId, GatewayResponse response) {
+        if (!enabled || !loginSuccess) return response;
+        String correlationId = UUID.randomUUID().toString();
+        record(Operation.LOCAL_LOGIN, Outcome.LOGIN_SUCCEEDED, userId, correlationId);
+        var headers = new java.util.HashMap<>(response.headers());
+        headers.put("x-correlation-id", correlationId);
+        return response.withHeaders(headers);
+    }
+
+    /** Subject must come from completed authentication, never submitted login data or unverified claims. */
+    public void record(Operation operation, Outcome outcome, String authenticatedSubject, String correlationId) {
         if (!enabled || (outcome == Outcome.LOGIN_SUCCEEDED && !loginSuccess)) return;
         queue.enqueueSecurity(() -> {
             String reason = outcome.name().toLowerCase(Locale.ROOT);
@@ -85,12 +97,12 @@ public final class SecurityAuditService {
             return new AuditRecord(
                     eventId,
                     System.currentTimeMillis(),
-                    eventId,
+                    safeIdentifier(correlationId) == null ? eventId : correlationId,
                     AuditAction.ACCESS,
                     "security_event",
                     null,
                     operation.name().toLowerCase(Locale.ROOT),
-                    null,
+                    outcome == Outcome.CREDENTIAL_REJECTED ? null : safeIdentifier(authenticatedSubject),
                     null,
                     null,
                     null,
@@ -104,5 +116,20 @@ public final class SecurityAuditService {
                     null,
                     context.toString());
         });
+    }
+
+    private static String safeIdentifier(String value) {
+        if (value == null || value.isEmpty() || value.length() > 128) return null;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (!(c >= 'a' && c <= 'z'
+                    || c >= 'A' && c <= 'Z'
+                    || c >= '0' && c <= '9'
+                    || c == '-'
+                    || c == '_'
+                    || c == '.'
+                    || c == ':')) return null;
+        }
+        return value;
     }
 }
