@@ -5,6 +5,7 @@ import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.UserIdentity;
 import icu.funkye.clever.auth.WorkloadIdentity;
 import icu.funkye.clever.auth.WorkloadKind;
+import icu.funkye.clever.mcp.McpGatewayHandler;
 import icu.funkye.clever.mcp.McpGatewayService;
 import icu.funkye.clever.routing.GatewayRequest;
 import org.junit.jupiter.api.Test;
@@ -14,6 +15,7 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -26,6 +28,90 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class DataPlaneAuditServiceTest {
     private static final ObjectMapper JSON =
             JsonMapper.builderWithJackson2Defaults().build();
+
+    @Test
+    void handlerAuditsDelegatedOperationsButNotInvalidEnvelopes() throws Exception {
+        CapturingStore store = new CapturingStore();
+        DataPlaneAuditService audit =
+                new DataPlaneAuditService(new AuditTrailService(store, null), new DataPlaneAuditSettings(true));
+        McpGatewayHandler handler = new McpGatewayHandler(
+                new AuditedMcpGatewayService(failingDelegate(), audit, "server-finance"),
+                null,
+                false,
+                null,
+                "server-finance");
+        try {
+            var listed = handler.handle(mcpRequest("tools/list", "{}", null, "list-1"));
+            assertThat(listed.status()).isEqualTo(200);
+            var failed = handler.handle(mcpRequest("tools/call", "{\"name\":\"dangerous\"}", "dangerous", "call-1"));
+            assertThat(JSON.readTree(failed.body()).path("error").path("code").asInt())
+                    .isEqualTo(-32603);
+            var invalid = handler.handle(
+                    mcpRequest("tools/call", "{\"name\":\"dangerous\",\"arguments\":42}", "dangerous", "invalid-1"));
+            assertThat(JSON.readTree(invalid.body()).path("error").path("code").asInt())
+                    .isEqualTo(-32602);
+        } finally {
+            audit.close();
+        }
+        assertThat(store.records).hasSize(2);
+        assertThat(store.records.get(0).correlationId()).isEqualTo("list-1");
+        assertThat(store.records.get(0).action()).isEqualTo(AuditAction.READ);
+        assertThat(store.records.get(0).success()).isTrue();
+        assertThat(store.records.get(1).correlationId()).isEqualTo("call-1");
+        assertThat(store.records.get(1).resourceName()).isEqualTo("dangerous");
+        assertThat(store.records.get(1).success()).isFalse();
+        assertThat(store.records.get(1).errorMessage()).isEqualTo("MCP operation failed: IllegalStateException");
+        assertThat(store.records.toString()).doesNotContain("invalid-1", "top-secret-token");
+    }
+
+    @Test
+    void returnedToolErrorIsStillRecordedAsADelegateSuccess() throws Exception {
+        CapturingStore store = new CapturingStore();
+        DataPlaneAuditService audit =
+                new DataPlaneAuditService(new AuditTrailService(store, null), new DataPlaneAuditSettings(true));
+        McpGatewayHandler handler = new McpGatewayHandler(
+                new AuditedMcpGatewayService(successfulDelegate(), audit, "server-finance"),
+                null,
+                false,
+                null,
+                "server-finance");
+        try {
+            var response =
+                    handler.handle(mcpRequest("tools/call", "{\"name\":\"dangerous\"}", "dangerous", "tool-error"));
+            assertThat(response.status()).isEqualTo(200);
+            assertThat(JSON.readTree(response.body())
+                            .path("result")
+                            .path("isError")
+                            .asBoolean())
+                    .isTrue();
+        } finally {
+            audit.close();
+        }
+        assertThat(store.records).hasSize(1);
+        assertThat(store.records.getFirst().success()).isTrue();
+        assertThat(store.records.getFirst().correlationId()).isEqualTo("tool-error");
+    }
+
+    private static GatewayRequest mcpRequest(String method, String params, String name, String correlation)
+            throws Exception {
+        ObjectNode body =
+                JSON.createObjectNode().put("jsonrpc", "2.0").put("id", 1).put("method", method);
+        ObjectNode arguments = (ObjectNode) JSON.readTree(params);
+        arguments
+                .putObject("_meta")
+                .put("io.modelcontextprotocol/protocolVersion", "2026-07-28")
+                .putObject("io.modelcontextprotocol/clientCapabilities");
+        body.set("params", arguments);
+        var headers = new java.util.LinkedHashMap<String, List<String>>();
+        headers.put("content-type", List.of("application/json"));
+        headers.put("accept", List.of("application/json, text/event-stream"));
+        headers.put("mcp-protocol-version", List.of("2026-07-28"));
+        headers.put("mcp-method", List.of(method));
+        headers.put("x-correlation-id", List.of(correlation));
+        if (name != null) headers.put("mcp-name", List.of(name));
+        return new GatewayRequest("POST", "/mcp", null, headers, body.toString().getBytes(StandardCharsets.UTF_8), null)
+                .withPrincipal(delegatedRequest().principal());
+    }
 
     @Test
     void recordsAuthoritativeUserAndWorkloadWithoutMcpArguments() throws Exception {
@@ -135,7 +221,9 @@ class DataPlaneAuditServiceTest {
         return new McpGatewayService() {
             @Override
             public ObjectNode capabilities() {
-                return JSON.createObjectNode();
+                ObjectNode capabilities = JSON.createObjectNode();
+                capabilities.putObject("tools");
+                return capabilities;
             }
 
             @Override
@@ -155,7 +243,9 @@ class DataPlaneAuditServiceTest {
 
             @Override
             public JsonNode callTool(String name, JsonNode params, GatewayRequest request) {
-                return complete();
+                ObjectNode result = JSON.createObjectNode().put("isError", true);
+                result.putArray("content").addObject().put("type", "text").put("text", "Tool failed");
+                return result;
             }
 
             @Override

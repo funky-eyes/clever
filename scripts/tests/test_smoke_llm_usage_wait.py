@@ -86,6 +86,46 @@ class AttemptSettlementWaitTest(unittest.TestCase):
         reader.assert_not_called()
 
 
+class SetupOrderingTest(unittest.TestCase):
+    def test_fallback_is_committed_before_the_caller_token_is_published(self):
+        events = []
+        def api(base, method, path, payload, bearer):
+            events.append(path)
+            if path == "/teams":
+                return 201, {"id": "team"}
+            if path.endswith("/providers"):
+                return 201, {"id": "provider"}
+            if path.endswith("/models"):
+                return 201, {"id": "model-" + payload["name"]}
+            if path == "/tokens":
+                return 201, {"access_token": "token"}
+            self.fail(path)
+
+        def configure(team, model):
+            self.assertEqual((team, model), ("team", "model-chat"))
+            self.assertNotIn("/tokens", events)
+            events.append("fallback-committed")
+
+        with patch.object(smoke, "api", side_effect=api):
+            token = smoke.setup("base", "session", "provider-url", "key", before_token=configure)
+        self.assertEqual(token["access_token"], "token")
+        self.assertEqual(events[-2:], ["fallback-committed", "/tokens"])
+
+    def test_fallback_failure_never_creates_the_token(self):
+        def api(base, method, path, payload, bearer):
+            if path == "/teams":
+                return 201, {"id": "team"}
+            if path.endswith("/providers"):
+                return 201, {"id": "provider"}
+            if path.endswith("/models"):
+                return 201, {"id": "model"}
+            self.fail("token was issued before fallback succeeded")
+
+        with patch.object(smoke, "api", side_effect=api), self.assertRaisesRegex(ValueError, "failed"):
+            smoke.setup("base", "session", "provider-url", "key",
+                        before_token=Mock(side_effect=ValueError("failed")))
+
+
 class CallerSnapshotWaitTest(unittest.TestCase):
     policy_change = (409, {"error": {"code": "policy_changed", "outcome": "unknown", "retryable": False}},
                      {"x-should-retry": "false"})
