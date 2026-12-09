@@ -143,9 +143,9 @@ public final class A2AManagementApi {
     }
 
     public void register(Router router, SecurityAuditService securityAudit) {
-        router.get("/a2a", secure("a2a.read", this::list));
+        router.get("/a2a", secure("a2a.read", AuditAction.READ, "a2a_agent", this::list));
         router.post("/a2a", secure("a2a.create", AuditAction.CREATE, "a2a_agent", this::create));
-        router.get("/a2a/{id}", secure("a2a.read", this::get));
+        router.get("/a2a/{id}", secure("a2a.read", AuditAction.READ, "a2a_agent", this::get));
         router.put("/a2a/{id}", secure("a2a.update", AuditAction.UPDATE, "a2a_agent", this::update));
         router.delete("/a2a/{id}", secure("a2a.delete", AuditAction.DELETE, "a2a_agent", this::delete));
         router.post(
@@ -154,10 +154,6 @@ public final class A2AManagementApi {
         router.post(
                 "/a2a/{name}/jsonrpc",
                 secure("a2a.invoke", AuditAction.EXECUTE, "a2a_agent", true, this::jsonrpc, securityAudit));
-    }
-
-    private GatewayHandler secure(String permission, GatewayHandler delegate) {
-        return secure(permission, null, null, delegate);
     }
 
     private GatewayHandler secure(
@@ -230,7 +226,10 @@ public final class A2AManagementApi {
                         "core/src/main/java/icu/funkye/clever/a2a/A2AManagementApi.java:176", e);
                 response = error(502, "A2A operation failed");
             }
-            recordAudit(authenticated, auditAction, resourceType, permission, response, dataPlane);
+            // Successful management mutations record their allowlisted projections at
+            // the mutation site. Failures still use the ordinary audit path here.
+            if (dataPlane || response.status() >= 400 || auditAction == AuditAction.READ)
+                recordAudit(authenticated, auditAction, resourceType, permission, response, dataPlane);
             // A2A management listings are scoped by identity, and direct Agent
             // replies may include private task data. Neither belongs in a
             // browser or intermediary HTTP cache, including errors and denials.
@@ -263,7 +262,8 @@ public final class A2AManagementApi {
             else
                 ManagementAuditSupport.recordLegacyDataPlane(
                         audit, request, action, resourceType, permission, response);
-        } else ManagementAuditSupport.record(audit, request, action, resourceType, permission, response);
+        } else if (action != AuditAction.READ || (audit != null && audit.managementReadsEnabled()))
+            ManagementAuditSupport.record(audit, request, action, resourceType, permission, response);
     }
 
     private GatewayResponse list(GatewayRequest request) throws Exception {
@@ -334,7 +334,9 @@ public final class A2AManagementApi {
         A2AAgentRecord created =
                 transactionalNotification ? store.createAndEnqueueNotification(candidate) : store.create(candidate);
         if (!transactionalNotification) publishAgent(created);
-        return GatewayResponse.json(201, json(created).toString());
+        GatewayResponse response = GatewayResponse.json(201, json(created).toString());
+        recordChange(request, AuditAction.CREATE, "a2a.create", response, null, candidate);
+        return response;
     }
 
     GatewayResponse update(GatewayRequest request) throws Exception {
@@ -419,7 +421,9 @@ public final class A2AManagementApi {
                 ? store.updateAndEnqueueNotification(candidate, existing.version())
                 : store.update(candidate, existing.version());
         if (!transactionalNotification) publishAgentUpdate(existing, updated);
-        return GatewayResponse.json(200, json(updated).toString());
+        GatewayResponse response = GatewayResponse.json(200, json(updated).toString());
+        recordChange(request, AuditAction.UPDATE, "a2a.update", response, existing, candidate);
+        return response;
     }
 
     private GatewayResponse delete(GatewayRequest request) throws Exception {
@@ -458,11 +462,44 @@ public final class A2AManagementApi {
             return error(404, "A2A agent not found");
         }
         if (!transactionalNotification) publishAgent(existing);
-        return GatewayResponse.json(
+        GatewayResponse response = GatewayResponse.json(
                 200,
                 JSON.createObjectNode()
                         .put("message", "A2A agent deleted successfully")
                         .toString());
+        recordChange(request, AuditAction.DELETE, "a2a.delete", response, existing, null);
+        return response;
+    }
+
+    private void recordChange(
+            GatewayRequest request,
+            AuditAction action,
+            String permission,
+            GatewayResponse response,
+            A2AAgentRecord before,
+            A2AAgentRecord after) {
+        if (audit == null) return;
+        try {
+            ObjectNode change = JSON.createObjectNode();
+            if (before != null) change.set("before", auditProjection(before));
+            if (after != null) change.set("after", auditProjection(after));
+            if (before != null && after != null)
+                change.put("tracked_fields_changed", !auditProjection(before).equals(auditProjection(after)));
+            ManagementAuditSupport.record(audit, request, action, "a2a_agent", permission, response, change);
+        } catch (Exception failure) {
+            // Audit preparation must never turn a completed mutation into an error.
+            icu.funkye.clever.logging.CaughtExceptionLogger.error("A2A management audit preparation", failure);
+        }
+    }
+
+    private static ObjectNode auditProjection(A2AAgentRecord agent) {
+        ObjectNode result = JSON.createObjectNode();
+        result.put("enabled", agent.enabled());
+        if (agent.visibility() != null)
+            result.put("visibility", agent.visibility().name().toLowerCase(Locale.ROOT));
+        if (agent.timeoutMs() != null) result.put("timeout_ms", agent.timeoutMs());
+        else result.putNull("timeout_ms");
+        return result;
     }
 
     GatewayResponse invoke(GatewayRequest request) throws Exception {
