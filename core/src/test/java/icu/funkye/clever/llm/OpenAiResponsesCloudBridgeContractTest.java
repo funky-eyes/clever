@@ -11,6 +11,7 @@ import icu.funkye.clever.auth.LocalJwtService;
 import icu.funkye.clever.auth.SessionTokenService;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
@@ -19,6 +20,13 @@ import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
 import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
+import icu.funkye.clever.plugins.CleverPlugin;
+import icu.funkye.clever.plugins.HttpPreRequestContext;
+import icu.funkye.clever.plugins.PluginDecision;
+import icu.funkye.clever.plugins.PluginExecutionSettings;
+import icu.funkye.clever.plugins.PluginHook;
+import icu.funkye.clever.plugins.PluginPipeline;
+import icu.funkye.clever.plugins.PluginRegistry;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
@@ -47,6 +55,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.CRC32;
 
@@ -117,7 +126,26 @@ class OpenAiResponsesCloudBridgeContractTest {
         config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
         config.setUsername("sa");
         var timeout = Duration.ofSeconds(5);
-        try (var fixture = new Fixture();
+        var deny = new AtomicBoolean();
+        var plugin = new CleverPlugin() {
+            public String name() {
+                return "instruction-policy-test";
+            }
+
+            public Set<PluginHook> hooks() {
+                return Set.of(PluginHook.HTTP_PRE_REQUEST);
+            }
+
+            public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
+                var headers = context.headers();
+                if (deny.get() && context.path().equals("/v1/responses"))
+                    headers.put("authorization", "Bearer replaced-by-plugin");
+                return PluginDecision.allow(headers);
+            }
+        };
+        try (var plugins = new PluginPipeline(
+                        new PluginRegistry(true, List.of(plugin)), new PluginExecutionSettings(Duration.ofSeconds(1)));
+                var fixture = new Fixture();
                 var db = new HikariDataSource(config);
                 var transport = new ApacheLlmTransport(2, timeout);
                 var adapter = new OpenAiChatAdapter(
@@ -268,7 +296,7 @@ class OpenAiResponsesCloudBridgeContractTest {
                             azureAudio.id(),
                             datedAudio.id(),
                             claude.id()));
-            var router = new Router();
+            var router = new Router(PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), plugins);
             var targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
             new OpenAiApi(new LlmCallerAccess(auth, registry, targets), adapter, 65536).register(router);
             new LlmManagementApi(
@@ -325,7 +353,8 @@ class OpenAiResponsesCloudBridgeContractTest {
                         azure,
                         alternateProvider,
                         fixture,
-                        adapter.usageStore());
+                        adapter.usageStore(),
+                        deny);
 
                 verifyAnthropicEffort(gateway, bearer, router, session, team, claude, fixture);
 
@@ -537,7 +566,8 @@ class OpenAiResponsesCloudBridgeContractTest {
             LlmRegistry.Model azure,
             LlmRegistry.Provider alternate,
             Fixture fixture,
-            LlmUsageStore usage)
+            LlmUsageStore usage,
+            AtomicBoolean deny)
             throws Exception {
         String policy = "/teams/" + team + "/llm/models/" + mixed.id() + "/fallbacks";
         String explicit = "/teams/" + team + "/llm/models/" + azure.id() + "/fallbacks";
@@ -602,7 +632,7 @@ class OpenAiResponsesCloudBridgeContractTest {
         assertThat(fixture.calls).isEmpty();
 
         edit.put("version", 3);
-        target.put("responses_surface", "bridge");
+        target.put("responses_surface", "bridge").put("mid_conversation_system", "as_user");
         var updateStatus = new AtomicReference<Integer>();
         fixture.beforeNativeRejection.set(() -> {
             try {
@@ -680,6 +710,60 @@ class OpenAiResponsesCloudBridgeContractTest {
         assertThat(fixture.calls.remove().body().path("reasoning_effort").textValue())
                 .isEqualTo("low");
         assertThat(fixture.calls).isEmpty();
+
+        // Both requests use the selected target's versioned policy, including after fallback.
+        edit.put("version", 7)
+                .put("primary_responses_surface", "bridge")
+                .put("primary_mid_conversation_system", "invalid");
+        target.put("responses_surface", "bridge").put("mid_conversation_system", "as_user");
+        assertThat(manage(router, "PUT", policy, session, edit.toString()).status())
+                .isEqualTo(400);
+        edit.put("primary_mid_conversation_system", "preserve");
+        assertThat(manage(router, "PUT", policy, session, edit.toString()).status())
+                .isEqualTo(200);
+        assertThat(manage(router, "PUT", policy, session, edit.toString()).status())
+                .isEqualTo(409);
+        var instructionConfig =
+                JSON.readTree(manage(router, "GET", policy, session, "").body());
+        assertThat(instructionConfig.path("primary_mid_conversation_system").asText())
+                .isEqualTo("preserve");
+        assertThat(instructionConfig.at("/targets/0/mid_conversation_system").asText())
+                .isEqualTo("as_user");
+        for (boolean streaming : List.of(false, true)) {
+            String history =
+                    """
+                    {"model":"mixed","stream":%s,"input":[
+                      {"role":"user","content":"Rate limit primary."},
+                      {"role":"assistant","content":"answer"},
+                      {"role":"developer","content":"later instruction"},
+                      {"role":"user","content":"continue"}]}
+                    """
+                            .formatted(streaming);
+            var selected = gateway.post(endpoint, bearer, history);
+            assertThat(selected.statusCode()).as(selected.body()).isEqualTo(200);
+            var firstAttempt = fixture.calls.remove().body();
+            var fallbackAttempt = fixture.calls.remove().body();
+            assertThat(firstAttempt.at("/messages/2/role").asText()).isEqualTo("developer");
+            assertThat(fallbackAttempt.at("/messages/2/role").asText()).isEqualTo("user");
+            assertThat(fallbackAttempt.at("/messages/2/content").asText())
+                    .contains("application instruction")
+                    .endsWith("later instruction");
+            assertThat(fixture.calls).isEmpty();
+        }
+        assertThat(gateway.post(endpoint, "Bearer invalid-token", INPUT.formatted("mixed", false))
+                        .statusCode())
+                .isEqualTo(401);
+        assertThat(fixture.calls).isEmpty();
+        deny.set(true);
+        try {
+            assertThat(gateway.post(endpoint, bearer, INPUT.formatted("mixed", false))
+                            .statusCode())
+                    .isEqualTo(200);
+            assertThat(fixture.calls.remove().authorization()).isEqualTo("Bearer native-key");
+            assertThat(fixture.calls).isEmpty();
+        } finally {
+            deny.set(false);
+        }
     }
 
     private static void verifyAnthropicEffort(

@@ -81,6 +81,36 @@ class LlmInstructionHistoryTest {
     }
 
     @Test
+    void explicitPoliciesKeepAuthorityOrAnnotateAfterCompleteToolResults() throws Exception {
+        var chat = request(
+                """
+                {"model":"alias","messages":[
+                  {"role":"system","content":"opening"},
+                  {"role":"user","content":"question"},
+                  {"role":"assistant","tool_calls":[
+                    {"id":"a","type":"function","function":{"name":"lookup","arguments":"{}"}},
+                    {"id":"b","type":"function","function":{"name":"lookup","arguments":"{}"}}]},
+                  {"role":"tool","tool_call_id":"a","content":"one"},
+                  {"role":"developer","content":"later rule"},
+                  {"role":"tool","tool_call_id":"b","content":"two"}]}
+                """);
+        var target = URI.create("https://api.openai.com/v1/chat/completions");
+        var preserve = LlmInstructionPolicy.PRESERVE.call(() -> LlmInstructionHistory.translatedChat(chat, target));
+        var reminder = LlmInstructionPolicy.AS_USER.call(() -> LlmInstructionHistory.translatedChat(chat, target));
+        for (var output : List.of(preserve, reminder)) {
+            assertThat(output.at("/messages/3/tool_call_id").asText()).isEqualTo("a");
+            assertThat(output.at("/messages/4/tool_call_id").asText()).isEqualTo("b");
+        }
+        assertThat(preserve.at("/messages/5/role").asText()).isEqualTo("developer");
+        assertThat(preserve.at("/messages/5/content").asText()).isEqualTo("later rule");
+        assertThat(reminder.at("/messages/5/role").asText()).isEqualTo("user");
+        assertThat(reminder.at("/messages/5/content").asText())
+                .contains("application instruction")
+                .endsWith("later rule");
+        assertThat(chat.at("/messages/4/role").asText()).isEqualTo("developer");
+    }
+
+    @Test
     void appliesCompatibleFallbackToTranslatedRequestsThroughTheChatAdapter() throws Exception {
         var observed = new AtomicReference<JsonNode>();
         var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -136,6 +166,26 @@ class LlmInstructionHistoryTest {
                     .endsWith("\n\nfirst update")
                     .contains("application instruction");
             assertThat(observed.get().at("/messages/3/content").asText()).isEqualTo("follow-up");
+            LlmInstructionPolicy.PRESERVE.call(() -> adapter.messagesFromChat(
+                    chat,
+                    alias,
+                    base,
+                    "fixture",
+                    RequestAbortSignal.NONE,
+                    null,
+                    "caller",
+                    System.nanoTime() + timeout.toNanos()));
+            assertThat(observed.get().at("/messages/2/role").asText()).isEqualTo("system");
+            LlmInstructionPolicy.AS_USER.call(() -> adapter.messagesFromChat(
+                    chat,
+                    alias,
+                    base,
+                    "fixture",
+                    RequestAbortSignal.NONE,
+                    null,
+                    "caller",
+                    System.nanoTime() + timeout.toNanos()));
+            assertThat(observed.get().at("/messages/2/role").asText()).isEqualTo("user");
 
             var responses = OpenAiResponses.request(
                     bytes(

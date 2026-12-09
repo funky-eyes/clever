@@ -1436,9 +1436,14 @@ public class LlmRegistryContractTest {
         backupTarget.put("stream_timeout_ms", 2500);
         fallback.put("primary_timeout_ms", 2.5);
         call(router, "PUT", fallbackPath, owner, fallback.toString(), 400);
-        fallback.put("primary_timeout_ms", 3000);
+        fallback.put("primary_timeout_ms", 3000).put("primary_mid_conversation_system", "preserve");
+        backupTarget.put("mid_conversation_system", "as_user");
         call(router, "PUT", fallbackPath, owner, fallback.toString(), 200);
         var policy = call(router, "GET", fallbackPath, owner, "", 200);
+        assertThat(policy.path("primary_mid_conversation_system").asText()).isEqualTo("preserve");
+        assertThat(policy.at("/targets/0/mid_conversation_system").asText()).isEqualTo("as_user");
+        fallback.remove("primary_mid_conversation_system");
+        backupTarget.remove("mid_conversation_system");
         assertThat(policy.path("primary_priority").intValue()).isZero();
         assertThat(policy.path("primary_timeout_ms").intValue()).isEqualTo(3000);
         assertThat(policy.path("targets").get(0).path("priority").intValue()).isEqualTo(3);
@@ -1458,6 +1463,8 @@ public class LlmRegistryContractTest {
         call(router, "PUT", fallbackPath, owner, fallback.toString(), 200);
         policy = call(router, "GET", fallbackPath, owner, "", 200);
         assertThat(policy.path("primary_timeout_ms").intValue()).isEqualTo(3000);
+        assertThat(policy.path("primary_mid_conversation_system").asText()).isEqualTo("preserve");
+        assertThat(policy.at("/targets/0/mid_conversation_system").asText()).isEqualTo("as_user");
         assertThat(policy.path("targets").get(0).path("stream_timeout_ms").intValue())
                 .isEqualTo(2500);
         assertThat(policy.path("primary_tags").get(0).textValue()).isEqualTo("premium");

@@ -11,6 +11,12 @@ const responsesSurfaces = {
   auto: 'llmResponsesSurfaceAuto', native: 'llmResponsesSurfaceNative', bridge: 'llmResponsesSurfaceBridge',
 } as const;
 type ResponsesSurface = keyof typeof responsesSurfaces;
+const instructionPolicies = {
+  legacy: 'llmInstructionLegacy', preserve: 'llmInstructionPreserve', as_user: 'llmInstructionAsUser',
+} as const;
+type InstructionPolicy = keyof typeof instructionPolicies;
+const validInstructionPolicy = (value: unknown): value is InstructionPolicy =>
+  typeof value === 'string' && Object.hasOwn(instructionPolicies, value);
 const validResponsesSurface = (value: unknown): value is ResponsesSurface =>
   typeof value === 'string' && Object.hasOwn(responsesSurfaces, value);
 type Target = {
@@ -22,6 +28,7 @@ type Target = {
   timeout_ms?: number;
   stream_timeout_ms?: number;
   responses_surface?: ResponsesSurface;
+  mid_conversation_system?: InstructionPolicy;
 };
 type RetryPolicy = {
   max_fallbacks: number;
@@ -48,6 +55,7 @@ type RoutingFields = {
   primary_timeout_ms?: number;
   primary_stream_timeout_ms?: number;
   primary_responses_surface?: ResponsesSurface;
+  primary_mid_conversation_system?: InstructionPolicy;
   targets: Target[];
   retry_policy: RetryPolicy;
   health_enabled: boolean;
@@ -107,6 +115,8 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
   const targets = Form.useWatch('targets', form);
   const [targetHealth, setTargetHealth] = useState<TargetHealth[]>([]);
   const showResponsesSurface = model.capability === 'responses_auto';
+  const instructionOptions = Object.entries(instructionPolicies).map(([value, label]) => ({ value, label: t(label) }));
+  const showInstructionPolicy = ['chat', 'responses_bridge', 'responses_auto'].includes(model.capability);
   const surfaceOptions = (provider: Provider | undefined) => Object.entries(responsesSurfaces)
     .filter(([value]) => value !== 'native' || !provider || provider.adapter === 'openai')
     .map(([value, label]) => ({ value, label: t(label) }));
@@ -137,6 +147,7 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
           (policy.primary_tags !== undefined && !validTags(policy.primary_tags)) ||
           !validTimeout(policy.primary_timeout_ms) || !validTimeout(policy.primary_stream_timeout_ms) ||
           (policy.primary_responses_surface !== undefined && !validResponsesSurface(policy.primary_responses_surface)) ||
+          (policy.primary_mid_conversation_system !== undefined && !validInstructionPolicy(policy.primary_mid_conversation_system)) ||
           !validRetry(policy.retry_policy) ||
           !validHealth(policy.health_policy, policy.target_health) ||
           !policy.targets.every((v) => typeof v?.provider_id === 'string' && typeof v.provider_model === 'string'
@@ -144,7 +155,8 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
             && (v.priority === undefined || validPriority(v.priority))
             && (v.tags === undefined || validTags(v.tags))
             && validTimeout(v.timeout_ms) && validTimeout(v.stream_timeout_ms)
-            && (v.responses_surface === undefined || validResponsesSurface(v.responses_surface)))
+            && (v.responses_surface === undefined || validResponsesSurface(v.responses_surface))
+            && (v.mid_conversation_system === undefined || validInstructionPolicy(v.mid_conversation_system)))
         )
           throw Error(t('llmInvalidResponse'));
         if (policy.version !== model.version) throw Error(t('llmConflict'));
@@ -158,10 +170,12 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
           primary_timeout_ms: policy.primary_timeout_ms ?? 0,
           primary_stream_timeout_ms: policy.primary_stream_timeout_ms ?? 0,
           primary_responses_surface: policy.primary_responses_surface ?? 'auto',
+          primary_mid_conversation_system: policy.primary_mid_conversation_system ?? 'legacy',
           targets: policy.targets.map(target => ({
             ...target, weight: target.weight ?? 1, priority: target.priority ?? 0, tags: target.tags ?? [],
             timeout_ms: target.timeout_ms ?? 0, stream_timeout_ms: target.stream_timeout_ms ?? 0,
             responses_surface: target.responses_surface ?? 'auto',
+            mid_conversation_system: target.mid_conversation_system ?? 'legacy',
           })),
           retry_policy: policy.retry_policy ?? DEFAULT_RETRY,
           health_enabled: policy.health_policy !== undefined,
@@ -249,6 +263,10 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
           extra={t('llmResponsesSurfaceHelp')} rules={[{ required: true }]}>
           <Select options={surfaceOptions(providers.find(provider => provider.id === model.provider_id))} />
         </Form.Item>}
+        {showInstructionPolicy && <Form.Item name="primary_mid_conversation_system" label={t('llmPrimaryInstructionPolicy')}
+          extra={t('llmInstructionPolicyHelp')}>
+          <Select options={instructionOptions} />
+        </Form.Item>}
         {showTimeouts && <>
           <Form.Item name="primary_timeout_ms" label={t('llmPrimaryAttemptTimeout')}
             extra={t('llmAttemptTimeoutHelp')}>
@@ -331,6 +349,10 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
                       label={t('llmFallbackResponsesSurface')}>
                       <Select options={surfaceOptions(provider)} />
                     </Form.Item>}
+                    {showInstructionPolicy && <Form.Item name={[name, 'mid_conversation_system']}
+                      label={t('llmTargetInstructionPolicy')}>
+                      <Select options={instructionOptions} />
+                    </Form.Item>}
                     {showTimeouts && <>
                       <Form.Item label={t('llmTargetAttemptTimeout')} name={[name, 'timeout_ms']}>
                         <InputNumber min={0} max={maxTargetTimeoutMs} precision={0} />
@@ -348,7 +370,7 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
                   </div>
                 );
               })}
-              {manage && fields.length < 2 && <Button onClick={() => add({ weight: 1, priority: 0, tags: [], responses_surface: 'auto' })}>{t('llmAddTarget')}</Button>}
+              {manage && fields.length < 2 && <Button onClick={() => add({ weight: 1, priority: 0, tags: [], responses_surface: 'auto', mid_conversation_system: 'legacy' })}>{t('llmAddTarget')}</Button>}
             </>
           )}
         </Form.List>

@@ -338,6 +338,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 將 `vendor/*` 註冊為直連別名，上游模型填入 `*`，即可接入同一供應商的一組模型。將萬用字元別名授權給呼叫端。精確別名優先，同一萬用字元別名所配對的模型共用配額。[萬用字元模型別名](../../llm-registry.md#wildcard-model-aliases)
 
+在路由策略中，可為每個 Chat 目標設定 Messages 或 Responses 轉換後的對話中途指令：**保持舊行為**維持現有設定，**保留指令角色**保留 system/developer，**使用者提醒**傳送帶標記但優先權較低的訊息。切換備援時使用該目標自己的設定。[詳情](../../llm-registry.md#mid-conversation-instructions-on-translated-chat-targets)
+
 在 OpenAI 相容供應商建立並授權決策別名，即可將文字分類或按等級評分。透過 `POST /v1/decisions` 提交問題陣列，或透過 `POST /v1/systemone` 提交具名問題。[決策模型](../../llm-registry.md#decision-models)
 
 為 OpenAI 相容供應商建立「檔案」別名並授權給呼叫端。上傳時以 `X-Clever-Model` 指定別名，再用傳回的檔案 ID 查詢中繼資料、下載或刪除檔案。[檔案 API](../../llm-registry.md#files)

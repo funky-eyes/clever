@@ -1295,3 +1295,10 @@ python3 scripts/smoke_llm_console.py core/target/clever-core-*.jar
 The script starts two gateways and a local provider. It uses real browser sessions for two distinct team administrators, issues a one-time caller token, checks JSON and SSE with the SDK, verifies cross-team denials and revokes the caller. `CLEVER_PLAYWRIGHT_MODULE` may point to an installed Playwright module and `CLEVER_CHROMIUM_EXECUTABLE` to its Chromium binary. The fixture leaves its test teams and accounting rows in the disposable database. Destroy that database after the run.
 
 Run `python3 scripts/smoke_llm_routing.py core/target/clever-core-*.jar` against a fresh disposable PostgreSQL database with the same environment. Two JVMs and three loopback HTTP providers exercise ordered failover, weighted distribution, cross-replica session affinity, provider changes and caller revocation. The smoke also checks quotas, configurable retries, Retry-After, target cooldown and recovery, shared team budgets, deadlines, accounting and interruptions after the first SSE event.
+
+
+### Mid-conversation instructions on translated Chat targets
+
+In a model alias routing policy, set `primary_mid_conversation_system` for the primary target and `mid_conversation_system` on each fallback target. Omitted settings default to `legacy`, preserving the existing behavior for already configured models. `preserve` keeps system and developer roles at their conversation position; `as_user` sends later instructions as marked user reminders, which have lower instruction authority. Tool results remain grouped before subsequent instructions. The policy is versioned with routing and selected independently for each attempt, including fallback.
+
+These options apply when Messages or Responses are translated to OpenAI-compatible or Azure Chat Completions; they do not modify direct Chat requests, native Responses or native provider protocols. The legacy OpenAI-compatible behavior preserves instructions at the official OpenAI endpoint and otherwise uses marked reminders; the legacy Azure bridge retains its existing behavior. Choose `as_user` only when the upstream cannot accept later instruction roles.

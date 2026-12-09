@@ -338,6 +338,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 단일 공급자에 직접 연결하는 `vendor/*` 같은 별칭을 등록하고 업스트림 모델을 `*`로 지정하면 여러 모델을 사용할 수 있습니다. 호출자에게 와일드카드 별칭을 허용하세요. 정확히 일치하는 별칭이 우선하며 같은 와일드카드에 일치하는 모델은 한도를 공유합니다. [와일드카드 모델 별칭](../../llm-registry.md#wildcard-model-aliases)
 
+라우팅 정책에서 Messages 또는 Responses를 Chat으로 변환할 때 대화 중간 지시를 대상별로 설정할 수 있습니다. **기존 동작**은 현재 동작을 유지하고, **지시 역할 유지**는 system/developer 역할을 유지하며, **사용자 알림**은 권한이 더 낮은 표시된 메시지를 보냅니다. 대체 대상에는 해당 대상의 설정이 적용됩니다. [자세히](../../llm-registry.md#mid-conversation-instructions-on-translated-chat-targets)
+
 OpenAI 호환 공급자에 결정 모델 별칭을 등록하고 호출자에게 권한을 부여하면 텍스트를 분류하거나 점수를 매길 수 있습니다. `POST /v1/decisions`에는 질문 배열을, `POST /v1/systemone`에는 이름을 붙인 질문을 보냅니다. [결정 모델](../../llm-registry.md#decision-models)
 
 OpenAI 호환 공급자에 파일 별칭을 만들고 호출자에게 권한을 부여합니다. 업로드할 때 `X-Clever-Model`로 별칭을 지정하고 반환된 파일 ID로 메타데이터 조회, 다운로드 또는 삭제를 수행합니다. [파일 API](../../llm-registry.md#files)
