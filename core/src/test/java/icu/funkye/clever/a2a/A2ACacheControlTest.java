@@ -110,6 +110,12 @@ class A2ACacheControlTest {
                 network.incrementAndGet();
                 String incoming = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
                 forwarded.set(incoming);
+                if (incoming.contains("simulate-upstream-failure")) {
+                    byte[] failure = "upstream unavailable".getBytes(StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(503, failure.length);
+                    exchange.getResponseBody().write(failure);
+                    return;
+                }
                 JsonNode received = JSON.readTree(incoming);
                 ObjectNode body = JSON.createObjectNode().put("jsonrpc", "2.0");
                 body.set("id", received.path("id").deepCopy());
@@ -189,6 +195,8 @@ class A2ACacheControlTest {
             assertNoStore(unauthenticated, 401);
             assertThat(unauthenticated.headers()).containsKey("www-authenticate");
             assertNoStore(call(router, "GET", "/a2a", "not-a-jwt", ""), 401);
+            assertNoStore(call(router, "POST", "/a2a/planner/invoke", null, "{\"parameters\":{}}"), 401);
+            assertNoStore(call(router, "POST", "/a2a/planner/invoke", "not-a-jwt", "{\"parameters\":{}}"), 401);
             // The built-in platform_viewer role grants a2a.read, not a2a.create
             // or a2a.invoke. Verify both allowed reads and denied operations.
             GatewayResponse visibleToViewer = call(router, "GET", "/a2a", viewerSession, "");
@@ -280,7 +288,30 @@ class A2ACacheControlTest {
                         "/a2a/planner/invoke", adminSession, "{\"parameters\":{\"query\":\"must-not-enter-audit\"}}");
                 assertThat(realHttp.statusCode()).isEqualTo(200);
             }
+            assertNoStore(
+                    call(
+                            router,
+                            "POST",
+                            "/a2a/planner/invoke",
+                            adminSession,
+                            "{\"parameters\":{\"query\":\"simulate-upstream-failure\"}}"),
+                    503);
             dataAudit.close();
+            var directRecords = auditRecords.stream()
+                    .filter(record -> record.action() == icu.funkye.clever.audit.AuditAction.EXECUTE)
+                    .toList();
+            assertThat(directRecords).hasSize(11);
+            assertThat(directRecords.stream()
+                            .filter(record -> record.errorMessage() != null)
+                            .map(icu.funkye.clever.audit.AuditRecord::errorMessage))
+                    .containsExactlyInAnyOrder("HTTP 403", "HTTP 400", "HTTP 400", "HTTP 503");
+            assertThat(directRecords).allSatisfy(record -> {
+                assertThat(record.resourceType()).isEqualTo("a2a_agent");
+                assertThat(record.resourceName()).isEqualTo("planner");
+                assertThat(record.userId()).isIn(admin.id(), viewer.id());
+                assertThat(record.correlationId()).isNotBlank();
+                assertThat(record.contextJson()).contains("\"permission\":\"a2a.invoke\"", "\"data_plane\":true");
+            });
             // The old public constructor supplies only a synchronous AuditTrailService.
             // Its direct A2A request must return while the audit database is blocked.
             var legacyRouter = new Router();

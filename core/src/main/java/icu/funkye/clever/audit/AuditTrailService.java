@@ -52,15 +52,29 @@ public final class AuditTrailService {
     private final AuditTrailStore store;
     private final IdentityStore identities;
     private final PlatformRuntimeMetrics metrics;
+    private final boolean managementReadsEnabled;
 
     public AuditTrailService(AuditTrailStore store, IdentityStore identities) {
         this(store, identities, PlatformRuntimeMetrics.disabled());
     }
 
     public AuditTrailService(AuditTrailStore store, IdentityStore identities, PlatformRuntimeMetrics metrics) {
+        this(store, identities, metrics, false);
+    }
+
+    public AuditTrailService(
+            AuditTrailStore store,
+            IdentityStore identities,
+            PlatformRuntimeMetrics metrics,
+            boolean managementReadsEnabled) {
         this.store = store;
         this.identities = identities;
         this.metrics = java.util.Objects.requireNonNull(metrics, "metrics");
+        this.managementReadsEnabled = managementReadsEnabled;
+    }
+
+    public boolean managementReadsEnabled() {
+        return managementReadsEnabled;
     }
 
     public void log(

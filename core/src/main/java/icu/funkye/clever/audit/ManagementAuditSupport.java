@@ -27,6 +27,18 @@ public final class ManagementAuditSupport {
             String resourceType,
             String permission,
             GatewayResponse response) {
+        record(audit, request, action, resourceType, permission, response, null);
+    }
+
+    /** Extra context must be built from a fixed, non-sensitive field allowlist. */
+    public static void record(
+            AuditTrailService audit,
+            GatewayRequest request,
+            AuditAction action,
+            String resourceType,
+            String permission,
+            GatewayResponse response,
+            ObjectNode extraContext) {
         if (audit == null || request == null || action == null || resourceType == null || response == null) return;
         String resourceId = blankToNull(request.pathParam("id"));
         if (resourceId == null) resourceId = blankToNull(request.pathParam("root_uri"));
@@ -38,6 +50,7 @@ public final class ManagementAuditSupport {
         }
         boolean success = response.status() < 400;
         ObjectNode context = AuditTrailService.context();
+        if (extraContext != null) context.set("change", extraContext);
         context.put("permission", permission == null ? "" : permission);
         context.put("http_status", response.status());
         audit.log(

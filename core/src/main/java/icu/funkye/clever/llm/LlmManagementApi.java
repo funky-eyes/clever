@@ -1547,7 +1547,8 @@ public final class LlmManagementApi {
             if (response.status() == 401)
                 response = response.withHeaders(
                         java.util.Map.of("content-type", "application/json", "www-authenticate", "Bearer"));
-            if (!read) ManagementAuditSupport.record(audit, request, action, resource, permission, response);
+            if (!read || (audit != null && audit.managementReadsEnabled()))
+                ManagementAuditSupport.record(audit, request, action, resource, permission, response);
             return response.withNoStore();
         };
     }

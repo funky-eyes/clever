@@ -145,7 +145,7 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
             with self.subTest(workflow=path.name):
                 content = path.read_text()
                 checkouts = content.split(f"uses: actions/checkout@{CHECKOUT}")[1:]
-                expected = 2 if path.name in ("graalvm-jvm.yml", "jvm-release-candidate.yml", "release-candidate.yml") else 1
+                expected = 2 if path.name in ("graalvm-jvm.yml", "storage-matrix.yml", "jvm-release-candidate.yml", "release-candidate.yml") else 1
                 self.assertEqual(expected, len(checkouts))
                 for checkout in checkouts:
                     options = checkout.split("\n      - name:", 1)[0]
@@ -209,6 +209,27 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
         self.assertIn("  workflow_call:\n", spotless)
         self.assertIn("          ref: ${{ inputs.ref }}\n", spotless)
         self.assertIn("        run: mvn -B -ntp spotless:check\n", spotless)
+
+    def test_storage_matrix_parallel_jobs_keep_the_required_aggregate(self):
+        storage = (WORKFLOWS / "storage-matrix.yml").read_text()
+        jobs = dict(re.findall(r"(?ms)^  ([a-z][a-z0-9-]*):\n(.*?)(?=^  [a-z][a-z0-9-]*:\n|\Z)", storage))
+        runtime = jobs["runtime-acceptance"]
+        snapshot = jobs["snapshot-contracts"]
+        aggregate = jobs["cross-database"]
+        self.assertNotRegex(runtime, r"(?m)^    needs:")
+        self.assertNotRegex(snapshot, r"(?m)^    needs:")
+        for job in (runtime, snapshot):
+            self.assertIn("postgres:16", job)
+            self.assertIn("mysql:8.4", job)
+        self.assertIn("Run real PostgreSQL and MySQL acceptance tests", runtime)
+        self.assertIn("Smoke packaged JVM JAR on real MySQL", runtime)
+        self.assertNotIn("Verify snapshot and OAuth contracts on both databases", runtime)
+        self.assertEqual(1, storage.count("Verify snapshot and OAuth contracts on both databases"))
+        self.assertIn("Verify snapshot and OAuth contracts on both databases", snapshot)
+        self.assertIn("if passed != methods or len(cases) != len(methods)", snapshot)
+        self.assertIn("needs: [runtime-acceptance, snapshot-contracts]", aggregate)
+        self.assertIn("if: ${{ always() }}", aggregate)
+        self.assertIn('test "$RUNTIME_RESULT" = success && test "$SNAPSHOT_RESULT" = success', aggregate)
 
     def test_only_reviewed_workflows_upload_artifacts(self):
         for name in ("native-image.yml", "graalvm-jvm.yml"):

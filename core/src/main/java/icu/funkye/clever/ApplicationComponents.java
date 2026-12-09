@@ -294,7 +294,11 @@ final class ApplicationComponents {
         AuthService auth = identity.auth();
         TelemetryTracer telemetry = identity.telemetry();
         AuditTrailStore auditStore = stores.require(AuditTrailStore.class);
-        AuditTrailService audit = new AuditTrailService(auditStore, identities, platformMetrics);
+        AuditTrailService audit = new AuditTrailService(
+                auditStore,
+                identities,
+                platformMetrics,
+                icu.funkye.clever.audit.ManagementAuditSettings.fromSystem().readsEnabled());
         DataPlaneAuditService dataPlaneAudit =
                 lifecycle.own(ApplicationLifecycle.Resource.DATA_PLANE_AUDIT, DataPlaneAuditService.fromSystem(audit));
         AuditRetentionService auditRetention = lifecycle.own(
