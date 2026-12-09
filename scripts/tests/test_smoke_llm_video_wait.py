@@ -73,7 +73,9 @@ class VideoTerminalWaitTest(unittest.TestCase):
         read = Mock(side_effect=[failure(), conflict(), completed])
         self.assertIs(self.wait(read), completed)
         self.assertEqual(read.call_count, 3)
-        self.assertTrue(all(call.args == ("terminal-id",) and not call.kwargs for call in read.call_args_list))
+        self.assertLess(read.call_args_list[-1].kwargs["timeout"], read.call_args_list[0].kwargs["timeout"])
+        self.assertTrue(all(call.args == ("terminal-id",) and 0 < call.kwargs["timeout"] <= 15
+                            for call in read.call_args_list))
 
     def test_unrecognized_errors_are_rejected_without_retry(self):
         for error in (failure(401), failure(404), failure(500), failure(503, {"detail": "database broken"}),
@@ -87,14 +89,23 @@ class VideoTerminalWaitTest(unittest.TestCase):
                 read.assert_called_once()
 
     def test_snapshot_wait_has_a_bounded_deadline(self):
-        read = Mock(side_effect=lambda _: (_ for _ in ()).throw(failure()))
+        read = Mock(side_effect=lambda _, **options: (_ for _ in ()).throw(failure()))
         with self.assertRaises(AssertionError):
             self.wait(read)
         self.assertGreater(read.call_count, 1)
         self.assertLessEqual(read.call_count, 152)
 
+    def test_completed_response_after_deadline_is_rejected(self):
+        clock = Clock()
+        def delayed(_, **options):
+            clock.now = 16
+            return types.SimpleNamespace(status="completed")
+        client = types.SimpleNamespace(videos=types.SimpleNamespace(retrieve=Mock(side_effect=delayed)))
+        with patch.object(smoke, "time", clock), self.assertRaises(AssertionError):
+            smoke.await_terminal_video(client, "terminal-id", self.upstream)
+
     def test_dispatch_during_transient_error_stops_immediately(self):
-        def dispatched(_):
+        def dispatched(_, **options):
             self.upstream.calls.append("unexpected")
             raise failure()
         read = Mock(side_effect=dispatched)
@@ -105,7 +116,7 @@ class VideoTerminalWaitTest(unittest.TestCase):
     def test_success_requires_completed_and_zero_upstream_calls(self):
         with self.assertRaises(AssertionError):
             self.wait(Mock(return_value=types.SimpleNamespace(status="in_progress")))
-        def dispatched(_):
+        def dispatched(_, **options):
             self.upstream.calls.append("unexpected")
             return types.SimpleNamespace(status="completed")
         with self.assertRaises(AssertionError):

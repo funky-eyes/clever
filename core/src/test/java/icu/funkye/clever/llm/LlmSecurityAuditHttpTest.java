@@ -62,6 +62,17 @@ class LlmSecurityAuditHttpTest {
                     now + 3600,
                     null);
             tokens.create(token);
+            var limitedToken = new ApiTokenRecord(
+                    UUID.randomUUID().toString(),
+                    user.id(),
+                    "limited",
+                    Set.of(),
+                    Set.of(team),
+                    false,
+                    now,
+                    now + 3600,
+                    null);
+            tokens.create(limitedToken);
             var auth = new AuthService(
                     CleverConfig.fromSystem(),
                     jwt,
@@ -72,6 +83,8 @@ class LlmSecurityAuditHttpTest {
             var store = new RejectedStore(failure);
             var auditStore = new JdbcAuditTrailStore(db);
             String correlation;
+            String explanationCorrelation;
+            String rejectedCorrelation;
             try (var queue = new DataPlaneAuditService(
                     new AuditTrailService(auditStore, identities), new DataPlaneAuditSettings(false))) {
                 var router = new Router();
@@ -98,15 +111,47 @@ class LlmSecurityAuditHttpTest {
                     assertThat(denied.body()).isEqualTo(conflict.body());
                     correlation =
                             denied.headers().firstValue("x-clever-request-id").orElse(null);
+                    var explanation = http.get(
+                            "/v1/request-explanations?request_id=" + UUID.randomUUID(),
+                            jwt.issueApiToken(limitedToken));
+                    assertThat(explanation.statusCode()).isEqualTo(403);
+                    explanationCorrelation = explanation
+                            .headers()
+                            .firstValue("x-clever-request-id")
+                            .orElse(null);
+                    assertThat(explanationCorrelation).isNotBlank();
+                    var rejected =
+                            http.get("/v1/request-explanations?request_id=" + UUID.randomUUID(), "invalid-secret");
+                    assertThat(rejected.statusCode()).isEqualTo(401);
+                    rejectedCorrelation =
+                            rejected.headers().firstValue("x-clever-request-id").orElse(null);
+                    assertThat(rejectedCorrelation).isNotBlank();
                 }
             }
             var events = auditStore.search(AuditQuery.latest(10));
-            assertThat(events).singleElement().satisfies(event -> {
-                assertThat(event.contextJson()).contains("access_denied");
-                assertThat(event.userId()).isEqualTo(user.id());
-                assertThat(event.correlationId()).isEqualTo(correlation);
-                assertThat(event.toString()).doesNotContain(jwt.issueApiToken(token), "private@example.invalid");
-            });
+            assertThat(events)
+                    .extracting(AuditRecord::correlationId)
+                    .containsExactlyInAnyOrder(correlation, explanationCorrelation, rejectedCorrelation);
+            assertThat(events)
+                    .filteredOn(event -> !event.correlationId().equals(rejectedCorrelation))
+                    .hasSize(2)
+                    .allSatisfy(event -> {
+                        assertThat(event.contextJson()).contains("access_denied");
+                        assertThat(event.userId()).isEqualTo(user.id());
+                    });
+            assertThat(events)
+                    .filteredOn(event -> event.correlationId().equals(rejectedCorrelation))
+                    .singleElement()
+                    .satisfies(event -> {
+                        assertThat(event.contextJson()).contains("credential_rejected");
+                        assertThat(event.userId()).isNull();
+                    });
+            assertThat(events).allSatisfy(event -> assertThat(event.toString())
+                    .doesNotContain(
+                            jwt.issueApiToken(token),
+                            jwt.issueApiToken(limitedToken),
+                            "invalid-secret",
+                            "private@example.invalid"));
         }
     }
 

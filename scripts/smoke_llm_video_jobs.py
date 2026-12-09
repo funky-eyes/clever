@@ -158,8 +158,10 @@ def await_terminal_video(client, job_id, upstream):
     calls = len(upstream.calls)
     deadline = time.monotonic() + 15
     while True:
+        remaining = deadline - time.monotonic()
+        assert remaining > 0, "Terminal video snapshot did not become ready within 15 seconds"
         try:
-            restored = client.videos.retrieve(job_id)
+            restored = client.videos.retrieve(job_id, timeout=remaining)
             break
         except APIStatusError as error:
             # Probe the terminal record again only after a fenced read with no provider call.
@@ -170,6 +172,7 @@ def await_terminal_video(client, job_id, upstream):
             assert len(upstream.calls) == calls
             assert time.monotonic() < deadline, error
             time.sleep(0.1)
+    assert time.monotonic() <= deadline, "Terminal video read completed after its deadline"
     assert restored.status == "completed" and len(upstream.calls) == calls
     return restored
 

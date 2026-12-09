@@ -244,7 +244,8 @@ public final class OpenAiApi {
         var gemini = correlated(request -> GeminiGenerateContent.failureResponse(generateContent.handle(request)));
         router.post("/v1beta/models/{action}", gemini);
         router.post("/v1/models/{action}", gemini);
-        if (adapter.usageStore() != null) router.get("/v1/request-explanations", guarded(this::ownExplanation));
+        if (adapter.usageStore() != null)
+            router.get("/v1/request-explanations", correlated(guarded(this::ownExplanation)));
         router.post("/v1/chat/completions", correlated(guarded(this::chat)));
         router.post("/v1/completions", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.COMPLETIONS))));
         router.post("/v1/embeddings", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.EMBEDDINGS))));
