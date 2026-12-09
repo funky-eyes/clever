@@ -3,7 +3,9 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -19,11 +21,19 @@ def main():
         source = root / "Probe.java"
         source.write_text("""
 import java.lang.management.ManagementFactory;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import com.sun.management.HotSpotDiagnosticMXBean;
 public class Probe {
     public static void main(String[] args) throws Exception {
         var bean = ManagementFactory.getPlatformMXBean(HotSpotDiagnosticMXBean.class);
-        System.out.println("compact=" + bean.getVMOption("UseCompactObjectHeaders").getValue());
+        String value = bean.getVMOption("UseCompactObjectHeaders").getValue();
+        String output = System.getenv("CLEVER_TEST_PROBE_OUTPUT");
+        if (output != null) {
+            Files.writeString(Path.of(output), ProcessHandle.current().pid() + " " + value);
+            Thread.sleep(Long.MAX_VALUE);
+        }
+        System.out.println("compact=" + value);
     }
 }
 """)
@@ -50,6 +60,40 @@ public class Probe {
                                 env=dict(env, CLEVER_JVM_COMPACT_OBJECT_HEADERS="invalid"),
                                 capture_output=True, text=True, timeout=30)
         assert result.returncode == 2 and "must be true or false" in result.stderr, result
+        if sys.platform.startswith("linux"):
+            probe_output = root / "background-probe"
+            background_env = dict(env, CLEVER_TEST_PROBE_OUTPUT=str(probe_output))
+
+            def lifecycle(command, settings):
+                return subprocess.run([str(launcher), command], env=settings,
+                                      capture_output=True, text=True, timeout=40, check=True)
+
+            def assert_probe(expected):
+                pid = (root / "run/clever.pid").read_text().split()[0]
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    if probe_output.exists() and probe_output.read_text() == f"{pid} {expected}":
+                        break
+                    time.sleep(0.05)
+                else:
+                    raise AssertionError(f"background JVM did not report {pid} {expected}")
+                lifecycle("status", background_env)
+                return pid
+
+            try:
+                lifecycle("start", background_env)
+                first_pid = assert_probe("true")
+                disabled_env = dict(background_env, CLEVER_JVM_COMPACT_OBJECT_HEADERS="false")
+                lifecycle("restart", disabled_env)
+                assert assert_probe("false") != first_pid
+                lifecycle("stop", disabled_env)
+                stopped = subprocess.run([str(launcher), "status"], env=disabled_env,
+                                         capture_output=True, text=True, timeout=10)
+                assert stopped.returncode == 3, stopped
+                print("Linux background start, restart, status and stop passed")
+            finally:
+                subprocess.run([str(launcher), "stop"], env=background_env,
+                               capture_output=True, text=True, timeout=40)
         (root / "meta/runtime").write_text("aot\n")
         native = root / "bin/clever-server"
         native.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
