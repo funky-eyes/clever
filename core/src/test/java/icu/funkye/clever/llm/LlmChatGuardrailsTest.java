@@ -58,6 +58,149 @@ class LlmChatGuardrailsTest {
     }
 
     @Test
+    void inputSelectionDefaultsToAllAndRejectsMalformedConfiguration() {
+        var definition = policy(ENFORCE, INPUT, BLOCK, "secret").toJson();
+        definition.remove("input_messages");
+        var legacy = LlmChatGuardrails.Policy.parse(definition);
+        assertThat(legacy.toJson().path("input_messages").asText()).isEqualTo("all");
+        assertThat(LlmChatGuardrails.Policy.parse(definition.deepCopy().put("input_messages", "all")))
+                .isEqualTo(legacy);
+        for (var value : List.of("null", "1", "false", "[]", "{}", "\"LATEST_TURN\"", "\"unknown\"")) {
+            var malformed = definition.deepCopy();
+            malformed.set("input_messages", OpenAiChatJson.JSON.readTree(value));
+            assertThatThrownBy(() -> LlmChatGuardrails.Policy.parse(malformed))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThatThrownBy(() ->
+                        LlmChatGuardrails.Policy.parse(definition.deepCopy().put("unexpected", true)))
+                .isInstanceOf(IllegalArgumentException.class);
+        var body = OpenAiChatJson.request(
+                """
+                {"model":"chat","messages":[{"role":"system","content":"secret"},{"role":"user","content":"old"},
+                  {"role":"assistant","content":"answered"},{"role":"user","content":"fresh"}]}
+                """
+                        .getBytes(StandardCharsets.UTF_8));
+        assertThatThrownBy(() -> guardrails.inspectInput(legacy, body)).isInstanceOf(OpenAiApi.Failure.class);
+    }
+
+    @Test
+    void latestTurnMonitoringKeepsContentAndMalformedInputKeepsFailureSemantics() {
+        var definition = policy(MONITOR, INPUT, REDACT, "secret").toJson().put("input_messages", "latest_turn");
+        var policy = LlmChatGuardrails.Policy.parse(definition);
+        var body = OpenAiChatJson.request(
+                """
+                {"model":"chat","messages":[{"role":"user","content":"secret"},{"role":"assistant","content":"secret prefill"}]}
+                """
+                        .getBytes(StandardCharsets.UTF_8));
+        var original = body.deepCopy();
+        assertThat(guardrails.inspectInput(policy, body)).isTrue();
+        assertThat(body).isEqualTo(original);
+        for (var malformed : List.of("{}", "{\"messages\":[]}", "{\"messages\":[null]}")) {
+            var input = OpenAiChatJson.object(malformed.getBytes(StandardCharsets.UTF_8));
+            assertThat(guardrails.inspectInput(policy, input)).isTrue();
+            var enforce = LlmChatGuardrails.Policy.parse(definition.deepCopy().put("mode", "enforce"));
+            assertThatThrownBy(() -> guardrails.inspectInput(enforce, input))
+                    .isInstanceOfSatisfying(OpenAiApi.Failure.class, error -> assertThat(error.code)
+                            .isEqualTo("guardrail_unavailable"));
+        }
+    }
+
+    @Test
+    void latestTurnSkipsAnsweredHistoryAndInstructionsWhileRedactingCurrentText() {
+        var policy = LlmChatGuardrails.Policy.parse(
+                OpenAiChatJson.JSON.readTree(
+                        """
+                {"mode":"enforce","input_messages":"latest_turn","rules":[
+                  {"direction":"both","action":"redact","literal":"secret"}]}
+                """));
+        var body = OpenAiChatJson.request(
+                """
+                {"model":"chat","messages":[
+                  {"role":"system","content":"secret policy"},
+                  {"role":"user","content":"old secret"},
+                  {"role":"assistant","content":"answered secret"},
+                  {"role":"developer","content":"secret instruction"},
+                  {"role":"user","content":[{"type":"text","text":"fresh sec"},{"type":"text","text":"ret"}]},
+                  {"role":"tool","tool_call_id":"call-1","content":"tool secret"}]}
+                """
+                        .getBytes(StandardCharsets.UTF_8));
+        assertThat(guardrails.inspectInput(policy, body)).isTrue();
+        assertThat(body.at("/messages/0/content").asText()).isEqualTo("secret policy");
+        assertThat(body.at("/messages/1/content").asText()).isEqualTo("old secret");
+        assertThat(body.at("/messages/2/content").asText()).isEqualTo("answered secret");
+        assertThat(body.at("/messages/3/content").asText()).isEqualTo("secret instruction");
+        assertThat(body.at("/messages/4/content/0/text").asText()).isEqualTo("fresh [REDACTED]");
+        assertThat(body.at("/messages/4/content/1/text").asText()).isEmpty();
+        assertThat(body.at("/messages/5/content").asText()).isEqualTo("tool [REDACTED]");
+        assertThat(LlmChatGuardrails.Policy.parse(policy.toJson())).isEqualTo(policy);
+        var output = guardrails.inspectOutput(
+                policy,
+                GatewayResponse.json(
+                        200, "{\"object\":\"chat.completion\",\"choices\":[{\"message\":{\"content\":\"secret\"}}]}"));
+        assertThat(new String(output.response().body(), StandardCharsets.UTF_8)).contains("[REDACTED]");
+    }
+
+    @Test
+    void latestTurnIncludesPrefillAndIgnoresTrailingInstructionsAsBoundaries() {
+        var policy = LlmChatGuardrails.Policy.parse(
+                OpenAiChatJson.JSON.readTree(
+                        """
+                {"mode":"enforce","input_messages":"latest_turn","rules":[
+                  {"direction":"input","action":"block","literal":"secret"}]}
+                """));
+        for (var suffix : List.of(
+                "",
+                ", {\"role\":\"system\",\"content\":\"policy\"}",
+                ", {\"role\":\"developer\",\"content\":\"policy\"}")) {
+            var body = OpenAiChatJson.request(
+                    ("""
+                    {"model":"chat","messages":[{"role":"user","content":"secret"},
+                      {"role":"assistant","content":"prefill"}%s]}
+                    """
+                                    .formatted(suffix))
+                            .getBytes(StandardCharsets.UTF_8));
+            assertThatThrownBy(() -> guardrails.inspectInput(policy, body))
+                    .isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> assertThat(failure.code)
+                            .isEqualTo("guardrail_blocked"));
+        }
+        var onlyInstructions = OpenAiChatJson.request(
+                """
+                {"model":"chat","messages":[{"role":"system","content":"secret"},
+                    {"role":"developer","content":"secret"}]}
+                """
+                        .getBytes(StandardCharsets.UTF_8));
+        assertThat(guardrails.inspectInput(policy, onlyInstructions)).isFalse();
+        var noAssistant = OpenAiChatJson.request(
+                """
+                {"model":"chat","messages":[{"role":"user","content":"secret"}]}
+                """
+                        .getBytes(StandardCharsets.UTF_8));
+        assertThatThrownBy(() -> guardrails.inspectInput(policy, noAssistant)).isInstanceOf(OpenAiApi.Failure.class);
+    }
+
+    @Test
+    void latestTurnHandlesSingleAndConsecutiveAssistantMessages() {
+        var policy = LlmChatGuardrails.Policy.parse(
+                policy(ENFORCE, INPUT, BLOCK, "secret").toJson().put("input_messages", "latest_turn"));
+        for (var messages : List.of(
+                "[{\"role\":\"assistant\",\"content\":\"secret\"}]",
+                "[{\"role\":\"assistant\",\"content\":\"old\"},{\"role\":\"assistant\",\"content\":\"secret\"}]",
+                "[{\"role\":\"assistant\",\"content\":\"old\"},{\"role\":\"tool\",\"content\":\"secret\"}]")) {
+            var body = OpenAiChatJson.object(("{\"messages\":" + messages + "}").getBytes(StandardCharsets.UTF_8));
+            assertThatThrownBy(() -> guardrails.inspectInput(policy, body))
+                    .isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> assertThat(failure.code)
+                            .isEqualTo("guardrail_blocked"));
+        }
+        var consecutive = OpenAiChatJson.request(
+                """
+                {"model":"chat","messages":[{"role":"assistant","content":"old secret"},
+                  {"role":"assistant","content":"clean prefill"},{"role":"developer","content":"secret policy"}]}
+                """
+                        .getBytes(StandardCharsets.UTF_8));
+        assertThat(guardrails.inspectInput(policy, consecutive)).isFalse();
+    }
+
+    @Test
     void scansAdjacentTextPartsAndKeepsOtherFieldsAndCaseIntact() {
         var body = OpenAiChatJson.request(
                 """

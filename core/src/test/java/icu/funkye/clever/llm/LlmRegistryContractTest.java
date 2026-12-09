@@ -812,7 +812,7 @@ public class LlmRegistryContractTest {
         String item = "/teams/" + team + "/llm/models/" + modelId + "/chat-policy";
         String change =
                 """
-                {"version":0,"cache_ttl_seconds":30,"guardrails":{"mode":"enforce","rules":[
+                {"version":0,"cache_ttl_seconds":30,"guardrails":{"mode":"enforce","input_messages":"latest_turn","rules":[
                   {"direction":"both","action":"redact","literal":"私密内容"}]}}
                 """;
         var defaults = call(router, "GET", item, session, "", 200);
@@ -853,6 +853,7 @@ public class LlmRegistryContractTest {
         assertThat(saved.path("cache_ttl_seconds").asInt()).isEqualTo(30);
         assertThat(saved.path("cache_backend").asText()).isEqualTo("shared");
         assertThat(saved.at("/guardrails/rules/0/literal").asText()).isEqualTo("私密内容");
+        assertThat(saved.at("/guardrails/input_messages").asText()).isEqualTo("latest_turn");
         var shared = reader.chatPolicy(team, modelId);
         assertThat(shared.guardrails()).isEqualTo(LlmChatGuardrails.Policy.parse(saved.path("guardrails")));
         assertThat(shared.cacheBackend()).isEqualTo(LlmRegistry.CacheBackend.SHARED);
@@ -924,6 +925,7 @@ public class LlmRegistryContractTest {
                 .putNull("guardrails");
         var ext = change.putObject("external_guardrails")
                 .put("endpoint", endpoint)
+                .put("input_messages", "latest_turn")
                 .put("direction", "both")
                 .put("mode", "enforce")
                 .put("action", "redact")
@@ -952,6 +954,13 @@ public class LlmRegistryContractTest {
         ext.put("credential", secret);
         var saved = call(router, "PUT", item, session, change.toString(), 200);
         assertThat(saved.path("version").asLong()).isEqualTo(5);
+        assertThat(saved.at("/external_guardrails/input_messages").asText()).isEqualTo("latest_turn");
+        assertThat(store.chatPolicy(team, modelId)
+                        .externalGuardrails()
+                        .toJson()
+                        .path("input_messages")
+                        .asText())
+                .isEqualTo("latest_turn");
         assertThat(saved.at("/external_guardrails/has_credential").asBoolean()).isTrue();
         assertThat(saved.at("/external_guardrails/credential").isMissingNode()).isTrue();
         assertThat(saved.toString()).doesNotContain(secret);

@@ -48,6 +48,67 @@ class LlmExternalChatInspectorTest {
             """;
 
     @Test
+    void externalInputSelectionDefaultsIndependentlyAndRejectsUnknownValues() throws Exception {
+        try (var fixture = new Fixture((exchange, request) -> respond(exchange, 200, "[]"))) {
+            var definition = fixture.config(INPUT, ENFORCE, BLOCK).toJson();
+            definition.remove("input_messages");
+            var legacy = LlmExternalChatInspector.Config.parse(definition);
+            assertThat(legacy.toJson().path("input_messages").asText()).isEqualTo("all");
+            for (var value : List.of("null", "1", "false", "[]", "{}", "\"LATEST_TURN\"", "\"unknown\"")) {
+                var malformed = definition.deepCopy();
+                malformed.set("input_messages", OpenAiChatJson.JSON.readTree(value));
+                assertThatThrownBy(() -> LlmExternalChatInspector.Config.parse(malformed))
+                        .isInstanceOf(IllegalArgumentException.class);
+            }
+            assertThatThrownBy(() -> LlmExternalChatInspector.Config.parse(
+                            definition.deepCopy().put("unexpected", true)))
+                    .isInstanceOf(IllegalArgumentException.class);
+            var local = LlmChatGuardrails.Policy.parse(
+                    OpenAiChatJson.JSON.readTree(
+                            """
+                    {"mode":"enforce","input_messages":"latest_turn","rules":[
+                      {"direction":"input","action":"block","literal":"old"}]}
+                    """));
+            var body = OpenAiChatJson.request(
+                    """
+                    {"model":"chat","messages":[{"role":"user","content":"old"},{"role":"assistant","content":"answered"},
+                      {"role":"user","content":"fresh"}]}
+                    """
+                            .getBytes(StandardCharsets.UTF_8));
+            assertThat(fixture.engine.inspectInput(local, legacy, null, body, deadline(), ABORT))
+                    .isFalse();
+            assertThat(fixture.requests)
+                    .extracting(request -> request.body().path("text").asText())
+                    .containsExactly("old", "answered", "fresh");
+        }
+    }
+
+    @Test
+    void latestTurnSendsOnlySelectedTextAndRedactsOnlyItsOriginalSlots() throws Exception {
+        try (var fixture = new Fixture((exchange, request) ->
+                respond(exchange, 200, request.path("text").asText().contains("secret") ? DETECTED : "[]"))) {
+            var definition = fixture.config(BOTH, ENFORCE, REDACT).toJson().put("input_messages", "latest_turn");
+            var config = LlmExternalChatInspector.Config.parse(definition);
+            var body = OpenAiChatJson.request(
+                    """
+                    {"model":"chat","messages":[{"role":"system","content":"secret policy"},
+                      {"role":"user","content":"old secret"},{"role":"assistant","content":"answered"},
+                      {"role":"user","content":"😀 secret"},{"role":"assistant","content":"prefill"},
+                      {"role":"developer","content":"secret instruction"}]}
+                    """
+                            .getBytes(StandardCharsets.UTF_8));
+            assertThat(fixture.engine.inspectInput(null, config, null, body, deadline(), ABORT))
+                    .isTrue();
+            assertThat(fixture.requests)
+                    .extracting(request -> request.body().path("text").asText())
+                    .containsExactly("😀 secret", "prefill");
+            assertThat(body.at("/messages/1/content").asText()).isEqualTo("old secret");
+            assertThat(body.at("/messages/3/content").asText()).isEqualTo("😀 [REDACTED]");
+            assertThat(LlmExternalChatInspector.Config.parse(config.toJson())).isEqualTo(config);
+        }
+    }
+
+    @Test
     void validAnalyzerAllowsBlocksAndRedactsAfterLocalRules() throws Exception {
         try (var fixture = new Fixture((exchange, request) ->
                 respond(exchange, 200, request.path("text").stringValue().contains("secret") ? DETECTED : "[]"))) {

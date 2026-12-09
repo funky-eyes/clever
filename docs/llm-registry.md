@@ -1026,6 +1026,7 @@ Set `ccr_retrieval: true` to allow continuation for eligible buffered OpenAI-com
   "version": 0,
   "guardrails": {
     "mode": "enforce",
+    "input_messages": "all",
     "rules": [
       {"direction": "input", "action": "block", "literal": "blocked phrase"},
       {"direction": "output", "action": "redact", "literal": "private example"}
@@ -1038,6 +1039,10 @@ Set `ccr_retrieval: true` to allow continuation for eligible buffered OpenAI-com
 ### Local Chat guardrails
 
 The policy covers `POST /v1/chat/completions` regardless of the supported upstream Chat adapter. Input checks inspect message text, typed text parts joined in message order, and assistant reasoning text. Output checks inspect the normalized assistant content, refusal, and reasoning text in Chat JSON or SSE. Literals are exact and case-sensitive. A policy accepts 1–32 rules, each with a nonblank literal of at most 256 UTF-16 code units, an `input`, `output`, or `both` direction, and a `block` or `redact` action. The policy does not inspect tool definitions or argument strings, image/audio payloads or URLs, or schema metadata. Native Anthropic Messages, Responses, and other inference endpoints have separate protocol boundaries outside this policy.
+
+The optional `guardrails.input_messages` selects the input history to inspect. `all` is the default and includes system, developer, user, assistant and tool messages. `latest_turn` selects messages after the last answered assistant turn and excludes system and developer messages wherever they appear. A trailing assistant message is treated as prefill and remains in the selected turn, including when system or developer messages follow it. Tool results in the selected range are included. With no assistant boundary, every non-instruction message is selected. Matching and redaction use the same selection, leaving older history intact. Output inspection covers the complete generated answer.
+
+For example, `[system, user A, assistant A, user B, assistant prefill, developer]` selects `user B` and `assistant prefill` with `latest_turn`. Use the independent `external_guardrails.input_messages` setting for Presidio. Both settings accept `all` or `latest_turn`, and omitted fields in existing policies resolve to `all`. Reads and writes serialize the effective values, including the default `all`. Upgrade every serving replica before saving a local or Presidio policy through the new version, including an existing policy using defaults, because earlier replicas reject the persisted field. Existing policy version checks also apply when changing the selection.
 
 - `monitor` preserves the original content and SSE timing. Gateway logs record the direction, mode, and decision without including the prompt, output, or literal. An inspection error is recorded and the original traffic continues.
 - `enforce` checks input before cache lookup or provider dispatch. A block takes precedence over redaction and returns HTTP 422 with `guardrail_blocked` for JSON. Redaction replaces the matching text with `[REDACTED]` before forwarding input or delivering output. A redaction match in structured assistant content blocks delivery to preserve the requested JSON format. A buffered inspection error returns `guardrail_unavailable` with HTTP 503 on input or 502 on output.
@@ -1076,6 +1081,7 @@ Set `external_guardrails` on the existing Chat policy `PUT` to configure the ins
     "endpoint": "https://moderation.example.com/analyze",
     "direction": "both",
     "mode": "enforce",
+    "input_messages": "all",
     "action": "redact",
     "language": "en",
     "entities": ["EMAIL_ADDRESS", "PHONE_NUMBER"],

@@ -56,6 +56,11 @@ public final class LlmChatGuardrails {
         ENFORCE
     }
 
+    public enum InputMessages {
+        ALL,
+        LATEST_TURN
+    }
+
     public enum Action {
         BLOCK,
         REDACT
@@ -82,16 +87,24 @@ public final class LlmChatGuardrails {
         }
     }
 
-    public record Policy(Mode mode, List<Rule> rules) {
+    public record Policy(Mode mode, List<Rule> rules, InputMessages inputMessages) {
+        public Policy(Mode mode, List<Rule> rules) {
+            this(mode, rules, InputMessages.ALL);
+        }
+
         public Policy {
             Objects.requireNonNull(mode);
+            Objects.requireNonNull(inputMessages);
             if (rules == null || rules.isEmpty() || rules.size() > MAX_RULES)
                 throw new IllegalArgumentException("Expected one to 32 Chat guardrail rules.");
             rules = List.copyOf(rules);
         }
 
         public static Policy parse(JsonNode input) {
-            if (input == null || !input.isObject() || !input.propertyNames().equals(Set.of("mode", "rules")))
+            if (input == null
+                    || !input.isObject()
+                    || !(input.propertyNames().equals(Set.of("mode", "rules"))
+                            || input.propertyNames().equals(Set.of("mode", "rules", "input_messages"))))
                 throw invalidPolicy();
             Mode mode = readEnum(input.get("mode"), Mode.values());
             var definitions = input.get("rules");
@@ -107,11 +120,14 @@ public final class LlmChatGuardrails {
                         readEnum(rule.get("action"), Action.values()),
                         rule.get("literal").stringValue()));
             }
-            return new Policy(mode, rules);
+            return new Policy(mode, rules, readInputMessages(input.get("input_messages")));
         }
 
         public ObjectNode toJson() {
-            var result = OpenAiChatJson.JSON.createObjectNode().put("mode", wire(mode));
+            var result = OpenAiChatJson.JSON
+                    .createObjectNode()
+                    .put("mode", wire(mode))
+                    .put("input_messages", wire(inputMessages));
             var output = result.putArray("rules");
             for (var rule : rules) {
                 output.addObject()
@@ -155,10 +171,7 @@ public final class LlmChatGuardrails {
         if (rules.isEmpty()) return false;
         var evaluation = new Evaluation(policy.mode(), rules);
         try {
-            var messages = body.path("messages");
-            if (!messages.isArray() || messages.isEmpty()) throw new InspectionException();
-            for (var item : messages) {
-                if (!(item instanceof ObjectNode message)) throw new InspectionException();
+            for (var message : inputMessages(body, policy.inputMessages())) {
                 evaluation.inspect(messageContent(message), false);
                 evaluation.inspect(Fragments.single(message, "reasoning_content"), false);
             }
@@ -191,10 +204,7 @@ public final class LlmChatGuardrails {
         var external = new ExternalInspection(config, credential, deadline, abort, check);
         try {
             var fields = new ArrayList<InspectedField>();
-            var messages = body.path("messages");
-            if (!messages.isArray() || messages.isEmpty()) throw new InspectionException();
-            for (var item : messages) {
-                if (!(item instanceof ObjectNode message)) throw new InspectionException();
+            for (var message : inputMessages(body, config.inputMessages())) {
                 addField(fields, messageContent(message), false);
                 addField(fields, Fragments.single(message, "reasoning_content"), false);
             }
@@ -203,6 +213,34 @@ public final class LlmChatGuardrails {
         } catch (InspectionException e) {
             return inspectionError(Direction.INPUT, config.mode());
         }
+    }
+
+    static InputMessages readInputMessages(JsonNode value) {
+        return value == null ? InputMessages.ALL : readEnum(value, InputMessages.values());
+    }
+
+    private static List<ObjectNode> inputMessages(ObjectNode body, InputMessages selection) {
+        var messages = body.path("messages");
+        if (!messages.isArray() || messages.isEmpty()) throw new InspectionException();
+        var all = new ArrayList<ObjectNode>(messages.size());
+        for (var item : messages) {
+            if (!(item instanceof ObjectNode message)) throw new InspectionException();
+            all.add(message);
+        }
+        if (selection == InputMessages.ALL) return all;
+        int last = all.size() - 1;
+        while (last > 0 && instruction(all.get(last))) last--;
+        // A final assistant is a prefill. Only an earlier assistant closes a turn.
+        int boundary = last - 1;
+        while (boundary >= 0 && !OpenAiChatJson.textEquals(all.get(boundary).path("role"), "assistant")) boundary--;
+        return all.subList(boundary + 1, all.size()).stream()
+                .filter(message -> !instruction(message))
+                .toList();
+    }
+
+    private static boolean instruction(ObjectNode message) {
+        var role = message.path("role");
+        return OpenAiChatJson.textEquals(role, "system") || OpenAiChatJson.textEquals(role, "developer");
     }
 
     private static Fragments messageContent(ObjectNode message) {

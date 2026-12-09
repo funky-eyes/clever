@@ -33,6 +33,7 @@ import java.util.regex.Pattern;
 
 import static icu.funkye.clever.llm.LlmChatGuardrails.Action;
 import static icu.funkye.clever.llm.LlmChatGuardrails.Direction;
+import static icu.funkye.clever.llm.LlmChatGuardrails.InputMessages;
 import static icu.funkye.clever.llm.LlmChatGuardrails.Mode;
 
 /** Bounded Presidio Analyzer HTTP client for already-projected Chat text. */
@@ -53,6 +54,8 @@ public final class LlmExternalChatInspector {
             .with(StreamReadFeature.STRICT_DUPLICATE_DETECTION);
     private static final Set<String> FIELDS =
             Set.of("endpoint", "direction", "mode", "action", "language", "entities", "timeout_ms");
+    private static final Set<String> FIELDS_WITH_INPUT_MESSAGES =
+            Set.of("endpoint", "direction", "mode", "action", "language", "entities", "timeout_ms", "input_messages");
 
     public record Config(
             String endpoint,
@@ -61,12 +64,25 @@ public final class LlmExternalChatInspector {
             Action action,
             String language,
             List<String> entities,
-            int timeoutMs) {
+            int timeoutMs,
+            InputMessages inputMessages) {
+        public Config(
+                String endpoint,
+                Direction direction,
+                Mode mode,
+                Action action,
+                String language,
+                List<String> entities,
+                int timeoutMs) {
+            this(endpoint, direction, mode, action, language, entities, timeoutMs, InputMessages.ALL);
+        }
+
         public Config {
             validateEndpoint(endpoint);
             if (direction == null
                     || mode == null
                     || action == null
+                    || inputMessages == null
                     || language == null
                     || !LANGUAGE.matcher(language).matches()
                     || entities == null
@@ -82,7 +98,10 @@ public final class LlmExternalChatInspector {
         }
 
         public static Config parse(JsonNode input) {
-            if (input == null || !input.isObject() || !input.propertyNames().equals(FIELDS)) throw invalidConfig();
+            if (input == null
+                    || !input.isObject()
+                    || !(input.propertyNames().equals(FIELDS)
+                            || input.propertyNames().equals(FIELDS_WITH_INPUT_MESSAGES))) throw invalidConfig();
             var entities = input.path("entities");
             var timeout = input.path("timeout_ms");
             if (!entities.isArray()
@@ -102,7 +121,8 @@ public final class LlmExternalChatInspector {
                     wireValue(input, "action", Action.values()),
                     string(input, "language"),
                     names,
-                    timeout.intValue());
+                    timeout.intValue(),
+                    LlmChatGuardrails.readInputMessages(input.get("input_messages")));
         }
 
         public ObjectNode toJson() {
@@ -113,7 +133,8 @@ public final class LlmExternalChatInspector {
                     .put("mode", wire(mode))
                     .put("action", wire(action))
                     .put("language", language)
-                    .put("timeout_ms", timeoutMs);
+                    .put("timeout_ms", timeoutMs)
+                    .put("input_messages", wire(inputMessages));
             var array = node.putArray("entities");
             entities.forEach(array::add);
             return node;

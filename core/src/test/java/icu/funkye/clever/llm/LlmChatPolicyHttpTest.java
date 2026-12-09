@@ -234,6 +234,45 @@ class LlmChatPolicyHttpTest {
                     } finally {
                         release.countDown();
                     }
+                    streamFinish.set(null);
+                    var latest = LlmChatGuardrails.Policy.parse(
+                            OpenAiChatJson.JSON.readTree(
+                                    """
+                            {"mode":"enforce","input_messages":"latest_turn","rules":[
+                              {"direction":"input","action":"block","literal":"deny-this"},
+                              {"direction":"output","action":"redact","literal":"output-marker"}]}
+                            """));
+                    updatePolicy(registry, model, 3, latest);
+                    String conversation =
+                            """
+                            {"model":"chat","messages":[{"role":"system","content":"deny-this"},
+                              {"role":"user","content":"old deny-this"},{"role":"assistant","content":"answered"},
+                              {"role":"user","content":"current clean"}]}
+                            """;
+                    int beforeLatest = hits.get();
+                    assertThat(message(gateway.post(CHAT, first, conversation))).isEqualTo("answer");
+                    assertThat(received.get().at("/messages/1/content").asText())
+                            .isEqualTo("old deny-this");
+                    assertThat(gateway.post(CHAT, first, conversation).headers().firstValue("x-clever-cache"))
+                            .contains("hit");
+                    assertThat(hits).hasValue(beforeLatest + 1);
+                    var latestStream = gateway.post(CHAT, first, "{\"stream\":true," + conversation.substring(1));
+                    assertThat(latestStream.statusCode()).isEqualTo(200);
+                    assertThat(latestStream.body())
+                            .contains("[REDACTED]", "[DONE]")
+                            .doesNotContain("output-marker");
+                    int beforeBlocked = hits.get();
+                    assertThat(json(gateway.post(CHAT, first, conversation.replace("current clean", "deny-this")), 422)
+                                    .at("/error/code")
+                                    .asText())
+                            .isEqualTo("guardrail_blocked");
+                    assertThat(hits).hasValue(beforeBlocked);
+                    updatePolicy(registry, model, 4, enforce);
+                    assertThat(json(gateway.post(CHAT, first, conversation), 422)
+                                    .at("/error/code")
+                                    .asText())
+                            .isEqualTo("guardrail_blocked");
+                    assertThat(hits).hasValue(beforeBlocked);
                 }
             }
         } finally {
