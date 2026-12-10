@@ -52,6 +52,7 @@ class DataPlaneAuditJdbcContractTest {
             new JdbcSchemaMigrator(direct, dialect).migrate();
             String proxied = "jdbc:" + target.getScheme() + "://127.0.0.1:" + proxy.port() + target.getRawPath()
                     + (target.getRawQuery() == null ? "" : "?" + target.getRawQuery());
+            persistSecurityEvent(direct);
             try (var source = pool(proxied, user, password)) {
                 var jdbc = new JdbcAuditTrailStore(source);
                 var failureSeen = new CountDownLatch(1);
@@ -131,6 +132,69 @@ class DataPlaneAuditJdbcContractTest {
                 }
                 assertThat(count(direct, marker)).isZero();
                 assertThat(count(direct, second)).isZero();
+            }
+        }
+    }
+
+    private static void persistSecurityEvent(HikariDataSource pool) throws Exception {
+        var jdbc = new JdbcAuditTrailStore(pool);
+        var eventIds = new java.util.ArrayList<String>();
+        AuditTrailStore store = new AuditTrailStore() {
+            @Override
+            public void append(AuditRecord record) throws Exception {
+                eventIds.add(record.id());
+                jdbc.append(record);
+            }
+
+            @Override
+            public Optional<AuditRecord> get(String id) throws Exception {
+                return jdbc.get(id);
+            }
+
+            @Override
+            public List<AuditRecord> search(AuditQuery query) throws Exception {
+                return jdbc.search(query);
+            }
+        };
+        String userId = UUID.randomUUID().toString();
+        String correlationId = UUID.randomUUID().toString();
+        try {
+            try (var queue = new DataPlaneAuditService(
+                    new AuditTrailService(store, null), new DataPlaneAuditSettings(false, 10, 0, 1))) {
+                var security = new SecurityAuditService(queue, true, false);
+                security.record(
+                        SecurityAuditService.Operation.LOCAL_SESSION, SecurityAuditService.Outcome.CREDENTIAL_REJECTED);
+                security.record(
+                        SecurityAuditService.Operation.LLM,
+                        SecurityAuditService.Outcome.ACCESS_DENIED,
+                        userId,
+                        correlationId);
+            }
+            assertThat(eventIds).hasSize(2);
+            assertThat(jdbc.get(eventIds.getFirst())).hasValueSatisfying(event -> {
+                assertThat(event.correlationId()).isEqualTo(event.id());
+                assertThat(event.resourceType()).isEqualTo("security_event");
+                assertThat(event.resourceName()).isEqualTo("local_session");
+                assertThat(event.userId()).isNull();
+                assertThat(event.userEmail()).isNull();
+                assertThat(event.success()).isFalse();
+                assertThat(event.contextJson()).contains("credential_rejected");
+            });
+            assertThat(jdbc.search(new AuditQuery(userId, null, "security_event", null, false, null, null, 10, 0)))
+                    .singleElement()
+                    .satisfies(event -> {
+                        assertThat(event.id()).isEqualTo(eventIds.get(1));
+                        assertThat(event.correlationId()).isEqualTo(correlationId);
+                        assertThat(event.userEmail()).isNull();
+                        assertThat(event.contextJson()).contains("access_denied");
+                    });
+        } finally {
+            try (var connection = pool.getConnection();
+                    var delete = connection.prepareStatement("DELETE FROM clever_audit_trail WHERE id=?")) {
+                for (String id : eventIds) {
+                    delete.setString(1, id);
+                    delete.executeUpdate();
+                }
             }
         }
     }

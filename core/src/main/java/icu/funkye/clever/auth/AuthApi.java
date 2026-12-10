@@ -1,5 +1,7 @@
 package icu.funkye.clever.auth;
 
+import icu.funkye.clever.audit.SecurityAuditService;
+import icu.funkye.clever.audit.SecurityAuditService.Operation;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
@@ -79,14 +81,26 @@ public final class AuthApi {
     }
 
     public void register(Router router) {
-        router.post("/auth/login", this::login);
-        router.post("/auth/logout", this::logout);
-        router.post("/auth/logout-all", this::logoutAll);
-        router.get("/auth/sessions", this::listSessions);
-        router.delete("/auth/sessions/{sessionId}", this::revokeSession);
+        register(router, SecurityAuditService.disabled());
+    }
+
+    public void register(Router router, SecurityAuditService securityAudit) {
+        router.post(
+                "/auth/login",
+                securityAudit.authentication(Operation.LOCAL_LOGIN, request -> login(request, securityAudit)));
+        router.post("/auth/logout", securityAudit.authentication(Operation.LOCAL_SESSION, this::logout));
+        router.post("/auth/logout-all", securityAudit.authentication(Operation.LOCAL_SESSION, this::logoutAll));
+        router.get("/auth/sessions", securityAudit.authentication(Operation.LOCAL_SESSION, this::listSessions));
+        router.delete(
+                "/auth/sessions/{sessionId}",
+                securityAudit.authentication(Operation.LOCAL_SESSION, this::revokeSession));
     }
 
     GatewayResponse login(GatewayRequest request) {
+        return login(request, SecurityAuditService.disabled());
+    }
+
+    private GatewayResponse login(GatewayRequest request, SecurityAuditService securityAudit) {
         if (!jwt.configured())
             return error(503, "CLEVER_JWT_SECRET is required before interactive sessions can be issued");
         long startedNanos = nanoTime.getAsLong();
@@ -137,8 +151,10 @@ public final class AuthApi {
             body.put("token_type", "bearer");
             body.put("token_use", "session");
             body.put("expires_in", sessionTtlSeconds);
-            return new GatewayResponse(
-                    200, SENSITIVE_JSON_HEADERS, body.toString().getBytes(StandardCharsets.UTF_8));
+            return securityAudit.loginSucceeded(
+                    user.id(),
+                    new GatewayResponse(
+                            200, SENSITIVE_JSON_HEADERS, body.toString().getBytes(StandardCharsets.UTF_8)));
         } catch (IllegalArgumentException e) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:142", e);
