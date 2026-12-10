@@ -402,6 +402,8 @@ Anthropic SDK 可將 Clever 呼叫權杖用作 API Key，使用已授權的 Chat
 
 在**模型別名 → 聊天策略**中設定本機 Chat 護欄，也可為符合條件的文字請求啟用精確回應快取。 [聊天策略](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
+本機輸入規則可檢查全部訊息（預設）或僅檢查最新一輪。選擇最新一輪後，已回答的歷史訊息和 system/developer 指令不會被本機檢查或遮蔽；外部檢查仍涵蓋全部訊息。
+
 同一編輯器也可連接 Presidio Analyzer，並透過獲授權的向量嵌入別名啟用語意快取。 [外部檢查](../../llm-registry.md#external-content-safety-with-presidio) · [語意快取](../../llm-registry.md#semantic-chat-response-caching)
 
 在聊天策略中設定語意選模，或讓有限數量的模型共同回答，再由評審模型生成最終回覆。 [語意路由](../../llm-registry.md#semantic-model-routing) · [多模型評審](../../llm-registry.md#multi-model-ensemble-and-judge)
