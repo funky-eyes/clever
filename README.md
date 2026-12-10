@@ -1,24 +1,36 @@
+<div align="center">
+
 # Clever
 
-[![JVM build](https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml/badge.svg?branch=main)](https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml)
-[![Codecov](https://codecov.io/gh/funky-eyes/clever/branch/main/graph/badge.svg)](https://app.codecov.io/gh/funky-eyes/clever)
-[![License: Apache-2.0 AND Anti-996 1.0 (Draft)](https://img.shields.io/badge/license-Apache--2.0%20AND%20Anti--996%201.0%20%28Draft%29-blue)](LICENSE)
+### Unified AI Gateway for LLMs, MCP & Agents
 
-**Languages:** [English](README.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko-KR.md) | [日本語](README.ja-JP.md)
+Route, secure and observe your AI infrastructure from one place.
 
-**Unified AI Gateway for LLMs, MCP & Agents**
+<a href="https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml"><img alt="JVM build" src="https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml/badge.svg?branch=main"></a> <a href="LICENSE"><img alt="Apache-2.0 AND Anti-996 1.0 Draft" src="https://img.shields.io/badge/license-Apache--2.0%20AND%20Anti--996%201.0%20%28Draft%29-blue"></a> <img alt="Java 25" src="https://img.shields.io/badge/Java-25-ED8B00?logo=openjdk&amp;logoColor=white"> <img alt="Netty" src="https://img.shields.io/badge/Netty-gateway-087f8c"> <img alt="MCP" src="https://img.shields.io/badge/MCP-tools-6750A4"> <img alt="A2A" src="https://img.shields.io/badge/A2A-agents-0066cc"> <img alt="Self-hosted" src="https://img.shields.io/badge/self--hosted-JDBC-2e7d32">
 
-Route, secure and observe AI traffic from one self-hosted gateway. Clever brings MCP tools, agents and model providers together with access control and a management console. It runs on Java 25 and Netty, with a JDBC-backed control plane and no Redis runtime dependency.
+**[Quick Start](#quick-start)** &nbsp; · &nbsp; **[Documentation](docs/guide/en-US/README.md)** &nbsp; · &nbsp; **[Contribute](https://github.com/funky-eyes/clever/issues)**
 
-[Capabilities](#capabilities) · [Quick start](#quick-start) · [Runtime settings](#runtime-settings) · [Documentation](#documentation)
+[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md)
 
-**Release status.** `main` is the `0.4.0-SNAPSHOT` development branch; the capability descriptions below describe `main` and may differ from the release. The latest published [0.3.42 JVM release](https://github.com/funky-eyes/clever/releases/tag/0.3.42) requires Java 25. Native Image is not included in that release. [0.3.42 release notes](https://github.com/funky-eyes/clever/blob/0.3.42/docs/releases/0.3.42.md) · [Release validation](docs/README.md#release-and-validation)
+<img src="docs/images/clever-console-preview.png" alt="Clever console preview" width="920">
 
-Start with [an MCP first request](examples/mcp-first-request/README.md), or configure a model provider with the [LLM gateway guide](docs/guide/en-US/README.md#llm-gateway-quick-start). Import eligible OpenAPI operations as MCP tools; see the [operator guide](docs/guide/en-US/README.md).
+<sub>Console preview · fictional data, not a backend verification</sub>
 
-![Clever management console](docs/images/clever-console-preview.png)
+</div>
 
-*Console preview with fictional fixture data; it does not demonstrate backend persistence or authorization.*
+**Release:** [0.3.42 JVM](https://github.com/funky-eyes/clever/releases/tag/0.3.42) · Java 25 · Native Image is not included. `main` is 0.4.0-SNAPSHOT; its documentation may describe newer capabilities. [Release notes](https://github.com/funky-eyes/clever/blob/0.3.42/docs/releases/0.3.42.md).
+
+## What can you build?
+
+| 🔌 One entrance for MCP servers | 🤖 One API for model providers | 🛠️ Turn REST APIs into agent tools |
+| --- | --- | --- |
+| Discover tools from multiple MCP endpoints and govern access through one gateway. | Route OpenAI-compatible requests across providers, with fallback and quotas. | Import OpenAPI operations and call eligible endpoints as MCP tools. |
+| [Run the example →](examples/mcp-first-request/README.md) | [Run the example →](examples/llm-routing/README.md) | [Run the example →](examples/openapi-to-mcp/README.md) |
+
+<details>
+<summary>Capabilities</summary>
+
+<a id="capabilities"></a>
 
 ## Capabilities
 
@@ -31,6 +43,8 @@ The following describes the development branch, not a guarantee that every featu
 | **LLM gateway** | OpenAI-compatible model discovery, chat in JSON or SSE, function tools, image input, embeddings and stateless Responses. Chat aliases can use the upstream Anthropic Messages adapter. [LLM guide](docs/llm-registry.md) |
 | **Management and governance** | Configure gateways, Virtual Servers, provider credentials, model aliases and caller tokens in the React console. Team permissions, ordered LLM failover, usage accounting and shared quotas control access to models. Local login, JWT, OIDC and role-based access cover gateway identity. [Operator guide](docs/guide/en-US/README.md) · [OAuth and security](docs/OAUTH_SECURITY.md) |
 | **Transport and observability** | Inbound HTTP/1.1, HTTP/2 and HTTP/3 over QUIC share routing and policy. Outbound HTTP uses Apache HttpClient Async. Prometheus metrics, logs, audit and optional OTLP tracing support operations. [Architecture](docs/ARCHITECTURE.md) · [Operations](docs/OPERATIONS.md) |
+
+</details>
 
 ## Quick start
 

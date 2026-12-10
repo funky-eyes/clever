@@ -1,26 +1,36 @@
+<div align="center">
+
 # Clever
 
-[![JVM build](https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml/badge.svg?branch=main)](https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml)
-[![Codecov](https://codecov.io/gh/funky-eyes/clever/branch/main/graph/badge.svg)](https://app.codecov.io/gh/funky-eyes/clever)
-[![License: Apache-2.0 AND Anti-996 1.0 (Draft)](https://img.shields.io/badge/license-Apache--2.0%20AND%20Anti--996%201.0%20%28Draft%29-blue)](LICENSE)
+### LLM, MCP 및 Agent를 위한 통합 AI 게이트웨이
 
-**언어:** [English](README.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko-KR.md) | [日本語](README.ja-JP.md)
+AI 인프라의 라우팅, 보안과 관측을 한곳에서.
 
-**LLM, MCP 및 Agent를 위한 통합 AI 게이트웨이**
+<a href="https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml"><img alt="JVM build" src="https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml/badge.svg?branch=main"></a> <a href="LICENSE"><img alt="Apache-2.0 AND Anti-996 1.0 Draft" src="https://img.shields.io/badge/license-Apache--2.0%20AND%20Anti--996%201.0%20%28Draft%29-blue"></a> <img alt="Java 25" src="https://img.shields.io/badge/Java-25-ED8B00?logo=openjdk&amp;logoColor=white"> <img alt="Netty" src="https://img.shields.io/badge/Netty-gateway-087f8c"> <img alt="MCP" src="https://img.shields.io/badge/MCP-tools-6750A4"> <img alt="A2A" src="https://img.shields.io/badge/A2A-agents-0066cc"> <img alt="Self-hosted" src="https://img.shields.io/badge/self--hosted-JDBC-2e7d32">
 
-하나의 자체 호스팅 게이트웨이에서 AI 트래픽을 라우팅하고 보호하며 관찰합니다. Clever는 MCP 도구, Agent와 모델 프로바이더를 접근 제어 및 관리 콘솔로 통합합니다. Java 25와 Netty, JDBC를 사용하며 Redis 런타임은 필요하지 않습니다.
+**[빠른 시작](#quick-start)** &nbsp; · &nbsp; **[문서](docs/guide/ko-KR/README.md)** &nbsp; · &nbsp; **[기여하기](https://github.com/funky-eyes/clever/issues)**
 
-[주요 기능](#capabilities) · [빠른 시작](#quick-start) · [런타임 설정](#runtime-settings) · [문서](#문서) · [벤치마크](#mcp-ha-soak-2026-11-29)
+[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md)
 
-**릴리스 상태:** `main`은 `0.4.0-SNAPSHOT` 개발 브랜치이며 아래 기능 설명은 정식 릴리스와 다를 수 있습니다. 최신 [0.3.42 JVM 정식 릴리스](https://github.com/funky-eyes/clever/releases/tag/0.3.42)에는 Java 25가 필요하며 Native Image는 포함되지 않습니다. [릴리스 노트](https://github.com/funky-eyes/clever/blob/0.3.42/docs/releases/0.3.42.md) · [릴리스와 검증](docs/README.ko-KR.md#릴리스-및-검증)
+<img src="docs/images/clever-console-preview.png" alt="Clever console preview" width="920">
+
+<sub>콘솔 미리보기 · 가상 데이터이며 백엔드 검증을 의미하지 않습니다</sub>
+
+</div>
+
+**정식 릴리스:** [0.3.42 JVM](https://github.com/funky-eyes/clever/releases/tag/0.3.42) · Java 25 · Native Image는 포함되지 않습니다. `main`은 0.4.0-SNAPSHOT이며 문서에 더 최신 기능이 포함될 수 있습니다. [릴리스 노트](https://github.com/funky-eyes/clever/blob/0.3.42/docs/releases/0.3.42.md).
+
+## Clever로 할 수 있는 일
+
+| 🔌 여러 MCP 서버를 하나의 입구로 | 🤖 모델 프로바이더를 하나의 API로 | 🛠️ REST API를 Agent 도구로 |
+| --- | --- | --- |
+| 여러 MCP 엔드포인트의 도구 검색과 접근 관리를 하나의 게이트웨이에서 제공합니다. | OpenAI 호환 API 요청을 라우팅하고 장애 조치와 할당량을 설정합니다. | OpenAPI 작업을 가져와 지원되는 엔드포인트를 MCP 도구로 호출합니다. |
+| [예제 실행 →](examples/mcp-first-request/README.md) | [예제 실행 →](examples/llm-routing/README.md) | [예제 실행 →](examples/openapi-to-mcp/README.md) |
+
+<details>
+<summary>주요 기능</summary>
 
 <a id="capabilities"></a>
-
-[첫 MCP 요청 예제](examples/mcp-first-request/README.md)를 실행하거나 [LLM 가이드](docs/guide/ko-KR/README.md)에서 모델 프로바이더를 설정하세요. 지원되는 OpenAPI 작업을 MCP 도구로 노출할 수도 있습니다.
-
-![Clever management console](docs/images/clever-console-preview.png)
-
-*콘솔 미리보기는 가상의 모의 데이터를 사용하며 백엔드 저장이나 권한 검증을 의미하지 않습니다.*
 
 ## 주요 기능
 
@@ -34,6 +44,8 @@
 | LLM 관리 | 팀별로 프로바이더 자격 증명, 모델 별칭, 호출자 권한을 관리합니다. 사용량 기록과 호출자·모델·프로바이더별 할당량, 우선순위에 따른 장애 조치를 지원합니다. [LLM 레지스트리](docs/llm-registry.md) |
 | 관리와 보안 | React 관리 콘솔에서 사용자, 팀, API 토큰, LLM 프로바이더, 모델 별칭을 관리할 수 있습니다. 로컬 인증, JWT, OIDC, 역할 기반 접근 제어를 지원합니다. [설정](docs/CONFIGURATION.md) |
 | 통신과 관측성 | 인바운드 HTTP/1.1, HTTP/2, QUIC 기반 HTTP/3에 공통 라우팅 및 인가 정책을 적용합니다. 아웃바운드 HTTP는 Apache HttpClient Async를 사용합니다. Prometheus 메트릭, JDBC 감사 로그, 선택형 OTLP/HTTP 추적을 지원합니다. [운영](docs/OPERATIONS.md) |
+
+</details>
 
 <a id="quick-start"></a>
 

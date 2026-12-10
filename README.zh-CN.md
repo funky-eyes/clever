@@ -1,24 +1,36 @@
+<div align="center">
+
 # Clever
 
-[![JVM build](https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml/badge.svg?branch=main)](https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml)
-[![Codecov](https://codecov.io/gh/funky-eyes/clever/branch/main/graph/badge.svg)](https://app.codecov.io/gh/funky-eyes/clever)
-[![License: Apache-2.0 AND Anti-996 1.0 (Draft)](https://img.shields.io/badge/license-Apache--2.0%20AND%20Anti--996%201.0%20%28Draft%29-blue)](LICENSE)
+### 统一的 LLM、MCP 与 Agent AI 网关
 
-**语言:** [English](README.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko-KR.md) | [日本語](README.ja-JP.md)
+在一个地方路由、保护和观察你的 AI 基础设施。
 
-**统一的 LLM、MCP 与 Agent AI 网关**
+<a href="https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml"><img alt="JVM build" src="https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml/badge.svg?branch=main"></a> <a href="LICENSE"><img alt="Apache-2.0 AND Anti-996 1.0 Draft" src="https://img.shields.io/badge/license-Apache--2.0%20AND%20Anti--996%201.0%20%28Draft%29-blue"></a> <img alt="Java 25" src="https://img.shields.io/badge/Java-25-ED8B00?logo=openjdk&amp;logoColor=white"> <img alt="Netty" src="https://img.shields.io/badge/Netty-gateway-087f8c"> <img alt="MCP" src="https://img.shields.io/badge/MCP-tools-6750A4"> <img alt="A2A" src="https://img.shields.io/badge/A2A-agents-0066cc"> <img alt="Self-hosted" src="https://img.shields.io/badge/self--hosted-JDBC-2e7d32">
 
-通过一个自托管网关路由、保护并观察 AI 请求。Clever 将 MCP 工具、Agent 和模型供应商接入统一管理控制台，提供访问控制。项目基于 Java 25 和 Netty，控制面使用 JDBC，运行时无需 Redis。
+**[快速开始](#快速开始)** &nbsp; · &nbsp; **[使用文档](docs/guide/zh-CN/README.md)** &nbsp; · &nbsp; **[参与贡献](https://github.com/funky-eyes/clever/issues)**
 
-[能力总览](#能力总览) · [快速开始](#快速开始) · [运行参数](#运行参数) · [文档](#文档)
+[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md)
 
-**发布状态**　`main` 为 `0.4.0-SNAPSHOT` 开发分支，下面的能力说明针对 `main`，可能与正式版不同。最新 [0.3.42 JVM 正式版](https://github.com/funky-eyes/clever/releases/tag/0.3.42)需要 Java 25，不包含 Native Image。[0.3.42 发布说明](https://github.com/funky-eyes/clever/blob/0.3.42/docs/releases/0.3.42.md) · [发布与验证](docs/README.zh-CN.md#发布与验证)
+<img src="docs/images/clever-console-preview.png" alt="Clever console preview" width="920">
 
-从 [MCP 首次请求示例](examples/mcp-first-request/README.md)开始，或参考 [LLM 网关指南](docs/guide/zh-CN/README.md)配置模型供应商。也可以导入符合条件的 OpenAPI 操作并映射为 MCP 工具。
+<sub>控制台预览 · 虚构数据，不代表后端验证</sub>
 
-![Clever management console](docs/images/clever-console-preview.png)
+</div>
 
-*控制台预览使用虚构的模拟数据，不代表真实后端的持久化或授权验证。*
+**正式版：** [0.3.42 JVM](https://github.com/funky-eyes/clever/releases/tag/0.3.42) · Java 25 · 不含 Native Image。`main` 是 0.4.0-SNAPSHOT，文档可能描述较新的能力。[发布说明](https://github.com/funky-eyes/clever/blob/0.3.42/docs/releases/0.3.42.md)。
+
+## 用 Clever 可以做什么？
+
+| 🔌 统一多个 MCP 服务入口 | 🤖 统一调用模型供应商 | 🛠️ 把 REST API 变成 Agent 工具 |
+| --- | --- | --- |
+| 将多个 MCP 端点接入同一网关，统一发现工具和管理访问权限。 | 通过 OpenAI 兼容 API 路由请求，配置故障转移与配额。 | 导入 OpenAPI 操作，通过 MCP 调用符合条件的接口。 |
+| [运行示例 →](examples/mcp-first-request/README.md) | [运行示例 →](examples/llm-routing/README.md) | [运行示例 →](examples/openapi-to-mcp/README.md) |
+
+<details>
+<summary>能力总览</summary>
+
+<a id="capabilities"></a>
 
 ## 能力总览
 
@@ -31,6 +43,10 @@
 | **LLM 网关** | 支持 OpenAI 兼容的模型发现、JSON/SSE 对话、函数工具、图片输入、Embeddings 和无状态 Responses。对话模型别名可通过 Anthropic Messages 适配器连接上游。[LLM 指南](docs/llm-registry.md) |
 | **管理与治理** | 在 React 控制台配置网关、Virtual Server、供应商凭证、模型别名和调用令牌。LLM 支持团队权限、按顺序故障转移、用量统计和共享配额。网关身份支持本地登录、JWT、OIDC 和角色权限。[操作指南](docs/guide/zh-CN/README.md) · [OAuth 与安全](docs/OAUTH_SECURITY.md) |
 | **传输与可观测性** | 入站 HTTP/1.1、HTTP/2 和基于 QUIC 的 HTTP/3 共用路由与策略，出站 HTTP 使用 Apache HttpClient Async。提供 Prometheus 指标、日志、审计与可选 OTLP 链路追踪。[架构](docs/ARCHITECTURE.md) · [运维](docs/OPERATIONS.md) |
+
+</details>
+
+<a id="quick-start"></a>
 
 ## 快速开始
 

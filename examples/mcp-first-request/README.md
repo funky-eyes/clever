@@ -1,46 +1,42 @@
-# First MCP request through Clever
+# One gateway, two MCP endpoints
 
-This local demonstration registers a small Python MCP fixture with Clever, discovers its
-`hello_clever` tool, and calls it through Clever's `/mcp` endpoint. The fixture is a
-minimal test server, not a production MCP implementation. No model provider or API key
-is needed. The procedure is for the published **0.3.42 JVM** package, using the root
-[Quick start](../../README.md#quick-start), a fresh local H2 database and Python 3.
+Register two fictional MCP endpoints with Clever, discover both tools at `/mcp`, and
+call each tool through that single entrance. Two separate local Python fixture servers provide the endpoints; they are not
+third-party MCP servers. No API key is needed.
 
-1. Follow the Quick start to download and verify the release and create the local
-   `conf/clever.properties`. Before starting Clever, append this line to that file
-   (if Clever is already running, restart it after making the change):
+## Run it
+
+1. Follow the [JVM Quick Start](../../README.md#quick-start) for the published
+   **0.3.42** distribution and a fresh, disposable local H2 database. Before starting
+   Clever, add the following to its private `conf/clever.properties` (restart Clever
+   if it is already running):
 
    ```properties
    clever.upstream.allowed.private.hosts=127.0.0.1
    ```
 
-   This explicitly trusts **all services on that loopback address**, not just this
-   fixture. Use it only for a disposable local installation; remove it and restart
-   Clever after the demo if you keep the installation.
-   Keep Clever bound to `127.0.0.1` and leave authentication enabled.
-
-2. Start `./bin/clever run` from the unpacked installation and check `/health` as in
-   the Quick start. Leave it running. Make sure ports 6011 and 18081 are free before
-   starting. The fixture binds only to `127.0.0.1:18081`.
-3. Download or clone this repository at the revision containing this example. In a
-   second terminal, from its root, run:
+   This trusts **every service** on that loopback address, not just this fixture.
+   Use it only for a disposable local installation. Keep authentication enabled and
+   bind Clever to `127.0.0.1`.
+2. Start `./bin/clever run` and check `/health`. The example needs Python 3 and free local ports 18081 and 18084. From a checkout of this repository in a second terminal:
 
    ```sh
    python3 examples/mcp-first-request/demo.py
    ```
 
-   Enter the bootstrap `admin` password from the local `conf/clever.properties` when
-   prompted. The password and resulting session token are held in memory only. The
-   script registers `first-request-demo`, waits for the serving snapshot, and prints:
+   Enter the `admin` password from your local `conf/clever.properties` at the prompt.
+   Passwords and session tokens are held in memory and are not printed.
 
-   ```text
-   Registered gateway: first-request-demo
-   tools/list found: hello_clever
-   tools/call: Hello from the MCP upstream!
-   ```
+## Expected result
 
-The fixture stops when the script exits, but the Gateway registration remains in the
-local database. Delete `first-request-demo` in the console before repeating, or use a
-fresh disposable installation. Stop Clever and remove the temporary installation and
-its data when finished. This demo uses loopback HTTP and is not a production deployment
-recipe. For production, configure TLS, durable storage, and narrowly trusted upstreams.
+```text
+tools/list found: demo_weather, demo_inventory_remote
+tools/call: demo_weather
+tools/call: demo_inventory_remote
+```
+
+The fixture stops on exit. Gateway records named `demo_weather` and
+`demo_inventory_remote` remain in the local database; delete them in the console before
+repeating, or use a fresh installation. Stop Clever and remove the disposable data when
+finished. If retaining the installation, remove the loopback allowlist and restart it.
+Loopback HTTP and this fixture are for local demonstration, not production.
