@@ -2,8 +2,12 @@ package icu.funkye.clever;
 
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.a2a.A2AAgentRecord;
+import icu.funkye.clever.audit.AuditQuery;
+import icu.funkye.clever.audit.AuditRecord;
+import icu.funkye.clever.audit.SecurityAuditService;
 import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.mcp.DirectProxySettings;
 import icu.funkye.clever.plugins.CleverPlugin;
 import icu.funkye.clever.plugins.HttpPostRequestContext;
 import icu.funkye.clever.plugins.HttpPreRequestContext;
@@ -56,6 +60,45 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class ApplicationRoutesSnapshotTest {
     private static final ObjectMapper JSON =
             JsonMapper.builderWithJackson2Defaults().build();
+
+    @Test
+    void productionIngressRecordsOneCredentialRejectionPerRequest() throws Exception {
+        String url = "jdbc:h2:mem:security-routes-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        try (var lifecycle = new ApplicationLifecycle()) {
+            var core = ApplicationComponents.openCore(lifecycle, config(url));
+            var identity = ApplicationComponents.openIdentity(core, lifecycle);
+            var gateway = ApplicationComponents.openGateway(core, identity, lifecycle);
+            var plugins = ApplicationComponents.openPlugins(core, gateway, lifecycle);
+            var audit = new SecurityAuditService(gateway.dataPlaneAudit(), true, false);
+            var routes = ApplicationRoutes.create(
+                    core, identity, gateway, plugins, lifecycle, DirectProxySettings.fromSystem(), audit);
+            try (var http = new NettyHttp1TestServer(routes.router())) {
+                var mcp = Map.of(
+                        "Mcp-Protocol-Version",
+                        List.of("2026-07-28"),
+                        "Mcp-Method",
+                        List.of("tools/list"),
+                        "Accept",
+                        List.of("application/json, text/event-stream"));
+                assertThat(http.post("/mcp", "invalid-test-bearer", "{}", mcp).statusCode())
+                        .isEqualTo(401);
+                assertThat(http.post("/appbridge/sessions", "invalid-test-bearer", "{}")
+                                .statusCode())
+                        .isEqualTo(401);
+                var a2a = http.post("/a2a/test-agent/invoke", "invalid-test-bearer", "{}");
+                assertThat(a2a.statusCode()).isEqualTo(401);
+                assertThat(a2a.headers().firstValue("cache-control")).contains("no-store");
+                assertThat(http.get("/audit", null).statusCode()).isEqualTo(401);
+            }
+            gateway.dataPlaneAudit().close();
+            var events = gateway.auditStore()
+                    .search(new AuditQuery(null, null, "security_event", null, null, null, null, 20, 0));
+            assertThat(events)
+                    .extracting(AuditRecord::resourceName)
+                    .containsExactlyInAnyOrder("mcp", "appbridge", "a2a");
+            assertThat(events.toString()).doesNotContain("invalid-test-bearer", "test-agent");
+        }
+    }
 
     @Test
     void httpCandidateClassificationSkipsKnownHotRequestsAndRunsOnceForUnknownHeaders() {
@@ -126,7 +169,7 @@ class ApplicationRoutesSnapshotTest {
                 public void recordConnectionAcquiredNanos(long elapsed) {
                     if (driver.measuring.get()
                             && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
-                            && !Thread.currentThread().getName().equals("clever-data-plane-audit")
+                            && !isAuditWorker()
                             && !Thread.currentThread().getName().equals("clever-llm-price-snapshot"))
                         driver.borrows.incrementAndGet();
                 }
@@ -665,7 +708,7 @@ class ApplicationRoutesSnapshotTest {
                 public void recordConnectionAcquiredNanos(long elapsed) {
                     if (driver.measuring.get()
                             && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
-                            && !Thread.currentThread().getName().equals("clever-data-plane-audit")
+                            && !isAuditWorker()
                             && !Thread.currentThread().getName().equals("clever-llm-price-snapshot"))
                         driver.borrows.incrementAndGet();
                 }
@@ -967,7 +1010,7 @@ class ApplicationRoutesSnapshotTest {
                 public void recordConnectionAcquiredNanos(long elapsed) {
                     if (driver.measuring.get()
                             && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
-                            && !Thread.currentThread().getName().equals("clever-data-plane-audit")
+                            && !isAuditWorker()
                             && !Thread.currentThread().getName().equals("clever-llm-price-snapshot"))
                         driver.borrows.incrementAndGet();
                 }
@@ -1792,7 +1835,7 @@ class ApplicationRoutesSnapshotTest {
                 public void recordConnectionAcquiredNanos(long elapsed) {
                     if (driver.measuring.get()
                             && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
-                            && !Thread.currentThread().getName().equals("clever-data-plane-audit")
+                            && !isAuditWorker()
                             && !Thread.currentThread().getName().equals("clever-llm-price-snapshot")) {
                         driver.borrows.incrementAndGet();
                     }
@@ -2120,7 +2163,7 @@ class ApplicationRoutesSnapshotTest {
                 public void recordConnectionAcquiredNanos(long elapsed) {
                     if (driver.measuring.get()
                             && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
-                            && !Thread.currentThread().getName().equals("clever-data-plane-audit")
+                            && !isAuditWorker()
                             && !Thread.currentThread().getName().equals("clever-llm-price-snapshot")) {
                         driver.borrows.incrementAndGet();
                     }
@@ -2241,7 +2284,8 @@ class ApplicationRoutesSnapshotTest {
                         gateway,
                         plugins,
                         lifecycle,
-                        new icu.funkye.clever.mcp.DirectProxySettings(false));
+                        new DirectProxySettings(false),
+                        new SecurityAuditService(gateway.dataPlaneAudit(), true, false));
                 String token = oidcRouteToken(keys, issuer);
                 try (var netty = new NettyHttp1TestServer(routes.router())) {
                     awaitRefreshes(driver, 2);
@@ -2390,6 +2434,16 @@ class ApplicationRoutesSnapshotTest {
                             .isTrue();
                     assertThat(post(netty, token, "tools/call").statusCode()).isEqualTo(401);
                     assertThat(upstreamCalls).hasValue(2);
+                    gateway.dataPlaneAudit().close();
+                    var events = gateway.auditStore()
+                            .search(new AuditQuery(null, null, "security_event", null, null, null, null, 20, 0));
+                    // The in-flight reauthentication can reject before the HTTP snapshot fence
+                    // resolves the client response. Independently verify exact counts for early rejections.
+                    assertThat(events)
+                            .hasSizeBetween(4, 5)
+                            .extracting(AuditRecord::resourceName)
+                            .containsOnly("mcp");
+                    assertThat(events.toString()).doesNotContain(token, forged, issuer, "route-subject", user.id());
                 }
             }
         } finally {
@@ -2563,7 +2617,7 @@ class ApplicationRoutesSnapshotTest {
                     public void recordConnectionAcquiredNanos(long elapsed) {
                         if (driver.measuring.get()
                                 && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
-                                && !Thread.currentThread().getName().equals("clever-data-plane-audit")
+                                && !isAuditWorker()
                                 && !Thread.currentThread().getName().equals("clever-llm-price-snapshot"))
                             driver.borrows.incrementAndGet();
                     }
@@ -3341,7 +3395,7 @@ class ApplicationRoutesSnapshotTest {
                     public void recordConnectionAcquiredNanos(long elapsed) {
                         if (driver.measuring.get()
                                 && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
-                                && !Thread.currentThread().getName().equals("clever-data-plane-audit")
+                                && !isAuditWorker()
                                 && !Thread.currentThread().getName().equals("clever-llm-price-snapshot"))
                             driver.borrows.incrementAndGet();
                     }
@@ -4949,7 +5003,7 @@ class ApplicationRoutesSnapshotTest {
                             public void recordConnectionAcquiredNanos(long elapsed) {
                                 if (driver.measuring.get()
                                         && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
-                                        && !Thread.currentThread().getName().equals("clever-data-plane-audit")
+                                        && !isAuditWorker()
                                         && !Thread.currentThread().getName().equals("clever-llm-price-snapshot"))
                                     driver.borrows.incrementAndGet();
                             }
@@ -6406,7 +6460,7 @@ class ApplicationRoutesSnapshotTest {
                 public void recordConnectionAcquiredNanos(long elapsed) {
                     if (driver.measuring.get()
                             && !Thread.currentThread().getName().equals("clever-snapshot-refresh")
-                            && !Thread.currentThread().getName().equals("clever-data-plane-audit")
+                            && !isAuditWorker()
                             && !Thread.currentThread().getName().equals("clever-llm-price-snapshot")) {
                         driver.borrows.incrementAndGet();
                     }
@@ -8109,6 +8163,11 @@ class ApplicationRoutesSnapshotTest {
         return CleverConfig.class.getDeclaredConstructor(types).newInstance(values);
     }
 
+    private static boolean isAuditWorker() {
+        String name = Thread.currentThread().getName();
+        return name.equals("clever-data-plane-audit") || name.equals("clever-security-audit");
+    }
+
     /** Hikari remains the authoritative pool; this test-only driver observes underlying statement execution. */
     static final class ProbeDriver implements Driver {
         private final String rawUrl;
@@ -8176,7 +8235,7 @@ class ApplicationRoutesSnapshotTest {
             return type.cast(
                     Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type}, (self, method, args) -> {
                         boolean refresh = Thread.currentThread().getName().equals("clever-snapshot-refresh");
-                        boolean auditWorker = Thread.currentThread().getName().equals("clever-data-plane-audit");
+                        boolean auditWorker = isAuditWorker();
                         boolean priceWorker = Thread.currentThread().getName().equals("clever-llm-price-snapshot");
                         if (type == Connection.class
                                 && refresh

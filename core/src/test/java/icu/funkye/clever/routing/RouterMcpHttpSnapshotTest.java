@@ -26,6 +26,27 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class RouterMcpHttpSnapshotTest {
     @Test
+    void observesSelectorRejectionOnlyWhenItBecomesTheResponse() throws Exception {
+        var router = new Router();
+        var observed = new AtomicInteger();
+        router.mcpSnapshotCredentialRejected(observed::incrementAndGet);
+        router.configureMcpHttpSnapshot((request, wireRejected) -> {
+            throw new Router.McpHttpAuthenticationRejected();
+        });
+        var request = new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null);
+        var wireRejection = GatewayResponse.empty(400);
+        java.util.concurrent.Callable<GatewayResponse> forbiddenDispatch = () -> {
+            throw new AssertionError("unexpected dispatch");
+        };
+        assertThat(router.withMcpHttpSnapshot(request, wireRejection, forbiddenDispatch))
+                .isSameAs(wireRejection);
+        assertThat(observed).hasValue(0);
+        assertThat(router.withMcpHttpSnapshot(request, null, forbiddenDispatch).status())
+                .isEqualTo(401);
+        assertThat(observed).hasValue(1);
+    }
+
+    @Test
     void rootMcpRecognitionUsesTheSameSingleTrailingSlashAsRouting() {
         for (String path : List.of("/mcp", "/mcp/"))
             assertThat(Router.isRootMcpHttpEndpoint(

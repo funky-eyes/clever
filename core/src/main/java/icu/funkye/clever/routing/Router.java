@@ -101,6 +101,7 @@ public final class Router {
     private final java.util.function.Predicate<GatewayRequest> internalRequest;
     private final Supplier<PluginRuntimeStore.Snapshot> a2aPluginSnapshot;
     private BiFunction<GatewayRequest, Boolean, McpHttpSelection> mcpHttpSnapshot;
+    private Runnable mcpSnapshotCredentialRejected = () -> {};
     private BiFunction<GatewayRequest, Boolean, McpHttpSelection> llmHttpSnapshot;
 
     public Router() {
@@ -159,6 +160,11 @@ public final class Router {
         llmHttpSnapshot = Objects.requireNonNull(selector);
     }
 
+    /** Install before the server starts. Receives only selector rejections that terminate dispatch. */
+    public void mcpSnapshotCredentialRejected(Runnable observer) {
+        mcpSnapshotCredentialRejected = Objects.requireNonNull(observer);
+    }
+
     /** Authentication failed on the selected, current MCP snapshot; never retry it through JDBC. */
     public static final class McpHttpAuthenticationRejected extends RuntimeException {}
 
@@ -170,7 +176,9 @@ public final class Router {
         try {
             selection = selector.apply(request, rejected != null);
         } catch (McpHttpAuthenticationRejected invalid) {
-            return rejected != null ? rejected : mcpAuthenticationRejected();
+            if (rejected != null) return rejected;
+            mcpSnapshotCredentialRejected.run();
+            return mcpAuthenticationRejected();
         } catch (SnapshotUnavailableException unavailable) {
             return rejected != null ? rejected : mcpSnapshotUnavailable();
         }

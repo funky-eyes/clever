@@ -169,6 +169,7 @@ public final class LlmCallerAccess {
                 llmSnapshots,
                 httpPolicy);
         caller.current();
+        LlmRequestExplanation.authenticated(caller);
         return caller;
     }
 
