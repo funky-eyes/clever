@@ -6,13 +6,23 @@
 
 **Languages:** [English](README.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko-KR.md) | [日本語](README.ja-JP.md)
 
-Clever is a Java 25 / Netty gateway for MCP tools, agents and model providers. It brings discovery, access control and observability together in one management console, with a JDBC-backed control plane and no Redis runtime dependency.
+**Unified AI Gateway for LLMs, MCP & Agents**
+
+Route, secure and observe AI traffic from one self-hosted gateway. Clever brings MCP tools, agents and model providers together with access control and a management console. It runs on Java 25 and Netty, with a JDBC-backed control plane and no Redis runtime dependency.
 
 [Capabilities](#capabilities) · [Quick start](#quick-start) · [Runtime settings](#runtime-settings) · [Documentation](#documentation)
 
-**Release status.** The `main` source version is `0.4.0-SNAPSHOT`. The downloadable `0.3.42-RC2` JVM prerelease requires Java 25 and includes a POSIX launcher. [GitHub Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2) · [RC2 release notes](docs/releases/0.3.42-RC2.md) · [Historical release evidence](docs/CURRENT_STATE.md) · [Release runbooks](docs/README.md#release-and-validation)
+**Release status.** `main` is the `0.4.0-SNAPSHOT` development branch; the capability descriptions below describe `main` and may differ from the release. The latest published [0.3.42 JVM release](https://github.com/funky-eyes/clever/releases/tag/0.3.42) requires Java 25. Native Image is not included in that release. [0.3.42 release notes](https://github.com/funky-eyes/clever/blob/0.3.42/docs/releases/0.3.42.md) · [Release validation](docs/README.md#release-and-validation)
+
+Start with [an MCP first request](examples/mcp-first-request/README.md), or configure a model provider with the [LLM gateway guide](docs/guide/en-US/README.md#llm-gateway-quick-start). Import eligible OpenAPI operations as MCP tools; see the [operator guide](docs/guide/en-US/README.md).
+
+![Clever management console](docs/images/clever-console-preview.png)
+
+*Console preview with fictional fixture data; it does not demonstrate backend persistence or authorization.*
 
 ## Capabilities
+
+The following describes the development branch, not a guarantee that every feature is in 0.3.42.
 
 | Area | What Clever supports |
 | --- | --- |
@@ -24,11 +34,11 @@ Clever is a Java 25 / Netty gateway for MCP tools, agents and model providers. I
 
 ## Quick start
 
-Use a compatible POSIX host and a Java 25 runtime. RC2 was built and tested on the GraalVM JDK 25.4 release line. The local example below uses OpenSSL to create private bootstrap credentials.
+Use a compatible POSIX host and a Java 25 runtime. The 0.3.42 JVM release was built and tested on the GraalVM JDK 25.4 release line. The local example below uses OpenSSL to create private bootstrap credentials.
 
 ### 1. Download, verify, and extract the JVM installer
 
-Download `clever-0.3.42-RC2-jvm.tar.gz`, `jvm-checksums.sha256` and `jvm-build-provenance.json` together from the [RC2 Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2). The installer includes `lib/clever-core.jar`. The [distribution guide](distribution/README.md#build-an-installation-archive-with-maven) covers development builds from source.
+Download `clever-0.3.42-jvm.tar.gz`, `jvm-checksums.sha256` and `jvm-build-provenance.json` together from the [0.3.42 Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42). The installer includes `lib/clever-core.jar`. The [distribution guide](distribution/README.md#build-an-installation-archive-with-maven) covers development builds from source.
 
 ```bash
 sha256sum -c jvm-checksums.sha256
@@ -37,8 +47,8 @@ sha256sum -c jvm-checksums.sha256
 On macOS, use `shasum -a 256 -c jvm-checksums.sha256`. After both digests verify, unpack the installer.
 
 ```sh
-tar -xzf clever-0.3.42-RC2-jvm.tar.gz
-cd clever-0.3.42-RC2-jvm
+tar -xzf clever-0.3.42-jvm.tar.gz
+cd clever-0.3.42-jvm
 ```
 
 <a id="configure-and-run-locally"></a>
@@ -74,7 +84,7 @@ EOF
 
 ### 3. Start Clever and check health
 
-After saving `conf/clever.properties`, run this command from the extracted installer directory (`clever-0.3.42-RC2-jvm/`).
+After saving `conf/clever.properties`, run this command from the extracted installer directory (`clever-0.3.42-jvm/`).
 
 ```sh
 ./bin/clever run
@@ -91,6 +101,8 @@ Open the [management console](http://127.0.0.1:6011/console/) and sign in as `ad
 For a smaller local heap, export `CLEVER_JVM_XMS=256m` and `CLEVER_JVM_XMX=768m` before starting Clever.
 
 The installer defaults to PostgreSQL. For deployment, copy `conf/clever.properties.example` to a private `conf/clever.properties` and configure your database, stable signing and encryption keys, bootstrap credentials and TLS. [Deployment configuration](docs/CONFIGURATION.md)
+
+Follow the [MCP first-request example](examples/mcp-first-request/README.md) to register a local upstream, discover its tool, and call it through Clever. It requires an additional local setting and a restart if Clever is already running.
 
 ## Run from an IDE
 
@@ -160,6 +172,9 @@ Core design: Netty I/O dispatches bounded immutable requests to Java virtual-thr
 
 For contributor/agent constraints see [AGENTS.md](AGENTS.md). Release candidates must pass the checks on the **exact commit and exact packaged binary**; green unit tests alone are not a GA declaration.
 
+<details>
+<summary>Benchmark evidence and measurement notes</summary>
+
 <a id="mcp-ha-soak-2026-11-29"></a>
 
 ## Clever MCP one-hour HTTP/2 soak (2026-11-29)
@@ -227,6 +242,8 @@ Both collectors used `-Xmx1300m` with `-Xms` omitted. In this same-session HTTP/
 | `tools/call` | 2,177.9 / 415 / 22.825 | 2,141.8 / 1,543 / 24.802 |
 
 Relative to ZGC, G1's mean container memory changed by -74.1% for list and -73.1% for call. Throughput changed by +11.8% and +1.7%, respectively. [Full G1 and ZGC retest](docs/benchmarks/README.md#clever-g1-zgc-xmx)
+
+</details>
 
 ## Distributions and license
 

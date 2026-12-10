@@ -6,15 +6,25 @@
 
 **언어:** [English](README.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko-KR.md) | [日本語](README.ja-JP.md)
 
-Clever는 Java 25와 Netty를 기반으로 하는 AI 게이트웨이입니다. MCP 도구, 에이전트, LLM을 한곳에서 제공하며 접근 권한과 사용량을 통합 관리할 수 있습니다. 설정과 운영 데이터는 JDBC로 저장하며 런타임에 Redis가 필요하지 않습니다.
+**LLM, MCP 및 Agent를 위한 통합 AI 게이트웨이**
+
+하나의 자체 호스팅 게이트웨이에서 AI 트래픽을 라우팅하고 보호하며 관찰합니다. Clever는 MCP 도구, Agent와 모델 프로바이더를 접근 제어 및 관리 콘솔로 통합합니다. Java 25와 Netty, JDBC를 사용하며 Redis 런타임은 필요하지 않습니다.
 
 [주요 기능](#capabilities) · [빠른 시작](#quick-start) · [런타임 설정](#runtime-settings) · [문서](#문서) · [벤치마크](#mcp-ha-soak-2026-11-29)
 
-`main`의 개발 버전은 `0.4.0-SNAPSHOT`입니다. 다운로드할 수 있는 `0.3.42-RC2`는 POSIX 실행 스크립트를 포함하는 Java 25용 JVM 프리릴리스입니다. [GitHub Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2) · [RC2 릴리스 노트](docs/releases/0.3.42-RC2.md) · [이전 릴리스 검증 기록](docs/CURRENT_STATE.md) · [릴리스와 검증](docs/README.ko-KR.md#릴리스-및-검증)
+**릴리스 상태:** `main`은 `0.4.0-SNAPSHOT` 개발 브랜치이며 아래 기능 설명은 정식 릴리스와 다를 수 있습니다. 최신 [0.3.42 JVM 정식 릴리스](https://github.com/funky-eyes/clever/releases/tag/0.3.42)에는 Java 25가 필요하며 Native Image는 포함되지 않습니다. [릴리스 노트](https://github.com/funky-eyes/clever/blob/0.3.42/docs/releases/0.3.42.md) · [릴리스와 검증](docs/README.ko-KR.md#릴리스-및-검증)
 
 <a id="capabilities"></a>
 
+[첫 MCP 요청 예제](examples/mcp-first-request/README.md)를 실행하거나 [LLM 가이드](docs/guide/ko-KR/README.md)에서 모델 프로바이더를 설정하세요. 지원되는 OpenAPI 작업을 MCP 도구로 노출할 수도 있습니다.
+
+![Clever management console](docs/images/clever-console-preview.png)
+
+*콘솔 미리보기는 가상의 모의 데이터를 사용하며 백엔드 저장이나 권한 검증을 의미하지 않습니다.*
+
 ## 주요 기능
+
+아래는 개발 브랜치의 기능이며 모든 기능이 0.3.42에 포함되는 것은 아닙니다.
 
 | 분야 | 지원 기능 |
 | --- | --- |
@@ -29,11 +39,11 @@ Clever는 Java 25와 Netty를 기반으로 하는 AI 게이트웨이입니다. M
 
 ## 빠른 시작
 
-호환되는 POSIX 호스트 및 Java 25 런타임이 필요합니다. RC2는 GraalVM JDK 25.4 계열에서 빌드하고 검증했습니다. 아래 로컬 예제에서는 OpenSSL로 초기 로그인 자격 증명을 생성합니다.
+호환되는 POSIX 호스트 및 Java 25 런타임이 필요합니다. 0.3.42 JVM 정식 릴리스는 GraalVM JDK 25.4 계열에서 빌드하고 검증했습니다. 아래 로컬 예제에서는 OpenSSL로 초기 로그인 자격 증명을 생성합니다.
 
 ### 1. JVM 설치 패키지 다운로드, 검증 및 압축 해제
 
-[RC2 Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2)에서 `clever-0.3.42-RC2-jvm.tar.gz`, `jvm-checksums.sha256`, `jvm-build-provenance.json`을 같은 디렉터리에 다운로드합니다. 패키지에 `lib/clever-core.jar`가 들어 있습니다. 소스 빌드는 [배포 가이드](distribution/README.md)를 참고하세요.
+[0.3.42 Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42)에서 `clever-0.3.42-jvm.tar.gz`, `jvm-checksums.sha256`, `jvm-build-provenance.json`을 같은 디렉터리에 다운로드합니다. 패키지에 `lib/clever-core.jar`가 들어 있습니다. 소스 빌드는 [배포 가이드](distribution/README.md)를 참고하세요.
 
 ```bash
 sha256sum -c jvm-checksums.sha256
@@ -42,8 +52,8 @@ sha256sum -c jvm-checksums.sha256
 macOS에서는 `shasum -a 256 -c jvm-checksums.sha256`을 사용합니다. 두 파일 모두 확인되면 압축을 풉니다.
 
 ```sh
-tar -xzf clever-0.3.42-RC2-jvm.tar.gz
-cd clever-0.3.42-RC2-jvm
+tar -xzf clever-0.3.42-jvm.tar.gz
+cd clever-0.3.42-jvm
 ```
 
 <a id="2-로컬-인스턴스-실행"></a>
@@ -79,7 +89,7 @@ EOF
 
 ### 3. Clever 시작 및 상태 확인
 
-`conf/clever.properties`를 저장한 후 압축을 푼 설치 디렉터리(`clever-0.3.42-RC2-jvm/`)에서 다음 명령을 실행합니다.
+`conf/clever.properties`를 저장한 후 압축을 푼 설치 디렉터리(`clever-0.3.42-jvm/`)에서 다음 명령을 실행합니다.
 
 ```sh
 ./bin/clever run
@@ -96,6 +106,8 @@ curl -fsS http://127.0.0.1:6011/health
 로컬에서 더 작은 힙을 사용하려면 Clever를 시작하기 전에 환경 변수 `CLEVER_JVM_XMS=256m`과 `CLEVER_JVM_XMX=768m`을 내보냅니다.
 
 설치 패키지의 기본 데이터베이스는 PostgreSQL입니다. 배포하려면 `conf/clever.properties.example`을 비공개 `conf/clever.properties`로 복사하고 데이터베이스, 지속해서 사용할 서명·암호화 키, 초기 관리자 자격 증명 및 TLS를 설정합니다. [배포 설정](docs/CONFIGURATION.md)
+
+[첫 MCP 요청 예제](examples/mcp-first-request/README.md)에서 로컬 업스트림을 등록하고 도구를 검색하여 Clever를 통해 호출하세요. 추가 로컬 설정이 필요하며 이미 실행 중이라면 설정 후 재시작해야 합니다.
 
 ## IDE에서 실행
 
@@ -171,6 +183,9 @@ CLEVER_JVM_GC=ZGC
 
 기여자 및 에이전트 규칙은 [AGENTS.md](AGENTS.md)를 참고하세요. 릴리스 후보는 **정확한 커밋 및 실제 패키징된 바이너리**를 기준으로 검증되어야 하며, 단위 테스트 통과만으로 GA를 선언할 수 없습니다.
 
+<details>
+<summary>벤치마크 근거 및 측정 조건</summary>
+
 <a id="mcp-ha-soak-2026-11-29"></a>
 
 ## Clever MCP HTTP/2 1시간 지속 부하 테스트（2026-11-29）
@@ -238,6 +253,8 @@ HTTP/1.1 재측정에서 Gateway의 `-Xms` 설정만 변경했습니다. 각 설
 | `tools/call` | 2,177.9 / 415 / 22.825 | 2,141.8 / 1,543 / 24.802 |
 
 ZGC 대비 G1의 평균 컨테이너 메모리는 list -74.1%, call -73.1% 변했고 처리량은 각각 +11.8%, +1.7% 변했습니다. [G1과 ZGC 재측정 상세](docs/benchmarks/README.ko-KR.md#clever-g1-zgc-xmx)
+
+</details>
 
 ## 배포 패키지와 라이선스
 
