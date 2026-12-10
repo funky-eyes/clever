@@ -166,6 +166,10 @@ The JVM launcher defaults to G1 with `-Xms2048m -Xmx2048m -Xss512k`, following
 the heap and thread-stack values used by Apache Seata's server launcher.
 Select a collector with `CLEVER_JVM_GC=G1|Parallel|Serial|ZGC`; memory values
 are controlled with `CLEVER_JVM_XMS`, `CLEVER_JVM_XMX`, and `CLEVER_JVM_XSS`.
+The JVM launcher enables compact object headers (JEP 519) by default.
+Set `CLEVER_JVM_COMPACT_OBJECT_HEADERS=false` to opt out; this setting is
+JVM-only and does not change the AOT launcher. Use this dedicated setting
+rather than conflicting JVM flags in option environment variables.
 Set these in the service environment or private `conf/clever.env`.
 
 The AOT launcher uses GraalVM Native Image's default Serial GC, with a Clever
