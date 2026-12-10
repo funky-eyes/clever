@@ -1,20 +1,40 @@
+<div align="center">
+
 # Clever
 
-[![JVM build](https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml/badge.svg?branch=main)](https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml)
-[![Codecov](https://codecov.io/gh/funky-eyes/clever/branch/main/graph/badge.svg)](https://app.codecov.io/gh/funky-eyes/clever)
-[![License: Apache-2.0 AND Anti-996 1.0 (Draft)](https://img.shields.io/badge/license-Apache--2.0%20AND%20Anti--996%201.0%20%28Draft%29-blue)](LICENSE)
+### LLM・MCP・Agent のための統合 AI ゲートウェイ
 
-**言語:** [English](README.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko-KR.md) | [日本語](README.ja-JP.md)
+AI インフラのルーティング、保護、監視を一か所で。
 
-Clever は Java 25 / Netty ベースの AI ゲートウェイです。MCP のツール、エージェント、LLM をまとめて公開し、アクセス権と利用状況を一元管理できます。設定や運用データの永続化には JDBC を使い、実行時に Redis は不要です。
+<a href="https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml"><img alt="JVM build" src="https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml/badge.svg?branch=main"></a> <a href="LICENSE"><img alt="Apache-2.0 AND Anti-996 1.0 Draft" src="https://img.shields.io/badge/license-Apache--2.0%20AND%20Anti--996%201.0%20%28Draft%29-blue"></a> <img alt="Java 25" src="https://img.shields.io/badge/Java-25-ED8B00?logo=openjdk&amp;logoColor=white"> <img alt="Netty" src="https://img.shields.io/badge/Netty-gateway-087f8c"> <img alt="MCP" src="https://img.shields.io/badge/MCP-tools-6750A4"> <img alt="A2A" src="https://img.shields.io/badge/A2A-agents-0066cc"> <img alt="Self-hosted" src="https://img.shields.io/badge/self--hosted-JDBC-2e7d32">
 
-[主な機能](#capabilities) · [クイックスタート](#quick-start) · [ランタイム設定](#runtime-settings) · [ドキュメント](#ドキュメント) · [ベンチマーク](#mcp-ha-soak-2026-11-29)
+**[クイックスタート](#quick-start)** &nbsp; · &nbsp; **[ドキュメント](docs/guide/ja-JP/README.md)** &nbsp; · &nbsp; **[貢献する](https://github.com/funky-eyes/clever/issues)**
 
-`main` の開発版は `0.4.0-SNAPSHOT` です。ダウンロードできる `0.3.42-RC2` は Java 25 用の JVM プレリリースで、POSIX ランチャーが含まれます。 [GitHub Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2) · [RC2 リリースノート](docs/releases/0.3.42-RC2.md) · [過去のリリース検証記録](docs/CURRENT_STATE.md) · [リリースと検証](docs/README.ja-JP.md#リリースと検証)
+[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md)
+
+<img src="docs/images/clever-console-preview.png" alt="Clever console preview" width="920">
+
+<sub>コンソールプレビュー · 架空のデータを使用。バックエンド検証ではありません</sub>
+
+</div>
+
+**正式版:** [0.3.42 JVM](https://github.com/funky-eyes/clever/releases/tag/0.3.42) · Java 25 · Native Image は含まれません。`main` は 0.4.0-SNAPSHOT であり、文書には新しい機能が含まれる場合があります。[リリースノート](https://github.com/funky-eyes/clever/blob/0.3.42/docs/releases/0.3.42.md)。
+
+## Clever でできること
+
+| 🔌 複数の MCP サーバーを統合 | 🤖 モデルプロバイダーを統合 | 🛠️ REST API を Agent ツールに |
+| --- | --- | --- |
+| 複数の MCP エンドポイントのツール検出とアクセス管理を一元化。 | OpenAI 互換 API で振り分け、フェイルオーバーとクォータを設定。 | OpenAPI 操作をインポートし、対応するエンドポイントを MCP から呼び出し。 |
+| [サンプルを実行 →](examples/mcp-first-request/README.md) | [サンプルを実行 →](examples/llm-routing/README.md) | [サンプルを実行 →](examples/openapi-to-mcp/README.md) |
+
+<details>
+<summary>主な機能</summary>
 
 <a id="capabilities"></a>
 
 ## 主な機能
+
+以下は開発版の機能であり、すべてが 0.3.42 に含まれるとは限りません。
 
 | 分野 | 対応機能 |
 | --- | --- |
@@ -25,15 +45,17 @@ Clever は Java 25 / Netty ベースの AI ゲートウェイです。MCP のツ
 | 管理とセキュリティ | React 管理コンソールでユーザー、チーム、API トークン、LLM プロバイダー、モデルエイリアスを管理できます。ローカル認証、JWT、OIDC、ロールベースのアクセス制御を利用できます。[設定](docs/CONFIGURATION.md) |
 | 通信と可観測性 | 受信時は HTTP/1.1、HTTP/2、QUIC の HTTP/3 で共通のルーティングと認可を適用します。送信 HTTP は Apache HttpClient Async を使います。Prometheus メトリクス、JDBC 監査ログ、オプションの OTLP/HTTP トレースを利用できます。[運用](docs/OPERATIONS.md) |
 
+</details>
+
 <a id="quick-start"></a>
 
 ## クイックスタート
 
-互換性のある POSIX ホストと Java 25 を用意します。RC2 のビルドと検証には GraalVM JDK 25.4 系列を使用しました。下のローカル構成例では初回ログイン用の認証情報を OpenSSL で生成します。
+互換性のある POSIX ホストと Java 25 を用意します。0.3.42 JVM 正式版のビルドと検証には GraalVM JDK 25.4 系列を使用しました。下のローカル構成例では初回ログイン用の認証情報を OpenSSL で生成します。
 
 ### 1. JVM パッケージのダウンロード・検証・展開
 
-[RC2 Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2) から `clever-0.3.42-RC2-jvm.tar.gz`、`jvm-checksums.sha256`、`jvm-build-provenance.json` を同じディレクトリにダウンロードします。パッケージには `lib/clever-core.jar` が含まれます。ソースからのビルドは[配布ガイド](distribution/README.md)を参照してください。
+[0.3.42 Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42) から `clever-0.3.42-jvm.tar.gz`、`jvm-checksums.sha256`、`jvm-build-provenance.json` を同じディレクトリにダウンロードします。パッケージには `lib/clever-core.jar` が含まれます。ソースからのビルドは[配布ガイド](distribution/README.md)を参照してください。
 
 ```bash
 sha256sum -c jvm-checksums.sha256
@@ -42,8 +64,8 @@ sha256sum -c jvm-checksums.sha256
 macOS では `shasum -a 256 -c jvm-checksums.sha256` を使います。両方の検証に成功したら展開します。
 
 ```sh
-tar -xzf clever-0.3.42-RC2-jvm.tar.gz
-cd clever-0.3.42-RC2-jvm
+tar -xzf clever-0.3.42-jvm.tar.gz
+cd clever-0.3.42-jvm
 ```
 
 <a id="2-ローカルインスタンスの起動"></a>
@@ -79,7 +101,7 @@ EOF
 
 ### 3. Clever の起動とヘルスチェック
 
-`conf/clever.properties` を保存したら、展開したインストーラーのディレクトリ（`clever-0.3.42-RC2-jvm/`）で次のコマンドを実行します。
+`conf/clever.properties` を保存したら、展開したインストーラーのディレクトリ（`clever-0.3.42-jvm/`）で次のコマンドを実行します。
 
 ```sh
 ./bin/clever run
@@ -96,6 +118,8 @@ curl -fsS http://127.0.0.1:6011/health
 ローカルで使うヒープを小さくする場合は、起動前に環境変数 `CLEVER_JVM_XMS=256m` と `CLEVER_JVM_XMX=768m` をエクスポートします。
 
 インストーラーの既定データベースは PostgreSQL です。デプロイ時は `conf/clever.properties.example` を非公開の `conf/clever.properties` にコピーし、データベース、継続して使う署名鍵と暗号化鍵、初期管理者の認証情報、TLS を設定します。[デプロイ設定](docs/CONFIGURATION.md)
+
+[MCP の最初のリクエスト](examples/mcp-first-request/README.md)でローカル上流を登録し、ツールの検出と呼び出しを試せます。追加のローカル設定が必要です。起動済みの場合は設定後に再起動してください。
 
 ## IDE から実行する
 
@@ -171,6 +195,9 @@ CLEVER_JVM_GC=ZGC
 
 コントリビューター／エージェント向け制約は [AGENTS.md](AGENTS.md) を参照してください。リリース候補は**正確なコミットと実際にパッケージ化されたバイナリ**に対して検証する必要があります。ユニットテストの成功だけでは GA の宣言になりません。
 
+<details>
+<summary>ベンチマークの証拠と測定条件</summary>
+
 <a id="mcp-ha-soak-2026-11-29"></a>
 
 ## Clever MCP の HTTP/2 1 時間連続負荷試験（2026-11-29）
@@ -238,6 +265,8 @@ CLEVER_JVM_GC=ZGC
 | `tools/call` | 2,177.9 / 415 / 22.825 | 2,141.8 / 1,543 / 24.802 |
 
 ZGC に対し、G1 の平均コンテナメモリは list で -74.1%、call で -73.1%、スループットはそれぞれ +11.8% と +1.7% 変化しました。 [G1 と ZGC の再測定の詳細](docs/benchmarks/README.ja-JP.md#clever-g1-zgc-xmx)
+
+</details>
 
 ## 配布物とライセンス
 
