@@ -1,6 +1,8 @@
 package icu.funkye.clever.mcpapps;
 
 import icu.funkye.clever.CleverVersion;
+import icu.funkye.clever.audit.SecurityAuditService;
+import icu.funkye.clever.audit.SecurityAuditService.Operation;
 import icu.funkye.clever.auth.AccessPolicy;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.PermissionPolicy;
@@ -77,8 +79,18 @@ public final class AppBridgeApi {
     }
 
     public void register(Router router) {
-        router.post("/appbridge/sessions", ApiSecurity.authenticated(auth, this::createAuthorized));
-        router.post("/appbridge/sessions/{id}/rpc", ApiSecurity.authenticated(auth, this::rpcAuthorized));
+        register(router, SecurityAuditService.disabled());
+    }
+
+    public void register(Router router, SecurityAuditService securityAudit) {
+        router.post(
+                "/appbridge/sessions",
+                securityAudit.authentication(
+                        Operation.APPBRIDGE, ApiSecurity.authenticated(auth, this::createAuthorized)));
+        router.post(
+                "/appbridge/sessions/{id}/rpc",
+                securityAudit.authentication(
+                        Operation.APPBRIDGE, ApiSecurity.authenticated(auth, this::rpcAuthorized)));
     }
 
     GatewayResponse createAuthorized(GatewayRequest request) throws Exception {
