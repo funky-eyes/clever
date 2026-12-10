@@ -55,7 +55,7 @@ type SemanticRouting = {
   routes?: { name: string; description: string; provider_id: string }[];
 };
 type Ensemble = { panel_provider_ids: string[]; judge_provider_id: string; min_successful: number };
-type GuardrailRule = { direction: keyof typeof directions; action: keyof typeof actions; literal: string };
+type GuardrailRule = { direction: keyof typeof directions; action: keyof typeof actions; literal: string; input_messages?: keyof typeof inputWindows };
 type Policy = {
   version: number;
   guardrails: { mode: keyof typeof modes; rules: GuardrailRule[]; input_messages?: keyof typeof inputWindows } | null;
@@ -113,6 +113,7 @@ function policyView(raw: unknown, invalid: string): Policy {
       && Array.isArray(value.guardrails.rules) && value.guardrails.rules.length >= 1
       && value.guardrails.rules.length <= MAX_RULES
       && value.guardrails.rules.every((rule) => rule && Object.hasOwn(directions, rule.direction)
+        && (rule.input_messages === undefined || Object.hasOwn(inputWindows, rule.input_messages))
         && Object.hasOwn(actions, rule.action) && typeof rule.literal === 'string'
         && rule.literal.length > 0 && rule.literal.length <= MAX_LITERAL_LENGTH))))
     throw new Error(invalid);
@@ -424,6 +425,10 @@ export function LlmChatPolicy({
               </Form.Item>
               <Form.Item name={[name, 'action']} label={t('llmGuardrailAction')} rules={[{ required: true }]}>
                 <Select options={options(actions)} />
+              </Form.Item>
+              <Form.Item name={[name, 'input_messages']} label={t('llmGuardrailRuleWindow')}
+                extra={t('llmGuardrailRuleWindowHelp')}>
+                <Select allowClear placeholder={t('llmGuardrailInheritWindow')} options={options(inputWindows)} />
               </Form.Item>
               <Button danger onClick={() => remove(name)}>{t('llmDelete')}</Button>
             </Card>)}

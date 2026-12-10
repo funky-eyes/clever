@@ -326,6 +326,20 @@ class LlmChatPolicyHttpTest {
                                     ENFORCE, List.of(new LlmChatGuardrails.Rule(INPUT, BLOCK, "deny-this"))));
                     assertThat(gateway.post(CHAT, caller, history).statusCode()).isEqualTo(422);
                     assertThat(hits).hasValue(3);
+                    var mixed = LlmChatGuardrails.Policy.parse(
+                            OpenAiChatJson.JSON.readTree(
+                                    """
+                            {"mode":"enforce","input_messages":"latest_turn","rules":[
+                              {"direction":"input","action":"block","literal":"deny-this","input_messages":"all"},
+                              {"direction":"input","action":"redact","literal":"secret","input_messages":"latest_turn"}]}
+                            """));
+                    updatePolicy(registry, model, 2, mixed);
+                    assertThat(registry.chatPolicy(team, model.id()).guardrails())
+                            .isEqualTo(mixed);
+                    assertThat(gateway.post(CHAT, caller, history).statusCode()).isEqualTo(422);
+                    assertThat(gateway.post(CHAT, caller, allowedStream).statusCode())
+                            .isEqualTo(422);
+                    assertThat(hits).hasValue(3);
                 }
             }
         } finally {
