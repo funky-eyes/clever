@@ -61,6 +61,12 @@ public final class LlmChatGuardrails {
         REDACT
     }
 
+    /** Input window for the local rule set; external inspectors have their own policy. */
+    public enum InputMessages {
+        ALL,
+        LATEST_TURN
+    }
+
     public enum Outcome {
         BLOCK,
         REDACT,
@@ -82,18 +88,29 @@ public final class LlmChatGuardrails {
         }
     }
 
-    public record Policy(Mode mode, List<Rule> rules) {
+    public record Policy(Mode mode, List<Rule> rules, InputMessages inputMessages) {
+        public Policy(Mode mode, List<Rule> rules) {
+            this(mode, rules, InputMessages.ALL);
+        }
+
         public Policy {
             Objects.requireNonNull(mode);
+            Objects.requireNonNull(inputMessages);
             if (rules == null || rules.isEmpty() || rules.size() > MAX_RULES)
                 throw new IllegalArgumentException("Expected one to 32 Chat guardrail rules.");
             rules = List.copyOf(rules);
         }
 
         public static Policy parse(JsonNode input) {
-            if (input == null || !input.isObject() || !input.propertyNames().equals(Set.of("mode", "rules")))
-                throw invalidPolicy();
+            if (input == null
+                    || !input.isObject()
+                    || !Set.of("mode", "rules", "input_messages").containsAll(input.propertyNames())
+                    || !input.has("mode")
+                    || !input.has("rules")) throw invalidPolicy();
             Mode mode = readEnum(input.get("mode"), Mode.values());
+            InputMessages inputMessages = input.has("input_messages")
+                    ? readEnum(input.get("input_messages"), InputMessages.values())
+                    : InputMessages.ALL;
             var definitions = input.get("rules");
             if (!definitions.isArray() || definitions.isEmpty() || definitions.size() > MAX_RULES)
                 throw invalidPolicy();
@@ -107,11 +124,12 @@ public final class LlmChatGuardrails {
                         readEnum(rule.get("action"), Action.values()),
                         rule.get("literal").stringValue()));
             }
-            return new Policy(mode, rules);
+            return new Policy(mode, rules, inputMessages);
         }
 
         public ObjectNode toJson() {
             var result = OpenAiChatJson.JSON.createObjectNode().put("mode", wire(mode));
+            if (inputMessages != InputMessages.ALL) result.put("input_messages", wire(inputMessages));
             var output = result.putArray("rules");
             for (var rule : rules) {
                 output.addObject()
@@ -157,8 +175,23 @@ public final class LlmChatGuardrails {
         try {
             var messages = body.path("messages");
             if (!messages.isArray() || messages.isEmpty()) throw new InspectionException();
-            for (var item : messages) {
-                if (!(item instanceof ObjectNode message)) throw new InspectionException();
+            int start = 0;
+            if (policy.inputMessages() == InputMessages.LATEST_TURN) {
+                int lastNonInstruction = -1;
+                for (int i = 0; i < messages.size(); i++) {
+                    if (!(messages.get(i) instanceof ObjectNode message)) throw new InspectionException();
+                    if (!instruction(message)) lastNonInstruction = i;
+                }
+                for (int i = lastNonInstruction - 1; i >= 0; i--) {
+                    if (OpenAiChatJson.textEquals(messages.get(i).path("role"), "assistant")) {
+                        start = i + 1;
+                        break;
+                    }
+                }
+            }
+            for (int i = start; i < messages.size(); i++) {
+                if (!(messages.get(i) instanceof ObjectNode message)) throw new InspectionException();
+                if (policy.inputMessages() == InputMessages.LATEST_TURN && instruction(message)) continue;
                 evaluation.inspect(messageContent(message), false);
                 evaluation.inspect(Fragments.single(message, "reasoning_content"), false);
             }
@@ -203,6 +236,11 @@ public final class LlmChatGuardrails {
         } catch (InspectionException e) {
             return inspectionError(Direction.INPUT, config.mode());
         }
+    }
+
+    private static boolean instruction(ObjectNode message) {
+        return OpenAiChatJson.textEquals(message.path("role"), "system")
+                || OpenAiChatJson.textEquals(message.path("role"), "developer");
     }
 
     private static Fragments messageContent(ObjectNode message) {

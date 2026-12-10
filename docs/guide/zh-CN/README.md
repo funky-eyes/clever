@@ -404,6 +404,8 @@ Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat
 
 在**模型别名 → 聊天策略**中配置本地 Chat 护栏，也可以为符合条件的文本请求启用精确响应缓存。 [聊天策略](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
+本地输入规则可检查全部消息（默认）或仅检查最新一轮。选择最新一轮后，已回答的历史消息和 system/developer 指令不会被本地检查或脱敏；外部检查仍覆盖全部消息。
+
 同一编辑器也可以连接 Presidio Analyzer，并通过获授权的向量嵌入别名启用语义缓存。 [外部检查](../../llm-registry.md#external-content-safety-with-presidio) · [语义缓存](../../llm-registry.md#semantic-chat-response-caching)
 
 在聊天策略中配置语义选模，或让有限数量的模型共同回答并由评审模型生成最终回复。 [语义路由](../../llm-registry.md#semantic-model-routing) · [多模型评审](../../llm-registry.md#multi-model-ensemble-and-judge)

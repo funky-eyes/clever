@@ -404,6 +404,8 @@ Chat 오디오 출력 기능을 선택하고 `modalities=["text","audio"]`를 �
 
 **모델 별칭 → Chat policy**에서 로컬 Chat 가드레일을 설정하고 지원되는 텍스트 요청에 완전 일치 응답 캐시를 활성화할 수 있습니다. [Chat 정책](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
+로컬 입력 규칙은 전체 메시지(기본값) 또는 최신 턴만 검사할 수 있습니다. 최신 턴을 선택하면 이미 답변한 기록과 system/developer 지시는 로컬 검사 및 마스킹에서 제외됩니다. 외부 검사는 계속 전체 메시지를 검사합니다.
+
 같은 편집기에서 Presidio Analyzer를 연결하고 권한이 있는 Embeddings 별칭으로 시맨틱 캐시를 활성화할 수 있습니다. [외부 검사](../../llm-registry.md#external-content-safety-with-presidio) · [시맨틱 캐시](../../llm-registry.md#semantic-chat-response-caching)
 
 Chat policy에서 의미 기반 모델 선택이나 제한된 패널과 평가 모델을 설정할 수 있습니다. [시맨틱 라우팅](../../llm-registry.md#semantic-model-routing) · [앙상블](../../llm-registry.md#multi-model-ensemble-and-judge)
