@@ -402,6 +402,8 @@ Chat で音声を出力するには、音声出力用の機能を選択して `m
 
 **モデルエイリアス → Chat policy** でローカルの Chat ガードレールを設定し、対象となるテキストリクエストの完全一致レスポンスキャッシュを有効にできます。 [Chat ポリシー](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
+ローカル入力ルールは全メッセージ（既定）または最新ターンのみを検査できます。最新ターンでは、回答済み履歴と system/developer 指示はローカル検査・マスキングの対象外です。外部検査は引き続き全メッセージを対象とします。
+
 同じ画面で Presidio Analyzer を接続し、認可された Embeddings エイリアスでセマンティックキャッシュを有効にできます。 [外部検査](../../llm-registry.md#external-content-safety-with-presidio) · [セマンティックキャッシュ](../../llm-registry.md#semantic-chat-response-caching)
 
 Chat policy で意味に基づくモデルの選択、または範囲を限定したパネルと評価モデルを設定できます。 [セマンティックルーティング](../../llm-registry.md#semantic-model-routing) · [アンサンブル](../../llm-registry.md#multi-model-ensemble-and-judge)

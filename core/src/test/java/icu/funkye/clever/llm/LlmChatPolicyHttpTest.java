@@ -241,6 +241,98 @@ class LlmChatPolicyHttpTest {
         }
     }
 
+    @Test
+    @Timeout(30)
+    void latestTurnIsAppliedBeforeCacheAndDispatchForJsonAndStreaming() throws Exception {
+        var hits = new AtomicInteger();
+        var received = new AtomicReference<JsonNode>();
+        var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext(CHAT, exchange -> complete(exchange, hits, received, new AtomicReference<>()));
+        upstream.start();
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        try (var db = new HikariDataSource(config);
+                var transport = new ApacheLlmTransport(2, TIMEOUT)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var identities = new JdbcIdentityStore(db);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("window-owner", null, null, "hash", false, List.of());
+            String team = identities
+                    .createTeam("window-team", "", owner.id(), List.of())
+                    .id();
+            var registry = new JdbcLlmRegistry(
+                    db, SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32]))));
+            var model = model(
+                    registry, team, "http://127.0.0.1:" + upstream.getAddress().getPort() + "/v1");
+            String caller = token(registry, owner.id(), model);
+            var policy = LlmChatGuardrails.Policy.parse(
+                    OpenAiChatJson.JSON.readTree(
+                            """
+                    {"mode":"enforce","input_messages":"latest_turn","rules":[
+                      {"direction":"input","action":"block","literal":"deny-this"},
+                      {"direction":"input","action":"redact","literal":"secret"}]}
+                    """));
+            updatePolicy(registry, model, 0, policy);
+            assertThat(registry.chatPolicy(team, model.id()).guardrails()).isEqualTo(policy);
+            var auth = new AuthService(
+                    CleverConfig.fromSystem(),
+                    JWT,
+                    new JdbcApiTokenStore(db),
+                    identities,
+                    new SessionTokenService(new JdbcSessionTokenStore(db)));
+            try (var adapter = new OpenAiChatAdapter(
+                    transport, TIMEOUT, 65536, 65536, PlatformRuntimeMetrics.disabled(), new JdbcLlmUsageStore(db))) {
+                var router = new Router();
+                new OpenAiApi(
+                                new LlmCallerAccess(
+                                        auth, registry, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false)),
+                                adapter,
+                                65536)
+                        .register(router);
+                try (var gateway = new NettyHttp1TestServer(router)) {
+                    String history =
+                            """
+                            {"model":"chat","messages":[{"role":"user","content":"deny-this"},
+                             {"role":"assistant","content":"answered"},{"role":"user","content":"clean"}]}
+                            """;
+                    assertThat(gateway.post(CHAT, caller, history).statusCode()).isEqualTo(200);
+                    assertThat(gateway.post(CHAT, caller, history).headers().firstValue("x-clever-cache"))
+                            .contains("hit");
+                    assertThat(hits).hasValue(1);
+                    String allowedStream = history.replace("{\"model\"", "{\"stream\":true,\"model\"");
+                    var streamed = gateway.post(CHAT, caller, allowedStream);
+                    assertThat(streamed.statusCode()).isEqualTo(200);
+                    assertThat(streamed.body()).contains("[DONE]");
+                    assertThat(hits).hasValue(2);
+                    String blocked = history.replace("clean", "deny-this");
+                    assertThat(gateway.post(CHAT, caller, blocked).statusCode()).isEqualTo(422);
+                    assertThat(gateway.post(CHAT, caller, blocked.replace("{\"model\"", "{\"stream\":true,\"model\""))
+                                    .statusCode())
+                            .isEqualTo(422);
+                    assertThat(hits).hasValue(2);
+                    String redacted = history.replace("clean", "secret");
+                    assertThat(gateway.post(CHAT, caller, redacted).statusCode())
+                            .isEqualTo(200);
+                    assertThat(received.get().at("/messages/0/content").asText())
+                            .isEqualTo("deny-this");
+                    assertThat(received.get().at("/messages/2/content").asText())
+                            .isEqualTo("[REDACTED]");
+                    updatePolicy(
+                            registry,
+                            model,
+                            1,
+                            new LlmChatGuardrails.Policy(
+                                    ENFORCE, List.of(new LlmChatGuardrails.Rule(INPUT, BLOCK, "deny-this"))));
+                    assertThat(gateway.post(CHAT, caller, history).statusCode()).isEqualTo(422);
+                    assertThat(hits).hasValue(3);
+                }
+            }
+        } finally {
+            upstream.stop(0);
+        }
+    }
+
     private static LlmRegistry.Model model(JdbcLlmRegistry registry, String team, String base) throws Exception {
         var provider = new LlmRegistry.Provider(id(), team, "test", base, "openai", true, true, 0);
         registry.createProvider(provider, "test-provider-only-secret");

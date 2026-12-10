@@ -402,6 +402,8 @@ Under **Spend & budgets**, set warning or blocking budgets for a team caller or 
 
 Open **Model aliases → Chat policy** to configure local Chat guardrails and opt into exact response caching for supported text requests. [Chat policy](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
+Local input rules can inspect all messages (default) or only the latest turn. Latest-turn mode leaves earlier answered history and system/developer instructions uninspected and unredacted; external inspection still checks all messages.
+
 The same editor can connect a Presidio Analyzer and enable semantic reuse through an authorized Embeddings alias. [External inspection](../../llm-registry.md#external-content-safety-with-presidio) · [Semantic caching](../../llm-registry.md#semantic-chat-response-caching)
 
 Use the Chat policy editor to select one model by meaning or run a bounded panel and judge. [Semantic routing](../../llm-registry.md#semantic-model-routing) · [Ensemble](../../llm-registry.md#multi-model-ensemble-and-judge)

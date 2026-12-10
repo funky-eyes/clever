@@ -8,6 +8,7 @@ const MAX_RULES = 32;
 const MAX_LITERAL_LENGTH = 256;
 const MAX_TTL_SECONDS = 3600;
 const modes = { monitor: 'llmGuardrailMonitor', enforce: 'llmGuardrailEnforce' } as const;
+const inputWindows = { all: 'llmGuardrailAllMessages', latest_turn: 'llmGuardrailLatestTurn' } as const;
 const directions = { input: 'llmGuardrailInput', output: 'llmGuardrailOutput', both: 'llmGuardrailBoth' } as const;
 const actions = { block: 'llmGuardrailBlock', redact: 'llmGuardrailRedact' } as const;
 const defaultRule = { direction: 'input', action: 'block', literal: '' } as const;
@@ -57,7 +58,7 @@ type Ensemble = { panel_provider_ids: string[]; judge_provider_id: string; min_s
 type GuardrailRule = { direction: keyof typeof directions; action: keyof typeof actions; literal: string };
 type Policy = {
   version: number;
-  guardrails: { mode: keyof typeof modes; rules: GuardrailRule[] } | null;
+  guardrails: { mode: keyof typeof modes; rules: GuardrailRule[]; input_messages?: keyof typeof inputWindows } | null;
   cache_ttl_seconds: number;
   external_guardrails?: (External & { has_credential: boolean }) | null;
   headroom?: (Headroom & { has_credential: boolean }) | null;
@@ -68,6 +69,7 @@ type Policy = {
 type Fields = {
   guardrails_enabled: boolean;
   mode: keyof typeof modes;
+  input_messages: keyof typeof inputWindows;
   rules?: GuardrailRule[];
   cache_ttl_seconds: number;
   externalEnabled: boolean;
@@ -107,6 +109,7 @@ function policyView(raw: unknown, invalid: string): Policy {
     || !Number.isInteger(value.cache_ttl_seconds) || value.cache_ttl_seconds < 0
     || value.cache_ttl_seconds > MAX_TTL_SECONDS
     || !(value.guardrails === null || (value.guardrails && Object.hasOwn(modes, value.guardrails.mode)
+      && (value.guardrails.input_messages === undefined || Object.hasOwn(inputWindows, value.guardrails.input_messages))
       && Array.isArray(value.guardrails.rules) && value.guardrails.rules.length >= 1
       && value.guardrails.rules.length <= MAX_RULES
       && value.guardrails.rules.every((rule) => rule && Object.hasOwn(directions, rule.direction)
@@ -235,6 +238,7 @@ export function LlmChatPolicy({
       form.setFieldsValue({
         guardrails_enabled: value.guardrails !== null,
         mode: value.guardrails?.mode ?? 'monitor',
+        input_messages: value.guardrails?.input_messages ?? 'all',
         rules: value.guardrails?.rules ?? [],
         cache_ttl_seconds: value.cache_ttl_seconds,
         externalEnabled: !!external,
@@ -338,7 +342,7 @@ export function LlmChatPolicy({
       : { default_provider_id, failure_mode, classifier: { ...classifier, type: values.routingBackend }, routes };
     const payload = {
       version,
-      guardrails: !headroomOnly && values.guardrails_enabled ? { mode: values.mode, rules } : null,
+      guardrails: !headroomOnly && values.guardrails_enabled ? { mode: values.mode, rules, input_messages: values.input_messages } : null,
       cache_ttl_seconds: headroomOnly ? 0 : values.cache_ttl_seconds,
       external_guardrails: headroomOnly ? null : external,
       headroom: !values.headroomEnabled ? null : {
@@ -403,6 +407,10 @@ export function LlmChatPolicy({
       {!headroomOnly && guardrailsEnabled && <>
         <Form.Item name="mode" label={t('llmGuardrailMode')} rules={[{ required: true }]}>
           <Select options={options(modes)} />
+        </Form.Item>
+        <Form.Item name="input_messages" label={t('llmGuardrailInputWindow')} extra={t('llmGuardrailInputWindowHelp')}
+          rules={[{ required: true }]}>
+          <Select options={options(inputWindows)} />
         </Form.Item>
         <Form.List name="rules">
           {(fields, { add, remove }) => <Space orientation="vertical" style={{ width: '100%' }}>
