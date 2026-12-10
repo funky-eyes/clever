@@ -1361,15 +1361,16 @@ public final class OpenAiApi {
                     var requestDispatch = send.bind(payload, dispatchKey);
                     return LlmRateLimitHeaders.capture(
                             plainChat && caller.localTokenOwner() != null,
-                            () -> budget.call(() -> LlmUsageAttempt.withRoute(
-                                    observation,
-                                    telemetry,
-                                    route.adapter(),
-                                    account == null ? null : account.id(),
-                                    () -> healthAttempt == null
-                                            ? callers.dispatchAccount(caller, route, account, requestDispatch)
-                                            : healthAttempt.execute(() -> callers.dispatchAccount(
-                                                    caller, route, account, requestDispatch)))));
+                            () -> budget.call(() -> route.instructionPolicy()
+                                    .call(() -> LlmUsageAttempt.withRoute(
+                                            observation,
+                                            telemetry,
+                                            route.adapter(),
+                                            account == null ? null : account.id(),
+                                            () -> healthAttempt == null
+                                                    ? callers.dispatchAccount(caller, route, account, requestDispatch)
+                                                    : healthAttempt.execute(() -> callers.dispatchAccount(
+                                                            caller, route, account, requestDispatch))))));
                 } catch (IOException | Failure failure) {
                     trace.attemptFailure(dispatchKey.attempt(), failure);
                     if (account != null && failure instanceof Failure throttle && throttle.upstreamStatus == 429) {

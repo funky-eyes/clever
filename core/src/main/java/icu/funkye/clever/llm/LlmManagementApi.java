@@ -938,6 +938,7 @@ public final class LlmManagementApi {
             if (!current.primaryNetworks().configured().isEmpty())
                 current.primaryNetworks().configured().forEach(result.putArray("primary_allowed_cidrs")::add);
             current.effortMappings().primary().write(result, "primary_effort_mapping");
+            current.instructionPolicies().primary().write(result, "primary_mid_conversation_system");
             if (!LlmRetryPolicy.DEFAULT.equals(current.retryPolicy()))
                 result.set("retry_policy", current.retryPolicy().toJson());
             if (current.healthPolicy() != null) {
@@ -973,6 +974,7 @@ public final class LlmManagementApi {
                 if (!t.networks().configured().isEmpty())
                     t.networks().configured().forEach(item.putArray("allowed_cidrs")::add);
                 current.effortMappings().get(t.providerId()).write(item, "effort_mapping");
+                current.instructionPolicies().get(t.providerId()).write(item, "mid_conversation_system");
             }
             return json(200, result);
         }));
@@ -1257,6 +1259,7 @@ public final class LlmManagementApi {
                 "primary_responses_surface",
                 "primary_allowed_cidrs",
                 "primary_effort_mapping",
+                "primary_mid_conversation_system",
                 "retry_policy",
                 "health_policy");
         long version = version(b, false);
@@ -1316,6 +1319,10 @@ public final class LlmManagementApi {
             var primary = registry.provider(team(r), model.providerId()).orElseThrow(LlmRegistry.Conflict::new);
             requireEffortMapping(primaryEffort, model.capability(), primary.adapter());
         }
+        var primaryInstruction = instructionPolicy(
+                b.get("primary_mid_conversation_system"),
+                current.instructionPolicies().primary());
+        var instructionsByProvider = new java.util.LinkedHashMap<String, LlmInstructionPolicy>();
         var effortsByProvider = new java.util.LinkedHashMap<String, LlmEffortMapping>();
         var surfacesByProvider = new java.util.LinkedHashMap<String, LlmResponsesSurface>();
         var timeoutsByProvider = new java.util.LinkedHashMap<String, LlmTargetTimeouts>();
@@ -1331,7 +1338,8 @@ public final class LlmManagementApi {
                                     "stream_timeout_ms",
                                     "responses_surface",
                                     "allowed_cidrs",
-                                    "effort_mapping")
+                                    "effort_mapping",
+                                    "mid_conversation_system")
                             .containsAll(o.propertyNames())) throw new BadInput("Invalid fallback target");
             String provider = field(o, "provider_id", 36, null);
             if (!seen.add(provider)) throw new BadInput("Duplicate provider");
@@ -1358,6 +1366,11 @@ public final class LlmManagementApi {
                     o.get("effort_mapping"), current.effortMappings().get(provider));
             requireEffortMapping(efforts, model.capability(), candidate.adapter());
             effortsByProvider.put(provider, efforts);
+            instructionsByProvider.put(
+                    provider,
+                    instructionPolicy(
+                            o.get("mid_conversation_system"),
+                            current.instructionPolicies().get(provider)));
             targets.add(new LlmRegistry.Target(
                     provider,
                     deployment,
@@ -1387,8 +1400,17 @@ public final class LlmManagementApi {
                         timeoutPolicy,
                         new LlmResponsesSurface.Policy(primarySurface, surfacesByProvider),
                         primaryNetworks,
-                        new LlmEffortMapping.Policy(primaryEffort, effortsByProvider)));
+                        new LlmEffortMapping.Policy(primaryEffort, effortsByProvider),
+                        new LlmInstructionPolicy.Policy(primaryInstruction, instructionsByProvider)));
         return json(200, JSON.createObjectNode().put("version", version + 1));
+    }
+
+    private static LlmInstructionPolicy instructionPolicy(JsonNode input, LlmInstructionPolicy previous) {
+        try {
+            return LlmInstructionPolicy.read(input, previous);
+        } catch (IllegalArgumentException invalid) {
+            throw new BadInput(invalid.getMessage());
+        }
     }
 
     private static LlmEffortMapping effortMapping(JsonNode input, LlmEffortMapping previous) {

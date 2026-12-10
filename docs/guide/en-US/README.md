@@ -338,6 +338,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 Register a direct alias such as `vendor/*` with an upstream model like `*` to serve a model family. Grant the wildcard alias to the caller. An exact registration has priority, and models matched by the same wildcard share its quota. [Wildcard model aliases](../../llm-registry.md#wildcard-model-aliases)
 
+In the routing policy, each Chat target can choose how translated Messages or Responses handle later instructions: **Legacy** preserves existing behavior, **Preserve** keeps system/developer roles, and **As user** sends marked reminders with lower authority. The selected fallback uses its own setting. [Details](../../llm-registry.md#mid-conversation-instructions-on-translated-chat-targets)
+
 Grant a Decisions alias on an OpenAI-compatible provider to classify text or score it on an ordered scale. Send a question array to `POST /v1/decisions`, or named questions to `POST /v1/systemone`. [Decision models](../../llm-registry.md#decision-models)
 
 Use a Files alias on an OpenAI-compatible provider and grant it to the caller. Select it with `X-Clever-Model` on upload. Use the returned file ID to read metadata, download content or delete the file. [Files API](../../llm-registry.md#files)

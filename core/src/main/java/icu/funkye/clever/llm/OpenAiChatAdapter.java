@@ -1363,8 +1363,13 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         boolean streaming = embeddings == null && body.path("stream").asBoolean(false);
         var target = AzureOpenAi.endpoint(
                 base, model.providerModel(), embeddings == null ? "chat/completions" : "embeddings");
+        var outbound = embeddings == null
+                        && (messagesOutput || responses != null)
+                        && LlmInstructionPolicy.current() != LlmInstructionPolicy.LEGACY
+                ? LlmInstructionHistory.translatedChat(body, target)
+                : body;
         byte[] payload = embeddings == null
-                ? chatPayload(body, model, target, false, streaming && AzureOpenAi.supportsStreamUsage(base, body))
+                ? chatPayload(outbound, model, target, false, streaming && AzureOpenAi.supportsStreamUsage(base, body))
                 : payload(modelPayload(embeddings.body(), model));
         remaining(deadline);
         var usage = begin(key, credential, model, streaming);

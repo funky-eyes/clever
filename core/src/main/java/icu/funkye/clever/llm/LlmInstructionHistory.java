@@ -51,7 +51,9 @@ final class LlmInstructionHistory {
     }
 
     static ObjectNode translatedChat(ObjectNode body, URI target) {
-        if ("https".equalsIgnoreCase(target.getScheme())
+        var policy = LlmInstructionPolicy.current();
+        if (policy == LlmInstructionPolicy.LEGACY
+                && "https".equalsIgnoreCase(target.getScheme())
                 && "api.openai.com".equalsIgnoreCase(target.getHost())
                 && (target.getPort() == -1 || target.getPort() == 443)
                 && "/v1/chat/completions".equals(target.getRawPath())) return body;
@@ -63,6 +65,10 @@ final class LlmInstructionHistory {
             if (!isInstruction(message)) {
                 messages.add(message);
                 leading = false;
+                continue;
+            }
+            if (policy == LlmInstructionPolicy.PRESERVE) {
+                messages.add(message);
                 continue;
             }
             String text = instructionText(message.path("content"));
