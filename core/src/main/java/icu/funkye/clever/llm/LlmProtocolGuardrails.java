@@ -384,13 +384,18 @@ public final class LlmProtocolGuardrails {
 
         void add(byte[] data) {
             if (Arrays.equals(data, DONE)) {
-                if (!"choices".equals(protocol)) throw new Uninspectable();
+                if (terminal || !"choices".equals(protocol)) throw new Uninspectable();
                 terminal = true;
                 return;
             }
             if (terminal && !"gemini".equals(protocol)) throw new Uninspectable();
             var node = json(data);
+            if (!node.isObject()) throw new Uninspectable();
             String type = node.path("type").stringValue("");
+            if (surface == LlmGuardrailBindings.Surface.PASSTHROUGH
+                    && "ping".equals(type)
+                    && node.size() == 1
+                    && (protocol == null || "messages".equals(protocol))) return;
             String identified =
                     switch (surface) {
                         case MESSAGES -> "messages";

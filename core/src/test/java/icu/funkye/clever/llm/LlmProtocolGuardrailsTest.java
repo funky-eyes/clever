@@ -164,6 +164,28 @@ class LlmProtocolGuardrailsTest {
     }
 
     @Test
+    void guardedPassthroughPreservesAnthropicPingFrames() throws Exception {
+        String wire =
+                """
+                event: ping
+                data: {"type":"ping"}
+
+                event: message_start
+                data: {"type":"message_start"}
+
+                event: ping
+                data: {"type":"ping"}
+
+                event: message_stop
+                data: {"type":"message_stop"}
+
+                """;
+        var inspector = protocol(LlmGuardrailBindings.Surface.PASSTHROUGH, "enforce", "blocked", () -> {});
+        var response = inspector.output(stream(wire));
+        assertThat(new String(response.body(), StandardCharsets.UTF_8)).isEqualTo(wire);
+    }
+
+    @Test
     void unknownOpaqueAndIncompleteOutputFailsClosedOnlyInEnforcement() throws Exception {
         var output = stream("data: {\"unknown\":\"hello\"}\n\n");
         var calls = new AtomicInteger();
