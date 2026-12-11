@@ -140,12 +140,12 @@ curl -fsS http://127.0.0.1:6011/health
 
 ## 运行参数
 
-可在权限为 `600` 的私有 `conf/clever.env` 或服务环境中设置启动参数。`conf/clever.env` 中的赋值优先于继承的环境变量，应用读取的环境变量优先于 `clever.properties`。JVM 堆、线程栈和 GC 变量为空或未设置时，启动脚本使用下列默认值。
+可在权限为 `600` 的私有 `conf/clever.env` 或服务环境中设置启动参数。`conf/clever.env` 中的赋值优先于继承的环境变量，应用读取的环境变量优先于 `clever.properties`。使用本仓库源码构建的安装包中，JVM 堆、线程栈和 GC 变量为空或未设置时，启动脚本使用下列默认值。堆大小按 JVM 识别到的可用内存计算，并考虑容器内存上限。
 
 | 环境变量 | 默认值 | 用途 |
 | --- | --- | --- |
-| `CLEVER_JVM_XMS` | `2048m` | 初始堆大小（`-Xms`） |
-| `CLEVER_JVM_XMX` | `2048m` | 最大堆大小（`-Xmx`） |
+| `CLEVER_JVM_XMS` | JVM 可用内存的 70% | 初始堆大小（`-Xms`） |
+| `CLEVER_JVM_XMX` | JVM 可用内存的 70% | 最大堆大小（`-Xmx`） |
 | `CLEVER_JVM_XSS` | `512k` | Java 线程栈大小（`-Xss`） |
 | `CLEVER_JVM_GC` | `G1` | 可选 `G1`、`Parallel`、`Serial` 或 `ZGC` |
 | `CLEVER_HOST`、`CLEVER_PORT` | `127.0.0.1`、`6011` | 入站监听地址和 TCP 端口 |

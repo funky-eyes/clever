@@ -123,7 +123,7 @@ curl -fsS http://127.0.0.1:6011/health
 
 ### JVM / AOT 記憶體設定
 
-可在服務環境或私有 `conf/clever.env` 中設定啟動器參數。JVM 套件預設使用 G1，並採用 Seata 風格的 `-Xms2048m -Xmx2048m -Xss512k`。可透過 `CLEVER_JVM_GC` 選擇 `G1`、`Parallel`、`Serial` 或 `ZGC`，並以 `CLEVER_JVM_XMS`、`CLEVER_JVM_XMX` 和 `CLEVER_JVM_XSS` 設定堆積與執行緒堆疊大小。AOT 套件預設使用 GraalVM Native Image Serial GC，最大堆積比例為 75%，執行緒堆疊為 512k。可用 `CLEVER_AOT_MAX_HEAP_PERCENT=60` 調整比例，或設定 `CLEVER_AOT_XMX=2g` 固定最大堆積（固定值優先）。`CLEVER_AOT_XMS` 可選擇設定初始堆積，`CLEVER_AOT_STACK_SIZE` 設定執行緒堆疊。前景 `run` 和背景 `start` / `restart` 使用相同設定。
+可在服務環境或私有 `conf/clever.env` 中設定啟動器參數。JVM 套件預設使用 G1，執行緒堆疊為 512k，初始與最大堆積均設為 JVM 可用記憶體的 70%，並納入 JVM 偵測到的容器記憶體上限。可透過 `CLEVER_JVM_GC` 選擇 `G1`、`Parallel`、`Serial` 或 `ZGC`，並以 `CLEVER_JVM_XMS`、`CLEVER_JVM_XMX` 和 `CLEVER_JVM_XSS` 設定堆積與執行緒堆疊大小。AOT 套件預設使用 GraalVM Native Image Serial GC，最大堆積比例為 75%，執行緒堆疊為 512k。可用 `CLEVER_AOT_MAX_HEAP_PERCENT=60` 調整比例，或設定 `CLEVER_AOT_XMX=2g` 固定最大堆積（固定值優先）。`CLEVER_AOT_XMS` 可選擇設定初始堆積，`CLEVER_AOT_STACK_SIZE` 設定執行緒堆疊。前景 `run` 和背景 `start` / `restart` 使用相同設定。
 
 ### 上游 OAuth 憑證快取
 
