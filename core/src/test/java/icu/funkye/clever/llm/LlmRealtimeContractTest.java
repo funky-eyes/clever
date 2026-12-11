@@ -21,8 +21,11 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.WebSocketEndpoint;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
+import io.netty.handler.codec.http.websocketx.CloseWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -215,6 +218,38 @@ class LlmRealtimeContractTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {1000, 3000, 4001, 4999})
+    void preservesProviderCloseCodeAndSettlesUsageWithoutForwardingTheReason(int code) throws Exception {
+        try (var fixture = new Fixture(MINUTE, MINUTE)) {
+            var peer = new Peer();
+            var session = fixture.connect(peer);
+            take(fixture.supplier.opened);
+            session.connected();
+            take(peer.inbound);
+
+            String done =
+                    """
+                    {"type":"response.done","response":{"id":"resp_final","usage":
+                    {"input_tokens":3,"output_tokens":2,"total_tokens":5}}}
+                    """;
+            fixture.supplier.send(new TextWebSocketFrame(done));
+            assertThat(take(peer.inbound)).isEqualTo(done);
+            fixture.supplier.send(new CloseWebSocketFrame(code, "private fixture close detail"));
+
+            assertThat(take(peer.closed)).isEqualTo(code);
+            assertThat(peer.closeReason.get()).isEqualTo("Realtime upstream closed");
+            take(fixture.supplier.disconnected);
+            assertThat(peer.inbound).isEmpty();
+            var usage = fixture.settled();
+            assertThat(usage.requests()).isOne();
+            assertThat(usage.attempts()).isOne();
+            assertThat(usage.succeeded()).isEqualTo(code == 1000 ? 1 : 0);
+            assertThat(usage.upstreamErrors()).isEqualTo(code == 1000 ? 0 : 1);
+            assertThat(usage.total()).isEqualByComparingTo("5");
+        }
+    }
+
     @Test
     void sendsOnlyTheExplicitBetaOptInWithTheProviderCredential() throws Exception {
         try (var fixture = new Fixture(MINUTE, MINUTE)) {
@@ -364,6 +399,32 @@ class LlmRealtimeContractTest {
     }
 
     @Test
+    void aFunAsrProviderCloseFailsTheSessionAndRetainsTheReportedDuration() throws Exception {
+        try (var fixture = new Fixture(MINUTE, MINUTE, null, LlmRealtimeSocketTest.SECRET, null, 1, true)) {
+            var peer = new Peer();
+            var session =
+                    fixture.realtime.open(funAsrRequest(fixture.bearer), peer).session();
+            session.connected();
+            String id = UUID.randomUUID().toString();
+            runFunAsr(fixture, session, peer, id);
+            relayFunAsr(fixture, peer, id, "result-generated", "2.5");
+            fixture.supplier.send(new CloseWebSocketFrame(4001, "private fixture close detail"));
+
+            assertThat(take(peer.inbound))
+                    .contains(id, "task-failed", "upstream_error")
+                    .doesNotContain("private fixture close detail");
+            take(fixture.supplier.disconnected);
+            assertThat(take(peer.closed)).isEqualTo(1011);
+            var usage = fixture.settled();
+            assertThat(usage.requests()).isOne();
+            assertThat(usage.attempts()).isOne();
+            assertThat(usage.upstreamErrors()).isOne();
+            assertThat(usage.audioDurationMillis()).isEqualByComparingTo("2500");
+            assertThat(usage.total()).isNull();
+        }
+    }
+
+    @Test
     void revokesFunAsrBeforeTheNextTaskOnAnAlreadyUpgradedConnection() throws Exception {
         try (var fixture = new Fixture(MINUTE, MINUTE, null, LlmRealtimeSocketTest.SECRET, null, 1, true)) {
             var peer = new Peer();
@@ -488,6 +549,7 @@ class LlmRealtimeContractTest {
     private static final class Peer implements WebSocketEndpoint.Peer {
         final BlockingQueue<String> inbound = new LinkedBlockingQueue<>();
         final BlockingQueue<Integer> closed = new LinkedBlockingQueue<>();
+        final AtomicReference<String> closeReason = new AtomicReference<>();
         private volatile boolean open = true;
 
         @Override
@@ -504,6 +566,7 @@ class LlmRealtimeContractTest {
         @Override
         public void close(int status, String reason) {
             open = false;
+            closeReason.set(reason);
             closed.add(status);
         }
 

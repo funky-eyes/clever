@@ -58,3 +58,25 @@ mvn -B -ntp -pl core -am \
   -Dtest=LlmHeadroomHttpTest,LlmHeadroomContinuationHttpTest,OpenAiVideoHttpTest,OpenAiVideoJobsTest,RunwayVideoWireTest,OpenAiRerankContractTest,AzureOpenAiTest,BedrockLlmTest \
   -Dsurefire.failIfNoSpecifiedTests=false test
 ```
+
+## Realtime and Fun-ASR WebSocket contracts
+
+The comparison uses [AISIX OSS `11bf123`](https://github.com/api7/aisix/tree/11bf123f094da132ba17c600839583dfdffa925d) and [Clever `d852f38`](https://github.com/funky-eyes/clever/commit/d852f38f2e2f54649c97acf349c98a48ab5c9412). See the pinned AISIX [Realtime relay](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-proxy/src/realtime.rs), [close tests](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/tests/e2e/src/cases/realtime-close-e2e.test.ts) and [Fun-ASR task relay](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-proxy/src/realtime/fun_asr.rs).
+
+| Surface | Clever contract and loopback evidence |
+| --- | --- |
+| OpenAI-compatible Realtime | `/v1/realtime?model=<alias>` selects a granted alias and connects with the provider Bearer credential. The fixtures check the upstream model query, JSON session and audio events, the explicit beta opt-in, and exclusion of caller credential headers from the upstream handshake. Session model changes are constrained to the configured route. |
+| Azure Realtime | `/openai/v1/realtime?model=<deployment>` for GA and `/openai/realtime?api-version=<version>&deployment=<deployment>` for dated deployments. The fixtures exercise both paths with an API key and an Entra token exchange with an authorization recheck. The pinned AISIX source also has both paths and credential types. |
+| Browser and server admission | The real HTTP/1.1 ingress fixtures test TLS and plain connections, Bearer and browser subprotocol authentication, and echo of the `realtime` subprotocol. Application fixtures independently verify 401, 403 and 429 admission and revocation, including upstream connection release. |
+| Realtime close and usage | Both relays expose upstream application close codes `3000`–`4999`. Clever uses a fixed reason and records application closes as upstream errors. Its fixtures verify normal close, codes at both ends of the application range, usage already received before close, idle and absolute expiry, and distinct token reports from `response.done` and completed transcription. AISIX also forwards upstream close reasons and emits a separate error event for some closures. |
+| DashScope Fun-ASR | `/api-ws/v1/inference` runs serial speech tasks over one client connection. Each task gets a new upstream WebSocket authorized for its alias. Loopback tests cover task and binary audio relay, revocation between tasks, failed upstream close, and duration-only accounting. Clever retains the highest cumulative duration received for a task, including partial reports. The pinned AISIX relay uses the most recent cumulative report. |
+
+Run the focused fixtures with GraalVM JDK 25.
+
+```sh
+mvn -B -ntp -pl core -am \
+  -Dtest=LlmRealtimeContractTest,LlmRealtimeSocketTest,LlmRealtimeWireTest,Http1WebSocketUpgradeTest,LlmDataPlaneJdbcIsolationTest \
+  -Dsurefire.failIfNoSpecifiedTests=false test
+```
+
+The fixtures use synthetic credentials and local upstreams. Live OpenAI-compatible and Azure deployments, Entra service interoperability, DashScope duration reporting, and differences in gateway traffic policy remain open under [#362](https://github.com/funky-eyes/clever/issues/362).
