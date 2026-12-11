@@ -108,6 +108,25 @@ class PasswordResetApiE2ETest {
     }
 
     @Test
+    void registeringWithoutAuditPreservesRecoveryLimitAndDoesNotRecordEvents() throws Exception {
+        try (Fixture f = fixture("no-audit", 1, true)) {
+            var router = new Router();
+            f.api.register(router);
+            try (var http = new NettyHttp1TestServer(router)) {
+                String path = "/auth/email/forgot-password";
+                String body = "{\"email\":\"user@example.com\"}";
+                assertThat(http.post(path, null, body).statusCode()).isEqualTo(200);
+                var blocked = http.post(path, null, body);
+                assertThat(blocked.statusCode()).isEqualTo(429);
+                assertThat(blocked.headers().firstValue("cache-control")).contains("no-store");
+            }
+            assertThat(new JdbcAuditTrailStore(f.ds)
+                            .search(new AuditQuery(null, null, "security_event", null, null, null, null, 10, 0)))
+                    .isEmpty();
+        }
+    }
+
+    @Test
     void disabledRecoveryRejectsAllPublicRecoveryEndpoints() throws Exception {
         try (Fixture f = fixture("disabled", 5, false)) {
             assertThat(f.api.forgot(request("/auth/email/forgot-password", "{\"email\":\"user@example.com\"}"))
