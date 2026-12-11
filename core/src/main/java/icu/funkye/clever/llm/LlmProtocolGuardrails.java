@@ -30,6 +30,7 @@ public final class LlmProtocolGuardrails {
     private static final int MAX_DEPTH = 48;
     private static final int MAX_EVENTS = 4096;
     private static final byte[] DONE = "[DONE]".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] UTF8_BOM = "\uFEFF".getBytes(StandardCharsets.UTF_8);
     private static final Set<String> PROTOCOL_METADATA = Set.of(
             "type",
             "role",
@@ -360,6 +361,11 @@ public final class LlmProtocolGuardrails {
             var decoder = new OpenAiSseDecoder(MAX_BYTES);
             var projection = new StreamProjection();
             var input = ByteBuffer.wrap(content);
+            // SSE clients ignore one leading BOM. Skip it only in the inspection view.
+            if (content.length >= UTF8_BOM.length
+                    && Arrays.equals(content, 0, UTF8_BOM.length, UTF8_BOM, 0, UTF8_BOM.length)) {
+                input.position(UTF8_BOM.length);
+            }
             int events = 0;
             try {
                 for (byte[] event; (event = decoder.next(input)) != null; ) {
@@ -487,6 +493,7 @@ public final class LlmProtocolGuardrails {
                 append(key, delta.path("content"));
                 append(key + ":reasoning", delta.path("reasoning_content"));
                 append(key + ":refusal", delta.path("refusal"));
+                append(key + ":function", delta.path("function_call").path("arguments"));
                 for (var tool : delta.path("tool_calls")) {
                     append(
                             key + ":tool:" + index(tool, "index"),

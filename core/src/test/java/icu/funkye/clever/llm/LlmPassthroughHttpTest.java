@@ -791,6 +791,65 @@ class LlmPassthroughHttpTest {
         }
     }
 
+    @Test
+    @Timeout(20)
+    void guardedPassthroughInspectsTheFirstEventAfterUtf8Bom() throws Exception {
+        String stream = "\uFEFF"
+                + """
+                data: {"id":"sse-test","object":"chat.completion.chunk","created":1,"model":"native","choices":[{"index":0,"delta":{"role":"assistant","content":"output-"},"finish_reason":null}]}
+
+                data: {"id":"sse-test","object":"chat.completion.chunk","created":1,"model":"native","choices":[{"index":0,"delta":{"content":"marker"},"finish_reason":"stop"}]}
+
+                data: [DONE]
+
+                """;
+        assertGuardedPassthroughSse(stream);
+    }
+
+    @Test
+    @Timeout(20)
+    void guardedPassthroughAssemblesLegacyFunctionArgumentDeltas() throws Exception {
+        String stream =
+                """
+                data: {"id":"sse-test","object":"chat.completion.chunk","created":1,"model":"native","choices":[{"index":0,"delta":{"role":"assistant","function_call":{"name":"example","arguments":"{\\"label\\":\\"output-"}},"finish_reason":null}]}
+
+                data: {"id":"sse-test","object":"chat.completion.chunk","created":1,"model":"native","choices":[{"index":0,"delta":{"function_call":{"arguments":"marker\\"}"}},"finish_reason":"function_call"}]}
+
+                data: [DONE]
+
+                """;
+        assertGuardedPassthroughSse(stream);
+    }
+
+    private static void assertGuardedPassthroughSse(String rejected) throws Exception {
+        var bindings = LlmGuardrailBindings.parse(
+                """
+                {"definitions":[{"id":"p","local":{"mode":"enforce","rules":[
+                  {"direction":"output","action":"block","literal":"output-marker"}]}}],
+                 "bindings":[{"guardrail_id":"p","scope":"passthrough_route","scope_id":"guarded-sse"}]}
+                """);
+        try (var fixture = new Fixture(bindings)) {
+            var model = fixture.alias("guarded", "POST /native/guarded", null, "guarded-sse");
+            String token = fixture.issue(fixture.team, Set.of(model.id()));
+            byte[] input = "{}".getBytes(StandardCharsets.UTF_8);
+            byte[] allowed = rejected.replace("output-", "allowed-").getBytes(StandardCharsets.UTF_8);
+            fixture.provider.mode.set("usage-sse");
+
+            fixture.provider.usageReply.set(allowed);
+            var passed = fixture.request("POST", "guarded", token, input, "application/json");
+            assertThat(passed.statusCode()).isEqualTo(200);
+            assertThat(passed.headers().firstValue("content-type")).contains("text/event-stream");
+            assertThat(passed.body()).isEqualTo(allowed);
+
+            fixture.provider.usageReply.set(rejected.getBytes(StandardCharsets.UTF_8));
+            var blocked = fixture.request("POST", "guarded", token, input, "application/json");
+            assertThat(blocked.statusCode()).isEqualTo(422);
+            assertThat(new String(blocked.body(), StandardCharsets.UTF_8))
+                    .contains("guardrail_blocked")
+                    .doesNotContain("output-", "[DONE]");
+        }
+    }
+
     private static final class Fixture implements AutoCloseable {
         final HikariDataSource db = database();
         final Provider provider = new Provider();
