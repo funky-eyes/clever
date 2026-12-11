@@ -20,7 +20,7 @@ class AuthApiLoginProtectionTest {
     private static final String JWT_SECRET = "login-test-secret-login-test-secret-1234";
 
     @Test
-    void locksKnownAccountWithoutDisclosingLockAndRecoversAfterExpiry() {
+    void locksKnownAccountWithoutDisclosingLockAndRecoversAfterExpiry() throws Exception {
         UserRecord user = user("alice", PASSWORD);
         InMemoryLoginProtectionStore protection = new InMemoryLoginProtectionStore();
         AtomicLong now = new AtomicLong(System.currentTimeMillis());
@@ -36,6 +36,9 @@ class AuthApiLoginProtectionTest {
         assertThat(bad.status()).isEqualTo(401);
         assertSensitiveNoStore(bad);
         assertThat(protection.lockedUntil).isEqualTo(now.get() + 1_000L);
+        // The boolean-only implementation cannot classify a rejection as a confirmed lock.
+        assertThat(protection.acceptSuccessDecision(user.id(), now.get()))
+                .isEqualTo(LoginProtectionStore.SuccessDecision.REJECTED);
 
         GatewayResponse lockedCorrect = api.login(request("alice", PASSWORD));
         assertThat(lockedCorrect.status()).isEqualTo(401);

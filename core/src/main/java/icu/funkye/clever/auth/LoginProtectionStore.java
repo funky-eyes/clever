@@ -13,6 +13,17 @@ public interface LoginProtectionStore {
      */
     boolean acceptSuccess(String userId, long nowEpochMillis) throws Exception;
 
+    enum SuccessDecision {
+        ACCEPTED,
+        LOCKED,
+        REJECTED
+    }
+
+    /** Only report LOCKED when the atomic success fence establishes an active lock. */
+    default SuccessDecision acceptSuccessDecision(String userId, long nowEpochMillis) throws Exception {
+        return acceptSuccess(userId, nowEpochMillis) ? SuccessDecision.ACCEPTED : SuccessDecision.REJECTED;
+    }
+
     record LoginFailure(int failedCount, long lockedUntilEpochMillis) {
         public LoginFailure {
             if (failedCount < 0 || lockedUntilEpochMillis < 0) {

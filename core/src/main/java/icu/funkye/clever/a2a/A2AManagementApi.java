@@ -579,6 +579,7 @@ public final class A2AManagementApi {
             current = invocationSnapshots.current(request, snapshot);
         } catch (AuthenticationException revoked) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error("A2A dispatch snapshot authentication", revoked);
+            if (!revoked.isOidcSnapshotTransition()) SecurityAuditService.localDecision(Outcome.CREDENTIAL_REJECTED);
             throw new A2ARegistrationChangedException();
         }
         var registration = current.snapshot()

@@ -39,11 +39,17 @@ class JdbcLoginProtectionStoreTest {
         LoginProtectionStore.LoginFailure stillLocked = store.recordFailure(fixture.userId, now + 500, 3, 1_000);
         assertThat(stillLocked).isEqualTo(locked);
         assertThat(store.acceptSuccess(fixture.userId, now + 500)).isFalse();
+        assertThat(store.acceptSuccessDecision(fixture.userId, now + 500))
+                .isEqualTo(LoginProtectionStore.SuccessDecision.LOCKED);
+        assertThat(store.acceptSuccessDecision("missing-user", now + 500))
+                .isEqualTo(LoginProtectionStore.SuccessDecision.REJECTED);
 
         LoginProtectionStore.LoginFailure restarted = store.recordFailure(fixture.userId, now + 1_002, 3, 1_000);
         assertThat(restarted.failedCount()).isEqualTo(1);
         assertThat(restarted.lockedUntilEpochMillis()).isZero();
         assertThat(store.acceptSuccess(fixture.userId, now + 1_003)).isTrue();
+        assertThat(store.acceptSuccessDecision(fixture.userId, now + 1_003))
+                .isEqualTo(LoginProtectionStore.SuccessDecision.ACCEPTED);
         assertThat(store.isLocked(fixture.userId, now + 1_003)).isFalse();
         assertThat(failureRowCount(fixture.dataSource, fixture.userId)).isZero();
     }
