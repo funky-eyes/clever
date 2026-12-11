@@ -133,6 +133,69 @@ class DirectProxyMcpDispatcherTest {
     }
 
     @Test
+    void serverBoundGuardStopsBeforeLiveDiscoveryAndRejectsTheFinalToolResult() throws Exception {
+        var binding = icu.funkye.clever.llm.LlmGuardrailBindings.parse(
+                """
+                {"definitions":[{"id":"bound","local":{"mode":"enforce","rules":[
+                  {"direction":"input","action":"block","literal":"input-denial"},
+                  {"direction":"output","action":"block","literal":"output-denial"}]}}],
+                 "bindings":[{"guardrail_id":"bound","scope":"mcp_server","scope_id":"direct-1"}]}
+                """);
+        var sends = new AtomicInteger();
+        var output = new AtomicReference<>("ordinary result");
+        try (var backend = new Backend((message, exchange) -> {
+            sends.incrementAndGet();
+            ObjectNode result = JSON.createObjectNode().put("resultType", "complete");
+            if ("tools/list".equals(message.path("method").asText())) {
+                result.put("ttlMs", 0).put("cacheScope", "private");
+                result.putArray("tools")
+                        .addObject()
+                        .put("name", "echo")
+                        .set("inputSchema", JSON.createObjectNode().put("type", "object"));
+            } else {
+                result.putArray("content").addObject().put("type", "text").put("text", output.get());
+            }
+            return result;
+        })) {
+            var dispatcher = new DirectProxyMcpDispatcher(
+                    registry(new AtomicReference<>(gateway(backend.url())), new AtomicInteger()),
+                    upstream(),
+                    new McpAppsPolicy(false),
+                    true,
+                    null,
+                    null,
+                    null,
+                    PluginPipeline.disabled(),
+                    binding);
+            var selected = request(Map.of(HEADER, List.of("direct-1")));
+            var denied = JSON.createObjectNode().put("name", "echo");
+            denied.putObject("arguments").putObject("nested").putArray("values").add("input-denial");
+            assertThatThrownBy(() -> dispatcher.callTool("echo", denied, selected, false))
+                    .isInstanceOfSatisfying(McpServiceException.class, error -> {
+                        assertThat(error.data().path("phase").asText()).isEqualTo("input");
+                        assertThat(error.data().path("retryable").asBoolean()).isFalse();
+                        assertThat(error.getMessage()).doesNotContain("input-denial");
+                    });
+            assertThat(sends).hasValue(0);
+            var ordinary = JSON.createObjectNode().put("name", "echo").set("arguments", JSON.createObjectNode());
+            assertThat(dispatcher
+                            .callTool("echo", ordinary, selected, false)
+                            .at("/content/0/text")
+                            .asText())
+                    .isEqualTo("ordinary result");
+            assertThat(sends).hasValue(2);
+            output.set("output-denial");
+            assertThatThrownBy(() -> dispatcher.callTool("echo", ordinary, selected, false))
+                    .isInstanceOfSatisfying(McpServiceException.class, error -> {
+                        assertThat(error.data().path("phase").asText()).isEqualTo("output");
+                        assertThat(error.data().path("retryable").asBoolean()).isFalse();
+                        assertThat(error.getMessage()).doesNotContain("output-denial");
+                    });
+            assertThat(sends).hasValue(4);
+        }
+    }
+
+    @Test
     void optInIsRequiredAndHeaderNeverFallsThroughToCatalog() throws Exception {
         AtomicReference<GatewayRecord> current = new AtomicReference<>(gateway("http://127.0.0.1:1/mcp"));
         AtomicInteger secretsRead = new AtomicInteger();

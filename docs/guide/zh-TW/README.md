@@ -123,7 +123,7 @@ curl -fsS http://127.0.0.1:6011/health
 
 ### JVM / AOT 記憶體設定
 
-可在服務環境或私有 `conf/clever.env` 中設定啟動器參數。JVM 套件預設使用 G1，並採用 Seata 風格的 `-Xms2048m -Xmx2048m -Xss512k`。可透過 `CLEVER_JVM_GC` 選擇 `G1`、`Parallel`、`Serial` 或 `ZGC`，並以 `CLEVER_JVM_XMS`、`CLEVER_JVM_XMX` 和 `CLEVER_JVM_XSS` 設定堆積與執行緒堆疊大小。AOT 套件預設使用 GraalVM Native Image Serial GC，最大堆積比例為 75%，執行緒堆疊為 512k。可用 `CLEVER_AOT_MAX_HEAP_PERCENT=60` 調整比例，或設定 `CLEVER_AOT_XMX=2g` 固定最大堆積（固定值優先）。`CLEVER_AOT_XMS` 可選擇設定初始堆積，`CLEVER_AOT_STACK_SIZE` 設定執行緒堆疊。前景 `run` 和背景 `start` / `restart` 使用相同設定。
+可在服務環境或私有 `conf/clever.env` 中設定啟動器參數。JVM 套件預設使用 G1，執行緒堆疊為 512k，初始與最大堆積均設為 JVM 可用記憶體的 70%，並納入 JVM 偵測到的容器記憶體上限。可透過 `CLEVER_JVM_GC` 選擇 `G1`、`Parallel`、`Serial` 或 `ZGC`，並以 `CLEVER_JVM_XMS`、`CLEVER_JVM_XMX` 和 `CLEVER_JVM_XSS` 設定堆積與執行緒堆疊大小。AOT 套件預設使用 GraalVM Native Image Serial GC，最大堆積比例為 75%，執行緒堆疊為 512k。可用 `CLEVER_AOT_MAX_HEAP_PERCENT=60` 調整比例，或設定 `CLEVER_AOT_XMX=2g` 固定最大堆積（固定值優先）。`CLEVER_AOT_XMS` 可選擇設定初始堆積，`CLEVER_AOT_STACK_SIZE` 設定執行緒堆疊。前景 `run` 和背景 `start` / `restart` 使用相同設定。
 
 ### 上游 OAuth 憑證快取
 
@@ -404,7 +404,11 @@ Anthropic SDK 可將 Clever 呼叫權杖用作 API Key，使用已授權的 Chat
 
 在**模型別名 → 聊天策略**中設定本機 Chat 護欄，也可為符合條件的文字請求啟用精確回應快取。 [聊天策略](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
+維運人員可以為 MCP 閘道、虛擬伺服器、透傳路由和其他支援的推論協定綁定護欄。 [協定和路由綁定](../../llm-registry.md#protocol-and-route-guardrail-bindings)
+
 本機輸入規則可檢查全部訊息（預設）或僅檢查最新一輪。每條規則可繼承規則集設定或單獨覆寫。使用最新一輪的規則不會檢查或遮蔽已回答的歷史訊息和 system/developer 指令；外部檢查仍涵蓋全部訊息。啟用逐規則覆寫前，應先升級所有服務副本。
+
+規則支援忽略大小寫的關鍵詞及有界正規表示式。維運可按部署、模型、團隊及呼叫端重複使用策略，並為 Chat Completions 設定以語意範例判斷的允許與拒絕檢查。 [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)
 
 同一編輯器也可連接 Presidio Analyzer，並透過獲授權的向量嵌入別名啟用語意快取。 [外部檢查](../../llm-registry.md#external-content-safety-with-presidio) · [語意快取](../../llm-registry.md#semantic-chat-response-caching)
 

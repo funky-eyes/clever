@@ -123,7 +123,7 @@ curl -fsS http://127.0.0.1:6011/health
 
 ### JVM / AOT 内存设置
 
-可在服务环境或私有 `conf/clever.env` 中调整启动器参数。JVM 包默认使用 G1，并采用 Seata 风格的 `-Xms2048m -Xmx2048m -Xss512k`。通过 `CLEVER_JVM_GC` 可选择 `G1`、`Parallel`、`Serial` 或 `ZGC`；`CLEVER_JVM_XMS`、`CLEVER_JVM_XMX` 和 `CLEVER_JVM_XSS` 分别设置 heap 初始值、上限和线程栈。AOT 包默认使用 Native Image Serial GC，最大堆比例为 75%，线程栈为 512k；可用 `CLEVER_AOT_MAX_HEAP_PERCENT=60` 调整比例，或用 `CLEVER_AOT_XMX=2g` 固定最大堆（固定值优先）。`CLEVER_AOT_XMS` 可选设置初始堆，`CLEVER_AOT_STACK_SIZE` 设置线程栈。前台 `run` 和后台 `start` / `restart` 使用相同设置。
+可在服务环境或私有 `conf/clever.env` 中调整启动器参数。JVM 包默认使用 G1，线程栈为 512k，初始堆和最大堆均按 JVM 可用内存的 70% 设置，并考虑 JVM 识别到的容器内存上限。通过 `CLEVER_JVM_GC` 可选择 `G1`、`Parallel`、`Serial` 或 `ZGC`；`CLEVER_JVM_XMS`、`CLEVER_JVM_XMX` 和 `CLEVER_JVM_XSS` 分别设置 heap 初始值、上限和线程栈。AOT 包默认使用 Native Image Serial GC，最大堆比例为 75%，线程栈为 512k；可用 `CLEVER_AOT_MAX_HEAP_PERCENT=60` 调整比例，或用 `CLEVER_AOT_XMX=2g` 固定最大堆（固定值优先）。`CLEVER_AOT_XMS` 可选设置初始堆，`CLEVER_AOT_STACK_SIZE` 设置线程栈。前台 `run` 和后台 `start` / `restart` 使用相同设置。
 
 ### 上游 OAuth 凭据缓存
 
@@ -404,7 +404,11 @@ Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat
 
 在**模型别名 → 聊天策略**中配置本地 Chat 护栏，也可以为符合条件的文本请求启用精确响应缓存。 [聊天策略](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
+运维人员可以为 MCP 网关、虚拟服务器、透传路由和其他受支持的推理协议绑定护栏。 [协议和路由绑定](../../llm-registry.md#protocol-and-route-guardrail-bindings)
+
 本地输入规则可检查全部消息（默认）或仅检查最新一轮。每条规则可继承规则集的设置或单独覆盖。使用最新一轮的规则不会检查或脱敏已回答的历史消息和 system/developer 指令；外部检查仍覆盖全部消息。启用逐规则覆盖前，应先升级所有服务副本。
+
+规则支持忽略大小写的关键词和有界正则。运维可在部署、模型、团队及调用方范围复用策略，并为 Chat Completions 配置基于语义示例的允许和拒绝检查。 [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)
 
 同一编辑器也可以连接 Presidio Analyzer，并通过获授权的向量嵌入别名启用语义缓存。 [外部检查](../../llm-registry.md#external-content-safety-with-presidio) · [语义缓存](../../llm-registry.md#semantic-chat-response-caching)
 

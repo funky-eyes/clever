@@ -140,6 +140,44 @@ final class OpenAiEmbeddings {
                 : null;
     }
 
+    static double[] normalizedVector(JsonNode item, int index, int dimensions) {
+        var position = item.path("index");
+        var values = item.path("embedding");
+        if (!OpenAiChatJson.textEquals(item.path("object"), "embedding")
+                || !position.isIntegralNumber()
+                || !position.canConvertToInt()
+                || position.intValue() != index
+                || !values.isArray()
+                || values.isEmpty()
+                || values.size() > MAX_DIMENSIONS
+                || (dimensions != 0 && values.size() != dimensions)) return null;
+        var vector = new double[values.size()];
+        double squares = 0;
+        try {
+            for (int i = 0; i < vector.length; i++) {
+                var node = values.get(i);
+                if (!node.isNumber()) return null;
+                float value = (float) node.doubleValue();
+                if (!Float.isFinite(value)) return null;
+                vector[i] = value;
+                squares += (double) value * value;
+            }
+        } catch (JsonNodeException failure) {
+            return null;
+        }
+        if (squares == 0) return null;
+        double norm = Math.sqrt(squares);
+        for (int i = 0; i < vector.length; i++) vector[i] /= norm;
+        return vector;
+    }
+
+    static double cosine(double[] a, double[] b) {
+        if (java.util.Arrays.equals(a, b)) return 1;
+        double sum = 0;
+        for (int i = 0; i < a.length; i++) sum += a[i] * b[i];
+        return Math.min(1, sum);
+    }
+
     private static int floatDimensions(JsonNode vector) {
         if (!vector.isArray() || vector.isEmpty() || vector.size() > MAX_DIMENSIONS) throw Failure.provider();
         try {

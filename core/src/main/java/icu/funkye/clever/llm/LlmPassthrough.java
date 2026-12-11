@@ -21,6 +21,7 @@ final class LlmPassthrough {
     private final LlmUsageStore usage;
     private final PlatformRuntimeMetrics metrics;
     private final TelemetryTracer telemetry;
+    private final LlmChatGuardrails guardrails;
 
     LlmPassthrough(
             LlmCallerAccess callers,
@@ -29,7 +30,8 @@ final class LlmPassthrough {
             int maxRequestBytes,
             LlmUsageStore usage,
             PlatformRuntimeMetrics metrics,
-            TelemetryTracer telemetry) {
+            TelemetryTracer telemetry,
+            LlmChatGuardrails guardrails) {
         this.callers = callers;
         this.streams = streams;
         this.timeout = timeout;
@@ -37,6 +39,7 @@ final class LlmPassthrough {
         this.usage = usage;
         this.metrics = metrics;
         this.telemetry = telemetry;
+        this.guardrails = guardrails;
     }
 
     static boolean validOperation(String value) {
@@ -101,6 +104,15 @@ final class LlmPassthrough {
         String query = LlmPassthroughWire.query(
                 request.query(),
                 mount == null ? java.util.List.of() : mount.match().queryParameters());
+        var scope = guardrails.passthroughScope(caller, route);
+        var contentGuard = new LlmProtocolGuardrails(
+                guardrails,
+                scope,
+                LlmGuardrailBindings.Surface.PASSTHROUGH,
+                deadline,
+                request.requestAborted(),
+                () -> recheck(caller, route, mount, host, path));
+        contentGuard.passthroughInput(request.body(), type == null ? null : type.toString());
         var observation = new LlmRoutingSignal.Attempt(
                         LlmRoutingSignal.Kind.PASSTHROUGH,
                         route.providerVersion(),
@@ -111,7 +123,7 @@ final class LlmPassthrough {
                         callers.hasLlmSnapshot(caller))
                 .withQuotas(callers.snapshotQuotas(caller))
                 .withBudgets(callers.snapshotBudgets(caller));
-        return LlmUsageAttempt.withRoute(
+        var response = LlmUsageAttempt.withRoute(
                 observation,
                 telemetry,
                 route.adapter(),
@@ -157,5 +169,18 @@ final class LlmPassthrough {
                     }
                     return streams.openPassthrough(upstream, request.requestAborted(), attempt, deadline, metering);
                 }));
+        return contentGuard.output(response);
+    }
+
+    private void recheck(
+            LlmCallerAccess.Caller caller,
+            LlmRegistry.Route route,
+            LlmCallerStore.PassthroughMount mount,
+            String host,
+            String path)
+            throws Exception {
+        callers.recheck(caller, route);
+        if (mount != null && !mount.equals(callers.passthroughMount(caller, host, path)))
+            throw new LlmRegistry.Conflict();
     }
 }

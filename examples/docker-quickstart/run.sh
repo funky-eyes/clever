@@ -7,12 +7,16 @@ command -v curl >/dev/null 2>&1 || { echo 'curl is required.' >&2; exit 1; }
 # Docker < 28 can expose loopback-published ports to other hosts on the same L2
 # network. Remote Docker contexts would bind the port on another machine.
 [ -z "${DOCKER_HOST:-}" ] || { echo 'Use a local Docker context; DOCKER_HOST is not supported.' >&2; exit 1; }
-docker_endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
+docker_context=$(docker context show)
+docker_endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}' "$docker_context")
 case "$docker_endpoint" in
   unix:///*) ;;
   *) echo 'A local Unix-socket Docker context is required.' >&2; exit 1 ;;
 esac
-docker_version=$(docker version --format '{{.Server.Version}}')
+# Keep using the verified socket even if another terminal changes the active
+# context during download; do not send the build to a user-selected builder.
+unset DOCKER_CONTEXT BUILDX_BUILDER
+docker_version=$(docker --host "$docker_endpoint" version --format '{{.Server.Version}}')
 docker_major=${docker_version%%.*}
 case "$docker_major" in ''|*[!0-9]*) echo 'Cannot determine Docker Engine version.' >&2; exit 1 ;; esac
 [ "$docker_major" -ge 28 ] || { echo 'Docker Engine 28 or newer is required for loopback port isolation.' >&2; exit 1; }
@@ -41,8 +45,8 @@ fi
 actual=${actual%% *}
 [ "$actual" = "$expected" ] || { echo 'Release checksum mismatch.' >&2; exit 1; }
 cp "$demo_dir/Dockerfile" "$demo_dir/demo.py" "$tmp_dir/"
-docker build --tag clever-local-demo:0.3.42 "$tmp_dir"
+docker --host "$docker_endpoint" build --tag clever-local-demo:0.3.42 "$tmp_dir"
 rm -rf "$tmp_dir"
 trap - EXIT HUP INT TERM
-exec docker run --rm --stop-timeout 20 --name clever-local-demo \
+exec docker --host "$docker_endpoint" run --rm --stop-timeout 20 --name clever-local-demo \
   --publish 127.0.0.1:6011:6011 clever-local-demo:0.3.42

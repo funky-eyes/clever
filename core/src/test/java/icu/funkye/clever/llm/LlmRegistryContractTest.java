@@ -813,7 +813,8 @@ public class LlmRegistryContractTest {
         String change =
                 """
                 {"version":0,"cache_ttl_seconds":30,"guardrails":{"mode":"enforce","input_messages":"latest_turn","rules":[
-                  {"direction":"both","action":"redact","literal":"私密内容","input_messages":"all"}]}}
+                  {"direction":"both","action":"redact","literal":"私密内容","input_messages":"all","case_sensitive":false},
+                  {"direction":"output","action":"block","regex":"ref-[0-9]{2}"}]}}
                 """;
         var defaults = call(router, "GET", item, session, "", 200);
         assertThat(defaults.path("version").asLong()).isZero();
@@ -836,6 +837,9 @@ public class LlmRegistryContractTest {
         assertThat(call(router, "PUT", item, session, malformed, 400).toString())
                 .doesNotContain("invalid-private-literal", "私密内容");
         call(router, "PUT", item, session, change.replace("latest_turn", "unexpected"), 400);
+        assertThat(call(router, "PUT", item, session, change.replace("ref-[0-9]{2}", "(?=private-pattern)"), 400)
+                        .toString())
+                .doesNotContain("private-pattern");
         call(router, "PUT", item, session, change.replace("30", "3601"), 400);
         call(router, "PUT", item, session, change.replace("30", "0.5"), 400);
         call(
@@ -855,6 +859,9 @@ public class LlmRegistryContractTest {
         assertThat(saved.path("cache_backend").asText()).isEqualTo("shared");
         assertThat(saved.at("/guardrails/rules/0/literal").asText()).isEqualTo("私密内容");
         assertThat(saved.at("/guardrails/rules/0/input_messages").asText()).isEqualTo("all");
+        assertThat(saved.at("/guardrails/rules/0/case_sensitive").booleanValue())
+                .isFalse();
+        assertThat(saved.at("/guardrails/rules/1/regex").asText()).isEqualTo("ref-[0-9]{2}");
         assertThat(saved.at("/guardrails/input_messages").asText()).isEqualTo("latest_turn");
         var shared = reader.chatPolicy(team, modelId);
         assertThat(shared.guardrails()).isEqualTo(LlmChatGuardrails.Policy.parse(saved.path("guardrails")));

@@ -2,6 +2,8 @@ package icu.funkye.clever.registry;
 
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.auth.WorkloadIdentity;
+import icu.funkye.clever.auth.WorkloadKind;
 import icu.funkye.clever.routing.GatewayRequest;
 import org.junit.jupiter.api.Test;
 
@@ -82,7 +84,23 @@ class GatewayDirectProxySelectorTest {
                 .isEmpty();
         assertThat(GatewayDirectProxySelector.authorized(registry, request, owner, "tools.preview", true))
                 .isEmpty();
-        assertThat(reads.get() - before).isEqualTo(1);
+        for (Principal unauthenticated : java.util.Arrays.asList(null, Principal.anonymous())) {
+            assertThat(GatewayDirectProxySelector.authorized(
+                            registry, request, unauthenticated, "tools.preview", false))
+                    .isEmpty();
+        }
+        Principal unrestrictedOwner = new Principal(
+                "owner-1",
+                CredentialType.SESSION,
+                Set.of("tools.preview"),
+                Map.of(),
+                Set.of("team-a"),
+                false,
+                null,
+                new WorkloadIdentity("workload-1", WorkloadKind.AGENT, "agent-1", null));
+        assertThat(GatewayDirectProxySelector.authorized(registry, request, unrestrictedOwner, "tools.preview", false))
+                .contains(DIRECT);
+        assertThat(reads.get() - before).isEqualTo(2);
         assertThat(GatewayDirectProxySelector.authorized(registry, request(Map.of()), owner, "tools.preview", false))
                 .isEmpty();
         assertThat(GatewayDirectProxySelector.authorized(
@@ -127,7 +145,7 @@ class GatewayDirectProxySelectorTest {
                         false,
                         snapshot))
                 .isEmpty();
-        assertThat(reads.get() - before).isEqualTo(2);
+        assertThat(reads.get() - before).isEqualTo(3);
     }
 
     private static GatewayRequest request(Map<String, List<String>> headers) {

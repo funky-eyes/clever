@@ -1,5 +1,7 @@
 # Try Clever locally with Docker
 
+[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md)
+
 Run the published Clever **0.3.42 JVM** distribution with a temporary in-memory
 database, a generated administrator password and a local MCP fixture. This is a
 disposable demonstration: no model provider account, external database or Java
@@ -12,6 +14,8 @@ installation is required on the host.
 - A checkout of this repository, an Internet connection, and a free host TCP port
   6011. The first run downloads the published 0.3.42 archive and builds a local
   image; no prepublished Clever image is assumed.
+- Optional: Python 3 on the host for the automated check below. It uses only the
+  standard library.
 
 Docker documents that versions before 28 can expose a localhost-published port
 to other hosts on the same network segment. The script refuses older versions and
@@ -33,7 +37,7 @@ container interface so Docker can forward that port. Other processes with access
 to the Docker daemon or the container's network can still reach the container.
 Use this only on a trusted local machine, not on a shared or production host.
 
-## Health, login and an MCP call
+## Check the published port and sign in
 
 In a second terminal:
 
@@ -47,17 +51,30 @@ with the printed password. The password is generated per container start, stored
 in a mode-0600 file inside the container and **not printed to container logs**.
 Docker administrators can read it; do not share it or use it elsewhere.
 
-To make an authenticated MCP request through Clever to the fixture:
+## Make an MCP call from the host
+
+With the demo still running, run this in the second terminal **on the Docker
+host** from the repository root, with the same Docker context used to start the
+demo:
+
+```sh
+python3 examples/docker-quickstart/smoke.py
+```
+
+The smoke check reads the disposable password with `docker exec` without printing
+it. The login and MCP tool call are HTTP requests from the host through
+`127.0.0.1:6011`, not requests inside the container. The tool result should contain
+`Hello from Clever!`.
+
+If Python 3 is unavailable on the host, or to help distinguish a port forwarding
+problem from a gateway problem, you can run this **inside the container**:
 
 ```sh
 docker exec clever-local-demo python3 /opt/clever-demo/demo.py --call
 ```
 
-Expected output:
-
-```text
-MCP tools/call: {"message": "Hello from Clever!"}
-```
+This fallback checks the fixture and gateway inside Docker; it does not verify
+that a host-side MCP client can use the published port.
 
 The container health check remains unhealthy until Clever starts, the demo
 upstream is registered, and an initial authenticated `tools/call` succeeds.
@@ -68,8 +85,8 @@ server. For a two-upstream example see [MCP first request](../mcp-first-request/
 
 Press Ctrl-C in the first terminal, or run `docker stop clever-local-demo`. The
 container is removed by `--rm`; the in-memory database, temporary password and
-credentials are lost. Your Docker logging driver may retain forwarded logs. The locally built image remains cached;
-remove it with `docker image rm clever-local-demo:0.3.42` if desired.
+credentials are lost. Your Docker logging driver may retain forwarded logs. The
+locally built image remains cached; remove it with `docker image rm clever-local-demo:0.3.42` if desired.
 
 The demo uses cleartext HTTP, an ephemeral H2 database, a loopback upstream
 allowlist and a non-default warmup setting. It ignores inherited `CLEVER_*`

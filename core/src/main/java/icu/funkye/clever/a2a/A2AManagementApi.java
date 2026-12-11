@@ -179,7 +179,7 @@ public final class A2AManagementApi {
             boolean dataPlane,
             InvocationHandler delegate,
             SecurityAuditService securityAudit) {
-        return request -> {
+        GatewayHandler secured = request -> {
             Principal principal;
             McpSnapshotAccess.View snapshot;
             try {
@@ -200,6 +200,7 @@ public final class A2AManagementApi {
             }
             GatewayRequest authenticated = request.withPrincipal(principal);
             if (!principal.hasPermission(permission)) {
+                if (dataPlane) securityAudit.record(Operation.A2A, Outcome.ACCESS_DENIED);
                 GatewayResponse denied = error(403, "Missing permission: " + permission);
                 recordAudit(authenticated, auditAction, resourceType, permission, denied, dataPlane);
                 return denied.withNoStore();
@@ -235,6 +236,7 @@ public final class A2AManagementApi {
             // browser or intermediary HTTP cache, including errors and denials.
             return response.withNoStore();
         };
+        return dataPlane ? securityAudit.decisions(Operation.A2A, secured) : secured;
     }
 
     private McpSnapshotAccess.View invocationSnapshot(GatewayRequest request) throws Exception {
@@ -577,6 +579,7 @@ public final class A2AManagementApi {
             current = invocationSnapshots.current(request, snapshot);
         } catch (AuthenticationException revoked) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error("A2A dispatch snapshot authentication", revoked);
+            if (!revoked.isOidcSnapshotTransition()) SecurityAuditService.localDecision(Outcome.CREDENTIAL_REJECTED);
             throw new A2ARegistrationChangedException();
         }
         var registration = current.snapshot()
@@ -605,10 +608,12 @@ public final class A2AManagementApi {
                         .agentByIdOrName(selector)
                         .orElse(null);
         if (agent == null || !agent.enabled()) return null;
-        return PermissionPolicy.can(
-                        request.principal(), "a2a.invoke", agent.visibility(), agent.teamId(), agent.ownerId())
-                ? agent
-                : null;
+        if (!PermissionPolicy.can(
+                request.principal(), "a2a.invoke", agent.visibility(), agent.teamId(), agent.ownerId())) {
+            SecurityAuditService.localDecision(Outcome.ACCESS_DENIED);
+            return null;
+        }
+        return agent;
     }
 
     private A2AAgentRecord findByIdOrName(String value) throws Exception {

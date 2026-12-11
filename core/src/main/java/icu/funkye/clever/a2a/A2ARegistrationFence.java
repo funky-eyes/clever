@@ -1,5 +1,7 @@
 package icu.funkye.clever.a2a;
 
+import icu.funkye.clever.audit.SecurityAuditService;
+import icu.funkye.clever.audit.SecurityAuditService.Outcome;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
 
@@ -22,9 +24,12 @@ public final class A2ARegistrationFence {
     }
 
     static boolean matchesRegistration(A2AAgentRecord resolved, A2AAgentRecord current, Principal caller) {
-        return current != null
-                && Objects.equals(current.id(), resolved.id())
-                && Objects.equals(current.name(), resolved.name())
+        if (current == null || !current.enabled() || !Objects.equals(current.id(), resolved.id())) return false;
+        if (!PermissionPolicy.can(caller, "a2a.invoke", current.visibility(), current.teamId(), current.ownerId())) {
+            if (caller.authenticated()) SecurityAuditService.localDecision(Outcome.ACCESS_DENIED);
+            return false;
+        }
+        return Objects.equals(current.name(), resolved.name())
                 && current.version() == resolved.version()
                 // Legacy or out-of-band writers may mutate transport settings
                 // without bumping version. Never send stale credentials or
@@ -36,11 +41,8 @@ public final class A2ARegistrationFence {
                 && Objects.equals(current.authType(), resolved.authType())
                 && Objects.equals(current.authConfig(), resolved.authConfig())
                 && Objects.equals(current.timeoutMs(), resolved.timeoutMs())
-                && current.enabled()
                 && current.visibility() == resolved.visibility()
                 && Objects.equals(current.teamId(), resolved.teamId())
-                && Objects.equals(current.ownerId(), resolved.ownerId())
-                && PermissionPolicy.can(
-                        caller, "a2a.invoke", current.visibility(), current.teamId(), current.ownerId());
+                && Objects.equals(current.ownerId(), resolved.ownerId());
     }
 }

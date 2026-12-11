@@ -102,7 +102,19 @@ authorization denials and local quota or budget rejections. Add `CLEVER_SECURITY
 to record successful local interactive logins. Both settings default to false. Filter the audit reader
 using `resource_type=security_event` with the existing global audit permission.
 
-Each event has a generated ID, timestamp, fixed operation, category, reason and HTTP status.
+Each covered denial emits at most one event per ingress request. The gateway classifies the local decision at its source. An ingress credential rejection or service failure can supersede a provisional decision.
+
+| Ingress | Covered local decisions | Explicitly outside this coverage |
+| --- | --- | --- |
+| Direct A2A invoke / JSON-RPC | Missing `a2a.invoke`, Agent scope denial at lookup or before dispatch, credential rejection at dispatch snapshot reauthentication | Missing or disabled Agent, transport-only registration changes, OIDC provisioning transitions, upstream replies |
+| MCP, including Virtual Servers | Coarse permissions, Virtual Server and root workload scope, exact catalog Tool/Resource/Prompt access, Direct Proxy selector permissions, Task ownership and current scope | List filtering, unknown or disabled registrations, ambiguous resolution, unsupported gRPC/A2A projection resolution and mixed snapshot changes |
+| AppBridge | Resource/session capability, Tool and Virtual Server visibility/permission gates, workload Server scope, exact Tool and Resource access including the final UI linkage resolution | Ambiguous session lookup (missing, expired or mismatched binding), list filtering, unresolved targets without an observed permission decision |
+| MCP and AppBridge | Enforcing built-in MCP pre-request and bound Tool rate limiters with an exhausted token bucket | Permissive and third-party plugin decisions, unavailable backends, upstream throttling and service capacity |
+| Local login and password recovery | Confirmed active login lockout (`login_locked`, HTTP 401), password recovery quota rejection (`password_reset`, HTTP 429) | Ambiguous login races use the existing credential rejection category. Password recovery continues to return generic responses. |
+
+Protocol decisions may produce JSON-RPC errors over HTTP 200, notification responses with HTTP 202,
+and responses that hide whether a target exists. Their audit records omit `http_status`, subjects,
+targets and request details. Direct A2A initial permission denials retain HTTP 403.
 Successful local logins retain the verified internal user ID in `user_id` and return the generated
 correlation UUID in `x-correlation-id`. Authenticated LLM denials retain the verified local token
 owner ID, or `llm-caller:<internal caller ID>` for a registered OIDC caller. LLM events use the
@@ -110,10 +122,10 @@ server-generated `x-clever-request-id` returned with the response. Identifiers a
 ASCII letters, digits, dots, hyphens, underscores and colons. The audit reader supports filtering
 these values with `user_id`. Credential rejections omit the subject, including after revocation.
 Audit records omit names, email addresses, passwords, bearer material, raw claims, paths, headers and
-request or response bodies. Invalid, expired and revoked credentials use the same rejection reason. There is one
-event per covered outcome. Routine successful token checks, malformed requests, application or
-storage errors, stale-configuration conflicts, upstream provider throttles, and protocol/operation denials already audited elsewhere
-are outside this stream. OIDC provisioning transitions retain their existing handling.
+request or response bodies. Invalid, expired and revoked credentials use the same rejection reason.
+Routine successful token checks, malformed requests, application or storage errors, stale-configuration
+conflicts, and unsupported or ambiguous policy decisions remain outside this stream. OIDC provisioning
+transitions retain their existing handling.
 
 Security events use a separate bounded queue and worker, independently of the MCP audit switch.
 Each event class has its own `CLEVER_DATA_PLANE_AUDIT_QUEUE_CAPACITY` pending-record limit and one

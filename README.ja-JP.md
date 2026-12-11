@@ -51,7 +51,7 @@ AI インフラのルーティング、保護、監視を一か所で。
 
 ## クイックスタート
 
-> **Docker ローカルデモ:** [一時的なデモをビルドして実行](examples/docker-quickstart/README.md)し、ログインと MCP 呼び出しを試せます。初回は JVM 正式版をダウンロードしてローカルでイメージをビルドします。
+> **Docker ローカルデモ:** [一時的なデモをビルドして実行](examples/docker-quickstart/README.ja-JP.md)し、ホストの公開ポートを経由してログインと MCP 呼び出しを試せます。初回は JVM 正式版をダウンロードしてローカルでイメージをビルドします。
 
 互換性のある POSIX ホストと Java 25 を用意します。0.3.42 JVM 正式版のビルドと検証には GraalVM JDK 25.4 系列を使用しました。下のローカル構成例では初回ログイン用の認証情報を OpenSSL で生成します。
 
@@ -145,12 +145,12 @@ curl -fsS http://127.0.0.1:6011/health
 
 ## ランタイム設定
 
-配布版の JVM ランチャーでは、次の設定を `run`、`start`、`restart` に適用します。
+このソースからビルドした配布版の JVM ランチャーでは、次の設定を `run`、`start`、`restart` に適用します。ヒープの割合は、JVM が検出したコンテナのメモリ上限を考慮します。
 
 | 環境変数 | 既定値 | 用途 |
 | --- | --- | --- |
-| `CLEVER_JVM_XMS` | `2048m` | 初期ヒープサイズ（`-Xms`） |
-| `CLEVER_JVM_XMX` | `2048m` | 最大ヒープサイズ（`-Xmx`） |
+| `CLEVER_JVM_XMS` | JVM が利用できるメモリの 70% | 初期ヒープサイズ（`-Xms`） |
+| `CLEVER_JVM_XMX` | JVM が利用できるメモリの 70% | 最大ヒープサイズ（`-Xmx`） |
 | `CLEVER_JVM_XSS` | `512k` | スレッドスタックサイズ（`-Xss`） |
 | `CLEVER_JVM_GC` | `G1` | GC を選択。指定できる値は `G1`、`Parallel`、`Serial`、`ZGC` |
 

@@ -1,0 +1,60 @@
+# 在本机通过 Docker 体验 Clever
+
+[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md)
+
+运行已发布的 Clever **0.3.42 JVM** 包，使用临时内存数据库、自动生成的管理员密码和本地 MCP 测试服务。这是一次性演示：宿主机不需要安装 Java，也不需要外部数据库或模型服务商账号。
+
+## 前提条件
+
+- 本机通过 Unix 套接字连接的 Docker 上下文，Docker Engine **28 或更新版本**；同时需要 `curl`、`sha256sum` 或 `shasum`，以及 POSIX shell。
+- 已检出本仓库，有网络连接，宿主机 TCP 端口 6011 未被占用。首次运行会下载已发布的 0.3.42 安装包并在本机构建镜像，不依赖预先发布的 Clever 镜像。
+- 可选：宿主机安装 Python 3，用于下方的自动检查。脚本只使用标准库。
+
+Docker 28 以前的版本可能让同一网络段上的其他主机访问发布到本机回环地址的端口。启动脚本拒绝旧版本和远程 Docker 上下文。参见 [Docker 端口发布说明](https://docs.docker.com/engine/network/port-publishing/)。
+
+## 启动
+
+在仓库根目录运行：
+
+```sh
+./examples/docker-quickstart/run.sh
+```
+
+脚本校验发布包的 SHA-256，构建本地镜像 `clever-local-demo:0.3.42`，然后在前台启动。首次构建可能需要一些时间；看到 `Clever local demo ready` 后再继续。命令**仅在 Docker 宿主机发布 `127.0.0.1:6011`**。Clever 在容器接口上监听，以便 Docker 转发端口。能访问 Docker 守护进程或容器网络的其他进程仍能访问容器。仅在可信的本机使用，不要在共享主机或生产环境运行。
+
+## 检查发布端口并登录
+
+在第二个终端运行：
+
+```sh
+curl -fsS http://127.0.0.1:6011/health
+docker exec clever-local-demo cat /tmp/clever-local-demo/admin-password
+```
+
+打开[本机控制台](http://127.0.0.1:6011/console/)，用 `admin` 和命令显示的密码登录。每次启动容器都会生成密码，仅保存于容器内权限为 0600 的文件中，**不会写入容器日志**。Docker 管理员可以读取它；不要共享或在其他地方使用。
+
+## 从宿主机发起一次 MCP 调用
+
+保持演示运行，在第二个终端中，从 **Docker 宿主机**的仓库根目录运行以下命令，Docker 上下文须与启动演示时相同：
+
+```sh
+python3 examples/docker-quickstart/smoke.py
+```
+
+脚本通过 `docker exec` 读取临时密码，但不会输出密码。登录和 MCP 工具调用均由宿主机通过 `127.0.0.1:6011` 发出 HTTP 请求，而不是在容器内发出。工具结果应包含 `Hello from Clever!`。
+
+如果宿主机没有 Python 3，或需要区分端口转发问题和网关问题，可以在**容器内**检查：
+
+```sh
+docker exec clever-local-demo python3 /opt/clever-demo/demo.py --call
+```
+
+这个备用检查只验证容器内的网关和测试服务，不能证明宿主机 MCP 客户端能通过发布端口使用网关。
+
+容器健康检查会等待 Clever 启动、测试上游注册，并成功完成首次带认证的 `tools/call`。该测试服务为模拟服务，不能证明与外部 MCP 服务端兼容。两个上游的示例见 [MCP 首次请求](../mcp-first-request/README.md)。
+
+## 停止与生产部署
+
+在第一个终端按 Ctrl-C，或运行 `docker stop clever-local-demo`。容器会因 `--rm` 自动删除，内存数据库、临时密码和凭据都会丢失。Docker 日志驱动可能保留转发的日志。本地构建的镜像仍会缓存，如不再需要，可用 `docker image rm clever-local-demo:0.3.42` 删除。
+
+演示使用明文 HTTP、临时 H2 数据库、回环上游允许列表和非默认的预热设置。它忽略继承的 `CLEVER_*` 设置，避免意外使用生产配置。这不是生产镜像或部署指南。需要持久化存储、TLS 或运维配置时，请参阅[部署配置](../../docs/CONFIGURATION.md)和[发行包指南](../../distribution/README.md)。

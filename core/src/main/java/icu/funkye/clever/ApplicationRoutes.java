@@ -53,6 +53,7 @@ import icu.funkye.clever.llm.LlmChatGuardrails;
 import icu.funkye.clever.llm.LlmDatadogUsageExporter;
 import icu.funkye.clever.llm.LlmExternalChatInspector;
 import icu.funkye.clever.llm.LlmFileStore;
+import icu.funkye.clever.llm.LlmGuardrailBindings;
 import icu.funkye.clever.llm.LlmJdbcChatCache;
 import icu.funkye.clever.llm.LlmJobStore;
 import icu.funkye.clever.llm.LlmManagementApi;
@@ -981,7 +982,8 @@ final class ApplicationRoutes {
                             config.maxRequestBytes(),
                             secretCipher,
                             telemetry,
-                            new LlmChatGuardrails(new LlmExternalChatInspector(client, targets)),
+                            new LlmChatGuardrails(
+                                    new LlmExternalChatInspector(client, targets), LlmGuardrailBindings.fromSystem()),
                             sharedChatCache,
                             remoteMedia,
                             securityAudit)
@@ -1312,7 +1314,7 @@ final class ApplicationRoutes {
                 .register(router, securityAudit);
         new PasswordApi(auth, identities, localCredentials, loginProtection, loginProtectionSettings, passwordPolicy)
                 .register(router);
-        new PasswordResetApi(passwordResetService).register(router);
+        new PasswordResetApi(passwordResetService).register(router, securityAudit);
         new GatewayOAuthApi(auth, store, gatewayOAuth, gatewayOAuthStore, gatewayRegistry, audit).register(router);
         new IdentityAdminApi(auth, identities, audit, passwordPolicy).register(router);
         new WorkloadManagementApi(auth, workloadStore, workloadCredentials, audit).register(router);

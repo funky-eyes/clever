@@ -33,6 +33,8 @@ public interface McpGatewayService {
                 && request.principal() != null
                 && request.principal().authenticated()
                 && !request.principal().hasPermission("resources.read")) {
+            icu.funkye.clever.audit.SecurityAuditService.localDecision(
+                    icu.funkye.clever.audit.SecurityAuditService.Outcome.ACCESS_DENIED);
             throw new McpServiceException(-32003, "Missing permission: resources.read");
         }
         return JsonNodeFactory.instance.arrayNode();

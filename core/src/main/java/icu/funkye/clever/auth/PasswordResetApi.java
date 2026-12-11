@@ -1,5 +1,8 @@
 package icu.funkye.clever.auth;
 
+import icu.funkye.clever.audit.SecurityAuditService;
+import icu.funkye.clever.audit.SecurityAuditService.Operation;
+import icu.funkye.clever.audit.SecurityAuditService.Outcome;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.Router;
@@ -26,12 +29,20 @@ public final class PasswordResetApi {
     }
 
     public void register(Router router) {
-        router.post("/auth/email/forgot-password", this::forgot);
+        register(router, SecurityAuditService.disabled());
+    }
+
+    public void register(Router router, SecurityAuditService securityAudit) {
+        router.post("/auth/email/forgot-password", request -> forgot(request, securityAudit));
         router.get("/auth/email/reset-password/{token}", this::inspect);
         router.post("/auth/email/reset-password/{token}", this::complete);
     }
 
     GatewayResponse forgot(GatewayRequest request) {
+        return forgot(request, SecurityAuditService.disabled());
+    }
+
+    private GatewayResponse forgot(GatewayRequest request, SecurityAuditService securityAudit) {
         try {
             JsonNode body = JSON.readTree(request.body());
             if (body == null || !body.isObject() || !body.path("email").isTextual())
@@ -39,6 +50,7 @@ public final class PasswordResetApi {
             PasswordResetService.RequestResult result =
                     service.request(body.path("email").asText());
             if (result.rateLimited()) {
+                securityAudit.record(Operation.PASSWORD_RESET, Outcome.QUOTA_EXCEEDED);
                 return new GatewayResponse(
                         429,
                         Map.of(

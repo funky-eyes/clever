@@ -62,6 +62,50 @@ class SecurityAuditServiceTest {
     }
 
     @Test
+    void decisionContextDeduplicatesNestedCallsAndDoesNotLeakBetweenRequests() throws Exception {
+        var store = new CapturingStore();
+        try (var queue =
+                new DataPlaneAuditService(new AuditTrailService(store, null), new DataPlaneAuditSettings(false))) {
+            var audit = new SecurityAuditService(queue, true, false);
+            var nested = audit.decisions(Operation.APPBRIDGE, ignored -> {
+                SecurityAuditService.localDecision(Outcome.ACCESS_DENIED);
+                SecurityAuditService.localDecision(Outcome.QUOTA_EXCEEDED);
+                return GatewayResponse.empty(202);
+            });
+            var root = audit.decisions(Operation.MCP, ignored -> nested.handle(null));
+            assertThat(root.handle(null).status()).isEqualTo(202);
+            SecurityAuditService.localDecision(Outcome.ACCESS_DENIED);
+            assertThat(audit.decisions(Operation.A2A, ignored -> GatewayResponse.empty(200))
+                            .handle(null)
+                            .status())
+                    .isEqualTo(200);
+        }
+        assertThat(store.events).singleElement().satisfies(event -> {
+            assertThat(event.resourceName()).isEqualTo("mcp");
+            assertThat(event.contextJson()).contains("access_denied").doesNotContain("quota_exceeded", "http_status");
+        });
+    }
+
+    @Test
+    void supersededPolicyDecisionDoesNotRecordARateLimit() throws Exception {
+        var store = new CapturingStore();
+        try (var queue =
+                new DataPlaneAuditService(new AuditTrailService(store, null), new DataPlaneAuditSettings(false))) {
+            var audit = new SecurityAuditService(queue, true, false);
+            for (int status : List.of(503, 401, 202)) {
+                var handler = audit.authentication(Operation.MCP, ignored -> {
+                    SecurityAuditService.localDecision(Outcome.QUOTA_EXCEEDED);
+                    return GatewayResponse.empty(status);
+                });
+                assertThat(handler.handle(null).status()).isEqualTo(status);
+            }
+        }
+        assertThat(store.events).hasSize(2);
+        assertThat(store.events.getFirst().contextJson()).contains("credential_rejected");
+        assertThat(store.events.getLast().contextJson()).contains("quota_exceeded");
+    }
+
+    @Test
     void authenticatedIdentifiersAreBoundedAndCredentialRejectionsNeverRetainSubjects() {
         var store = new CapturingStore();
         var valid = "aAzZ09-_.:";

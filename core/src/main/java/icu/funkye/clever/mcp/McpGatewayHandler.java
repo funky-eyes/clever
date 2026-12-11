@@ -1,6 +1,8 @@
 package icu.funkye.clever.mcp;
 
 import icu.funkye.clever.CleverVersion;
+import icu.funkye.clever.audit.SecurityAuditService;
+import icu.funkye.clever.audit.SecurityAuditService.Outcome;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.AuthenticationStoreUnavailableException;
@@ -202,6 +204,7 @@ public final class McpGatewayHandler implements GatewayHandler {
         if (principal.workloadIdentity() != null
                 && serverId == null
                 && !principal.workloadIdentity().unrestrictedServers()) {
+            SecurityAuditService.localDecision(Outcome.ACCESS_DENIED);
             return observed(
                     "other",
                     "client_error",

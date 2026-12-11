@@ -51,7 +51,7 @@ AI 인프라의 라우팅, 보안과 관측을 한곳에서.
 
 ## 빠른 시작
 
-> **Docker 로컬 데모:** [임시 데모를 빌드하고 실행](examples/docker-quickstart/README.md)하여 로그인과 MCP 호출을 체험하세요. 처음 실행할 때 JVM 정식 패키지를 다운로드해 로컬 이미지를 빌드합니다.
+> **Docker 로컬 데모:** [임시 데모를 빌드하고 실행](examples/docker-quickstart/README.ko-KR.md)하여 호스트에 공개된 포트를 통해 로그인과 MCP 호출을 체험하세요. 처음 실행할 때 JVM 정식 패키지를 다운로드해 로컬 이미지를 빌드합니다.
 
 호환되는 POSIX 호스트 및 Java 25 런타임이 필요합니다. 0.3.42 JVM 정식 릴리스는 GraalVM JDK 25.4 계열에서 빌드하고 검증했습니다. 아래 로컬 예제에서는 OpenSSL로 초기 로그인 자격 증명을 생성합니다.
 
@@ -145,12 +145,12 @@ curl -fsS http://127.0.0.1:6011/health
 
 ## 런타임 설정
 
-배포 패키지의 JVM 런처는 `run`, `start`, `restart`에 다음 설정을 적용합니다.
+이 소스에서 빌드한 배포 패키지의 JVM 런처는 `run`, `start`, `restart`에 다음 설정을 적용합니다. 힙 비율은 JVM이 감지한 컨테이너 메모리 한도를 반영합니다.
 
 | 환경 변수 | 기본값 | 용도 |
 | --- | --- | --- |
-| `CLEVER_JVM_XMS` | `2048m` | 초기 힙 크기(`-Xms`) |
-| `CLEVER_JVM_XMX` | `2048m` | 최대 힙 크기(`-Xmx`) |
+| `CLEVER_JVM_XMS` | JVM이 사용할 수 있는 메모리의 70% | 초기 힙 크기(`-Xms`) |
+| `CLEVER_JVM_XMX` | JVM이 사용할 수 있는 메모리의 70% | 최대 힙 크기(`-Xmx`) |
 | `CLEVER_JVM_XSS` | `512k` | 스레드 스택 크기(`-Xss`) |
 | `CLEVER_JVM_GC` | `G1` | GC 선택. `G1`, `Parallel`, `Serial`, `ZGC` 지원 |
 

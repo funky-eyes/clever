@@ -123,7 +123,7 @@ Open [the management console](http://127.0.0.1:6011/console/) and sign in with t
 
 ### JVM / AOT memory settings
 
-Set launcher memory values in the service environment or private `conf/clever.env`. The JVM package defaults to G1 with Seata-style `-Xms2048m -Xmx2048m -Xss512k`. Choose `G1`, `Parallel`, `Serial`, or `ZGC` with `CLEVER_JVM_GC`; set heap and thread-stack sizes with `CLEVER_JVM_XMS`, `CLEVER_JVM_XMX`, and `CLEVER_JVM_XSS`. The AOT package defaults to GraalVM Native Image Serial GC's 75% maximum-heap setting and a 512k thread stack. Set `CLEVER_AOT_MAX_HEAP_PERCENT=60` to change the percentage, or `CLEVER_AOT_XMX=2g` for a fixed maximum (the fixed value takes precedence). `CLEVER_AOT_XMS` optionally sets the initial heap, and `CLEVER_AOT_STACK_SIZE` sets the thread stack. Foreground `run` and managed `start` / `restart` use the same settings.
+Set launcher memory values in the service environment or private `conf/clever.env`. The JVM package defaults to G1 and a 512k thread stack. It sets both the initial and maximum heap to 70% of the memory available to the JVM, accounting for container memory limits detected by the JVM. Choose `G1`, `Parallel`, `Serial`, or `ZGC` with `CLEVER_JVM_GC`; set heap and thread-stack sizes with `CLEVER_JVM_XMS`, `CLEVER_JVM_XMX`, and `CLEVER_JVM_XSS`. The AOT package defaults to GraalVM Native Image Serial GC's 75% maximum-heap setting and a 512k thread stack. Set `CLEVER_AOT_MAX_HEAP_PERCENT=60` to change the percentage, or `CLEVER_AOT_XMX=2g` for a fixed maximum (the fixed value takes precedence). `CLEVER_AOT_XMS` optionally sets the initial heap, and `CLEVER_AOT_STACK_SIZE` sets the thread stack. Foreground `run` and managed `start` / `restart` use the same settings.
 
 ### Upstream OAuth credential caching
 
@@ -404,7 +404,11 @@ Under **Spend & budgets**, set warning or blocking budgets for a team caller or 
 
 Open **Model aliases → Chat policy** to configure local Chat guardrails and opt into exact response caching for supported text requests. [Chat policy](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
+Operators can attach guardrails to MCP Gateways, Virtual Servers, passthrough routes and other supported inference protocols. [Protocol and route bindings](../../llm-registry.md#protocol-and-route-guardrail-bindings)
+
 Local input rules can inspect all messages (default) or only the latest turn. Each rule can inherit that choice or override it individually. For a rule using latest turn, earlier answered history and system/developer instructions are not inspected or redacted; external inspection still checks all messages. Upgrade every serving replica before using per-rule overrides.
+
+Rules support case-insensitive keywords and bounded regular expressions. Operators can reuse policies across deployment, model, team and caller scopes and configure semantic allow/deny screening for Chat Completions. [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)
 
 The same editor can connect a Presidio Analyzer and enable semantic reuse through an authorized Embeddings alias. [External inspection](../../llm-registry.md#external-content-safety-with-presidio) · [Semantic caching](../../llm-registry.md#semantic-chat-response-caching)
 

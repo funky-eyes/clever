@@ -5,10 +5,14 @@ import icu.funkye.clever.a2a.A2AAgentStore;
 import icu.funkye.clever.a2a.A2AExecutor;
 import icu.funkye.clever.a2a.A2AMcpToolDescriptor;
 import icu.funkye.clever.a2a.A2ARegistrationFence;
+import icu.funkye.clever.audit.SecurityAuditService;
+import icu.funkye.clever.audit.SecurityAuditService.Outcome;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.grpc.GrpcInvocationException;
 import icu.funkye.clever.grpc.GrpcMcpToolProvider;
+import icu.funkye.clever.llm.LlmGuardrailBindings;
+import icu.funkye.clever.llm.LlmProtocolGuardrails;
 import icu.funkye.clever.localcatalog.BoundedJsonSchemaValidator;
 import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalPromptRecord;
@@ -31,6 +35,7 @@ import icu.funkye.clever.registry.PromptRecord;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.ResourceRecord;
 import icu.funkye.clever.registry.ToolRecord;
+import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.JsonContentType;
 import icu.funkye.clever.servers.ServerRecord;
@@ -55,6 +60,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /** Aggregates federated and locally-authored entities into one stateless MCP data plane. */
 public final class RegistryMcpGatewayService implements McpGatewayService, AppBridgeScopedMcpService {
@@ -80,6 +86,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     private final PluginPipeline plugins;
     private final DirectProxyMcpDispatcher directProxy;
     private final McpSnapshotAccess snapshotAccess;
+    private final LlmGuardrailBindings contentBindings;
 
     public RegistryMcpGatewayService(RegistryStore store, McpUpstreamClient upstream, TaskStore taskStore) {
         this(store, upstream, taskStore, null, null, null, null, null, null);
@@ -368,7 +375,48 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             boolean directProxyTasksEnabled,
             DirectProxyMrtrCoordinator mrtrCoordinator,
             McpSnapshotAccess snapshotAccess) {
+        this(
+                store,
+                upstream,
+                taskStore,
+                serverStore,
+                serverScope,
+                localCatalog,
+                localToolExecutor,
+                a2aAgents,
+                a2aExecutor,
+                metrics,
+                grpcTools,
+                mcpApps,
+                plugins,
+                directProxyEnabled,
+                directProxyTasksEnabled,
+                mrtrCoordinator,
+                snapshotAccess,
+                LlmGuardrailBindings.fromSystem());
+    }
+
+    RegistryMcpGatewayService(
+            RegistryStore store,
+            McpUpstreamClient upstream,
+            TaskStore taskStore,
+            ServerStore serverStore,
+            ServerRecord serverScope,
+            LocalCatalogStore localCatalog,
+            LocalToolExecutor localToolExecutor,
+            A2AAgentStore a2aAgents,
+            A2AExecutor a2aExecutor,
+            PlatformRuntimeMetrics metrics,
+            GrpcMcpToolProvider grpcTools,
+            McpAppsPolicy mcpApps,
+            PluginPipeline plugins,
+            boolean directProxyEnabled,
+            boolean directProxyTasksEnabled,
+            DirectProxyMrtrCoordinator mrtrCoordinator,
+            McpSnapshotAccess snapshotAccess,
+            LlmGuardrailBindings contentBindings) {
         this.store = store;
+        this.contentBindings = java.util.Objects.requireNonNull(contentBindings);
         this.snapshotAccess = snapshotAccess;
         this.upstream = upstream;
         this.tasks = new TaskProxyService(store, taskStore, upstream, serverStore, metrics);
@@ -390,7 +438,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                 directProxyTasksEnabled && tasksAvailable ? tasks : null,
                 mrtrCoordinator,
                 snapshotAccess,
-                plugins);
+                plugins,
+                contentBindings);
     }
 
     @Override
@@ -620,12 +669,13 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             return null;
         }
         ServerRecord current = view.snapshot().catalog().discovery().servers().get(serverScope.id());
-        if (current == null
-                || !current.enabled()
-                || !PermissionPolicy.can(
-                        principal, "servers.use", current.visibility(), current.teamId(), current.ownerId())
+        if (current == null || !current.enabled()) {
+            throw new McpServiceException(-32003, "Virtual Server is unavailable");
+        }
+        if (!PermissionPolicy.can(principal, "servers.use", current.visibility(), current.teamId(), current.ownerId())
                 || (principal.workloadIdentity() != null
                         && !principal.workloadIdentity().allowsServer(current.id()))) {
+            if (principal.authenticated()) SecurityAuditService.localDecision(Outcome.ACCESS_DENIED);
             throw new McpServiceException(-32003, "Virtual Server is unavailable");
         }
         return current;
@@ -889,32 +939,22 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         if (audience == ToolAudience.APP) requirePermission(request.principal(), "tools.read");
         ServerRecord activeServer = view == null ? serverScope : snapshotServer(view, request.principal());
         Map<String, GatewayRecord> enabledGateways = view == null ? enabledGateways() : Map.of();
+        var access = new ExactAccess(request.principal());
         List<ToolRecord> federated = (view == null
                         ? store.findToolsByName(name)
                         : view.snapshot().catalog().findToolsByName(name))
                 .stream()
                         .filter(ToolRecord::enabled)
-                        .filter(value -> gatewayAllowsForView(
-                                view, enabledGateways, value.gatewayId(), request.principal(), "tools.execute"))
-                        .filter(value -> audience != ToolAudience.APP
-                                || gatewayAllowsForView(
-                                        view, enabledGateways, value.gatewayId(), request.principal(), "tools.read"))
                         .filter(value ->
                                 activeServer == null || activeServer.toolIds().contains(value.id()))
-                        .filter(value -> PermissionPolicy.can(
-                                request.principal(),
-                                "tools.execute",
-                                value.visibility(),
-                                value.teamId(),
-                                value.ownerId()))
-                        .filter(value -> audience != ToolAudience.APP
-                                || PermissionPolicy.can(
-                                        request.principal(),
-                                        "tools.read",
-                                        value.visibility(),
-                                        value.teamId(),
-                                        value.ownerId()))
                         .filter(value -> audienceVisible(audience, federatedExtensionMetadata(value)))
+                        .filter(value -> access.gateway(view, enabledGateways, value.gatewayId(), "tools.execute"))
+                        .filter(value -> audience != ToolAudience.APP
+                                || access.gateway(view, enabledGateways, value.gatewayId(), "tools.read"))
+                        .filter(value ->
+                                access.permits("tools.execute", value.visibility(), value.teamId(), value.ownerId()))
+                        .filter(value -> audience != ToolAudience.APP
+                                || access.permits("tools.read", value.visibility(), value.teamId(), value.ownerId()))
                         .toList();
         Optional<LocalToolRecord> local = localCatalog == null
                 ? Optional.empty()
@@ -923,22 +963,13 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                                 : view.snapshot().catalog().discovery().localToolsNamed(name).stream()
                                         .findFirst())
                         .filter(LocalToolRecord::enabled)
+                        .filter(value -> audienceVisible(audience, value.extensionMetadata()))
                         .filter(value ->
                                 activeServer == null || activeServer.toolIds().contains(value.id()))
-                        .filter(value -> PermissionPolicy.can(
-                                request.principal(),
-                                "tools.execute",
-                                value.visibility(),
-                                value.teamId(),
-                                value.ownerId()))
+                        .filter(value ->
+                                access.permits("tools.execute", value.visibility(), value.teamId(), value.ownerId()))
                         .filter(value -> audience != ToolAudience.APP
-                                || PermissionPolicy.can(
-                                        request.principal(),
-                                        "tools.read",
-                                        value.visibility(),
-                                        value.teamId(),
-                                        value.ownerId()))
-                        .filter(value -> audienceVisible(audience, value.extensionMetadata()));
+                                || access.permits("tools.read", value.visibility(), value.teamId(), value.ownerId()));
         Optional<A2AAgentRecord> a2a = Optional.empty();
         if (audience == ToolAudience.MODEL
                 && a2aAgents != null
@@ -953,8 +984,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                     .filter(A2AAgentRecord::enabled)
                     .filter(value ->
                             activeServer == null || activeServer.a2aAgentIds().contains(value.id()))
-                    .filter(value -> PermissionPolicy.can(
-                            request.principal(), "a2a.invoke", value.visibility(), value.teamId(), value.ownerId()));
+                    .filter(value -> access.permits("a2a.invoke", value.visibility(), value.teamId(), value.ownerId()));
         }
         List<GrpcMcpToolProvider.Binding> grpcCandidates = audience != ToolAudience.MODEL || grpcTools == null
                 ? List.of()
@@ -969,7 +999,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                                                 .contains(value.service().id()))
                                 .toList();
         Optional<GrpcMcpToolProvider.Binding> grpc = grpcCandidates.stream().findFirst();
-        requireExactlyOne(
+        access.requireUnique(
                 federated.size() + (local.isPresent() ? 1 : 0) + (a2a.isPresent() ? 1 : 0) + grpcCandidates.size(),
                 "tool",
                 name);
@@ -1007,6 +1037,12 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         }
         String audienceName = audience.name().toLowerCase(java.util.Locale.ROOT);
         String activeTeamId = toolBindingTeamId(federated, local, a2a, grpc);
+        var contentGuard = LlmProtocolGuardrails.mcp(
+                contentBindings,
+                authorizedGateway == null ? null : authorizedGateway.id(),
+                activeServer == null ? null : activeServer.id(),
+                activeTeamId,
+                request.principal());
         var initialPluginPolicy = pluginPolicy(view);
         try {
             arguments = plugins.beforeTool(
@@ -1065,7 +1101,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                                     authorizedGateway,
                                     activeServer,
                                     initialPluginPolicy,
-                                    view);
+                                    view,
+                                    contentGuard);
                             previousAttemptCompleted[0] = true;
                             return attempt;
                         } catch (Exception failure) {
@@ -1163,6 +1200,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             // leaving a task binding that the client never successfully received.
             McpResultSemantics.validateResultMeta(finalResult);
             McpResultSemantics.validateMethodResultShape("tools/call", finalResult);
+            contentGuard.mcpOutput(finalResult);
             if (snapshotAccess != null) {
                 requireCurrentToolForResult(
                         name,
@@ -1188,6 +1226,11 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                         "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:1186", cleanupFailure);
                 failure.addSuppressed(cleanupFailure);
             }
+            if (failure instanceof McpServiceException rejected
+                    && rejected.data() != null
+                    && "output".equals(rejected.data().path("phase").asString(""))
+                    && Set.of("guardrail_blocked", "guardrail_unavailable")
+                            .contains(rejected.data().path("code").asString(""))) throw rejected;
             if (failure instanceof Exception && snapshotAccess != null) {
                 throw completedToolResultWithheld(!federated.isEmpty());
             }
@@ -1281,7 +1324,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             GatewayRecord authorizedGateway,
             ServerRecord authorizedServer,
             icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Snapshot initialPluginPolicy,
-            McpSnapshotAccess.View initialView)
+            McpSnapshotAccess.View initialView,
+            LlmProtocolGuardrails contentGuard)
             throws Exception {
         if (snapshotAccess != null) {
             requireSnapshotInvocation(
@@ -1291,6 +1335,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             ObjectNode definition = grpcTools.toolJson(grpc.get());
             validateToolCallForAudience(definition, arguments, request, audienceName);
             validateGeneratedToolArguments(definition, arguments, "gRPC");
+            contentGuard.mcpInput(arguments);
             try {
                 return grpcToolResult(
                         snapshotAccess == null
@@ -1359,6 +1404,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             }
             ObjectNode effectiveArguments = (ObjectNode) arguments.deepCopy();
             effectiveArguments.set("params", agentInput.parameters().deepCopy());
+            contentGuard.mcpInput(effectiveArguments);
             Map<String, List<String>> effectiveHeaders = pluginHeaderMap(agentInput.headers());
             JsonNode agentResult = null;
             boolean agentSuccess = false;
@@ -1384,6 +1430,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             if (localToolExecutor == null) throw new McpServiceException(-32603, "Local Tool runtime is unavailable");
             ObjectNode definition = toolJson(local.get());
             validateToolCallForAudience(definition, arguments, request, audienceName);
+            contentGuard.mcpInput(arguments);
             return snapshotAccess == null
                     ? localToolExecutor.execute(local.get(), arguments)
                     : localToolExecutor.execute(
@@ -1407,6 +1454,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         // Header/body consistency alone cannot reject missing required fields, wrong JSON types, or
         // unsafe external $ref. Fail closed before any federated MCP network call or retry.
         validateGeneratedToolArguments(definition, arguments, "Federated");
+        contentGuard.mcpInput(arguments);
         var forwarded = McpUpstreamClient.prepareFederatedToolCall(params, arguments);
         // The pre-invoke policy, identity preparation and retry delays can
         // outlive a Tool/Gateway/Server mutation. Revalidate once before
@@ -1931,25 +1979,25 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         }
         Principal principal = view.principal();
         ServerRecord server = snapshotServer(view, principal);
+        var access = new ExactAccess(principal);
         boolean localOnly = catalog.supportsLocalOnlyResourceRead(uri);
         List<ResourceRecord> federated = (localOnly
                         ? List.<ResourceRecord>of()
                         : catalog.findResourcesByUri(uri, false))
                 .stream()
-                        .filter(value ->
-                                gatewayAllowsForView(view, Map.of(), value.gatewayId(), principal, "resources.read"))
                         .filter(value -> server == null || server.resourceIds().contains(value.id()))
-                        .filter(value -> PermissionPolicy.can(
-                                principal, "resources.read", value.visibility(), value.teamId(), value.ownerId()))
+                        .filter(value -> access.gateway(view, Map.of(), value.gatewayId(), "resources.read"))
+                        .filter(value ->
+                                access.permits("resources.read", value.visibility(), value.teamId(), value.ownerId()))
                         .toList();
         Optional<LocalResourceRecord> local = localCatalog == null
                 ? Optional.empty()
                 : (localOnly ? catalog.findLocalOnlyResourceByUri(uri) : catalog.findLocalResourceByUri(uri))
                         .filter(LocalResourceRecord::enabled)
                         .filter(value -> server == null || server.resourceIds().contains(value.id()))
-                        .filter(value -> PermissionPolicy.can(
-                                principal, "resources.read", value.visibility(), value.teamId(), value.ownerId()));
-        requireExactlyOne(federated.size() + (local.isPresent() ? 1 : 0), "resource", uri);
+                        .filter(value ->
+                                access.permits("resources.read", value.visibility(), value.teamId(), value.ownerId()));
+        access.requireUnique(federated.size() + (local.isPresent() ? 1 : 0), "resource", uri);
         return new ResolvedResource(federated.isEmpty() ? null : federated.getFirst(), local.orElse(null));
     }
 
@@ -2029,12 +2077,12 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         if (snapshotAccess != null) throw new IllegalStateException("Prompt snapshot view is required");
         requirePermission(request.principal(), "prompts.read");
         Map<String, GatewayRecord> enabledGateways = enabledGateways();
+        var access = new ExactAccess(request.principal());
         List<PromptRecord> federated = store.findPromptsByName(name).stream()
                 .filter(PromptRecord::enabled)
-                .filter(value -> gatewayAllows(enabledGateways, value.gatewayId(), request.principal(), "prompts.read"))
                 .filter(value -> inServer(value.id(), EntityKind.PROMPT))
-                .filter(value -> PermissionPolicy.can(
-                        request.principal(), "prompts.read", value.visibility(), value.teamId(), value.ownerId()))
+                .filter(value -> access.gateway(null, enabledGateways, value.gatewayId(), "prompts.read"))
+                .filter(value -> access.permits("prompts.read", value.visibility(), value.teamId(), value.ownerId()))
                 .toList();
         Optional<LocalPromptRecord> local = localCatalog == null
                 ? Optional.empty()
@@ -2042,13 +2090,9 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                         .findPromptByName(name)
                         .filter(LocalPromptRecord::enabled)
                         .filter(value -> inServer(value.id(), EntityKind.PROMPT))
-                        .filter(value -> PermissionPolicy.can(
-                                request.principal(),
-                                "prompts.read",
-                                value.visibility(),
-                                value.teamId(),
-                                value.ownerId()));
-        requireExactlyOne(federated.size() + (local.isPresent() ? 1 : 0), "prompt", name);
+                        .filter(value ->
+                                access.permits("prompts.read", value.visibility(), value.teamId(), value.ownerId()));
+        access.requireUnique(federated.size() + (local.isPresent() ? 1 : 0), "prompt", name);
         JsonNode rawArguments = params == null ? null : params.get("arguments");
         if (rawArguments != null && !rawArguments.isNull() && !rawArguments.isObject()) {
             throw new McpServiceException(-32602, "Prompt arguments must be an object");
@@ -2108,22 +2152,22 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         var policy = pluginPolicy(view);
         requireSamePluginPolicy(view, policy);
         boolean localOnly = catalog.supportsLocalOnlyPromptGet(name);
+        var access = new ExactAccess(principal);
         List<PromptRecord> federated = (localOnly ? List.<PromptRecord>of() : catalog.findPromptsByName(name))
                 .stream()
-                        .filter(value ->
-                                gatewayAllowsForView(view, Map.of(), value.gatewayId(), principal, "prompts.read"))
                         .filter(value -> server == null || server.promptIds().contains(value.id()))
-                        .filter(value -> PermissionPolicy.can(
-                                principal, "prompts.read", value.visibility(), value.teamId(), value.ownerId()))
+                        .filter(value -> access.gateway(view, Map.of(), value.gatewayId(), "prompts.read"))
+                        .filter(value ->
+                                access.permits("prompts.read", value.visibility(), value.teamId(), value.ownerId()))
                         .toList();
         Optional<LocalPromptRecord> local = localCatalog == null
                 ? Optional.empty()
                 : (localOnly ? catalog.findLocalOnlyPromptByName(name) : catalog.findLocalPromptByName(name))
                         .filter(LocalPromptRecord::enabled)
                         .filter(value -> server == null || server.promptIds().contains(value.id()))
-                        .filter(value -> PermissionPolicy.can(
-                                principal, "prompts.read", value.visibility(), value.teamId(), value.ownerId()));
-        requireExactlyOne(federated.size() + (local.isPresent() ? 1 : 0), "prompt", name);
+                        .filter(value ->
+                                access.permits("prompts.read", value.visibility(), value.teamId(), value.ownerId()));
+        access.requireUnique(federated.size() + (local.isPresent() ? 1 : 0), "prompt", name);
         if (local.isEmpty()) {
             // Federated calls require credential, retry and governance providers with a proven JDBC-free contract.
             throw new McpServiceException(-32003, "Federated Prompt snapshot dispatch is unavailable");
@@ -2203,9 +2247,10 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     }
 
     private AppResourceRoute resolveAppResource(String uri, GatewayRequest request) throws Exception {
+        var access = new ExactAccess(request.principal());
         ResolvedResource explicit = null;
         try {
-            explicit = resolveResource(uri, request);
+            explicit = resolveResource(uri, access, false);
         } catch (McpServiceException missing) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:2201", missing);
@@ -2223,13 +2268,9 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         Map<String, GatewayRecord> enabledGateways = enabledGateways();
         java.util.LinkedHashSet<String> candidateGatewayIds = new java.util.LinkedHashSet<>();
         for (ToolRecord tool : appResourceLinkTools()) {
-            if (!tool.enabled()
-                    || !gatewayAllows(enabledGateways, tool.gatewayId(), request.principal(), "resources.read"))
-                continue;
+            if (!tool.enabled()) continue;
             if (cataloguedGatewayIds.contains(tool.gatewayId())) continue;
             if (!inServer(tool.id(), EntityKind.TOOL)) continue;
-            if (!PermissionPolicy.can(
-                    request.principal(), "resources.read", tool.visibility(), tool.teamId(), tool.ownerId())) continue;
             ObjectNode extensionMetadata = federatedExtensionMetadata(tool);
             try {
                 mcpApps.validateToolExtensionMetadata(extensionMetadata);
@@ -2242,18 +2283,15 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             if (ui == null || !ui.isObject()) continue;
             JsonNode resourceUri = ui.get("resourceUri");
             if (resourceUri == null || !resourceUri.isTextual() || !uri.equals(resourceUri.asText())) continue;
+            if (!access.gateway(null, enabledGateways, tool.gatewayId(), "resources.read")
+                    || !access.permits("resources.read", tool.visibility(), tool.teamId(), tool.ownerId())) continue;
             candidateGatewayIds.add(tool.gatewayId());
         }
 
         java.util.LinkedHashMap<String, GatewayRecord> linkedGateways = new java.util.LinkedHashMap<>();
         for (String gatewayId : candidateGatewayIds) {
             GatewayRecord candidate = gateway(gatewayId);
-            if (PermissionPolicy.can(
-                    request.principal(),
-                    "resources.read",
-                    candidate.visibility(),
-                    candidate.teamId(),
-                    candidate.ownerId())) {
+            if (access.permits("resources.read", candidate.visibility(), candidate.teamId(), candidate.ownerId())) {
                 linkedGateways.put(gatewayId, candidate);
             }
         }
@@ -2262,7 +2300,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             requireExactlyOne(1 + linkedGateways.size(), "resource", uri);
             return new AppResourceRoute(explicit, null);
         }
-        requireExactlyOne(linkedGateways.size(), "resource", uri);
+        access.requireUnique(linkedGateways.size(), "resource", uri);
         return new AppResourceRoute(null, linkedGateways.values().iterator().next());
     }
 
@@ -2277,14 +2315,16 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     }
 
     private ResolvedResource resolveResource(String uri, GatewayRequest request) throws Exception {
+        return resolveResource(uri, new ExactAccess(request.principal()), true);
+    }
+
+    private ResolvedResource resolveResource(String uri, ExactAccess access, boolean terminal) throws Exception {
         Map<String, GatewayRecord> enabledGateways = enabledGateways();
         List<ResourceRecord> federated = store.findResourcesByUri(uri).stream()
                 .filter(ResourceRecord::enabled)
-                .filter(value ->
-                        gatewayAllows(enabledGateways, value.gatewayId(), request.principal(), "resources.read"))
                 .filter(value -> inServer(value.id(), EntityKind.RESOURCE))
-                .filter(value -> PermissionPolicy.can(
-                        request.principal(), "resources.read", value.visibility(), value.teamId(), value.ownerId()))
+                .filter(value -> access.gateway(null, enabledGateways, value.gatewayId(), "resources.read"))
+                .filter(value -> access.permits("resources.read", value.visibility(), value.teamId(), value.ownerId()))
                 .toList();
         Optional<LocalResourceRecord> local = localCatalog == null
                 ? Optional.empty()
@@ -2292,13 +2332,11 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                         .findResourceByUri(uri)
                         .filter(LocalResourceRecord::enabled)
                         .filter(value -> inServer(value.id(), EntityKind.RESOURCE))
-                        .filter(value -> PermissionPolicy.can(
-                                request.principal(),
-                                "resources.read",
-                                value.visibility(),
-                                value.teamId(),
-                                value.ownerId()));
-        requireExactlyOne(federated.size() + (local.isPresent() ? 1 : 0), "resource", uri);
+                        .filter(value ->
+                                access.permits("resources.read", value.visibility(), value.teamId(), value.ownerId()));
+        int count = federated.size() + (local.isPresent() ? 1 : 0);
+        if (terminal) access.requireUnique(count, "resource", uri);
+        else requireExactlyOne(count, "resource", uri);
         return new ResolvedResource(federated.isEmpty() ? null : federated.getFirst(), local.orElse(null));
     }
 
@@ -2617,8 +2655,40 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     }
 
     private static void requirePermission(Principal principal, String permission) throws McpServiceException {
-        if (principal.authenticated() && !principal.hasPermission(permission))
+        if (principal.authenticated() && !principal.hasPermission(permission)) {
+            SecurityAuditService.localDecision(Outcome.ACCESS_DENIED);
             throw new McpServiceException(-32003, "Missing permission: " + permission);
+        }
+    }
+
+    private static final class ExactAccess {
+        private final Principal principal;
+        private boolean denied;
+
+        ExactAccess(Principal principal) {
+            this.principal = principal;
+        }
+
+        boolean permits(String permission, Visibility visibility, String teamId, String ownerId) {
+            boolean allowed = PermissionPolicy.can(principal, permission, visibility, teamId, ownerId);
+            if (!allowed && principal.authenticated()) denied = true;
+            return allowed;
+        }
+
+        boolean gateway(McpSnapshotAccess.View view, Map<String, GatewayRecord> live, String id, String permission) {
+            GatewayRecord gateway = view == null
+                    ? live.get(id)
+                    : view.snapshot().catalog().getGateway(id).orElse(null);
+            return gateway != null
+                    && gateway.enabled()
+                    && gateway.mode() == GatewayMode.CATALOG
+                    && permits(permission, gateway.visibility(), gateway.teamId(), gateway.ownerId());
+        }
+
+        void requireUnique(int count, String type, String key) throws McpServiceException {
+            if (count == 0 && denied) SecurityAuditService.localDecision(Outcome.ACCESS_DENIED);
+            requireExactlyOne(count, type, key);
+        }
     }
 
     private static void requireExactlyOne(int count, String type, String key) throws McpServiceException {

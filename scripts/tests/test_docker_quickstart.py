@@ -95,9 +95,10 @@ class DemoContracts(unittest.TestCase):
             bindir = Path(tmp)
             docker = bindir / 'docker'
             docker.write_text('''#!/bin/sh
-case "$1" in
-  context) printf '%s\\n' "$TEST_ENDPOINT" ;;
-  version) printf '%s\\n' "$TEST_VERSION" ;;
+case "$1:$2" in
+  context:show) printf '%s\\n' test-context ;;
+  context:inspect) printf '%s\\n' "$TEST_ENDPOINT" ;;
+  "--host:$TEST_ENDPOINT") [ "$3" = version ] && printf '%s\\n' "$TEST_VERSION" ;;
   *) echo "unexpected docker call" >&2; exit 99 ;;
 esac
 ''')
@@ -120,6 +121,50 @@ esac
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(message, result.stderr)
                     self.assertNotIn('unexpected-download', result.stderr)
+
+
+class DockerPinnedEndpointTests(unittest.TestCase):
+    def test_checked_socket_is_used_for_version_build_and_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bindir = Path(tmp)
+            docker = bindir / 'docker'
+            docker.write_text('''#!/bin/sh
+printf '%s:%s:%s:%s:%s\n' "$1" "$2" "$3" "${DOCKER_CONTEXT-unset}" "${BUILDX_BUILDER-unset}" >> "$DOCKER_LOG"
+case "$1:$2" in
+  context:show) printf '%s\n' selected-local ;;
+  context:inspect) printf '%s\n' 'unix:///tmp/docker demo.sock' ;;
+  version:*) printf '%s\n' 28.0.4 ;;
+  build:*) ;;
+  run:*) ;;
+  '--host:unix:///tmp/docker demo.sock')
+    case "$3" in
+      version) printf '%s\n' 28.0.4 ;;
+      build) ;;
+      run) [ "$4" = --rm ] && [ "$9" = --publish ] && [ "${10}" = 127.0.0.1:6011:6011 ] ;;
+      *) exit 98 ;;
+    esac ;;
+  *) exit 99 ;;
+esac
+''')
+            downloader = bindir / 'curl'
+            downloader.write_text('#!/bin/sh\nfor last do :; done\n: > "$last"\n')
+            checksum = bindir / 'sha256sum'
+            checksum.write_text('#!/bin/sh\necho ec99d0c8ec34e99df8fd90872f14100a7d0d41ff9ec2b8cd3866b194c1e2352c\n')
+            for tool in (docker, downloader, checksum):
+                tool.chmod(0o755)
+            log = bindir / 'docker.log'
+            env = dict(os.environ, PATH=str(bindir) + os.pathsep + '/usr/bin:/bin',
+                       DOCKER_CONTEXT='selected-local', BUILDX_BUILDER='other-builder', DOCKER_LOG=str(log))
+            env.pop('DOCKER_HOST', None)
+            run = subprocess.run(['sh', str(DEMO_DIR / 'run.sh')],
+                                 env=env, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            calls = log.read_text().splitlines()
+            self.assertEqual(calls[-3:], [
+                '--host:unix:///tmp/docker demo.sock:version:unset:unset',
+                '--host:unix:///tmp/docker demo.sock:build:unset:unset',
+                '--host:unix:///tmp/docker demo.sock:run:unset:unset',
+            ])
 
 
 if __name__ == '__main__':

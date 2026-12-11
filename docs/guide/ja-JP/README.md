@@ -123,7 +123,7 @@ curl -fsS http://127.0.0.1:6011/health
 
 ### JVM / AOT のメモリ設定
 
-起動時のメモリ値は、サービス環境または非公開の `conf/clever.env` で設定できます。JVM パッケージは G1 を既定で使い、Seata に合わせた `-Xms2048m -Xmx2048m -Xss512k` を設定します。`CLEVER_JVM_GC` で `G1`、`Parallel`、`Serial`、`ZGC` を選び、`CLEVER_JVM_XMS`、`CLEVER_JVM_XMX`、`CLEVER_JVM_XSS` でヒープとスレッドスタックを変更できます。AOT パッケージは GraalVM Native Image の Serial GC を使い、最大ヒープ比率 75% とスレッドスタック 512k を既定値とします。`CLEVER_AOT_MAX_HEAP_PERCENT=60` で比率を変更でき、`CLEVER_AOT_XMX=2g` を指定すると固定上限が優先されます。`CLEVER_AOT_XMS` は初期ヒープ、`CLEVER_AOT_STACK_SIZE` はスレッドスタックの任意設定です。フォアグラウンドの `run` とバックグラウンドの `start` / `restart` に同じ設定が適用されます。
+起動時のメモリ値は、サービス環境または非公開の `conf/clever.env` で設定できます。JVM パッケージは G1 と 512k のスレッドスタックを既定で使います。初期ヒープと最大ヒープはどちらも JVM が利用できるメモリの 70% に設定され、JVM が検出したコンテナのメモリ上限も考慮されます。`CLEVER_JVM_GC` で `G1`、`Parallel`、`Serial`、`ZGC` を選び、`CLEVER_JVM_XMS`、`CLEVER_JVM_XMX`、`CLEVER_JVM_XSS` でヒープとスレッドスタックを変更できます。AOT パッケージは GraalVM Native Image の Serial GC を使い、最大ヒープ比率 75% とスレッドスタック 512k を既定値とします。`CLEVER_AOT_MAX_HEAP_PERCENT=60` で比率を変更でき、`CLEVER_AOT_XMX=2g` を指定すると固定上限が優先されます。`CLEVER_AOT_XMS` は初期ヒープ、`CLEVER_AOT_STACK_SIZE` はスレッドスタックの任意設定です。フォアグラウンドの `run` とバックグラウンドの `start` / `restart` に同じ設定が適用されます。
 
 ### 上流 OAuth 認証情報のキャッシュ
 
@@ -404,7 +404,11 @@ Chat で音声を出力するには、音声出力用の機能を選択して `m
 
 **モデルエイリアス → Chat policy** でローカルの Chat ガードレールを設定し、対象となるテキストリクエストの完全一致レスポンスキャッシュを有効にできます。 [Chat ポリシー](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
+運用担当者は MCP ゲートウェイ、仮想サーバー、パススルールート、対応する推論プロトコルにガードレールを関連付けられます。 [プロトコルとルートの設定](../../llm-registry.md#protocol-and-route-guardrail-bindings)
+
 ローカル入力ルールは全メッセージ（既定）または最新ターンのみを検査できます。各ルールはルールセットの設定を継承するか、個別に上書きできます。最新ターンを使うルールでは、回答済み履歴と system/developer 指示は検査・マスキングの対象外です。外部検査は引き続き全メッセージを対象とします。ルールごとの設定を使う前に、すべてのレプリカを更新してください。
+
+ルールには大文字・小文字を区別しないキーワードと実行量に上限のある正規表現を設定できます。運用者はデプロイ、モデル、チーム、呼び出し元の各スコープでポリシーを再利用し、Chat Completions に意味ベースの許可・拒否検査を設定できます。 [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)
 
 同じ画面で Presidio Analyzer を接続し、認可された Embeddings エイリアスでセマンティックキャッシュを有効にできます。 [外部検査](../../llm-registry.md#external-content-safety-with-presidio) · [セマンティックキャッシュ](../../llm-registry.md#semantic-chat-response-caching)
 

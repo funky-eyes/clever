@@ -123,7 +123,7 @@ curl -fsS http://127.0.0.1:6011/health
 
 ### JVM / AOT 메모리 설정
 
-서비스 환경 또는 비공개 `conf/clever.env`에서 시작 메모리 설정을 조정할 수 있습니다. JVM 패키지는 G1을 기본으로 사용하고 Seata 방식의 `-Xms2048m -Xmx2048m -Xss512k`를 설정합니다. `CLEVER_JVM_GC`로 `G1`, `Parallel`, `Serial`, `ZGC` 중 하나를 선택하고, `CLEVER_JVM_XMS`, `CLEVER_JVM_XMX`, `CLEVER_JVM_XSS`로 힙과 스레드 스택 크기를 설정합니다. AOT 패키지는 GraalVM Native Image Serial GC의 최대 힙 비율 75%와 스레드 스택 512k를 기본으로 사용합니다. 비율은 `CLEVER_AOT_MAX_HEAP_PERCENT=60`으로 조정하고, `CLEVER_AOT_XMX=2g`를 지정하면 고정 최대 힙이 우선됩니다. `CLEVER_AOT_XMS`는 초기 힙, `CLEVER_AOT_STACK_SIZE`는 스레드 스택을 선택적으로 설정합니다. 포그라운드 `run`과 백그라운드 `start` / `restart`는 같은 설정을 사용합니다.
+서비스 환경 또는 비공개 `conf/clever.env`에서 시작 메모리 설정을 조정할 수 있습니다. JVM 패키지는 기본적으로 G1과 512k 스레드 스택을 사용합니다. 초기 힙과 최대 힙은 모두 JVM이 사용할 수 있는 메모리의 70%로 설정되며, JVM이 감지한 컨테이너 메모리 한도를 반영합니다. `CLEVER_JVM_GC`로 `G1`, `Parallel`, `Serial`, `ZGC` 중 하나를 선택하고, `CLEVER_JVM_XMS`, `CLEVER_JVM_XMX`, `CLEVER_JVM_XSS`로 힙과 스레드 스택 크기를 설정합니다. AOT 패키지는 GraalVM Native Image Serial GC의 최대 힙 비율 75%와 스레드 스택 512k를 기본으로 사용합니다. 비율은 `CLEVER_AOT_MAX_HEAP_PERCENT=60`으로 조정하고, `CLEVER_AOT_XMX=2g`를 지정하면 고정 최대 힙이 우선됩니다. `CLEVER_AOT_XMS`는 초기 힙, `CLEVER_AOT_STACK_SIZE`는 스레드 스택을 선택적으로 설정합니다. 포그라운드 `run`과 백그라운드 `start` / `restart`는 같은 설정을 사용합니다.
 
 ### 업스트림 OAuth 자격 증명 캐시
 
@@ -404,7 +404,11 @@ Chat 오디오 출력 기능을 선택하고 `modalities=["text","audio"]`를 �
 
 **모델 별칭 → Chat policy**에서 로컬 Chat 가드레일을 설정하고 지원되는 텍스트 요청에 완전 일치 응답 캐시를 활성화할 수 있습니다. [Chat 정책](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
+운영자는 MCP 게이트웨이, 가상 서버, 패스스루 경로와 지원되는 추론 프로토콜에 가드레일을 연결할 수 있습니다. [프로토콜 및 경로 설정](../../llm-registry.md#protocol-and-route-guardrail-bindings)
+
 로컬 입력 규칙은 전체 메시지(기본값) 또는 최신 턴만 검사할 수 있습니다. 각 규칙은 규칙 집합의 설정을 상속하거나 개별적으로 변경할 수 있습니다. 최신 턴을 사용하는 규칙은 이미 답변한 기록과 system/developer 지시를 검사하거나 마스킹하지 않습니다. 외부 검사는 계속 전체 메시지를 검사합니다. 규칙별 설정을 사용하기 전에 모든 서비스 복제본을 업그레이드하세요.
+
+규칙은 대소문자를 무시하는 키워드와 실행량이 제한된 정규식을 지원합니다. 운영자는 배포, 모델, 팀, 호출자 범위에서 정책을 재사용하고 Chat Completions에 의미 기반 허용 및 차단 검사를 설정할 수 있습니다. [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)
 
 같은 편집기에서 Presidio Analyzer를 연결하고 권한이 있는 Embeddings 별칭으로 시맨틱 캐시를 활성화할 수 있습니다. [외부 검사](../../llm-registry.md#external-content-safety-with-presidio) · [시맨틱 캐시](../../llm-registry.md#semantic-chat-response-caching)
 
