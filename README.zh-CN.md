@@ -50,6 +50,8 @@
 
 ## 快速开始
 
+> **Docker 本机体验：**[构建并运行临时演示](examples/docker-quickstart/README.md)，体验登录和 MCP 调用。首次运行会下载 JVM 正式包并在本机构建镜像。
+
 准备受支持的 POSIX 主机和 Java 25 运行环境。0.3.42 JVM 正式版使用 GraalVM JDK 25.4 系列构建和验证。下方本机示例使用 OpenSSL 生成初始登录凭据。
 
 ### 1. 下载、校验并解压 JVM 安装包
