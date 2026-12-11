@@ -466,6 +466,10 @@ clever.snapshot.outage.max.age.ms=3600000
 # Maximum streamed MP4 bytes (1 through 268435456). Default: 33554432. Environment: CLEVER_LLM_VIDEO_MAX_DOWNLOAD_BYTES.
 # clever.llm.video.max.download.bytes=
 
+# Optional startup JSON catalog of reusable Chat Completions guardrails and bindings.
+# Leave unset to disable. See docs/llm-registry.md. Environment: CLEVER_LLM_CHAT_GUARDRAIL_BINDINGS.
+# clever.llm.chat.guardrail.bindings=
+
 # Enable background health probes for opted-in Chat aliases. Default: false. Environment: CLEVER_LLM_BACKGROUND_HEALTH_ENABLED.
 # clever.llm.background.health.enabled=
 
