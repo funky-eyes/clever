@@ -143,12 +143,12 @@ curl -fsS http://127.0.0.1:6011/health
 
 ## 런타임 설정
 
-배포 패키지의 JVM 런처는 `run`, `start`, `restart`에 다음 설정을 적용합니다.
+이 소스에서 빌드한 배포 패키지의 JVM 런처는 `run`, `start`, `restart`에 다음 설정을 적용합니다. 힙 비율은 JVM이 감지한 컨테이너 메모리 한도를 반영합니다.
 
 | 환경 변수 | 기본값 | 용도 |
 | --- | --- | --- |
-| `CLEVER_JVM_XMS` | `2048m` | 초기 힙 크기(`-Xms`) |
-| `CLEVER_JVM_XMX` | `2048m` | 최대 힙 크기(`-Xmx`) |
+| `CLEVER_JVM_XMS` | JVM이 사용할 수 있는 메모리의 70% | 초기 힙 크기(`-Xms`) |
+| `CLEVER_JVM_XMX` | JVM이 사용할 수 있는 메모리의 70% | 최대 힙 크기(`-Xmx`) |
 | `CLEVER_JVM_XSS` | `512k` | 스레드 스택 크기(`-Xss`) |
 | `CLEVER_JVM_GC` | `G1` | GC 선택. `G1`, `Parallel`, `Serial`, `ZGC` 지원 |
 

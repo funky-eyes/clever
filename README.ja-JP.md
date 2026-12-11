@@ -143,12 +143,12 @@ curl -fsS http://127.0.0.1:6011/health
 
 ## ランタイム設定
 
-配布版の JVM ランチャーでは、次の設定を `run`、`start`、`restart` に適用します。
+このソースからビルドした配布版の JVM ランチャーでは、次の設定を `run`、`start`、`restart` に適用します。ヒープの割合は、JVM が検出したコンテナのメモリ上限を考慮します。
 
 | 環境変数 | 既定値 | 用途 |
 | --- | --- | --- |
-| `CLEVER_JVM_XMS` | `2048m` | 初期ヒープサイズ（`-Xms`） |
-| `CLEVER_JVM_XMX` | `2048m` | 最大ヒープサイズ（`-Xmx`） |
+| `CLEVER_JVM_XMS` | JVM が利用できるメモリの 70% | 初期ヒープサイズ（`-Xms`） |
+| `CLEVER_JVM_XMX` | JVM が利用できるメモリの 70% | 最大ヒープサイズ（`-Xmx`） |
 | `CLEVER_JVM_XSS` | `512k` | スレッドスタックサイズ（`-Xss`） |
 | `CLEVER_JVM_GC` | `G1` | GC を選択。指定できる値は `G1`、`Parallel`、`Serial`、`ZGC` |
 

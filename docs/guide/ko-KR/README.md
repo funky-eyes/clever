@@ -123,7 +123,7 @@ curl -fsS http://127.0.0.1:6011/health
 
 ### JVM / AOT 메모리 설정
 
-서비스 환경 또는 비공개 `conf/clever.env`에서 시작 메모리 설정을 조정할 수 있습니다. JVM 패키지는 G1을 기본으로 사용하고 Seata 방식의 `-Xms2048m -Xmx2048m -Xss512k`를 설정합니다. `CLEVER_JVM_GC`로 `G1`, `Parallel`, `Serial`, `ZGC` 중 하나를 선택하고, `CLEVER_JVM_XMS`, `CLEVER_JVM_XMX`, `CLEVER_JVM_XSS`로 힙과 스레드 스택 크기를 설정합니다. AOT 패키지는 GraalVM Native Image Serial GC의 최대 힙 비율 75%와 스레드 스택 512k를 기본으로 사용합니다. 비율은 `CLEVER_AOT_MAX_HEAP_PERCENT=60`으로 조정하고, `CLEVER_AOT_XMX=2g`를 지정하면 고정 최대 힙이 우선됩니다. `CLEVER_AOT_XMS`는 초기 힙, `CLEVER_AOT_STACK_SIZE`는 스레드 스택을 선택적으로 설정합니다. 포그라운드 `run`과 백그라운드 `start` / `restart`는 같은 설정을 사용합니다.
+서비스 환경 또는 비공개 `conf/clever.env`에서 시작 메모리 설정을 조정할 수 있습니다. JVM 패키지는 기본적으로 G1과 512k 스레드 스택을 사용합니다. 초기 힙과 최대 힙은 모두 JVM이 사용할 수 있는 메모리의 70%로 설정되며, JVM이 감지한 컨테이너 메모리 한도를 반영합니다. `CLEVER_JVM_GC`로 `G1`, `Parallel`, `Serial`, `ZGC` 중 하나를 선택하고, `CLEVER_JVM_XMS`, `CLEVER_JVM_XMX`, `CLEVER_JVM_XSS`로 힙과 스레드 스택 크기를 설정합니다. AOT 패키지는 GraalVM Native Image Serial GC의 최대 힙 비율 75%와 스레드 스택 512k를 기본으로 사용합니다. 비율은 `CLEVER_AOT_MAX_HEAP_PERCENT=60`으로 조정하고, `CLEVER_AOT_XMX=2g`를 지정하면 고정 최대 힙이 우선됩니다. `CLEVER_AOT_XMS`는 초기 힙, `CLEVER_AOT_STACK_SIZE`는 스레드 스택을 선택적으로 설정합니다. 포그라운드 `run`과 백그라운드 `start` / `restart`는 같은 설정을 사용합니다.
 
 ### 업스트림 OAuth 자격 증명 캐시
 

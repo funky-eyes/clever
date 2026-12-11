@@ -138,12 +138,12 @@ Set the authentication, signing and bootstrap values as in the local example. Gi
 
 ## Runtime settings
 
-Set launcher options in a private `conf/clever.env` file with mode `600`, or in the service environment. Assignments in `conf/clever.env` take precedence over inherited environment variables. Application environment variables take precedence over `clever.properties`. The JVM launcher uses these defaults when its sizing or collector variables are unset or empty.
+Set launcher options in a private `conf/clever.env` file with mode `600`, or in the service environment. Assignments in `conf/clever.env` take precedence over inherited environment variables. Application environment variables take precedence over `clever.properties`. The JVM launcher built from this source uses these defaults when its sizing or collector variables are unset or empty. Heap percentages account for container memory limits detected by the JVM.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `CLEVER_JVM_XMS` | `2048m` | Initial Java heap (`-Xms`) |
-| `CLEVER_JVM_XMX` | `2048m` | Maximum Java heap (`-Xmx`) |
+| `CLEVER_JVM_XMS` | 70% of JVM-available memory | Initial Java heap (`-Xms`) |
+| `CLEVER_JVM_XMX` | 70% of JVM-available memory | Maximum Java heap (`-Xmx`) |
 | `CLEVER_JVM_XSS` | `512k` | Java thread stack size (`-Xss`) |
 | `CLEVER_JVM_GC` | `G1` | Choose `G1`, `Parallel`, `Serial` or `ZGC` |
 | `CLEVER_HOST`, `CLEVER_PORT` | `127.0.0.1`, `6011` | Inbound bind address and TCP port |
