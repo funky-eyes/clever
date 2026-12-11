@@ -58,11 +58,11 @@ type Ensemble = { panel_provider_ids: string[]; judge_provider_id: string; min_s
 const guardrailMatchers = { literal: 'llmGuardrailLiteral', regex: 'llmGuardrailRegex' } as const;
 type GuardrailRuleOptions = { direction: keyof typeof directions; action: keyof typeof actions; input_messages?: keyof typeof inputWindows };
 type GuardrailRule = GuardrailRuleOptions & (
-  { literal: string; case_sensitive?: boolean; regex?: undefined }
-  | { regex: string; literal?: undefined; case_sensitive?: undefined }
+  { literal: string; case_sensitive?: boolean; join_messages?: boolean; regex?: undefined }
+  | { regex: string; literal?: undefined; case_sensitive?: undefined; join_messages?: undefined }
 );
 type GuardrailRuleField = GuardrailRuleOptions & {
-  matcher: keyof typeof guardrailMatchers; pattern: string; case_sensitive?: boolean;
+  matcher: keyof typeof guardrailMatchers; pattern: string; case_sensitive?: boolean; join_messages?: boolean;
 };
 type Policy = {
   version: number;
@@ -129,7 +129,10 @@ function policyView(raw: unknown, invalid: string): Policy {
         && Object.hasOwn(actions, rule.action)
         && (rule.regex === undefined
           ? validGuardrailPattern(rule.literal) && (rule.case_sensitive === undefined || typeof rule.case_sensitive === 'boolean')
-          : validGuardrailPattern(rule.regex) && rule.literal === undefined && rule.case_sensitive === undefined)))))
+            && (rule.join_messages === undefined || typeof rule.join_messages === 'boolean')
+            && !(rule.direction === 'output' && rule.join_messages)
+          : validGuardrailPattern(rule.regex) && rule.literal === undefined && rule.case_sensitive === undefined
+            && rule.join_messages === undefined)))))
     throw new Error(invalid);
   const external = value.external_guardrails;
   if (external != null && (typeof external.endpoint !== 'string' || external.endpoint.length > 2048
@@ -326,9 +329,10 @@ export function LlmChatPolicy({
     const controller = active.current;
     if (version === undefined || !controller || controller.signal.aborted || saving.current
       || (!headroomOnly && values.routingMode !== 'standard' && fallbackIds === undefined)) return;
-    const rules = (values.rules ?? []).map(({ matcher, pattern, case_sensitive, ...rule }) => matcher === 'regex'
+    const rules = (values.rules ?? []).map(({ matcher, pattern, case_sensitive, join_messages, ...rule }) => matcher === 'regex'
       ? { ...rule, regex: pattern }
-      : { ...rule, literal: pattern, ...(case_sensitive === false ? { case_sensitive: false } : {}) });
+      : { ...rule, literal: pattern, ...(case_sensitive === false ? { case_sensitive: false } : {}),
+        ...(join_messages && rule.direction !== 'output' ? { join_messages: true } : {}) });
     if (values.guardrails_enabled && rules.length === 0) {
       setError(t('llmGuardrailRequireRule'));
       return;
@@ -437,9 +441,11 @@ export function LlmChatPolicy({
               <Form.Item name={[name, 'matcher']} label={t('llmGuardrailMatcher')} rules={[{ required: true }]}>
                 <Select options={options(guardrailMatchers)} />
               </Form.Item>
-              <Form.Item noStyle shouldUpdate={(previous, current) => previous.rules?.[name]?.matcher !== current.rules?.[name]?.matcher}>
+              <Form.Item noStyle shouldUpdate={(previous, current) => previous.rules?.[name]?.matcher !== current.rules?.[name]?.matcher
+                || previous.rules?.[name]?.direction !== current.rules?.[name]?.direction}>
                 {({ getFieldValue }) => {
                   const regex = getFieldValue(['rules', name, 'matcher']) === 'regex';
+                  const input = getFieldValue(['rules', name, 'direction']) !== 'output';
                   return <>
                     <Form.Item name={[name, 'pattern']} label={t(regex ? 'llmGuardrailRegex' : 'llmGuardrailLiteral')}
                       extra={regex ? t('llmGuardrailRegexHelp') : undefined}
@@ -447,6 +453,10 @@ export function LlmChatPolicy({
                       <Input.TextArea rows={2} maxLength={MAX_LITERAL_LENGTH} />
                     </Form.Item>
                     {!regex && <Form.Item name={[name, 'case_sensitive']} label={t('llmGuardrailCaseSensitive')} valuePropName="checked">
+                      <Switch />
+                    </Form.Item>}
+                    {!regex && input && <Form.Item name={[name, 'join_messages']} label={t('llmGuardrailJoinMessages')}
+                      extra={t('llmGuardrailJoinMessagesHelp')} valuePropName="checked">
                       <Switch />
                     </Form.Item>}
                   </>;

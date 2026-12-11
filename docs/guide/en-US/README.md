@@ -404,6 +404,8 @@ Under **Spend & budgets**, set warning or blocking budgets for a team caller or 
 
 Open **Model aliases → Chat policy** to configure local Chat guardrails and opt into exact response caching for supported text requests. [Chat policy](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
+Operators can attach guardrails to MCP Gateways, Virtual Servers, passthrough routes and other supported inference protocols. [Protocol and route bindings](../../llm-registry.md#protocol-and-route-guardrail-bindings)
+
 Local input rules can inspect all messages (default) or only the latest turn. Each rule can inherit that choice or override it individually. For a rule using latest turn, earlier answered history and system/developer instructions are not inspected or redacted; external inspection still checks all messages. Upgrade every serving replica before using per-rule overrides.
 
 Rules support case-insensitive keywords and bounded regular expressions. Operators can reuse policies across deployment, model, team and caller scopes and configure semantic allow/deny screening for Chat Completions. [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)

@@ -404,6 +404,8 @@ Chat 오디오 출력 기능을 선택하고 `modalities=["text","audio"]`를 �
 
 **모델 별칭 → Chat policy**에서 로컬 Chat 가드레일을 설정하고 지원되는 텍스트 요청에 완전 일치 응답 캐시를 활성화할 수 있습니다. [Chat 정책](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
+운영자는 MCP 게이트웨이, 가상 서버, 패스스루 경로와 지원되는 추론 프로토콜에 가드레일을 연결할 수 있습니다. [프로토콜 및 경로 설정](../../llm-registry.md#protocol-and-route-guardrail-bindings)
+
 로컬 입력 규칙은 전체 메시지(기본값) 또는 최신 턴만 검사할 수 있습니다. 각 규칙은 규칙 집합의 설정을 상속하거나 개별적으로 변경할 수 있습니다. 최신 턴을 사용하는 규칙은 이미 답변한 기록과 system/developer 지시를 검사하거나 마스킹하지 않습니다. 외부 검사는 계속 전체 메시지를 검사합니다. 규칙별 설정을 사용하기 전에 모든 서비스 복제본을 업그레이드하세요.
 
 규칙은 대소문자를 무시하는 키워드와 실행량이 제한된 정규식을 지원합니다. 운영자는 배포, 모델, 팀, 호출자 범위에서 정책을 재사용하고 Chat Completions에 의미 기반 허용 및 차단 검사를 설정할 수 있습니다. [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)

@@ -3,6 +3,8 @@ package icu.funkye.clever.mcp;
 import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.llm.LlmGuardrailBindings;
+import icu.funkye.clever.llm.LlmProtocolGuardrails;
 import icu.funkye.clever.mcpapps.McpAppsMetadataNormalizer;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
 import icu.funkye.clever.plugins.PluginExecutionException;
@@ -51,6 +53,7 @@ public final class DirectProxyMcpDispatcher {
     private final DirectProxyMrtrCoordinator mrtr;
     private final McpSnapshotAccess snapshotAccess;
     private final PluginPipeline plugins;
+    private final LlmGuardrailBindings contentBindings;
 
     public DirectProxyMcpDispatcher(
             RegistryStore registry, McpUpstreamClient upstream, McpAppsPolicy mcpApps, boolean enabled) {
@@ -96,7 +99,30 @@ public final class DirectProxyMcpDispatcher {
             DirectProxyMrtrCoordinator mrtr,
             McpSnapshotAccess snapshotAccess,
             PluginPipeline plugins) {
+        this(
+                registry,
+                upstream,
+                mcpApps,
+                enabled,
+                tasks,
+                mrtr,
+                snapshotAccess,
+                plugins,
+                LlmGuardrailBindings.fromSystem());
+    }
+
+    DirectProxyMcpDispatcher(
+            RegistryStore registry,
+            McpUpstreamClient upstream,
+            McpAppsPolicy mcpApps,
+            boolean enabled,
+            TaskProxyService tasks,
+            DirectProxyMrtrCoordinator mrtr,
+            McpSnapshotAccess snapshotAccess,
+            PluginPipeline plugins,
+            LlmGuardrailBindings contentBindings) {
         this.registry = registry;
+        this.contentBindings = Objects.requireNonNull(contentBindings);
         this.upstream = upstream;
         this.mcpApps = Objects.requireNonNull(mcpApps, "mcpApps");
         this.enabled = enabled;
@@ -175,6 +201,13 @@ public final class DirectProxyMcpDispatcher {
             throw new McpServiceException(-32601, "Direct-proxy tools/call is not enabled in this release");
         }
         Target target = resolve(request, "tools.execute", scoped, view);
+        var contentGuard = LlmProtocolGuardrails.mcp(
+                contentBindings, target.metadata().id(), null, target.metadata().teamId(), request.principal());
+        JsonNode arguments = rawArguments == null ? JSON.createObjectNode() : rawArguments;
+        // A Direct Proxy normally reads the live catalog first. Screen the caller's text
+        // before that network operation, and recheck the plugin's exact effective arguments below.
+        contentGuard.mcpInput(arguments);
+        if (interactiveRetry) contentGuard.mcpInput(params.path("inputResponses"));
         ArrayNode definitions = fetchTools(target, request, "tools.execute");
         ObjectNode definition = null;
         for (JsonNode entry : definitions) {
@@ -184,7 +217,6 @@ public final class DirectProxyMcpDispatcher {
             }
         }
         if (definition == null) throw new McpServiceException(-32601, "Unknown Tool");
-        JsonNode arguments = rawArguments == null ? JSON.createObjectNode() : rawArguments;
         McpHeaderCodec.validateToolCall(definition, arguments, request);
         ObjectNode forwarded = ((ObjectNode) params).deepCopy();
         forwarded.put("name", name);
@@ -208,6 +240,7 @@ public final class DirectProxyMcpDispatcher {
             throw RegistryMcpGatewayService.pluginFailure(failure);
         }
         RegistryMcpGatewayService.validateGeneratedToolArguments(definition, arguments, "Direct-proxy");
+        if (!arguments.equals(forwarded.path("arguments"))) contentGuard.mcpInput(arguments);
         GatewayRequest trustedHeaders = McpHeaderCodec.prepareModelToolCall(definition, arguments, request);
 
         check(target, trustedHeaders, "tools.execute");
@@ -284,6 +317,7 @@ public final class DirectProxyMcpDispatcher {
                             policy);
                     McpResultSemantics.validateResultMeta(finalResult);
                     McpResultSemantics.validateMethodResultShape("tools/call", finalResult);
+                    contentGuard.mcpOutput(finalResult);
                     check(target, trustedHeaders, "tools.execute");
                     return finalResult;
                 } catch (Exception | Error failed) {
@@ -311,6 +345,7 @@ public final class DirectProxyMcpDispatcher {
         // cannot be undone, but the result must not cross Clever's boundary.
         check(target, trustedHeaders, "tools.execute");
         if (McpResultSemantics.isInputRequired(result) && mrtr != null) {
+            contentGuard.mcpOutput(result);
             ObjectNode publicResult = mrtr.bindInputRequired(
                     result,
                     params,
@@ -343,6 +378,7 @@ public final class DirectProxyMcpDispatcher {
             }
             McpResultSemantics.validateResultMeta(finalResult);
             McpResultSemantics.validateMethodResultShape("tools/call", finalResult);
+            contentGuard.mcpOutput(finalResult);
             check(target, trustedHeaders, "tools.execute");
             return finalResult;
         } catch (PluginExecutionException failure) {
