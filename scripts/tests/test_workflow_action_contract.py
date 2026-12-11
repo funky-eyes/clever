@@ -129,7 +129,20 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
 
     def test_all_action_uses_are_pinned_to_reviewed_full_commit(self):
         paths = self.workflows()
-        self.assertEqual(7, len(paths), "review new/removed workflows before extending action policy")
+        self.assertEqual(
+            {
+                "docker-quickstart.yml",
+                "graalvm-jvm.yml",
+                "jvm-release-candidate.yml",
+                "native-image.yml",
+                "release-candidate.yml",
+                "spotless-check.yml",
+                "storage-matrix.yml",
+                "validate-resource-policy-041.yml",
+            },
+            {path.name for path in paths},
+            "review new/removed workflows before extending action policy",
+        )
         for path in paths:
             content = path.read_text()
             uses = list(USE.findall(content))
