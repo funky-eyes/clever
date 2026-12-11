@@ -1,5 +1,8 @@
 package icu.funkye.clever.llm;
 
+import icu.funkye.clever.audit.SecurityAuditService;
+import icu.funkye.clever.audit.SecurityAuditService.Operation;
+import icu.funkye.clever.audit.SecurityAuditService.Outcome;
 import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.AuthenticationStoreUnavailableException;
 import icu.funkye.clever.observability.TelemetryTracer;
@@ -45,6 +48,7 @@ public final class OpenAiApi {
     private final int maxUploadBytes;
     private final LlmResponsesAffinity affinity;
     private final TelemetryTracer telemetry;
+    private final SecurityAuditService securityAudit;
 
     private enum AnthropicAction {
         GENERATE,
@@ -124,6 +128,31 @@ public final class OpenAiApi {
             LlmChatGuardrails guardrails,
             LlmJdbcChatCache sharedCache,
             ApacheRemoteMediaClient remoteMedia) {
+        this(
+                callers,
+                adapter,
+                maxRequestBytes,
+                maxUploadBytes,
+                secretCipher,
+                telemetry,
+                guardrails,
+                sharedCache,
+                remoteMedia,
+                SecurityAuditService.disabled());
+    }
+
+    public OpenAiApi(
+            LlmCallerAccess callers,
+            OpenAiChatAdapter adapter,
+            int maxRequestBytes,
+            int maxUploadBytes,
+            SecretCipher secretCipher,
+            TelemetryTracer telemetry,
+            LlmChatGuardrails guardrails,
+            LlmJdbcChatCache sharedCache,
+            ApacheRemoteMediaClient remoteMedia,
+            SecurityAuditService securityAudit) {
+        this.securityAudit = java.util.Objects.requireNonNull(securityAudit);
         this.chatCache = new LlmExactChatCache(sharedCache);
         this.remoteMedia = remoteMedia;
         this.sharedCache = sharedCache;
@@ -161,7 +190,7 @@ public final class OpenAiApi {
             LlmJobStore jobStore,
             UpstreamTargetPolicy targets,
             LlmJobStore videoStore) {
-        var nativeOperation = adapter.passthrough(callers, maxUploadBytes, telemetry);
+        var nativeOperation = adapter.passthrough(callers, maxUploadBytes, telemetry, guardrails);
         var passthrough = correlated(
                 guarded(request -> nativeOperation.invoke(request, new LlmUsageStore.Key(REQUEST_ID.get(), 1))));
         router.get("/v1/passthrough/{alias}", passthrough);
@@ -207,7 +236,7 @@ public final class OpenAiApi {
             router.get("/v1/files/{id}/content", correlated(guarded(files::content)));
             router.delete("/v1/files/{id}", correlated(guarded(files::delete)));
         }
-        router.get("/v1/models", guarded(this::models));
+        router.get("/v1/models", correlated(guarded(this::models)));
         var generateContent = guarded(request -> {
             var parsed = GeminiGenerateContent.parse(request, maxRequestBytes);
             return invoke(parsed.caller(), LlmRegistry.Capability.GEMINI_GENERATE, null, false, parsed, null);
@@ -215,7 +244,8 @@ public final class OpenAiApi {
         var gemini = correlated(request -> GeminiGenerateContent.failureResponse(generateContent.handle(request)));
         router.post("/v1beta/models/{action}", gemini);
         router.post("/v1/models/{action}", gemini);
-        if (adapter.usageStore() != null) router.get("/v1/request-explanations", guarded(this::ownExplanation));
+        if (adapter.usageStore() != null)
+            router.get("/v1/request-explanations", correlated(guarded(this::ownExplanation)));
         router.post("/v1/chat/completions", correlated(guarded(this::chat)));
         router.post("/v1/completions", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.COMPLETIONS))));
         router.post("/v1/embeddings", correlated(guarded(r -> invoke(r, LlmRegistry.Capability.EMBEDDINGS))));
@@ -264,7 +294,7 @@ public final class OpenAiApi {
         };
     }
 
-    private static GatewayHandler anthropicRoute(GatewayHandler handler) {
+    private GatewayHandler anthropicRoute(GatewayHandler handler) {
         var guarded = guarded(handler);
         return request -> {
             var response = guarded.handle(request);
@@ -503,6 +533,16 @@ public final class OpenAiApi {
                 || responses != null && !stateful && !responses.media().any();
         var generationPolicy =
                 headroomSurface ? callers.chatPolicy(caller, generationRoute) : LlmRegistry.ChatPolicy.DISABLED;
+        var surface = protocolSurface(anthropic, gemini, responses, completions, rerank);
+        var protocolGuard = surface == null
+                ? null
+                : new LlmProtocolGuardrails(
+                        guardrails,
+                        guardrails.modelScope(surface, caller, generationRoute, semanticProbe),
+                        surface,
+                        deadline,
+                        request.requestAborted(),
+                        () -> callers.recheck(caller, generationRoute));
         var geminiBridge = gemini == null ? null : geminiBridge(gemini, routes, generationPolicy);
         if (gemini != null) {
             boolean nativeAvailable = !GoogleGemini.requiresChatPolicy(generationPolicy);
@@ -536,6 +576,7 @@ public final class OpenAiApi {
         boolean chat = plainChat || geminiBridge != null;
         var chatRoute = chat ? routes.getFirst() : null;
         var chatPolicy = chat ? generationPolicy : LlmRegistry.ChatPolicy.DISABLED;
+        var guardScope = plainChat ? guardrails.scope(caller, chatRoute, semanticProbe) : LlmChatGuardrails.Scope.EMPTY;
         boolean audioInput = plainChat && OpenAiChatContent.hasAudio(body.path("messages"));
         boolean audioOutput = plainChat && body.has("audio");
         if (audioOutput) {
@@ -574,7 +615,9 @@ public final class OpenAiApi {
                                     && BedrockLlm.supportsAnthropic(nativeInput, route.providerModel()))
                             || (translated != null && LlmRegistry.openAiChatWire(route.adapter())),
                     "protocol_incompatible");
-        if (plainChat && OpenAiChatLogprobs.requested(body) && OpenAiChatLogprobs.incompatible(chatPolicy)) {
+        if (plainChat
+                && OpenAiChatLogprobs.requested(body)
+                && (OpenAiChatLogprobs.incompatible(chatPolicy) || guardScope.enforcesOutput())) {
             caller.current();
             throw Failure.invalid("logprobs", "The model's Chat policy does not support token log probabilities.");
         }
@@ -610,9 +653,10 @@ public final class OpenAiApi {
             }
         }
         if (chatPolicy.ensemble() != null) LlmChatEnsemble.validateRequest(body);
-        if (chatPolicy.guardrails() != null || chatPolicy.externalGuardrails() != null)
+        if (chatPolicy.guardrails() != null || chatPolicy.externalGuardrails() != null || guardScope.active())
             callers.recheck(caller, chatRoute);
         var abort = request.requestAborted();
+        if (protocolGuard != null) protocolGuard.input(gemini == null ? initial : gemini.nativeBody());
         LlmExternalChatInspector.BeforeDispatch guardRevision = () -> recheckChatPolicy(caller, chatRoute, chatPolicy);
         var rerankPolicy =
                 rerank == null ? LlmRegistry.ChatPolicy.DISABLED : callers.chatPolicy(caller, generationRoute);
@@ -636,7 +680,8 @@ public final class OpenAiApi {
                 body,
                 deadline,
                 abort,
-                guardRevision);
+                guardRevision,
+                guardScope);
         var cacheBackend = chatCache.resolve(chatPolicy.cacheBackend());
         var cacheKey = chatPolicy.cacheTtlSeconds() > 0
                         && (cacheBackend == LlmRegistry.CacheBackend.MEMORY || sharedCache != null)
@@ -645,6 +690,9 @@ public final class OpenAiApi {
                         && chatPolicy.ensemble() == null
                         && chatPolicy.headroom() == null
                         && !inputMatched
+                        // A native response is inspected after projection. Only cache Chat replies
+                        // when no independently bound protocol must inspect that projection.
+                        && (protocolGuard == null || !protocolGuard.active())
                         && request.headerValues(LlmTargetSelection.SESSION_HEADER)
                                 .isEmpty()
                 ? LlmExactChatCache.key(body, caller.cacheIdentity(), routes, chatPolicy.version())
@@ -685,7 +733,8 @@ public final class OpenAiApi {
                                     payload,
                                     attemptDeadline,
                                     attemptAbort,
-                                    guardRevision);
+                                    guardRevision,
+                                    guardScope);
                         }
                         return dispatchEnsemble(
                                 caller,
@@ -696,9 +745,14 @@ public final class OpenAiApi {
                                 attemptDeadline,
                                 attemptAbort);
                     },
-                    (panelResponse, panelDeadline, panelAbort) ->
-                            inspectEnsembleOutput(chatPolicy, panelResponse, panelDeadline, panelAbort, guardRevision));
-            return projectGemini(gemini, inspectEnsembleOutput(chatPolicy, response, deadline, abort, guardRevision));
+                    (panelResponse, panelDeadline, panelAbort) -> inspectEnsembleOutput(
+                            chatPolicy, panelResponse, panelDeadline, panelAbort, guardRevision, guardScope));
+            return protocolOutput(
+                    protocolGuard,
+                    anthropic,
+                    projectGemini(
+                            gemini,
+                            inspectEnsembleOutput(chatPolicy, response, deadline, abort, guardRevision, guardScope)));
         }
         var routingDecision = chatPolicy.semanticRouting() == null
                 ? null
@@ -734,8 +788,9 @@ public final class OpenAiApi {
                     "hit",
                     deadline,
                     abort,
-                    guardRevision);
-            if (hit != null) return projectGemini(gemini, hit);
+                    guardRevision,
+                    guardScope);
+            if (hit != null) return protocolOutput(protocolGuard, anthropic, projectGemini(gemini, hit));
         }
         var sharedSemantic = cacheBackend == LlmRegistry.CacheBackend.SHARED ? sharedCache : null;
         var semanticAttempt = (cacheBackend == LlmRegistry.CacheBackend.MEMORY || sharedSemantic != null)
@@ -780,7 +835,8 @@ public final class OpenAiApi {
                             "semantic-hit",
                             deadline,
                             abort,
-                            guardRevision);
+                            guardRevision,
+                            guardScope);
                     if (hit != null
                             && semanticProbe.current(caller, cacheRoutes, chatPolicy, body, semanticAttempt, abort)) {
                         if (cacheControl.write()) {
@@ -788,7 +844,7 @@ public final class OpenAiApi {
                             else if (!abort.isAborted() && deadline - System.nanoTime() > 0)
                                 chatCache.promoteShared(sharedMatch, cacheKey, shared);
                         }
-                        return projectGemini(gemini, hit);
+                        return protocolOutput(protocolGuard, anthropic, projectGemini(gemini, hit));
                     }
                 }
             }
@@ -905,6 +961,7 @@ public final class OpenAiApi {
                     ? LlmHeadroomTranscript.Wire.MESSAGES
                     : responses != null ? LlmHeadroomTranscript.Wire.RESPONSES : LlmHeadroomTranscript.Wire.CHAT;
             var headroomPolicy = !headroomSurface
+                            || protocolGuard != null && protocolGuard.active()
                             || audioInput
                             || audioOutput
                             || responses != null
@@ -946,7 +1003,7 @@ public final class OpenAiApi {
                     abort,
                     headroomRevision);
             if (prepared.body() != body)
-                inspectHeadroomInput(chatPolicy, prepared.body(), deadline, abort, guardRevision);
+                inspectHeadroomInput(chatPolicy, prepared.body(), deadline, abort, guardRevision, guardScope);
             var remaining = adapter.remaining(deadline);
             LlmHealthAttempt health = null;
             if (route.health() != null) {
@@ -1331,15 +1388,16 @@ public final class OpenAiApi {
                     var requestDispatch = send.bind(payload, dispatchKey);
                     return LlmRateLimitHeaders.capture(
                             plainChat && caller.localTokenOwner() != null,
-                            () -> budget.call(() -> LlmUsageAttempt.withRoute(
-                                    observation,
-                                    telemetry,
-                                    route.adapter(),
-                                    account == null ? null : account.id(),
-                                    () -> healthAttempt == null
-                                            ? callers.dispatchAccount(caller, route, account, requestDispatch)
-                                            : healthAttempt.execute(() -> callers.dispatchAccount(
-                                                    caller, route, account, requestDispatch)))));
+                            () -> budget.call(() -> route.instructionPolicy()
+                                    .call(() -> LlmUsageAttempt.withRoute(
+                                            observation,
+                                            telemetry,
+                                            route.adapter(),
+                                            account == null ? null : account.id(),
+                                            () -> healthAttempt == null
+                                                    ? callers.dispatchAccount(caller, route, account, requestDispatch)
+                                                    : healthAttempt.execute(() -> callers.dispatchAccount(
+                                                            caller, route, account, requestDispatch))))));
                 } catch (IOException | Failure failure) {
                     trace.attemptFailure(dispatchKey.attempt(), failure);
                     if (account != null && failure instanceof Failure throttle && throttle.upstreamStatus == 429) {
@@ -1437,15 +1495,18 @@ public final class OpenAiApi {
                         headroomPolicy,
                         headroomRevision,
                         guardRevision,
+                        guardScope,
                         dispatch,
                         deadline,
                         abort);
             }
             trace.skipRemaining(routes, index + 1, "fallback_not_required");
-            if (!chat || gemini != null && GoogleGemini.ADAPTER.equals(route.adapter())) return response;
             try {
+                if (!chat || gemini != null && GoogleGemini.ADAPTER.equals(route.adapter()))
+                    return protocolOutput(protocolGuard, anthropic, response);
                 requireCurrentChatPolicy(caller, route, chatPolicy);
-                if (prepared.turn() != null) return projectGemini(gemini, response);
+                if (prepared.turn() != null)
+                    return protocolOutput(protocolGuard, anthropic, projectGemini(gemini, response));
                 var inspected = guardrails.inspectOutput(
                         chatPolicy.guardrails(),
                         chatPolicy.externalGuardrails(),
@@ -1454,8 +1515,10 @@ public final class OpenAiApi {
                         "response_format".equals(openAiParameter),
                         deadline,
                         abort,
-                        guardRevision);
-                if (!response.streaming() && chatPolicy.externalGuardrails() != null) guardRevision.run();
+                        guardRevision,
+                        guardScope);
+                if (!response.streaming() && (chatPolicy.externalGuardrails() != null || guardScope.active()))
+                    guardRevision.run();
                 boolean cachedReply = cacheControl.write()
                         && inspected.reusable()
                         && !abort.isAborted()
@@ -1472,7 +1535,7 @@ public final class OpenAiApi {
                 if (cacheKey != null && !cacheControl.read()) result = chatCacheStatus(result, "bypass");
                 else if (cachedReply && cacheBackend == LlmRegistry.CacheBackend.SHARED)
                     result = chatCacheStatus(result, "miss");
-                return projectGemini(gemini, result);
+                return protocolOutput(protocolGuard, anthropic, projectGemini(gemini, result));
             } catch (Exception e) {
                 response.abortStream();
                 throw e;
@@ -1496,6 +1559,25 @@ public final class OpenAiApi {
         }
     }
 
+    private static LlmGuardrailBindings.Surface protocolSurface(
+            AnthropicAction anthropic,
+            GeminiGenerateContent.Request gemini,
+            OpenAiResponses.Request responses,
+            OpenAiTextCompletions.Request completions,
+            OpenAiRerank.Request rerank) {
+        if (anthropic != null) return LlmGuardrailBindings.Surface.MESSAGES;
+        if (gemini != null) return LlmGuardrailBindings.Surface.GEMINI;
+        if (responses != null) return LlmGuardrailBindings.Surface.RESPONSES;
+        if (completions != null) return LlmGuardrailBindings.Surface.COMPLETIONS;
+        if (rerank != null) return LlmGuardrailBindings.Surface.RERANK;
+        return null;
+    }
+
+    private static GatewayResponse protocolOutput(
+            LlmProtocolGuardrails guard, AnthropicAction anthropic, GatewayResponse response) throws Exception {
+        return guard == null || anthropic == AnthropicAction.COUNT ? response : guard.output(response);
+    }
+
     private GatewayResponse projectGemini(GeminiGenerateContent.Request gemini, GatewayResponse response) {
         return gemini == null ? response : GeminiGenerateContent.response(response, adapter.maxResponseBytes());
     }
@@ -1511,6 +1593,7 @@ public final class OpenAiApi {
             LlmHeadroom.Policy policy,
             LlmExternalChatInspector.BeforeDispatch authorize,
             LlmExternalChatInspector.BeforeDispatch guardRevision,
+            LlmChatGuardrails.Scope guardScope,
             HeadroomDispatch dispatch,
             long deadline,
             RequestAbortSignal abort)
@@ -1531,7 +1614,8 @@ public final class OpenAiApi {
                     false,
                     deadline,
                     abort,
-                    guardRevision);
+                    guardRevision,
+                    guardScope);
             var decoded = OpenAiChatJson.requestObject(inspected.response().body());
             if (decoded == null) throw LlmHeadroom.error();
             var receipt = headroom.relay(turn, decoded, round, elapsed, policy, deadline, abort, authorize);
@@ -1545,7 +1629,7 @@ public final class OpenAiApi {
                         : inspected.response();
             }
 
-            inspectHeadroomInput(chatPolicy, continuation, deadline, abort, guardRevision);
+            inspectHeadroomInput(chatPolicy, continuation, deadline, abort, guardRevision, guardScope);
             if (turn.wire() == LlmHeadroomTranscript.Wire.CHAT) {
                 try {
                     OpenAiChatJson.request(OpenAiChatJson.JSON.writeValueAsBytes(continuation));
@@ -1578,7 +1662,8 @@ public final class OpenAiApi {
             ObjectNode body,
             long deadline,
             RequestAbortSignal abort,
-            LlmExternalChatInspector.BeforeDispatch guardRevision) {
+            LlmExternalChatInspector.BeforeDispatch guardRevision,
+            LlmChatGuardrails.Scope guardScope) {
         if (OpenAiChatJson.JSON.writeValueAsBytes(body).length > maxRequestBytes) throw LlmHeadroom.error();
         guardrails.inspectInput(
                 chatPolicy.guardrails(),
@@ -1587,7 +1672,8 @@ public final class OpenAiApi {
                 body,
                 deadline,
                 abort,
-                guardRevision);
+                guardRevision,
+                guardScope);
     }
 
     private static AnthropicMessages.Request headroomMessages(ObjectNode body, AnthropicRequestOptions options) {
@@ -1829,7 +1915,8 @@ public final class OpenAiApi {
             GatewayResponse response,
             long deadline,
             RequestAbortSignal abort,
-            LlmExternalChatInspector.BeforeDispatch guardRevision)
+            LlmExternalChatInspector.BeforeDispatch guardRevision,
+            LlmChatGuardrails.Scope guardScope)
             throws Exception {
         guardRevision.run();
         if (abort.isAborted()) throw new IOException("Request aborted");
@@ -1841,8 +1928,9 @@ public final class OpenAiApi {
                 false,
                 deadline,
                 abort,
-                guardRevision);
-        if (policy.externalGuardrails() != null) guardRevision.run();
+                guardRevision,
+                guardScope);
+        if (policy.externalGuardrails() != null || guardScope.active()) guardRevision.run();
         if (abort.isAborted()) throw new IOException("Request aborted");
         return inspected.response();
     }
@@ -1858,7 +1946,8 @@ public final class OpenAiApi {
             String hit,
             long deadline,
             RequestAbortSignal abort,
-            LlmExternalChatInspector.BeforeDispatch guardRevision)
+            LlmExternalChatInspector.BeforeDispatch guardRevision,
+            LlmChatGuardrails.Scope guardScope)
             throws Exception {
         callers.recheck(caller, route);
         var current = callers.candidates(caller, route.alias());
@@ -1877,9 +1966,10 @@ public final class OpenAiApi {
                 false,
                 deadline,
                 abort,
-                guardRevision);
+                guardRevision,
+                guardScope);
         if (!inspected.reusable()) return null;
-        if (policy.externalGuardrails() != null) guardRevision.run();
+        if (policy.externalGuardrails() != null || guardScope.active()) guardRevision.run();
         if (abort.isAborted()) throw new IOException("Request aborted");
         return chatCacheStatus(inspected.response(), hit);
     }
@@ -2014,23 +2104,29 @@ public final class OpenAiApi {
         return response.withHeaders(headers).withNoStore();
     }
 
-    private static GatewayHandler guarded(GatewayHandler handler) {
+    private GatewayHandler guarded(GatewayHandler handler) {
         return request -> {
             try {
                 return handler.handle(request);
             } catch (AuthenticationException e) {
+                recordSecurity(Outcome.CREDENTIAL_REJECTED);
                 return error(
                         401, "authentication_error", "invalid_api_key", null, "A valid Clever API token is required.");
             } catch (LlmCallerAccess.IpRestricted e) {
+                recordSecurity(Outcome.ACCESS_DENIED);
                 return error(
                         403,
                         "permission_error",
                         "ip_restricted",
                         "model",
                         "The client IP is not allowed for this model.");
-            } catch (LlmCallerAccess.Denied | LlmRegistry.Conflict e) {
+            } catch (LlmCallerAccess.Denied e) {
+                recordSecurity(Outcome.ACCESS_DENIED);
+                return error(403, "permission_error", "model_access_denied", "model", "Model access denied.");
+            } catch (LlmRegistry.Conflict e) {
                 return error(403, "permission_error", "model_access_denied", "model", "Model access denied.");
             } catch (LlmSpendStore.Exceeded e) {
+                recordSecurity(Outcome.BUDGET_EXCEEDED);
                 var response = error(429, "rate_limit_error", "budget_exceeded", null, e.getMessage());
                 return spendLimitHeaders(response, e);
             } catch (LlmSpendStore.PriceChanged e) {
@@ -2040,6 +2136,7 @@ public final class OpenAiApi {
                 return error(503, "server_error", "budget_price_unavailable", null, e.getMessage())
                         .withNoStore();
             } catch (LlmQuotaStore.Exceeded e) {
+                recordSecurity(Outcome.QUOTA_EXCEEDED);
                 return LlmRateLimitHeaders.rejected(
                         error(429, "rate_limit_error", "quota_exceeded", null, "LLM quota exceeded."), e);
             } catch (Failure e) {
@@ -2069,6 +2166,12 @@ public final class OpenAiApi {
                 return error(500, "server_error", "internal_error", null, "The request could not be completed.");
             }
         };
+    }
+
+    private void recordSecurity(Outcome outcome) {
+        String correlation = REQUEST_ID.isBound() ? REQUEST_ID.get() : null;
+        String subject = REQUEST_ID.isBound() ? LlmRequestExplanation.current().auditSubject() : null;
+        securityAudit.record(Operation.LLM, outcome, subject, correlation);
     }
 
     static GatewayResponse json(int status, JsonNode value) {

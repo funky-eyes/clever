@@ -812,8 +812,9 @@ public class LlmRegistryContractTest {
         String item = "/teams/" + team + "/llm/models/" + modelId + "/chat-policy";
         String change =
                 """
-                {"version":0,"cache_ttl_seconds":30,"guardrails":{"mode":"enforce","rules":[
-                  {"direction":"both","action":"redact","literal":"私密内容"}]}}
+                {"version":0,"cache_ttl_seconds":30,"guardrails":{"mode":"enforce","input_messages":"latest_turn","rules":[
+                  {"direction":"both","action":"redact","literal":"私密内容","input_messages":"all","case_sensitive":false},
+                  {"direction":"output","action":"block","regex":"ref-[0-9]{2}"}]}}
                 """;
         var defaults = call(router, "GET", item, session, "", 200);
         assertThat(defaults.path("version").asLong()).isZero();
@@ -835,6 +836,10 @@ public class LlmRegistryContractTest {
         String malformed = change.replace("enforce", "invalid-private-literal");
         assertThat(call(router, "PUT", item, session, malformed, 400).toString())
                 .doesNotContain("invalid-private-literal", "私密内容");
+        call(router, "PUT", item, session, change.replace("latest_turn", "unexpected"), 400);
+        assertThat(call(router, "PUT", item, session, change.replace("ref-[0-9]{2}", "(?=private-pattern)"), 400)
+                        .toString())
+                .doesNotContain("private-pattern");
         call(router, "PUT", item, session, change.replace("30", "3601"), 400);
         call(router, "PUT", item, session, change.replace("30", "0.5"), 400);
         call(
@@ -853,6 +858,11 @@ public class LlmRegistryContractTest {
         assertThat(saved.path("cache_ttl_seconds").asInt()).isEqualTo(30);
         assertThat(saved.path("cache_backend").asText()).isEqualTo("shared");
         assertThat(saved.at("/guardrails/rules/0/literal").asText()).isEqualTo("私密内容");
+        assertThat(saved.at("/guardrails/rules/0/input_messages").asText()).isEqualTo("all");
+        assertThat(saved.at("/guardrails/rules/0/case_sensitive").booleanValue())
+                .isFalse();
+        assertThat(saved.at("/guardrails/rules/1/regex").asText()).isEqualTo("ref-[0-9]{2}");
+        assertThat(saved.at("/guardrails/input_messages").asText()).isEqualTo("latest_turn");
         var shared = reader.chatPolicy(team, modelId);
         assertThat(shared.guardrails()).isEqualTo(LlmChatGuardrails.Policy.parse(saved.path("guardrails")));
         assertThat(shared.cacheBackend()).isEqualTo(LlmRegistry.CacheBackend.SHARED);
@@ -1436,9 +1446,14 @@ public class LlmRegistryContractTest {
         backupTarget.put("stream_timeout_ms", 2500);
         fallback.put("primary_timeout_ms", 2.5);
         call(router, "PUT", fallbackPath, owner, fallback.toString(), 400);
-        fallback.put("primary_timeout_ms", 3000);
+        fallback.put("primary_timeout_ms", 3000).put("primary_mid_conversation_system", "preserve");
+        backupTarget.put("mid_conversation_system", "as_user");
         call(router, "PUT", fallbackPath, owner, fallback.toString(), 200);
         var policy = call(router, "GET", fallbackPath, owner, "", 200);
+        assertThat(policy.path("primary_mid_conversation_system").asText()).isEqualTo("preserve");
+        assertThat(policy.at("/targets/0/mid_conversation_system").asText()).isEqualTo("as_user");
+        fallback.remove("primary_mid_conversation_system");
+        backupTarget.remove("mid_conversation_system");
         assertThat(policy.path("primary_priority").intValue()).isZero();
         assertThat(policy.path("primary_timeout_ms").intValue()).isEqualTo(3000);
         assertThat(policy.path("targets").get(0).path("priority").intValue()).isEqualTo(3);
@@ -1458,6 +1473,8 @@ public class LlmRegistryContractTest {
         call(router, "PUT", fallbackPath, owner, fallback.toString(), 200);
         policy = call(router, "GET", fallbackPath, owner, "", 200);
         assertThat(policy.path("primary_timeout_ms").intValue()).isEqualTo(3000);
+        assertThat(policy.path("primary_mid_conversation_system").asText()).isEqualTo("preserve");
+        assertThat(policy.at("/targets/0/mid_conversation_system").asText()).isEqualTo("as_user");
         assertThat(policy.path("targets").get(0).path("stream_timeout_ms").intValue())
                 .isEqualTo(2500);
         assertThat(policy.path("primary_tags").get(0).textValue()).isEqualTo("premium");

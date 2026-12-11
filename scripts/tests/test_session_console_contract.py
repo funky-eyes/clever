@@ -10,11 +10,15 @@ FRONT = ROOT / "console/src/main/frontend"
 class SessionConsoleContractTest(unittest.TestCase):
     def test_backend_sessions_only_and_ownership(self):
         api = (ROOT / "core/src/main/java/icu/funkye/clever/auth/AuthApi.java").read_text()
-        for route in (
-                'router.get("/auth/sessions", this::listSessions)',
-                'router.delete("/auth/sessions/{sessionId}", this::revokeSession)',
-                'router.post("/auth/logout-all", this::logoutAll)'):
-            self.assertIn(route, api)
+        for method, path, handler in (
+                ('get', '/auth/sessions', 'listSessions'),
+                ('delete', '/auth/sessions/{sessionId}', 'revokeSession'),
+                ('post', '/auth/logout-all', 'logoutAll')):
+            with self.subTest(path=path):
+                self.assertRegex(
+                    api,
+                    rf'router\.{method}\(\s*"{re.escape(path)}",\s*'
+                    rf'securityAudit\.authentication\(Operation\.LOCAL_SESSION,\s*this::{handler}\)\)')
         self.assertIn('if (!"session".equals(claims.tokenUse()))', api)
         self.assertIn('sessions.listActiveForUser(active.userId(), 100)', api)
         self.assertIn('sessions.revokeForUser(sessionId, active.userId())', api)

@@ -4,13 +4,18 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.audit.AuditQuery;
 import icu.funkye.clever.audit.AuditTrailService;
+import icu.funkye.clever.audit.DataPlaneAuditService;
+import icu.funkye.clever.audit.DataPlaneAuditSettings;
+import icu.funkye.clever.audit.SecurityAuditService;
 import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.LocalJwtService;
 import icu.funkye.clever.auth.SessionTokenService;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
@@ -274,10 +279,13 @@ class LlmConditionalQuotaHttpTest {
                 String uncapped = caller(registry, quotas, owner.id(), model, null);
                 var usage = new JdbcLlmUsageStore(db);
                 var otherUsage = new JdbcLlmUsageStore(replica);
-                try (var primary = adapter(transport, usage);
+                try (var queue = new DataPlaneAuditService(
+                                new AuditTrailService(new JdbcAuditTrailStore(db), identities),
+                                new DataPlaneAuditSettings(false));
+                        var primary = adapter(transport, usage);
                         var secondary = adapter(transport, otherUsage);
-                        var a = gateway(db, usage, primary);
-                        var b = gateway(replica, otherUsage, secondary)) {
+                        var a = gateway(db, usage, primary, new SecurityAuditService(queue, true, false));
+                        var b = gateway(replica, otherUsage, secondary, new SecurityAuditService(queue, true, false))) {
                     // Keep the fixed UTC window from changing during these short loopback bursts.
                     long remaining = 60_000 - System.currentTimeMillis() % 60_000;
                     if (remaining < 5_000) Thread.sleep(remaining + 30);
@@ -340,9 +348,27 @@ class LlmConditionalQuotaHttpTest {
                     assertThat(header(replay, "x-clever-cache")).isEqualTo("hit");
                     assertThat(replay.headers().firstValue("x-ratelimit-remaining-requests"))
                             .isEmpty();
+                    assertThat(a.post(CHAT, "invalid-test-bearer", PROMPT).statusCode())
+                            .isEqualTo(401);
+                    assertThat(a.post(CHAT, uncapped, PROMPT.replace("chat", "unavailable-model"))
+                                    .statusCode())
+                            .isEqualTo(403);
                 } finally {
                     release.countDown();
                 }
+                var events = new JdbcAuditTrailStore(db)
+                        .search(new AuditQuery(null, null, "security_event", null, null, null, null, 20, 0));
+                assertThat(events)
+                        .extracting(event -> JSON.readTree(event.contextJson())
+                                .path("reason")
+                                .asText())
+                        .containsExactlyInAnyOrder(
+                                "quota_exceeded",
+                                "quota_exceeded",
+                                "quota_exceeded",
+                                "credential_rejected",
+                                "access_denied");
+                assertThat(events.toString()).doesNotContain(uncapped, "invalid-test-bearer", "unavailable-model");
             } finally {
                 upstream.stop(0);
             }
@@ -399,6 +425,12 @@ class LlmConditionalQuotaHttpTest {
 
     private static NettyHttp1TestServer gateway(DataSource db, JdbcLlmUsageStore usage, OpenAiChatAdapter adapter)
             throws Exception {
+        return gateway(db, usage, adapter, SecurityAuditService.disabled());
+    }
+
+    private static NettyHttp1TestServer gateway(
+            DataSource db, JdbcLlmUsageStore usage, OpenAiChatAdapter adapter, SecurityAuditService securityAudit)
+            throws Exception {
         var identities = new JdbcIdentityStore(db);
         var auth = new AuthService(
                 CleverConfig.fromSystem(),
@@ -410,7 +442,18 @@ class LlmConditionalQuotaHttpTest {
         var registry = new JdbcLlmRegistry(db, CIPHER);
         var audit = new AuditTrailService(new JdbcAuditTrailStore(db), identities);
         new LlmManagementApi(auth, registry, TARGETS, audit).register(router, usage, new JdbcLlmQuotaStore(db));
-        new OpenAiApi(new LlmCallerAccess(auth, registry, TARGETS), adapter, MAX_BYTES).register(router);
+        new OpenAiApi(
+                        new LlmCallerAccess(auth, registry, TARGETS),
+                        adapter,
+                        MAX_BYTES,
+                        MAX_BYTES,
+                        null,
+                        TelemetryTracer.disabled(),
+                        new LlmChatGuardrails(),
+                        null,
+                        null,
+                        securityAudit)
+                .register(router);
         return new NettyHttp1TestServer(router);
     }
 

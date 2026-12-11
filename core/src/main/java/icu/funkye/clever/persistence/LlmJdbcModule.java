@@ -213,7 +213,12 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                         connection -> JdbcSchemaMigrator.ensureColumn(
                                 connection, "clever_llm_provider", "request_parameters", "TEXT")),
                 new JdbcMigration(
-                        44, "Shared SQL LLM Chat cache", connection -> createChatCache(connection, dialect.id())));
+                        44, "Shared SQL LLM Chat cache", connection -> createChatCache(connection, dialect.id())),
+                new JdbcMigration(
+                        45,
+                        "LLM per-target instruction policies",
+                        connection -> JdbcSchemaMigrator.ensureColumn(
+                                connection, "clever_llm_model", "instruction_policies", "TEXT")));
     }
 
     private static boolean supportsSharedChatCache(String dialect) {

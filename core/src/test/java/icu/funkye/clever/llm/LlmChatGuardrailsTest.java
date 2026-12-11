@@ -271,6 +271,117 @@ class LlmChatGuardrailsTest {
                 .doesNotContain("still held", "[DONE]");
     }
 
+    @Test
+    void preservesCaseSensitiveDefaultsAndMasksOverlappingUnicodeCaseInsensitiveMatches() {
+        var legacy = policy(ENFORCE, INPUT, BLOCK, "SECRET");
+        var input = chat("Secret");
+        assertThat(guardrails.inspectInput(legacy, input)).isFalse();
+
+        var folded = LlmChatGuardrails.Policy.parse(
+                OpenAiChatJson.JSON.readTree(
+                        """
+                {"mode":"enforce","rules":[
+                  {"direction":"input","action":"redact","literal":"aba","case_sensitive":false},
+                  {"direction":"input","action":"redact","literal":"𐐀","case_sensitive":false}]}
+                """));
+        assertThat(LlmChatGuardrails.Policy.parse(folded.toJson())).isEqualTo(folded);
+        input = chat("aBaBa 𐐨 É");
+        assertThat(guardrails.inspectInput(folded, input)).isTrue();
+        assertThat(input.at("/messages/0/content").asText()).isEqualTo("[REDACTED] [REDACTED] É");
+    }
+
+    @Test
+    void rejectsUnsupportedRegexAndExcessiveWorkAndFailsClosedForZeroWidthRedaction() {
+        for (String pattern : List.of("(?=canary)", "(a)\\1", "((a{8}){8}){8}", "[bad")) {
+            assertThatThrownBy(() -> regex("enforce", "input", "block", pattern))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("Invalid Chat guardrail policy.");
+        }
+        assertThatThrownBy(() -> guardrails.inspectInput(regex("enforce", "input", "redact", "^"), chat("x")))
+                .isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> assertThat(failure.code)
+                        .isEqualTo("guardrail_blocked"));
+        assertThatThrownBy(() ->
+                        guardrails.inspectInput(regex("enforce", "input", "redact", "a"), chat("a".repeat(20_000))))
+                .isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> assertThat(failure.code)
+                        .isEqualTo("guardrail_unavailable"));
+    }
+
+    @Test
+    void regexRecognizesSseMatchesAcrossChunksInEnforceAndMonitorModes() throws Exception {
+        var upstream = stream(sink -> {
+            sink.write(chunk("content", "item AB", false));
+            sink.write(chunk("content", "-123", false));
+            sink.write(chunk("content", "", true));
+            sink.write(OpenAiStreamChunks.DONE);
+        });
+
+        var enforced = new Sink();
+        guardrails.inspectOutput(regex("enforce", "output", "redact", "AB-[0-9]{3}$"), upstream).response().stream()
+                .produce(enforced);
+        assertThat(String.join("", enforced.frames))
+                .contains("[REDACTED]", "[DONE]")
+                .doesNotContain("AB", "-123");
+        var monitored = new Sink();
+        guardrails.inspectOutput(regex("monitor", "output", "block", "AB-[0-9]{3}$"), upstream).response().stream()
+                .produce(monitored);
+        assertThat(String.join("", monitored.frames)).contains("AB", "-123", "[DONE]");
+        assertThat(events)
+                .containsExactly(
+                        event(OUTPUT, ENFORCE, LlmChatGuardrails.Outcome.REDACT),
+                        event(OUTPUT, MONITOR, LlmChatGuardrails.Outcome.BLOCK));
+    }
+
+    @Test
+    void scopedSseEnforcementRechecksBeforeReleasingCompletedContent() throws Exception {
+        var definitions = LlmGuardrailBindings.parse(
+                        """
+                {"definitions":[{"id":"rule","local":{"mode":"enforce","rules":[
+                  {"direction":"output","action":"block","literal":"forbidden"}]}}],
+                 "bindings":[{"guardrail_id":"rule","scope":"deployment"}]}
+                """)
+                .resolve("model", "team", "caller", List.of());
+        var scope = new LlmChatGuardrails.Scope(definitions, null, null);
+        var response = stream(sink -> {
+            sink.write(chunk("content", "held response", false));
+            sink.write(chunk("content", "", true));
+            sink.write(OpenAiStreamChunks.DONE);
+        });
+        var sink = new Sink();
+        var inspected = guardrails.inspectOutput(
+                null,
+                null,
+                null,
+                response,
+                false,
+                0,
+                icu.funkye.clever.routing.RequestAbortSignal.NONE,
+                () -> {
+                    throw new java.io.IOException("stale private policy");
+                },
+                scope);
+        inspected.response().stream().produce(sink);
+        assertThat(String.join("", sink.frames))
+                .contains("guardrail_unavailable")
+                .doesNotContain("held response", "stale private policy", "[DONE]");
+        assertThat(events).containsExactly(event(OUTPUT, ENFORCE, LlmChatGuardrails.Outcome.ERROR));
+    }
+
+    private static LlmChatGuardrails.Policy regex(String mode, String direction, String action, String expression) {
+        var node = OpenAiChatJson.JSON.createObjectNode().put("mode", mode);
+        node.putArray("rules")
+                .addObject()
+                .put("direction", direction)
+                .put("action", action)
+                .put("regex", expression);
+        return LlmChatGuardrails.Policy.parse(node);
+    }
+
+    private static tools.jackson.databind.node.ObjectNode chat(String text) {
+        var body = OpenAiChatJson.JSON.createObjectNode().put("model", "chat");
+        body.putArray("messages").addObject().put("role", "user").put("content", text);
+        return body;
+    }
+
     private static GatewayResponse stream(GatewayBodyStream producer) {
         return GatewayResponse.stream(200, SSE_HEADERS, producer);
     }

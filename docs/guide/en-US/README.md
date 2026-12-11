@@ -123,7 +123,7 @@ Open [the management console](http://127.0.0.1:6011/console/) and sign in with t
 
 ### JVM / AOT memory settings
 
-Set launcher memory values in the service environment or private `conf/clever.env`. The JVM package defaults to G1 with Seata-style `-Xms2048m -Xmx2048m -Xss512k`. Choose `G1`, `Parallel`, `Serial`, or `ZGC` with `CLEVER_JVM_GC`; set heap and thread-stack sizes with `CLEVER_JVM_XMS`, `CLEVER_JVM_XMX`, and `CLEVER_JVM_XSS`. The AOT package defaults to GraalVM Native Image Serial GC's 75% maximum-heap setting and a 512k thread stack. Set `CLEVER_AOT_MAX_HEAP_PERCENT=60` to change the percentage, or `CLEVER_AOT_XMX=2g` for a fixed maximum (the fixed value takes precedence). `CLEVER_AOT_XMS` optionally sets the initial heap, and `CLEVER_AOT_STACK_SIZE` sets the thread stack. Foreground `run` and managed `start` / `restart` use the same settings.
+Set launcher memory values in the service environment or private `conf/clever.env`. The JVM package defaults to G1 and a 512k thread stack. It sets both the initial and maximum heap to 70% of the memory available to the JVM, accounting for container memory limits detected by the JVM. Choose `G1`, `Parallel`, `Serial`, or `ZGC` with `CLEVER_JVM_GC`; set heap and thread-stack sizes with `CLEVER_JVM_XMS`, `CLEVER_JVM_XMX`, and `CLEVER_JVM_XSS`. The AOT package defaults to GraalVM Native Image Serial GC's 75% maximum-heap setting and a 512k thread stack. Set `CLEVER_AOT_MAX_HEAP_PERCENT=60` to change the percentage, or `CLEVER_AOT_XMX=2g` for a fixed maximum (the fixed value takes precedence). `CLEVER_AOT_XMS` optionally sets the initial heap, and `CLEVER_AOT_STACK_SIZE` sets the thread stack. Foreground `run` and managed `start` / `restart` use the same settings.
 
 ### Upstream OAuth credential caching
 
@@ -338,6 +338,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 Register a direct alias such as `vendor/*` with an upstream model like `*` to serve a model family. Grant the wildcard alias to the caller. An exact registration has priority, and models matched by the same wildcard share its quota. [Wildcard model aliases](../../llm-registry.md#wildcard-model-aliases)
 
+In the routing policy, each Chat target can choose how translated Messages or Responses handle later instructions: **Legacy** preserves existing behavior, **Preserve** keeps system/developer roles, and **As user** sends marked reminders with lower authority. The selected fallback uses its own setting. [Details](../../llm-registry.md#mid-conversation-instructions-on-translated-chat-targets)
+
 Grant a Decisions alias on an OpenAI-compatible provider to classify text or score it on an ordered scale. Send a question array to `POST /v1/decisions`, or named questions to `POST /v1/systemone`. [Decision models](../../llm-registry.md#decision-models)
 
 Use a Files alias on an OpenAI-compatible provider and grant it to the caller. Select it with `X-Clever-Model` on upload. Use the returned file ID to read metadata, download content or delete the file. [Files API](../../llm-registry.md#files)
@@ -401,6 +403,12 @@ For Chat audio output, select the audio-output capability and request `modalitie
 Under **Spend & budgets**, set warning or blocking budgets for a team caller or provider. Choose a UTC day or a calendar week, month or quarter in an IANA timezone. Optional thresholds are visible in the Console and can be delivered to an operator webhook. [Scoped spend budgets](../../llm-registry.md#caller-and-provider-spend-budgets)
 
 Open **Model aliases → Chat policy** to configure local Chat guardrails and opt into exact response caching for supported text requests. [Chat policy](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
+
+Operators can attach guardrails to MCP Gateways, Virtual Servers, passthrough routes and other supported inference protocols. [Protocol and route bindings](../../llm-registry.md#protocol-and-route-guardrail-bindings)
+
+Local input rules can inspect all messages (default) or only the latest turn. Each rule can inherit that choice or override it individually. For a rule using latest turn, earlier answered history and system/developer instructions are not inspected or redacted; external inspection still checks all messages. Upgrade every serving replica before using per-rule overrides.
+
+Rules support case-insensitive keywords and bounded regular expressions. Operators can reuse policies across deployment, model, team and caller scopes and configure semantic allow/deny screening for Chat Completions. [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)
 
 The same editor can connect a Presidio Analyzer and enable semantic reuse through an authorized Embeddings alias. [External inspection](../../llm-registry.md#external-content-safety-with-presidio) · [Semantic caching](../../llm-registry.md#semantic-chat-response-caching)
 

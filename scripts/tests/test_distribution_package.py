@@ -19,6 +19,8 @@ from package import LINUX_AMD64_TRANSPORTS, DistributionError, archive_name, bui
 SHA = "a" * 40
 TREE = "b" * 40
 VERSION = "0.3.41"
+JVM_DEFAULT_OPTIONS = ["-XX:+UseG1GC", "-XX:+UseCompactObjectHeaders", "-XX:InitialRAMPercentage=70", "-XX:MaxRAMPercentage=70",
+                       "-XX:MinRAMPercentage=70", "-Xss512k"]
 
 
 def fake_jar(path: Path) -> None:
@@ -114,6 +116,8 @@ class DualDistributionTest(unittest.TestCase):
                                          "LICENSES/third-party/slf4j-api-2.0.17.txt",
                                          "LICENSES/third-party/fastdoubleparser-2.0.1-LICENSE.txt",
                                          "LICENSES/third-party/reactive-streams-1.0.4-LICENSE.txt",
+                                         "LICENSES/third-party/re2j-1.9-LICENSE.txt",
+                                         "LICENSES/third-party/jspecify-1.0.1-LICENSE.txt",
                                          "LICENSES/third-party/grpc-java-1.83.1-NOTICE.txt",
                                          "LICENSES/third-party/netty-4.2.21.Final-NOTICE.txt",
                                          "LICENSES/third-party/netty-4.2.21.Final-quiche-LICENSE.txt",
@@ -272,9 +276,22 @@ class DualDistributionTest(unittest.TestCase):
         res = subprocess.run([str(launcher), "run", "hello"],
                              env=env, capture_output=True, text=True, timeout=10)
         self.assertEqual(0, res.returncode, res.stderr)
-        self.assertEqual([str(base), "-XX:+UseG1GC", "-XX:+UseCompactObjectHeaders", "-Xms2048m", "-Xmx2048m", "-Xss512k",
-                          "-jar", str(base / "lib/clever-core.jar"), "hello"],
+        jvm_target = ["-jar", str(base / "lib/clever-core.jar"), "hello"]
+        self.assertEqual([str(base), *JVM_DEFAULT_OPTIONS, *jvm_target],
                          res.stdout.splitlines())
+        for xms, xmx, heap_flags in (
+            ("", "", JVM_DEFAULT_OPTIONS[2:-1]),
+            ("256m", "", ["-Xms256m", "-XX:MaxRAMPercentage=70", "-XX:MinRAMPercentage=70"]),
+            ("", "768m", ["-XX:InitialRAMPercentage=70", "-Xmx768m"]),
+            ("256m", "768m", ["-Xms256m", "-Xmx768m"]),
+        ):
+            with self.subTest(xms=xms, xmx=xmx):
+                res = subprocess.run([str(launcher), "run", "hello"],
+                                     env=dict(env, CLEVER_JVM_XMS=xms, CLEVER_JVM_XMX=xmx),
+                                     capture_output=True, text=True, timeout=10)
+                self.assertEqual(0, res.returncode, res.stderr)
+                self.assertEqual([str(base), "-XX:+UseG1GC", "-XX:+UseCompactObjectHeaders", *heap_flags, "-Xss512k", *jvm_target],
+                                 res.stdout.splitlines())
         (base / "meta/runtime").write_text("aot\n")
         fakebin = base / "bin/clever-server"
         fakebin.write_text('#!/bin/sh\nprintf "%s\\n" "$PWD" "$@"\n')
@@ -366,7 +383,7 @@ class DualDistributionTest(unittest.TestCase):
                                 capture_output=True, text=True, timeout=8)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(),
-                         ["-XX:+UseG1GC", "-XX:+UseCompactObjectHeaders", "-Xms2048m", "-Xmx2048m", "-Xss512k",
+                         [*JVM_DEFAULT_OPTIONS,
                           "-cp", str(base / "lib/clever-core.jar") + ":" + str(driver),
                           "icu.funkye.clever.CleverApplication", "hello"])
         for invalid in ("not-absolute.jar", str(self.root / "missing.jar")):
@@ -411,20 +428,19 @@ class DualDistributionTest(unittest.TestCase):
         # PostgreSQL with no external JAR keeps the regular executable JAR.
         empty = run()
         self.assertEqual(empty.returncode, 0, empty.stderr)
-        jvm_options = ["-XX:+UseG1GC", "-XX:+UseCompactObjectHeaders", "-Xms2048m", "-Xmx2048m", "-Xss512k"]
         self.assertEqual(empty.stdout.splitlines(),
-                         jvm_options + ["-jar", str(base / "lib/clever-core.jar")])
+                         JVM_DEFAULT_OPTIONS + ["-jar", str(base / "lib/clever-core.jar")])
         driver = base / "libs/mysql-connector-j-9.7.0.jar"
         driver.write_bytes(b"independently-provided driver")
         mysql = run()
         self.assertEqual(mysql.returncode, 0, mysql.stderr)
-        self.assertEqual(mysql.stdout.splitlines(), jvm_options + [
+        self.assertEqual(mysql.stdout.splitlines(), JVM_DEFAULT_OPTIONS + [
             "-cp", str(base / "lib/clever-core.jar") + ":" + str(driver),
             "icu.funkye.clever.CleverApplication"])
         # Generic external JDBC libs work too, without a custom classloader.
         other = base / "libs/other-driver.jar"
         other.write_bytes(b"operator plugin")
-        self.assertEqual(run().stdout.splitlines(), jvm_options + [
+        self.assertEqual(run().stdout.splitlines(), JVM_DEFAULT_OPTIONS + [
             "-cp", str(base / "lib/clever-core.jar") + ":" + str(driver) + ":" + str(other),
             "icu.funkye.clever.CleverApplication"])
         driver.unlink()
@@ -746,8 +762,9 @@ class DualDistributionTest(unittest.TestCase):
                                           capture_output=True, text=True, timeout=8)
                 self.assertEqual(launched.returncode, 0, launched.stderr)
                 expected = [exclusion] if affected else []
-                self.assertEqual(launched.stdout.splitlines()[6:],
-                                 [*expected, "-jar", str(base / "lib/clever-core.jar"), "app argument"])
+                self.assertEqual(launched.stdout.splitlines(),
+                                 ["correct-java-runtime", *JVM_DEFAULT_OPTIONS, *expected,
+                                  "-jar", str(base / "lib/clever-core.jar"), "app argument"])
 
         # AOT must have no Java dependency at all, even with invalid CLEVER_JAVA.
         write_version('openjdk version "21.0.10" 2026-01-01')
@@ -975,6 +992,10 @@ class DualDistributionTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         try:
             diagnostics = (base / "logs/clever.log").read_text()
+            self.assertEqual([*JVM_DEFAULT_OPTIONS,
+                              "-XX:CompileCommand=exclude,com.sun.crypto.provider.AESCrypt::makeSessionKey",
+                              "-jar", str(base / "lib/clever-core.jar")],
+                             diagnostics.splitlines()[:-1])
             self.assertIn("runtime-diagnostic", diagnostics)
             self.assertIn("-XX:CompileCommand=exclude,com.sun.crypto.provider.AESCrypt::makeSessionKey\n", diagnostics)
             self.assertNotIn("duplicate-business-output", diagnostics)

@@ -1015,6 +1015,8 @@ Each admitted upstream attempt consumes one unit from all matching active polici
 
 In **LLM gateway → Model aliases**, open **Chat policy** for a Chat alias. Settings belong to that alias in its exact team or platform scope. A team grant has its own settings. Upgrade every serving replica before enabling a policy. The editor and the management API require `llm.manage` in the exact scope. Use `GET` and `PUT /teams/{team}/llm/models/{id}/chat-policy`, or `/llm/models/{id}/chat-policy` for the platform alias. `PUT` replaces both settings and requires the current integer `version`. A stale version returns HTTP 409. An unset alias has version `0`, `guardrails: null`, and `cache_ttl_seconds: 0`.
 
+Local `guardrails.input_messages` defaults to `all`, which checks the full history. Set it to `latest_turn` only when earlier answered history and all system/developer instructions may pass without local inspection or redaction. The window starts after the last assistant message before the final non-instruction message; a trailing assistant prefill remains in scope, as do current tool results. Each local rule may optionally specify its own `input_messages` (`all` or `latest_turn`); omitted values inherit the policy window. The choice affects input only. Output checks and external Presidio inspection retain their existing behavior. Roll out the new version to every serving replica before configuring per-rule overrides: older replicas cannot parse them. See the [OSS comparison](GUARDRAIL_OSS_COMPARISON.md).
+
 To enable Headroom, set `headroom` in the Chat policy or use **Enable Headroom compression** in the console. Set `api_base` to an allowed service URL. Clever posts the guarded chat history to `{api_base}/v1/compress`. The optional `timeout_ms` accepts 1 to 60,000 and defaults to 60,000, capped by the remaining request deadline. Omit `credential` to retain the encrypted bearer token, use a string to replace it, or send `null` to clear it. The read API reports only `has_credential`. A different endpoint requires replacement or explicit clearing of the token. Omit `headroom` to retain the policy or send `null` to remove it.
 
 Headroom compresses earlier text in Chat Completions, Anthropic Messages and stateless Responses for JSON and SSE. Chat targets include compatible OpenAI, Azure OpenAI and translations to Anthropic, Bedrock and Vertex. Responses-to-Chat and Messages-to-Chat bridges compress the validated caller history before translation. Requests using stored Responses, Chat audio and native Messages on aliases with Chat guardrails skip compression. Messages token counting retains the original transcript.
@@ -1039,11 +1041,93 @@ Set `ccr_retrieval: true` to allow continuation for eligible buffered OpenAI-com
 
 ### Local Chat guardrails
 
-The policy covers `POST /v1/chat/completions` regardless of the supported upstream Chat adapter. Input checks inspect message text, typed text parts joined in message order, and assistant reasoning text. Output checks inspect the normalized assistant content, refusal, and reasoning text in Chat JSON or SSE. Literals are exact and case-sensitive. A policy accepts 1–32 rules, each with a nonblank literal of at most 256 UTF-16 code units, an `input`, `output`, or `both` direction, and a `block` or `redact` action. The policy does not inspect tool definitions or argument strings, image/audio payloads or URLs, or schema metadata. Native Anthropic Messages, Responses, and other inference endpoints have separate protocol boundaries outside this policy.
+The policy covers `POST /v1/chat/completions` regardless of the supported upstream Chat adapter. Input checks inspect message text, typed text parts joined in message order, and assistant reasoning text. Output checks inspect the normalized assistant content, refusal, and reasoning text in Chat JSON or SSE. A policy accepts 1–32 rules, each with an `input`, `output`, or `both` direction and a `block` or `redact` action. Set exactly one nonblank `literal` or `regex`, up to 256 UTF-16 code units. Keywords are case-sensitive by default. Set `case_sensitive: false` for Unicode simple case folding. Regex uses RE2/J search semantics on each inspected field. Use `(?i)` for case-insensitive regex. Backreferences, lookarounds, large repetition expansion and oversized compiled programs are rejected on save. Regex evaluation has a work budget. Exhaustion is an inspection error. An enforcing regex redaction that finds a zero-width match blocks delivery. The policy does not inspect tool definitions or argument strings, image/audio payloads or URLs, or schema metadata. Native Anthropic Messages, Responses, and other inference endpoints have separate protocol boundaries outside this policy.
 
 - `monitor` preserves the original content and SSE timing. Gateway logs record the direction, mode, and decision without including the prompt, output, or literal. An inspection error is recorded and the original traffic continues.
 - `enforce` checks input before cache lookup or provider dispatch. A block takes precedence over redaction and returns HTTP 422 with `guardrail_blocked` for JSON. Redaction replaces the matching text with `[REDACTED]` before forwarding input or delivering output. A redaction match in structured assistant content blocks delivery to preserve the requested JSON format. A buffered inspection error returns `guardrail_unavailable` with HTTP 503 on input or 502 on output.
-- SSE enforcement holds up to 1 MiB and 4,096 normalized frames before releasing content. It matches text split across deltas in the same field. A blocked, incomplete, malformed, or oversized stream terminates with an SSE error and without `[DONE]`. Full-stream checking delays delivery of the first content frame. In-flight streams use the policy selected at dispatch.
+- SSE enforcement holds up to 1 MiB and 4,096 normalized frames before releasing content. It matches text split across deltas in the same field. A blocked, incomplete, malformed, or oversized stream terminates with an SSE error and without `[DONE]`. Full-stream checking delays delivery of the first content frame. In-flight streams use the policy selected at dispatch. Regex monitoring inspects bounded assembled text at the end of a stream while content frames continue to flow.
+
+For an input or both-direction literal rule, set `join_messages: true` or turn on **Match across messages**. In addition to checking individual fields, Clever joins the nonempty visible message text in the rule's effective input window with one newline between messages. A literal that crosses a message boundary must include that newline. The rule uses its existing case-sensitivity setting. Joined matches can block or redact. Redaction applies to the matched text inside each affected message and preserves the messages and their roles. Reasoning remains a separate field. Each joined window can contain up to 1,048,576 UTF-16 code units, including separators. An oversized window follows the policy's inspection-error behavior. Existing rules keep field-by-field matching, and regex rules and output-only rules cannot use this option.
+
+### Reusable Chat guardrail bindings
+
+Set `CLEVER_LLM_CHAT_GUARDRAIL_BINDINGS` to a JSON object in the environment or use `clever.llm.chat.guardrail.bindings` in `clever.properties`. This is operator-owned startup configuration. Deploy the same value to every serving replica and restart them to update it. A missing setting leaves the feature disabled. Malformed configuration prevents LLM startup without logging the rule text or examples. Upgrade the fleet before persisting new rule fields in the Chat policy API.
+
+Each definition has a unique `id` and exactly one `local` policy or `semantic` policy. Bind the same definition to multiple selectors. The supported selectors are `deployment` (no `scope_id`), `model` (addressed model registration ID), `model_tag` (tag configured in the alias's primary routing tags), `team` (authenticated caller's team ID) and `caller` (registered caller ID, including verified OIDC bindings). A request header cannot supply a guardrail selector. Optional per-definition `exclude` entries use the same selectors except `deployment` and apply across all bindings of that definition.
+
+Higher integer `priority` is considered first, with zero as the default. Equal priorities prefer caller, team, model or model tag, then deployment, with declaration order breaking remaining ties. A definition is evaluated once even when multiple bindings match. The alias's versioned local policy is also applied. Local enforcing rules in the selected policies evaluate against the same text before redaction so a blocking rule still takes precedence. Monitor matches leave traffic unchanged.
+
+```json
+{
+  "definitions": [
+    {
+      "id": "mask-reference",
+      "local": {
+        "mode": "enforce",
+        "rules": [{"direction": "both", "action": "redact", "regex": "(?i)ref-[0-9]{4}"}]
+      }
+    },
+    {
+      "id": "screen-topic",
+      "semantic": {
+        "mode": "enforce",
+        "direction": "both",
+        "embedding_model_id": "embedding-model-id",
+        "deny_examples": ["Disallowed example text"],
+        "allow_examples": ["Allowed support topic example"],
+        "deny_threshold": 0.85,
+        "allow_threshold": 0.85,
+        "timeout_ms": 500,
+        "input_fail_open": false,
+        "output_fail_open": false
+      }
+    }
+  ],
+  "bindings": [
+    {"guardrail_id": "mask-reference", "scope": "model_tag", "scope_id": "support"},
+    {"guardrail_id": "mask-reference", "scope": "caller", "scope_id": "caller-id", "priority": 10},
+    {"guardrail_id": "screen-topic", "scope": "team", "scope_id": "team-id"}
+  ]
+}
+```
+
+A semantic definition compares each nonblank inspected field with up to eight combined allow and deny examples. A deny score at or above its threshold blocks even if an allow example matches. When allow examples exist, every inspected field must meet the allow threshold for at least one example. Thresholds are cosine scores in `[0, 1]` and default to 0.85. Deny/allow checks produce a block or a monitor event because the score describes the whole field. Input windows use `all` by default and can select `latest_turn`.
+
+The examples and inspected text, after local redaction, are sent in one batch per definition and stage to an authorized OpenAI-compatible Embeddings alias in the caller's team or platform scope. This uses the caller's existing grants, quota and usage accounting. A semantic stage screens at most 16 text fields totaling 16,384 UTF-16 code units. Each definition has a 50–1,000 ms timeout, with a one-second aggregate deadline per stage inside the Chat request deadline. Enforcing input failures return HTTP 503 and output failures return HTTP 502 unless that stage explicitly enables fail-open. An enforcing SSE policy still uses the bounded full-output buffer. Monitor failures and fail-open decisions preserve content and make the result ineligible for cache admission. Input screening runs before both cache lookups and generation dispatch. Output screening runs before delivery and cache admission, including for cached replies.
+
+The catalog limits configuration to 32 definitions, 128 bindings, 64 local rules and four semantic definitions across the deployment.
+
+### Protocol and route guardrail bindings
+
+Bindings with the existing model, tag, team, caller and deployment selectors apply to Chat Completions by default. Add a `surface` to apply that binding to another protocol. Use `messages` for Anthropic Messages, `responses` for OpenAI Responses, `gemini` for Gemini generate and stream actions, `completions` for legacy text completions, and `rerank` for the normalized rerank endpoint. Set a separate binding for each surface where the definition should apply. On these surfaces Clever checks projected text after request validation and authorization, before generation dispatch, and checks the projected successful response before delivery. Messages token counting has only an input check. Messages and Responses with these bindings bypass Headroom for the guarded request. A Gemini request with a protocol binding bypasses the Chat cache on the Gemini-to-Chat bridge. A protected legacy completion with numeric token IDs is unavailable for input inspection. Monitor rules allow the request to continue.
+
+| Binding scope | Registration to use | Inspection |
+| --- | --- | --- |
+| `mcp_server` | Physical Gateway registration ID, on federated and direct MCP | Tool arguments, including plugin changes, and client-visible Tool result text and structured content. A direct call checks submitted arguments before live tool discovery. |
+| `virtual_server` | Virtual Server registration ID | The same Tool phases for calls through that authorized Virtual Server, including projected local, A2A and gRPC tools. |
+| `passthrough_route` | Passthrough alias registration ID | The body of the selected alias or mounted route before upstream dispatch and the successful response body before delivery. |
+
+The last three selectors infer their surface. You can set `surface` explicitly to `mcp` or `passthrough` when binding by team or deployment. MCP matches the target team when that team is verified on the caller. Shared or cross-team calls evaluate the caller's verified teams. A team exclusion removes its matching context while other matching teams can still apply the definition. Passthrough uses the exact authenticated LLM scope, with the same model, tag and caller selectors as other LLM routes. Scope selection uses authorized records and caller grants.
+
+```json
+{
+  "definitions": [{
+    "id": "screen-sensitive-text",
+    "local": {"mode":"enforce","rules":[{"direction":"both","action":"block","literal":"sensitive phrase"}]}
+  }],
+  "bindings": [
+    {"guardrail_id":"screen-sensitive-text","scope":"mcp_server","scope_id":"gateway-id"},
+    {"guardrail_id":"screen-sensitive-text","scope":"passthrough_route","scope_id":"route-id"},
+    {"guardrail_id":"screen-sensitive-text","scope":"model","scope_id":"alias-id","surface":"responses"}
+  ]
+}
+```
+
+Protocol checks preserve the wire payload. A matching enforcing `redact` rule blocks delivery because these bindings cannot replace text in the payload. MCP and passthrough accept local policies. The normalized LLM surfaces also accept semantic definitions and use the caller's authorized embedding alias and per-stage failure settings. Message windows and `join_messages` are Chat features.
+
+Passthrough checks strict UTF-8 JSON or plain text bodies. For SSE it recognizes Chat Completions, text completions, Messages, Responses and Gemini. Enforcement holds the stream and joins deltas for each logical text field before deciding. It returns HTTP 422 on a match or HTTP 502 when it cannot complete output inspection, before the client receives provider content. Uninspectable passthrough input returns HTTP 503 in enforce mode. Monitor mode forwards content and records matches or inspection errors. Limits are 1 MiB of wire bytes, 4,096 SSE events and 64 Ki UTF-16 units of projected text per phase. MCP reports an enforcing match as JSON-RPC `-32003` and an inspection error as `-32603`, with a phase and non-retryable guardrail code.
+
+These bindings cover the documented text stages. Passthrough headers and queries, binary media, MCP methods other than `tools/call`, and asynchronous task and resource reads have separate contracts. Responses continuation checks the supplied request payload and delivered result. Referenced provider-side history is outside the projection. See the [OSS comparison](GUARDRAIL_OSS_COMPARISON.md).
 
 ### Exact Chat response cache
 
@@ -1053,7 +1137,7 @@ A positive `cache_ttl_seconds` from 1 to 3,600 opts the alias into exact respons
 
 The cache fingerprints the full validated request, ignoring object-member order and preserving array order and option values. The fingerprint includes the team, alias, authorized target registrations and revisions, and policy version. The caller partition uses the local caller token ID, or the verified OIDC issuer and subject together with their bound caller ID. The default memory cache holds at most 512 entries and 16 MiB of response data per JVM. Both backends accept up to 256 KiB per response and expire entries from insertion. Restarting a replica clears its memory cache. Policy and model or target revisions make the old key unreachable, and the gateway checks current grants and policy again before serving a hit. To purge both exact and semantic results for an alias across replicas, call `POST /teams/{team}/llm/models/{id}/chat-policy/cache/purge` with the current Chat policy version in `{"version":2}` and a credential with `llm.manage` in that scope. Use `/llm/models/{id}/chat-policy/cache/purge` for platform models. The operation advances the policy version while retaining its settings. A stale version returns HTTP 409. Entries under the prior version become inaccessible and expire on their existing TTL.
 
-A hit carries `x-clever-cache: hit`, a fresh completion ID and timestamp, and its own `x-clever-request-id`. Its Chat `usage` field still describes the original completion. Provider-attempt usage, spend and quota counters are unchanged on a hit because no provider attempt occurred. The reply itself remains HTTP `no-store`. Output guardrails still run before delivery on a hit.
+A hit carries `x-clever-cache: hit`, a fresh completion ID and timestamp, and its own `x-clever-request-id`. Its Chat `usage` field still describes the original completion. A hit skips generation usage, spend and quota charges. An active semantic guardrail still meters its authorized embedding calls. The reply itself remains HTTP `no-store`. Output guardrails still run before delivery on a hit.
 
 ### Share response cache entries through PostgreSQL or MySQL
 
@@ -1297,3 +1381,10 @@ python3 scripts/smoke_llm_console.py core/target/clever-core-*.jar
 The script starts two gateways and a local provider. It uses real browser sessions for two distinct team administrators, issues a one-time caller token, checks JSON and SSE with the SDK, verifies cross-team denials and revokes the caller. `CLEVER_PLAYWRIGHT_MODULE` may point to an installed Playwright module and `CLEVER_CHROMIUM_EXECUTABLE` to its Chromium binary. The fixture leaves its test teams and accounting rows in the disposable database. Destroy that database after the run.
 
 Run `python3 scripts/smoke_llm_routing.py core/target/clever-core-*.jar` against a fresh disposable PostgreSQL database with the same environment. Two JVMs and three loopback HTTP providers exercise ordered failover, weighted distribution, cross-replica session affinity, provider changes and caller revocation. The smoke also checks quotas, configurable retries, Retry-After, target cooldown and recovery, shared team budgets, deadlines, accounting and interruptions after the first SSE event.
+
+
+### Mid-conversation instructions on translated Chat targets
+
+In a model alias routing policy, set `primary_mid_conversation_system` for the primary target and `mid_conversation_system` on each fallback target. Omitted settings default to `legacy`, preserving the existing behavior for already configured models. `preserve` keeps system and developer roles at their conversation position; `as_user` sends later instructions as marked user reminders, which have lower instruction authority. Tool results remain grouped before subsequent instructions. The policy is versioned with routing and selected independently for each attempt, including fallback.
+
+These options apply when Messages or Responses are translated to OpenAI-compatible or Azure Chat Completions; they do not modify direct Chat requests, native Responses or native provider protocols. The legacy OpenAI-compatible behavior preserves instructions at the official OpenAI endpoint and otherwise uses marked reminders; the legacy Azure bridge retains its existing behavior. Choose `as_user` only when the upstream cannot accept later instruction roles.

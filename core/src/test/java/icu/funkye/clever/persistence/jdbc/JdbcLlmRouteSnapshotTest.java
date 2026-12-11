@@ -45,6 +45,14 @@ class JdbcLlmRouteSnapshotTest {
             registry.createModel(model);
             var wildcard = new LlmRegistry.Model("wildcard", team, "chat-*", "provider", "upstream-*", true, 0);
             registry.createModel(wildcard);
+            try (var connection = db.getConnection();
+                    var update = connection.prepareStatement(
+                            "UPDATE clever_llm_model SET instruction_policies=? WHERE id IN (?,?)")) {
+                update.setString(1, "{\"primary\":\"preserve\",\"targets\":{}}");
+                update.setString(2, model.id());
+                update.setString(3, wildcard.id());
+                assertThat(update.executeUpdate()).isEqualTo(2);
+            }
             registry.createModel(
                     new LlmRegistry.Model("restricted", team, "chat-private", "provider", "private", true, 0));
             registry.createModel(
@@ -73,6 +81,9 @@ class JdbcLlmRouteSnapshotTest {
             }
             assertThat(snapshot.exact("caller", team, "chat")).hasSize(1);
             var selected = snapshot.resolve("caller", team, "chat").getFirst();
+            assertThat(selected.instructionPolicy()).isEqualTo(icu.funkye.clever.llm.LlmInstructionPolicy.PRESERVE);
+            assertThat(snapshot.resolve("caller", team, "chat-test").getFirst().instructionPolicy())
+                    .isEqualTo(icu.funkye.clever.llm.LlmInstructionPolicy.PRESERVE);
             var targetPolicy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
             var dispatched = new java.util.concurrent.atomic.AtomicInteger();
             var forged = selected.withHealth(new LlmHealthStore.Candidate(

@@ -9,6 +9,9 @@ import icu.funkye.clever.audit.AuditTrailStore;
 import icu.funkye.clever.audit.AuditedAppBridgeScopedMcpService;
 import icu.funkye.clever.audit.AuditedMcpGatewayService;
 import icu.funkye.clever.audit.DataPlaneAuditService;
+import icu.funkye.clever.audit.SecurityAuditService;
+import icu.funkye.clever.audit.SecurityAuditService.Operation;
+import icu.funkye.clever.audit.SecurityAuditService.Outcome;
 import icu.funkye.clever.auth.ApiTokenStore;
 import icu.funkye.clever.auth.AuthApi;
 import icu.funkye.clever.auth.AuthService;
@@ -50,6 +53,7 @@ import icu.funkye.clever.llm.LlmChatGuardrails;
 import icu.funkye.clever.llm.LlmDatadogUsageExporter;
 import icu.funkye.clever.llm.LlmExternalChatInspector;
 import icu.funkye.clever.llm.LlmFileStore;
+import icu.funkye.clever.llm.LlmGuardrailBindings;
 import icu.funkye.clever.llm.LlmJdbcChatCache;
 import icu.funkye.clever.llm.LlmJobStore;
 import icu.funkye.clever.llm.LlmManagementApi;
@@ -170,6 +174,25 @@ final class ApplicationRoutes {
             ApplicationLifecycle lifecycle,
             DirectProxySettings directProxySettings)
             throws Exception {
+        return create(
+                core,
+                identity,
+                gateway,
+                plugins,
+                lifecycle,
+                directProxySettings,
+                SecurityAuditService.fromSystem(gateway.dataPlaneAudit()));
+    }
+
+    static Routes create(
+            ApplicationComponents.Core core,
+            ApplicationComponents.Identity identity,
+            ApplicationComponents.Gateway gateway,
+            ApplicationComponents.Plugins plugins,
+            ApplicationLifecycle lifecycle,
+            DirectProxySettings directProxySettings,
+            SecurityAuditService securityAudit)
+            throws Exception {
         CleverConfig config = core.config();
         SecretCipher secretCipher = core.secretCipher();
         PlatformRuntimeMetrics platformMetrics = core.platformMetrics();
@@ -224,6 +247,7 @@ final class ApplicationRoutes {
                                 .get()
                                 .pluginPolicy()
                                 .runtime());
+        router.mcpSnapshotCredentialRejected(() -> securityAudit.record(Operation.MCP, Outcome.CREDENTIAL_REJECTED));
         router.get("/health", request -> {
             warmup.awaitCompletion();
             return GatewayResponse.json(200, "{\"status\":\"UP\",\"name\":\"clever\",\"protocol\":\"2026-07-28\"}");
@@ -276,8 +300,10 @@ final class ApplicationRoutes {
                 pluginPipeline,
                 dataPlaneAudit);
         if (snapshotAccess == null) {
-            router.post("/mcp", request -> warmup.handleMcp(request, rootLegacy));
-            router.post("/servers/{id}/mcp", virtualLegacy);
+            router.post(
+                    "/mcp",
+                    securityAudit.authentication(Operation.MCP, request -> warmup.handleMcp(request, rootLegacy)));
+            router.post("/servers/{id}/mcp", securityAudit.authentication(Operation.MCP, virtualLegacy));
         } else {
             GatewayHandler rootSnapshot = new McpGatewayHandler(
                     new AuditedMcpGatewayService(
@@ -814,12 +840,17 @@ final class ApplicationRoutes {
             });
             router.post(
                     "/mcp",
-                    request -> warmup.handleMcp(request, isResourceList(request) ? rootListRouter : rootToolRouter));
+                    securityAudit.authentication(
+                            Operation.MCP,
+                            request -> warmup.handleMcp(
+                                    request, isResourceList(request) ? rootListRouter : rootToolRouter)));
             router.post(
                     "/servers/{id}/mcp",
-                    request -> isResourceList(request)
-                            ? virtualListRouter.handle(request)
-                            : virtualToolRouter.handle(request));
+                    securityAudit.authentication(
+                            Operation.MCP,
+                            request -> isResourceList(request)
+                                    ? virtualListRouter.handle(request)
+                                    : virtualToolRouter.handle(request)));
         }
         LlmBudgetNotifier budgetNotifier = null;
         LlmBackgroundHealth backgroundHealth = null;
@@ -951,16 +982,18 @@ final class ApplicationRoutes {
                             config.maxRequestBytes(),
                             secretCipher,
                             telemetry,
-                            new LlmChatGuardrails(new LlmExternalChatInspector(client, targets)),
+                            new LlmChatGuardrails(
+                                    new LlmExternalChatInspector(client, targets), LlmGuardrailBindings.fromSystem()),
                             sharedChatCache,
-                            remoteMedia)
+                            remoteMedia,
+                            securityAudit)
                     .register(router, dataPlaneFiles, dataPlaneJobs, targets, videoStore);
         }
         McpSnapshotAccess invocationSnapshots = productionSnapshot == null
                 ? null
                 : authenticateAgainstSnapshot(auth, productionSnapshot.snapshot(), true);
-        GrpcReflectionService grpcReflection =
-                registerManagement(router, core, identity, gateway, plugins, invocationSnapshots, managementLlmCallers);
+        GrpcReflectionService grpcReflection = registerManagement(
+                router, core, identity, gateway, plugins, invocationSnapshots, managementLlmCallers, securityAudit);
         registerConfiguration(router, core, identity, gateway, grpcReflection);
         return new Routes(router, directMrtrCleanup, budgetNotifier, backgroundHealth, explanationCleanup, realtime);
     }
@@ -1138,12 +1171,13 @@ final class ApplicationRoutes {
             ApplicationComponents.Gateway gateway,
             ApplicationComponents.Plugins pluginComponents,
             McpSnapshotAccess snapshotAccess,
-            LlmCallerAccess llmCallers)
+            LlmCallerAccess llmCallers,
+            SecurityAuditService securityAudit)
             throws Exception {
         GrpcReflectionService grpcReflection = registerGatewayManagement(
-                router, core, identity, gateway, pluginComponents, snapshotAccess, llmCallers);
-        registerIdentityManagement(router, core, identity, gateway);
-        registerCatalogManagement(router, core, identity, gateway, pluginComponents);
+                router, core, identity, gateway, pluginComponents, snapshotAccess, llmCallers, securityAudit);
+        registerIdentityManagement(router, core, identity, gateway, securityAudit);
+        registerCatalogManagement(router, core, identity, gateway, pluginComponents, securityAudit);
         return grpcReflection;
     }
 
@@ -1154,7 +1188,8 @@ final class ApplicationRoutes {
             ApplicationComponents.Gateway gateway,
             ApplicationComponents.Plugins pluginComponents,
             McpSnapshotAccess snapshotAccess,
-            LlmCallerAccess llmCallers)
+            LlmCallerAccess llmCallers,
+            SecurityAuditService securityAudit)
             throws Exception {
         CleverConfig config = core.config();
         RegistryStore store = core.store();
@@ -1221,7 +1256,7 @@ final class ApplicationRoutes {
                             audit,
                             gateway.dataPlaneAudit(),
                             snapshotAccess)
-                    .register(router);
+                    .register(router, securityAudit);
         }
         GrpcReflectionService grpcReflection = grpcServices == null
                 ? null
@@ -1247,7 +1282,8 @@ final class ApplicationRoutes {
             Router router,
             ApplicationComponents.Core core,
             ApplicationComponents.Identity identity,
-            ApplicationComponents.Gateway gateway)
+            ApplicationComponents.Gateway gateway,
+            SecurityAuditService securityAudit)
             throws Exception {
         CleverConfig config = core.config();
         RegistryStore store = core.store();
@@ -1274,7 +1310,8 @@ final class ApplicationRoutes {
                         audit,
                         core.stores().find(LlmCallerStore.class).orElse(null))
                 .register(router);
-        new AuthApi(identities, jwt, config, loginProtection, loginProtectionSettings, sessions).register(router);
+        new AuthApi(identities, jwt, config, loginProtection, loginProtectionSettings, sessions)
+                .register(router, securityAudit);
         new PasswordApi(auth, identities, localCredentials, loginProtection, loginProtectionSettings, passwordPolicy)
                 .register(router);
         new PasswordResetApi(passwordResetService).register(router);
@@ -1288,7 +1325,8 @@ final class ApplicationRoutes {
             ApplicationComponents.Core core,
             ApplicationComponents.Identity identity,
             ApplicationComponents.Gateway gateway,
-            ApplicationComponents.Plugins pluginComponents)
+            ApplicationComponents.Plugins pluginComponents,
+            SecurityAuditService securityAudit)
             throws Exception {
         CleverConfig config = core.config();
         PlatformRuntimeMetrics platformMetrics = core.platformMetrics();
@@ -1357,7 +1395,7 @@ final class ApplicationRoutes {
                                         pluginPipeline),
                                 dataPlaneAudit,
                                 scopedServer.id()))
-                .register(router);
+                .register(router, securityAudit);
         new RootApi(auth, roots, audit).register(router);
         new MetricsApi(auth, platformMetrics, oauthMetrics).register(router);
         new AuditApi(auth, auditStore, audit).register(router);

@@ -123,7 +123,7 @@ curl -fsS http://127.0.0.1:6011/health
 
 ### JVM / AOT 메모리 설정
 
-서비스 환경 또는 비공개 `conf/clever.env`에서 시작 메모리 설정을 조정할 수 있습니다. JVM 패키지는 G1을 기본으로 사용하고 Seata 방식의 `-Xms2048m -Xmx2048m -Xss512k`를 설정합니다. `CLEVER_JVM_GC`로 `G1`, `Parallel`, `Serial`, `ZGC` 중 하나를 선택하고, `CLEVER_JVM_XMS`, `CLEVER_JVM_XMX`, `CLEVER_JVM_XSS`로 힙과 스레드 스택 크기를 설정합니다. AOT 패키지는 GraalVM Native Image Serial GC의 최대 힙 비율 75%와 스레드 스택 512k를 기본으로 사용합니다. 비율은 `CLEVER_AOT_MAX_HEAP_PERCENT=60`으로 조정하고, `CLEVER_AOT_XMX=2g`를 지정하면 고정 최대 힙이 우선됩니다. `CLEVER_AOT_XMS`는 초기 힙, `CLEVER_AOT_STACK_SIZE`는 스레드 스택을 선택적으로 설정합니다. 포그라운드 `run`과 백그라운드 `start` / `restart`는 같은 설정을 사용합니다.
+서비스 환경 또는 비공개 `conf/clever.env`에서 시작 메모리 설정을 조정할 수 있습니다. JVM 패키지는 기본적으로 G1과 512k 스레드 스택을 사용합니다. 초기 힙과 최대 힙은 모두 JVM이 사용할 수 있는 메모리의 70%로 설정되며, JVM이 감지한 컨테이너 메모리 한도를 반영합니다. `CLEVER_JVM_GC`로 `G1`, `Parallel`, `Serial`, `ZGC` 중 하나를 선택하고, `CLEVER_JVM_XMS`, `CLEVER_JVM_XMX`, `CLEVER_JVM_XSS`로 힙과 스레드 스택 크기를 설정합니다. AOT 패키지는 GraalVM Native Image Serial GC의 최대 힙 비율 75%와 스레드 스택 512k를 기본으로 사용합니다. 비율은 `CLEVER_AOT_MAX_HEAP_PERCENT=60`으로 조정하고, `CLEVER_AOT_XMX=2g`를 지정하면 고정 최대 힙이 우선됩니다. `CLEVER_AOT_XMS`는 초기 힙, `CLEVER_AOT_STACK_SIZE`는 스레드 스택을 선택적으로 설정합니다. 포그라운드 `run`과 백그라운드 `start` / `restart`는 같은 설정을 사용합니다.
 
 ### 업스트림 OAuth 자격 증명 캐시
 
@@ -338,6 +338,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 단일 공급자에 직접 연결하는 `vendor/*` 같은 별칭을 등록하고 업스트림 모델을 `*`로 지정하면 여러 모델을 사용할 수 있습니다. 호출자에게 와일드카드 별칭을 허용하세요. 정확히 일치하는 별칭이 우선하며 같은 와일드카드에 일치하는 모델은 한도를 공유합니다. [와일드카드 모델 별칭](../../llm-registry.md#wildcard-model-aliases)
 
+라우팅 정책에서 Messages 또는 Responses를 Chat으로 변환할 때 대화 중간 지시를 대상별로 설정할 수 있습니다. **기존 동작**은 현재 동작을 유지하고, **지시 역할 유지**는 system/developer 역할을 유지하며, **사용자 알림**은 권한이 더 낮은 표시된 메시지를 보냅니다. 대체 대상에는 해당 대상의 설정이 적용됩니다. [자세히](../../llm-registry.md#mid-conversation-instructions-on-translated-chat-targets)
+
 OpenAI 호환 공급자에 결정 모델 별칭을 등록하고 호출자에게 권한을 부여하면 텍스트를 분류하거나 점수를 매길 수 있습니다. `POST /v1/decisions`에는 질문 배열을, `POST /v1/systemone`에는 이름을 붙인 질문을 보냅니다. [결정 모델](../../llm-registry.md#decision-models)
 
 OpenAI 호환 공급자에 파일 별칭을 만들고 호출자에게 권한을 부여합니다. 업로드할 때 `X-Clever-Model`로 별칭을 지정하고 반환된 파일 ID로 메타데이터 조회, 다운로드 또는 삭제를 수행합니다. [파일 API](../../llm-registry.md#files)
@@ -401,6 +403,12 @@ Chat 오디오 출력 기능을 선택하고 `modalities=["text","audio"]`를 �
 **Spend & budgets**에서 팀, 호출자, 공급자별 UTC 일일 예산이나 IANA 시간대를 기준으로 한 달력 주간, 월간 또는 분기 예산을 설정할 수 있습니다. 호출자와 공급자 예산은 경고 또는 차단을 선택할 수 있으며 임계값 알림은 콘솔과 운영 웹훅에서 확인할 수 있습니다. [범위별 지출 예산](../../llm-registry.md#caller-and-provider-spend-budgets)
 
 **모델 별칭 → Chat policy**에서 로컬 Chat 가드레일을 설정하고 지원되는 텍스트 요청에 완전 일치 응답 캐시를 활성화할 수 있습니다. [Chat 정책](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
+
+운영자는 MCP 게이트웨이, 가상 서버, 패스스루 경로와 지원되는 추론 프로토콜에 가드레일을 연결할 수 있습니다. [프로토콜 및 경로 설정](../../llm-registry.md#protocol-and-route-guardrail-bindings)
+
+로컬 입력 규칙은 전체 메시지(기본값) 또는 최신 턴만 검사할 수 있습니다. 각 규칙은 규칙 집합의 설정을 상속하거나 개별적으로 변경할 수 있습니다. 최신 턴을 사용하는 규칙은 이미 답변한 기록과 system/developer 지시를 검사하거나 마스킹하지 않습니다. 외부 검사는 계속 전체 메시지를 검사합니다. 규칙별 설정을 사용하기 전에 모든 서비스 복제본을 업그레이드하세요.
+
+규칙은 대소문자를 무시하는 키워드와 실행량이 제한된 정규식을 지원합니다. 운영자는 배포, 모델, 팀, 호출자 범위에서 정책을 재사용하고 Chat Completions에 의미 기반 허용 및 차단 검사를 설정할 수 있습니다. [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)
 
 같은 편집기에서 Presidio Analyzer를 연결하고 권한이 있는 Embeddings 별칭으로 시맨틱 캐시를 활성화할 수 있습니다. [외부 검사](../../llm-registry.md#external-content-safety-with-presidio) · [시맨틱 캐시](../../llm-registry.md#semantic-chat-response-caching)
 

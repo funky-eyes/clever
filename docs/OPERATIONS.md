@@ -89,6 +89,55 @@ CLEVER_AUDIT_RETENTION_REQUIRED_ARCHIVE_DESTINATION=compliance-primary
 
 Use the archive destination fence for compliance: only rows with a durable acknowledgement for **that exact destination** may be deleted. Other destinations' receipts and timestamp-only watermarks cannot justify deletion. Without a required destination, retention follows the explicitly configured bounded policy; review legal/operational requirements before enabling.
 
+### Security events
+
+[Context Forge OSS](https://github.com/IBM/mcp-context-forge/blob/1c082902352c6fd6c9ad8cfbf450eb8388749c0f/mcpgateway/config.py#L2504-L2518)
+defaults security logging to off and offers failures-only, all-event, and high-severity modes.
+Clever uses an opt-in failure stream with a separate switch for successful interactive logins.
+
+Set `CLEVER_SECURITY_AUDIT_ENABLED=true` to record credential rejections from local login/session routes,
+MCP POST ingress (legacy and snapshot), AppBridge, direct A2A ingress, and the LLM HTTP handler.
+This includes OIDC credential rejections on those ingress paths. The LLM handler also records its
+authorization denials and local quota or budget rejections. Add `CLEVER_SECURITY_AUDIT_LOGIN_SUCCESS=true`
+to record successful local interactive logins. Both settings default to false. Filter the audit reader
+using `resource_type=security_event` with the existing global audit permission.
+
+The following additional local decisions emit at most one event per covered ingress request. They are
+recorded at the decision, not inferred from an HTTP status, JSON-RPC code, error text or an upstream response:
+
+| Ingress | Covered local decisions | Explicitly outside this coverage |
+| --- | --- | --- |
+| Direct A2A invoke / JSON-RPC | Missing `a2a.invoke` at ingress; an enabled Agent found but denied by its scope | Missing or disabled Agent; registration changes and ambiguous revalidation failures; upstream replies |
+| MCP, including Virtual Servers | Missing coarse Tool, Resource or Prompt permission in the registry service; missing permission on resource-template discovery; explicit Virtual Server visibility, `servers.use` or workload-scope denial | Filtered discovery results, individual entity and Direct Proxy resolution failures, ambiguous snapshot and registration changes |
+| AppBridge | Explicit resource/session, Tool and Virtual Server visibility/permission gates; workload Server-scope denial | Missing or expired sessions and resources, filtered discovery and ambiguous entity resolution |
+| MCP and AppBridge | Enforcing built-in MCP pre-request and bound Tool rate limiters when their local token bucket is exhausted | Permissive decisions, third-party plugin denials, rate-limiter backend failure, upstream 429 and other capacity policies |
+
+These scope, MCP and AppBridge decisions may produce JSON-RPC errors with HTTP 200, notifications with HTTP 202,
+or existence-hiding responses. These additional decision events therefore omit `http_status` rather
+than report a synthetic 403 or 429. They omit the subject and any target or request details; event
+category and reason identify only the decision class. Existing A2A initial permission-gate events
+have HTTP 403. Login success and existing LLM events retain their documented correlation behavior.
+Successful local logins retain the verified internal user ID in `user_id` and return the generated
+correlation UUID in `x-correlation-id`. Authenticated LLM denials retain the verified local token
+owner ID, or `llm-caller:<internal caller ID>` for a registered OIDC caller. LLM events use the
+server-generated `x-clever-request-id` returned with the response. Identifiers are limited to 128
+ASCII letters, digits, dots, hyphens, underscores and colons. The audit reader supports filtering
+these values with `user_id`. Credential rejections omit the subject, including after revocation.
+Audit records omit names, email addresses, passwords, bearer material, raw claims, paths, headers and
+request or response bodies. Invalid, expired and revoked credentials use the same rejection reason.
+Routine successful token checks, malformed requests, application or storage errors, stale-configuration
+conflicts, and unsupported or ambiguous policy decisions remain outside this stream. OIDC provisioning
+transitions retain their existing handling.
+
+Security events use a separate bounded queue and worker, independently of the MCP audit switch.
+Each event class has its own `CLEVER_DATA_PLANE_AUDIT_QUEUE_CAPACITY` pending-record limit and one
+in-flight write. A security flood cannot consume operation-queue capacity or block its worker.
+The workers share the configured database pool and audit storage, so database saturation can still
+affect both. There is no per-user aggregation or sampling. Full queues drop new events of their own
+class. Monitor `clever_audit_security_dropped_total` separately from
+`clever_audit_data_plane_dropped_total`. Retries preserve the event ID and audit writer problems never
+change the request's authentication or authorization decision.
+
 ## Outbox and subscription health
 
 Monitor `clever_notification_outbox_ready`, `clever_notification_outbox_oldest_ready_age_seconds` and `clever_notification_outbox_status_last_success_unixtime_seconds` together. Old `pending` rows may simply be poison rows in backoff; **stale samples must not drive architectural changes**.

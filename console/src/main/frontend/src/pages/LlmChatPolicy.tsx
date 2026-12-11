@@ -8,9 +8,10 @@ const MAX_RULES = 32;
 const MAX_LITERAL_LENGTH = 256;
 const MAX_TTL_SECONDS = 3600;
 const modes = { monitor: 'llmGuardrailMonitor', enforce: 'llmGuardrailEnforce' } as const;
+const inputWindows = { all: 'llmGuardrailAllMessages', latest_turn: 'llmGuardrailLatestTurn' } as const;
 const directions = { input: 'llmGuardrailInput', output: 'llmGuardrailOutput', both: 'llmGuardrailBoth' } as const;
 const actions = { block: 'llmGuardrailBlock', redact: 'llmGuardrailRedact' } as const;
-const defaultRule = { direction: 'input', action: 'block', literal: '' } as const;
+const defaultRule: GuardrailRuleField = { direction: 'input', action: 'block', matcher: 'literal', pattern: '', case_sensitive: true };
 
 const credentialModes = { keep: 'llmKeep', replace: 'llmReplace', clear: 'llmClear' } as const;
 const defaultExternal = {
@@ -54,10 +55,18 @@ type SemanticRouting = {
   routes?: { name: string; description: string; provider_id: string }[];
 };
 type Ensemble = { panel_provider_ids: string[]; judge_provider_id: string; min_successful: number };
-type GuardrailRule = { direction: keyof typeof directions; action: keyof typeof actions; literal: string };
+const guardrailMatchers = { literal: 'llmGuardrailLiteral', regex: 'llmGuardrailRegex' } as const;
+type GuardrailRuleOptions = { direction: keyof typeof directions; action: keyof typeof actions; input_messages?: keyof typeof inputWindows };
+type GuardrailRule = GuardrailRuleOptions & (
+  { literal: string; case_sensitive?: boolean; join_messages?: boolean; regex?: undefined }
+  | { regex: string; literal?: undefined; case_sensitive?: undefined; join_messages?: undefined }
+);
+type GuardrailRuleField = GuardrailRuleOptions & {
+  matcher: keyof typeof guardrailMatchers; pattern: string; case_sensitive?: boolean; join_messages?: boolean;
+};
 type Policy = {
   version: number;
-  guardrails: { mode: keyof typeof modes; rules: GuardrailRule[] } | null;
+  guardrails: { mode: keyof typeof modes; rules: GuardrailRule[]; input_messages?: keyof typeof inputWindows } | null;
   cache_ttl_seconds: number;
   external_guardrails?: (External & { has_credential: boolean }) | null;
   headroom?: (Headroom & { has_credential: boolean }) | null;
@@ -68,7 +77,8 @@ type Policy = {
 type Fields = {
   guardrails_enabled: boolean;
   mode: keyof typeof modes;
-  rules?: GuardrailRule[];
+  input_messages: keyof typeof inputWindows;
+  rules?: GuardrailRuleField[];
   cache_ttl_seconds: number;
   externalEnabled: boolean;
   external: External;
@@ -101,17 +111,28 @@ type Props = {
   refresh: (message?: string) => void;
 };
 
+function validGuardrailPattern(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= MAX_LITERAL_LENGTH;
+}
+
 function policyView(raw: unknown, invalid: string): Policy {
   const value = raw as Policy;
   if (!Number.isSafeInteger(value?.version) || value.version < 0
     || !Number.isInteger(value.cache_ttl_seconds) || value.cache_ttl_seconds < 0
     || value.cache_ttl_seconds > MAX_TTL_SECONDS
     || !(value.guardrails === null || (value.guardrails && Object.hasOwn(modes, value.guardrails.mode)
+      && (value.guardrails.input_messages === undefined || Object.hasOwn(inputWindows, value.guardrails.input_messages))
       && Array.isArray(value.guardrails.rules) && value.guardrails.rules.length >= 1
       && value.guardrails.rules.length <= MAX_RULES
       && value.guardrails.rules.every((rule) => rule && Object.hasOwn(directions, rule.direction)
-        && Object.hasOwn(actions, rule.action) && typeof rule.literal === 'string'
-        && rule.literal.length > 0 && rule.literal.length <= MAX_LITERAL_LENGTH))))
+        && (rule.input_messages === undefined || Object.hasOwn(inputWindows, rule.input_messages))
+        && Object.hasOwn(actions, rule.action)
+        && (rule.regex === undefined
+          ? validGuardrailPattern(rule.literal) && (rule.case_sensitive === undefined || typeof rule.case_sensitive === 'boolean')
+            && (rule.join_messages === undefined || typeof rule.join_messages === 'boolean')
+            && !(rule.direction === 'output' && rule.join_messages)
+          : validGuardrailPattern(rule.regex) && rule.literal === undefined && rule.case_sensitive === undefined
+            && rule.join_messages === undefined)))))
     throw new Error(invalid);
   const external = value.external_guardrails;
   if (external != null && (typeof external.endpoint !== 'string' || external.endpoint.length > 2048
@@ -235,7 +256,10 @@ export function LlmChatPolicy({
       form.setFieldsValue({
         guardrails_enabled: value.guardrails !== null,
         mode: value.guardrails?.mode ?? 'monitor',
-        rules: value.guardrails?.rules ?? [],
+        input_messages: value.guardrails?.input_messages ?? 'all',
+        rules: value.guardrails?.rules.map(({ literal, regex, case_sensitive, ...rule }) => regex === undefined
+          ? { ...rule, matcher: 'literal', pattern: literal, case_sensitive: case_sensitive ?? true }
+          : { ...rule, matcher: 'regex', pattern: regex, case_sensitive: true }) ?? [],
         cache_ttl_seconds: value.cache_ttl_seconds,
         externalEnabled: !!external,
         external: external ? {
@@ -305,7 +329,10 @@ export function LlmChatPolicy({
     const controller = active.current;
     if (version === undefined || !controller || controller.signal.aborted || saving.current
       || (!headroomOnly && values.routingMode !== 'standard' && fallbackIds === undefined)) return;
-    const rules = values.rules ?? [];
+    const rules = (values.rules ?? []).map(({ matcher, pattern, case_sensitive, join_messages, ...rule }) => matcher === 'regex'
+      ? { ...rule, regex: pattern }
+      : { ...rule, literal: pattern, ...(case_sensitive === false ? { case_sensitive: false } : {}),
+        ...(join_messages && rule.direction !== 'output' ? { join_messages: true } : {}) });
     if (values.guardrails_enabled && rules.length === 0) {
       setError(t('llmGuardrailRequireRule'));
       return;
@@ -338,7 +365,7 @@ export function LlmChatPolicy({
       : { default_provider_id, failure_mode, classifier: { ...classifier, type: values.routingBackend }, routes };
     const payload = {
       version,
-      guardrails: !headroomOnly && values.guardrails_enabled ? { mode: values.mode, rules } : null,
+      guardrails: !headroomOnly && values.guardrails_enabled ? { mode: values.mode, rules, input_messages: values.input_messages } : null,
       cache_ttl_seconds: headroomOnly ? 0 : values.cache_ttl_seconds,
       external_guardrails: headroomOnly ? null : external,
       headroom: !values.headroomEnabled ? null : {
@@ -404,18 +431,46 @@ export function LlmChatPolicy({
         <Form.Item name="mode" label={t('llmGuardrailMode')} rules={[{ required: true }]}>
           <Select options={options(modes)} />
         </Form.Item>
+        <Form.Item name="input_messages" label={t('llmGuardrailInputWindow')} extra={t('llmGuardrailInputWindowHelp')}
+          rules={[{ required: true }]}>
+          <Select options={options(inputWindows)} />
+        </Form.Item>
         <Form.List name="rules">
           {(fields, { add, remove }) => <Space orientation="vertical" style={{ width: '100%' }}>
             {fields.map(({ key, name }) => <Card key={key} size="small">
-              <Form.Item name={[name, 'literal']} label={t('llmGuardrailLiteral')}
-                rules={[{ required: true, whitespace: true }]}>
-                <Input.TextArea rows={2} maxLength={MAX_LITERAL_LENGTH} />
+              <Form.Item name={[name, 'matcher']} label={t('llmGuardrailMatcher')} rules={[{ required: true }]}>
+                <Select options={options(guardrailMatchers)} />
+              </Form.Item>
+              <Form.Item noStyle shouldUpdate={(previous, current) => previous.rules?.[name]?.matcher !== current.rules?.[name]?.matcher
+                || previous.rules?.[name]?.direction !== current.rules?.[name]?.direction}>
+                {({ getFieldValue }) => {
+                  const regex = getFieldValue(['rules', name, 'matcher']) === 'regex';
+                  const input = getFieldValue(['rules', name, 'direction']) !== 'output';
+                  return <>
+                    <Form.Item name={[name, 'pattern']} label={t(regex ? 'llmGuardrailRegex' : 'llmGuardrailLiteral')}
+                      extra={regex ? t('llmGuardrailRegexHelp') : undefined}
+                      rules={[{ required: true, whitespace: true }]}>
+                      <Input.TextArea rows={2} maxLength={MAX_LITERAL_LENGTH} />
+                    </Form.Item>
+                    {!regex && <Form.Item name={[name, 'case_sensitive']} label={t('llmGuardrailCaseSensitive')} valuePropName="checked">
+                      <Switch />
+                    </Form.Item>}
+                    {!regex && input && <Form.Item name={[name, 'join_messages']} label={t('llmGuardrailJoinMessages')}
+                      extra={t('llmGuardrailJoinMessagesHelp')} valuePropName="checked">
+                      <Switch />
+                    </Form.Item>}
+                  </>;
+                }}
               </Form.Item>
               <Form.Item name={[name, 'direction']} label={t('llmGuardrailDirection')} rules={[{ required: true }]}>
                 <Select options={options(directions)} />
               </Form.Item>
               <Form.Item name={[name, 'action']} label={t('llmGuardrailAction')} rules={[{ required: true }]}>
                 <Select options={options(actions)} />
+              </Form.Item>
+              <Form.Item name={[name, 'input_messages']} label={t('llmGuardrailRuleWindow')}
+                extra={t('llmGuardrailRuleWindowHelp')}>
+                <Select allowClear placeholder={t('llmGuardrailInheritWindow')} options={options(inputWindows)} />
               </Form.Item>
               <Button danger onClick={() => remove(name)}>{t('llmDelete')}</Button>
             </Card>)}

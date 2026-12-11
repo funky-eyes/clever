@@ -239,6 +239,10 @@ public final class AuditTrailService {
         metrics.auditDataPlaneDropped();
     }
 
+    void securityDropped() {
+        metrics.auditSecurityDropped();
+    }
+
     public static ObjectNode context() {
         return JSON.createObjectNode();
     }

@@ -9,6 +9,7 @@ import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.function.Supplier;
 
 /**
  * Best-effort asynchronous audit adapter for MCP and direct A2A data-plane operations.
@@ -26,13 +27,11 @@ public final class DataPlaneAuditService implements AutoCloseable {
     private final int maxRetries;
     private final int retryIntervalMillis;
 
-    private record Queued(AuditTrailService audit, AuditRecord record) {}
+    private record Queued(AuditTrailService audit, AuditRecord record, boolean enrich) {}
 
-    private final java.util.concurrent.ConcurrentLinkedQueue<Queued> queue =
-            new java.util.concurrent.ConcurrentLinkedQueue<>();
-    private final java.util.concurrent.atomic.AtomicInteger pending = new java.util.concurrent.atomic.AtomicInteger();
     private final java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
-    private final Thread worker;
+    private final AuditQueue operations;
+    private final AuditQueue security;
 
     public DataPlaneAuditService(AuditTrailService audit, DataPlaneAuditSettings settings) {
         this(audit, settings, settings.queueCapacity());
@@ -50,8 +49,8 @@ public final class DataPlaneAuditService implements AutoCloseable {
         this.capacity = capacity;
         this.maxRetries = settings.maxRetries();
         this.retryIntervalMillis = settings.retryIntervalMillis();
-        this.worker =
-                Thread.ofPlatform().daemon(true).name("clever-data-plane-audit").start(this::runWorker);
+        this.operations = new AuditQueue(false);
+        this.security = new AuditQueue(true);
     }
 
     /** One bounded process-wide worker for legacy A2A constructors, drained at JVM shutdown. */
@@ -178,93 +177,139 @@ public final class DataPlaneAuditService implements AutoCloseable {
             boolean success,
             String errorMessage,
             ObjectNode context) {
-        if (!reserve()) {
-            destination.dataPlaneDropped();
-            return;
+        operations.enqueue(
+                destination,
+                () -> destination.prepareDataPlane(
+                        request, action, resourceType, resourceId, resourceName, success, errorMessage, context),
+                true);
+    }
+
+    void enqueueSecurity(Supplier<AuditRecord> record) {
+        security.enqueue(audit, record::get, false);
+    }
+
+    @FunctionalInterface
+    private interface PrepareRecord {
+        AuditRecord prepare() throws Exception;
+    }
+
+    /** Independent capacity and workers prevent credential floods from starving operation auditing. */
+    private final class AuditQueue {
+        private final boolean securityEvents;
+        private final java.util.concurrent.ConcurrentLinkedQueue<Queued> queue =
+                new java.util.concurrent.ConcurrentLinkedQueue<>();
+        private final java.util.concurrent.atomic.AtomicInteger pending =
+                new java.util.concurrent.atomic.AtomicInteger();
+        private final Thread worker;
+
+        private AuditQueue(boolean securityEvents) {
+            this.securityEvents = securityEvents;
+            worker = Thread.ofPlatform()
+                    .daemon(true)
+                    .name(securityEvents ? "clever-security-audit" : "clever-data-plane-audit")
+                    .start(this::runWorker);
         }
-        try {
-            AuditRecord record = destination.prepareDataPlane(
-                    request, action, resourceType, resourceId, resourceName, success, errorMessage, context);
-            if (closed.get()) {
-                pending.decrementAndGet();
-                destination.dataPlaneDropped();
+
+        private void dropped(AuditTrailService destination) {
+            if (securityEvents) destination.securityDropped();
+            else destination.dataPlaneDropped();
+        }
+
+        private void enqueue(AuditTrailService destination, PrepareRecord prepare, boolean enrich) {
+            if (!reserve()) {
+                dropped(destination);
                 return;
             }
-            queue.offer(new Queued(destination, record));
-            java.util.concurrent.locks.LockSupport.unpark(worker);
-        } catch (Exception failure) {
-            icu.funkye.clever.logging.CaughtExceptionLogger.error(
-                    "core/src/main/java/icu/funkye/clever/audit/DataPlaneAuditService.java:138", failure);
-            pending.decrementAndGet();
-            destination.dataPlaneDropped();
-        }
-    }
-
-    private boolean reserve() {
-        for (; ; ) {
-            if (closed.get()) return false;
-            int value = pending.get();
-            if (value >= capacity) return false;
-            if (pending.compareAndSet(value, value + 1)) return true;
-        }
-    }
-
-    private void runWorker() {
-        while (!closed.get() || pending.get() != 0) {
-            Queued next = queue.poll();
-            if (next == null) {
-                Thread.interrupted();
-                java.util.concurrent.locks.LockSupport.parkNanos(
-                        java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(10));
-                continue;
-            }
-            pending.decrementAndGet();
-            AuditRecord record;
             try {
-                record = next.audit().enrichDataPlane(next.record());
-            } catch (RuntimeException failure) {
-                next.audit().dataPlaneDropped();
-                continue;
-            }
-            boolean written = false;
-            for (int retries = 0; ; retries++) {
-                if (next.audit().persistDataPlane(record)) {
-                    written = true;
-                    break;
+                AuditRecord record = prepare.prepare();
+                if (closed.get()) {
+                    pending.decrementAndGet();
+                    dropped(destination);
+                    return;
                 }
-                if (retries == maxRetries) break;
+                queue.offer(new Queued(destination, record, enrich));
+                java.util.concurrent.locks.LockSupport.unpark(worker);
+            } catch (Exception failure) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/audit/DataPlaneAuditService.java:138", failure);
+                pending.decrementAndGet();
+                dropped(destination);
+            }
+        }
+
+        private boolean reserve() {
+            for (; ; ) {
+                if (closed.get()) return false;
+                int value = pending.get();
+                if (value >= capacity) return false;
+                if (pending.compareAndSet(value, value + 1)) return true;
+            }
+        }
+
+        private void runWorker() {
+            while (!closed.get() || pending.get() != 0) {
+                Queued next = queue.poll();
+                if (next == null) {
+                    Thread.interrupted();
+                    java.util.concurrent.locks.LockSupport.parkNanos(
+                            java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(10));
+                    continue;
+                }
+                pending.decrementAndGet();
+                AuditRecord record;
                 try {
-                    Thread.sleep(retryIntervalMillis);
-                } catch (InterruptedException stopping) {
-                    Thread.currentThread().interrupt();
-                    break;
+                    record = next.enrich() ? next.audit().enrichDataPlane(next.record()) : next.record();
+                } catch (RuntimeException failure) {
+                    dropped(next.audit());
+                    continue;
+                }
+                boolean written = false;
+                for (int retries = 0; ; retries++) {
+                    if (next.audit().persistDataPlane(record)) {
+                        written = true;
+                        break;
+                    }
+                    if (retries == maxRetries) break;
+                    try {
+                        Thread.sleep(retryIntervalMillis);
+                    } catch (InterruptedException stopping) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+                // Queue overflow, shutdown and exhausted retries are deliberately lossy.
+                if (!written) dropped(next.audit());
+                if (Thread.currentThread().isInterrupted()) return;
+            }
+        }
+
+        private void awaitClose() {
+            java.util.concurrent.locks.LockSupport.unpark(worker);
+            try {
+                worker.join(5_000);
+            } catch (InterruptedException interrupted) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/audit/DataPlaneAuditService.java:175", interrupted);
+                Thread.currentThread().interrupt();
+            }
+            if (worker.isAlive()) {
+                worker.interrupt();
+                Queued discarded;
+                while ((discarded = queue.poll()) != null) {
+                    pending.decrementAndGet();
+                    dropped(discarded.audit());
                 }
             }
-            // Queue overflow, shutdown and exhausted retries are deliberately lossy.
-            if (!written) next.audit().dataPlaneDropped();
-            if (Thread.currentThread().isInterrupted()) return;
         }
     }
 
     @Override
     public void close() {
-        if (!closed.compareAndSet(false, true) || worker == null) return;
-        java.util.concurrent.locks.LockSupport.unpark(worker);
-        try {
-            worker.join(5_000);
-        } catch (InterruptedException interrupted) {
-            icu.funkye.clever.logging.CaughtExceptionLogger.error(
-                    "core/src/main/java/icu/funkye/clever/audit/DataPlaneAuditService.java:175", interrupted);
-            Thread.currentThread().interrupt();
-        }
-        if (worker.isAlive()) {
-            worker.interrupt();
-            Queued discarded;
-            while ((discarded = queue.poll()) != null) {
-                pending.decrementAndGet();
-                discarded.audit().dataPlaneDropped();
-            }
-        }
+        if (!closed.compareAndSet(false, true)) return;
+        java.util.concurrent.locks.LockSupport.unpark(operations.worker);
+        java.util.concurrent.locks.LockSupport.unpark(security.worker);
+        operations.awaitClose();
+        security.awaitClose();
     }
 
     public static AuditTarget toolsList() {

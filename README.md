@@ -1,18 +1,40 @@
+<div align="center">
+
 # Clever
 
-[![JVM build](https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml/badge.svg?branch=main)](https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml)
-[![Codecov](https://codecov.io/gh/funky-eyes/clever/branch/main/graph/badge.svg)](https://app.codecov.io/gh/funky-eyes/clever)
-[![License: Apache-2.0 AND Anti-996 1.0 (Draft)](https://img.shields.io/badge/license-Apache--2.0%20AND%20Anti--996%201.0%20%28Draft%29-blue)](LICENSE)
+### Unified AI Gateway for LLMs, MCP & Agents
 
-**Languages:** [English](README.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko-KR.md) | [日本語](README.ja-JP.md)
+Route, secure and observe your AI infrastructure from one place.
 
-Clever is a Java 25 / Netty gateway for MCP tools, agents and model providers. It brings discovery, access control and observability together in one management console, with a JDBC-backed control plane and no Redis runtime dependency.
+<a href="https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml"><img alt="JVM build" src="https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml/badge.svg?branch=main"></a> <a href="LICENSE"><img alt="Apache-2.0 AND Anti-996 1.0 Draft" src="https://img.shields.io/badge/license-Apache--2.0%20AND%20Anti--996%201.0%20%28Draft%29-blue"></a> <img alt="Java 25" src="https://img.shields.io/badge/Java-25-ED8B00?logo=openjdk&amp;logoColor=white"> <img alt="Netty" src="https://img.shields.io/badge/Netty-gateway-087f8c"> <img alt="MCP" src="https://img.shields.io/badge/MCP-tools-6750A4"> <img alt="A2A" src="https://img.shields.io/badge/A2A-agents-0066cc"> <img alt="Self-hosted" src="https://img.shields.io/badge/self--hosted-JDBC-2e7d32">
 
-[Capabilities](#capabilities) · [Quick start](#quick-start) · [Runtime settings](#runtime-settings) · [Documentation](#documentation)
+**[Quick Start](#quick-start)** &nbsp; · &nbsp; **[Documentation](docs/guide/en-US/README.md)** &nbsp; · &nbsp; **[Contribute](https://github.com/funky-eyes/clever/issues)**
 
-**Release status.** The `main` source version is `0.4.0-SNAPSHOT`. The downloadable `0.3.42-RC2` JVM prerelease requires Java 25 and includes a POSIX launcher. [GitHub Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2) · [RC2 release notes](docs/releases/0.3.42-RC2.md) · [Historical release evidence](docs/CURRENT_STATE.md) · [Release runbooks](docs/README.md#release-and-validation)
+[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md)
+
+<img src="docs/images/clever-console-preview.png" alt="Clever console preview" width="920">
+
+<sub>Console preview · fictional data, not a backend verification</sub>
+
+</div>
+
+**Release:** [0.3.42 JVM](https://github.com/funky-eyes/clever/releases/tag/0.3.42) · Java 25 · Native Image is not included. `main` is 0.4.0-SNAPSHOT; its documentation may describe newer capabilities. [Release notes](https://github.com/funky-eyes/clever/blob/0.3.42/docs/releases/0.3.42.md).
+
+## What can you build?
+
+| 🔌 One entrance for MCP servers | 🤖 One API for model providers | 🛠️ Turn REST APIs into agent tools |
+| --- | --- | --- |
+| Discover tools from multiple MCP endpoints and govern access through one gateway. | Route OpenAI-compatible requests across providers, with fallback and quotas. | Import OpenAPI operations and call eligible endpoints as MCP tools. |
+| [Run the example →](examples/mcp-first-request/README.md) | [Run the example →](examples/llm-routing/README.md) | [Run the example →](examples/openapi-to-mcp/README.md) |
+
+<details>
+<summary>Capabilities</summary>
+
+<a id="capabilities"></a>
 
 ## Capabilities
+
+The following describes the development branch, not a guarantee that every feature is in 0.3.42.
 
 | Area | What Clever supports |
 | --- | --- |
@@ -22,13 +44,15 @@ Clever is a Java 25 / Netty gateway for MCP tools, agents and model providers. I
 | **Management and governance** | Configure gateways, Virtual Servers, provider credentials, model aliases and caller tokens in the React console. Team permissions, ordered LLM failover, usage accounting and shared quotas control access to models. Local login, JWT, OIDC and role-based access cover gateway identity. [Operator guide](docs/guide/en-US/README.md) · [OAuth and security](docs/OAUTH_SECURITY.md) |
 | **Transport and observability** | Inbound HTTP/1.1, HTTP/2 and HTTP/3 over QUIC share routing and policy. Outbound HTTP uses Apache HttpClient Async. Prometheus metrics, logs, audit and optional OTLP tracing support operations. [Architecture](docs/ARCHITECTURE.md) · [Operations](docs/OPERATIONS.md) |
 
+</details>
+
 ## Quick start
 
-Use a compatible POSIX host and a Java 25 runtime. RC2 was built and tested on the GraalVM JDK 25.4 release line. The local example below uses OpenSSL to create private bootstrap credentials.
+Use a compatible POSIX host and a Java 25 runtime. The 0.3.42 JVM release was built and tested on the GraalVM JDK 25.4 release line. The local example below uses OpenSSL to create private bootstrap credentials.
 
 ### 1. Download, verify, and extract the JVM installer
 
-Download `clever-0.3.42-RC2-jvm.tar.gz`, `jvm-checksums.sha256` and `jvm-build-provenance.json` together from the [RC2 Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2). The installer includes `lib/clever-core.jar`. The [distribution guide](distribution/README.md#build-an-installation-archive-with-maven) covers development builds from source.
+Download `clever-0.3.42-jvm.tar.gz`, `jvm-checksums.sha256` and `jvm-build-provenance.json` together from the [0.3.42 Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42). The installer includes `lib/clever-core.jar`. The [distribution guide](distribution/README.md#build-an-installation-archive-with-maven) covers development builds from source.
 
 ```bash
 sha256sum -c jvm-checksums.sha256
@@ -37,8 +61,8 @@ sha256sum -c jvm-checksums.sha256
 On macOS, use `shasum -a 256 -c jvm-checksums.sha256`. After both digests verify, unpack the installer.
 
 ```sh
-tar -xzf clever-0.3.42-RC2-jvm.tar.gz
-cd clever-0.3.42-RC2-jvm
+tar -xzf clever-0.3.42-jvm.tar.gz
+cd clever-0.3.42-jvm
 ```
 
 <a id="configure-and-run-locally"></a>
@@ -74,7 +98,7 @@ EOF
 
 ### 3. Start Clever and check health
 
-After saving `conf/clever.properties`, run this command from the extracted installer directory (`clever-0.3.42-RC2-jvm/`).
+After saving `conf/clever.properties`, run this command from the extracted installer directory (`clever-0.3.42-jvm/`).
 
 ```sh
 ./bin/clever run
@@ -91,6 +115,8 @@ Open the [management console](http://127.0.0.1:6011/console/) and sign in as `ad
 For a smaller local heap, export `CLEVER_JVM_XMS=256m` and `CLEVER_JVM_XMX=768m` before starting Clever.
 
 The installer defaults to PostgreSQL. For deployment, copy `conf/clever.properties.example` to a private `conf/clever.properties` and configure your database, stable signing and encryption keys, bootstrap credentials and TLS. [Deployment configuration](docs/CONFIGURATION.md)
+
+Follow the [MCP first-request example](examples/mcp-first-request/README.md) to register a local upstream, discover its tool, and call it through Clever. It requires an additional local setting and a restart if Clever is already running.
 
 ## Run from an IDE
 
@@ -112,12 +138,12 @@ Set the authentication, signing and bootstrap values as in the local example. Gi
 
 ## Runtime settings
 
-Set launcher options in a private `conf/clever.env` file with mode `600`, or in the service environment. Assignments in `conf/clever.env` take precedence over inherited environment variables. Application environment variables take precedence over `clever.properties`. The JVM launcher uses these defaults when its sizing or collector variables are unset or empty.
+Set launcher options in a private `conf/clever.env` file with mode `600`, or in the service environment. Assignments in `conf/clever.env` take precedence over inherited environment variables. Application environment variables take precedence over `clever.properties`. The JVM launcher built from this source uses these defaults when its sizing or collector variables are unset or empty. Heap percentages account for container memory limits detected by the JVM.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `CLEVER_JVM_XMS` | `2048m` | Initial Java heap (`-Xms`) |
-| `CLEVER_JVM_XMX` | `2048m` | Maximum Java heap (`-Xmx`) |
+| `CLEVER_JVM_XMS` | 70% of JVM-available memory | Initial Java heap (`-Xms`) |
+| `CLEVER_JVM_XMX` | 70% of JVM-available memory | Maximum Java heap (`-Xmx`) |
 | `CLEVER_JVM_XSS` | `512k` | Java thread stack size (`-Xss`) |
 | `CLEVER_JVM_GC` | `G1` | Choose `G1`, `Parallel`, `Serial` or `ZGC` |
 | `CLEVER_HOST`, `CLEVER_PORT` | `127.0.0.1`, `6011` | Inbound bind address and TCP port |
@@ -159,6 +185,9 @@ Core design: Netty I/O dispatches bounded immutable requests to Java virtual-thr
 - [ContextForge compatibility scope](docs/COMPATIBILITY.md) and [historical development archive](docs/archive/development-history.md)
 
 For contributor/agent constraints see [AGENTS.md](AGENTS.md). Release candidates must pass the checks on the **exact commit and exact packaged binary**; green unit tests alone are not a GA declaration.
+
+<details>
+<summary>Benchmark evidence and measurement notes</summary>
 
 <a id="mcp-ha-soak-2026-11-29"></a>
 
@@ -227,6 +256,8 @@ Both collectors used `-Xmx1300m` with `-Xms` omitted. In this same-session HTTP/
 | `tools/call` | 2,177.9 / 415 / 22.825 | 2,141.8 / 1,543 / 24.802 |
 
 Relative to ZGC, G1's mean container memory changed by -74.1% for list and -73.1% for call. Throughput changed by +11.8% and +1.7%, respectively. [Full G1 and ZGC retest](docs/benchmarks/README.md#clever-g1-zgc-xmx)
+
+</details>
 
 ## Distributions and license
 

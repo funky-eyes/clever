@@ -1,18 +1,40 @@
+<div align="center">
+
 # Clever
 
-[![JVM build](https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml/badge.svg?branch=main)](https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml)
-[![Codecov](https://codecov.io/gh/funky-eyes/clever/branch/main/graph/badge.svg)](https://app.codecov.io/gh/funky-eyes/clever)
-[![License: Apache-2.0 AND Anti-996 1.0 (Draft)](https://img.shields.io/badge/license-Apache--2.0%20AND%20Anti--996%201.0%20%28Draft%29-blue)](LICENSE)
+### 统一的 LLM、MCP 与 Agent AI 网关
 
-**语言:** [English](README.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko-KR.md) | [日本語](README.ja-JP.md)
+在一个地方路由、保护和观察你的 AI 基础设施。
 
-Clever 是基于 Java 25 和 Netty 的 MCP、Agent 与大模型网关，提供统一的资源发现、访问控制、可观测性和管理控制台。控制面使用 JDBC，运行时无需 Redis。
+<a href="https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml"><img alt="JVM build" src="https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml/badge.svg?branch=main"></a> <a href="LICENSE"><img alt="Apache-2.0 AND Anti-996 1.0 Draft" src="https://img.shields.io/badge/license-Apache--2.0%20AND%20Anti--996%201.0%20%28Draft%29-blue"></a> <img alt="Java 25" src="https://img.shields.io/badge/Java-25-ED8B00?logo=openjdk&amp;logoColor=white"> <img alt="Netty" src="https://img.shields.io/badge/Netty-gateway-087f8c"> <img alt="MCP" src="https://img.shields.io/badge/MCP-tools-6750A4"> <img alt="A2A" src="https://img.shields.io/badge/A2A-agents-0066cc"> <img alt="Self-hosted" src="https://img.shields.io/badge/self--hosted-JDBC-2e7d32">
 
-[能力总览](#能力总览) · [快速开始](#快速开始) · [运行参数](#运行参数) · [文档](#文档)
+**[快速开始](#快速开始)** &nbsp; · &nbsp; **[使用文档](docs/guide/zh-CN/README.md)** &nbsp; · &nbsp; **[参与贡献](https://github.com/funky-eyes/clever/issues)**
 
-**发布状态**　`main` 的源码版本是 `0.4.0-SNAPSHOT`。可下载的 `0.3.42-RC2` 是提供 POSIX 启动脚本的 Java 25 JVM 预发行版本。 [GitHub Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2) · [RC2 发布说明](docs/releases/0.3.42-RC2.md) · [历史发布验证记录](docs/CURRENT_STATE.md) · [发布与验证](docs/README.zh-CN.md#发布与验证)
+[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md)
+
+<img src="docs/images/clever-console-preview.png" alt="Clever console preview" width="920">
+
+<sub>控制台预览 · 虚构数据，不代表后端验证</sub>
+
+</div>
+
+**正式版：** [0.3.42 JVM](https://github.com/funky-eyes/clever/releases/tag/0.3.42) · Java 25 · 不含 Native Image。`main` 是 0.4.0-SNAPSHOT，文档可能描述较新的能力。[发布说明](https://github.com/funky-eyes/clever/blob/0.3.42/docs/releases/0.3.42.md)。
+
+## 用 Clever 可以做什么？
+
+| 🔌 统一多个 MCP 服务入口 | 🤖 统一调用模型供应商 | 🛠️ 把 REST API 变成 Agent 工具 |
+| --- | --- | --- |
+| 将多个 MCP 端点接入同一网关，统一发现工具和管理访问权限。 | 通过 OpenAI 兼容 API 路由请求，配置故障转移与配额。 | 导入 OpenAPI 操作，通过 MCP 调用符合条件的接口。 |
+| [运行示例 →](examples/mcp-first-request/README.md) | [运行示例 →](examples/llm-routing/README.md) | [运行示例 →](examples/openapi-to-mcp/README.md) |
+
+<details>
+<summary>能力总览</summary>
+
+<a id="capabilities"></a>
 
 ## 能力总览
+
+以下说明开发分支能力，不代表所有功能均已包含在 0.3.42 中。
 
 | 能力 | Clever 支持的功能 |
 | --- | --- |
@@ -22,13 +44,17 @@ Clever 是基于 Java 25 和 Netty 的 MCP、Agent 与大模型网关，提供�
 | **管理与治理** | 在 React 控制台配置网关、Virtual Server、供应商凭证、模型别名和调用令牌。LLM 支持团队权限、按顺序故障转移、用量统计和共享配额。网关身份支持本地登录、JWT、OIDC 和角色权限。[操作指南](docs/guide/zh-CN/README.md) · [OAuth 与安全](docs/OAUTH_SECURITY.md) |
 | **传输与可观测性** | 入站 HTTP/1.1、HTTP/2 和基于 QUIC 的 HTTP/3 共用路由与策略，出站 HTTP 使用 Apache HttpClient Async。提供 Prometheus 指标、日志、审计与可选 OTLP 链路追踪。[架构](docs/ARCHITECTURE.md) · [运维](docs/OPERATIONS.md) |
 
+</details>
+
+<a id="quick-start"></a>
+
 ## 快速开始
 
-准备受支持的 POSIX 主机和 Java 25 运行环境。RC2 使用 GraalVM JDK 25.4 系列构建和验证。下方本机示例使用 OpenSSL 生成初始登录凭据。
+准备受支持的 POSIX 主机和 Java 25 运行环境。0.3.42 JVM 正式版使用 GraalVM JDK 25.4 系列构建和验证。下方本机示例使用 OpenSSL 生成初始登录凭据。
 
 ### 1. 下载、校验并解压 JVM 安装包
 
-从 [RC2 Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42-RC2) 下载 `clever-0.3.42-RC2-jvm.tar.gz`、`jvm-checksums.sha256` 和 `jvm-build-provenance.json`，并放在同一目录。安装包内含 `lib/clever-core.jar`。从源码开发构建请参见[发行包指南](distribution/README.md)。
+从 [0.3.42 Release](https://github.com/funky-eyes/clever/releases/tag/0.3.42) 下载 `clever-0.3.42-jvm.tar.gz`、`jvm-checksums.sha256` 和 `jvm-build-provenance.json`，并放在同一目录。安装包内含 `lib/clever-core.jar`。从源码开发构建请参见[发行包指南](distribution/README.md)。
 
 ```bash
 sha256sum -c jvm-checksums.sha256
@@ -37,8 +63,8 @@ sha256sum -c jvm-checksums.sha256
 在 macOS 上使用 `shasum -a 256 -c jvm-checksums.sha256`。两个文件均校验通过后再解包。
 
 ```sh
-tar -xzf clever-0.3.42-RC2-jvm.tar.gz
-cd clever-0.3.42-RC2-jvm
+tar -xzf clever-0.3.42-jvm.tar.gz
+cd clever-0.3.42-jvm
 ```
 
 <a id="配置并在本机运行"></a>
@@ -74,7 +100,7 @@ EOF
 
 ### 3. 启动 Clever 并检查健康状态
 
-保存 `conf/clever.properties` 后，在解压得到的安装目录 `clever-0.3.42-RC2-jvm/` 下运行以下命令。
+保存 `conf/clever.properties` 后，在解压得到的安装目录 `clever-0.3.42-jvm/` 下运行以下命令。
 
 ```sh
 ./bin/clever run
@@ -91,6 +117,8 @@ curl -fsS http://127.0.0.1:6011/health
 如需为本机运行分配更小的堆，可在启动前导出环境变量 `CLEVER_JVM_XMS=256m` 和 `CLEVER_JVM_XMX=768m`。
 
 安装包默认使用 PostgreSQL。部署时将 `conf/clever.properties.example` 复制为私有的 `conf/clever.properties`，配置数据库、固定的签名和加密密钥、初始管理员凭据及 TLS。[部署配置](docs/CONFIGURATION.md)
+
+可通过 [MCP 首次请求示例](examples/mcp-first-request/README.md)注册本机上游、发现工具并通过 Clever 调用。示例需要额外的本机配置；如果 Clever 已启动，请修改配置后重启。
 
 ## 从 IDE 运行
 
@@ -112,12 +140,12 @@ curl -fsS http://127.0.0.1:6011/health
 
 ## 运行参数
 
-可在权限为 `600` 的私有 `conf/clever.env` 或服务环境中设置启动参数。`conf/clever.env` 中的赋值优先于继承的环境变量，应用读取的环境变量优先于 `clever.properties`。JVM 堆、线程栈和 GC 变量为空或未设置时，启动脚本使用下列默认值。
+可在权限为 `600` 的私有 `conf/clever.env` 或服务环境中设置启动参数。`conf/clever.env` 中的赋值优先于继承的环境变量，应用读取的环境变量优先于 `clever.properties`。使用本仓库源码构建的安装包中，JVM 堆、线程栈和 GC 变量为空或未设置时，启动脚本使用下列默认值。堆大小按 JVM 识别到的可用内存计算，并考虑容器内存上限。
 
 | 环境变量 | 默认值 | 用途 |
 | --- | --- | --- |
-| `CLEVER_JVM_XMS` | `2048m` | 初始堆大小（`-Xms`） |
-| `CLEVER_JVM_XMX` | `2048m` | 最大堆大小（`-Xmx`） |
+| `CLEVER_JVM_XMS` | JVM 可用内存的 70% | 初始堆大小（`-Xms`） |
+| `CLEVER_JVM_XMX` | JVM 可用内存的 70% | 最大堆大小（`-Xmx`） |
 | `CLEVER_JVM_XSS` | `512k` | Java 线程栈大小（`-Xss`） |
 | `CLEVER_JVM_GC` | `G1` | 可选 `G1`、`Parallel`、`Serial` 或 `ZGC` |
 | `CLEVER_HOST`、`CLEVER_PORT` | `127.0.0.1`、`6011` | 入站监听地址和 TCP 端口 |
@@ -158,6 +186,9 @@ CLEVER_JVM_GC=ZGC
 - [ContextForge 兼容范围](docs/COMPATIBILITY.md) & [历史开发归档](docs/archive/development-history.md)
 
 贡献者与 Agent 的约束请阅读 [AGENTS.md](AGENTS.md)。发布候选必须以**精确提交及其实际打包二进制产物**为对象通过检查；仅单元测试通过不代表正式 GA。
+
+<details>
+<summary>性能测试证据与测量说明</summary>
 
 <a id="mcp-ha-soak-2026-11-29"></a>
 
@@ -226,6 +257,8 @@ Context Forge 在本配置下吞吐过低，因此缩短了原定的 50 万次�
 | `tools/call` | 2,177.9 / 415 / 22.825 | 2,141.8 / 1,543 / 24.802 |
 
 以 ZGC 为基准，G1 的平均容器内存变化为 -74.1%（list）和 -73.1%（call），吞吐变化为 +11.8% 和 +1.7%。 [完整 G1 与 ZGC 复测](docs/benchmarks/README.zh-CN.md#clever-g1-zgc-xmx)
+
+</details>
 
 ## 发行包与许可证
 

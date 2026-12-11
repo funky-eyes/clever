@@ -101,6 +101,31 @@ class LlmExternalChatInspectorTest {
     }
 
     @Test
+    void narrowedLocalWindowDoesNotNarrowExternalInspection() throws Exception {
+        try (var fixture = new Fixture((exchange, request) ->
+                respond(exchange, 200, request.path("text").stringValue().contains("secret") ? DETECTED : "[]"))) {
+            var local = LlmChatGuardrails.Policy.parse(
+                    OpenAiChatJson.JSON.readTree(
+                            """
+                    {"mode":"enforce","input_messages":"latest_turn","rules":[
+                      {"direction":"input","action":"block","literal":"secret"}]}
+                    """));
+            var body = OpenAiChatJson.request(
+                    """
+                    {"model":"chat","messages":[{"role":"user","content":"xxsecret"},
+                      {"role":"assistant","content":"answered"},{"role":"user","content":"clean"}]}
+                    """
+                            .getBytes(StandardCharsets.UTF_8));
+            assertFailure(
+                    () -> fixture.engine.inspectInput(
+                            local, fixture.config(INPUT, ENFORCE, BLOCK), CREDENTIAL, body, deadline(), ABORT),
+                    422,
+                    "guardrail_blocked");
+            assertThat(fixture.requests.getFirst().body().path("text").asText()).isEqualTo("xxsecret");
+        }
+    }
+
+    @Test
     void onlyProjectedTextPartsReachTheAnalyzer() throws Exception {
         try (var fixture = new Fixture((exchange, request) -> respond(exchange, 200, "[]"))) {
             var input = OpenAiChatJson.request(

@@ -19,7 +19,7 @@ from openai import APIConnectionError, APIStatusError, OpenAI
 
 from smoke_llm_batch_jobs import start_provider
 from smoke_llm_files import Provider as HttpFixture
-from smoke_llm_openai_sdk import api, gateway, wait_caller_snapshots
+from smoke_llm_openai_sdk import api, gateway, policy_changed_probe, wait_caller_snapshots
 
 
 MP4 = bytes.fromhex("00000018667479706d703432000000006d70343269736f6d")
@@ -152,6 +152,29 @@ def expect_error(action, status, code=None):
             status, code, error.status_code, error.code)
         return
     raise AssertionError(f"Expected HTTP {status}")
+
+
+def await_terminal_video(client, job_id, upstream):
+    calls = len(upstream.calls)
+    deadline = time.monotonic() + 15
+    while True:
+        remaining = deadline - time.monotonic()
+        assert remaining > 0, "Terminal video snapshot did not become ready within 15 seconds"
+        try:
+            restored = client.videos.retrieve(job_id, timeout=remaining)
+            break
+        except APIStatusError as error:
+            # Probe the terminal record again only after a fenced read with no provider call.
+            body = error.response.json()
+            snapshot_unavailable = error.status_code == 503 and body == {"detail": "Data-plane snapshot unavailable"}
+            assert snapshot_unavailable or policy_changed_probe(
+                error.status_code, body, error.response.headers), error
+            assert len(upstream.calls) == calls
+            assert time.monotonic() < deadline, error
+            time.sleep(0.1)
+    assert time.monotonic() <= deadline, "Terminal video read completed after its deadline"
+    assert restored.status == "completed" and len(upstream.calls) == calls
+    return restored
 
 
 def verify(jar, engine, adapter="zhipuai", installer=None):
@@ -345,7 +368,9 @@ def verify(jar, engine, adapter="zhipuai", installer=None):
 
         if engine != "h2":
             restart, _, _ = replica()
-            assert sdk(restart, issued).videos.retrieve(queued.id).status == "completed"
+            wait_caller_snapshots((restart,), issued)
+            restarted = sdk(restart, issued)
+            await_terminal_video(restarted, queued.id, upstream)
         manage("PUT", root + "providers/" + provider["id"], {"version": provider["version"], "secret": "rotated"},
                expected=200)
         calls = len(upstream.calls)

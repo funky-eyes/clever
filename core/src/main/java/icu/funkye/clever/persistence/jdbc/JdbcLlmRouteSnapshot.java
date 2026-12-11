@@ -374,7 +374,8 @@ public final class JdbcLlmRouteSnapshot {
                 route.timeouts(),
                 route.networks(),
                 route.responsesSurface(),
-                route.effortMapping()));
+                route.effortMapping(),
+                route.instructionPolicy()));
     }
 
     public List<LlmRegistry.Route> exact(String tokenId, String teamId, String registration) {

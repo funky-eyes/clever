@@ -162,15 +162,19 @@ their bytes, just like its runtime payload; missing guides fail the build.
 
 ### Runtime memory settings
 
-The JVM launcher defaults to G1 with `-Xms2048m -Xmx2048m -Xss512k`, following
-the heap and thread-stack values used by Apache Seata's server launcher.
-Select a collector with `CLEVER_JVM_GC=G1|Parallel|Serial|ZGC`; memory values
-are controlled with `CLEVER_JVM_XMS`, `CLEVER_JVM_XMX`, and `CLEVER_JVM_XSS`.
+The JVM launcher defaults to G1 and a 512k thread stack. It sizes both the
+initial and maximum heap at 70% of the memory available to the JVM, accounting
+for container memory limits that the JVM detects. Set `CLEVER_JVM_XMS` or
+`CLEVER_JVM_XMX` to override the corresponding heap setting with a fixed size.
+The JVM caps the automatically sized initial heap at the effective maximum.
+Use `CLEVER_JVM_XSS` to set the thread stack and `CLEVER_JVM_GC` to select
+`G1`, `Parallel`, `Serial`, or `ZGC`. Set these in the service environment or
+private `conf/clever.env`.
+
 The JVM launcher enables compact object headers (JEP 519) by default.
 Set `CLEVER_JVM_COMPACT_OBJECT_HEADERS=false` to opt out; this setting is
 JVM-only and does not change the AOT launcher. Use this dedicated setting
 rather than conflicting JVM flags in option environment variables.
-Set these in the service environment or private `conf/clever.env`.
 
 The AOT launcher uses GraalVM Native Image's default Serial GC, with a Clever
 launcher default maximum heap cap of 75% of physical memory and a 512k thread

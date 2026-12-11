@@ -50,12 +50,17 @@ clever.auth.required=true
 # === Data-plane audit ===
 # Enable best-effort asynchronous MCP data-plane audit writes. Boolean, default false. Environment: CLEVER_DATA_PLANE_AUDIT_ENABLED.
 # clever.data.plane.audit.enabled=
-# Maximum queued data-plane audit records (positive integer). Default: 10000. Full queues discard new records. Environment: CLEVER_DATA_PLANE_AUDIT_QUEUE_CAPACITY.
+# Maximum queued records per data-plane/security audit queue (positive integer). Default: 10000 each. Full queues discard new records of that class. Environment: CLEVER_DATA_PLANE_AUDIT_QUEUE_CAPACITY.
 # clever.data.plane.audit.queue.capacity=
 # Retries after an initial failed audit write (nonnegative integer). Default: 3. Environment: CLEVER_DATA_PLANE_AUDIT_MAX_RETRIES.
 # clever.data.plane.audit.max.retries=
 # Delay between audit write retries in milliseconds (positive integer). Default: 1000. Environment: CLEVER_DATA_PLANE_AUDIT_RETRY_INTERVAL_MS.
 # clever.data.plane.audit.retry.interval.ms=
+
+# Enable best-effort security events. Boolean, default false. Environment: CLEVER_SECURITY_AUDIT_ENABLED.
+# clever.security.audit.enabled=
+# Include successful local login when security auditing is enabled. Boolean, default false. Environment: CLEVER_SECURITY_AUDIT_LOGIN_SUCCESS.
+# clever.security.audit.login.success=
 
 # === Database ===
 # SQL dialect: auto, h2, postgresql or mysql. Direct JVM default: auto; installed profile: postgresql unless URL supplied. Environment: CLEVER_DB_DIALECT.
@@ -460,6 +465,10 @@ clever.snapshot.outage.max.age.ms=3600000
 # clever.llm.video.asset.origins=
 # Maximum streamed MP4 bytes (1 through 268435456). Default: 33554432. Environment: CLEVER_LLM_VIDEO_MAX_DOWNLOAD_BYTES.
 # clever.llm.video.max.download.bytes=
+
+# Optional startup JSON catalog of reusable Chat Completions guardrails and bindings.
+# Leave unset to disable. See docs/llm-registry.md. Environment: CLEVER_LLM_CHAT_GUARDRAIL_BINDINGS.
+# clever.llm.chat.guardrail.bindings=
 
 # Enable background health probes for opted-in Chat aliases. Default: false. Environment: CLEVER_LLM_BACKGROUND_HEALTH_ENABLED.
 # clever.llm.background.health.enabled=

@@ -3,6 +3,9 @@ package icu.funkye.clever.a2a;
 import icu.funkye.clever.audit.AuditAction;
 import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.audit.ManagementAuditSupport;
+import icu.funkye.clever.audit.SecurityAuditService;
+import icu.funkye.clever.audit.SecurityAuditService.Operation;
+import icu.funkye.clever.audit.SecurityAuditService.Outcome;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.AuthenticationStoreUnavailableException;
@@ -136,18 +139,32 @@ public final class A2AManagementApi {
     }
 
     public void register(Router router) {
+        register(router, SecurityAuditService.disabled());
+    }
+
+    public void register(Router router, SecurityAuditService securityAudit) {
         router.get("/a2a", secure("a2a.read", AuditAction.READ, "a2a_agent", this::list));
         router.post("/a2a", secure("a2a.create", AuditAction.CREATE, "a2a_agent", this::create));
         router.get("/a2a/{id}", secure("a2a.read", AuditAction.READ, "a2a_agent", this::get));
         router.put("/a2a/{id}", secure("a2a.update", AuditAction.UPDATE, "a2a_agent", this::update));
         router.delete("/a2a/{id}", secure("a2a.delete", AuditAction.DELETE, "a2a_agent", this::delete));
-        router.post("/a2a/{name}/invoke", secure("a2a.invoke", AuditAction.EXECUTE, "a2a_agent", true, this::invoke));
-        router.post("/a2a/{name}/jsonrpc", secure("a2a.invoke", AuditAction.EXECUTE, "a2a_agent", true, this::jsonrpc));
+        router.post(
+                "/a2a/{name}/invoke",
+                secure("a2a.invoke", AuditAction.EXECUTE, "a2a_agent", true, this::invoke, securityAudit));
+        router.post(
+                "/a2a/{name}/jsonrpc",
+                secure("a2a.invoke", AuditAction.EXECUTE, "a2a_agent", true, this::jsonrpc, securityAudit));
     }
 
     private GatewayHandler secure(
             String permission, AuditAction auditAction, String resourceType, GatewayHandler delegate) {
-        return secure(permission, auditAction, resourceType, false, (request, snapshot) -> delegate.handle(request));
+        return secure(
+                permission,
+                auditAction,
+                resourceType,
+                false,
+                (request, snapshot) -> delegate.handle(request),
+                SecurityAuditService.disabled());
     }
 
     @FunctionalInterface
@@ -160,8 +177,9 @@ public final class A2AManagementApi {
             AuditAction auditAction,
             String resourceType,
             boolean dataPlane,
-            InvocationHandler delegate) {
-        return request -> {
+            InvocationHandler delegate,
+            SecurityAuditService securityAudit) {
+        GatewayHandler secured = request -> {
             Principal principal;
             McpSnapshotAccess.View snapshot;
             try {
@@ -170,15 +188,19 @@ public final class A2AManagementApi {
             } catch (AuthenticationException e) {
                 icu.funkye.clever.logging.CaughtExceptionLogger.error(
                         "core/src/main/java/icu/funkye/clever/a2a/A2AManagementApi.java:148", e);
+                securityAudit.record(Operation.A2A, Outcome.CREDENTIAL_REJECTED);
                 return unauthorized(e.getMessage()).withNoStore();
             } catch (SnapshotUnavailableException e) {
                 icu.funkye.clever.logging.CaughtExceptionLogger.error("A2A invocation snapshot authentication", e);
                 return error(503, "Data-plane snapshot unavailable").withNoStore();
             }
-            if (!principal.authenticated())
+            if (!principal.authenticated()) {
+                securityAudit.record(Operation.A2A, Outcome.CREDENTIAL_REJECTED);
                 return unauthorized("Authentication required").withNoStore();
+            }
             GatewayRequest authenticated = request.withPrincipal(principal);
             if (!principal.hasPermission(permission)) {
+                if (dataPlane) securityAudit.record(Operation.A2A, Outcome.ACCESS_DENIED);
                 GatewayResponse denied = error(403, "Missing permission: " + permission);
                 recordAudit(authenticated, auditAction, resourceType, permission, denied, dataPlane);
                 return denied.withNoStore();
@@ -214,6 +236,7 @@ public final class A2AManagementApi {
             // browser or intermediary HTTP cache, including errors and denials.
             return response.withNoStore();
         };
+        return dataPlane ? securityAudit.decisions(Operation.A2A, secured) : secured;
     }
 
     private McpSnapshotAccess.View invocationSnapshot(GatewayRequest request) throws Exception {
@@ -584,10 +607,12 @@ public final class A2AManagementApi {
                         .agentByIdOrName(selector)
                         .orElse(null);
         if (agent == null || !agent.enabled()) return null;
-        return PermissionPolicy.can(
-                        request.principal(), "a2a.invoke", agent.visibility(), agent.teamId(), agent.ownerId())
-                ? agent
-                : null;
+        if (!PermissionPolicy.can(
+                request.principal(), "a2a.invoke", agent.visibility(), agent.teamId(), agent.ownerId())) {
+            SecurityAuditService.localDecision(Outcome.ACCESS_DENIED);
+            return null;
+        }
+        return agent;
     }
 
     private A2AAgentRecord findByIdOrName(String value) throws Exception {
