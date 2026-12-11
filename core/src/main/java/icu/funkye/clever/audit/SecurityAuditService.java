@@ -17,6 +17,7 @@ public final class SecurityAuditService {
     public enum Operation {
         LOCAL_LOGIN,
         LOCAL_SESSION,
+        PASSWORD_RESET,
         MCP,
         APPBRIDGE,
         A2A,
@@ -27,6 +28,7 @@ public final class SecurityAuditService {
         LOGIN_SUCCEEDED("authentication", 200),
         CREDENTIAL_REJECTED("authentication", 401),
         ACCESS_DENIED("authorization", 403),
+        LOGIN_LOCKED("rate_limit", 401),
         QUOTA_EXCEEDED("rate_limit", 429),
         BUDGET_EXCEEDED("rate_limit", 429);
 

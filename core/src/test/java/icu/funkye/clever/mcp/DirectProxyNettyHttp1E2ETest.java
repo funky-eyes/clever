@@ -1,6 +1,11 @@
 package icu.funkye.clever.mcp;
 
 import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.audit.AuditQuery;
+import icu.funkye.clever.audit.AuditTrailService;
+import icu.funkye.clever.audit.DataPlaneAuditService;
+import icu.funkye.clever.audit.DataPlaneAuditSettings;
+import icu.funkye.clever.audit.SecurityAuditService;
 import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.LocalJwtService;
@@ -13,6 +18,7 @@ import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
+import icu.funkye.clever.persistence.jdbc.JdbcAuditTrailStore;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
 import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
 import icu.funkye.clever.plugins.PluginPipeline;
@@ -239,8 +245,15 @@ class DirectProxyNettyHttp1E2ETest {
                 HttpClient http = HttpClient.newHttpClient()) {
             AtomicReference<GatewayRecord> current = new AtomicReference<>(gateway(backend.url()));
             AuthFixture auth = auth();
-            Router router = router(current, http, auth.service());
-            try (NettyHttp1TestServer netty = new NettyHttp1TestServer(router)) {
+            var auditStore = new JdbcAuditTrailStore(auth.dataSource());
+            try (var queue = new DataPlaneAuditService(
+                            new AuditTrailService(auditStore, null), new DataPlaneAuditSettings(false));
+                    var netty = new NettyHttp1TestServer(router(
+                            current,
+                            http,
+                            auth.service(),
+                            PluginPipeline.disabled(),
+                            new SecurityAuditService(queue, true, false)))) {
                 HttpResponse<String> unauthenticated = netty.post(
                         "/mcp", null, rpc("tools/list", JSON.createObjectNode()), headers("tools/list", null));
                 assertThat(unauthenticated.statusCode()).isEqualTo(401);
@@ -334,6 +347,16 @@ class DirectProxyNettyHttp1E2ETest {
                         -32601);
                 assertThat(backend.totalCalls()).isEqualTo(beforeRevocation);
             }
+            var events = auditStore.search(new AuditQuery(null, null, "security_event", null, null, null, null, 10, 0));
+            assertThat(events).hasSize(2);
+            assertThat(events)
+                    .filteredOn(event -> event.contextJson().contains("access_denied"))
+                    .singleElement()
+                    .satisfies(event -> assertThat(event.resourceName()).isEqualTo("mcp"));
+            assertThat(events)
+                    .filteredOn(event -> event.contextJson().contains("credential_rejected"))
+                    .hasSize(1);
+            assertThat(events.toString()).doesNotContain(auth.admin(), auth.readOnly(), "direct-1", "another-tool");
         }
     }
 
@@ -403,6 +426,15 @@ class DirectProxyNettyHttp1E2ETest {
 
     private static Router router(
             AtomicReference<GatewayRecord> current, HttpClient http, AuthService auth, PluginPipeline pipeline) {
+        return router(current, http, auth, pipeline, SecurityAuditService.disabled());
+    }
+
+    private static Router router(
+            AtomicReference<GatewayRecord> current,
+            HttpClient http,
+            AuthService auth,
+            PluginPipeline pipeline,
+            SecurityAuditService audit) {
         RegistryStore registry = (RegistryStore) Proxy.newProxyInstance(
                 RegistryStore.class.getClassLoader(),
                 new Class<?>[] {RegistryStore.class},
@@ -442,7 +474,10 @@ class DirectProxyNettyHttp1E2ETest {
         Router router = new Router();
         router.post(
                 "/mcp",
-                new McpGatewayHandler(service, auth, true, null, null, PlatformRuntimeMetrics.disabled(), pipeline));
+                audit.authentication(
+                        SecurityAuditService.Operation.MCP,
+                        new McpGatewayHandler(
+                                service, auth, true, null, null, PlatformRuntimeMetrics.disabled(), pipeline)));
         return router;
     }
 
@@ -473,7 +508,7 @@ class DirectProxyNettyHttp1E2ETest {
                 now + 3600,
                 null);
         tokens.create(readOnly);
-        return new AuthFixture(auth, session, jwt.issueApiToken(readOnly));
+        return new AuthFixture(auth, session, jwt.issueApiToken(readOnly), ds);
     }
 
     private static String rpc(String method, ObjectNode params) {
@@ -570,7 +605,7 @@ class DirectProxyNettyHttp1E2ETest {
         };
     }
 
-    private record AuthFixture(AuthService service, String admin, String readOnly) {}
+    private record AuthFixture(AuthService service, String admin, String readOnly, JdbcDataSource dataSource) {}
 
     private static final class Backend implements AutoCloseable {
         private final HttpServer server;

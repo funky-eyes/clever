@@ -108,6 +108,27 @@ class A2ASecurityAuditHttpTest {
                     1,
                     1,
                     0);
+            var revokeAfterLookup = new java.util.concurrent.atomic.AtomicBoolean();
+            var scopeRevoked = new java.util.concurrent.atomic.AtomicBoolean();
+            var revoked = new A2AAgentRecord(
+                    agent.id(),
+                    agent.name(),
+                    agent.endpointUrl(),
+                    agent.agentType(),
+                    agent.protocolVersion(),
+                    agent.description(),
+                    agent.passthroughHeaders(),
+                    agent.authType(),
+                    agent.authConfig(),
+                    agent.tags(),
+                    agent.timeoutMs(),
+                    true,
+                    Visibility.PRIVATE,
+                    null,
+                    admin.id(),
+                    agent.createdAt(),
+                    agent.updatedAt(),
+                    agent.version());
             A2AAgentStore store = new A2AAgentStore() {
                 public List<A2AAgentRecord> list(boolean includeInactive) {
                     return List.of(agent);
@@ -115,11 +136,12 @@ class A2ASecurityAuditHttpTest {
 
                 public Optional<A2AAgentRecord> get(String id) {
                     return "agent-1".equals(id)
-                            ? Optional.of(agent)
+                            ? Optional.of(scopeRevoked.get() ? revoked : agent)
                             : "agent-2".equals(id) ? Optional.of(privateAgent) : Optional.empty();
                 }
 
                 public Optional<A2AAgentRecord> findByName(String name) {
+                    if ("planner".equals(name) && revokeAfterLookup.getAndSet(false)) scopeRevoked.set(true);
                     return "planner".equals(name)
                             ? Optional.of(agent)
                             : "private-agent".equals(name) ? Optional.of(privateAgent) : Optional.empty();
@@ -157,6 +179,15 @@ class A2ASecurityAuditHttpTest {
                     assertThat(http.post("/a2a/not-present/invoke", developerToken, "{}")
                                     .statusCode())
                             .isEqualTo(404);
+                    revokeAfterLookup.set(true);
+                    var stale = http.post(
+                            "/a2a/planner/jsonrpc",
+                            developerToken,
+                            "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"SendMessage\"}");
+                    assertThat(stale.statusCode()).isEqualTo(409);
+                    assertThat(stale.body()).contains("-32003", "\"id\":7");
+                    assertThat(stale.headers().firstValue("cache-control")).contains("no-store");
+                    scopeRevoked.set(false);
                     assertThat(network).hasValue(0);
                     assertThat(http.post("/a2a/planner/invoke", adminToken, "{}")
                                     .statusCode())
@@ -168,10 +199,10 @@ class A2ASecurityAuditHttpTest {
                 }
             }
             var events = auditStore.search(new AuditQuery(null, null, "security_event", null, null, null, null, 20, 0));
-            assertThat(events).hasSize(4);
+            assertThat(events).hasSize(5);
             assertThat(events)
                     .filteredOn(event -> event.contextJson().contains("access_denied"))
-                    .hasSize(3)
+                    .hasSize(4)
                     .allSatisfy(event -> {
                         assertThat(event.resourceName()).isEqualTo("a2a");
                         assertThat(event.userId()).isNull();

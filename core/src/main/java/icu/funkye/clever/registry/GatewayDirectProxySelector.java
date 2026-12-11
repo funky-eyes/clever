@@ -1,5 +1,7 @@
 package icu.funkye.clever.registry;
 
+import icu.funkye.clever.audit.SecurityAuditService;
+import icu.funkye.clever.audit.SecurityAuditService.Outcome;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.routing.GatewayRequest;
@@ -55,9 +57,9 @@ public final class GatewayDirectProxySelector {
             GatewayRecord gateway) {
         String id = selectorId(request);
         if (id == null
+                || !eligible(principal, permission, serverScoped)
                 || gateway == null
-                || !id.equals(gateway.id())
-                || !eligible(principal, permission, serverScoped)) {
+                || !id.equals(gateway.id())) {
             return Optional.empty();
         }
         GatewayPreviewMetadata metadata = GatewayPreviewMetadata.from(gateway);
@@ -65,18 +67,22 @@ public final class GatewayDirectProxySelector {
     }
 
     private static boolean eligible(Principal principal, String permission, boolean serverScoped) {
-        return principal != null
-                && principal.authenticated()
-                && principal.hasPermission(permission)
-                && !serverScoped
-                && (principal.workloadIdentity() == null
-                        || principal.workloadIdentity().unrestrictedServers());
+        if (principal == null || !principal.authenticated() || serverScoped) return false;
+        if (!principal.hasPermission(permission)
+                || (principal.workloadIdentity() != null
+                        && !principal.workloadIdentity().unrestrictedServers())) {
+            SecurityAuditService.localDecision(Outcome.ACCESS_DENIED);
+            return false;
+        }
+        return true;
     }
 
     private static boolean permitted(GatewayPreviewMetadata gateway, Principal principal, String permission) {
-        return gateway.enabled()
-                && gateway.mode() == GatewayMode.DIRECT_PROXY
-                && PermissionPolicy.can(
-                        principal, permission, gateway.visibility(), gateway.teamId(), gateway.ownerId());
+        if (!gateway.enabled() || gateway.mode() != GatewayMode.DIRECT_PROXY) return false;
+        if (!PermissionPolicy.can(principal, permission, gateway.visibility(), gateway.teamId(), gateway.ownerId())) {
+            SecurityAuditService.localDecision(Outcome.ACCESS_DENIED);
+            return false;
+        }
+        return true;
     }
 }

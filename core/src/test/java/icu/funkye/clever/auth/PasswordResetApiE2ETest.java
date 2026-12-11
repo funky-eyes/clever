@@ -2,11 +2,19 @@ package icu.funkye.clever.auth;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.audit.AuditQuery;
+import icu.funkye.clever.audit.AuditTrailService;
+import icu.funkye.clever.audit.DataPlaneAuditService;
+import icu.funkye.clever.audit.DataPlaneAuditSettings;
+import icu.funkye.clever.audit.SecurityAuditService;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
+import icu.funkye.clever.persistence.jdbc.JdbcAuditTrailStore;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
 import icu.funkye.clever.persistence.jdbc.JdbcPasswordResetStore;
 import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.Router;
+import icu.funkye.clever.server.NettyHttp1TestServer;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -71,18 +79,31 @@ class PasswordResetApiE2ETest {
     @Test
     void rateLimitIsGenericForKnownAndUnknownIdentifiers() throws Exception {
         try (Fixture f = fixture("limit", 1, true)) {
-            assertThat(f.api.forgot(request("/auth/email/forgot-password", "{\"email\":\"user@example.com\"}"))
-                            .status())
-                    .isEqualTo(200);
-            assertThat(f.api.forgot(request("/auth/email/forgot-password", "{\"email\":\"user@example.com\"}"))
-                            .status())
-                    .isEqualTo(429);
-            assertThat(f.api.forgot(request("/auth/email/forgot-password", "{\"email\":\"missing@example.com\"}"))
-                            .status())
-                    .isEqualTo(200);
-            assertThat(f.api.forgot(request("/auth/email/forgot-password", "{\"email\":\"missing@example.com\"}"))
-                            .status())
-                    .isEqualTo(429);
+            var store = new JdbcAuditTrailStore(f.ds);
+            try (var queue = new DataPlaneAuditService(
+                    new AuditTrailService(store, f.identities), new DataPlaneAuditSettings(false))) {
+                var router = new Router();
+                f.api.register(router, new SecurityAuditService(queue, true, false));
+                try (var http = new NettyHttp1TestServer(router)) {
+                    for (String email : java.util.List.of("user@example.com", "missing@example.com")) {
+                        String body = "{\"email\":\"" + email + "\"}";
+                        String path = "/auth/email/forgot-password";
+                        assertThat(http.post(path, null, body).statusCode()).isEqualTo(200);
+                        var blocked = http.post(path, null, body);
+                        assertThat(blocked.statusCode()).isEqualTo(429);
+                        assertThat(blocked.headers().firstValue("cache-control"))
+                                .contains("no-store");
+                        assertThat(blocked.headers().firstValue("retry-after")).isPresent();
+                    }
+                }
+            }
+            var events = store.search(new AuditQuery(null, null, "security_event", null, null, null, null, 10, 0));
+            assertThat(events).hasSize(2).allSatisfy(event -> {
+                assertThat(event.resourceName()).isEqualTo("password_reset");
+                assertThat(event.userId()).isNull();
+                assertThat(event.contextJson()).contains("rate_limit", "quota_exceeded", "429");
+            });
+            assertThat(events.toString()).doesNotContain("user@example.com", "missing@example.com", f.token.get());
         }
     }
 

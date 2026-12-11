@@ -3,6 +3,7 @@ package icu.funkye.clever.mcpapps;
 import icu.funkye.clever.audit.*;
 import icu.funkye.clever.auth.*;
 import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.localcatalog.LocalResourceRecord;
 import icu.funkye.clever.mcp.*;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
@@ -92,6 +93,54 @@ class SecurityDecisionHttpTest {
                 1L,
                 1L));
         var apps = new McpAppsPolicy(true);
+        var catalog = new JdbcLocalCatalogStore(db, cipher);
+        catalog.createResource(new LocalResourceRecord(
+                "hidden-resource",
+                "ui://hidden",
+                "hidden-resource",
+                null,
+                McpAppsPolicy.RESOURCE_MIME_TYPE,
+                "<p>private page</p>",
+                null,
+                true,
+                Visibility.PRIVATE,
+                null,
+                owner.id(),
+                1L,
+                1L,
+                1L));
+        catalog.createResource(new LocalResourceRecord(
+                "public-resource",
+                "ui://public",
+                "public-resource",
+                null,
+                McpAppsPolicy.RESOURCE_MIME_TYPE,
+                "<p>public page</p>",
+                null,
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                1L,
+                1L,
+                1L));
+        var exactServer = new ServerRecord(
+                "server-exact",
+                "exact",
+                null,
+                null,
+                List.of(),
+                true,
+                Visibility.PUBLIC,
+                null,
+                null,
+                Set.of(),
+                Set.of("hidden-resource", "public-resource"),
+                Set.of(),
+                1L,
+                1L,
+                1L);
+        servers.create(exactServer);
         var rateStore = new ReplicaRateLimitStore();
         var limiter = new DistributedRateLimitPlugin(
                 new RateLimitSettings(true, 1, Duration.ofMinutes(1), RateLimitScope.GLOBAL), rateStore);
@@ -132,7 +181,25 @@ class SecurityDecisionHttpTest {
                     null,
                     apps,
                     pipeline);
+            var exactService = new RegistryMcpGatewayService(
+                    registry,
+                    null,
+                    tasks,
+                    servers,
+                    exactServer,
+                    catalog,
+                    null,
+                    null,
+                    null,
+                    PlatformRuntimeMetrics.disabled(),
+                    null,
+                    apps,
+                    PluginPipeline.disabled());
             var router = new Router();
+            router.post(
+                    "/mcp/exact",
+                    security.authentication(
+                            SecurityAuditService.Operation.MCP, new McpGatewayHandler(exactService, auth, true)));
             router.post(
                     "/mcp/permission",
                     security.authentication(
@@ -172,9 +239,52 @@ class SecurityDecisionHttpTest {
                             apps,
                             new AppBridgeSessionService(
                                     apps, new JdbcAppBridgeSessionStore(db), Duration.ofMinutes(15)),
-                            ignored -> scopedService)
+                            selected -> "server-exact".equals(selected.id()) ? exactService : scopedService)
                     .register(router, security);
             try (var http = new NettyHttp1TestServer(router)) {
+                String deniedMcp = null;
+                String deniedApp = null;
+                for (String uri : List.of("ui://hidden", "ui://absent", "ui://public")) {
+                    var rpc = JSON.createObjectNode()
+                            .put("jsonrpc", "2.0")
+                            .put("id", 21)
+                            .put("method", "resources/read");
+                    var params = rpc.putObject("params").put("uri", uri);
+                    params.putObject("_meta")
+                            .put("io.modelcontextprotocol/protocolVersion", VERSION)
+                            .putObject("io.modelcontextprotocol/clientCapabilities");
+                    var headers = new HashMap<>(MCP_HEADERS);
+                    headers.put("Mcp-Method", List.of("resources/read"));
+                    headers.put("Mcp-Name", List.of(uri));
+                    var read = http.post("/mcp/exact", token, rpc.toString(), headers);
+                    var open = http.post(
+                            "/appbridge/sessions",
+                            token,
+                            JSON.createObjectNode()
+                                    .put("serverId", "server-exact")
+                                    .put("resourceUri", uri)
+                                    .toString(),
+                            Map.of("Mcp-Session-Id", List.of("exact-host")));
+                    assertThat(read.statusCode()).as(read.body()).isEqualTo(200);
+                    if ("ui://public".equals(uri)) {
+                        assertThat(JSON.readTree(read.body()).has("result")).isTrue();
+                        assertThat(open.statusCode()).as(open.body()).isEqualTo(201);
+                    } else {
+                        assertThat(JSON.readTree(read.body())
+                                        .path("error")
+                                        .path("code")
+                                        .asInt())
+                                .isEqualTo(-32602);
+                        assertThat(open.statusCode()).isEqualTo(404);
+                        if (deniedMcp != null) {
+                            assertThat(read.body()).isEqualTo(deniedMcp.replace("ui://hidden", uri));
+                            assertThat(open.body()).isEqualTo(deniedApp.replace("ui://hidden", uri));
+                        }
+                        deniedMcp = read.body();
+                        deniedApp = open.body();
+                    }
+                }
+
                 String call =
                         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"secret-tool\",\"arguments\":{},\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\""
                                 + VERSION + "\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
@@ -243,17 +353,19 @@ class SecurityDecisionHttpTest {
             rateStore.close();
         }
         var events = auditStore.search(new AuditQuery(null, null, "security_event", null, null, null, null, 20, 0));
-        assertThat(events).hasSize(7);
+        assertThat(events).hasSize(9);
         assertThat(events)
                 .filteredOn(e -> e.contextJson().contains("access_denied"))
-                .hasSize(4);
+                .hasSize(6);
         assertThat(events)
                 .filteredOn(e -> e.contextJson().contains("quota_exceeded"))
                 .hasSize(3);
-        assertThat(events).filteredOn(e -> e.resourceName().equals("mcp")).hasSize(4);
-        assertThat(events).filteredOn(e -> e.resourceName().equals("appbridge")).hasSize(3);
+        assertThat(events).filteredOn(e -> e.resourceName().equals("mcp")).hasSize(5);
+        assertThat(events).filteredOn(e -> e.resourceName().equals("appbridge")).hasSize(4);
         assertThat(events).allSatisfy(e -> assertThat(e.contextJson()).doesNotContain("http_status"));
-        assertThat(events.toString()).doesNotContain(token, "private-viewer", "secret-tool", "host-session-secret");
+        assertThat(events.toString())
+                .doesNotContain(
+                        token, "private-viewer", "secret-tool", "host-session-secret", "ui://hidden", "exact-host");
         try (var connection = db.getConnection();
                 var statement = connection.createStatement()) {
             statement.execute("SHUTDOWN");

@@ -102,21 +102,19 @@ authorization denials and local quota or budget rejections. Add `CLEVER_SECURITY
 to record successful local interactive logins. Both settings default to false. Filter the audit reader
 using `resource_type=security_event` with the existing global audit permission.
 
-The following additional local decisions emit at most one event per covered ingress request. They are
-recorded at the decision, not inferred from an HTTP status, JSON-RPC code, error text or an upstream response:
+Each covered denial emits at most one event per ingress request. The gateway classifies the local decision at its source. An ingress credential rejection or service failure can supersede a provisional decision.
 
 | Ingress | Covered local decisions | Explicitly outside this coverage |
 | --- | --- | --- |
-| Direct A2A invoke / JSON-RPC | Missing `a2a.invoke` at ingress; an enabled Agent found but denied by its scope | Missing or disabled Agent; registration changes and ambiguous revalidation failures; upstream replies |
-| MCP, including Virtual Servers | Missing coarse Tool, Resource or Prompt permission in the registry service; missing permission on resource-template discovery; explicit Virtual Server visibility, `servers.use` or workload-scope denial | Filtered discovery results, individual entity and Direct Proxy resolution failures, ambiguous snapshot and registration changes |
-| AppBridge | Explicit resource/session, Tool and Virtual Server visibility/permission gates; workload Server-scope denial | Missing or expired sessions and resources, filtered discovery and ambiguous entity resolution |
-| MCP and AppBridge | Enforcing built-in MCP pre-request and bound Tool rate limiters when their local token bucket is exhausted | Permissive decisions, third-party plugin denials, rate-limiter backend failure, upstream 429 and other capacity policies |
+| Direct A2A invoke / JSON-RPC | Missing `a2a.invoke`, Agent scope denial at lookup or before dispatch, credential rejection at dispatch snapshot reauthentication | Missing or disabled Agent, transport-only registration changes, OIDC provisioning transitions, upstream replies |
+| MCP, including Virtual Servers | Coarse permissions, Virtual Server and root workload scope, exact catalog Tool/Resource/Prompt access, Direct Proxy selector permissions, Task ownership and current scope | List filtering, unknown or disabled registrations, ambiguous resolution, unsupported gRPC/A2A projection resolution and mixed snapshot changes |
+| AppBridge | Resource/session capability, Tool and Virtual Server visibility/permission gates, workload Server scope, exact Tool and Resource access including the final UI linkage resolution | Ambiguous session lookup (missing, expired or mismatched binding), list filtering, unresolved targets without an observed permission decision |
+| MCP and AppBridge | Enforcing built-in MCP pre-request and bound Tool rate limiters with an exhausted token bucket | Permissive and third-party plugin decisions, unavailable backends, upstream throttling and service capacity |
+| Local login and password recovery | Confirmed active login lockout (`login_locked`, HTTP 401), password recovery quota rejection (`password_reset`, HTTP 429) | Ambiguous login races use the existing credential rejection category. Password recovery continues to return generic responses. |
 
-These scope, MCP and AppBridge decisions may produce JSON-RPC errors with HTTP 200, notifications with HTTP 202,
-or existence-hiding responses. These additional decision events therefore omit `http_status` rather
-than report a synthetic 403 or 429. They omit the subject and any target or request details; event
-category and reason identify only the decision class. Existing A2A initial permission-gate events
-have HTTP 403. Login success and existing LLM events retain their documented correlation behavior.
+Protocol decisions may produce JSON-RPC errors over HTTP 200, notification responses with HTTP 202,
+and responses that hide whether a target exists. Their audit records omit `http_status`, subjects,
+targets and request details. Direct A2A initial permission denials retain HTTP 403.
 Successful local logins retain the verified internal user ID in `user_id` and return the generated
 correlation UUID in `x-correlation-id`. Authenticated LLM denials retain the verified local token
 owner ID, or `llm-caller:<internal caller ID>` for a registered OIDC caller. LLM events use the

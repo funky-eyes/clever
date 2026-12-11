@@ -126,6 +126,53 @@ class SecurityAuditHttpTest {
     }
 
     @Test
+    void lockedAndUnknownLoginsLookTheSameWhileAuditRecordsOneOutcomeEach() throws Exception {
+        var db = dataSource();
+        try (var connection = db.getConnection()) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var identities = new JdbcIdentityStore(db);
+            identities.ensureBuiltInRoles();
+            var user = identities.createUser(
+                    "locked-private-user",
+                    null,
+                    null,
+                    PasswordHasher.hash("locked-private-password".toCharArray()),
+                    false,
+                    List.of());
+            new JdbcLoginProtectionStore(db).recordFailure(user.id(), System.currentTimeMillis(), 1, 60_000);
+            var store = new JdbcAuditTrailStore(db);
+            try (var queue = new DataPlaneAuditService(
+                            new AuditTrailService(store, identities), new DataPlaneAuditSettings(false));
+                    var http = gateway(db, identities, jwt(), new SecurityAuditService(queue, true, false))) {
+                var known = http.post(
+                        "/auth/login",
+                        null,
+                        "{\"username\":\"locked-private-user\",\"password\":\"locked-private-password\"}");
+                var unknown = http.post(
+                        "/auth/login",
+                        null,
+                        "{\"username\":\"unknown-private-user\",\"password\":\"locked-private-password\"}");
+                assertThat(known.statusCode()).isEqualTo(401);
+                assertThat(unknown.statusCode()).isEqualTo(401);
+                assertThat(known.body()).isEqualTo(unknown.body());
+                assertThat(known.headers().firstValue("cache-control")).contains("no-store");
+            }
+            var events = store.search(new AuditQuery(null, null, "security_event", null, null, null, null, 10, 0));
+            assertThat(events).hasSize(2);
+            assertThat(events)
+                    .filteredOn(event -> event.contextJson().contains("login_locked"))
+                    .singleElement()
+                    .satisfies(event -> assertThat(event.contextJson()).contains("rate_limit", "401"));
+            assertThat(events)
+                    .filteredOn(event -> event.contextJson().contains("credential_rejected"))
+                    .hasSize(1);
+            assertThat(events.toString())
+                    .doesNotContain(
+                            user.id(), "locked-private-user", "locked-private-password", "unknown-private-user");
+        }
+    }
+
+    @Test
     void loginSuccessHasVerifiedSubjectWhileSessionRejectionsOmitIdentity() throws Exception {
         var dataSource = dataSource();
         try (var database = dataSource.getConnection()) {

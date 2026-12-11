@@ -2,6 +2,7 @@ package icu.funkye.clever.auth;
 
 import icu.funkye.clever.audit.SecurityAuditService;
 import icu.funkye.clever.audit.SecurityAuditService.Operation;
+import icu.funkye.clever.audit.SecurityAuditService.Outcome;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
@@ -85,9 +86,7 @@ public final class AuthApi {
     }
 
     public void register(Router router, SecurityAuditService securityAudit) {
-        router.post(
-                "/auth/login",
-                securityAudit.authentication(Operation.LOCAL_LOGIN, request -> login(request, securityAudit)));
+        router.post("/auth/login", request -> login(request, securityAudit));
         router.post("/auth/logout", securityAudit.authentication(Operation.LOCAL_SESSION, this::logout));
         router.post("/auth/logout-all", securityAudit.authentication(Operation.LOCAL_SESSION, this::logoutAll));
         router.get("/auth/sessions", securityAudit.authentication(Operation.LOCAL_SESSION, this::listSessions));
@@ -111,12 +110,12 @@ public final class AuthApi {
             UserRecord user = identities.findUserByLogin(credentials.login()).orElse(null);
             if (user == null || !user.enabled() || user.passwordHash() == null) {
                 PasswordHasher.consumeVerificationWork(password);
-                return invalidCredentials(startedNanos, request);
+                return invalidCredentials(startedNanos, request, securityAudit, Outcome.CREDENTIAL_REJECTED);
             }
             long lockCheckNow = epochMillis.getAsLong();
             if (loginProtection.isLocked(user.id(), lockCheckNow)) {
                 PasswordHasher.consumeVerificationWork(password);
-                return invalidCredentials(startedNanos, request);
+                return invalidCredentials(startedNanos, request, securityAudit, Outcome.LOGIN_LOCKED);
             }
             if (!PasswordHasher.verify(password, user.passwordHash())) {
                 // Publish the failure using time observed after PBKDF2. A slow password verification must not shorten
@@ -127,13 +126,13 @@ public final class AuthApi {
                         failureNow,
                         loginSettings.maxFailedAttempts(),
                         loginSettings.lockout().toMillis());
-                return invalidCredentials(startedNanos, request);
+                return invalidCredentials(startedNanos, request, securityAudit, Outcome.CREDENTIAL_REJECTED);
             }
             // Password verification is intentionally outside the DB critical section. The success publication then
             // re-observes time, locks the user row and fails closed if another replica crossed the threshold meanwhile.
             long successNow = epochMillis.getAsLong();
             if (!loginProtection.acceptSuccess(user.id(), successNow)) {
-                return invalidCredentials(startedNanos, request);
+                return invalidCredentials(startedNanos, request, securityAudit, Outcome.CREDENTIAL_REJECTED);
             }
             long nowSeconds = Math.floorDiv(successNow, 1_000L);
             long expires = Math.addExact(nowSeconds, sessionTtlSeconds);
@@ -144,7 +143,7 @@ public final class AuthApi {
                 icu.funkye.clever.logging.CaughtExceptionLogger.error(
                         "core/src/main/java/icu/funkye/clever/auth/AuthApi.java:129", staleCredential);
                 // A concurrent password change/reset won the user-version fence after PBKDF2 completed.
-                return invalidCredentials(startedNanos, request);
+                return invalidCredentials(startedNanos, request, securityAudit, Outcome.CREDENTIAL_REJECTED);
             }
             ObjectNode body = JSON.createObjectNode();
             body.put("access_token", issued.token());
@@ -274,8 +273,10 @@ public final class AuthApi {
                 new byte[0]);
     }
 
-    private GatewayResponse invalidCredentials(long startedNanos, GatewayRequest request) {
+    private GatewayResponse invalidCredentials(
+            long startedNanos, GatewayRequest request, SecurityAuditService securityAudit, Outcome outcome) {
         enforceMinimumFailureDuration(startedNanos);
+        securityAudit.record(Operation.LOCAL_LOGIN, outcome);
         String authorization = request.header("authorization");
         if (authorization != null && authorization.regionMatches(true, 0, "Basic ", 0, 6)) {
             return unauthorized("Invalid credentials");
