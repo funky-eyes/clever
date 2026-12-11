@@ -9,10 +9,11 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-/** Operator-owned guardrails for the Chat Completions surface, resolved against authenticated IDs. */
+/** Operator-owned guardrails resolved against authorized registrations and authenticated IDs. */
 public final class LlmGuardrailBindings {
     private static final String SETTING = "CLEVER_LLM_CHAT_GUARDRAIL_BINDINGS";
     private static final int MAX_CONFIG_UNITS = 64 * 1024;
@@ -21,15 +22,52 @@ public final class LlmGuardrailBindings {
     private static final int MAX_LOCAL_RULES = 64;
     private static final int MAX_SEMANTIC = 4;
     private static final Set<String> DEFINITION_FIELDS = Set.of("id", "local", "semantic", "exclude");
-    private static final Set<String> BINDING_FIELDS = Set.of("guardrail_id", "scope", "scope_id", "priority");
+    private static final Set<String> BINDING_FIELDS =
+            Set.of("guardrail_id", "scope", "scope_id", "priority", "surface");
     static final LlmGuardrailBindings EMPTY = new LlmGuardrailBindings(List.of());
 
     private final List<Binding> bindings;
+
+    enum Surface {
+        CHAT,
+        MCP,
+        PASSTHROUGH,
+        MESSAGES,
+        RESPONSES,
+        GEMINI,
+        COMPLETIONS,
+        RERANK;
+
+        private static Surface parse(JsonNode raw, Surface fallback) {
+            if (raw.isMissingNode()) return fallback;
+            String value = raw.stringValue("");
+            for (var surface : values()) {
+                if (surface.name().toLowerCase(Locale.ROOT).equals(value)) return surface;
+            }
+            throw invalid();
+        }
+    }
+
+    record Context(
+            String model,
+            String team,
+            String caller,
+            List<String> tags,
+            String mcpServer,
+            String virtualServer,
+            String passthroughRoute) {
+        static Context model(String model, String team, String caller, List<String> tags) {
+            return new Context(model, team, caller, tags, null, null, null);
+        }
+    }
 
     private enum Scope {
         DEPLOYMENT(0),
         MODEL(1),
         MODEL_TAG(1),
+        MCP_SERVER(1),
+        VIRTUAL_SERVER(1),
+        PASSTHROUGH_ROUTE(1),
         TEAM(2),
         CALLER(3);
 
@@ -41,13 +79,33 @@ public final class LlmGuardrailBindings {
     }
 
     private record Selector(Scope scope, String id) {
-        boolean matches(String model, String team, String caller, List<String> tags) {
+        boolean matches(Context ctx) {
             return switch (scope) {
                 case DEPLOYMENT -> true;
-                case MODEL -> id.equals(model);
-                case MODEL_TAG -> tags.contains(id);
-                case TEAM -> id.equals(team);
-                case CALLER -> id.equals(caller);
+                case MODEL -> id.equals(ctx.model());
+                case MODEL_TAG -> ctx.tags().contains(id);
+                case TEAM -> id.equals(ctx.team());
+                case CALLER -> id.equals(ctx.caller());
+                case MCP_SERVER -> id.equals(ctx.mcpServer());
+                case VIRTUAL_SERVER -> id.equals(ctx.virtualServer());
+                case PASSTHROUGH_ROUTE -> id.equals(ctx.passthroughRoute());
+            };
+        }
+
+        Surface defaultSurface() {
+            return switch (scope) {
+                case MCP_SERVER, VIRTUAL_SERVER -> Surface.MCP;
+                case PASSTHROUGH_ROUTE -> Surface.PASSTHROUGH;
+                default -> Surface.CHAT;
+            };
+        }
+
+        boolean supports(Surface surface) {
+            return switch (scope) {
+                case MCP_SERVER, VIRTUAL_SERVER -> surface == Surface.MCP;
+                case PASSTHROUGH_ROUTE -> surface == Surface.PASSTHROUGH;
+                case MODEL, MODEL_TAG, CALLER -> surface != Surface.MCP;
+                case TEAM, DEPLOYMENT -> true;
             };
         }
     }
@@ -58,17 +116,21 @@ public final class LlmGuardrailBindings {
             LlmSemanticGuardrail.Settings semantic,
             List<Selector> exclude) {}
 
-    private record Binding(Definition definition, Selector selector, int priority) {}
+    private record Binding(Definition definition, Selector selector, int priority, Surface surface) {}
 
     private LlmGuardrailBindings(List<Binding> bindings) {
         this.bindings = bindings;
     }
 
-    public static LlmGuardrailBindings fromSystem() {
-        return parse(RuntimeSettings.getenv(SETTING));
+    private static final class SystemBindings {
+        private static final LlmGuardrailBindings VALUE = parse(RuntimeSettings.getenv(SETTING));
     }
 
-    static LlmGuardrailBindings parse(String value) {
+    public static LlmGuardrailBindings fromSystem() {
+        return SystemBindings.VALUE;
+    }
+
+    public static LlmGuardrailBindings parse(String value) {
         if (value == null) return EMPTY;
         if (value.length() > MAX_CONFIG_UNITS) throw invalid();
         try {
@@ -85,7 +147,11 @@ public final class LlmGuardrailBindings {
                 var priority = row.path("priority");
                 if (!priority.isMissingNode() && (!priority.isIntegralNumber() || !priority.canConvertToInt()))
                     throw invalid();
-                bindings.add(new Binding(definition, selector(row), priority.asInt(0)));
+                var selector = selector(row);
+                var surface = Surface.parse(row.path("surface"), selector.defaultSurface());
+                if (!selector.supports(surface)) throw invalid();
+                validateSurface(definition, surface);
+                bindings.add(new Binding(definition, selector, priority.asInt(0), surface));
             }
             bindings.sort(Comparator.comparingInt(Binding::priority)
                     .reversed()
@@ -93,6 +159,20 @@ public final class LlmGuardrailBindings {
             return new LlmGuardrailBindings(List.copyOf(bindings));
         } catch (IllegalArgumentException | JacksonException failure) {
             // Avoid reflecting examples and expressions into startup logs.
+            throw invalid();
+        }
+    }
+
+    private static void validateSurface(Definition definition, Surface surface) {
+        if (surface == Surface.CHAT) return;
+        if (definition.semantic() != null) {
+            if (surface == Surface.MCP
+                    || surface == Surface.PASSTHROUGH
+                    || definition.semantic().inputMessages() != LlmChatGuardrails.InputMessages.ALL) throw invalid();
+        } else if (definition.local().inputMessages() != LlmChatGuardrails.InputMessages.ALL
+                || definition.local().rules().stream()
+                        .anyMatch(rule -> rule.inputMessages() == LlmChatGuardrails.InputMessages.LATEST_TURN
+                                || rule.joinMessages())) {
             throw invalid();
         }
     }
@@ -148,6 +228,9 @@ public final class LlmGuardrailBindings {
                                 .getFirst());
             case "team" -> new Selector(Scope.TEAM, id(value));
             case "caller" -> new Selector(Scope.CALLER, id(value));
+            case "mcp_server" -> new Selector(Scope.MCP_SERVER, id(value));
+            case "virtual_server" -> new Selector(Scope.VIRTUAL_SERVER, id(value));
+            case "passthrough_route" -> new Selector(Scope.PASSTHROUGH_ROUTE, id(value));
             default -> throw invalid();
         };
     }
@@ -159,14 +242,25 @@ public final class LlmGuardrailBindings {
     }
 
     List<Definition> resolve(String model, String team, String caller, List<String> tags) {
+        return resolve(Surface.CHAT, Context.model(model, team, caller, tags));
+    }
+
+    List<Definition> resolve(Surface surface, Context context) {
+        return resolve(surface, List.of(context));
+    }
+
+    List<Definition> resolve(Surface surface, List<Context> contexts) {
         if (bindings.isEmpty()) return List.of();
         Set<String> seen = new HashSet<>();
         var selected = new ArrayList<Definition>();
         for (var binding : bindings) {
             var definition = binding.definition();
-            if (binding.selector().matches(model, team, caller, tags)
-                    && seen.add(definition.id())
-                    && definition.exclude().stream().noneMatch(exclude -> exclude.matches(model, team, caller, tags))) {
+            if (binding.surface() == surface
+                    && !seen.contains(definition.id())
+                    && contexts.stream()
+                            .anyMatch(context -> binding.selector().matches(context)
+                                    && definition.exclude().stream().noneMatch(exclude -> exclude.matches(context)))) {
+                seen.add(definition.id());
                 selected.add(definition);
             }
         }

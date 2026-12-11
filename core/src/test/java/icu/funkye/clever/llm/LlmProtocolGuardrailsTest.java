@@ -1,0 +1,220 @@
+package icu.funkye.clever.llm;
+
+import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.mcp.McpServiceException;
+import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.routing.GatewayStreamSink;
+import icu.funkye.clever.routing.RequestAbortSignal;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class LlmProtocolGuardrailsTest {
+    private static final Map<String, String> SSE = Map.of("content-type", "text/event-stream");
+
+    @Test
+    void joinsSelectedChatMessagesAndMasksOnlyOriginalSlots() {
+        var rules = policy(
+                """
+                [{"direction":"input","action":"redact","literal":"SECR\\nET","case_sensitive":false,
+                  "join_messages":true,"input_messages":"latest_turn"}]
+                """);
+        var body = (ObjectNode)
+                OpenAiChatJson.JSON.readTree(
+                        """
+                {"messages":[{"role":"user","content":"secr"},{"role":"assistant","content":"et"},
+                             {"role":"system","content":"excluded"},
+                             {"role":"user","content":"visible SeCr"},{"role":"tool","content":"eT suffix"}]}
+                """);
+        assertThat(LlmChatGuardrails.Policy.parse(rules.toJson())).isEqualTo(rules);
+        assertThat(new LlmChatGuardrails().inspectInput(rules, body)).isTrue();
+        assertThat(body.at("/messages/0/content").asText()).isEqualTo("secr");
+        assertThat(body.at("/messages/2/content").asText()).isEqualTo("excluded");
+        assertThat(body.at("/messages/3/content").asText()).isEqualTo("visible [REDACTED]");
+        assertThat(body.at("/messages/4/content").asText()).isEqualTo("[REDACTED] suffix");
+    }
+
+    @Test
+    void joinedBlockObservesOriginalTextBeforeAnyRedactionAndLegacyRulesStayPerMessage() {
+        var legacy = policy(
+                """
+                [{"direction":"input","action":"block","literal":"red\\nflag"}]
+                """);
+        var both = policy(
+                """
+                [{"direction":"input","action":"redact","literal":"red"},
+                 {"direction":"input","action":"block","literal":"red\\nflag","join_messages":true}]
+                """);
+        var body = (ObjectNode)
+                OpenAiChatJson.JSON.readTree(
+                        """
+                {"messages":[{"role":"user","content":"red"},{"role":"assistant","content":"flag"}]}
+                """);
+        var inspector = new LlmChatGuardrails();
+        assertThat(inspector.inspectInput(legacy, body)).isFalse();
+        assertThatThrownBy(() -> inspector.inspectInput(both, body.deepCopy()))
+                .isInstanceOfSatisfying(
+                        OpenAiApi.Failure.class, error -> assertThat(error.code).isEqualTo("guardrail_blocked"));
+        assertThat(body.at("/messages/0/content").asText()).isEqualTo("red");
+    }
+
+    @Test
+    void surfaceAndAuthoritySelectorsPreventCrossProtocolAndCrossTeamMatches() throws Exception {
+        var binding = LlmGuardrailBindings.parse(
+                """
+                {"definitions":[{"id":"g","local":{"mode":"enforce","rules":[
+                  {"direction":"both","action":"block","literal":"blocked"}]}}],
+                 "bindings":[{"guardrail_id":"g","scope":"team","scope_id":"owner","surface":"mcp"},
+                             {"guardrail_id":"g","scope":"model","scope_id":"alias"}]}
+                """);
+        var request = OpenAiChatJson.JSON.readTree("{\"secret\":\"blocked\"}");
+        var owner = new Principal(
+                "user",
+                icu.funkye.clever.auth.CredentialType.API_TOKEN,
+                Set.of("tools.execute"),
+                Set.of("owner"),
+                false);
+        var outside = new Principal(
+                "other",
+                icu.funkye.clever.auth.CredentialType.API_TOKEN,
+                Set.of("tools.execute"),
+                Set.of("foreign"),
+                false);
+        assertThatThrownBy(() -> LlmProtocolGuardrails.mcp(binding, "gateway", null, "owner", owner)
+                        .mcpInput(request))
+                .isInstanceOfSatisfying(McpServiceException.class, error -> assertThat(error.code())
+                        .isEqualTo(-32003));
+        LlmProtocolGuardrails.mcp(binding, "gateway", null, "owner", outside).mcpInput(request);
+        assertThat(binding.resolve(
+                        LlmGuardrailBindings.Surface.PASSTHROUGH,
+                        LlmGuardrailBindings.Context.model("alias", "owner", "caller", List.of())))
+                .isEmpty();
+        assertThat(binding.resolve("alias", "owner", "caller", List.of())).hasSize(1);
+        assertThatThrownBy(
+                        () -> LlmGuardrailBindings.parse(
+                                """
+                {"definitions":[{"id":"g","local":{"mode":"enforce","rules":[
+                  {"direction":"input","action":"block","literal":"x","join_messages":true} ]}}],
+                 "bindings":[{"guardrail_id":"g","scope":"mcp_server","scope_id":"gateway"}]}
+                """))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void checksTextAcrossNativeSseFramesBeforeOneByteCanBeReleased() throws Exception {
+        var calls = new AtomicInteger();
+        var responses = stream(
+                """
+                data: {"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"se"}
+
+                data: {"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"cret"}
+
+                data: {"type":"response.completed","response":{"output":[]}}
+
+                """);
+        var messages = stream(
+                """
+                data: {"type":"message_start"}
+
+                data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"se"}}
+
+                data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"cret"}}
+
+                data: {"type":"message_stop"}
+
+                """);
+        var gemini = stream(
+                """
+                data: {"candidates":[{"index":0,"content":{"parts":[{"text":"se"}]}}]}
+
+                data: {"candidates":[{"index":0,"content":{"parts":[{"text":"cret"}]},"finishReason":"STOP"}]}
+
+                """);
+        for (var surface : List.of(
+                LlmGuardrailBindings.Surface.RESPONSES,
+                LlmGuardrailBindings.Surface.MESSAGES,
+                LlmGuardrailBindings.Surface.GEMINI)) {
+            var inspector = protocol(surface, "enforce", "secret", calls::incrementAndGet);
+            var response =
+                    switch (surface) {
+                        case RESPONSES -> responses;
+                        case MESSAGES -> messages;
+                        case GEMINI -> gemini;
+                        default -> throw new AssertionError();
+                    };
+            assertThatThrownBy(() -> inspector.output(response))
+                    .isInstanceOfSatisfying(OpenAiApi.Failure.class, error -> assertThat(error.code)
+                            .isEqualTo("guardrail_blocked"));
+        }
+        assertThat(calls).hasValue(0);
+        var valid = protocol(LlmGuardrailBindings.Surface.RESPONSES, "enforce", "different", calls::incrementAndGet)
+                .output(responses);
+        assertThat(valid.status()).isEqualTo(200);
+        assertThat(new String(valid.body(), StandardCharsets.UTF_8)).contains("response.completed");
+        assertThat(calls).hasValue(1);
+    }
+
+    @Test
+    void unknownOpaqueAndIncompleteOutputFailsClosedOnlyInEnforcement() throws Exception {
+        var output = stream("data: {\"unknown\":\"hello\"}\n\n");
+        var calls = new AtomicInteger();
+        assertThatThrownBy(() -> protocol(
+                                LlmGuardrailBindings.Surface.PASSTHROUGH, "enforce", "secret", calls::incrementAndGet)
+                        .output(output))
+                .isInstanceOfSatisfying(
+                        OpenAiApi.Failure.class, error -> assertThat(error.code).isEqualTo("guardrail_unavailable"));
+        var monitored = protocol(LlmGuardrailBindings.Surface.PASSTHROUGH, "monitor", "secret", calls::incrementAndGet)
+                .output(output);
+        var data = new ArrayList<String>();
+        monitored.stream().produce(new GatewayStreamSink() {
+            @Override
+            public boolean isOpen() {
+                return true;
+            }
+
+            @Override
+            public void write(byte[] chunk) {
+                data.add(new String(chunk, StandardCharsets.UTF_8));
+            }
+        });
+        assertThat(String.join("", data)).isEqualTo("data: {\"unknown\":\"hello\"}\n\n");
+        assertThat(calls).hasValue(0);
+    }
+
+    private static LlmProtocolGuardrails protocol(
+            LlmGuardrailBindings.Surface surface,
+            String mode,
+            String literal,
+            LlmExternalChatInspector.BeforeDispatch check) {
+        var rules = LlmChatGuardrails.Policy.parse(OpenAiChatJson.JSON.readTree(
+                """
+                {"mode":"%s","rules":[{"direction":"output","action":"block","literal":"%s"}]}
+                """
+                        .formatted(mode, literal)));
+        var definition = new LlmGuardrailBindings.Definition("g", rules, null, List.of());
+        var scope = new LlmChatGuardrails.Scope(List.of(definition), null, null);
+        return new LlmProtocolGuardrails(
+                new LlmChatGuardrails(), scope, surface, Long.MAX_VALUE, RequestAbortSignal.NONE, check);
+    }
+
+    private static GatewayResponse stream(String value) {
+        byte[] content = value.getBytes(StandardCharsets.UTF_8);
+        return GatewayResponse.stream(200, SSE, sink -> {
+            for (byte part : content) sink.write(new byte[] {part});
+        });
+    }
+
+    private static LlmChatGuardrails.Policy policy(String rules) {
+        return LlmChatGuardrails.Policy.parse(
+                OpenAiChatJson.JSON.readTree("{\"mode\":\"enforce\",\"rules\":" + rules + "}"));
+    }
+}

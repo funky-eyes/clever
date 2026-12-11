@@ -680,6 +680,117 @@ class LlmPassthroughHttpTest {
         assertThat(attempt.totalTokens()).isEqualTo(input + output);
     }
 
+    @Test
+    @Timeout(20)
+    void bindsOnlyTheAuthorizedPassthroughAliasAndChecksJsonAndSseBeforeDelivery() throws Exception {
+        var bindings = LlmGuardrailBindings.parse(
+                """
+                {"definitions":[{"id":"p","local":{"mode":"enforce","rules":[
+                  {"direction":"input","action":"block","literal":"input-deny"},
+                  {"direction":"output","action":"block","literal":"output-deny"}]}}],
+                 "bindings":[{"guardrail_id":"p","scope":"passthrough_route","scope_id":"guarded-native"}]}
+                """);
+        try (var fixture = new Fixture(bindings)) {
+            var protectedAlias = fixture.alias(
+                    "guarded",
+                    "POST /native/guarded",
+                    new LlmPassthroughMatch("/guarded-native", List.of()),
+                    "guarded-native");
+            var other = fixture.alias("unguarded", "POST /native/unguarded");
+            String token = fixture.issue(fixture.team, Set.of(protectedAlias.id(), other.id()));
+            byte[] rejected = "{\"nested\":{\"content\":\"input-deny\"}}".getBytes(StandardCharsets.UTF_8);
+            assertThat(fixture.request("POST", "guarded", token, rejected, "application/json")
+                            .statusCode())
+                    .isEqualTo(422);
+            assertThat(fixture.provider.calls).hasValue(0);
+            fixture.provider.mode.set("usage-json");
+            byte[] output = "{ \"message\": \"safe output\" }".getBytes(StandardCharsets.UTF_8);
+            fixture.provider.usageReply.set(output);
+            var unguarded = fixture.request("POST", "unguarded", token, rejected, "application/json");
+            assertThat(unguarded.body()).isEqualTo(output);
+            assertThat(fixture.provider.requestBytes.get()).isEqualTo(rejected);
+            byte[] ordinary = "{ \"message\": \"allowed input\" }".getBytes(StandardCharsets.UTF_8);
+            var allowed = fixture.request("POST", "guarded", token, ordinary, "application/json");
+            assertThat(allowed.statusCode()).isEqualTo(202);
+            assertThat(allowed.body()).isEqualTo(output);
+            assertThat(fixture.provider.requestBytes.get()).isEqualTo(ordinary);
+
+            fixture.provider.usageReply.set("{\"message\":\"output-deny\"}".getBytes(StandardCharsets.UTF_8));
+            var blocked = fixture.request("POST", "guarded", token, ordinary, "application/json");
+            assertThat(blocked.statusCode()).isEqualTo(422);
+            assertThat(new String(blocked.body(), StandardCharsets.UTF_8)).doesNotContain("output-deny");
+            assertThat(fixture.raw("POST", "/guarded-native", "local.test", token))
+                    .startsWith("HTTP/1.1 422")
+                    .doesNotContain("output-deny");
+
+            fixture.provider.mode.set("usage-sse");
+            fixture.provider.usageReply.set(
+                    """
+                    data: {"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"output-"}}]}
+
+                    data: {"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"deny"}}]}
+
+                    data: [DONE]
+
+                    """
+                            .getBytes(StandardCharsets.UTF_8));
+            var streamBlocked = fixture.request("POST", "guarded", token, ordinary, "application/json");
+            assertThat(streamBlocked.statusCode()).isEqualTo(422);
+            assertThat(new String(streamBlocked.body(), StandardCharsets.UTF_8)).doesNotContain("output-", "[DONE]");
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    void legacyCompletionsChecksBothPhasesForAnExplicitProtocolBinding() throws Exception {
+        var bindings = LlmGuardrailBindings.parse(
+                """
+                {"definitions":[{"id":"completion","local":{"mode":"enforce","rules":[
+                  {"direction":"input","action":"block","literal":"input-deny"},
+                  {"direction":"output","action":"block","literal":"output-deny"}]}}],
+                 "bindings":[{"guardrail_id":"completion","scope":"model","scope_id":"guarded-completion",
+                              "surface":"completions"}]}
+                """);
+        try (var fixture = new Fixture(bindings)) {
+            var model = new LlmRegistry.Model(
+                    "guarded-completion",
+                    fixture.team,
+                    "guarded",
+                    fixture.registration.id(),
+                    "native",
+                    true,
+                    0,
+                    LlmRegistry.Capability.COMPLETIONS);
+            fixture.registry.createModel(model);
+            String token = fixture.issue(fixture.team, Set.of(model.id()));
+            String path = "/v1/completions";
+            assertThat(fixture.gateway
+                            .post(path, token, "{\"model\":\"guarded\",\"prompt\":\"input-deny\"}")
+                            .statusCode())
+                    .isEqualTo(422);
+            assertThat(fixture.gateway
+                            .post(path, token, "{\"model\":\"guarded\",\"prompt\":[1,2]}")
+                            .statusCode())
+                    .isEqualTo(503);
+            assertThat(fixture.provider.calls).hasValue(0);
+            fixture.provider.mode.set("guard-json");
+            String prompt = "{\"model\":\"guarded\",\"prompt\":\"safe input\"}";
+            String response =
+                    """
+                    {"id":"one","created":1,"model":"native","object":"text_completion",
+                     "choices":[{"text":"%s","index":0,"finish_reason":"stop"}],
+                     "usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}
+                    """;
+            fixture.provider.usageReply.set(response.formatted("allowed").getBytes(StandardCharsets.UTF_8));
+            assertThat(fixture.gateway.post(path, token, prompt).statusCode()).isEqualTo(200);
+            fixture.provider.usageReply.set(response.formatted("output-deny").getBytes(StandardCharsets.UTF_8));
+            var blocked = fixture.gateway.post(path, token, prompt);
+            assertThat(blocked.statusCode()).isEqualTo(422);
+            assertThat(blocked.body()).doesNotContain("output-deny");
+            assertThat(fixture.provider.calls).hasValue(2);
+        }
+    }
+
     private static final class Fixture implements AutoCloseable {
         final HikariDataSource db = database();
         final Provider provider = new Provider();
@@ -699,6 +810,10 @@ class LlmPassthroughHttpTest {
         final LlmRegistry.Provider registration;
 
         Fixture() throws Exception {
+            this(LlmGuardrailBindings.parse(null));
+        }
+
+        Fixture(LlmGuardrailBindings bindings) throws Exception {
             new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
             var identities = new JdbcIdentityStore(db);
             identities.ensureBuiltInRoles();
@@ -722,7 +837,15 @@ class LlmPassthroughHttpTest {
             var callers = new LlmCallerAccess(auth, registry, policy);
             var audit = new AuditTrailService(new JdbcAuditTrailStore(db), identities);
             new LlmManagementApi(auth, registry, policy, audit).register(router, usage);
-            new OpenAiApi(callers, adapter, LIMIT).register(router);
+            new OpenAiApi(
+                            callers,
+                            adapter,
+                            LIMIT,
+                            LIMIT,
+                            null,
+                            icu.funkye.clever.observability.TelemetryTracer.disabled(),
+                            new LlmChatGuardrails(null, bindings))
+                    .register(router);
             gateway = new NettyHttp1TestServer(router);
             gatewayBase = gateway.get("/passthrough-fixture-probe", null).uri();
         }
@@ -732,8 +855,13 @@ class LlmPassthroughHttpTest {
         }
 
         LlmRegistry.Model alias(String alias, String operation, LlmPassthroughMatch match) throws Exception {
+            return alias(alias, operation, match, id());
+        }
+
+        LlmRegistry.Model alias(String alias, String operation, LlmPassthroughMatch match, String modelId)
+                throws Exception {
             var model = new LlmRegistry.Model(
-                    id(),
+                    modelId,
                     team,
                     alias,
                     registration.id(),
@@ -885,6 +1013,7 @@ class LlmPassthroughHttpTest {
                     case "missing-media" -> reply(exchange, 200, null, EVENT);
                     case "partial" -> reply(exchange, 206, "text/plain", EVENT);
                     case "chunked", "overflow", "hold" -> chunked(exchange, behavior);
+                    case "guard-json" -> reply(exchange, 200, "application/json", usageReply.get());
                     case "usage-json" -> reply(exchange, 202, "application/json; charset=utf-8", usageReply.get());
                     case "usage-sse" -> reply(exchange, 200, "text/event-stream", usageReply.get());
                     case "usage-chunked" -> {

@@ -1045,6 +1045,8 @@ The policy covers `POST /v1/chat/completions` regardless of the supported upstre
 - `enforce` checks input before cache lookup or provider dispatch. A block takes precedence over redaction and returns HTTP 422 with `guardrail_blocked` for JSON. Redaction replaces the matching text with `[REDACTED]` before forwarding input or delivering output. A redaction match in structured assistant content blocks delivery to preserve the requested JSON format. A buffered inspection error returns `guardrail_unavailable` with HTTP 503 on input or 502 on output.
 - SSE enforcement holds up to 1 MiB and 4,096 normalized frames before releasing content. It matches text split across deltas in the same field. A blocked, incomplete, malformed, or oversized stream terminates with an SSE error and without `[DONE]`. Full-stream checking delays delivery of the first content frame. In-flight streams use the policy selected at dispatch. Regex monitoring inspects bounded assembled text at the end of a stream while content frames continue to flow.
 
+For an input or both-direction literal rule, set `join_messages: true` or turn on **Match across messages**. In addition to checking individual fields, Clever joins the nonempty visible message text in the rule's effective input window with one newline between messages. A literal that crosses a message boundary must include that newline. The rule uses its existing case-sensitivity setting. Joined matches can block or redact. Redaction applies to the matched text inside each affected message and preserves the messages and their roles. Reasoning remains a separate field. Each joined window can contain up to 1,048,576 UTF-16 code units, including separators. An oversized window follows the policy's inspection-error behavior. Existing rules keep field-by-field matching, and regex rules and output-only rules cannot use this option.
+
 ### Reusable Chat guardrail bindings
 
 Set `CLEVER_LLM_CHAT_GUARDRAIL_BINDINGS` to a JSON object in the environment or use `clever.llm.chat.guardrail.bindings` in `clever.properties`. This is operator-owned startup configuration. Deploy the same value to every serving replica and restart them to update it. A missing setting leaves the feature disabled. Malformed configuration prevents LLM startup without logging the rule text or examples. Upgrade the fleet before persisting new rule fields in the Chat policy API.
@@ -1091,7 +1093,39 @@ A semantic definition compares each nonblank inspected field with up to eight co
 
 The examples and inspected text, after local redaction, are sent in one batch per definition and stage to an authorized OpenAI-compatible Embeddings alias in the caller's team or platform scope. This uses the caller's existing grants, quota and usage accounting. A semantic stage screens at most 16 text fields totaling 16,384 UTF-16 code units. Each definition has a 50–1,000 ms timeout, with a one-second aggregate deadline per stage inside the Chat request deadline. Enforcing input failures return HTTP 503 and output failures return HTTP 502 unless that stage explicitly enables fail-open. An enforcing SSE policy still uses the bounded full-output buffer. Monitor failures and fail-open decisions preserve content and make the result ineligible for cache admission. Input screening runs before both cache lookups and generation dispatch. Output screening runs before delivery and cache admission, including for cached replies.
 
-The startup catalog covers normalized text on `POST /v1/chat/completions`. The [OSS comparison](GUARDRAIL_OSS_COMPARISON.md) lists the remaining MCP, passthrough and protocol coverage. The catalog limits configuration to 32 definitions, 128 bindings, 64 local rules and four semantic definitions across the deployment.
+The catalog limits configuration to 32 definitions, 128 bindings, 64 local rules and four semantic definitions across the deployment.
+
+### Protocol and route guardrail bindings
+
+Bindings with the existing model, tag, team, caller and deployment selectors apply to Chat Completions by default. Add a `surface` to apply that binding to another protocol. Use `messages` for Anthropic Messages, `responses` for OpenAI Responses, `gemini` for Gemini generate and stream actions, `completions` for legacy text completions, and `rerank` for the normalized rerank endpoint. Set a separate binding for each surface where the definition should apply. On these surfaces Clever checks projected text after request validation and authorization, before generation dispatch, and checks the projected successful response before delivery. Messages token counting has only an input check. Messages and Responses with these bindings bypass Headroom for the guarded request. A Gemini request with a protocol binding bypasses the Chat cache on the Gemini-to-Chat bridge. A protected legacy completion with numeric token IDs is unavailable for input inspection. Monitor rules allow the request to continue.
+
+| Binding scope | Registration to use | Inspection |
+| --- | --- | --- |
+| `mcp_server` | Physical Gateway registration ID, on federated and direct MCP | Tool arguments, including plugin changes, and client-visible Tool result text and structured content. A direct call checks submitted arguments before live tool discovery. |
+| `virtual_server` | Virtual Server registration ID | The same Tool phases for calls through that authorized Virtual Server, including projected local, A2A and gRPC tools. |
+| `passthrough_route` | Passthrough alias registration ID | The body of the selected alias or mounted route before upstream dispatch and the successful response body before delivery. |
+
+The last three selectors infer their surface. You can set `surface` explicitly to `mcp` or `passthrough` when binding by team or deployment. MCP matches the target team when that team is verified on the caller. Shared or cross-team calls evaluate the caller's verified teams. A team exclusion removes its matching context while other matching teams can still apply the definition. Passthrough uses the exact authenticated LLM scope, with the same model, tag and caller selectors as other LLM routes. Scope selection uses authorized records and caller grants.
+
+```json
+{
+  "definitions": [{
+    "id": "screen-sensitive-text",
+    "local": {"mode":"enforce","rules":[{"direction":"both","action":"block","literal":"sensitive phrase"}]}
+  }],
+  "bindings": [
+    {"guardrail_id":"screen-sensitive-text","scope":"mcp_server","scope_id":"gateway-id"},
+    {"guardrail_id":"screen-sensitive-text","scope":"passthrough_route","scope_id":"route-id"},
+    {"guardrail_id":"screen-sensitive-text","scope":"model","scope_id":"alias-id","surface":"responses"}
+  ]
+}
+```
+
+Protocol checks preserve the wire payload. A matching enforcing `redact` rule blocks delivery because these bindings cannot replace text in the payload. MCP and passthrough accept local policies. The normalized LLM surfaces also accept semantic definitions and use the caller's authorized embedding alias and per-stage failure settings. Message windows and `join_messages` are Chat features.
+
+Passthrough checks strict UTF-8 JSON or plain text bodies. For SSE it recognizes Chat Completions, text completions, Messages, Responses and Gemini. Enforcement holds the stream and joins deltas for each logical text field before deciding. It returns HTTP 422 on a match or HTTP 502 when it cannot complete output inspection, before the client receives provider content. Uninspectable passthrough input returns HTTP 503 in enforce mode. Monitor mode forwards content and records matches or inspection errors. Limits are 1 MiB of wire bytes, 4,096 SSE events and 64 Ki UTF-16 units of projected text per phase. MCP reports an enforcing match as JSON-RPC `-32003` and an inspection error as `-32603`, with a phase and non-retryable guardrail code.
+
+These bindings cover the documented text stages. Passthrough headers and queries, binary media, MCP methods other than `tools/call`, and asynchronous task and resource reads have separate contracts. Responses continuation checks the supplied request payload and delivered result. Referenced provider-side history is outside the projection. See the [OSS comparison](GUARDRAIL_OSS_COMPARISON.md).
 
 ### Exact Chat response cache
 

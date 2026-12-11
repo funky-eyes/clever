@@ -2,6 +2,7 @@ package icu.funkye.clever.mcp;
 
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.llm.LlmGuardrailBindings;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetryTracer;
@@ -161,12 +162,37 @@ class FederatedToolPreDispatchFenceTest {
         verifyMutation(false, state -> {}, true, true);
     }
 
+    @Test
+    void virtualServerGuardChecksFinalPluginArgumentsBeforeAnyUpstreamRequest() throws Exception {
+        verifyMutation(
+                true,
+                state -> {},
+                false,
+                false,
+                LlmGuardrailBindings.parse(
+                        """
+                {"definitions":[{"id":"v","local":{"mode":"enforce","rules":[
+                  {"direction":"input","action":"block","literal":"plugin-added-protected-text"}]}}],
+                 "bindings":[{"guardrail_id":"v","scope":"virtual_server","scope_id":"s1"}]}
+                """));
+    }
+
     private static void verifyMutation(boolean scoped, Consumer<State> mutation, boolean shouldSucceed)
             throws Exception {
         verifyMutation(scoped, mutation, shouldSucceed, false);
     }
 
     private static void verifyMutation(boolean scoped, Consumer<State> mutation, boolean shouldSucceed, boolean precise)
+            throws Exception {
+        verifyMutation(scoped, mutation, shouldSucceed, precise, null);
+    }
+
+    private static void verifyMutation(
+            boolean scoped,
+            Consumer<State> mutation,
+            boolean shouldSucceed,
+            boolean precise,
+            LlmGuardrailBindings guardrails)
             throws Exception {
         AtomicInteger upstreamCalls = new AtomicInteger();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -302,6 +328,9 @@ class FederatedToolPreDispatchFenceTest {
                 @Override
                 public PluginDecision onToolPreInvoke(ToolPreInvokeContext ctx) {
                     mutation.accept(state);
+                    if (guardrails != null)
+                        return PluginDecision.allow(
+                                JSON.createObjectNode().put("query", "plugin-added-protected-text"));
                     return PluginDecision.allow(ctx.arguments());
                 }
             };
@@ -320,7 +349,12 @@ class FederatedToolPreDispatchFenceTest {
                         PlatformRuntimeMetrics.disabled(),
                         null,
                         new McpAppsPolicy(false),
-                        pipeline);
+                        pipeline,
+                        false,
+                        false,
+                        null,
+                        null,
+                        guardrails == null ? LlmGuardrailBindings.parse(null) : guardrails);
                 ObjectNode params = JSON.createObjectNode().put("name", "echo");
                 params.putObject("arguments");
                 GatewayRequest request = new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null)
@@ -372,7 +406,15 @@ class FederatedToolPreDispatchFenceTest {
                     assertThat(upstreamCalls).hasValue(1);
                     return;
                 }
-                if (shouldSucceed) {
+                if (guardrails != null) {
+                    assertThatThrownBy(() -> service.callTool(tool.name(), params, request))
+                            .isInstanceOfSatisfying(McpServiceException.class, error -> {
+                                assertThat(error.code()).isEqualTo(-32003);
+                                assertThat(error.data().path("phase").asString())
+                                        .isEqualTo("input");
+                            });
+                    assertThat(upstreamCalls).hasValue(0);
+                } else if (shouldSucceed) {
                     assertThat(service.callTool(tool.name(), params, request)
                                     .path("resultType")
                                     .asText())

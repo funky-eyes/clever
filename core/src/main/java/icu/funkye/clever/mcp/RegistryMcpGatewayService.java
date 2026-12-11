@@ -9,6 +9,8 @@ import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.grpc.GrpcInvocationException;
 import icu.funkye.clever.grpc.GrpcMcpToolProvider;
+import icu.funkye.clever.llm.LlmGuardrailBindings;
+import icu.funkye.clever.llm.LlmProtocolGuardrails;
 import icu.funkye.clever.localcatalog.BoundedJsonSchemaValidator;
 import icu.funkye.clever.localcatalog.LocalCatalogStore;
 import icu.funkye.clever.localcatalog.LocalPromptRecord;
@@ -55,6 +57,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /** Aggregates federated and locally-authored entities into one stateless MCP data plane. */
 public final class RegistryMcpGatewayService implements McpGatewayService, AppBridgeScopedMcpService {
@@ -80,6 +83,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     private final PluginPipeline plugins;
     private final DirectProxyMcpDispatcher directProxy;
     private final McpSnapshotAccess snapshotAccess;
+    private final LlmGuardrailBindings contentBindings;
 
     public RegistryMcpGatewayService(RegistryStore store, McpUpstreamClient upstream, TaskStore taskStore) {
         this(store, upstream, taskStore, null, null, null, null, null, null);
@@ -368,7 +372,48 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             boolean directProxyTasksEnabled,
             DirectProxyMrtrCoordinator mrtrCoordinator,
             McpSnapshotAccess snapshotAccess) {
+        this(
+                store,
+                upstream,
+                taskStore,
+                serverStore,
+                serverScope,
+                localCatalog,
+                localToolExecutor,
+                a2aAgents,
+                a2aExecutor,
+                metrics,
+                grpcTools,
+                mcpApps,
+                plugins,
+                directProxyEnabled,
+                directProxyTasksEnabled,
+                mrtrCoordinator,
+                snapshotAccess,
+                LlmGuardrailBindings.fromSystem());
+    }
+
+    RegistryMcpGatewayService(
+            RegistryStore store,
+            McpUpstreamClient upstream,
+            TaskStore taskStore,
+            ServerStore serverStore,
+            ServerRecord serverScope,
+            LocalCatalogStore localCatalog,
+            LocalToolExecutor localToolExecutor,
+            A2AAgentStore a2aAgents,
+            A2AExecutor a2aExecutor,
+            PlatformRuntimeMetrics metrics,
+            GrpcMcpToolProvider grpcTools,
+            McpAppsPolicy mcpApps,
+            PluginPipeline plugins,
+            boolean directProxyEnabled,
+            boolean directProxyTasksEnabled,
+            DirectProxyMrtrCoordinator mrtrCoordinator,
+            McpSnapshotAccess snapshotAccess,
+            LlmGuardrailBindings contentBindings) {
         this.store = store;
+        this.contentBindings = java.util.Objects.requireNonNull(contentBindings);
         this.snapshotAccess = snapshotAccess;
         this.upstream = upstream;
         this.tasks = new TaskProxyService(store, taskStore, upstream, serverStore, metrics);
@@ -390,7 +435,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                 directProxyTasksEnabled && tasksAvailable ? tasks : null,
                 mrtrCoordinator,
                 snapshotAccess,
-                plugins);
+                plugins,
+                contentBindings);
     }
 
     @Override
@@ -1007,6 +1053,12 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         }
         String audienceName = audience.name().toLowerCase(java.util.Locale.ROOT);
         String activeTeamId = toolBindingTeamId(federated, local, a2a, grpc);
+        var contentGuard = LlmProtocolGuardrails.mcp(
+                contentBindings,
+                authorizedGateway == null ? null : authorizedGateway.id(),
+                activeServer == null ? null : activeServer.id(),
+                activeTeamId,
+                request.principal());
         var initialPluginPolicy = pluginPolicy(view);
         try {
             arguments = plugins.beforeTool(
@@ -1065,7 +1117,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                                     authorizedGateway,
                                     activeServer,
                                     initialPluginPolicy,
-                                    view);
+                                    view,
+                                    contentGuard);
                             previousAttemptCompleted[0] = true;
                             return attempt;
                         } catch (Exception failure) {
@@ -1163,6 +1216,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             // leaving a task binding that the client never successfully received.
             McpResultSemantics.validateResultMeta(finalResult);
             McpResultSemantics.validateMethodResultShape("tools/call", finalResult);
+            contentGuard.mcpOutput(finalResult);
             if (snapshotAccess != null) {
                 requireCurrentToolForResult(
                         name,
@@ -1188,6 +1242,11 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
                         "core/src/main/java/icu/funkye/clever/mcp/RegistryMcpGatewayService.java:1186", cleanupFailure);
                 failure.addSuppressed(cleanupFailure);
             }
+            if (failure instanceof McpServiceException rejected
+                    && rejected.data() != null
+                    && "output".equals(rejected.data().path("phase").asString(""))
+                    && Set.of("guardrail_blocked", "guardrail_unavailable")
+                            .contains(rejected.data().path("code").asString(""))) throw rejected;
             if (failure instanceof Exception && snapshotAccess != null) {
                 throw completedToolResultWithheld(!federated.isEmpty());
             }
@@ -1281,7 +1340,8 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             GatewayRecord authorizedGateway,
             ServerRecord authorizedServer,
             icu.funkye.clever.persistence.jdbc.JdbcPluginPolicySnapshotLoader.Snapshot initialPluginPolicy,
-            McpSnapshotAccess.View initialView)
+            McpSnapshotAccess.View initialView,
+            LlmProtocolGuardrails contentGuard)
             throws Exception {
         if (snapshotAccess != null) {
             requireSnapshotInvocation(
@@ -1291,6 +1351,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             ObjectNode definition = grpcTools.toolJson(grpc.get());
             validateToolCallForAudience(definition, arguments, request, audienceName);
             validateGeneratedToolArguments(definition, arguments, "gRPC");
+            contentGuard.mcpInput(arguments);
             try {
                 return grpcToolResult(
                         snapshotAccess == null
@@ -1359,6 +1420,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             }
             ObjectNode effectiveArguments = (ObjectNode) arguments.deepCopy();
             effectiveArguments.set("params", agentInput.parameters().deepCopy());
+            contentGuard.mcpInput(effectiveArguments);
             Map<String, List<String>> effectiveHeaders = pluginHeaderMap(agentInput.headers());
             JsonNode agentResult = null;
             boolean agentSuccess = false;
@@ -1384,6 +1446,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             if (localToolExecutor == null) throw new McpServiceException(-32603, "Local Tool runtime is unavailable");
             ObjectNode definition = toolJson(local.get());
             validateToolCallForAudience(definition, arguments, request, audienceName);
+            contentGuard.mcpInput(arguments);
             return snapshotAccess == null
                     ? localToolExecutor.execute(local.get(), arguments)
                     : localToolExecutor.execute(
@@ -1407,6 +1470,7 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
         // Header/body consistency alone cannot reject missing required fields, wrong JSON types, or
         // unsafe external $ref. Fail closed before any federated MCP network call or retry.
         validateGeneratedToolArguments(definition, arguments, "Federated");
+        contentGuard.mcpInput(arguments);
         var forwarded = McpUpstreamClient.prepareFederatedToolCall(params, arguments);
         // The pre-invoke policy, identity preparation and retry delays can
         // outlive a Tool/Gateway/Server mutation. Revalidate once before
