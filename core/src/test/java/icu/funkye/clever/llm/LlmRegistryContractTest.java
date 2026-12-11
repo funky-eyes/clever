@@ -813,7 +813,7 @@ public class LlmRegistryContractTest {
         String change =
                 """
                 {"version":0,"cache_ttl_seconds":30,"guardrails":{"mode":"enforce","input_messages":"latest_turn","rules":[
-                  {"direction":"both","action":"redact","literal":"私密内容"}]}}
+                  {"direction":"both","action":"redact","literal":"私密内容","input_messages":"all"}]}}
                 """;
         var defaults = call(router, "GET", item, session, "", 200);
         assertThat(defaults.path("version").asLong()).isZero();
@@ -854,6 +854,7 @@ public class LlmRegistryContractTest {
         assertThat(saved.path("cache_ttl_seconds").asInt()).isEqualTo(30);
         assertThat(saved.path("cache_backend").asText()).isEqualTo("shared");
         assertThat(saved.at("/guardrails/rules/0/literal").asText()).isEqualTo("私密内容");
+        assertThat(saved.at("/guardrails/rules/0/input_messages").asText()).isEqualTo("all");
         assertThat(saved.at("/guardrails/input_messages").asText()).isEqualTo("latest_turn");
         var shared = reader.chatPolicy(team, modelId);
         assertThat(shared.guardrails()).isEqualTo(LlmChatGuardrails.Policy.parse(saved.path("guardrails")));

@@ -75,7 +75,11 @@ public final class LlmChatGuardrails {
 
     public record Event(Direction direction, Mode mode, Outcome outcome) {}
 
-    public record Rule(Direction direction, Action action, String literal) {
+    public record Rule(Direction direction, Action action, String literal, InputMessages inputMessages) {
+        public Rule(Direction direction, Action action, String literal) {
+            this(direction, action, literal, null);
+        }
+
         public Rule {
             Objects.requireNonNull(direction);
             Objects.requireNonNull(action);
@@ -117,12 +121,19 @@ public final class LlmChatGuardrails {
             var rules = new ArrayList<Rule>(definitions.size());
             for (var rule : definitions) {
                 if (!rule.isObject()
-                        || !rule.propertyNames().equals(Set.of("direction", "action", "literal"))
+                        || !Set.of("direction", "action", "literal", "input_messages")
+                                .containsAll(rule.propertyNames())
+                        || !rule.has("direction")
+                        || !rule.has("action")
+                        || !rule.has("literal")
                         || !rule.get("literal").isString()) throw invalidPolicy();
                 rules.add(new Rule(
                         readEnum(rule.get("direction"), Direction.values()),
                         readEnum(rule.get("action"), Action.values()),
-                        rule.get("literal").stringValue()));
+                        rule.get("literal").stringValue(),
+                        rule.has("input_messages")
+                                ? readEnum(rule.get("input_messages"), InputMessages.values())
+                                : null));
             }
             return new Policy(mode, rules, inputMessages);
         }
@@ -132,10 +143,11 @@ public final class LlmChatGuardrails {
             if (inputMessages != InputMessages.ALL) result.put("input_messages", wire(inputMessages));
             var output = result.putArray("rules");
             for (var rule : rules) {
-                output.addObject()
+                var item = output.addObject()
                         .put("direction", wire(rule.direction()))
                         .put("action", wire(rule.action()))
                         .put("literal", rule.literal());
+                if (rule.inputMessages() != null) item.put("input_messages", wire(rule.inputMessages()));
             }
             return result;
         }
@@ -171,12 +183,18 @@ public final class LlmChatGuardrails {
         if (policy == null) return false;
         var rules = policy.forDirection(Direction.INPUT);
         if (rules.isEmpty()) return false;
-        var evaluation = new Evaluation(policy.mode(), rules);
+        var allRules = rules.stream()
+                .filter(rule -> (rule.inputMessages() == null ? policy.inputMessages() : rule.inputMessages())
+                        == InputMessages.ALL)
+                .toList();
+        boolean hasLatest = allRules.size() != rules.size();
+        var evaluation = new Evaluation(policy.mode(), allRules);
+        var latestEvaluation = hasLatest ? new Evaluation(policy.mode(), rules) : evaluation;
         try {
             var messages = body.path("messages");
             if (!messages.isArray() || messages.isEmpty()) throw new InspectionException();
             int start = 0;
-            if (policy.inputMessages() == InputMessages.LATEST_TURN) {
+            if (hasLatest) {
                 int lastNonInstruction = -1;
                 for (int i = 0; i < messages.size(); i++) {
                     if (!(messages.get(i) instanceof ObjectNode message)) throw new InspectionException();
@@ -189,15 +207,18 @@ public final class LlmChatGuardrails {
                     }
                 }
             }
-            for (int i = start; i < messages.size(); i++) {
+            for (int i = 0; i < messages.size(); i++) {
                 if (!(messages.get(i) instanceof ObjectNode message)) throw new InspectionException();
-                if (policy.inputMessages() == InputMessages.LATEST_TURN && instruction(message)) continue;
-                evaluation.inspect(messageContent(message), false);
-                evaluation.inspect(Fragments.single(message, "reasoning_content"), false);
+                var selected = hasLatest && i >= start && !instruction(message) ? latestEvaluation : evaluation;
+                if (selected.rules.isEmpty()) continue;
+                selected.inspect(messageContent(message), false);
+                selected.inspect(Fragments.single(message, "reasoning_content"), false);
             }
         } catch (InspectionException e) {
             return inspectionError(Direction.INPUT, policy.mode());
         }
+        evaluation.blocked |= latestEvaluation.blocked;
+        evaluation.redacted |= latestEvaluation.redacted;
         return verdict(Direction.INPUT, policy.mode(), evaluation);
     }
 
