@@ -14,6 +14,10 @@ Foundation project. References to Apache projects and ASF release
 conventions do not imply ASF ownership, sponsorship or endorsement.
 
 Third-party dependencies are not relicensed by this declaration.
+RE2/J 1.9 is distributed under its independent Go-derived license, with
+copyright and terms preserved at LICENSES/third-party/re2j-1.9-LICENSE.txt.
+JSpecify 1.0.1 retains its Apache-2.0 license at
+LICENSES/third-party/jspecify-1.0.1-LICENSE.txt.
 Preserve their separate copyright notices, license terms and
 redistribution requirements in source and binary releases.
 

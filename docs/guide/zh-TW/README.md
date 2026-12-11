@@ -406,6 +406,8 @@ Anthropic SDK 可將 Clever 呼叫權杖用作 API Key，使用已授權的 Chat
 
 本機輸入規則可檢查全部訊息（預設）或僅檢查最新一輪。每條規則可繼承規則集設定或單獨覆寫。使用最新一輪的規則不會檢查或遮蔽已回答的歷史訊息和 system/developer 指令；外部檢查仍涵蓋全部訊息。啟用逐規則覆寫前，應先升級所有服務副本。
 
+規則支援忽略大小寫的關鍵詞及有界正規表示式。維運可按部署、模型、團隊及呼叫端重複使用策略，並為 Chat Completions 設定以語意範例判斷的允許與拒絕檢查。 [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)
+
 同一編輯器也可連接 Presidio Analyzer，並透過獲授權的向量嵌入別名啟用語意快取。 [外部檢查](../../llm-registry.md#external-content-safety-with-presidio) · [語意快取](../../llm-registry.md#semantic-chat-response-caching)
 
 在聊天策略中設定語意選模，或讓有限數量的模型共同回答，再由評審模型生成最終回覆。 [語意路由](../../llm-registry.md#semantic-model-routing) · [多模型評審](../../llm-registry.md#multi-model-ensemble-and-judge)

@@ -114,6 +114,8 @@ class DualDistributionTest(unittest.TestCase):
                                          "LICENSES/third-party/slf4j-api-2.0.17.txt",
                                          "LICENSES/third-party/fastdoubleparser-2.0.1-LICENSE.txt",
                                          "LICENSES/third-party/reactive-streams-1.0.4-LICENSE.txt",
+                                         "LICENSES/third-party/re2j-1.9-LICENSE.txt",
+                                         "LICENSES/third-party/jspecify-1.0.1-LICENSE.txt",
                                          "LICENSES/third-party/grpc-java-1.83.1-NOTICE.txt",
                                          "LICENSES/third-party/netty-4.2.21.Final-NOTICE.txt",
                                          "LICENSES/third-party/netty-4.2.21.Final-quiche-LICENSE.txt",

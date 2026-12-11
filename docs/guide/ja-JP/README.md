@@ -406,6 +406,8 @@ Chat で音声を出力するには、音声出力用の機能を選択して `m
 
 ローカル入力ルールは全メッセージ（既定）または最新ターンのみを検査できます。各ルールはルールセットの設定を継承するか、個別に上書きできます。最新ターンを使うルールでは、回答済み履歴と system/developer 指示は検査・マスキングの対象外です。外部検査は引き続き全メッセージを対象とします。ルールごとの設定を使う前に、すべてのレプリカを更新してください。
 
+ルールには大文字・小文字を区別しないキーワードと実行量に上限のある正規表現を設定できます。運用者はデプロイ、モデル、チーム、呼び出し元の各スコープでポリシーを再利用し、Chat Completions に意味ベースの許可・拒否検査を設定できます。 [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)
+
 同じ画面で Presidio Analyzer を接続し、認可された Embeddings エイリアスでセマンティックキャッシュを有効にできます。 [外部検査](../../llm-registry.md#external-content-safety-with-presidio) · [セマンティックキャッシュ](../../llm-registry.md#semantic-chat-response-caching)
 
 Chat policy で意味に基づくモデルの選択、または範囲を限定したパネルと評価モデルを設定できます。 [セマンティックルーティング](../../llm-registry.md#semantic-model-routing) · [アンサンブル](../../llm-registry.md#multi-model-ensemble-and-judge)

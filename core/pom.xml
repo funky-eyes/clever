@@ -49,6 +49,7 @@
     <dependency><groupId>io.netty</groupId><artifactId>netty-codec-classes-quic</artifactId></dependency>
     <dependency><groupId>tools.jackson.core</groupId><artifactId>jackson-databind</artifactId></dependency>
     <dependency><groupId>tools.jackson.dataformat</groupId><artifactId>jackson-dataformat-yaml</artifactId></dependency>
+    <dependency><groupId>com.google.re2j</groupId><artifactId>re2j</artifactId><version>1.9</version></dependency>
     <dependency><groupId>net.thisptr</groupId><artifactId>jackson-jq</artifactId></dependency>
     <dependency><groupId>com.zaxxer</groupId><artifactId>HikariCP</artifactId></dependency>
     <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><scope>runtime</scope></dependency>
@@ -214,6 +215,14 @@
                 <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
                   <resource>META-INF/clever/LICENSES/third-party/postgresql-42.7.13.txt</resource>
                   <file>${project.basedir}/../LICENSES/third-party/postgresql-42.7.13.txt</file>
+                </transformer>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/re2j-1.9-LICENSE.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/re2j-1.9-LICENSE.txt</file>
+                </transformer>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/jspecify-1.0.1-LICENSE.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/jspecify-1.0.1-LICENSE.txt</file>
                 </transformer>
                 <!-- Retain distinct MIT copyright and redistribution terms
                      without overwriting same-named dependency resources. -->

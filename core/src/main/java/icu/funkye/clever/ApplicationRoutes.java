@@ -53,6 +53,7 @@ import icu.funkye.clever.llm.LlmChatGuardrails;
 import icu.funkye.clever.llm.LlmDatadogUsageExporter;
 import icu.funkye.clever.llm.LlmExternalChatInspector;
 import icu.funkye.clever.llm.LlmFileStore;
+import icu.funkye.clever.llm.LlmGuardrailBindings;
 import icu.funkye.clever.llm.LlmJdbcChatCache;
 import icu.funkye.clever.llm.LlmJobStore;
 import icu.funkye.clever.llm.LlmManagementApi;
@@ -981,7 +982,8 @@ final class ApplicationRoutes {
                             config.maxRequestBytes(),
                             secretCipher,
                             telemetry,
-                            new LlmChatGuardrails(new LlmExternalChatInspector(client, targets)),
+                            new LlmChatGuardrails(
+                                    new LlmExternalChatInspector(client, targets), LlmGuardrailBindings.fromSystem()),
                             sharedChatCache,
                             remoteMedia,
                             securityAudit)
