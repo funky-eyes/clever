@@ -131,8 +131,15 @@ public final class AuthApi {
             // Password verification is intentionally outside the DB critical section. The success publication then
             // re-observes time, locks the user row and fails closed if another replica crossed the threshold meanwhile.
             long successNow = epochMillis.getAsLong();
-            if (!loginProtection.acceptSuccess(user.id(), successNow)) {
-                return invalidCredentials(startedNanos, request, securityAudit, Outcome.CREDENTIAL_REJECTED);
+            var decision = loginProtection.acceptSuccessDecision(user.id(), successNow);
+            if (decision != LoginProtectionStore.SuccessDecision.ACCEPTED) {
+                return invalidCredentials(
+                        startedNanos,
+                        request,
+                        securityAudit,
+                        decision == LoginProtectionStore.SuccessDecision.LOCKED
+                                ? Outcome.LOGIN_LOCKED
+                                : Outcome.CREDENTIAL_REJECTED);
             }
             long nowSeconds = Math.floorDiv(successNow, 1_000L);
             long expires = Math.addExact(nowSeconds, sessionTtlSeconds);
