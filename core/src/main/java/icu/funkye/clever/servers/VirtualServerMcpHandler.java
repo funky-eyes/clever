@@ -4,6 +4,8 @@ import icu.funkye.clever.a2a.A2AAgentStore;
 import icu.funkye.clever.a2a.A2AExecutor;
 import icu.funkye.clever.audit.AuditedMcpGatewayService;
 import icu.funkye.clever.audit.DataPlaneAuditService;
+import icu.funkye.clever.audit.SecurityAuditService;
+import icu.funkye.clever.audit.SecurityAuditService.Outcome;
 import icu.funkye.clever.auth.AccessPolicy;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.AuthenticationException;
@@ -354,16 +356,18 @@ public final class VirtualServerMcpHandler implements GatewayHandler {
                 : initialView == null
                         ? servers.get(serverId).orElse(null)
                         : initialView.snapshot().catalog().discovery().servers().get(serverId);
-        if (server == null
-                || !server.enabled()
-                || !AccessPolicy.canSee(principal, server.visibility(), server.teamId(), server.ownerId())) {
+        if (server == null || !server.enabled()) return error(404, "Server not found");
+        if (!AccessPolicy.canSee(principal, server.visibility(), server.teamId(), server.ownerId())) {
+            if (principal.authenticated()) SecurityAuditService.localDecision(Outcome.ACCESS_DENIED);
             return error(404, "Server not found");
         }
         if (!workloadAllowsServer(principal, server.id())) {
+            SecurityAuditService.localDecision(Outcome.ACCESS_DENIED);
             // Hide association existence so a workload credential cannot probe the platform's Server catalog.
             return error(404, "Server not found");
         }
         if (!PermissionPolicy.can(principal, "servers.use", server.visibility(), server.teamId(), server.ownerId())) {
+            if (principal.authenticated()) SecurityAuditService.localDecision(Outcome.ACCESS_DENIED);
             return principal.authenticated()
                     ? error(403, "Missing permission for Server scope")
                     : error(404, "Server not found");

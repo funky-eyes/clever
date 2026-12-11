@@ -153,7 +153,7 @@ public final class RateLimiterPlugin implements CleverPlugin {
                 if (failClosed) return PluginDecision.deny("Rate limiter backend unavailable");
                 continue;
             }
-            if (!result.allowed()) return PluginDecision.deny("Rate limit exceeded");
+            if (!result.allowed()) return PluginDecision.rateLimit("Rate limit exceeded");
         }
         return PluginDecision.allow(context.arguments());
     }

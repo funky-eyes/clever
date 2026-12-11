@@ -5,6 +5,8 @@ import icu.funkye.clever.a2a.A2AAgentStore;
 import icu.funkye.clever.a2a.A2AExecutor;
 import icu.funkye.clever.a2a.A2AMcpToolDescriptor;
 import icu.funkye.clever.a2a.A2ARegistrationFence;
+import icu.funkye.clever.audit.SecurityAuditService;
+import icu.funkye.clever.audit.SecurityAuditService.Outcome;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.grpc.GrpcInvocationException;
@@ -666,12 +668,13 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             return null;
         }
         ServerRecord current = view.snapshot().catalog().discovery().servers().get(serverScope.id());
-        if (current == null
-                || !current.enabled()
-                || !PermissionPolicy.can(
-                        principal, "servers.use", current.visibility(), current.teamId(), current.ownerId())
+        if (current == null || !current.enabled()) {
+            throw new McpServiceException(-32003, "Virtual Server is unavailable");
+        }
+        if (!PermissionPolicy.can(principal, "servers.use", current.visibility(), current.teamId(), current.ownerId())
                 || (principal.workloadIdentity() != null
                         && !principal.workloadIdentity().allowsServer(current.id()))) {
+            if (principal.authenticated()) SecurityAuditService.localDecision(Outcome.ACCESS_DENIED);
             throw new McpServiceException(-32003, "Virtual Server is unavailable");
         }
         return current;
@@ -2681,8 +2684,10 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     }
 
     private static void requirePermission(Principal principal, String permission) throws McpServiceException {
-        if (principal.authenticated() && !principal.hasPermission(permission))
+        if (principal.authenticated() && !principal.hasPermission(permission)) {
+            SecurityAuditService.localDecision(Outcome.ACCESS_DENIED);
             throw new McpServiceException(-32003, "Missing permission: " + permission);
+        }
     }
 
     private static void requireExactlyOne(int count, String type, String key) throws McpServiceException {

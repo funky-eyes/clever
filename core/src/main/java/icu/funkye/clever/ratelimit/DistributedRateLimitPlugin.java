@@ -89,6 +89,6 @@ public final class DistributedRateLimitPlugin implements CleverPlugin {
         }
         if (result.allowed()) return PluginDecision.allow(null);
         long retryAfter = Math.max(1, result.resetAtEpochSecond() - now);
-        return PluginDecision.deny("MCP rate limit exceeded; retry after " + retryAfter + " seconds");
+        return PluginDecision.rateLimit("MCP rate limit exceeded; retry after " + retryAfter + " seconds");
     }
 }

@@ -126,6 +126,12 @@ public final class PluginPipeline implements AutoCloseable {
                     LOG.warn("Permissive plugin {} denied MCP request {}; continuing", runtime.name(), method);
                     continue;
                 }
+                if (decision.rateLimited()
+                        && (runtime.plugin() instanceof icu.funkye.clever.ratelimit.DistributedRateLimitPlugin
+                                || runtime.plugin() instanceof icu.funkye.clever.plugins.builtin.RateLimiterPlugin)) {
+                    icu.funkye.clever.audit.SecurityAuditService.localDecision(
+                            icu.funkye.clever.audit.SecurityAuditService.Outcome.QUOTA_EXCEEDED);
+                }
                 throw new PluginExecutionException(
                         PluginExecutionException.Kind.DENIED,
                         safeReason(decision.reason(), "MCP request blocked by plugin policy"));
@@ -174,6 +180,12 @@ public final class PluginPipeline implements AutoCloseable {
                 if (runtime.mode() == PluginMode.PERMISSIVE) {
                     LOG.warn("Permissive plugin {} denied tool invocation; continuing", runtime.name());
                     continue;
+                }
+                if (decision.rateLimited()
+                        && (runtime.plugin() instanceof icu.funkye.clever.ratelimit.DistributedRateLimitPlugin
+                                || runtime.plugin() instanceof icu.funkye.clever.plugins.builtin.RateLimiterPlugin)) {
+                    icu.funkye.clever.audit.SecurityAuditService.localDecision(
+                            icu.funkye.clever.audit.SecurityAuditService.Outcome.QUOTA_EXCEEDED);
                 }
                 throw new PluginExecutionException(
                         PluginExecutionException.Kind.DENIED,
