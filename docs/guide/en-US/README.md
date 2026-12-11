@@ -406,6 +406,8 @@ Open **Model aliases → Chat policy** to configure local Chat guardrails and op
 
 Local input rules can inspect all messages (default) or only the latest turn. Each rule can inherit that choice or override it individually. For a rule using latest turn, earlier answered history and system/developer instructions are not inspected or redacted; external inspection still checks all messages. Upgrade every serving replica before using per-rule overrides.
 
+Rules support case-insensitive keywords and bounded regular expressions. Operators can reuse policies across deployment, model, team and caller scopes and configure semantic allow/deny screening for Chat Completions. [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)
+
 The same editor can connect a Presidio Analyzer and enable semantic reuse through an authorized Embeddings alias. [External inspection](../../llm-registry.md#external-content-safety-with-presidio) · [Semantic caching](../../llm-registry.md#semantic-chat-response-caching)
 
 Use the Chat policy editor to select one model by meaning or run a bounded panel and judge. [Semantic routing](../../llm-registry.md#semantic-model-routing) · [Ensemble](../../llm-registry.md#multi-model-ensemble-and-judge)

@@ -20,7 +20,6 @@ public final class LlmSemanticRouting {
     private static final int MAX_EXAMPLES = 8;
     private static final int MAX_EXAMPLE_LENGTH = 512;
     private static final int MAX_QUERY_LENGTH = 1024;
-    private static final int MAX_DIMENSIONS = 8192;
     private static final Set<String> SETTINGS_FIELDS =
             Set.of("embedding_model_id", "threshold", "default_provider_id", "failure_mode", "examples");
     private static final Set<String> CLASSIFIER_FIELDS =
@@ -252,14 +251,14 @@ public final class LlmSemanticRouting {
         if (body == null || !OpenAiChatJson.textEquals(body.path("object"), "list")) return null;
         var data = body.path("data");
         if (!data.isArray() || data.size() != settings.examples().size() + 1) return null;
-        var query = vector(data.get(0), 0, 0);
+        var query = OpenAiEmbeddings.normalizedVector(data.get(0), 0, 0);
         if (query == null) return null;
         LlmRegistry.Route best = null;
         double bestScore = Double.NEGATIVE_INFINITY;
         for (int i = 0; i < settings.examples().size(); i++) {
-            var example = vector(data.get(i + 1), i + 1, query.length);
+            var example = OpenAiEmbeddings.normalizedVector(data.get(i + 1), i + 1, query.length);
             if (example == null) return null;
-            double score = cosine(query, example);
+            double score = OpenAiEmbeddings.cosine(query, example);
             var target = target(settings.examples().get(i).providerId(), routes);
             if (target != null && score >= settings.threshold() && score > bestScore) {
                 best = target;
@@ -267,44 +266,6 @@ public final class LlmSemanticRouting {
             }
         }
         return new Rank(best);
-    }
-
-    private static double[] vector(JsonNode item, int index, int dimensions) {
-        var position = item.path("index");
-        var values = item.path("embedding");
-        if (!OpenAiChatJson.textEquals(item.path("object"), "embedding")
-                || !position.isIntegralNumber()
-                || !position.canConvertToInt()
-                || position.intValue() != index
-                || !values.isArray()
-                || values.isEmpty()
-                || values.size() > MAX_DIMENSIONS
-                || (dimensions != 0 && values.size() != dimensions)) return null;
-        var vector = new double[values.size()];
-        double squares = 0;
-        try {
-            for (int i = 0; i < vector.length; i++) {
-                var node = values.get(i);
-                if (!node.isNumber()) return null;
-                float value = (float) node.doubleValue();
-                if (!Float.isFinite(value)) return null;
-                vector[i] = value;
-                squares += (double) value * value;
-            }
-        } catch (JsonNodeException failure) {
-            return null;
-        }
-        if (squares == 0) return null;
-        double norm = Math.sqrt(squares);
-        for (int i = 0; i < vector.length; i++) vector[i] /= norm;
-        return vector;
-    }
-
-    private static double cosine(double[] a, double[] b) {
-        if (java.util.Arrays.equals(a, b)) return 1;
-        double sum = 0;
-        for (int i = 0; i < a.length; i++) sum += a[i] * b[i];
-        return Math.min(1, sum);
     }
 
     private static LlmRegistry.Route defaultRoute(Settings settings, List<LlmRegistry.Route> routes) {

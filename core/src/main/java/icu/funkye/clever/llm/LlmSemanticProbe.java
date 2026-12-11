@@ -96,8 +96,33 @@ final class LlmSemanticProbe {
             LlmCallerStore.Recheck guardRevision,
             Function<GatewayResponse, T> decode)
             throws InterruptedException {
+        return inspectBatch(
+                caller,
+                team,
+                embeddingModelId,
+                inputs,
+                requestId,
+                abort,
+                deadline - CHAT_RESERVE_NANOS,
+                LOOKUP_NANOS,
+                guardRevision,
+                decode);
+    }
+
+    <T> BatchAttempt<T> inspectBatch(
+            LlmCallerAccess.Caller caller,
+            String team,
+            String embeddingModelId,
+            List<String> inputs,
+            String requestId,
+            RequestAbortSignal abort,
+            long deadline,
+            long timeoutNanos,
+            LlmCallerStore.Recheck guardRevision,
+            Function<GatewayResponse, T> decode)
+            throws InterruptedException {
         long now = System.nanoTime();
-        long budget = Math.min(LOOKUP_NANOS, deadline - now - CHAT_RESERVE_NANOS);
+        long budget = Math.min(timeoutNanos, deadline - now);
         if (budget <= 0 || abort.isAborted()) return null;
         long probeDeadline = now + budget;
         var task = start(
