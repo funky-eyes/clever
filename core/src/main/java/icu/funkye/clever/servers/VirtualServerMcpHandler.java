@@ -354,16 +354,28 @@ public final class VirtualServerMcpHandler implements GatewayHandler {
                 : initialView == null
                         ? servers.get(serverId).orElse(null)
                         : initialView.snapshot().catalog().discovery().servers().get(serverId);
+        if (server != null
+                && server.enabled()
+                && principal.authenticated()
+                && !AccessPolicy.canSee(principal, server.visibility(), server.teamId(), server.ownerId())) {
+            icu.funkye.clever.audit.SecurityAuditService.localDecision(
+                    icu.funkye.clever.audit.SecurityAuditService.Outcome.ACCESS_DENIED);
+        }
         if (server == null
                 || !server.enabled()
                 || !AccessPolicy.canSee(principal, server.visibility(), server.teamId(), server.ownerId())) {
             return error(404, "Server not found");
         }
         if (!workloadAllowsServer(principal, server.id())) {
+            icu.funkye.clever.audit.SecurityAuditService.localDecision(
+                    icu.funkye.clever.audit.SecurityAuditService.Outcome.ACCESS_DENIED);
             // Hide association existence so a workload credential cannot probe the platform's Server catalog.
             return error(404, "Server not found");
         }
         if (!PermissionPolicy.can(principal, "servers.use", server.visibility(), server.teamId(), server.ownerId())) {
+            if (principal.authenticated())
+                icu.funkye.clever.audit.SecurityAuditService.localDecision(
+                        icu.funkye.clever.audit.SecurityAuditService.Outcome.ACCESS_DENIED);
             return principal.authenticated()
                     ? error(403, "Missing permission for Server scope")
                     : error(404, "Server not found");

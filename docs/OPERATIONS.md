@@ -102,7 +102,21 @@ authorization denials and local quota or budget rejections. Add `CLEVER_SECURITY
 to record successful local interactive logins. Both settings default to false. Filter the audit reader
 using `resource_type=security_event` with the existing global audit permission.
 
-Each event has a generated ID, timestamp, fixed operation, category, reason and HTTP status.
+The following additional local decisions emit at most one event per covered ingress request. They are
+recorded at the decision, not inferred from an HTTP status, JSON-RPC code, error text or an upstream response:
+
+| Ingress | Covered local decisions | Explicitly outside this coverage |
+| --- | --- | --- |
+| Direct A2A invoke / JSON-RPC | Missing `a2a.invoke` at ingress; an enabled Agent found but denied by its scope | Missing or disabled Agent; registration changes and ambiguous revalidation failures; upstream replies |
+| MCP, including Virtual Servers | Missing coarse Tool, Resource or Prompt permission in the registry service; missing permission on resource-template discovery; explicit Virtual Server visibility, `servers.use` or workload-scope denial | Filtered discovery results, individual entity and Direct Proxy resolution failures, ambiguous snapshot and registration changes |
+| AppBridge | Explicit resource/session, Tool and Virtual Server visibility/permission gates; workload Server-scope denial | Missing or expired sessions and resources, filtered discovery and ambiguous entity resolution |
+| MCP and AppBridge | Enforcing built-in MCP pre-request and bound Tool rate limiters when their local token bucket is exhausted | Permissive decisions, third-party plugin denials, rate-limiter backend failure, upstream 429 and other capacity policies |
+
+These scope, MCP and AppBridge decisions may produce JSON-RPC errors with HTTP 200, notifications with HTTP 202,
+or existence-hiding responses. These additional decision events therefore omit `http_status` rather
+than report a synthetic 403 or 429. They omit the subject and any target or request details; event
+category and reason identify only the decision class. Existing A2A initial permission-gate events
+have HTTP 403. Login success and existing LLM events retain their documented correlation behavior.
 Successful local logins retain the verified internal user ID in `user_id` and return the generated
 correlation UUID in `x-correlation-id`. Authenticated LLM denials retain the verified local token
 owner ID, or `llm-caller:<internal caller ID>` for a registered OIDC caller. LLM events use the
@@ -110,10 +124,10 @@ server-generated `x-clever-request-id` returned with the response. Identifiers a
 ASCII letters, digits, dots, hyphens, underscores and colons. The audit reader supports filtering
 these values with `user_id`. Credential rejections omit the subject, including after revocation.
 Audit records omit names, email addresses, passwords, bearer material, raw claims, paths, headers and
-request or response bodies. Invalid, expired and revoked credentials use the same rejection reason. There is one
-event per covered outcome. Routine successful token checks, malformed requests, application or
-storage errors, stale-configuration conflicts, upstream provider throttles, and protocol/operation denials already audited elsewhere
-are outside this stream. OIDC provisioning transitions retain their existing handling.
+request or response bodies. Invalid, expired and revoked credentials use the same rejection reason.
+Routine successful token checks, malformed requests, application or storage errors, stale-configuration
+conflicts, and unsupported or ambiguous policy decisions remain outside this stream. OIDC provisioning
+transitions retain their existing handling.
 
 Security events use a separate bounded queue and worker, independently of the MCP audit switch.
 Each event class has its own `CLEVER_DATA_PLANE_AUDIT_QUEUE_CAPACITY` pending-record limit and one

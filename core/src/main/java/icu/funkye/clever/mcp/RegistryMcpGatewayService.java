@@ -666,6 +666,16 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
             return null;
         }
         ServerRecord current = view.snapshot().catalog().discovery().servers().get(serverScope.id());
+        if (current != null
+                && current.enabled()
+                && principal.authenticated()
+                && (!PermissionPolicy.can(
+                                principal, "servers.use", current.visibility(), current.teamId(), current.ownerId())
+                        || (principal.workloadIdentity() != null
+                                && !principal.workloadIdentity().allowsServer(current.id())))) {
+            icu.funkye.clever.audit.SecurityAuditService.localDecision(
+                    icu.funkye.clever.audit.SecurityAuditService.Outcome.ACCESS_DENIED);
+        }
         if (current == null
                 || !current.enabled()
                 || !PermissionPolicy.can(
@@ -2681,8 +2691,11 @@ public final class RegistryMcpGatewayService implements McpGatewayService, AppBr
     }
 
     private static void requirePermission(Principal principal, String permission) throws McpServiceException {
-        if (principal.authenticated() && !principal.hasPermission(permission))
+        if (principal.authenticated() && !principal.hasPermission(permission)) {
+            icu.funkye.clever.audit.SecurityAuditService.localDecision(
+                    icu.funkye.clever.audit.SecurityAuditService.Outcome.ACCESS_DENIED);
             throw new McpServiceException(-32003, "Missing permission: " + permission);
+        }
     }
 
     private static void requireExactlyOne(int count, String type, String key) throws McpServiceException {

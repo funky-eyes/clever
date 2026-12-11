@@ -97,6 +97,7 @@ public final class AppBridgeApi {
         if (!policy.enabled()) return ApiSecurity.error(404, "MCP Apps is disabled");
         Principal principal = request.principal();
         if (!principal.hasPermission("resources.read")) {
+            SecurityAuditService.localDecision(SecurityAuditService.Outcome.ACCESS_DENIED);
             return ApiSecurity.error(403, "Missing permission: resources.read");
         }
         ObjectNode body;
@@ -249,15 +250,18 @@ public final class AppBridgeApi {
         // Check before lookup so permission revocation cannot become a session-existence oracle. Notifications are
         // one-way after envelope recognition, so authorization failure is represented only by stopping execution.
         if (!principal.hasPermission("resources.read")) {
+            SecurityAuditService.localDecision(SecurityAuditService.Outcome.ACCESS_DENIED);
             return notification
                     ? emptyNotificationResponse()
                     : ApiSecurity.error(403, "Missing permission: resources.read");
         }
         if (!notification && "tools/call".equals(method) && !principal.hasPermission("tools.read")) {
+            SecurityAuditService.localDecision(SecurityAuditService.Outcome.ACCESS_DENIED);
             return ApiSecurity.error(403, "Missing permission: tools.read");
         }
         String requiredPermission = notification ? null : permissionFor(method);
         if (requiredPermission != null && !principal.hasPermission(requiredPermission)) {
+            SecurityAuditService.localDecision(SecurityAuditService.Outcome.ACCESS_DENIED);
             // Deliberately precedes session lookup: revoked callers cannot use the endpoint as a session-existence
             // oracle.
             return ApiSecurity.error(403, "Missing permission: " + requiredPermission);
@@ -565,6 +569,13 @@ public final class AppBridgeApi {
 
     private ServerAccess currentServer(Principal principal, String serverId) throws Exception {
         ServerRecord server = serverId == null ? null : servers.get(serverId).orElse(null);
+        if (server != null
+                && server.enabled()
+                && principal.authenticated()
+                && !AccessPolicy.canSee(principal, server.visibility(), server.teamId(), server.ownerId())) {
+            icu.funkye.clever.audit.SecurityAuditService.localDecision(
+                    icu.funkye.clever.audit.SecurityAuditService.Outcome.ACCESS_DENIED);
+        }
         if (server == null
                 || !server.enabled()
                 || !AccessPolicy.canSee(principal, server.visibility(), server.teamId(), server.ownerId())) {
@@ -572,10 +583,12 @@ public final class AppBridgeApi {
         }
         if (principal.workloadIdentity() != null
                 && !principal.workloadIdentity().allowsServer(server.id())) {
+            SecurityAuditService.localDecision(SecurityAuditService.Outcome.ACCESS_DENIED);
             // Match /servers/{id}/mcp: a workload restriction is an existence-hiding Server fence, not merely RBAC.
             return new ServerAccess(null, ApiSecurity.error(404, "Server not found"));
         }
         if (!PermissionPolicy.can(principal, "servers.use", server.visibility(), server.teamId(), server.ownerId())) {
+            SecurityAuditService.localDecision(SecurityAuditService.Outcome.ACCESS_DENIED);
             return new ServerAccess(null, ApiSecurity.error(403, "Missing permission for Server scope"));
         }
         return new ServerAccess(server, null);

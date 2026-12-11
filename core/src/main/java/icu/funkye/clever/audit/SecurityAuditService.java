@@ -10,6 +10,8 @@ import java.util.UUID;
 
 /** Records terminal security outcomes with bounded authenticated identifiers and credential-free metadata. */
 public final class SecurityAuditService {
+    private static final ScopedValue<DecisionContext> DECISION = ScopedValue.newInstance();
+
     private static final SecurityAuditService DISABLED = new SecurityAuditService(null, false, false);
 
     public enum Operation {
@@ -60,14 +62,44 @@ public final class SecurityAuditService {
                 DataPlaneAuditSettings.parseBooleanSetting(loginSuccess, RuntimeSettings.getenv(loginSuccess), false));
     }
 
+    private static final class DecisionContext {
+        final SecurityAuditService service;
+        final Operation operation;
+        boolean recorded;
+
+        DecisionContext(SecurityAuditService service, Operation operation) {
+            this.service = service;
+            this.operation = operation;
+        }
+    }
+
+    /** Bind a single ingress request; nested operations retain the ingress operation and emit at most one decision. */
+    public GatewayHandler decisions(Operation operation, GatewayHandler handler) {
+        if (!enabled) return handler;
+        return request -> {
+            if (DECISION.isBound()) return handler.handle(request);
+            return ScopedValue.where(DECISION, new DecisionContext(this, operation))
+                    .call(() -> handler.handle(request));
+        };
+    }
+
+    /** Called at a verified terminal local decision, never for a generic status or plugin error. */
+    public static void localDecision(Outcome outcome) {
+        if (!DECISION.isBound()) return;
+        var context = DECISION.get();
+        if (context.recorded) return;
+        context.recorded = true;
+        context.service.record(context.operation, outcome, null, null, false);
+    }
+
     /** For routes whose HTTP 401 always represents ingress credential rejection. */
     public GatewayHandler authentication(Operation operation, GatewayHandler handler) {
         if (!enabled) return handler;
-        return request -> {
+        return decisions(operation, request -> {
             var response = handler.handle(request);
             if (response != null && response.status() == 401) record(operation, Outcome.CREDENTIAL_REJECTED);
             return response;
-        };
+        });
     }
 
     public void record(Operation operation, Outcome outcome) {
@@ -86,13 +118,22 @@ public final class SecurityAuditService {
 
     /** Subject must come from completed authentication, never submitted login data or unverified claims. */
     public void record(Operation operation, Outcome outcome, String authenticatedSubject, String correlationId) {
+        record(operation, outcome, authenticatedSubject, correlationId, true);
+    }
+
+    private void record(
+            Operation operation,
+            Outcome outcome,
+            String authenticatedSubject,
+            String correlationId,
+            boolean includeHttpStatus) {
         if (!enabled || (outcome == Outcome.LOGIN_SUCCEEDED && !loginSuccess)) return;
         queue.enqueueSecurity(() -> {
             String reason = outcome.name().toLowerCase(Locale.ROOT);
             var context = AuditTrailService.context();
             context.put("category", outcome.category);
             context.put("reason", reason);
-            context.put("http_status", outcome.status);
+            if (includeHttpStatus) context.put("http_status", outcome.status);
             String eventId = UUID.randomUUID().toString();
             return new AuditRecord(
                     eventId,
