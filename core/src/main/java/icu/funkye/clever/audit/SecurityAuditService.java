@@ -63,12 +63,10 @@ public final class SecurityAuditService {
     }
 
     private static final class DecisionContext {
-        final SecurityAuditService service;
         final Operation operation;
-        boolean recorded;
+        Outcome outcome;
 
-        DecisionContext(SecurityAuditService service, Operation operation) {
-            this.service = service;
+        DecisionContext(Operation operation) {
             this.operation = operation;
         }
     }
@@ -78,8 +76,13 @@ public final class SecurityAuditService {
         if (!enabled) return handler;
         return request -> {
             if (DECISION.isBound()) return handler.handle(request);
-            return ScopedValue.where(DECISION, new DecisionContext(this, operation))
-                    .call(() -> handler.handle(request));
+            var context = new DecisionContext(operation);
+            var response = ScopedValue.where(DECISION, context).call(() -> handler.handle(request));
+            // A later snapshot or dependency failure can supersede the policy decision.
+            if (context.outcome != null && response != null && response.status() < 500 && response.status() != 401) {
+                record(context.operation, context.outcome, null, null, false);
+            }
+            return response;
         };
     }
 
@@ -87,9 +90,7 @@ public final class SecurityAuditService {
     public static void localDecision(Outcome outcome) {
         if (!DECISION.isBound()) return;
         var context = DECISION.get();
-        if (context.recorded) return;
-        context.recorded = true;
-        context.service.record(context.operation, outcome, null, null, false);
+        if (context.outcome == null) context.outcome = outcome;
     }
 
     /** For routes whose HTTP 401 always represents ingress credential rejection. */

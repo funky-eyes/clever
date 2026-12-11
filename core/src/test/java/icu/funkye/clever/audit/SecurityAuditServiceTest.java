@@ -87,6 +87,25 @@ class SecurityAuditServiceTest {
     }
 
     @Test
+    void supersededPolicyDecisionDoesNotRecordARateLimit() throws Exception {
+        var store = new CapturingStore();
+        try (var queue =
+                new DataPlaneAuditService(new AuditTrailService(store, null), new DataPlaneAuditSettings(false))) {
+            var audit = new SecurityAuditService(queue, true, false);
+            for (int status : List.of(503, 401, 202)) {
+                var handler = audit.authentication(Operation.MCP, ignored -> {
+                    SecurityAuditService.localDecision(Outcome.QUOTA_EXCEEDED);
+                    return GatewayResponse.empty(status);
+                });
+                assertThat(handler.handle(null).status()).isEqualTo(status);
+            }
+        }
+        assertThat(store.events).hasSize(2);
+        assertThat(store.events.getFirst().contextJson()).contains("credential_rejected");
+        assertThat(store.events.getLast().contextJson()).contains("quota_exceeded");
+    }
+
+    @Test
     void authenticatedIdentifiersAreBoundedAndCredentialRejectionsNeverRetainSubjects() {
         var store = new CapturingStore();
         var valid = "aAzZ09-_.:";
