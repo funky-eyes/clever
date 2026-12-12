@@ -67,6 +67,53 @@ class AzureOpenAiMediaContractTest {
     private static final String NATIVE_FILE = "file-azure-native";
 
     @Test
+    void rejectsStreamingTranscriptionBeforeDispatchOnCompatibleAndAzureTargets() throws Exception {
+        try (var fixture = new Fixture()) {
+            var compatible = new LlmRegistry.Provider(
+                    UUID.randomUUID().toString(),
+                    fixture.team,
+                    "compatible",
+                    fixture.origin + "/v1",
+                    "openai",
+                    true,
+                    true,
+                    0);
+            fixture.registry.createProvider(compatible, "compatible-key");
+            var azure = fixture.provider("v1", "fixture-key");
+            var audio = file("file", "input.wav", "audio/wav", WAV);
+            for (var provider : List.of(compatible, azure)) {
+                String alias = fixture.alias(provider, LlmRegistry.Capability.AUDIO_TRANSCRIPTION);
+                String caller = fixture.caller(alias);
+                String modelId = fixture.modelIds.get(alias);
+                String path = "/v1/audio/transcriptions";
+                var denied = fixture.gateway.postBytes(
+                        path, caller, MULTIPART, form(text("model", alias), audio, text("stream", "true")));
+                assertThat(denied.statusCode()).isEqualTo(400);
+                assertThat(OpenAiChatJson.object(denied.body())
+                                .at("/error/param")
+                                .asText())
+                        .isEqualTo("stream");
+                assertThat(fixture.observed).isEmpty();
+                assertThat(fixture.usage.aggregate(fixture.team, null, modelId).attempts())
+                        .isZero();
+
+                var accepted = fixture.gateway.postBytes(
+                        path, caller, MULTIPART, form(text("model", alias), audio, text("stream", "false")));
+                assertThat(accepted.statusCode()).isEqualTo(200);
+                assertThat(OpenAiChatJson.object(accepted.body()).path("text").asText())
+                        .isEqualTo("一杯茶");
+                var wire = fixture.observed.remove();
+                assertThat(wire.path()).isEqualTo(provider == azure ? "/openai" + path : path);
+                assertThat(wire.contentType()).isEqualTo(MULTIPART);
+                assertThat(wire.body()).isEqualTo(form(text("model", DEPLOYMENT), audio, text("stream", "false")));
+                assertThat(fixture.observed).isEmpty();
+                assertThat(fixture.usage.aggregate(fixture.team, null, modelId).attempts())
+                        .isOne();
+            }
+        }
+    }
+
+    @Test
     void forwardsAllFiveMediaRoutesWithAzureAuthVersionAndModelRules() throws Exception {
         try (var fixture = new Fixture()) {
             for (String version : List.of("", "2025-03-01-preview", "v1")) {
@@ -464,7 +511,7 @@ class AzureOpenAiMediaContractTest {
         String caller(String... allowed) throws Exception {
             var request = OpenAiChatJson.JSON
                     .createObjectNode()
-                    .put("name", "media caller " + modelIds.size())
+                    .put("name", "media caller " + UUID.randomUUID())
                     .put("team_id", team);
             request.putArray("permissions").add("llm.invoke");
             var ids = request.putArray("allowed_model_ids");

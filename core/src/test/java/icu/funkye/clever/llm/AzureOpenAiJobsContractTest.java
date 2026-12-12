@@ -20,12 +20,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class AzureOpenAiJobsContractTest {
     private static final String CHAT = "/v1/chat/completions";
-    private static final String NATIVE_BATCH_INPUT = "file-azure-input";
-    private static final String NATIVE_BATCH_OUTPUT = "file-azure-output";
-    private static final String NATIVE_TRAINING_FILE = "file-azure-training";
-    private static final String NATIVE_BATCH = "batch_azure";
-    private static final String NATIVE_FINE_TUNE = "ft-azure";
-    private static final String FIRST_EVENT = "event-azure-first";
+    // Valid public ID syntax forces a lookup, even when the provider happens to use our shape.
+    private static final String NATIVE_BATCH_INPUT = "file-" + "a".repeat(32);
+    private static final String NATIVE_BATCH_OUTPUT = "file-" + "b".repeat(32);
+    private static final String NATIVE_TRAINING_FILE = "file-" + "c".repeat(32);
+    private static final String NATIVE_BATCH = "batch_" + "d".repeat(32);
+    private static final String NATIVE_FINE_TUNE = "ftjob-" + "e".repeat(32);
+    private static final String FIRST_EVENT = "ftevent-" + "f".repeat(64);
     private static final String SECOND_EVENT = "event-azure-second";
     private static final String BATCH_CONTENT =
             """
@@ -38,6 +39,12 @@ class AzureOpenAiJobsContractTest {
             """;
     private static final String OUTPUT_CONTENT = "{\"custom_id\":\"request-1\"}\n";
 
+    private record RestrictedCallers(String filesOnly, String jobsOnly) {
+        List<String> keys() {
+            return List.of(filesOnly, jobsOnly);
+        }
+    }
+
     @Test
     void runsOwnedBatchAndFineTuningJobsOnDatedAndV1AzureResources() throws Exception {
         try (var fixture = new AzureOpenAiMediaContractTest.Fixture()) {
@@ -49,8 +56,9 @@ class AzureOpenAiJobsContractTest {
                 String batch = fixture.alias(provider, LlmRegistry.Capability.BATCH);
                 String tuning = fixture.alias(provider, LlmRegistry.Capability.FINE_TUNING);
                 String caller = fixture.caller(files, batch, tuning);
-                exerciseBatch(fixture, caller, version, v1);
-                String fineTunePath = exerciseFineTuning(fixture, caller, tuning, version, v1);
+                var restricted = new RestrictedCallers(fixture.caller(files), fixture.caller(batch, tuning));
+                exerciseBatch(fixture, caller, fixture.caller(files, batch), restricted, version, v1);
+                String fineTunePath = exerciseFineTuning(fixture, caller, restricted, tuning, version, v1);
 
                 if (v1) {
                     fixture.onExchange.set(() -> fixture.registry.updateProvider(provider, true, "rotated-fixture"));
@@ -74,7 +82,13 @@ class AzureOpenAiJobsContractTest {
     }
 
     private static void exerciseBatch(
-            AzureOpenAiMediaContractTest.Fixture fixture, String caller, String version, boolean v1) throws Exception {
+            AzureOpenAiMediaContractTest.Fixture fixture,
+            String caller,
+            String peer,
+            RestrictedCallers restricted,
+            String version,
+            boolean v1)
+            throws Exception {
         String fileId = upload(fixture, caller, version, v1, "batch", "batch.jsonl", BATCH_CONTENT);
         String request =
                 """
@@ -84,6 +98,8 @@ class AzureOpenAiJobsContractTest {
         json(fixture.gateway.post("/v1/batches", caller, request.replace(CHAT, "/v1/embeddings")), 400);
         assertThat(fixture.observed).isEmpty();
 
+        json(fixture.gateway.post("/v1/batches", caller, request.replace(fileId, NATIVE_BATCH_INPUT)), 404);
+        assertThat(fixture.observed).isEmpty();
         var created = json(fixture.gateway.post("/v1/batches", caller, request), 200);
         assertThat(created.path("input_file_id").asText()).isEqualTo(fileId);
         assertThat(created.path("endpoint").asText()).isEqualTo(CHAT);
@@ -95,6 +111,8 @@ class AzureOpenAiJobsContractTest {
         assertThat(outbound.path("input_file_id").asText()).isEqualTo(NATIVE_BATCH_INPUT);
         assertThat(outbound.path("endpoint").asText()).isEqualTo(v1 ? CHAT : "/chat/completions");
 
+        json(fixture.gateway.get("/v1/batches/" + NATIVE_BATCH, caller), 404);
+        assertRestrictedJob(fixture, restricted, "/v1/batches", id);
         var list = json(fixture.gateway.get("/v1/batches", caller), 200);
         assertThat(list.path("data").path(0).path("id").asText()).isEqualTo(id);
         assertThat(fixture.observed).isEmpty();
@@ -106,6 +124,17 @@ class AzureOpenAiJobsContractTest {
         assertThat(outputId).isNotEqualTo(NATIVE_BATCH_OUTPUT);
         fixture.resourceWire("GET", "batches/" + NATIVE_BATCH, version, v1);
         fixture.resourceWire("GET", "files/" + NATIVE_BATCH_OUTPUT, version, v1);
+        // A second team key with both grants can read the terminal snapshot without polling again.
+        assertThat(json(fixture.gateway.get("/v1/batches/" + id, peer), 200)).isEqualTo(finished);
+        assertThat(fixture.observed).isEmpty();
+        assertRestrictedJob(fixture, restricted, "/v1/batches", id);
+        json(fixture.gateway.get("/v1/files/" + NATIVE_BATCH_OUTPUT + "/content", caller), 404);
+        String filesOnly = restricted.filesOnly();
+        json(fixture.gateway.get("/v1/files/" + outputId + "/content", filesOnly), 404);
+        var visible = json(fixture.gateway.get("/v1/files", filesOnly), 200).path("data");
+        assertThat(visible.size()).isOne();
+        assertThat(visible.path(0).path("id").asText()).isEqualTo(fileId);
+        assertThat(fixture.observed).isEmpty();
         assertThat(fixture.gateway
                         .get("/v1/files/" + outputId + "/content", caller)
                         .body())
@@ -114,7 +143,12 @@ class AzureOpenAiJobsContractTest {
     }
 
     private static String exerciseFineTuning(
-            AzureOpenAiMediaContractTest.Fixture fixture, String caller, String tuning, String version, boolean v1)
+            AzureOpenAiMediaContractTest.Fixture fixture,
+            String caller,
+            RestrictedCallers restricted,
+            String tuning,
+            String version,
+            boolean v1)
             throws Exception {
         String training = upload(fixture, caller, version, v1, "fine-tune", "training.jsonl", TRAINING_CONTENT);
         String request =
@@ -123,6 +157,10 @@ class AzureOpenAiJobsContractTest {
                  "type":"supervised","supervised":{"hyperparameters":{"n_epochs":2,"batch_size":"auto"}}}}
                 """
                         .formatted(tuning, training);
+        json(
+                fixture.gateway.post("/v1/fine_tuning/jobs", caller, request.replace(training, NATIVE_TRAINING_FILE)),
+                404);
+        assertThat(fixture.observed).isEmpty();
         var created = json(fixture.gateway.post("/v1/fine_tuning/jobs", caller, request), 200);
         assertThat(created.path("training_file").asText()).isEqualTo(training);
         assertThat(created.path("model").asText()).isEqualTo(tuning);
@@ -148,6 +186,8 @@ class AzureOpenAiJobsContractTest {
         }
 
         String path = "/v1/fine_tuning/jobs/" + id;
+        json(fixture.gateway.get("/v1/fine_tuning/jobs/" + NATIVE_FINE_TUNE, caller), 404);
+        assertRestrictedJob(fixture, restricted, "/v1/fine_tuning/jobs", id);
         var running = json(fixture.gateway.get(path, caller), 200);
         assertThat(running.path("status").asText()).isEqualTo("running");
         fixture.resourceWire("GET", "fine_tuning/jobs/" + NATIVE_FINE_TUNE, version, v1);
@@ -156,12 +196,29 @@ class AzureOpenAiJobsContractTest {
         String cursor = events.path("data").path(0).path("id").asText();
         assertThat(cursor).startsWith("ftevent-").isNotEqualTo(FIRST_EVENT);
         fixture.resourceWire("GET", "fine_tuning/jobs/" + NATIVE_FINE_TUNE + "/events?limit=1", version, v1);
+        json(fixture.gateway.get(path + "/events?limit=1&after=" + FIRST_EVENT, caller), 400);
+        for (String key : restricted.keys())
+            json(fixture.gateway.get(path + "/events?limit=1&after=" + cursor, key), 403);
+        assertThat(fixture.observed).isEmpty();
         var next = json(fixture.gateway.get(path + "/events?limit=1&after=" + cursor, caller), 200);
         assertThat(next.path("has_more").booleanValue()).isFalse();
         assertThat(next.path("data").path(0).path("id").asText()).isNotEqualTo(SECOND_EVENT);
         fixture.resourceWire(
                 "GET", "fine_tuning/jobs/" + NATIVE_FINE_TUNE + "/events?limit=1&after=" + FIRST_EVENT, version, v1);
         return path;
+    }
+
+    private static void assertRestrictedJob(
+            AzureOpenAiMediaContractTest.Fixture fixture, RestrictedCallers restricted, String collection, String id)
+            throws Exception {
+        for (String key : restricted.keys()) {
+            var listing = json(fixture.gateway.get(collection, key), 200);
+            assertThat(listing.path("data").isArray()).isTrue();
+            assertThat(listing.path("data").size()).isZero();
+            json(fixture.gateway.get(collection + "/" + id, key), 403);
+            json(fixture.gateway.post(collection + "/" + id + "/cancel", key, "{}"), 403);
+        }
+        assertThat(fixture.observed).isEmpty();
     }
 
     private static String upload(
