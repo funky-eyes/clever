@@ -59,7 +59,8 @@ public final class JdbcLlmCompositeSnapshotLoader {
                     && routes.sameData(other.routes)
                     && prices.equals(other.prices)
                     && quotas.sameConfiguration(other.quotas)
-                    && budgets.sameConfiguration(other.budgets)
+                    // A new window or spend balance must be published even when policy is unchanged.
+                    && budgets.equals(other.budgets)
                     && java.util.Objects.equals(pluginRuntime, other.pluginRuntime);
         }
 

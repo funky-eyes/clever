@@ -1,0 +1,115 @@
+package icu.funkye.clever.llm;
+
+import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot;
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.util.*;
+
+import static org.assertj.core.api.Assertions.*;
+
+class LlmUsageEventCodecTest {
+    static LlmUsageEvent.AttemptCompleted sample(boolean full) {
+        var model = new LlmRegistry.Model(
+                "alias",
+                "team",
+                "研发版",
+                "provider",
+                "native",
+                true,
+                2,
+                LlmRegistry.Capability.CHAT,
+                "catalog",
+                null,
+                Map.of("tier", "a"),
+                "account",
+                Map.of("dept", "b"),
+                "member");
+        var price = new LlmSpendStore.Pricing(
+                3,
+                new LlmSpendStore.Price(
+                        LlmSpendStore.Currency.CNY,
+                        BigDecimal.TEN,
+                        BigDecimal.ONE,
+                        BigDecimal.ONE,
+                        BigDecimal.ONE,
+                        BigDecimal.valueOf(0.01)));
+        var attempt = new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.CHAT, 2, 5000, 3L, false, price, true)
+                .withAttribution(new LlmUsageAttribution("1".repeat(64), "2".repeat(64), "3".repeat(64)));
+        return new LlmUsageEvent.AttemptCompleted(
+                new LlmUsageStore.Key("request", 2),
+                "credential",
+                model,
+                false,
+                100,
+                5000,
+                false,
+                full ? attempt : null,
+                full ? "account" : null,
+                full ? price : null,
+                List.of(LlmQuotaStore.Scope.MODEL),
+                List.of(new JdbcLlmQuotaSnapshot.DeferredRate("policy", 1, "caller", LlmQuotaPolicy.Window.MINUTE, 10)),
+                LlmStreamOutcome.SUCCESS,
+                full ? new LlmUsageStore.Counts(70, 30, 1L, 100, 3L, true) : null,
+                full ? 100L : null,
+                120,
+                null,
+                false,
+                false);
+    }
+
+    @Test
+    void replayContainsTheOriginalAccountingInputs() throws Exception {
+        for (boolean full : List.of(true, false)) {
+            var value = sample(full);
+            var bytes = LlmUsageEventCodec.encode(value);
+            assertThat(LlmUsageEventCodec.decode(bytes)).isEqualTo(value);
+            assertThatThrownBy(() -> LlmUsageEventCodec.decode(Arrays.copyOf(bytes, bytes.length + 1)))
+                    .isInstanceOf(IOException.class);
+            assertThatThrownBy(() -> LlmUsageEventCodec.decode(Arrays.copyOf(bytes, bytes.length - 1)))
+                    .isInstanceOf(IOException.class);
+            bytes[0]++;
+            assertThatThrownBy(() -> LlmUsageEventCodec.decode(bytes)).isInstanceOf(IOException.class);
+        }
+    }
+
+    @Test
+    void unpricedAndFallbackAttemptsKeepTheirExactNullability() throws Exception {
+        var model = new LlmRegistry.Model("alias", "team", "chat", "provider", "native", true, 1);
+        var amount = BigDecimal.ONE;
+        for (Boolean fallback : Arrays.asList(null, true)) {
+            var price = new LlmSpendStore.Pricing(
+                    11,
+                    fallback == null
+                            ? null
+                            : new LlmSpendStore.Price(LlmSpendStore.Currency.USD, amount, null, amount, amount));
+            var route = new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.CHAT, 1, 10000, null, fallback, price);
+            var event = new LlmUsageEvent.AttemptCompleted(
+                    new LlmUsageStore.Key("id", 1),
+                    "caller",
+                    model,
+                    true,
+                    7,
+                    10000,
+                    false,
+                    route,
+                    null,
+                    price,
+                    List.of(),
+                    List.of(),
+                    LlmStreamOutcome.SUCCESS,
+                    new LlmUsageStore.Counts(2, 3, null, 5),
+                    null,
+                    10,
+                    1L,
+                    false,
+                    false);
+            assertThat(LlmUsageEventCodec.decode(LlmUsageEventCodec.encode(event)))
+                    .isEqualTo(event);
+        }
+        assertThatThrownBy(() -> LlmUsageEventCodec.decode(new byte[256 * 1024]))
+                .isInstanceOf(IOException.class);
+    }
+}

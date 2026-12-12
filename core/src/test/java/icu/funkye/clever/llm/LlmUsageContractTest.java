@@ -1010,7 +1010,26 @@ class LlmUsageContractTest {
         assertThat(user.total()).isEqualByComparingTo("22");
         assertThat(user.estimatedTotal()).isEqualByComparingTo("7");
         assertThat(users.get(2).total()).isEqualByComparingTo("0");
-        assertThat(users.get(3).total()).isEqualByComparingTo("0");
+        // Closing the client stream does not undo provider usage already received.
+        assertThat(users.get(3).reported()).isOne();
+        assertThat(users.get(3).input()).isEqualByComparingTo("8");
+        assertThat(users.get(3).output()).isEqualByComparingTo("3");
+        assertThat(users.get(3).total()).isEqualByComparingTo("11");
+        var interrupted = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        assertThat(writer.beginRouted(interrupted, "shared", model, true, 105, 60_000, false, mapped))
+                .isTrue();
+        assertThat(writer.finish(interrupted, CLIENT_CLOSED, null, 15, null)).isTrue();
+        var zero = new LlmUsageStore.Key(interrupted.requestId(), 2);
+        assertThat(writer.beginRouted(zero, "shared", model, true, 106, 60_000, false, mapped))
+                .isTrue();
+        assertThat(writer.finish(zero, UPSTREAM_ERROR, new LlmUsageStore.Counts(0, 0, null, 0), 12, null))
+                .isTrue();
+        var interruptedReport = reader.identityUsage(team, 0, 0, interrupted.requestId(), USER, 1)
+                .getFirst();
+        assertThat(interruptedReport.attempts()).isEqualTo(2);
+        assertThat(interruptedReport.reported()).isOne();
+        assertThat(interruptedReport.estimated()).isZero();
+        assertThat(interruptedReport.total()).isEqualByComparingTo("0");
         assertThat(reader.identityUsage(team, 100, 104, null, ISSUER, 10))
                 .extracting(
                         IdentityUsage::issuerKey,
@@ -1064,6 +1083,68 @@ class LlmUsageContractTest {
                 assertThat(update.executeUpdate()).isOne();
             }
         }
+        exerciseReportedSpend(db, writer, reader, team, mapped);
+    }
+
+    private static void exerciseReportedSpend(
+            HikariDataSource db,
+            LlmUsageStore writer,
+            LlmUsageStore reader,
+            String team,
+            LlmRoutingSignal.Attempt route)
+            throws Exception {
+        var provider = UUID.randomUUID().toString();
+        new JdbcLlmRegistry(db, SecretCipher.fromBase64(Optional.empty()))
+                .createProvider(
+                        new LlmRegistry.Provider(
+                                provider, team, "reasoning", "https://example.invalid/v1", "openai", true, false, 0),
+                        null);
+        var model = new LlmRegistry.Model(UUID.randomUUID().toString(), team, "chat", provider, "reasoning", true, 1);
+        var usd = LlmSpendStore.Currency.USD;
+        var price = new LlmSpendStore.Price(usd, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE);
+        writer.spend().replacePricing(provider, model.providerModel(), 0, price);
+        var split = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        var inclusive = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        var interrupted = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        for (var key : List.of(split, inclusive, interrupted)) {
+            assertThat(writer.beginRouted(
+                            key, "shared", model, !key.equals(split), System.currentTimeMillis(), 60_000, false, route))
+                    .isTrue();
+        }
+        // Repricing an in-flight attempt must not change the rate captured at admission.
+        writer.spend()
+                .replacePricing(
+                        provider,
+                        model.providerModel(),
+                        1,
+                        new LlmSpendStore.Price(usd, BigDecimal.TEN, null, BigDecimal.TEN, BigDecimal.ONE));
+        var counts = OpenAiChatJson.JSON
+                .createObjectNode()
+                .put("prompt_tokens", 100)
+                .put("completion_tokens", 20)
+                .put("total_tokens", 150);
+        counts.putObject("completion_tokens_details").put("reasoning_tokens", 30);
+        assertThat(writer.finish(split, SUCCESS, OpenAiChatJson.reported(counts), 15, null))
+                .isTrue();
+        counts.put("completion_tokens", 50);
+        assertThat(writer.finish(inclusive, SUCCESS, OpenAiChatJson.reported(counts), 20, null))
+                .isTrue();
+        var reported = new LlmUsageStore.Counts(90, 10, null, 100);
+        assertThat(writer.finish(interrupted, CLIENT_CLOSED, reported, 20, null))
+                .isTrue();
+        assertThat(reader.finish(interrupted, CLIENT_CLOSED, reported, 20, null))
+                .isFalse();
+        var user = reader.identityUsage(team, 0, 0, interrupted.requestId(), IDENTITY, 1)
+                .getFirst();
+        assertThat(user.reported()).isOne();
+        assertThat(user.total()).isEqualByComparingTo("100");
+        var aggregate = reader.aggregate(team, "shared", model.id(), provider);
+        assertThat(aggregate.incomplete()).isOne();
+        assertThat(aggregate.total()).isEqualByComparingTo("400");
+        assertThat(aggregate.output()).isEqualByComparingTo("110");
+        assertThat(reader.spend().totals(team, null, model.id(), provider))
+                .singleElement()
+                .satisfies(totals -> assertThat(totals.estimated()).isEqualByComparingTo("0.000400"));
     }
 
     private static void exerciseAudioSpend(HikariDataSource db, LlmUsageStore writer, LlmUsageStore reader)

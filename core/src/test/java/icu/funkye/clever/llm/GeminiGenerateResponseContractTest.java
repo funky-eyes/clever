@@ -82,6 +82,10 @@ class GeminiGenerateResponseContractTest {
                 .put("total_tokens", 4);
         usage.putObject("completion_tokens_details").put("reasoning_tokens", 2);
         assertProviderError(source);
+        usage.put("total_tokens", 6);
+        var split = GeminiGenerateResponse.buffered(source).path("usageMetadata");
+        assertThat(split.path("candidatesTokenCount").intValue()).isEqualTo(1);
+        assertThat(split.path("thoughtsTokenCount").intValue()).isEqualTo(2);
         usage.remove("completion_tokens_details");
         usage.put("prompt_tokens", 1L << 32);
         assertProviderError(source);

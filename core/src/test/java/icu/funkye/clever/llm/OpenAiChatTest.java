@@ -79,6 +79,45 @@ class OpenAiChatTest {
     }
 
     @Test
+    void metersSeparateReasoningOnlyWhenConfirmedByTheUpstreamTotal() {
+        var reply = OpenAiChatJson.object(bytes(REPLY));
+        var usage = reply.withObjectProperty("usage")
+                .put("prompt_tokens", 100)
+                .put("completion_tokens", 20)
+                .put("total_tokens", 150);
+        var details = usage.putObject("completion_tokens_details").put("reasoning_tokens", 30);
+        var wire = OpenAiChatJson.response(reply, "chat", OpenAiTools.Selection.NONE)
+                .path("usage");
+        assertThat(wire.path("completion_tokens").longValue()).isEqualTo(20);
+        assertThat(OpenAiChatJson.reported(wire)).isEqualTo(new LlmUsageStore.Counts(100, 50, null, 150));
+        assertThat(wire.at("/completion_tokens_details/reasoning_tokens").longValue())
+                .isEqualTo(30);
+        usage.put("total_tokens", 120);
+        var excessive = OpenAiChatJson.response(reply, "chat", OpenAiTools.Selection.NONE)
+                .path("usage");
+        assertThat(excessive.has("completion_tokens_details")).isFalse();
+        assertThat(OpenAiChatJson.reported(excessive).output()).isEqualTo(20);
+        usage.put("total_tokens", 150);
+        usage.put("completion_tokens", 50);
+        assertThat(OpenAiChatJson.reported(usage).output()).isEqualTo(50);
+        usage.put("completion_tokens", 40);
+        assertThat(OpenAiChatJson.reported(usage).output()).isEqualTo(40);
+        details.put("reasoning_tokens", 10);
+        assertThat(OpenAiChatJson.reported(usage).output()).isEqualTo(50);
+        details.put("reasoning_tokens", "10");
+        assertThat(OpenAiChatJson.reported(usage).output()).isEqualTo(40);
+        usage.put("prompt_tokens", Long.MAX_VALUE)
+                .put("completion_tokens", Long.MAX_VALUE)
+                .put("total_tokens", 1);
+        details.put("reasoning_tokens", 3);
+        assertThat(OpenAiChatJson.reported(usage).output()).isEqualTo(Long.MAX_VALUE);
+        usage.put("prompt_tokens", 0)
+                .put("completion_tokens", Long.MAX_VALUE - 3)
+                .put("total_tokens", Long.MAX_VALUE);
+        assertThat(OpenAiChatJson.reported(usage).output()).isEqualTo(Long.MAX_VALUE);
+    }
+
+    @Test
     void validatesProviderShapeAndProjectsThePublicAlias() {
         var projected = OpenAiChatJson.response(bytes(REPLY), "chat", OpenAiTools.Selection.NONE);
         assertThat(projected.path("model").textValue()).isEqualTo("chat");

@@ -114,9 +114,10 @@ final class GeminiGenerateResponse {
         var reasoning = usage.path("completion_tokens_details").path("reasoning_tokens");
         var cached = usage.path("prompt_tokens_details").path("cached_tokens");
         int thoughts = reasoning.isMissingNode() ? 0 : count(reasoning);
-        if (thoughts > completion) throw Failure.provider();
+        int generated = Math.toIntExact(OpenAiChatJson.meteredOutput(prompt, completion, total, reasoning));
+        if (thoughts > generated) throw Failure.provider();
         counts.put("promptTokenCount", prompt)
-                .put("candidatesTokenCount", completion - thoughts)
+                .put("candidatesTokenCount", generated - thoughts)
                 .put("totalTokenCount", total);
         if (!reasoning.isMissingNode()) counts.put("thoughtsTokenCount", thoughts);
         if (!cached.isMissingNode()) counts.put("cachedContentTokenCount", count(cached));

@@ -542,12 +542,12 @@ final class OpenAiResponses {
         var cached = source.path("input_tokens_details").path("cached_tokens");
         var written = source.path("input_tokens_details").path("cache_write_tokens");
         var reasoning = source.path("output_tokens_details").path("reasoning_tokens");
-        if (!whole(input)
-                || !whole(output)
-                || !whole(total)
-                || total.longValue() - input.longValue() != output.longValue()
+        if (!whole(input) || !whole(output) || !whole(total)) throw Failure.provider();
+        long meteredOutput =
+                OpenAiChatJson.meteredOutput(input.longValue(), output.longValue(), total.longValue(), reasoning);
+        if (total.longValue() - input.longValue() != meteredOutput
                 || (!absent(cached) && (!whole(cached) || cached.longValue() > input.longValue()))
-                || (!absent(reasoning) && (!whole(reasoning) || reasoning.longValue() > output.longValue())))
+                || (!absent(reasoning) && (!whole(reasoning) || reasoning.longValue() > meteredOutput)))
             throw Failure.provider();
         var usage = body.putObject("usage")
                 .put("input_tokens", input.longValue())
@@ -560,7 +560,7 @@ final class OpenAiResponses {
         if (!absent(reasoning)) usage.putObject("output_tokens_details").set("reasoning_tokens", reasoning);
         return new LlmUsageStore.Counts(
                 input.longValue(),
-                output.longValue(),
+                meteredOutput,
                 absent(cached) ? null : cacheRead,
                 total.longValue(),
                 knownWrites ? written.longValue() : null);

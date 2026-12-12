@@ -17,15 +17,36 @@ final class LlmLocalBudgetAdmission {
     private record Key(String team, String kind, String target) {}
 
     private static final class State {
-        long start, reset;
-        LlmSpendStore.Currency currency;
-        BigDecimal charged;
+        final long start;
+        long reset;
+        final LlmSpendStore.Currency currency;
+        BigDecimal estimated = BigDecimal.ZERO;
+        BigDecimal uncertain = BigDecimal.ZERO;
+        BigDecimal reserved = BigDecimal.ZERO;
 
-        State(long start, long reset, LlmSpendStore.Currency currency, BigDecimal charged) {
+        State(long start, long reset, LlmSpendStore.Currency currency) {
             this.start = start;
             this.reset = reset;
             this.currency = currency;
-            this.charged = charged;
+        }
+
+        boolean contains(Reservation reservation) {
+            return currency == reservation.price().currency()
+                    && start <= reservation.started()
+                    && reservation.started() < reset;
+        }
+
+        BigDecimal charged(Entry entry) {
+            if (entry.baselineStart() != start) return estimated.add(uncertain).add(reserved);
+            var baseline = entry.baseline();
+            // Only settled estimates are monotonic. Pending database holds (even expired ones)
+            // can still be refunded. A local in-flight hold has not entered the write queue yet.
+            // Until the first durable write begins, queued charges are still local reservations.
+            estimated = estimated.max(baseline.estimated());
+            return estimated
+                    .add(uncertain.max(baseline.uncertain()))
+                    .max(baseline.charged())
+                    .add(reserved);
         }
     }
 
@@ -36,7 +57,7 @@ final class LlmLocalBudgetAdmission {
             LlmSpendStore.Period period,
             String timezone,
             long baselineStart,
-            BigDecimal baseline,
+            LlmSpendStore.Totals baseline,
             LlmSpendStore.Scope scope,
             boolean conditional) {}
 
@@ -45,6 +66,23 @@ final class LlmLocalBudgetAdmission {
 
     private final Map<Key, State> states = new HashMap<>();
     private final Map<LlmUsageStore.Key, Reservation> active = new HashMap<>();
+
+    private record Waiting(Reservation reservation, BigDecimal actual) {
+        BigDecimal amount() {
+            return actual == null ? reservation.price().hold() : actual;
+        }
+    }
+
+    private final Map<LlmUsageStore.Key, Waiting> waiting = new HashMap<>();
+    private final LlmBillingHealth health;
+
+    LlmLocalBudgetAdmission() {
+        this(LlmBillingHealth.configured(Map.of()));
+    }
+
+    LlmLocalBudgetAdmission(LlmBillingHealth health) {
+        this.health = health;
+    }
 
     synchronized boolean begin(
             JdbcLlmBudgetSnapshot snapshot,
@@ -55,11 +93,19 @@ final class LlmLocalBudgetAdmission {
             LlmRoutingSignal.Kind kind,
             long now,
             long leaseMillis) {
-        if (active.containsKey(request)) return false;
+        if (active.containsKey(request) || waiting.containsKey(request)) return false;
         var entries = entries(snapshot, caller, model);
         if (entries.isEmpty()) return true;
-        active.values().removeIf(item -> item.expires() <= now);
-        if (active.size() >= MAX_ACTIVE) throw new IllegalStateException("Local LLM budget tracking is full");
+        // A routing lease does not end an ongoing stream. Only reclaim abandoned entries under
+        // capacity pressure, retaining their uncertain cost without scanning every live request.
+        if (active.size() >= MAX_ACTIVE) {
+            active.values().removeIf(item -> {
+                if (item.expires() > now) return false;
+                settle(item, null, item.price().hold());
+                return true;
+            });
+            if (active.size() >= MAX_ACTIVE) throw new LlmBillingHealth.Unverified();
+        }
         var price = pricing == null ? null : pricing.price();
         if (kind == LlmRoutingSignal.Kind.FUN_ASR && price != null && price.audioPerSecond() == null) price = null;
         var selected = new ArrayList<Key>();
@@ -67,22 +113,32 @@ final class LlmLocalBudgetAdmission {
             var window = entry.period().window(now, entry.timezone());
             if (entry.limit().signum() == 0) throw exceeded(entry, window, now);
             if (price == null || price.currency() != entry.currency()) throw priceRequired(entry);
-            var state = state(entry, window);
+            var charged = state(entry, window).charged(entry);
             boolean teamUtc = entry.scope() == null
                     && !entry.conditional()
                     && entry.period().isUtcDay(entry.timezone());
-            if ((!teamUtc && state.charged.compareTo(entry.limit()) >= 0)
-                    || state.charged.add(price.hold()).compareTo(entry.limit()) > 0) throw exceeded(entry, window, now);
+            if ((!teamUtc && charged.compareTo(entry.limit()) >= 0)
+                    || charged.add(price.hold()).compareTo(entry.limit()) > 0) throw exceeded(entry, window, now);
             selected.add(entry.key());
         }
+        health.requireVerified();
+        long expires = Math.addExact(now, leaseMillis);
         for (var key : selected)
-            states.get(key).charged = states.get(key).charged.add(price.hold());
-        active.put(request, new Reservation(List.copyOf(selected), now, Math.addExact(now, leaseMillis), price, kind));
+            states.get(key).reserved = states.get(key).reserved.add(price.hold());
+        active.put(request, new Reservation(List.copyOf(selected), now, expires, price, kind));
         return true;
     }
 
+    void finish(LlmUsageStore.Key request, LlmUsageStore.Counts counts, Long audioMillis, boolean refundable) {
+        finish(request, counts, audioMillis, refundable, false);
+    }
+
     synchronized void finish(
-            LlmUsageStore.Key request, LlmUsageStore.Counts counts, Long audioMillis, boolean refundable) {
+            LlmUsageStore.Key request,
+            LlmUsageStore.Counts counts,
+            Long audioMillis,
+            boolean refundable,
+            boolean queued) {
         var reservation = active.remove(request);
         if (reservation == null) return;
         var price = reservation.price();
@@ -100,12 +156,38 @@ final class LlmLocalBudgetAdmission {
                                 ? null
                                 : price.estimate(counts);
                 };
-        if (actual == null && !refundable) return;
-        BigDecimal delta = (actual == null ? BigDecimal.ZERO : actual).subtract(price.hold());
+        if (actual == null && refundable) actual = BigDecimal.ZERO;
+        var hold = price.hold();
+        if (queued && (actual == null || actual.signum() > 0)) {
+            var pending = new Waiting(reservation, actual);
+            waiting.put(request, pending);
+            // Missing usage keeps its original hold. Known usage replaces the hold immediately.
+            var delta = pending.amount().subtract(hold);
+            if (delta.signum() != 0) {
+                for (var key : reservation.keys()) {
+                    var state = states.get(key);
+                    if (state != null && state.contains(reservation)) state.reserved = state.reserved.add(delta);
+                }
+            }
+        } else {
+            settle(reservation, actual, hold);
+        }
+    }
+
+    // From the first JDBC attempt onward a transaction may already have committed, even if
+    // its acknowledgement was lost. Keep the local estimate, but stop adding it to peer reads.
+    synchronized void writing(LlmUsageStore.Key key) {
+        var pending = waiting.remove(key);
+        if (pending != null) settle(pending.reservation(), pending.actual(), pending.amount());
+    }
+
+    private void settle(Reservation reservation, BigDecimal actual, BigDecimal hold) {
         for (var key : reservation.keys()) {
             var state = states.get(key);
-            if (state != null && state.start <= reservation.started() && reservation.started() < state.reset)
-                state.charged = state.charged.add(delta);
+            if (state == null || !state.contains(reservation)) continue;
+            state.reserved = state.reserved.subtract(hold);
+            if (actual == null) state.uncertain = state.uncertain.add(hold);
+            else state.estimated = state.estimated.add(actual);
         }
     }
 
@@ -115,16 +197,28 @@ final class LlmLocalBudgetAdmission {
 
     private State state(Entry entry, LlmSpendStore.Window window) {
         var current = states.get(entry.key());
-        BigDecimal baseline = entry.baselineStart() == window.startsAtMs() ? entry.baseline() : BigDecimal.ZERO;
         if (current == null || current.start != window.startsAtMs() || current.currency != entry.currency()) {
             if (current == null && states.size() >= MAX_COUNTERS) {
                 states.entrySet().removeIf(item -> item.getValue().reset <= window.startsAtMs());
                 if (states.size() >= MAX_COUNTERS)
                     throw new IllegalStateException("Local LLM budget counters are full");
             }
-            current = new State(window.startsAtMs(), window.resetsAtMs(), entry.currency(), baseline);
+            var next = new State(window.startsAtMs(), window.resetsAtMs(), entry.currency());
+            // A calendar edit may move the start without releasing reservations in the new window.
+            if (current != null && next.start < current.reset) {
+                for (var item : active.values()) {
+                    if (item.keys().contains(entry.key()) && next.contains(item))
+                        next.reserved = next.reserved.add(item.price().hold());
+                }
+                for (var pending : waiting.values()) {
+                    var item = pending.reservation();
+                    if (item.keys().contains(entry.key()) && next.contains(item))
+                        next.reserved = next.reserved.add(pending.amount());
+                }
+            }
+            current = next;
             states.put(entry.key(), current);
-        } else current.charged = current.charged.max(baseline);
+        } else current.reset = window.resetsAtMs();
         return current;
     }
 
@@ -140,26 +234,28 @@ final class LlmLocalBudgetAdmission {
                     b.period(),
                     b.timezone(),
                     team.startsAtMs(),
-                    team.totals().charged(),
+                    team.totals(),
                     null,
                     false));
         }
-        for (var scope : LlmSpendStore.Scope.values()) {
-            String target = scope == LlmSpendStore.Scope.CALLER ? caller : model.providerId();
-            String hash = StableKeyHash.sha256(target);
-            var scoped = snapshot.scoped().get(new JdbcLlmBudgetSnapshot.ScopedKey(model.teamId(), scope, hash));
-            if (scoped == null || scoped.budget().enforcement() != LlmSpendStore.Enforcement.BLOCK) continue;
-            var b = scoped.budget();
-            result.add(new Entry(
-                    new Key(model.teamId(), scope.name(), hash),
-                    b.currency(),
-                    b.limit(),
-                    b.period(),
-                    b.timezone(),
-                    scoped.startsAtMs(),
-                    scoped.totals().charged(),
-                    scope,
-                    false));
+        if (!snapshot.scoped().isEmpty()) {
+            for (var scope : LlmSpendStore.Scope.values()) {
+                String target = scope == LlmSpendStore.Scope.CALLER ? caller : model.providerId();
+                String hash = StableKeyHash.sha256(target);
+                var scoped = snapshot.scoped().get(new JdbcLlmBudgetSnapshot.ScopedKey(model.teamId(), scope, hash));
+                if (scoped == null || scoped.budget().enforcement() != LlmSpendStore.Enforcement.BLOCK) continue;
+                var b = scoped.budget();
+                result.add(new Entry(
+                        new Key(model.teamId(), scope.name(), hash),
+                        b.currency(),
+                        b.limit(),
+                        b.period(),
+                        b.timezone(),
+                        scoped.startsAtMs(),
+                        scoped.totals(),
+                        scope,
+                        false));
+            }
         }
         for (var state : snapshot.conditional().getOrDefault(model.teamId(), List.of())) {
             var b = state.budget();
@@ -172,7 +268,7 @@ final class LlmLocalBudgetAdmission {
                     terms.period(),
                     terms.timezone(),
                     state.startsAtMs(),
-                    state.totals().charged(),
+                    state.totals(),
                     null,
                     true));
         }

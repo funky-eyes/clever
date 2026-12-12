@@ -308,6 +308,7 @@ public final class LlmChatEnsemble {
         if (failure instanceof SQLException) throw new SQLException("Model authorization is unavailable.");
         if (failure instanceof LlmQuotaStore.Exceeded quota) throw quota;
         if (failure instanceof LlmSpendStore.Exceeded spend) throw spend;
+        if (failure instanceof LlmBillingHealth.Unverified unavailable) throw unavailable;
         if (failure instanceof LlmSpendStore.PriceRequired missing) throw missing;
         if (failure instanceof LlmSpendStore.PriceChanged changed) throw changed;
         if (failure instanceof Error error) throw error;

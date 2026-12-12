@@ -19,6 +19,218 @@ class LlmLocalBudgetAdmissionTest {
             new LlmRegistry.Model("model", "team", "chat", "provider", "native", true, 0);
 
     @Test
+    void retainsHoldsWhenCalendarPeriodIsExtended() {
+        // Monday 1970-01-05 is both a daily and a weekly start.
+        long monday = 4 * 86_400_000L;
+        long tuesday = monday + 86_400_000L;
+        var daily = calendar(LlmSpendStore.Period.DAY, monday, 0);
+        var weekly = calendar(LlmSpendStore.Period.WEEK, monday, 0);
+        var admission = new LlmLocalBudgetAdmission();
+        var active = reserve(admission, daily, "active", monday);
+        var mondayRequest = reserve(admission, weekly, "monday", monday + 1);
+        assertThatThrownBy(() -> reserve(admission, weekly, "third", monday + 2))
+                .isInstanceOf(LlmSpendStore.Exceeded.class);
+        admission.cancel(active);
+        admission.cancel(mondayRequest);
+        var tuesdayRequest = reserve(admission, weekly, "tuesday", tuesday);
+        admission.finish(tuesdayRequest, new LlmUsageStore.Counts(2_000_000, 0, null, 2_000_000), null, false);
+        assertThatThrownBy(() -> reserve(admission, weekly, "beyond", tuesday + 1))
+                .isInstanceOf(LlmSpendStore.Exceeded.class);
+    }
+
+    @Test
+    void ignoresStaleBaselinesAndLateSettlementAcrossMidnight() {
+        long midnight = 86_400_000L;
+        var admission = new LlmLocalBudgetAdmission();
+        var yesterday = calendar(LlmSpendStore.Period.DAY, midnight - 1, 1);
+        var old = reserve(admission, yesterday, "yesterday", midnight - 1);
+        // A still-valid outage snapshot has yesterday's baseline, not today's.
+        reserve(admission, yesterday, "today", midnight);
+        admission.finish(old, new LlmUsageStore.Counts(2_000_000, 0, null, 2_000_000), null, false);
+        var today = calendar(LlmSpendStore.Period.DAY, midnight, 0);
+        reserve(admission, today, "today-2", midnight + 1);
+        assertThatThrownBy(() -> reserve(admission, today, "over", midnight + 2))
+                .isInstanceOf(LlmSpendStore.Exceeded.class);
+    }
+
+    @Test
+    void doesNotCarryAnOutstandingHoldAcrossCurrencies() {
+        var admission = new LlmLocalBudgetAdmission();
+        var old = reserve(admission, calendar(LlmSpendStore.Period.DAY, 0, 0), "old", 1);
+        var eur = LlmSpendStore.Currency.EUR;
+        var policy = new LlmSpendStore.Budget(2, eur, BigDecimal.ONE);
+        var state = new LlmSpendStore.BudgetState(
+                policy,
+                0,
+                86_400_000,
+                new LlmSpendStore.Totals(eur, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO));
+        var snapshot = new JdbcLlmBudgetSnapshot(Map.of("team", state), Map.of(), Map.of());
+        var price = new LlmSpendStore.Price(eur, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE);
+        var pricing = new LlmSpendStore.Pricing(2, price);
+        assertThat(admission.begin(
+                        snapshot,
+                        new LlmUsageStore.Key("new", 1),
+                        "caller",
+                        MODEL,
+                        pricing,
+                        LlmRoutingSignal.Kind.CHAT,
+                        2,
+                        10_000))
+                .isTrue();
+        admission.cancel(old);
+        assertThatThrownBy(() -> admission.begin(
+                        snapshot,
+                        new LlmUsageStore.Key("over", 1),
+                        "caller",
+                        MODEL,
+                        pricing,
+                        LlmRoutingSignal.Kind.CHAT,
+                        3,
+                        10_000))
+                .isInstanceOf(LlmSpendStore.Exceeded.class);
+    }
+
+    @Test
+    void releasesRefundedDatabaseHolds() {
+        var admission = new LlmLocalBudgetAdmission();
+        var daily = calendar(LlmSpendStore.Period.DAY, 0, 0);
+        var policy = daily.teams().get("team").budget();
+        for (var pending : List.of(
+                new LlmSpendStore.Totals(USD, BigDecimal.ZERO, BigDecimal.TWO, BigDecimal.ZERO),
+                new LlmSpendStore.Totals(USD, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.TWO))) {
+            var held = new LlmSpendStore.BudgetState(policy, 0, 86_400_000, pending);
+            var peer = new JdbcLlmBudgetSnapshot(Map.of("team", held), Map.of(), Map.of());
+            assertThatThrownBy(() -> reserve(admission, peer, "blocked", 1)).isInstanceOf(LlmSpendStore.Exceeded.class);
+        }
+        var a = reserve(admission, daily, "first", 2);
+        admission.finish(a, null, null, false);
+        var b = reserve(admission, daily, "second", 3);
+        admission.finish(b, new LlmUsageStore.Counts(1_000_000, 0, null, 1_000_000), null, false);
+        assertThatThrownBy(() -> reserve(admission, daily, "beyond", 4)).isInstanceOf(LlmSpendStore.Exceeded.class);
+    }
+
+    @Test
+    void reconcilesOverlappingWindows() {
+        long tuesday = 5 * 86_400_000L;
+        var admission = new LlmLocalBudgetAdmission();
+        var daily = calendar(LlmSpendStore.Period.DAY, tuesday, 0);
+        var weekly = calendar(LlmSpendStore.Period.WEEK, tuesday, 1);
+        var a = reserve(admission, daily, "active", tuesday);
+        assertThatThrownBy(() -> reserve(admission, weekly, "blocked", tuesday + 1))
+                .isInstanceOf(LlmSpendStore.Exceeded.class);
+        admission.cancel(a);
+        reserve(admission, weekly, "replacement", tuesday + 2);
+        assertThatThrownBy(() -> reserve(admission, weekly, "expired", tuesday + 20_000))
+                .isInstanceOf(LlmSpendStore.Exceeded.class);
+    }
+
+    @Test
+    void aLateCompletionReplacesItsOwnHoldWhenAnotherRequestAlreadyCheckedTheBalance() {
+        var budget = calendar(LlmSpendStore.Period.DAY, 0, 0);
+        var admission = new LlmLocalBudgetAdmission();
+        var slow = reserve(admission, budget, "stream", 1);
+        var other = reserve(admission, budget, "other", 20_000);
+        assertThatThrownBy(() -> reserve(admission, budget, "beyond", 20_001))
+                .isInstanceOf(LlmSpendStore.Exceeded.class);
+        admission.finish(slow, new LlmUsageStore.Counts(0, 0, null, 0), null, false);
+        reserve(admission, budget, "replacement", 20_002);
+        admission.cancel(other);
+    }
+
+    @Test
+    void pressureReclaimsExpiredEntriesButPreservesTheirUnknownCost() {
+        var budget = new LlmSpendStore.Budget(1, USD, BigDecimal.valueOf(8193));
+        var state = new LlmSpendStore.BudgetState(
+                budget,
+                0,
+                86_400_000,
+                new LlmSpendStore.Totals(USD, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO));
+        var snapshot = new JdbcLlmBudgetSnapshot(Map.of("team", state), Map.of(), Map.of());
+        var admission = new LlmLocalBudgetAdmission();
+        for (int i = 0; i < 8192; i++) reserve(admission, snapshot, "attempt-" + i, 1);
+        assertThatThrownBy(() -> reserve(admission, snapshot, "busy", 2))
+                .isInstanceOf(LlmBillingHealth.Unverified.class);
+        reserve(admission, snapshot, "final", 20_000);
+        assertThatThrownBy(() -> reserve(admission, snapshot, "over", 20_001))
+                .isInstanceOf(LlmSpendStore.Exceeded.class);
+    }
+
+    @Test
+    void queuedUnknownCostIsSeparateFromAnExistingPeerHold() {
+        var daily = calendar(LlmSpendStore.Period.DAY, 0, 0);
+        var policy = daily.teams().get("team").budget();
+        for (var remote : List.of(
+                new LlmSpendStore.Totals(USD, BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.ZERO),
+                new LlmSpendStore.Totals(USD, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ONE))) {
+            var admission = new LlmLocalBudgetAdmission();
+            var peer = new JdbcLlmBudgetSnapshot(
+                    Map.of("team", new LlmSpendStore.BudgetState(policy, 0, 86_400_000, remote)), Map.of(), Map.of());
+            var local = reserve(admission, peer, "unknown", 1);
+            admission.finish(local, null, null, false, true);
+            assertThatThrownBy(() -> reserve(admission, peer, "over", 2)).isInstanceOf(LlmSpendStore.Exceeded.class);
+            admission.writing(local);
+            admission.writing(local);
+            var replacement = reserve(admission, daily, "replacement", 3);
+            admission.finish(replacement, null, null, true, true);
+            reserve(admission, daily, "refunded", 4);
+        }
+    }
+
+    @Test
+    void aPendingChargeFollowsItsAttemptIntoAnOverlappingWindow() {
+        long tuesday = 5 * 86_400_000L;
+        var daily = calendar(LlmSpendStore.Period.DAY, tuesday, 0);
+        var weekly = calendar(LlmSpendStore.Period.WEEK, tuesday, 0);
+        var admission = new LlmLocalBudgetAdmission();
+        var local = reserve(admission, daily, "completed", tuesday);
+        admission.finish(local, new LlmUsageStore.Counts(2_000_000, 0, null, 2_000_000), null, false, true);
+        assertThatThrownBy(() -> reserve(admission, weekly, "over", tuesday + 1))
+                .isInstanceOf(LlmSpendStore.Exceeded.class);
+        admission.writing(local);
+        assertThatThrownBy(() -> reserve(admission, weekly, "over", tuesday + 2))
+                .isInstanceOf(LlmSpendStore.Exceeded.class);
+    }
+
+    @Test
+    void preservesHoldsOnPeerRefresh() {
+        var admission = new LlmLocalBudgetAdmission();
+        var daily = calendar(LlmSpendStore.Period.DAY, 0, 0);
+        var peer = calendar(LlmSpendStore.Period.DAY, 0, 1);
+        var pending = reserve(admission, daily, "pending", 1);
+        assertThatThrownBy(() -> reserve(admission, peer, "beyond", 2)).isInstanceOf(LlmSpendStore.Exceeded.class);
+        admission.cancel(pending);
+        reserve(admission, peer, "replacement", 3);
+        assertThatThrownBy(() -> reserve(admission, peer, "beyond", 4)).isInstanceOf(LlmSpendStore.Exceeded.class);
+    }
+
+    private static JdbcLlmBudgetSnapshot calendar(LlmSpendStore.Period period, long instant, int charged) {
+        var window = period.window(instant, "UTC");
+        var budget = new LlmSpendStore.Budget(1, USD, BigDecimal.valueOf(2), period, "UTC");
+        var state = new LlmSpendStore.BudgetState(
+                budget,
+                window.startsAtMs(),
+                window.resetsAtMs(),
+                new LlmSpendStore.Totals(USD, BigDecimal.valueOf(charged), BigDecimal.ZERO, BigDecimal.ZERO));
+        return new JdbcLlmBudgetSnapshot(Map.of("team", state), Map.of(), Map.of());
+    }
+
+    private static LlmUsageStore.Key reserve(
+            LlmLocalBudgetAdmission admission, JdbcLlmBudgetSnapshot snapshot, String id, long now) {
+        var key = new LlmUsageStore.Key(id, 1);
+        assertThat(admission.begin(
+                        snapshot,
+                        key,
+                        "caller",
+                        MODEL,
+                        new LlmSpendStore.Pricing(1, PRICE),
+                        LlmRoutingSignal.Kind.CHAT,
+                        now,
+                        10_000))
+                .isTrue();
+        return key;
+    }
+
+    @Test
     void concurrentRequestsCannotReservePastTheNodeBudget() throws Exception {
         var budget = new LlmSpendStore.Budget(1, USD, BigDecimal.TEN);
         var state = new LlmSpendStore.BudgetState(

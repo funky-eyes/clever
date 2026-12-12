@@ -194,6 +194,24 @@ class LlmDataPlaneJdbcIsolationTest {
             var trackedTokens = new JdbcApiTokenStore(tracker.source);
             var trackedSessions = new JdbcSessionTokenStore(tracker.source);
             var trackedUsage = new JdbcLlmUsageStore(tracker.source);
+            var billingClock = new java.util.concurrent.atomic.AtomicLong(1);
+            var billing = new LlmBillingHealth(1000, billingClock::get);
+            var usd = LlmSpendStore.Currency.USD;
+            var one = java.math.BigDecimal.ONE;
+            trackedUsage
+                    .spend()
+                    .replacePricing(
+                            response.providerId(),
+                            response.providerModel(),
+                            0,
+                            new LlmSpendStore.Price(usd, one, null, one, one));
+            trackedUsage
+                    .spend()
+                    .replaceScopedBudget(
+                            team,
+                            LlmSpendStore.Scope.PROVIDER,
+                            response.providerId(),
+                            new LlmSpendStore.ScopedBudget(0, usd, one, LlmSpendStore.Enforcement.BLOCK, List.of()));
             var trackedFiles = new JdbcLlmFileStore(tracker.source);
             var trackedJobs = new JdbcLlmJobStore(tracker.source);
             var trackedPluginRuntime = new JdbcPluginRuntimeStore(tracker.source);
@@ -222,7 +240,8 @@ class LlmDataPlaneJdbcIsolationTest {
                             Duration.ofMillis(100),
                             Duration.ofSeconds(5),
                             JdbcLlmCompositeSnapshotLoader.Snapshot::sameData,
-                            Duration.ofSeconds(20));
+                            Duration.ofSeconds(20),
+                            JdbcLlmCompositeSnapshotLoader.Snapshot::preparePublication);
                     var resources = new BoundedSnapshot<>(
                             resourceLoader::load,
                             Duration.ofMillis(100),
@@ -232,7 +251,7 @@ class LlmDataPlaneJdbcIsolationTest {
                     var prices = new LlmPriceSnapshot(trackedUsage);
                     var usageQueue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled());
                     var resourceQueue = new LlmResourceWriteQueue(32, Duration.ofSeconds(10));
-                    var async = new LlmAsyncUsageStore(trackedUsage, usageQueue, prices);
+                    var async = new LlmAsyncUsageStore(trackedUsage, usageQueue, prices, null, billing, null);
                     var plugins = new PluginPipeline(
                             new PluginRegistry(true, List.of(plugin), trackedPluginRuntime),
                             new PluginExecutionSettings(Duration.ofSeconds(1)));
@@ -320,6 +339,15 @@ class LlmDataPlaneJdbcIsolationTest {
                                             + handle + "\"}]}]}"))
                             .timeout(Duration.ofSeconds(10))
                             .build();
+                    billing.failed();
+                    billingClock.addAndGet(1000);
+                    var unavailable = client.send(post, HttpResponse.BodyHandlers.ofString());
+                    assertThat(unavailable.statusCode()).as(unavailable.body()).isEqualTo(503);
+                    assertThat(unavailable.body()).contains("budget_unverified");
+                    assertThat(unavailable.headers().firstValue("cache-control"))
+                            .contains("no-store");
+                    assertThat(dispatched).isEmpty();
+                    billing.delivered();
                     var result = client.send(post, HttpResponse.BodyHandlers.ofString());
                     assertThat(result.statusCode()).as(result.body()).isEqualTo(200);
                     assertThat(dispatched.poll(5, TimeUnit.SECONDS))
