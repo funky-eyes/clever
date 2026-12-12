@@ -1136,15 +1136,18 @@ public final class LlmManagementApi {
         var credential = configJson.remove("credential");
         var config = LlmExternalChatInspector.Config.parse(configJson);
         boolean changedEndpoint = current.externalGuardrails() == null
+                || current.externalGuardrails().backend() != config.backend()
                 || !current.externalGuardrails().endpoint().equals(config.endpoint());
         if (changedEndpoint) {
             if (current.inspectorCredential() != null && credential == null)
                 throw new BadInput(
                         "Changing the external guardrail endpoint requires a replacement credential or explicit clear");
-            try {
-                targets.validate(config.endpoint());
-            } catch (RuntimeException invalid) {
-                throw new BadInput("Invalid or disallowed external guardrail endpoint");
+            if (config.backend() == LlmExternalChatInspector.Backend.PRESIDIO) {
+                try {
+                    targets.validate(config.endpoint());
+                } catch (RuntimeException invalid) {
+                    throw new BadInput("Invalid or disallowed external guardrail endpoint");
+                }
             }
         }
         if (credential != null && !credential.isNull() && !credential.isTextual())

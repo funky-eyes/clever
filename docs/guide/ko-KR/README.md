@@ -412,6 +412,10 @@ Chat 오디오 출력 기능을 선택하고 `modalities=["text","audio"]`를 �
 
 같은 편집기에서 Presidio Analyzer를 연결하고 권한이 있는 Embeddings 별칭으로 시맨틱 캐시를 활성화할 수 있습니다. [외부 검사](../../llm-registry.md#external-content-safety-with-presidio) · [시맨틱 캐시](../../llm-registry.md#semantic-chat-response-caching)
 
+모든 서비스 복제본을 업데이트한 다음 **External guardrails** 를 켜고 **OpenAI Moderation** 을 선택하세요. 별도의 OpenAI 키를 입력하고 시간 제한을 50~2,000ms로 설정합니다. 서비스를 변경하면 키를 재사용하지 않습니다. 저장하기 전에 `external_guardrails.input_messages`를 확인하세요. 모니터링 모드에서도 선택한 범위의 입력 텍스트를 `https://api.openai.com/v1/moderations`로 보내 `omni-moderation-latest`로 검사합니다. 기본값 `all`은 전체 메시지를 검사하며 `latest_turn`은 이미 답변한 기록과 system/developer 지시를 제외합니다.
+
+**Monitor** 모드는 탐지 결과를 기록하고 요청을 계속 처리합니다. **Enforce** 모드는 탐지된 입력을 추론 전에 차단합니다(HTTP 422). 원격 검사 실패 시 Enforce 모드는 기본적으로 HTTP 503을 반환합니다. 이 경우에도 처리를 계속해도 될 때만 `fail_open`을 켜세요. [OpenAI Moderation 설정](../../llm-registry.md#openai-moderation-for-input-text)
+
 Chat policy에서 의미 기반 모델 선택이나 제한된 패널과 평가 모델을 설정할 수 있습니다. [시맨틱 라우팅](../../llm-registry.md#semantic-model-routing) · [앙상블](../../llm-registry.md#multi-model-ensemble-and-judge)
 
 플랫폼 카탈로그에서 OpenAI 호환 또는 Anthropic 공급자의 API 키 계정을 열어 예비 키를 설정하고 재시도 대기 시간과 공급자가 보고한 사용량을 확인합니다. [공급자 계정](../../llm-registry.md#manage-a-secondary-provider-api-key)

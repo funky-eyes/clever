@@ -412,6 +412,10 @@ Chat で音声を出力するには、音声出力用の機能を選択して `m
 
 同じ画面で Presidio Analyzer を接続し、認可された Embeddings エイリアスでセマンティックキャッシュを有効にできます。 [外部検査](../../llm-registry.md#external-content-safety-with-presidio) · [セマンティックキャッシュ](../../llm-registry.md#semantic-chat-response-caching)
 
+すべてのレプリカを更新してから **External guardrails** を有効にし、**OpenAI Moderation** を選択します。専用の OpenAI キーを入力し、タイムアウトを 50～2,000 ミリ秒に設定します。サービスを切り替えるとキーは引き継がれません。保存前に `external_guardrails.input_messages` を確認してください。監視モードでも、選択範囲の入力テキストが `https://api.openai.com/v1/moderations` に送信され、`omni-moderation-latest` で検査されます。既定の `all` は全メッセージを対象とし、`latest_turn` は回答済みの履歴と system/developer 指示を除外します。
+
+**Monitor** は検出結果を記録して処理を続けます。**Enforce** は検出された入力を推論前にブロックします（HTTP 422）。リモート検査に失敗すると、Enforce は既定で HTTP 503 を返します。この場合に処理を続けてもよいときだけ `fail_open` を有効にします。[OpenAI Moderation の設定](../../llm-registry.md#openai-moderation-for-input-text)
+
 Chat policy で意味に基づくモデルの選択、または範囲を限定したパネルと評価モデルを設定できます。 [セマンティックルーティング](../../llm-registry.md#semantic-model-routing) · [アンサンブル](../../llm-registry.md#multi-model-ensemble-and-judge)
 
 プラットフォームカタログで OpenAI 互換または Anthropic プロバイダーの API キーアカウントを開くと、予備キーの設定、クールダウンと上流の報告使用量の確認ができます。[プロバイダーアカウント](../../llm-registry.md#manage-a-secondary-provider-api-key)
