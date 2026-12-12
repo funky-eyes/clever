@@ -1314,7 +1314,7 @@ final class ApplicationRoutes {
                 .register(router, securityAudit);
         new PasswordApi(auth, identities, localCredentials, loginProtection, loginProtectionSettings, passwordPolicy)
                 .register(router);
-        new PasswordResetApi(passwordResetService).register(router);
+        new PasswordResetApi(passwordResetService).register(router, securityAudit);
         new GatewayOAuthApi(auth, store, gatewayOAuth, gatewayOAuthStore, gatewayRegistry, audit).register(router);
         new IdentityAdminApi(auth, identities, audit, passwordPolicy).register(router);
         new WorkloadManagementApi(auth, workloadStore, workloadCredentials, audit).register(router);

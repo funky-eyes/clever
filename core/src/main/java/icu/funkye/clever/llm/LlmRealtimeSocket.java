@@ -230,7 +230,8 @@ final class LlmRealtimeSocket {
             if (ended || closingStatus != 0) return;
             if (frame instanceof CloseWebSocketFrame close) {
                 int status = close.statusCode();
-                closingStatus = status == 1000 || status == 1001 || status == -1 ? 1000 : 1011;
+                if (status >= 3000 && status <= 4999) closingStatus = status;
+                else closingStatus = status == 1000 || status == 1001 || status == -1 ? 1000 : 1011;
                 deliver();
                 return;
             }

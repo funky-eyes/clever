@@ -1,5 +1,7 @@
 package icu.funkye.clever.tasks;
 
+import icu.funkye.clever.audit.SecurityAuditService;
+import icu.funkye.clever.audit.SecurityAuditService.Outcome;
 import icu.funkye.clever.auth.PermissionPolicy;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.localcatalog.BoundedJsonSchemaValidator;
@@ -456,23 +458,23 @@ public final class TaskProxyService {
             // gRPC/local task routing id as an MCP Gateway id.
             throw new McpServiceException(-32602, "Task not found");
         }
+        Principal principal = request.principal();
         if (!Objects.equals(binding.serverId(), serverId)) {
             // Prevent a task created through one Virtual Server from being replayed through the global
             // endpoint or a different Virtual Server, where a different association boundary would apply.
-            throw new McpServiceException(-32602, "Task not found");
+            throw taskAccessDenied(principal);
         }
-        Principal principal = request.principal();
         if (binding.creatorSubject() != null && !binding.creatorSubject().equals(principal.subject())) {
-            throw new McpServiceException(-32602, "Task not found");
+            throw taskAccessDenied(principal);
         }
         if (!Objects.equals(binding.creatorWorkloadId(), currentWorkloadId(principal))) {
             // A task created under Agent/Application A cannot be replayed by the same user directly or
             // through Agent/Application B. Legacy pre-ownership rows carry an unclaimable sentinel.
-            throw new McpServiceException(-32602, "Task not found");
+            throw taskAccessDenied(principal);
         }
         if (!PermissionPolicy.can(
                 principal, binding.requiredPermission(), binding.visibility(), binding.teamId(), binding.ownerId())) {
-            throw new McpServiceException(-32602, "Task not found");
+            throw taskAccessDenied(principal);
         }
 
         if (registry == null) {
@@ -491,11 +493,12 @@ public final class TaskProxyService {
             // created a root Direct Proxy Task. Ownership by workload ID is
             // necessary but not sufficient: preserve the same unrestricted
             // root-Gateway boundary used at dispatch and task creation.
-            if (!Objects.equals(selected, binding.gatewayId())
-                    || binding.serverId() != null
-                    || (principal.workloadIdentity() != null
-                            && !principal.workloadIdentity().unrestrictedServers())) {
+            if (!Objects.equals(selected, binding.gatewayId()) || binding.serverId() != null) {
                 throw new McpServiceException(-32602, "Task not found");
+            }
+            if (principal.workloadIdentity() != null
+                    && !principal.workloadIdentity().unrestrictedServers()) {
+                throw taskAccessDenied(principal);
             }
         }
         GatewayRecord currentGateway = registry.getGateway(binding.gatewayId())
@@ -503,28 +506,30 @@ public final class TaskProxyService {
         if (!currentGateway.enabled()
                 || (directGatewayBinding(binding)
                         && (currentGateway.mode() != GatewayMode.DIRECT_PROXY
-                                || currentGateway.version() != binding.sourceEntityVersion()))
-                || !PermissionPolicy.can(
-                        principal,
-                        binding.requiredPermission(),
-                        currentGateway.visibility(),
-                        currentGateway.teamId(),
-                        currentGateway.ownerId())) {
+                                || currentGateway.version() != binding.sourceEntityVersion()))) {
             throw new McpServiceException(-32602, "Task not found");
+        }
+        if (!PermissionPolicy.can(
+                principal,
+                binding.requiredPermission(),
+                currentGateway.visibility(),
+                currentGateway.teamId(),
+                currentGateway.ownerId())) {
+            throw taskAccessDenied(principal);
         }
 
         ToolRecord current = null;
         if (binding.sourceEntityId() != null) {
             current = registry.getTool(binding.sourceEntityId())
                     .orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
-            if (!current.enabled()
-                    || !PermissionPolicy.can(
-                            principal,
-                            binding.requiredPermission(),
-                            current.visibility(),
-                            current.teamId(),
-                            current.ownerId())) {
-                throw new McpServiceException(-32602, "Task not found");
+            if (!current.enabled()) throw new McpServiceException(-32602, "Task not found");
+            if (!PermissionPolicy.can(
+                    principal,
+                    binding.requiredPermission(),
+                    current.visibility(),
+                    current.teamId(),
+                    current.ownerId())) {
+                throw taskAccessDenied(principal);
             }
         }
 
@@ -532,12 +537,12 @@ public final class TaskProxyService {
             if (servers == null) throw new McpServiceException(-32602, "Task not found");
             ServerRecord server = servers.get(binding.serverId())
                     .orElseThrow(() -> new McpServiceException(-32602, "Task not found"));
-            if (!server.enabled()
-                    || (principal.workloadIdentity() != null
+            if (!server.enabled()) throw new McpServiceException(-32602, "Task not found");
+            if ((principal.workloadIdentity() != null
                             && !principal.workloadIdentity().allowsServer(server.id()))
                     || !PermissionPolicy.can(
                             principal, "servers.use", server.visibility(), server.teamId(), server.ownerId())) {
-                throw new McpServiceException(-32602, "Task not found");
+                throw taskAccessDenied(principal);
             }
             if (current != null && !server.toolIds().contains(current.id())) {
                 throw new McpServiceException(-32602, "Task not found");
@@ -558,6 +563,11 @@ public final class TaskProxyService {
             }
         }
         return binding;
+    }
+
+    private static McpServiceException taskAccessDenied(Principal principal) {
+        if (principal.authenticated()) SecurityAuditService.localDecision(Outcome.ACCESS_DENIED);
+        return new McpServiceException(-32602, "Task not found");
     }
 
     public TaskBinding requireAuthorized(JsonNode params, GatewayRequest request) throws Exception {

@@ -1,6 +1,11 @@
 package icu.funkye.clever.subscriptions;
 
 import com.sun.net.httpserver.HttpServer;
+import icu.funkye.clever.audit.AuditQuery;
+import icu.funkye.clever.audit.AuditTrailService;
+import icu.funkye.clever.audit.DataPlaneAuditService;
+import icu.funkye.clever.audit.DataPlaneAuditSettings;
+import icu.funkye.clever.audit.SecurityAuditService;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.LocalJwtService;
 import icu.funkye.clever.auth.SessionTokenService;
@@ -13,6 +18,7 @@ import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
+import icu.funkye.clever.persistence.jdbc.JdbcAuditTrailStore;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
 import icu.funkye.clever.persistence.jdbc.JdbcNotificationJournal;
 import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
@@ -123,6 +129,7 @@ class DirectProxyTaskPollingNettyE2ETest {
             JdbcIdentityStore identities = new JdbcIdentityStore(ds);
             identities.ensureBuiltInRoles();
             UserRecord admin = identities.createUser("direct-poll-sse-admin", null, null, "hash", true, List.of());
+            UserRecord outsider = identities.createUser("unrelated-admin", null, null, "hash", true, List.of());
             LocalJwtService jwt = new LocalJwtService(Optional.of(JWT_SECRET));
             SessionTokenService sessions = new SessionTokenService(new JdbcSessionTokenStore(ds));
             AuthService auth =
@@ -131,6 +138,9 @@ class DirectProxyTaskPollingNettyE2ETest {
             String bearer = sessions.issue(jwt, admin.id(), null, admin.version(), epoch, epoch + 3600)
                     .token();
 
+            String outsiderBearer = sessions.issue(jwt, outsider.id(), null, outsider.version(), epoch, epoch + 3600)
+                    .token();
+            var auditStore = new JdbcAuditTrailStore(ds);
             String endpoint = "http://127.0.0.1:" + remote.getAddress().getPort() + "/mcp";
             GatewayRecord gateway = new GatewayRecord(
                     "direct-1",
@@ -224,7 +234,9 @@ class DirectProxyTaskPollingNettyE2ETest {
             // same background promoter used by the real application so this
             // socket test observes end-to-end journal delivery, not only the
             // earlier synchronous direct-publish code path.
-            try (NotificationOutboxDispatcher outbox = new NotificationOutboxDispatcher(
+            try (var queue = new DataPlaneAuditService(
+                            new AuditTrailService(auditStore, identities), new DataPlaneAuditSettings(false));
+                    NotificationOutboxDispatcher outbox = new NotificationOutboxDispatcher(
                             readerJournal, new NotificationOutboxDispatcherSettings(Duration.ofMillis(50), 16, 2));
                     SubscriptionService subscriptions = new SubscriptionService(
                             auth,
@@ -237,7 +249,12 @@ class DirectProxyTaskPollingNettyE2ETest {
                             CleverConfig.fromSystem())) {
                 outbox.start();
                 Router router = new Router();
-                router.post("/mcp", new McpGatewayHandler(mcp, auth, true, subscriptions, null));
+                router.post(
+                        "/mcp",
+                        new SecurityAuditService(queue, true, false)
+                                .authentication(
+                                        SecurityAuditService.Operation.MCP,
+                                        new McpGatewayHandler(mcp, auth, true, subscriptions, null)));
                 try (NettyHttp1TestServer netty = new NettyHttp1TestServer(router)) {
                     ObjectNode params = JSON.createObjectNode();
                     params.putObject("notifications").putArray("taskIds").add("local-task-1");
@@ -251,6 +268,23 @@ class DirectProxyTaskPollingNettyE2ETest {
                             .put("id", "sub-poll")
                             .put("method", "subscriptions/listen");
                     rpc.set("params", params);
+                    var get = rpc.deepCopy().put("method", "tasks/get");
+                    ((ObjectNode) get.get("params")).remove("notifications");
+                    ((ObjectNode) get.get("params")).put("taskId", "local-task-1");
+                    var getHeaders = new java.util.HashMap<>(Map.of(
+                            "Accept", List.of("application/json, text/event-stream"),
+                            "Mcp-Method", List.of("tasks/get"),
+                            "MCP-Protocol-Version", List.of(VERSION),
+                            "X-Context-Forge-Gateway-Id", List.of(gateway.id())));
+                    getHeaders.put("Mcp-Name", List.of("local-task-1"));
+                    var wrongOwner = netty.post("/mcp", outsiderBearer, get.toString(), getHeaders);
+                    ((ObjectNode) get.get("params")).put("taskId", "absent-task");
+                    getHeaders.put("Mcp-Name", List.of("absent-task"));
+                    var absent = netty.post("/mcp", outsiderBearer, get.toString(), getHeaders);
+                    assertThat(wrongOwner.statusCode()).isEqualTo(absent.statusCode());
+                    assertThat(wrongOwner.body()).isEqualTo(absent.body()).contains("Task not found");
+                    assertThat(upstreamCalls).hasValue(0);
+
                     HttpResponse<java.io.InputStream> response = netty.postStream(
                             "/mcp",
                             bearer,
@@ -289,6 +323,14 @@ class DirectProxyTaskPollingNettyE2ETest {
                     }
                 }
             }
+            assertThat(auditStore.search(new AuditQuery(null, null, "security_event", null, null, null, null, 10, 0)))
+                    .singleElement()
+                    .satisfies(event -> {
+                        assertThat(event.contextJson()).contains("access_denied");
+                        assertThat(event.toString())
+                                .doesNotContain(
+                                        outsiderBearer, outsider.id(), "local-task-1", "private-upstream-task-1");
+                    });
             assertThat(upstreamCalls).hasValue(1);
             assertThat(upstreamTaskId).hasValue("private-upstream-task-1");
             assertThat(writerTasks.get("local-task-1").orElseThrow().statusFingerprint())

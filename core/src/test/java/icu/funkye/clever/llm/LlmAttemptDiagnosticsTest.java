@@ -407,7 +407,8 @@ class LlmAttemptDiagnosticsTest {
                     assertNoStore(gateway.get(reportPath, session), 400);
                     assertNoStore(gateway.get(reportPath + lookup + "&request_id=" + requestId, session), 400);
 
-                    assertTraces(collector, requestId, endpoint, token);
+                    assertTraces(collector, requestId, endpoint, token, response.body());
+                    assertThat(report.toString()).doesNotContain("clever.llm.sse.");
 
                     String explainPath = "/teams/" + team + "/llm/usage/explain";
                     String callerPath = "/v1/request-explanations";
@@ -420,10 +421,12 @@ class LlmAttemptDiagnosticsTest {
                             .isEqualTo("upstream_rate_limited");
                     assertThat(explain.path("attempt_outcome").asText()).isEqualTo("success");
                     assertNoSensitiveData(explain.toString(), endpoint, token);
+                    assertThat(explain.toString()).doesNotContain("clever.llm.sse.");
                     var summary =
                             diagnostics(gateway, callerPath + lookup, token).path("explanation");
                     assertThat(summary.path("attempt_outcome").asText()).isEqualTo("success");
                     assertThat(summary.has("attempts")).isFalse();
+                    assertThat(summary.toString()).doesNotContain("clever.llm.sse.");
                     assertThat(summary.has("selected_provider_id")).isFalse();
                     assertThat(diagnostics(gateway, callerPath + lookup, otherCaller)
                                     .path("explanation")
@@ -594,7 +597,7 @@ class LlmAttemptDiagnosticsTest {
     }
 
     private static void assertTraces(
-            LinkedBlockingQueue<String> collector, String requestId, String endpoint, String token)
+            LinkedBlockingQueue<String> collector, String requestId, String endpoint, String token, String body)
             throws InterruptedException {
         var attempts = new ArrayList<JsonNode>();
         String parent = null;
@@ -620,7 +623,29 @@ class LlmAttemptDiagnosticsTest {
         }
         assertThat(attempts).hasSize(2);
         assertSpan(attempts.get(0), parent, "1", "primary-model", false, "upstream_error");
+        assertThat(attempts.getFirst().toString()).doesNotContain("clever.llm.sse.");
         var second = attempts.get(1);
+        String prefix = "clever.llm.sse.";
+        assertThat(attribute(second, prefix + "upstream.events")
+                        .path("intValue")
+                        .asText())
+                .isEqualTo("5");
+        assertThat(attribute(second, prefix + "upstream.no_output_events")
+                        .path("intValue")
+                        .asText())
+                .isEqualTo("1");
+        assertThat(attribute(second, prefix + "downstream.writes")
+                        .path("intValue")
+                        .asText())
+                .isEqualTo("4");
+        assertThat(attribute(second, prefix + "downstream.bytes")
+                        .path("intValue")
+                        .asText())
+                .isEqualTo(Integer.toString(body.getBytes(StandardCharsets.UTF_8).length));
+        assertThat(attribute(second, prefix + "downstream.unconfirmed_writes")
+                        .path("intValue")
+                        .asText())
+                .isEqualTo("0");
         assertSpan(second, parent, "2", "backup-model", true, "success");
         assertThat(attribute(second, "gen_ai.usage.input_tokens")
                         .path("intValue")

@@ -10,6 +10,8 @@ import icu.funkye.clever.auth.LocalJwtService;
 import icu.funkye.clever.auth.SessionTokenService;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.observability.SpanData;
+import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
@@ -424,7 +426,9 @@ class LlmChatPolicyHttpTest {
                     new OpenAiChatAdapter(transport, TIMEOUT, 65536, 65536, PlatformRuntimeMetrics.disabled(), usage)) {
                 String bearer = JWT.issueApiToken(caller);
                 var events = new java.util.concurrent.CopyOnWriteArrayList<LlmChatGuardrails.Event>();
-                try (var gateway = boundGateway(callers, adapter, configText, events)) {
+                var spans = new java.util.concurrent.CopyOnWriteArrayList<SpanData>();
+                try (var tracer = new TelemetryTracer(true, 1, spans::add);
+                        var gateway = boundGateway(callers, adapter, configText, events, tracer)) {
                     assertThat(json(gateway.post(CHAT, bearer, prompt("TICKET-42")), 422)
                                     .at("/error/code")
                                     .asText())
@@ -471,12 +475,23 @@ class LlmChatPolicyHttpTest {
                     assertThat(chatHits).hasValue(2);
 
                     String stream = prompt("stream safe").replace("{\"model\"", "{\"stream\":true,\"model\"");
+                    spans.clear();
                     var blocked = gateway.post(CHAT, bearer, stream);
                     assertThat(blocked.statusCode()).isEqualTo(200);
                     assertThat(blocked.body())
                             .contains("guardrail_blocked")
                             .doesNotContain("output-", "marker", "[DONE]");
                     assertThat(embeddingText.get().toString()).contains("output-marker");
+                    // The output guard receives the frames before deciding whether the caller may see them.
+                    assertThat(spans)
+                            .filteredOn(span -> span.attributes().containsKey("clever.llm.sse.upstream.events"))
+                            .singleElement()
+                            .satisfies(span -> assertThat(span.attributes())
+                                    .containsEntry("clever.llm.sse.upstream.events", 4L)
+                                    .containsEntry("clever.llm.sse.downstream.writes", 4L));
+                    assertThat(spans.toString())
+                            .doesNotContain("stream safe", "output-", "marker", bearer, "test-provider-only-secret");
+                    assertThat(blocked.body()).doesNotContain("clever.llm.sse.");
 
                     outage.set("output-marker");
                     var failed = gateway.post(CHAT, bearer, stream);
@@ -500,7 +515,7 @@ class LlmChatPolicyHttpTest {
 
                 String failOpen =
                         configText.replace("\"timeout_ms\":1000", "\"timeout_ms\":1000,\"output_fail_open\":true");
-                try (var gateway = boundGateway(callers, adapter, failOpen, events)) {
+                try (var gateway = boundGateway(callers, adapter, failOpen, events, TelemetryTracer.disabled())) {
                     outage.set("answer");
                     assertThat(message(gateway.post(CHAT, bearer, prompt("PrIvAtE"))))
                             .isEqualTo("answer");
@@ -517,7 +532,7 @@ class LlmChatPolicyHttpTest {
 
                 String monitor = configText.replace(
                         "\"mode\":\"enforce\",\"direction\":\"both\"", "\"mode\":\"monitor\",\"direction\":\"both\"");
-                try (var gateway = boundGateway(callers, adapter, monitor, events)) {
+                try (var gateway = boundGateway(callers, adapter, monitor, events, TelemetryTracer.disabled())) {
                     outage.set("answer");
                     assertThat(message(gateway.post(CHAT, bearer, prompt("ambiguous example"))))
                             .isEqualTo("answer");
@@ -531,19 +546,15 @@ class LlmChatPolicyHttpTest {
     }
 
     private static NettyHttp1TestServer boundGateway(
-            LlmCallerAccess callers, OpenAiChatAdapter adapter, String config, List<LlmChatGuardrails.Event> events)
+            LlmCallerAccess callers,
+            OpenAiChatAdapter adapter,
+            String config,
+            List<LlmChatGuardrails.Event> events,
+            TelemetryTracer tracer)
             throws Exception {
         var router = new Router();
         var guardrails = new LlmChatGuardrails(null, events::add, LlmGuardrailBindings.parse(config));
-        new OpenAiApi(
-                        callers,
-                        adapter,
-                        65536,
-                        65536,
-                        null,
-                        icu.funkye.clever.observability.TelemetryTracer.disabled(),
-                        guardrails)
-                .register(router);
+        new OpenAiApi(callers, adapter, 65536, 65536, null, tracer, guardrails).register(router);
         return new NettyHttp1TestServer(router);
     }
 

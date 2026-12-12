@@ -69,18 +69,23 @@ public final class JdbcLoginProtectionStore implements LoginProtectionStore {
 
     @Override
     public boolean acceptSuccess(String userId, long nowEpochMillis) throws Exception {
+        return acceptSuccessDecision(userId, nowEpochMillis) == SuccessDecision.ACCEPTED;
+    }
+
+    @Override
+    public SuccessDecision acceptSuccessDecision(String userId, long nowEpochMillis) throws Exception {
         requireUserId(userId);
         try (Connection connection = dataSource.getConnection()) {
             connection.setAutoCommit(false);
             try {
                 if (!lockUser(connection, userId)) {
                     connection.rollback();
-                    return false;
+                    return SuccessDecision.REJECTED;
                 }
                 FailureState current = state(connection, userId);
                 if (current != null && current.lockedUntil > nowEpochMillis) {
                     connection.commit();
-                    return false;
+                    return SuccessDecision.LOCKED;
                 }
                 try (PreparedStatement delete =
                         connection.prepareStatement("DELETE FROM clever_login_failure WHERE user_id=?")) {
@@ -88,7 +93,7 @@ public final class JdbcLoginProtectionStore implements LoginProtectionStore {
                     delete.executeUpdate();
                 }
                 connection.commit();
-                return true;
+                return SuccessDecision.ACCEPTED;
             } catch (Exception e) {
                 icu.funkye.clever.logging.CaughtExceptionLogger.error(
                         "core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLoginProtectionStore.java:92", e);

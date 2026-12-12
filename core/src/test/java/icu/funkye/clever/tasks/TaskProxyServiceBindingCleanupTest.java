@@ -454,6 +454,75 @@ class TaskProxyServiceBindingCleanupTest {
     }
 
     @Test
+    void oldPublicTaskRechecksCallerGrantAndCurrentToolOwnership() throws Exception {
+        GatewayRecord gateway = publicGateway();
+        TaskBinding binding = new TaskBinding(
+                "task-policy-change",
+                TaskBinding.PROVIDER_MCP_GATEWAY,
+                gateway.id(),
+                "upstream-private-task",
+                "task-owner",
+                null,
+                "tools/call",
+                "tool",
+                "tool-1",
+                1L,
+                "tools.execute",
+                Visibility.PUBLIC,
+                null,
+                null,
+                null,
+                1L,
+                null,
+                1L,
+                null,
+                null,
+                null,
+                null,
+                null);
+        var params = JSON.createObjectNode().put("taskId", binding.id());
+        var formerPermission =
+                new Principal("task-owner", CredentialType.SESSION, Set.of("tools.execute"), Set.of(), false);
+        var noPermission = new Principal("task-owner", CredentialType.SESSION, Set.of("tools.read"), Set.of(), false);
+        var store = new RecordingTaskStore(binding);
+        var publicService = new TaskProxyService(
+                registry(gateway, taskTool(gateway.id(), true, Visibility.PUBLIC, null)), store, null);
+        assertThat(publicService.requireAuthorized(params, request(formerPermission), null))
+                .isEqualTo(binding);
+        assertThatThrownBy(() -> publicService.requireAuthorized(params, request(noPermission), null))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessage("Task not found");
+        for (ToolRecord current : List.of(
+                taskTool(gateway.id(), false, Visibility.PUBLIC, null),
+                taskTool(gateway.id(), true, Visibility.PRIVATE, "different-owner"))) {
+            var changedService = new TaskProxyService(registry(gateway, current), store, null);
+            assertThatThrownBy(() -> changedService.requireAuthorized(params, request(formerPermission), null))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessage("Task not found");
+        }
+        assertThat(store.deleteCalls).hasValue(0);
+    }
+
+    private static ToolRecord taskTool(String gatewayId, boolean enabled, Visibility visibility, String ownerId) {
+        return new ToolRecord(
+                "tool-1",
+                gatewayId,
+                "tool",
+                null,
+                JSON.createObjectNode().put("type", "object"),
+                null,
+                null,
+                null,
+                enabled,
+                visibility,
+                null,
+                ownerId,
+                1,
+                1,
+                1);
+    }
+
+    @Test
     void serverScopedTaskRechecksCurrentWorkloadServerAllowlist() throws Exception {
         GatewayRecord gateway = publicGateway();
         ToolRecord tool = new ToolRecord(
@@ -526,8 +595,39 @@ class TaskProxyServiceBindingCleanupTest {
                 null,
                 new WorkloadIdentity("workload-a", WorkloadKind.AGENT, "agent", Set.of()));
 
-        assertThatThrownBy(() -> service.requireAuthorized(
-                        JSON.createObjectNode().put("taskId", binding.id()), request(revoked), server.id()))
+        var allowed = new Principal(
+                "alice",
+                CredentialType.SESSION,
+                Set.of("*"),
+                Map.of(),
+                null,
+                true,
+                null,
+                new WorkloadIdentity("workload-a", WorkloadKind.AGENT, "agent", Set.of(server.id())));
+        var params = JSON.createObjectNode().put("taskId", binding.id());
+        assertThat(service.requireAuthorized(params, request(allowed), server.id()))
+                .isEqualTo(binding);
+        assertThatThrownBy(() -> service.requireAuthorized(params, request(revoked), server.id()))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessage("Task not found");
+        var disabled = new ServerRecord(
+                server.id(),
+                server.name(),
+                null,
+                null,
+                List.of(),
+                false,
+                Visibility.PUBLIC,
+                null,
+                null,
+                Set.of(tool.id()),
+                Set.of(),
+                Set.of(),
+                1L,
+                1L,
+                1L);
+        var disabledService = new TaskProxyService(registry(gateway, tool), store, null, serverStore(disabled));
+        assertThatThrownBy(() -> disabledService.requireAuthorized(params, request(allowed), server.id()))
                 .isInstanceOf(McpServiceException.class)
                 .hasMessage("Task not found");
         assertThat(store.deleteCalls).hasValue(0);

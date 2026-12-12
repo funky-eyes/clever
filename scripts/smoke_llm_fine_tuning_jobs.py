@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 from openai import APIStatusError, OpenAI
 
 from smoke_llm_batch_jobs import job_gateways
-from smoke_llm_files import Provider as FileProvider, denied
+from smoke_llm_files import Provider as FileProvider, await_list, denied
 from smoke_llm_openai_sdk import api, wait_caller_snapshots
 
 
@@ -115,7 +115,9 @@ def verify(jar, engine):
         files_only = client(second, issue("documents"))
         no_training = client(second, issue("documents", "other"))
         _, _, foreign_issue = tenant()
-        foreign = client(second, foreign_issue("documents", PUBLIC_MODEL))
+        foreign_token = foreign_issue("documents", PUBLIC_MODEL)
+        foreign = client(second, foreign_token)
+        foreign_reader = client(first, foreign_token)
 
         def await_jobs(client, *, present=(), absent=(), statuses=None, allow_policy_transition=False):
             baseline = len(upstream.calls)
@@ -142,18 +144,10 @@ def verify(jar, engine):
                 time.sleep(0.1)
             assert len(upstream.calls) == baseline
 
-        def await_files(client, *, present=()):
-            baseline = len(upstream.calls)
-            deadline = time.monotonic() + 15
-            while True:
-                visible = {item.id for item in client.files.list(limit=100)}
-                if set(present) <= visible:
-                    break
-                assert time.monotonic() < deadline, (present, visible)
-                time.sleep(0.1)
-            assert len(upstream.calls) == baseline
-
         payload = b'{"messages":[{"role":"user","content":"Hello"},{"role":"assistant","content":"Hi"}]}\n'
+
+        def await_files(client, *, present=(), absent=()):
+            await_list(client.files, present=present, absent=absent, providers=(upstream,))
 
         def upload(c, content=payload, purpose="fine-tune"):
             return c.files.create(file=("examples.jsonl", content, "application/jsonl"), purpose=purpose,
@@ -168,6 +162,10 @@ def verify(jar, engine):
         train, validate, hidden = upload(a), upload(b), upload(foreign)
         invalid = upload(a, b'{"messages":[{"role":"assistant","content":[{"image_url":"external"}]}]}\n')
         wrong_purpose = upload(a, purpose="batch")
+        # Confirm the binding on the consuming replica before testing access or validation.
+        await_files(a, present=(train.id, validate.id, invalid.id, wrong_purpose.id))
+        await_files(b, present=(train.id,))
+        await_files(foreign_reader, present=(hidden.id,))
         for action in (lambda: create(a, hidden.id), lambda: create(a, train.id, hidden.id),
                        lambda: create(no_files, train.id), lambda: create(no_training, train.id),
                        lambda: create(a, wrong_purpose.id)):
@@ -251,6 +249,8 @@ def verify(jar, engine):
         assert failed.status == "failed" and failed.error.param == "training_file" and "private" not in failed.to_json()
 
         live = create(b, train.id)
+        await_jobs(a, present=(live.id,))
+        await_jobs(b, present=(live.id,))
         before = len(upstream.calls)
         new_key = secrets.token_urlsafe(30)
         manage("PUT", provider_path, {"version": 0, "secret": new_key}, 200)
@@ -260,7 +260,10 @@ def verify(jar, engine):
         for operation in (b.fine_tuning.jobs.retrieve, b.fine_tuning.jobs.cancel, b.fine_tuning.jobs.list_events):
             denied(lambda: operation(live.id), 403, 404, 409)
         assert list(a.fine_tuning.jobs.list(limit=1)) == [] and len(upstream.calls) == before
-        fresh = create(b, upload(b).id)
+        # Even the uploading replica hides the file until persistence confirms its binding.
+        fresh_file = upload(b)
+        await_files(b, present=(fresh_file.id,))
+        fresh = create(b, fresh_file.id)
         await_jobs(a, present=(fresh.id,))
         assert a.fine_tuning.jobs.retrieve(fresh.id).status == "queued"
         topology = "one JVM" if engine == "h2" else "two JVM replicas"

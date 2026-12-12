@@ -6,12 +6,12 @@ This audit compares Clever main [2c4d64b](https://github.com/funky-eyes/clever/c
 
 | AISIX family | Clever contract | Remaining compatibility work |
 | --- | --- | --- |
-| Model discovery | `/v1/models` discovers granted and currently routable aliases. | Check how IP restriction interacts with discovery. Wildcard registrations stay out of model discovery. |
+| Model discovery | `/v1/models` discovers granted and currently routable aliases. | The [protocol matrix](llm-protocol-matrix.md) checks discovery and IP restrictions separately. Wildcard registrations stay out of model discovery. |
 | Chat Completions and legacy Completions | JSON and SSE, custom functions, structured responses, reasoning, images, compatible audio and token log probabilities, plus buffered or streamed text completion. Translated requests retain later instructions and group tool results across Anthropic, Bedrock and Vertex. Eligible official Claude and OpenAI endpoints retain native instruction roles. Custom Chat Completions endpoints receive labeled reminders. | Compare legacy Chat function fields, multi-choice output, media translation and remaining provider-specific instruction behavior. [AISIX #1488](https://github.com/api7/aisix/pull/1488) |
 | Anthropic Messages and count tokens | Native Anthropic, Vertex AI Claude and Bedrock Runtime Claude Messages and token counting, plus a Messages-to-Chat bridge with support for stable text system turns. Bedrock Runtime count requests can fall back to Mantle in supported regions. | Verify live providers and complete cloud media handling. |
 | Responses | Native stateless and stateful modes and a stateless Chat bridge via OpenAI-compatible, Anthropic, Azure OpenAI, Bedrock and Vertex. Explicit bridge aliases support Codex Lite. Automatic Responses aliases choose native or translated protocol per attempt, with per-target overrides. Compatible targets accept bounded inline images, WAV/MP3 and PDF. | The gateway resolves tenant-owned PDF handles and can fetch allowlisted public HTTPS images and PDFs. The Vertex Gemini bridge supports remote PDF, WAV and MP3. The Claude bridge supports inline and remote PDF. OpenAI official native targets accept validated Lite function and custom tools. Native tool search, signed media URLs and broader cloud media and replay remain. |
 | Gemini GenerateContent | Native Google AI Studio JSON/SSE preserves candidates, thought signatures and tool content. Vertex AI and OpenAI-compatible targets can serve translated calls. | Verify real Gemini SDK and Antigravity with authorized upstream credentials. |
-| Embeddings | OpenAI-compatible, Google AI Studio OpenAI-compatible text, Azure OpenAI, Foundry Cohere text, Bedrock (including Cohere Embed v4 text) and Vertex. | Validate the AISIX provider/model input and response matrix, including specialized adapters and multimodal input. |
+| Embeddings | OpenAI-compatible, Google AI Studio OpenAI-compatible text, Azure OpenAI, Foundry Cohere text, Bedrock (including Cohere Embed v4 text) and Vertex. | See the [provider matrix](llm-provider-matrix.md) for exercised model inputs, job ownership and media contracts. Multimodal embeddings remain unverified. |
 | Rerank | Generic compatible rerank, native Cohere v2, Azure Foundry Cohere, Bedrock Cohere Rerank 3.5, and native Jina with structured text documents. | Rerank input supports literal and Presidio inspection. Live providers, Foundry Entra deployment verification, and Jina multimodal input remain. [AISIX #1489](https://github.com/api7/aisix/pull/1489) |
 | Decisions and System One | Both caller formats and provider-format translation. | Verify the full AISIX provider matrix and provider-specific options with live contracts. |
 | Image generation and editing | Both routes support OpenAI-compatible and Azure deployment paths with bounded contracts. | Verify live Azure supported deployments, output formats and counts. |
@@ -40,6 +40,33 @@ See [AISIX traffic controls](https://docs.api7.ai/ai-gateway/traffic-controls/ov
 
 A completed row requires compatible HTTP behavior and management configuration for the listed providers and policies. Fixture tests prove dispatch, failure handling and accounting under the reproduced wire contract. Live provider behavior requires provider credentials and an approved test account. Enterprise/Cloud-only semantics in this audit are limited to their publicly documented contracts.
 
+## Headroom compression and CCR
+
+The comparison uses [AISIX OSS `11bf123`](https://github.com/api7/aisix/tree/11bf123f094da132ba17c600839583dfdffa925d) and [Clever `d852f38`](https://github.com/funky-eyes/clever/commit/d852f38f2e2f54649c97acf349c98a48ab5c9412). The [AISIX gateway implementation](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-gateway/src/headroom.rs) and [its wire fixtures](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/tests/e2e/src/cases/headroom-e2e.test.ts) establish the OSS reference. The Clever fixtures start the gateway with H2 and use real HTTP connections to synthetic Headroom and model endpoints.
+
+| Clever request and provider path | Compression and CCR | Evidence |
+| --- | --- | --- |
+| Chat on an OpenAI-compatible or Azure Chat wire | Eligible history compresses for JSON and SSE. Buffered turns can request CCR. | OpenAI-compatible JSON and SSE exercised over loopback. Azure with Headroom remains unverified. |
+| Native Anthropic Messages | Eligible history compresses with a Messages discriminator. Buffered turns without Anthropic beta options can request CCR. | Native JSON continuation and marker-free compression exercised over loopback. Messages SSE with Headroom remains unverified. |
+| Native stateless OpenAI-compatible Responses | Eligible text history compresses. Buffered CCR uses a Chat transcript with Headroom while the provider receives Responses items. | JSON continuation, native replay and marker-free compression exercised over loopback. Responses SSE with Headroom remains unverified. |
+| Translated Chat, Messages and stateless Responses | Eligible paths support marker-free compression. Clever's CCR gate requires the selected wire above. AISIX also exercises bridged Responses continuation. | Source comparison. The provider-specific translated combinations require separate runs. |
+| Streaming, forced tool selection and Responses with parallel application tools | Eligible requests compress without adding the internal retrieval tool. | Chat SSE and forced tool selection on all three buffered wires exercised over loopback. The Responses parallel-tool gate was checked in source. |
+| No eligible history, stored Responses, media-bearing Responses and Messages or Responses with active protocol guardrails | Clever skips Headroom for these requests. The OSS Responses transcript supports marker-free compression on some stateful history. | No eligible Chat history exercised over loopback. The other exclusions were checked in source. |
+
+Both gateways use `POST /v1/compress` and send active CCR replies to `POST /v1/compress/response`. The relay uses the same selected gateway-to-Headroom connection settings and requires session affinity. Clever's loopback tests cover a base URL path prefix, separate sidecar and provider credentials, guardrail denial before provider dispatch, malformed or unavailable compression, fail-open compression, and an initial provider 429 with zero relay calls or extra provider attempts. A relay failure still fails the request with HTTP 502 when initial compression is configured to fail open.
+
+Clever admits and records usage per provider attempt, counts the client request once, and returns the final provider round's usage. The fixtures check this with two provider rounds and a quota denial with zero additional dispatch. They also check the eight-continuation ceiling and invalid receipts. AISIX's linked fixtures report additive client-visible usage for some bridged Responses. Clever's deadline includes Headroom work. AISIX can separate the provider deadline from relay time.
+
+Run the focused verification with GraalVM JDK 25.
+
+```sh
+mvn -B -ntp -pl core -am \
+  -Dtest=LlmHeadroomHttpTest,LlmHeadroomContinuationHttpTest,MiniMaxResponsesContractTest \
+  -Dsurefire.failIfNoSpecifiedTests=false test
+```
+
+Live Headroom interoperability, replica affinity and live model/provider compatibility remain open under [#363](https://github.com/funky-eyes/clever/issues/363).
+
 ## Offline provider conformance
 
 The acceptance fixtures use synthetic credentials and loopback endpoints. The tests cover the documented request and response shapes for the supported adapters. They can run without vendor or Headroom accounts.
@@ -58,3 +85,25 @@ mvn -B -ntp -pl core -am \
   -Dtest=LlmHeadroomHttpTest,LlmHeadroomContinuationHttpTest,OpenAiVideoHttpTest,OpenAiVideoJobsTest,RunwayVideoWireTest,OpenAiRerankContractTest,AzureOpenAiTest,BedrockLlmTest \
   -Dsurefire.failIfNoSpecifiedTests=false test
 ```
+
+## Realtime and Fun-ASR WebSocket contracts
+
+The comparison uses [AISIX OSS `11bf123`](https://github.com/api7/aisix/tree/11bf123f094da132ba17c600839583dfdffa925d) and [Clever `d852f38`](https://github.com/funky-eyes/clever/commit/d852f38f2e2f54649c97acf349c98a48ab5c9412). See the pinned AISIX [Realtime relay](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-proxy/src/realtime.rs), [close tests](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/tests/e2e/src/cases/realtime-close-e2e.test.ts) and [Fun-ASR task relay](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-proxy/src/realtime/fun_asr.rs).
+
+| Surface | Clever contract and loopback evidence |
+| --- | --- |
+| OpenAI-compatible Realtime | `/v1/realtime?model=<alias>` selects a granted alias and connects with the provider Bearer credential. The fixtures check the upstream model query, JSON session and audio events, the explicit beta opt-in, and exclusion of caller credential headers from the upstream handshake. Session model changes are constrained to the configured route. |
+| Azure Realtime | `/openai/v1/realtime?model=<deployment>` for GA and `/openai/realtime?api-version=<version>&deployment=<deployment>` for dated deployments. The fixtures exercise both paths with an API key and an Entra token exchange with an authorization recheck. The pinned AISIX source also has both paths and credential types. |
+| Browser and server admission | The real HTTP/1.1 ingress fixtures test TLS and plain connections, Bearer and browser subprotocol authentication, and echo of the `realtime` subprotocol. Application fixtures independently verify 401, 403 and 429 admission and revocation, including upstream connection release. |
+| Realtime close and usage | Both relays expose upstream application close codes `3000`–`4999`. Clever uses a fixed reason and records application closes as upstream errors. Its fixtures verify normal close, codes at both ends of the application range, usage already received before close, idle and absolute expiry, and distinct token reports from `response.done` and completed transcription. AISIX also forwards upstream close reasons and emits a separate error event for some closures. |
+| DashScope Fun-ASR | `/api-ws/v1/inference` runs serial speech tasks over one client connection. Each task gets a new upstream WebSocket authorized for its alias. Loopback tests cover task and binary audio relay, revocation between tasks, failed upstream close, and duration-only accounting. Clever retains the highest cumulative duration received for a task, including partial reports. The pinned AISIX relay uses the most recent cumulative report. |
+
+Run the focused fixtures with GraalVM JDK 25.
+
+```sh
+mvn -B -ntp -pl core -am \
+  -Dtest=LlmRealtimeContractTest,LlmRealtimeSocketTest,LlmRealtimeWireTest,Http1WebSocketUpgradeTest,LlmDataPlaneJdbcIsolationTest \
+  -Dsurefire.failIfNoSpecifiedTests=false test
+```
+
+The fixtures use synthetic credentials and local upstreams. Live OpenAI-compatible and Azure deployments, Entra service interoperability, DashScope duration reporting, and differences in gateway traffic policy remain open under [#362](https://github.com/funky-eyes/clever/issues/362).

@@ -55,6 +55,7 @@ class LlmHeadroomContinuationHttpTest {
     private static final String HASH = "d124ed96c0a9";
     private static final String TURN = "9f5db45e547b4f93a159320d6d30fd6c";
     private static final String EXCERPT = "only the retrieved context";
+    private static final String APPLICATION_TOOL = "existing_tool";
     private static final String HISTORY = "A long original input to be compressed. ".repeat(25);
     private static final String SIDECAR = "headroom-fixture-credential";
     private static final String PROVIDER = "provider-fixture-credential";
@@ -126,12 +127,12 @@ class LlmHeadroomContinuationHttpTest {
                             .stringValue(null))
                     .isEqualTo("latest question");
             assertThat(mock.sent.getLast().toString())
-                    .contains(EXCERPT, "existing_tool")
+                    .contains(EXCERPT, APPLICATION_TOOL)
                     .doesNotContain("altered");
             if (surface == Surface.RESPONSES) {
                 var tools = JSON.readTree(answer.body()).path("tools");
                 assertThat(tools.size()).isOne();
-                assertThat(tools.path(0).path("name").stringValue(null)).isEqualTo("existing_tool");
+                assertThat(tools.path(0).path("name").stringValue(null)).isEqualTo(APPLICATION_TOOL);
             }
             assertThat(mock.providerCredentials).containsExactly(PROVIDER, PROVIDER);
             assertThat(mock.sidecarCredentials).containsOnly("Bearer " + SIDECAR);
@@ -164,6 +165,59 @@ class LlmHeadroomContinuationHttpTest {
                             .aggregate(gateway.team, null, gateway.model.id())
                             .attempts())
                     .isOne();
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Surface.class)
+    @Timeout(20)
+    void forcedToolSelectionKeepsCompressionMarkerFree(Surface surface) throws Exception {
+        try (var mock = new Mock(surface, Outcome.APPLICATION_TOOL);
+                var gateway = new Gateway(mock, true, false)) {
+            var request = (ObjectNode) JSON.readTree(surface.request());
+            if (surface == Surface.MESSAGES) request.putObject("tool_choice").put("type", "any");
+            else request.put("tool_choice", "required");
+
+            var answer = gateway.server.post(surface.path, gateway.bearer, request.toString());
+            assertThat(answer.statusCode()).as(answer.body()).isEqualTo(200);
+            assertThat(answer.body()).contains(APPLICATION_TOOL).doesNotContain(RETRIEVE);
+            assertThat(mock.compression).singleElement().satisfies(compression -> assertThat(
+                            compression.at("/gateway/can_redrive").booleanValue())
+                    .isFalse());
+            assertThat(mock.relays).isEmpty();
+            assertThat(mock.sent).singleElement().satisfies(forwarded -> {
+                assertThat(forwarded.path("tool_choice")).isEqualTo(request.path("tool_choice"));
+                assertThat(forwarded
+                                .path(surface.history)
+                                .path(0)
+                                .path("content")
+                                .stringValue(null))
+                        .isEqualTo("brief");
+                assertThat(forwarded.path("tools").toString()).doesNotContain(RETRIEVE);
+            });
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Surface.class)
+    @Timeout(20)
+    void providerRateLimitBeforeRedriveDoesNotRelayOrMakeAnotherAttempt(Surface surface) throws Exception {
+        try (var mock = new Mock(surface, Outcome.INITIAL_THROTTLE);
+                var gateway = new Gateway(mock, true, false)) {
+            var answer = gateway.server.post(surface.path, gateway.bearer, surface.request());
+            assertThat(answer.statusCode()).as(answer.body()).isEqualTo(429);
+            assertThat(answer.body()).doesNotContain(PRIVATE_THROTTLE_DETAIL, RETRIEVE, HASH);
+            assertThat(mock.compression).hasSize(1);
+            assertThat(mock.relays).isEmpty();
+            assertThat(mock.sent).singleElement().satisfies(forwarded -> assertThat(
+                            forwarded.path("tools").toString())
+                    .contains(RETRIEVE));
+
+            String requestId =
+                    answer.headers().firstValue("x-clever-request-id").orElseThrow();
+            assertThat(gateway.usage.diagnostics(gateway.team, requestId))
+                    .extracting(LlmUsageStore.Attempt::ordinal)
+                    .containsExactly(1);
         }
     }
 
@@ -292,6 +346,8 @@ class LlmHeadroomContinuationHttpTest {
     private enum Outcome {
         REDRIVE,
         ACCOUNT_THROTTLED,
+        INITIAL_THROTTLE,
+        APPLICATION_TOOL,
         NO_MARKERS,
         COMPRESSION_SKIPPED,
         WRONG_TURN,
@@ -329,7 +385,7 @@ class LlmHeadroomContinuationHttpTest {
             rows.addObject().put("role", "user").put("content", "latest question");
             if (this == MESSAGES) body.put("max_tokens", 50).put("system", "protected instruction");
             if (this == RESPONSES) body.put("parallel_tool_calls", false);
-            body.putArray("tools").add(tool("existing_tool", this));
+            body.putArray("tools").add(tool(APPLICATION_TOOL, this));
             return body.toString();
         }
     }
@@ -561,7 +617,7 @@ class LlmHeadroomContinuationHttpTest {
                     var assistant = messages.addObject().put("role", "assistant");
                     var result = messages.addObject();
                     if (surface == Surface.MESSAGES) {
-                        assistant.putArray("content").add(call(surface, round));
+                        assistant.putArray("content").add(call(surface, round, true));
                         result.put("role", "user")
                                 .putArray("content")
                                 .addObject()
@@ -569,7 +625,7 @@ class LlmHeadroomContinuationHttpTest {
                                 .put("tool_use_id", "r" + round)
                                 .put("content", EXCERPT);
                     } else {
-                        assistant.putNull("content").putArray("tool_calls").add(call(Surface.CHAT, round));
+                        assistant.putNull("content").putArray("tool_calls").add(call(Surface.CHAT, round, true));
                         result.put("role", "tool")
                                 .put("tool_call_id", "r" + round)
                                 .put("content", EXCERPT);
@@ -614,7 +670,8 @@ class LlmHeadroomContinuationHttpTest {
                     return;
                 }
                 int round = sent.size() - 1;
-                if (outcome == Outcome.ACCOUNT_THROTTLED && round == 1) {
+                if (outcome == Outcome.INITIAL_THROTTLE && round == 0
+                        || outcome == Outcome.ACCOUNT_THROTTLED && round == 1) {
                     exchange.getResponseHeaders().set("Retry-After", "45");
                     var error = JSON.createObjectNode();
                     var detail = error.putObject("error").put("message", PRIVATE_THROTTLE_DETAIL);
@@ -627,6 +684,7 @@ class LlmHeadroomContinuationHttpTest {
                 }
                 boolean withRetrieval = request.path("tools").toString().contains(RETRIEVE)
                         && (round == 0 || outcome == Outcome.ROUND_LIMIT);
+                boolean withToolCall = withRetrieval || outcome == Outcome.APPLICATION_TOOL;
                 var response = JSON.createObjectNode().put("id", "out-" + round).put("model", "actual-model");
                 switch (surface) {
                     case CHAT -> {
@@ -634,25 +692,25 @@ class LlmHeadroomContinuationHttpTest {
                         var choice = response.putArray("choices")
                                 .addObject()
                                 .put("index", 0)
-                                .put("finish_reason", withRetrieval ? "tool_calls" : "stop");
+                                .put("finish_reason", withToolCall ? "tool_calls" : "stop");
                         var message = choice.putObject("message").put("role", "assistant");
-                        if (withRetrieval)
-                            message.putNull("content").putArray("tool_calls").add(call(surface, round));
+                        if (withToolCall)
+                            message.putNull("content").putArray("tool_calls").add(call(surface, round, withRetrieval));
                         else message.put("content", "final answer");
                     }
                     case MESSAGES -> {
                         response.put("type", "message")
                                 .put("role", "assistant")
                                 .putNull("stop_sequence")
-                                .put("stop_reason", withRetrieval ? "tool_use" : "end_turn");
+                                .put("stop_reason", withToolCall ? "tool_use" : "end_turn");
                         var content = response.putArray("content");
-                        if (withRetrieval) content.add(call(surface, round));
+                        if (withToolCall) content.add(call(surface, round, withRetrieval));
                         else content.addObject().put("type", "text").put("text", "final answer");
                     }
                     case RESPONSES -> {
                         response.put("object", "response").put("created_at", 1).put("status", "completed");
                         var output = response.putArray("output");
-                        if (withRetrieval) output.add(call(surface, round));
+                        if (withToolCall) output.add(call(surface, round, withRetrieval));
                         else
                             output.addObject()
                                     .put("id", "msg-final")
@@ -681,19 +739,21 @@ class LlmHeadroomContinuationHttpTest {
         }
     }
 
-    private static ObjectNode call(Surface surface, int round) {
-        var args = JSON.createObjectNode().put("hash", HASH);
+    private static ObjectNode call(Surface surface, int round, boolean retrieval) {
+        String name = retrieval ? RETRIEVE : APPLICATION_TOOL;
+        var args = JSON.createObjectNode();
+        if (retrieval) args.put("hash", HASH);
         return switch (surface) {
             case CHAT -> {
                 var call = JSON.createObjectNode().put("id", "r" + round).put("type", "function");
-                call.putObject("function").put("name", RETRIEVE).put("arguments", args.toString());
+                call.putObject("function").put("name", name).put("arguments", args.toString());
                 yield call;
             }
             case MESSAGES ->
                 JSON.createObjectNode()
                         .put("id", "r" + round)
                         .put("type", "tool_use")
-                        .put("name", RETRIEVE)
+                        .put("name", name)
                         .set("input", args);
             case RESPONSES ->
                 JSON.createObjectNode()
@@ -701,7 +761,7 @@ class LlmHeadroomContinuationHttpTest {
                         .put("type", "function_call")
                         .put("status", "completed")
                         .put("call_id", "r" + round)
-                        .put("name", RETRIEVE)
+                        .put("name", name)
                         .put("arguments", args.toString());
         };
     }

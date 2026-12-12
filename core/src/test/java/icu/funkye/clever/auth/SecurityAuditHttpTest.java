@@ -17,6 +17,8 @@ import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.server.NettyHttp1TestServer;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
@@ -26,6 +28,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -122,6 +125,131 @@ class SecurityAuditHttpTest {
                 assertThat(event.success()).isFalse();
                 assertThat(event.toString()).doesNotContain("unknown-sensitive-login", "sensitive-password");
             });
+        }
+    }
+
+    @Test
+    void lockedAndUnknownLoginsLookTheSameWhileAuditRecordsOneOutcomeEach() throws Exception {
+        var db = dataSource();
+        try (var connection = db.getConnection()) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var identities = new JdbcIdentityStore(db);
+            identities.ensureBuiltInRoles();
+            var user = identities.createUser(
+                    "locked-private-user",
+                    null,
+                    null,
+                    PasswordHasher.hash("locked-private-password".toCharArray()),
+                    false,
+                    List.of());
+            new JdbcLoginProtectionStore(db).recordFailure(user.id(), System.currentTimeMillis(), 1, 60_000);
+            var store = new JdbcAuditTrailStore(db);
+            try (var queue = new DataPlaneAuditService(
+                            new AuditTrailService(store, identities), new DataPlaneAuditSettings(false));
+                    var http = gateway(db, identities, jwt(), new SecurityAuditService(queue, true, false))) {
+                var known = http.post(
+                        "/auth/login",
+                        null,
+                        "{\"username\":\"locked-private-user\",\"password\":\"locked-private-password\"}");
+                var unknown = http.post(
+                        "/auth/login",
+                        null,
+                        "{\"username\":\"unknown-private-user\",\"password\":\"locked-private-password\"}");
+                assertThat(known.statusCode()).isEqualTo(401);
+                assertThat(unknown.statusCode()).isEqualTo(401);
+                assertThat(known.body()).isEqualTo(unknown.body());
+                assertThat(known.headers().firstValue("cache-control")).contains("no-store");
+            }
+            var events = store.search(new AuditQuery(null, null, "security_event", null, null, null, null, 10, 0));
+            assertThat(events).hasSize(2);
+            assertThat(events)
+                    .filteredOn(event -> event.contextJson().contains("login_locked"))
+                    .singleElement()
+                    .satisfies(event -> assertThat(event.contextJson()).contains("rate_limit", "401"));
+            assertThat(events)
+                    .filteredOn(event -> event.contextJson().contains("credential_rejected"))
+                    .hasSize(1);
+            assertThat(events.toString())
+                    .doesNotContain(
+                            user.id(), "locked-private-user", "locked-private-password", "unknown-private-user");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void auditDistinguishesLockAtSessionFenceFromDeletedUser(boolean lockUser) throws Exception {
+        var db = dataSource();
+        try (var connection = db.getConnection()) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var identities = new JdbcIdentityStore(db);
+            identities.ensureBuiltInRoles();
+            var user = identities.createUser(
+                    "fence-private-user",
+                    null,
+                    null,
+                    PasswordHasher.hash("fence-private-password".toCharArray()),
+                    false,
+                    List.of());
+            var store = new JdbcAuditTrailStore(db);
+            var clockReads = new AtomicInteger();
+            long now = 1_800_000_000_000L;
+            try (var queue = new DataPlaneAuditService(
+                    new AuditTrailService(store, identities), new DataPlaneAuditSettings(false))) {
+                var router = new Router();
+                new AuthApi(
+                                identities,
+                                jwt(),
+                                3600,
+                                new JdbcLoginProtectionStore(db),
+                                new LoginProtectionSettings(1, Duration.ofSeconds(60), Duration.ZERO),
+                                new SessionTokenService(new JdbcSessionTokenStore(db)),
+                                () -> {
+                                    if (clockReads.incrementAndGet() == 2) {
+                                        try {
+                                            if (lockUser) {
+                                                new JdbcLoginProtectionStore(db)
+                                                        .recordFailure(user.id(), now, 1, 60_000);
+                                            } else {
+                                                try (var competing = db.getConnection();
+                                                        var delete = competing.prepareStatement(
+                                                                "DELETE FROM clever_user WHERE id=?")) {
+                                                    delete.setString(1, user.id());
+                                                    assertThat(delete.executeUpdate())
+                                                            .isEqualTo(1);
+                                                }
+                                            }
+                                        } catch (Exception e) {
+                                            throw new AssertionError("Failed to simulate the concurrent change", e);
+                                        }
+                                    }
+                                    return now;
+                                },
+                                System::nanoTime,
+                                ignored -> {})
+                        .register(router, new SecurityAuditService(queue, true, true));
+                try (var http = new NettyHttp1TestServer(router)) {
+                    var response = http.post(
+                            "/auth/login",
+                            null,
+                            "{\"username\":\"fence-private-user\",\"password\":\"fence-private-password\"}");
+                    assertThat(response.statusCode()).isEqualTo(401);
+                    assertThat(response.body()).isEqualTo("{\"detail\":\"Invalid credentials\"}");
+                    assertThat(response.headers().firstValue("cache-control")).contains("no-store");
+                }
+            }
+            assertThat(clockReads.get()).isEqualTo(2);
+            assertThat(store.search(new AuditQuery(null, null, "security_event", null, null, null, null, 10, 0)))
+                    .singleElement()
+                    .satisfies(event -> {
+                        var details = JSON.readTree(event.contextJson());
+                        assertThat(details.path("reason").asText())
+                                .isEqualTo(lockUser ? "login_locked" : "credential_rejected");
+                        assertThat(details.path("category").asText())
+                                .isEqualTo(lockUser ? "rate_limit" : "authentication");
+                        assertThat(details.path("http_status").asInt()).isEqualTo(401);
+                        assertThat(event.toString())
+                                .doesNotContain(user.id(), "fence-private-user", "fence-private-password");
+                    });
         }
     }
 

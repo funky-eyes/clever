@@ -1,0 +1,92 @@
+name: Docker Quickstart
+
+on:
+  pull_request:
+    paths:
+      - 'examples/docker-quickstart/**'
+      - '.github/workflows/docker-quickstart.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'examples/docker-quickstart/**'
+      - '.github/workflows/docker-quickstart.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Linux host Docker smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      DOCKER_CONTEXT: default
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 (Node 24)
+        with:
+          persist-credentials: false
+      - name: Test the host smoke client
+        run: python3 -m unittest discover -s examples/docker-quickstart -p 'test_smoke.py'
+      - name: Run the published distribution and verify from the host
+        shell: bash
+        run: |
+          set -euo pipefail
+          container=clever-local-demo
+          log=$(mktemp)
+          if docker inspect "$container" >/dev/null 2>&1; then
+            echo "Refusing to use an existing container with the quickstart name."
+            exit 1
+          fi
+          ./examples/docker-quickstart/run.sh >"$log" 2>&1 &
+          runner_pid=$!
+          cleanup() {
+            result=$?
+            trap - EXIT
+            if ((result != 0)); then
+              echo "Quickstart failed. Docker state (no credentials or raw logs):"
+              docker inspect --format='{{.State.Status}}; {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$container" 2>/dev/null || true
+              # The companion launcher captures raw Docker/build/process output.
+              # Only emit literal, reviewed messages, never arbitrary log contents.
+              grep -Fx -f /dev/stdin "$log" <<'MESSAGES' || true
+          Docker Engine 28 or newer is required for loopback port isolation.
+          A local Unix-socket Docker context is required.
+          Release checksum mismatch.
+          Clever local demo ready: http://127.0.0.1:6011/console/
+          MESSAGES
+            fi
+            docker stop "$container" >/dev/null 2>&1 || true
+            kill "$runner_pid" 2>/dev/null || true
+            wait "$runner_pid" 2>/dev/null || true
+            rm -f "$log"
+            exit "$result"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+
+          deadline=$((SECONDS + 540))
+          while [[ $(docker inspect --format='{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$container" 2>/dev/null || true) != healthy ]]; do
+            if ! kill -0 "$runner_pid" 2>/dev/null; then
+              echo "The Docker quickstart exited before reporting healthy."
+              exit 1
+            fi
+            if ((SECONDS >= deadline)); then
+              echo "The Docker quickstart did not report healthy within nine minutes."
+              exit 1
+            fi
+            sleep 2
+          done
+
+          if [[ $(docker port "$container" 6011/tcp) != '127.0.0.1:6011' ]]; then
+            echo "The quickstart did not publish exactly 127.0.0.1:6011."
+            exit 1
+          fi
+          python3 examples/docker-quickstart/smoke.py
+          docker stop "$container" >/dev/null
+          wait "$runner_pid"
+          if docker inspect "$container" >/dev/null 2>&1; then
+            echo "The quickstart did not remove its disposable container."
+            exit 1
+          fi

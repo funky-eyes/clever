@@ -62,6 +62,40 @@ class FilesListWaitTest(unittest.TestCase):
         self.assertEqual(resource.list.call_count, 3)
         self.assertTrue(all(call.kwargs == {"limit": 100} for call in resource.list.call_args_list))
 
+    def test_delayed_binding_waits_only_for_the_expected_file(self):
+        resource = Mock()
+        resource.list.side_effect = [[], [types.SimpleNamespace(id="other")], [types.SimpleNamespace(id="training")]]
+        provider = types.SimpleNamespace(calls=["upload"])
+        with patch.object(smoke, "time", Clock()):
+            smoke.await_list(resource, present=("training",), providers=(provider,))
+        self.assertEqual(resource.list.call_count, 3)
+        self.assertEqual(provider.calls, ["upload"])
+        resource.create.assert_not_called()
+
+    def test_upstream_dispatch_stops_polling_even_on_policy_change(self):
+        for outcome in ([], conflict(), [types.SimpleNamespace(id="training")]):
+            with self.subTest(outcome=outcome):
+                providers = (types.SimpleNamespace(calls=[]), types.SimpleNamespace(calls=[]))
+
+                def dispatched(**kwargs):
+                    providers[1].calls.append("unexpected")
+                    if isinstance(outcome, Exception):
+                        raise outcome
+                    return outcome
+
+                resource = types.SimpleNamespace(list=Mock(side_effect=dispatched))
+                with patch.object(smoke, "time", Clock()), self.assertRaisesRegex(AssertionError, "dispatched"):
+                    smoke.await_list(resource, present=("training",), providers=providers)
+                resource.list.assert_called_once()
+
+    def test_missing_binding_times_out_without_uploading_again(self):
+        resource = Mock()
+        resource.list.return_value = []
+        with patch.object(smoke, "time", Clock()), self.assertRaises(TimeoutError):
+            smoke.await_list(resource, present=("training",))
+        self.assertLessEqual(resource.list.call_count, 151)
+        resource.create.assert_not_called()
+
     def test_other_errors_fail_without_retry(self):
         for error in (conflict({}), conflict(retryable=True)):
             with self.subTest(error=error):

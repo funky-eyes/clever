@@ -951,6 +951,8 @@ Each row shows the public alias, configured model sent to the selected provider,
 
 When OTLP/HTTP tracing is enabled, admitted attempts export GenAI client spans under the HTTP request span, subject to existing sampling and exporter limits. The span includes `gen_ai.operation.name`, `gen_ai.provider.name` (provider protocol), `gen_ai.request.model`, `gen_ai.request.stream`, provider-reported input/output token counts when present, and `clever.llm.*` attributes for the request ID, ordinal, alias, fallback, outcome and first-content timing. An available local estimate is marked without sending estimated counts as provider usage. Model identifiers in spans are limited to simple configured labels. Diagnostics and GenAI spans carry no prompt, response or tool content, credentials, provider endpoint or query. Export failure is independent of the inference response and the JDBC attempt record. Configure trace retention at the collector. [OpenTelemetry GenAI span conventions](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/gen-ai-spans.md)
 
+For SSE attempts, [read the stream counters](llm-sse-diagnostics.md) to compare provider events with gateway writes and interpret disconnects or guardrail blocks.
+
 ## Caller, model and provider quotas
 
 Use `GET` or `PUT` on `/llm/quotas/{callers|models|targets}/{id}` for platform resources, or `/teams/{team}/llm/quotas/{callers|models|targets}/{id}` for team resources. Platform access requires global `llm.manage`. Team reads require `llm.read`, and team writes require `llm.manage` in that team. A caller token must belong to that platform or team scope. Read the current version first. An unconfigured target returns version zero. PUT replaces all four limits and increments the version. Omitted or null limits are unlimited. A stale version returns HTTP 409.
@@ -1324,6 +1326,8 @@ For Azure GA, configure the Azure resource URL with `?api-version=v1`. The upstr
 Browser clients can offer the WebSocket subprotocols `realtime` and `openai-insecure-api-key.<caller-token>`. Clever authenticates the caller token through the existing model grant, and returns only `realtime` as the negotiated subprotocol. Send one credential source. An explicit Realtime beta opt-in is forwarded to compatible OpenAI upstreams.
 
 The gateway opens one upstream session for the alias’s provider and model. Text and audio use Realtime JSON events. Audio chunks carry Base64 in the protocol event. Session updates cannot switch models. The bridge allows up to 32 concurrent or pending sessions per JVM. It limits messages to 1 MiB, idle sessions to 5 minutes, and total session length to 60 minutes. It closes the peer on disconnect, revocation or provider change. Established sessions use one upstream connection for their lifetime.
+
+When the Realtime provider closes with application code `3000`–`4999`, Clever sends the same code to the client with the fixed reason `Realtime upstream closed`. The session settles as an upstream error, including any usage already reported by the provider.
 
 Session admission uses the caller, alias and provider quotas. The gateway aggregates provider-reported tokens from distinct completed responses and completed transcription items, and settles one usage record when the session closes. Duration-only transcription reports do not count as tokens. Sessions with a missing usage report on any terminal response are marked as having unavailable usage. [OpenAI Realtime WebSocket guide](https://developers.openai.com/api/docs/guides/realtime-websocket)
 

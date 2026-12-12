@@ -48,6 +48,8 @@ The following describes the development branch, not a guarantee that every featu
 
 ## Quick start
 
+> **Docker local demo:** [Build and run the disposable demo](examples/docker-quickstart/README.md) to try login and an MCP call through the published host port. The first run downloads the JVM release and builds an image locally.
+
 Use a compatible POSIX host and a Java 25 runtime. The 0.3.42 JVM release was built and tested on the GraalVM JDK 25.4 release line. The local example below uses OpenSSL to create private bootstrap credentials.
 
 ### 1. Download, verify, and extract the JVM installer
