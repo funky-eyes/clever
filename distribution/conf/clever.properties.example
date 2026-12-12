@@ -537,6 +537,29 @@ clever.snapshot.outage.max.age.ms=3600000
 # clever.llm.s3.secret.access.key=
 # For temporary credentials. Environment: CLEVER_LLM_S3_SESSION_TOKEN.
 # clever.llm.s3.session.token=
+# Optional S3-compatible export to an HTTPS origin, using path-style requests.
+# Environment: CLEVER_LLM_S3_COMPAT_ENDPOINT.
+# clever.llm.s3.compat.endpoint=https://objects.example.com
+# Environment: CLEVER_LLM_S3_COMPAT_REGION.
+# clever.llm.s3.compat.region=us-east-1
+# Environment: CLEVER_LLM_S3_COMPAT_BUCKET.
+# clever.llm.s3.compat.bucket=
+# Use credentials dedicated to this endpoint. Environment: CLEVER_LLM_S3_COMPAT_ACCESS_KEY_ID.
+# clever.llm.s3.compat.access.key.id=
+# Environment: CLEVER_LLM_S3_COMPAT_SECRET_ACCESS_KEY.
+# clever.llm.s3.compat.secret.access.key=
+# Optional temporary credential token. Environment: CLEVER_LLM_S3_COMPAT_SESSION_TOKEN.
+# clever.llm.s3.compat.session.token=
+# Optional Google Cloud Storage export. Environment: CLEVER_LLM_GCS_BUCKET.
+# clever.llm.gcs.bucket=
+# Supply service-account JSON via CLEVER_LLM_GCS_SERVICE_ACCOUNT_JSON to preserve PEM escapes.
+# clever.llm.gcs.service.account.json=
+# Optional Azure Blob export. Environment: CLEVER_LLM_AZURE_BLOB_ACCOUNT.
+# clever.llm.azure.blob.account=
+# Environment: CLEVER_LLM_AZURE_BLOB_CONTAINER.
+# clever.llm.azure.blob.container=
+# Base64 storage account key. Environment: CLEVER_LLM_AZURE_BLOB_ACCOUNT_KEY.
+# clever.llm.azure.blob.account.key=
 # Legacy env-only MCP h2c switch: CLEVER_MCP_TOOL_CALL_TRANSPORT=apache-h2c. Prefer the hostname list below.
 # Direct cleartext HTTP/2 prior-knowledge MCP and Local Tool hostnames, comma separated. Environment: CLEVER_UPSTREAM_H2C_HOSTS.
 # clever.upstream.h2c.hosts=

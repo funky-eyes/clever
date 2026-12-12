@@ -168,16 +168,7 @@ final class VertexOAuth {
             var credential = parse(raw);
             validateDestination(base, credential.uri());
             recheck.run();
-            String jwt = assertion(credential);
-            String form = "grant_type=" + URLEncoder.encode(GRANT, StandardCharsets.UTF_8) + "&assertion="
-                    + URLEncoder.encode(jwt, StandardCharsets.UTF_8);
-            var request = new ApacheLlmTransport.Request(
-                    credential.uri(),
-                    Map.of("Accept", "application/json"),
-                    form.getBytes(StandardCharsets.US_ASCII),
-                    ContentType.APPLICATION_FORM_URLENCODED);
-            var response = http.send(request, remaining(deadline, abort), MAX_TOKEN_RESPONSE, abort);
-            token = token(response);
+            token = exchange(http, credential, SCOPE, deadline, abort);
             recheck.run();
             String access = active(token, deadline, abort);
             remember(key, token);
@@ -185,6 +176,46 @@ final class VertexOAuth {
         } finally {
             exchanging.release();
         }
+    }
+
+    /** Each storage worker owns one fixed credential and never uses the inference cache. */
+    static final class StorageAccess {
+        private final Credential credential;
+        private Token current;
+
+        StorageAccess(String raw, URI base) {
+            try {
+                credential = parse(raw);
+                validateDestination(base, credential.uri());
+            } catch (IllegalArgumentException ignored) {
+                throw new IllegalArgumentException("Invalid GCS service-account credential");
+            }
+        }
+
+        String authorize(ApacheLlmTransport http, long deadline) throws IOException, InterruptedException {
+            if (current == null || current.refreshAt() - System.nanoTime() <= 0)
+                current = exchange(
+                        http,
+                        credential,
+                        "https://www.googleapis.com/auth/devstorage.read_write",
+                        deadline,
+                        RequestAbortSignal.NONE);
+            return active(current, deadline, RequestAbortSignal.NONE);
+        }
+    }
+
+    private static Token exchange(
+            ApacheLlmTransport http, Credential credential, String scope, long deadline, RequestAbortSignal abort)
+            throws IOException, InterruptedException {
+        String jwt = assertion(credential, scope);
+        String form = "grant_type=" + URLEncoder.encode(GRANT, StandardCharsets.UTF_8) + "&assertion="
+                + URLEncoder.encode(jwt, StandardCharsets.UTF_8);
+        var request = new ApacheLlmTransport.Request(
+                credential.uri(),
+                Map.of("Accept", "application/json"),
+                form.getBytes(StandardCharsets.US_ASCII),
+                ContentType.APPLICATION_FORM_URLENCODED);
+        return token(http.send(request, remaining(deadline, abort), MAX_TOKEN_RESPONSE, abort));
     }
 
     private static String active(Token token, long deadline, RequestAbortSignal abort) throws IOException {
@@ -228,13 +259,13 @@ final class VertexOAuth {
                 now + TimeUnit.SECONDS.toNanos(seconds - REFRESH_MARGIN_SECONDS));
     }
 
-    private static String assertion(Credential credential) {
+    private static String assertion(Credential credential, String scope) {
         long issued = Instant.now().getEpochSecond();
         var header = JSON.createObjectNode().put("alg", "RS256").put("typ", "JWT");
         if (credential.keyId() != null) header.put("kid", credential.keyId());
         var claims = JSON.createObjectNode()
                 .put("iss", credential.email())
-                .put("scope", SCOPE)
+                .put("scope", scope)
                 .put("aud", credential.uri().toString())
                 .put("iat", issued)
                 .put("exp", issued + MAX_TOKEN_SECONDS);

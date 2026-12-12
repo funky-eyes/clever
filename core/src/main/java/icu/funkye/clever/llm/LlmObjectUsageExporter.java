@@ -1,0 +1,212 @@
+package icu.funkye.clever.llm;
+
+import icu.funkye.clever.config.RuntimeSettings;
+import icu.funkye.clever.llm.LlmUsageExportWorker.TimedWire;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
+import icu.funkye.clever.upstream.ApacheLlmTransport;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.Base64;
+import java.util.Locale;
+import java.util.Map;
+
+import static icu.funkye.clever.llm.LlmS3UsageExporter.NDJSON;
+import static icu.funkye.clever.llm.LlmS3UsageExporter.encode;
+import static icu.funkye.clever.llm.LlmS3UsageExporter.objectPath;
+
+/** Independent object sinks share Amazon S3's allowlisted projection and immutable batch keys. */
+public final class LlmObjectUsageExporter {
+    private static final URI GCS = URI.create("https://storage.googleapis.com");
+    private static final String AZURE_VERSION = "2023-11-03";
+    private static final DateTimeFormatter HTTP_DATE = DateTimeFormatter.ofPattern(
+                    "EEE, dd MMM uuuu HH:mm:ss 'GMT'", Locale.US)
+            .withZone(ZoneOffset.UTC);
+
+    private LlmObjectUsageExporter() {}
+
+    public static AutoCloseable compatibleFromSystem(
+            ApacheLlmTransport http,
+            JdbcLlmUsageStore usage,
+            PlatformRuntimeMetrics metrics,
+            UpstreamTargetPolicy targets) {
+        return start(
+                "S3-compatible",
+                http,
+                usage,
+                compatible(RuntimeSettings.getenv(), targets),
+                metrics.compatibleS3Export());
+    }
+
+    public static AutoCloseable gcsFromSystem(
+            ApacheLlmTransport http, JdbcLlmUsageStore usage, PlatformRuntimeMetrics metrics) {
+        return start("GCS", http, usage, gcs(RuntimeSettings.getenv(), http, GCS), metrics.gcsExport());
+    }
+
+    public static AutoCloseable azureFromSystem(
+            ApacheLlmTransport http, JdbcLlmUsageStore usage, PlatformRuntimeMetrics metrics) {
+        return start("Azure Blob", http, usage, azure(RuntimeSettings.getenv()), metrics.azureBlobExport());
+    }
+
+    static LlmUsageExportWorker start(
+            String name,
+            ApacheLlmTransport http,
+            JdbcLlmUsageStore usage,
+            TimedWire wire,
+            PlatformRuntimeMetrics.UsageExport counters) {
+        return wire == null
+                ? null
+                : new LlmUsageExportWorker(name, http, usage, LlmUsageExportWorker.QUEUE_CAPACITY, wire, counters);
+    }
+
+    // Never route the regional AWS credentials to an operator-defined endpoint.
+    static TimedWire compatible(Map<String, String> settings, UpstreamTargetPolicy targets) {
+        String endpoint = settings.getOrDefault("CLEVER_LLM_S3_COMPAT_ENDPOINT", "");
+        String region = settings.getOrDefault("CLEVER_LLM_S3_COMPAT_REGION", "");
+        String bucket = settings.getOrDefault("CLEVER_LLM_S3_COMPAT_BUCKET", "");
+        String key = settings.getOrDefault("CLEVER_LLM_S3_COMPAT_ACCESS_KEY_ID", "");
+        String secret = settings.getOrDefault("CLEVER_LLM_S3_COMPAT_SECRET_ACCESS_KEY", "");
+        String token = settings.getOrDefault("CLEVER_LLM_S3_COMPAT_SESSION_TOKEN", "");
+        if (endpoint.isEmpty()
+                && region.isEmpty()
+                && bucket.isEmpty()
+                && key.isEmpty()
+                && secret.isEmpty()
+                && token.isEmpty()) return null;
+        if (!region.matches("[a-z0-9][a-z0-9-]{0,62}")
+                || !bucket.matches("[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
+                || bucket.contains("..")
+                || !key.matches("[A-Za-z0-9._-]{3,128}")
+                || !secret.matches("[!-~]{8,256}")
+                || !token.matches("[A-Za-z0-9/+_.=-]{0,4096}"))
+            throw new IllegalArgumentException("Invalid S3-compatible usage settings");
+        var origin = httpsOrigin(endpoint);
+        return (events, deadline) -> {
+            URI target = origin.resolve("/" + bucket + objectPath(events));
+            targets.validate(target.toASCIIString());
+            byte[] bytes = encode(events);
+            var headers = LlmS3UsageExporter.signedHeaders(
+                    target, bytes, region, key, secret, token.isEmpty() ? null : token, Instant.now());
+            return new ApacheLlmTransport.Request(target, headers, bytes, NDJSON, "PUT");
+        };
+    }
+
+    private static URI httpsOrigin(String value) {
+        if (value.length() <= 2048) {
+            try {
+                var origin = URI.create(value);
+                if ("https".equals(origin.getScheme())
+                        && origin.getHost() != null
+                        && origin.getRawUserInfo() == null
+                        && origin.getRawQuery() == null
+                        && origin.getRawFragment() == null
+                        && !origin.getRawAuthority().endsWith(":")
+                        && (origin.getRawPath().isEmpty() || origin.getRawPath().equals("/"))
+                        && origin.getPort() != 0
+                        && origin.getPort() <= 65535)
+                    return URI.create("https://" + origin.getHost().toLowerCase(Locale.ROOT)
+                            + (origin.getPort() < 0 || origin.getPort() == 443 ? "" : ":" + origin.getPort()));
+            } catch (IllegalArgumentException ignored) {
+                // Parsing diagnostics may include operator-supplied secrets.
+            }
+        }
+        throw new IllegalArgumentException("S3-compatible usage endpoint must be an HTTPS origin");
+    }
+
+    static TimedWire gcs(Map<String, String> settings, ApacheLlmTransport http, URI origin) {
+        String bucket = settings.getOrDefault("CLEVER_LLM_GCS_BUCKET", "");
+        String serviceAccount = settings.getOrDefault("CLEVER_LLM_GCS_SERVICE_ACCOUNT_JSON", "");
+        if (bucket.isEmpty() && serviceAccount.isEmpty()) return null;
+        if (!bucket.matches("[a-z0-9][a-z0-9_.-]{1,61}[a-z0-9]")
+                || bucket.contains("..")
+                || !GCS.equals(origin) && !VertexLlm.loopback(origin))
+            throw new IllegalArgumentException("Invalid GCS usage destination");
+        var access = new VertexOAuth.StorageAccess(serviceAccount, origin);
+        return (events, deadline) -> {
+            URI target = origin.resolve("/" + bucket + objectPath(events));
+            byte[] bytes = encode(events);
+            var headers = Map.of(
+                    "content-encoding", "gzip",
+                    "x-goog-if-generation-match", "0",
+                    "authorization", "Bearer " + access.authorize(http, deadline));
+            return new ApacheLlmTransport.Request(target, headers, bytes, NDJSON, "PUT");
+        };
+    }
+
+    static TimedWire azure(Map<String, String> settings) {
+        String account = settings.getOrDefault("CLEVER_LLM_AZURE_BLOB_ACCOUNT", "");
+        String container = settings.getOrDefault("CLEVER_LLM_AZURE_BLOB_CONTAINER", "");
+        String secret = settings.getOrDefault("CLEVER_LLM_AZURE_BLOB_ACCOUNT_KEY", "");
+        if (account.isEmpty() && container.isEmpty() && secret.isEmpty()) return null;
+        if (!account.matches("[a-z0-9]{3,24}")
+                || !container.matches("[a-z0-9][a-z0-9-]{1,61}[a-z0-9]")
+                || container.contains("--")
+                || !secret.matches("[A-Za-z0-9+/]{86}=="))
+            throw new IllegalArgumentException("Invalid Azure Blob usage settings");
+        var key = new SecretKeySpec(Base64.getDecoder().decode(secret), "HmacSHA256");
+        var origin = URI.create("https://" + account + ".blob.core.windows.net");
+        return (events, deadline) -> {
+            URI target = origin.resolve("/" + container + objectPath(events));
+            byte[] bytes = encode(events);
+            var headers = azureHeaders(target, bytes, account, key, Instant.now());
+            return new ApacheLlmTransport.Request(target, headers, bytes, NDJSON, "PUT");
+        };
+    }
+
+    static Map<String, String> azureHeaders(URI target, byte[] bytes, String account, SecretKeySpec key, Instant now) {
+        String date = HTTP_DATE.format(now);
+        try {
+            String md5 = Base64.getEncoder()
+                    .encodeToString(MessageDigest.getInstance("MD5").digest(bytes));
+            // Azure Shared Key requires placeholders for every absent standard header, then sorted x-ms-* headers.
+            String canonical = String.join(
+                    "\n",
+                    "PUT",
+                    "gzip",
+                    "",
+                    Integer.toString(bytes.length),
+                    md5,
+                    NDJSON.getMimeType(),
+                    "",
+                    "",
+                    "",
+                    "*",
+                    "",
+                    "",
+                    "x-ms-blob-type:BlockBlob",
+                    "x-ms-date:" + date,
+                    "x-ms-version:" + AZURE_VERSION,
+                    "/" + account + target.getRawPath());
+            Mac signer = Mac.getInstance("HmacSHA256");
+            signer.init(key);
+            String signature =
+                    Base64.getEncoder().encodeToString(signer.doFinal(canonical.getBytes(StandardCharsets.UTF_8)));
+            return Map.of(
+                    "content-encoding",
+                    "gzip",
+                    "content-md5",
+                    md5,
+                    "if-none-match",
+                    "*",
+                    "x-ms-blob-type",
+                    "BlockBlob",
+                    "x-ms-date",
+                    date,
+                    "x-ms-version",
+                    AZURE_VERSION,
+                    "authorization",
+                    "SharedKey " + account + ":" + signature);
+        } catch (GeneralSecurityException ignored) {
+            throw new IllegalStateException("Azure Blob signing unavailable");
+        }
+    }
+}

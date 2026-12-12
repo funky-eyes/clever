@@ -57,6 +57,7 @@ import icu.funkye.clever.llm.LlmGuardrailBindings;
 import icu.funkye.clever.llm.LlmJdbcChatCache;
 import icu.funkye.clever.llm.LlmJobStore;
 import icu.funkye.clever.llm.LlmManagementApi;
+import icu.funkye.clever.llm.LlmObjectUsageExporter;
 import icu.funkye.clever.llm.LlmPriceSnapshot;
 import icu.funkye.clever.llm.LlmProviderAccountStore;
 import icu.funkye.clever.llm.LlmQuotaStore;
@@ -889,6 +890,13 @@ final class ApplicationRoutes {
                 if (sls != null) lifecycle.own(ApplicationLifecycle.Resource.LLM_SLS_USAGE, sls);
                 var s3 = LlmS3UsageExporter.fromSystem(client, jdbcUsage, platformMetrics);
                 if (s3 != null) lifecycle.own(ApplicationLifecycle.Resource.LLM_S3_USAGE, s3);
+                var compatible =
+                        LlmObjectUsageExporter.compatibleFromSystem(client, jdbcUsage, platformMetrics, targets);
+                if (compatible != null) lifecycle.own(ApplicationLifecycle.Resource.LLM_S3_COMPAT_USAGE, compatible);
+                var gcs = LlmObjectUsageExporter.gcsFromSystem(client, jdbcUsage, platformMetrics);
+                if (gcs != null) lifecycle.own(ApplicationLifecycle.Resource.LLM_GCS_USAGE, gcs);
+                var azure = LlmObjectUsageExporter.azureFromSystem(client, jdbcUsage, platformMetrics);
+                if (azure != null) lifecycle.own(ApplicationLifecycle.Resource.LLM_AZURE_BLOB_USAGE, azure);
             }
             var sharedChatCache = stores.find(LlmSharedChatCache.class)
                     .map(LlmJdbcChatCache.class::cast)
