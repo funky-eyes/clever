@@ -130,8 +130,77 @@ public final class LlmManagementApi {
                 return explain(usage, scope, id, operate, null, owner);
             }));
         }
+        router.get(
+                BASE + "usage/attribution",
+                secure("llm_usage", AuditAction.READ, "llm.manage", r -> attribution(r, usage)));
         var spend = usage.spend();
         if (spend != null) registerSpend(router, spend);
+    }
+
+    private static GatewayResponse attribution(GatewayRequest request, LlmUsageStore usage) throws SQLException {
+        String scope = team(request);
+        if (!PermissionPolicy.can(request.principal(), "llm.read", Visibility.TEAM, scope, null)
+                || !scope.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"))
+            return error(403, "Team permission required");
+        Map<String, List<String>> query;
+        try {
+            query = request.queryParams();
+        } catch (IllegalArgumentException malformed) {
+            throw new BadInput("Invalid attribution query");
+        }
+        var result = JSON.createObjectNode().put("team_id", scope);
+        var group = LlmUsageStore.AttributionGroup.IDENTITY;
+        String id = null;
+        long from = 0;
+        long to = 0;
+        if (query.containsKey("request_id")) {
+            id = requestId(request);
+            if (id == null) throw new BadInput("Expected exactly one valid request_id");
+            result.put("request_id", id);
+        } else {
+            if (!Set.of("from_ms", "to_ms", "group_by").containsAll(query.keySet()))
+                throw new BadInput("Unsupported attribution filter");
+            from = attributionMillis(request, "from_ms");
+            to = attributionMillis(request, "to_ms");
+            if (to <= from || to - from > 86_400_000L) throw new BadInput("Expected a window of at most one day");
+            result.put("from_ms", from).put("to_ms", to);
+            if (query.containsKey("group_by")) {
+                group = switch (filter(request, "group_by", 8)) {
+                    case "identity" -> LlmUsageStore.AttributionGroup.IDENTITY;
+                    case "user" -> LlmUsageStore.AttributionGroup.USER;
+                    case "issuer" -> LlmUsageStore.AttributionGroup.ISSUER;
+                    case "mapping" -> LlmUsageStore.AttributionGroup.MAPPING;
+                    default -> throw new BadInput("Invalid attribution group");
+                };
+            }
+        }
+        result.put("group_by", group.name().toLowerCase(Locale.ROOT));
+        var rows = usage.identityUsage(scope, from, to, id, group, 1001);
+        if (rows.size() > 1000) throw new BadInput("Too many attribution groups. Narrow the time window");
+        var items = result.putArray("items");
+        for (var row : rows) {
+            items.addObject()
+                    .put("user_key", row.userKey())
+                    .put("issuer_key", row.issuerKey())
+                    .put("mapping_key", row.mappingKey())
+                    .put("requests", row.requests())
+                    .put("attempts", row.attempts())
+                    .put("reported_attempts", row.reported())
+                    .put("estimated_attempts", row.estimated())
+                    .put("input_tokens", row.input().toBigIntegerExact())
+                    .put("output_tokens", row.output().toBigIntegerExact())
+                    .put("total_tokens", row.total().toBigIntegerExact())
+                    .put("estimated_total_tokens", row.estimatedTotal().toBigIntegerExact());
+        }
+        return json(200, result);
+    }
+
+    private static long attributionMillis(GatewayRequest request, String field) {
+        String value = filter(request, field, 15);
+        if (value == null || !value.matches("0|[1-9][0-9]*")) throw new BadInput("Missing or invalid " + field);
+        long millis = Long.parseLong(value);
+        if (millis > 253_402_300_799_999L) throw new BadInput("Invalid " + field);
+        return millis;
     }
 
     static String requestId(GatewayRequest request) {

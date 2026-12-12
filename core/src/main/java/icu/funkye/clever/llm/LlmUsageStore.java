@@ -250,6 +250,52 @@ public interface LlmUsageStore {
         return null;
     }
 
+    enum AttributionGroup {
+        IDENTITY,
+        USER,
+        ISSUER,
+        MAPPING
+    }
+
+    record IdentityUsage(
+            String userKey,
+            String issuerKey,
+            String mappingKey,
+            long requests,
+            long attempts,
+            long reported,
+            long estimated,
+            BigDecimal input,
+            BigDecimal output,
+            BigDecimal total,
+            BigDecimal estimatedTotal) {
+        private static final java.util.regex.Pattern KEY = java.util.regex.Pattern.compile("[0-9a-f]{64}");
+
+        public IdentityUsage {
+            validateKey(userKey);
+            validateKey(issuerKey);
+            validateKey(mappingKey);
+        }
+
+        private static void validateKey(String key) {
+            if (key != null && !KEY.matcher(key).matches()) {
+                throw new IllegalStateException("Invalid stored usage attribution key");
+            }
+        }
+
+        @Override
+        public String toString() {
+            return "IdentityUsage[redacted]";
+        }
+    }
+
+    /** For an authorized team only. Use either [fromMs, toMs) by attempt start or one request ID. */
+    default List<IdentityUsage> identityUsage(
+            String team, long fromMs, long toMs, String requestId, AttributionGroup group, int limit)
+            throws SQLException {
+        throw new java.sql.SQLFeatureNotSupportedException("Usage attribution unavailable");
+    }
+
     record Aggregate(
             long requests,
             long attempts,

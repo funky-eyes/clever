@@ -162,12 +162,14 @@ public final class LlmCallerAccess {
             httpPolicy.requireCurrent();
         }
         if (snapshot != null) snapshot = reconcileHealth(snapshot);
+        var verified = oidcCallers.verifyForUsage(request, auth, authenticationSnapshots);
         var caller = new Caller(
-                oidcCallers.verify(request, auth, authenticationSnapshots),
+                verified.identity(),
                 sourceIp.resolve(request),
                 snapshot,
                 llmSnapshots,
-                httpPolicy);
+                httpPolicy,
+                verified.attribution());
         caller.current();
         LlmRequestExplanation.authenticated(caller);
         return caller;
@@ -184,7 +186,8 @@ public final class LlmCallerAccess {
             InetAddress address,
             JdbcLlmCompositeSnapshotLoader.Snapshot snapshot,
             java.util.function.Supplier<JdbcLlmCompositeSnapshotLoader.Snapshot> snapshots,
-            icu.funkye.clever.routing.Router.McpHttpSnapshot httpPolicy) {
+            icu.funkye.clever.routing.Router.McpHttpSnapshot httpPolicy,
+            LlmUsageAttribution attribution) {
         String credentialId() {
             return identity.credentialId();
         }

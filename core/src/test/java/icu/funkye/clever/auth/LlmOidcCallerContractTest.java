@@ -9,6 +9,7 @@ import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.llm.LlmCallerAccess;
 import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
+import icu.funkye.clever.llm.LlmUsageStore;
 import icu.funkye.clever.llm.OpenAiApi;
 import icu.funkye.clever.llm.OpenAiChatAdapter;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
@@ -254,10 +255,11 @@ class LlmOidcCallerContractTest {
                     "exact",
                     "reports");
             var oidc = LlmOidcCallers.parse(
-                    profiles.toString(),
-                    config,
-                    (approved, audience) ->
-                            new OidcAuthenticator(approved, audience, null, TIMEOUT, ApacheHttpTestClients.bounded()));
+                            profiles.toString(),
+                            config,
+                            (approved, audience) -> new OidcAuthenticator(
+                                    approved, audience, null, TIMEOUT, ApacheHttpTestClients.bounded()))
+                    .withUsageAttributionKey(LlmUsageIdentityTest.KEY);
             var router = new Router();
             new TokenApi(auth, tokens, jwt, new AuditTrailService(new JdbcAuditTrailStore(db), identities), registry)
                     .register(router);
@@ -395,8 +397,28 @@ class LlmOidcCallerContractTest {
                     assertThat(mappedIdentity).matches("[0-9a-f]{64}");
                     var mappedAttempts = usage.diagnostics(team, mappedRequestId);
                     assertThat(mappedAttempts).hasSize(1);
+                    var attribution = identityUsage(usage, team, mappedRequestId, 1);
+                    var expected = LlmUsageIdentity.parse(LlmUsageIdentityTest.KEY)
+                            .oidc(
+                                    team,
+                                    new OidcAuthenticator.OidcIdentity(
+                                            issuer, "MappedAnalyst", null, null, false, null),
+                                    "a-analysts");
+                    assertThat(attribution.userKey())
+                            .isEqualTo(expected.userKey())
+                            .isNotEqualTo(mappedIdentity);
+                    assertThat(attribution.issuerKey()).isEqualTo(expected.issuerKey());
+                    assertThat(attribution.mappingKey()).isEqualTo(expected.mappingKey());
                     assertThat(JSON.writeValueAsString(mappedAttempts))
-                            .doesNotContain(mapped, "MappedAnalyst", issuer, "a-analysts", "ignored@example.test");
+                            .doesNotContain(
+                                    mapped,
+                                    "MappedAnalyst",
+                                    issuer,
+                                    "a-analysts",
+                                    "ignored@example.test",
+                                    attribution.userKey(),
+                                    attribution.issuerKey(),
+                                    attribution.mappingKey());
                     assertThat(receivedAuthorization.get()).containsExactly("Bearer configured-provider-test-secret");
                     // The second request spends the same quota even when the original Clever API key is used.
                     assertThat(gateway.post(CHAT, apiKey, PROMPT).statusCode()).isEqualTo(200);
@@ -408,7 +430,7 @@ class LlmOidcCallerContractTest {
 
                     jwks.set(jwks(newKey, "new-key"));
                     Thread.sleep(1_100);
-                    String rotated = token(newKey, "new-key", issuer, AUDIENCE, SUBJECT, now + 3600);
+                    String rotated = token(newKey, "new-key", issuer, AUDIENCE, SUBJECT, now + 3600, signedClaims);
                     assertThat(gateway.get("/v1/models", rotated).statusCode()).isEqualTo(200);
                     assertThat(refreshed).hasValue(2);
                     assertThat(gateway.get("/v1/models", bearer).statusCode()).isEqualTo(401);
@@ -429,6 +451,11 @@ class LlmOidcCallerContractTest {
                             .orElseThrow();
                     String ownerIdentity = explanationIdentity(db, ownerRequestId, team, caller.jti());
                     assertThat(ownerIdentity).matches("[0-9a-f]{64}").isNotEqualTo(mappedIdentity);
+                    // A direct binding still wins when the signed claims match the same caller's rule.
+                    var direct = identityUsage(usage, team, ownerRequestId, 1);
+                    assertThat(direct.userKey()).isNotNull().isNotEqualTo(attribution.userKey());
+                    assertThat(direct.issuerKey()).isEqualTo(attribution.issuerKey());
+                    assertThat(direct.mappingKey()).isNull();
                     String explanationPath = "/v1/request-explanations?request_id="
                             + ownerRequest
                                     .headers()
@@ -437,6 +464,7 @@ class LlmOidcCallerContractTest {
                     String refreshedSubject = token(newKey, "new-key", issuer, AUDIENCE, SUBJECT, now + 3590);
                     var explanation = gateway.get(explanationPath, refreshedSubject);
                     assertThat(explanation.statusCode()).isEqualTo(200);
+                    assertThat(explanation.body()).doesNotContain(direct.userKey(), direct.issuerKey());
                     assertThat(JSON.readTree(explanation.body())
                                     .path("explanation")
                                     .path("alias")
@@ -532,6 +560,44 @@ class LlmOidcCallerContractTest {
                     assertThatThrownBy(snapshotCaller::current).isInstanceOf(AuthenticationException.class);
                     assertThat(upstream).hasValue(6);
                     assertThat(backupRequests).hasValue(0);
+
+                    // A new token and rule can select another caller without changing the subject's pseudonym.
+                    String hiddenPrompt = PROMPT.replace("\"chat\"", "\"hidden\"");
+                    String remapped =
+                            token(newKey, "new-key", issuer, AUDIENCE, "MappedAnalyst", now + 3590, fallbackClaims);
+                    var byDefault = gateway.post(CHAT, remapped, hiddenPrompt);
+                    assertThat(byDefault.statusCode()).as(byDefault.body()).isEqualTo(200);
+                    var sameUser = identityUsage(
+                            usage,
+                            team,
+                            byDefault
+                                    .headers()
+                                    .firstValue("x-clever-request-id")
+                                    .orElseThrow(),
+                            1);
+                    assertThat(sameUser.userKey()).isEqualTo(attribution.userKey());
+                    assertThat(sameUser.issuerKey()).isEqualTo(attribution.issuerKey());
+                    assertThat(sameUser.mappingKey()).isNotNull().isNotEqualTo(attribution.mappingKey());
+
+                    // One request, including a 429 and the successful fallback, belongs to the partner identity.
+                    registry.replaceFallbacks(
+                            team,
+                            hidden.id(),
+                            new LlmRegistry.Fallbacks(0, List.of(new LlmRegistry.Target(backup.id(), "backup-chat"))));
+                    beforeRetry.set(() -> {});
+                    var retried = gateway.post(CHAT, partnerBearer, hiddenPrompt);
+                    assertThat(retried.statusCode()).as(retried.body()).isEqualTo(200);
+                    assertThat(backupRequests).hasValue(1);
+                    var partner = identityUsage(
+                            usage,
+                            team,
+                            retried.headers().firstValue("x-clever-request-id").orElseThrow(),
+                            2);
+                    assertThat(partner.userKey()).isNotNull().isNotEqualTo(attribution.userKey());
+                    assertThat(partner.issuerKey()).isNotNull().isNotEqualTo(attribution.issuerKey());
+                    assertThat(partner.mappingKey()).isNotNull().isNotEqualTo(attribution.mappingKey());
+                    assertThat(partner.reported()).isOne();
+                    assertThat(partner.total()).isEqualByComparingTo("8");
                 }
                 var disabledRouter = new Router();
                 new OpenAiApi(new LlmCallerAccess(auth, registry, targets), adapter, LIMIT).register(disabledRouter);
@@ -539,6 +605,17 @@ class LlmOidcCallerContractTest {
                     String bearer = token(newKey, "new-key", issuer, AUDIENCE, SUBJECT, now + 3600);
                     assertThat(gateway.get("/v1/models", bearer).statusCode()).isEqualTo(401);
                     assertThat(refreshed).hasValue(3);
+                    var ordinary = gateway.post(
+                            CHAT, jwt.issueApiToken(otherCaller), PROMPT.replace("\"chat\"", "\"hidden\""));
+                    assertThat(ordinary.statusCode()).as(ordinary.body()).isEqualTo(200);
+                    var unclassified = identityUsage(
+                            usage,
+                            team,
+                            ordinary.headers().firstValue("x-clever-request-id").orElseThrow(),
+                            1);
+                    assertThat(unclassified.userKey()).isNull();
+                    assertThat(unclassified.issuerKey()).isNull();
+                    assertThat(unclassified.mappingKey()).isNull();
                 }
             }
         } finally {
@@ -727,6 +804,16 @@ class LlmOidcCallerContractTest {
         mapping(mapping, name, priority, caller, team);
         condition(mapping.putArray("match").addObject(), claim, op, expected);
         return mapping;
+    }
+
+    private static LlmUsageStore.IdentityUsage identityUsage(
+            JdbcLlmUsageStore usage, String team, String id, int attempts) throws SQLException {
+        var rows = usage.identityUsage(team, 0, 0, id, LlmUsageStore.AttributionGroup.IDENTITY, 10);
+        assertThat(rows).hasSize(1);
+        var row = rows.getFirst();
+        assertThat(row.requests()).isOne();
+        assertThat(row.attempts()).isEqualTo(attempts);
+        return row;
     }
 
     private static String explanationIdentity(HikariDataSource db, String requestId, String team, String caller)
