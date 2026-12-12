@@ -25,8 +25,9 @@ REQUEST_LIMIT = 256 * 1024
 RESPONSE_LIMIT = 64 * 1024
 
 
-def await_list(resource, *, present=(), absent=()):
+def await_list(resource, *, present=(), absent=(), providers=()):
     """Poll the read-only list until the required snapshot state is visible."""
+    baseline = [len(provider.calls) for provider in providers]
     deadline = time.monotonic() + 15
     while True:
         if time.monotonic() >= deadline:
@@ -37,9 +38,10 @@ def await_list(resource, *, present=(), absent=()):
             # Repeating GET is safe; never generalize this to upload/delete.
             if not policy_changed_probe(error.status_code, error.response.json(), error.response.headers):
                 raise
-        else:
-            if set(present) <= observed and set(absent).isdisjoint(observed):
-                return
+            observed = None
+        assert [len(provider.calls) for provider in providers] == baseline, "File list dispatched upstream"
+        if observed is not None and set(present) <= observed and set(absent).isdisjoint(observed):
+            return
         if time.monotonic() >= deadline:
             raise TimeoutError("file list snapshot did not settle")
         time.sleep(0.1)

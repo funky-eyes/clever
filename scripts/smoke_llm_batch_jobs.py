@@ -16,7 +16,7 @@ import time
 
 from openai import APIStatusError, OpenAI
 
-from smoke_llm_files import Provider as FileProvider, denied
+from smoke_llm_files import Provider as FileProvider, await_list, denied
 from smoke_llm_openai_sdk import api, gateway, policy_changed_probe, wait_caller_snapshots
 
 
@@ -182,8 +182,13 @@ def verify(jar, engine):
         no_files = client(second, issue("jobs"))
         file_only = client(second, issue("documents"))
         _, issue_foreign = tenant()
-        foreign = client(second, issue_foreign("documents", "jobs"))
+        foreign_token = issue_foreign("documents", "jobs")
+        foreign = client(second, foreign_token)
+        foreign_reader = client(first, foreign_token)
         endpoint = "/v1/chat/completions"
+
+        def await_files(client, *, present=(), absent=()):
+            await_list(client.files, present=present, absent=absent, providers=(upstream, secondary))
 
         def upload(c, content, purpose="batch", alias="documents"):
             return c.files.create(file=("requests.jsonl", content, "application/jsonl"), purpose=purpose,
@@ -206,6 +211,11 @@ def verify(jar, engine):
                                     metadata={"test": "sdk"}, extra_headers=headers)
 
         other_input = upload(alternates, payload, alias="other-files")
+        # A missing binding must not accidentally satisfy a denial check.
+        await_files(a, present=(good.id, invalid_model.id, bad_url.id, wrong_purpose.id))
+        await_files(b, present=(good.id,))
+        await_files(foreign_reader, present=(hidden.id,))
+        await_files(alternates, present=(other_input.id,))
         before_secondary = len(secondary.calls)
         baseline = len(upstream.calls)
         denied(lambda: create(alternates, other_input.id, "jobs"), 403, 404, 409)
@@ -264,18 +274,6 @@ def verify(jar, engine):
         assert (finished.usage.input_tokens, finished.usage.output_tokens, finished.usage.total_tokens) == (7, 3, 10)
         assert finished.usage.input_tokens_details.cached_tokens == 1
         assert finished.output_file_id != native_output and finished.output_file_id.startswith("file-")
-        # The generated output binding is persisted asynchronously before it can be read.
-        def await_files(client, *, present=(), absent=()):
-            baseline = len(upstream.calls)
-            deadline = time.monotonic() + 15
-            while True:
-                visible = {item.id for item in client.files.list(limit=100)}
-                if set(present) <= visible and set(absent).isdisjoint(visible):
-                    break
-                assert time.monotonic() < deadline, (present, absent, visible)
-                time.sleep(0.1)
-            assert len(upstream.calls) == baseline
-
         await_files(b, present=(finished.output_file_id,))
         assert a.batches.retrieve(job.id).output_file_id == finished.output_file_id
         assert a.batches.retrieve(job.id).usage.total_tokens == 10
@@ -334,6 +332,7 @@ def verify(jar, engine):
         failed = b.batches.retrieve(failed_job.id)
         assert failed.status == "failed" and failed.usage is None and "private provider internals" not in failed.to_json()
         live = create(a, good.id)
+        await_jobs(b, upstream, secondary, present=(live.id,))
         baseline = len(upstream.calls)
         new_key = secrets.token_urlsafe(30)
         manage("PUT", path, {"version": 0, "secret": new_key}, 200)
