@@ -29,6 +29,7 @@ final class LlmUsageAttempt {
     private volatile boolean dispatched;
     private LlmUsageEstimator estimator;
     private TelemetryTracer.SpanScope span;
+    private LlmSseSummary sse;
 
     private LlmUsageAttempt(
             LlmUsageStore store,
@@ -183,6 +184,12 @@ final class LlmUsageAttempt {
                 503, "server_error", "usage_unavailable", null, "Usage accounting is temporarily unavailable.");
     }
 
+    synchronized LlmSseSummary beginSse() {
+        if (span == null) return null;
+        sse = new LlmSseSummary();
+        return sse;
+    }
+
     void dispatched() {
         dispatched = true;
     }
@@ -240,6 +247,7 @@ final class LlmUsageAttempt {
         }
         if (active == null) return;
         try (active) {
+            if (sse != null) sse.record(active);
             active.setAttribute("clever.llm.outcome", outcome.name().toLowerCase(Locale.ROOT));
             if (first != null) active.setAttribute("clever.llm.first_content_ns", first);
             if (outcome != LlmStreamOutcome.SUCCESS) {
