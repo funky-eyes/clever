@@ -40,6 +40,33 @@ See [AISIX traffic controls](https://docs.api7.ai/ai-gateway/traffic-controls/ov
 
 A completed row requires compatible HTTP behavior and management configuration for the listed providers and policies. Fixture tests prove dispatch, failure handling and accounting under the reproduced wire contract. Live provider behavior requires provider credentials and an approved test account. Enterprise/Cloud-only semantics in this audit are limited to their publicly documented contracts.
 
+## Headroom compression and CCR
+
+The comparison uses [AISIX OSS `11bf123`](https://github.com/api7/aisix/tree/11bf123f094da132ba17c600839583dfdffa925d) and [Clever `d852f38`](https://github.com/funky-eyes/clever/commit/d852f38f2e2f54649c97acf349c98a48ab5c9412). The [AISIX gateway implementation](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-gateway/src/headroom.rs) and [its wire fixtures](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/tests/e2e/src/cases/headroom-e2e.test.ts) establish the OSS reference. The Clever fixtures start the gateway with H2 and use real HTTP connections to synthetic Headroom and model endpoints.
+
+| Clever request and provider path | Compression and CCR | Evidence |
+| --- | --- | --- |
+| Chat on an OpenAI-compatible or Azure Chat wire | Eligible history compresses for JSON and SSE. Buffered turns can request CCR. | OpenAI-compatible JSON and SSE exercised over loopback. Azure with Headroom remains unverified. |
+| Native Anthropic Messages | Eligible history compresses with a Messages discriminator. Buffered turns without Anthropic beta options can request CCR. | Native JSON continuation and marker-free compression exercised over loopback. Messages SSE with Headroom remains unverified. |
+| Native stateless OpenAI-compatible Responses | Eligible text history compresses. Buffered CCR uses a Chat transcript with Headroom while the provider receives Responses items. | JSON continuation, native replay and marker-free compression exercised over loopback. Responses SSE with Headroom remains unverified. |
+| Translated Chat, Messages and stateless Responses | Eligible paths support marker-free compression. Clever's CCR gate requires the selected wire above. AISIX also exercises bridged Responses continuation. | Source comparison. The provider-specific translated combinations require separate runs. |
+| Streaming, forced tool selection and Responses with parallel application tools | Eligible requests compress without adding the internal retrieval tool. | Chat SSE and forced tool selection on all three buffered wires exercised over loopback. The Responses parallel-tool gate was checked in source. |
+| No eligible history, stored Responses, media-bearing Responses and Messages or Responses with active protocol guardrails | Clever skips Headroom for these requests. The OSS Responses transcript supports marker-free compression on some stateful history. | No eligible Chat history exercised over loopback. The other exclusions were checked in source. |
+
+Both gateways use `POST /v1/compress` and send active CCR replies to `POST /v1/compress/response`. The relay uses the same selected gateway-to-Headroom connection settings and requires session affinity. Clever's loopback tests cover a base URL path prefix, separate sidecar and provider credentials, guardrail denial before provider dispatch, malformed or unavailable compression, fail-open compression, and an initial provider 429 with zero relay calls or extra provider attempts. A relay failure still fails the request with HTTP 502 when initial compression is configured to fail open.
+
+Clever admits and records usage per provider attempt, counts the client request once, and returns the final provider round's usage. The fixtures check this with two provider rounds and a quota denial with zero additional dispatch. They also check the eight-continuation ceiling and invalid receipts. AISIX's linked fixtures report additive client-visible usage for some bridged Responses. Clever's deadline includes Headroom work. AISIX can separate the provider deadline from relay time.
+
+Run the focused verification with GraalVM JDK 25.
+
+```sh
+mvn -B -ntp -pl core -am \
+  -Dtest=LlmHeadroomHttpTest,LlmHeadroomContinuationHttpTest,MiniMaxResponsesContractTest \
+  -Dsurefire.failIfNoSpecifiedTests=false test
+```
+
+Live Headroom interoperability, replica affinity and live model/provider compatibility remain open under [#363](https://github.com/funky-eyes/clever/issues/363).
+
 ## Offline provider conformance
 
 The acceptance fixtures use synthetic credentials and loopback endpoints. The tests cover the documented request and response shapes for the supported adapters. They can run without vendor or Headroom accounts.
