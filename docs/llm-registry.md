@@ -104,13 +104,34 @@ In **Model aliases → Routing policy**, choose ordered failover, weighted round
 - Eligible targets are grouped by priority. The gateway tries higher tiers first and applies the configured strategy within each tier. Equal priority defaults to zero for existing configurations.
 - Ordered failover follows the configured target order within each tier, with the primary first if it belongs to that tier.
 - Weighted round robin distributes first attempts smoothly in proportion to eligible target weights within a tier. Each replica starts its own rotation per model version and eligible target set. Within each tier the selected target is tried first, followed by the other targets in configured order.
-- Session affinity uses weighted rendezvous hashing across eligible targets. Send exactly one `X-Clever-Session-ID` header containing 1–128 ASCII letters, digits, or characters from `._~-`. The gateway scopes the hash to the caller token and stable model ID and keeps the header at the gateway. Missing headers use weighted round robin. Invalid or duplicate headers return HTTP 400 for this strategy. Replicas with the same eligible targets and weights choose the same order. Removing a target moves sessions previously assigned to that target. Restoring the same target and weight restores its assignments. Rotating the caller token can move its sessions.
+- Session affinity uses weighted rendezvous hashing across eligible targets. By default, send exactly one `X-Clever-Session-ID` header containing 1–128 ASCII letters, digits, or characters from `._~-`. The gateway scopes the hash to the caller token and stable model ID and keeps the header at the gateway. Missing headers use weighted round robin. Invalid or duplicate headers return HTTP 400 for this strategy. Replicas with the same eligible targets and weights choose the same order. Removing a target moves sessions previously assigned to that target. Restoring the same target and weight restores its assignments. Rotating the caller token can move its sessions.
 
 - Lowest cost estimates the current request from each target's versioned input and output rates. The input estimate is the request's byte length divided by four and rounded up. The output estimate uses the requested token limit or 256 by default, and zero for embeddings and reranking. Targets without prices are excluded. Mixed currencies or a pool with no prices return HTTP 503 with `routing_price_unavailable`. If the selected price version changes before admission, HTTP 503 with `routing_price_changed` lets the caller resolve a fresh route. Token-counting, Speech, image generation and editing, and audio upload requests use configured order for this strategy.
 - Lowest latency averages up to eight successful attempts from the past 60 seconds for the same calling team, alias, upstream target, provider version and request type. Buffered calls use attempt duration. Streams use time to first content. Targets with missing or stale samples follow measured targets.
 - Lowest load compares `(1 + in-flight attempts) / weight` using shared admitted-attempt records for the same calling team, alias and current upstream target. An attempt contributes until it settles or its lease expires. Overlapping requests can choose from the same snapshot. Equal scores for all three strategies follow configured target order. Retries and failover use this request's resulting route order.
 
 The versioned `PUT .../models/{id}/fallbacks` body accepts `strategy` with values `failover`, `round_robin`, `consistent_hash`, `least_cost`, `least_latency` and `least_busy`, plus `primary_weight` and `weight` on each target. Omitted weights retain the current value for existing providers and default to 1 for new ones. Omitting the strategy preserves its current value. A GET for the default configuration may omit these fields. Set `primary_priority` and each target's `priority` to signed 32-bit integers. Omitted priorities retain the current value for existing targets and default to zero for new targets. The routing policy and target list change atomically with the model version.
+
+For `consistent_hash`, the optional `hash_on` array selects the first nonempty key in order. For example, this update replaces the target list with one fallback. Use the current version and the actual provider ID.
+
+```json
+{
+  "version": 7,
+  "strategy": "consistent_hash",
+  "hash_on": [
+    {"type": "header", "name": "x-route"},
+    {"type": "cookie", "name": "sid"},
+    {"type": "api_key"},
+    {"type": "client_ip"}
+  ],
+  "primary_retries": 0,
+  "targets": [{"provider_id": "backup-id", "provider_model": "backup", "retries": 3}]
+}
+```
+
+- Configure up to eight distinct sources. Header names are case-insensitive and cookie names are case-sensitive. Use HTTP token names of 1–64 characters. Authorization, raw Cookie, common API key and proxy address headers are reserved. Repeated matching values, commas or selected keys outside 1–512 printable ASCII characters return HTTP 400. Empty values fall through to the next source.
+- `api_key` uses the authenticated credential ID. `client_ip` uses the same resolved address as IP access control, including the configured trusted proxy policy. Choose a dedicated routing value without sensitive data. A shared key can select the same target for different callers within a team and alias. All callers still need their own authorization. Custom sources bypass Chat response caching. When no source yields a value the gateway hashes the empty key consistently.
+- Omit `hash_on` to keep the current list on a consistent-hash update. Clear it with `null` or `[]` to restore session behavior. Switching strategy clears the list. The LLM schema adds nullable `routing_options` in migration 47. Upgrade all replicas before enabling these settings. Older binaries can refuse a database with newer migration history.
 
 Use `primary_tags` and each target's `tags` to enable request tag routing. The request header `X-AISIX-Routing-Tags` accepts comma-separated tags and selects targets that match any requested tag. With no match, the gateway selects targets tagged `default`. If no target has any tags, all eligible targets remain available. When tags are configured and no default exists, an untagged request uses all eligible targets, while a tagged request with no match returns HTTP 400. Tags are case-sensitive, with up to 32 printable ASCII tags per list. The header stays at the gateway. Tag filtering runs before priority and strategy selection. A stored Responses continuation retains its original provider binding.
 
@@ -130,8 +151,8 @@ Set **Retry policy** in the same routing editor or send a `retry_policy` object 
 }
 ```
 
-- `max_fallbacks` allows 0–2 additional targets in routing order and defaults to 2. `same_target_retries` allows 0–2 repeats before advancing and defaults to 0. Together they allow up to nine admitted inference attempts. A semantic lookup can add a separate attempt before inference.
-- `delay_ms` adds a fixed 0–5,000 ms wait before each retry or failover and defaults to 0. `retryable_statuses` defaults to `[429]` and accepts any distinct subset of upstream 429, 503 and 529. An empty array disables retries triggered by upstream HTTP statuses.
+- `max_fallbacks` allows 0–2 additional targets in routing order and defaults to 2. `same_target_retries` allows 0–2 repeats before advancing and defaults to 0. Use `primary_retries` on the alias and `retries` on individual targets to override that default with 0–5 repeats. Zero disables same-target retries. Omission preserves an existing override by provider ID, and `null` restores inheritance. These settings share a ceiling of nine admitted inference attempts, including account switches. An early target can exhaust this budget before the last fallback. A semantic lookup can add a separate attempt before inference.
+- `delay_ms` adds a fixed 0–5,000 ms wait before each retry or failover and defaults to 0. `retryable_statuses` defaults to `[429]` and accepts any distinct subset of upstream 409, 425, 429, 500, 503 and 529. Opt in only for errors the provider can safely replay. A provider may still bill the earlier attempt, particularly on HTTP 500. An empty array disables retries triggered by upstream HTTP statuses.
 - `max_retry_after_ms` caps the accepted upstream `Retry-After` delay at 0–5,000 ms. Zero ignores hints. Otherwise a valid single delta-seconds or HTTP-date hint can extend the fixed delay. A hint exceeding the cap or remaining deadline ends the request with the upstream error. Invalid or repeated header values are ignored.
 
 Each attempt rechecks current access and credentials and receives the remainder of one request deadline. Database and DNS operations have their own timeout behavior. Without a configured target timeout, an upstream read timeout, lost response or malformed response ends the request.
