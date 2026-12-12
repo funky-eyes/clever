@@ -435,8 +435,8 @@ class LlmSlsUsageExporterTest {
         }
     }
 
-    private static LlmRegistry.Model registerModel(
-            HikariDataSource db, String alias, String upstream, String providerSecret) throws Exception {
+    static LlmRegistry.Model registerModel(HikariDataSource db, String alias, String upstream, String providerSecret)
+            throws Exception {
         var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
         var registry = new JdbcLlmRegistry(db, cipher);
         String provider = UUID.randomUUID().toString();
@@ -480,7 +480,7 @@ class LlmSlsUsageExporterTest {
         return contents;
     }
 
-    private static HikariConfig database() {
+    static HikariConfig database() {
         var config = new HikariConfig();
         config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
         config.setUsername("sa");

@@ -943,11 +943,21 @@ The gateway sends signed, gzip-compressed Protobuf LogGroups to the selected reg
 
 The [SLS sender](../core/src/main/java/icu/funkye/clever/llm/LlmSlsUsageExporter.java) checks a fixed list of public regions and constructs `https://<project>.<region>.log.aliyuncs.com/logstores/<logstore>/shards/lb`. An incomplete configuration prevents startup. [V1 signing](https://www.alibabacloud.com/help/en/sls/developer-reference/request-signatures) covers the compressed body digest, date, path and sorted service headers, including the temporary token when present. The client does not follow redirects. Restart replicas to pick up credential changes.
 
+### Amazon S3 usage export
+
+For JDBC usage accounting, set `CLEVER_LLM_S3_REGION` and `CLEVER_LLM_S3_BUCKET` to an existing general purpose bucket in one of the [sender's supported regions](../core/src/main/java/icu/funkye/clever/llm/LlmS3UsageExporter.java). Use a [bucket name](https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucketnamingrules.html) without dots. The sender constructs `https://<bucket>.s3.<region>.amazonaws.com` and never follows redirects. Leave every S3 setting empty to disable export. Partially populated or malformed settings prevent startup.
+
+Supply `CLEVER_LLM_S3_ACCESS_KEY_ID` and `CLEVER_LLM_S3_SECRET_ACCESS_KEY` from your deployment's secret source. Include `CLEVER_LLM_S3_SESSION_TOKEN` for temporary credentials. Restrict [PutObject](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html) permissions to `clever/llm-usage/*` in that bucket. Restart replicas to rotate credentials. The gateway does not discover instance credentials or refresh sessions.
+
+Each PUT uploads a gzip-compressed UTF-8 NDJSON file to `clever/llm-usage/dt=YYYY-MM-DD/hh=HH/<uuid>.ndjson.gz`. The first record's UTC start time selects the partition. Use each record's `occurred_at` for queries spanning hour boundaries. Each line contains one settled attempt with the same metadata allowlist as SLS, using JSON numbers and booleans and omitting absent fields. No request or response content, identity, request ID or credential goes into the key or file.
+
+[Signature Version 4](https://docs.aws.amazon.com/AmazonS3/latest/API/sig-v4-header-based-auth.html) covers the compressed bytes, escaped object path and `If-None-Match: *`. A random key keeps identical redacted batches distinct. A collision fails the batch without overwriting the existing object. No deduplication or replay is provided.
+
 ### Usage delivery and monitoring
 
-SLS and Datadog can run together. Each destination has a separate, nonblocking queue of up to 1,024 keys per replica. After terminal JDBC settlement commits, the worker reads up to 64 records at a time. It sends each batch once with a two-second HTTP deadline and an 8 KiB response limit. A failure on one destination does not undo settlement or suppress the other subscription. There is no spool, historical replay or automatic retry. Shutdown closes the usage writer before the exporters and keeps the HTTP client available while each exporter drains for up to three seconds. Work remaining at cancellation or process failure can be lost.
+Datadog, SLS and S3 can run together. Each destination has a separate, nonblocking queue of up to 1,024 keys per replica. After terminal JDBC settlement commits, the worker reads up to 64 records at a time. It sends each batch once with a two-second HTTP deadline and an 8 KiB response limit. A failure on one destination does not undo settlement or suppress other subscriptions. There is no spool, historical replay or automatic retry. Shutdown closes the usage writer before the exporters and keeps the HTTP client available while each exporter drains for up to three seconds. Work remaining at cancellation or process failure can be lost.
 
-The following process-local Prometheus counters use only `destination="datadog"` or `destination="aliyun_sls"`. Count events per destination, since one settled attempt can go to both.
+The process-local Prometheus counters below use the fixed destination labels `datadog`, `aliyun_sls` and `aws_s3`. Count events per destination since the same attempt can reach all three.
 
 | Counter | Meaning |
 | --- | --- |
@@ -955,16 +965,16 @@ The following process-local Prometheus counters use only `destination="datadog"`
 | `clever_llm_usage_export_failures_total` | Events lost during lookup, encoding or transport, including a rejected batch. A network failure can leave receiver acceptance unknown. |
 | `clever_llm_usage_export_dropped_total` | Events refused when full or discarded during shutdown. A crash can prevent final accounting. |
 
-For [#368](https://github.com/funky-eyes/clever/issues/368), the comparison uses [AISIX OSS 11bf123](https://github.com/api7/aisix/tree/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-obs/src/sink) and [3061a56](https://github.com/api7/aisix/tree/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-obs/src/sink). Only the object store file differed within that directory, adding a TLS configuration warning. The Clever baseline was [2bd114238](https://github.com/funky-eyes/clever/tree/2bd11423859a696b58d00a6af94396db7f17487e).
+For [#368](https://github.com/funky-eyes/clever/issues/368), the comparison uses [AISIX OSS 11bf123](https://github.com/api7/aisix/tree/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-obs/src/sink) and [3061a56](https://github.com/api7/aisix/tree/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-obs/src/sink). Only the object store file differed within that directory, adding a TLS configuration warning. The original Clever baseline was [2bd114238](https://github.com/funky-eyes/clever/tree/2bd11423859a696b58d00a6af94396db7f17487e). S3 builds on the [shared export worker introduced with SLS](https://github.com/funky-eyes/clever/pull/399).
 
 | AISIX OSS | Clever support in this change |
 | --- | --- |
 | [Record](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-obs/src/sink/record.rs) wraps usage and optional captured content. | Settled attempt metadata only. The SLS `schema_version` value does not imply identical fields. Identity attribution, request correlation and content capture remain outside this export. |
 | [Datadog](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-obs/src/sink/datadog.rs) and [SLS](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-obs/src/sink/sls.rs) have independent HTTP encoders. | Datadog retains gzip JSON. SLS signs Protobuf with gzip. The compared AISIX SLS sender uses LZ4. Credentials stay in their respective requests. |
 | [Pipeline](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-obs/src/sink/pipeline.rs) uses bounded queues, drop counters and a timed retry budget. | Separate bounded workers, one send per batch, counters above and rate-limited warnings without exception text. |
-| [Object storage](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-obs/src/sink/object_store.rs) writes partitioned NDJSON objects to S3-compatible, GCS and Azure Blob destinations. | Unsupported. Object keys, upload authentication and replay require a separate implementation. OTLP trace delivery and the audit webhook are separate channels. |
+| [Object storage](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-obs/src/sink/object_store.rs) writes partitioned NDJSON objects to S3-compatible, GCS and Azure Blob destinations. | Amazon S3 regional HTTPS endpoints and gzip NDJSON only. AISIX hashes the payload for its key. Clever assigns a fresh UUID per batch. Custom S3 endpoints, GCS and Azure Blob remain unsupported. |
 
-[Datadog](../core/src/test/java/icu/funkye/clever/llm/LlmDatadogUsageExporterTest.java) and [SLS](../core/src/test/java/icu/funkye/clever/llm/LlmSlsUsageExporterTest.java) tests use synthetic credentials, H2 and HTTP loopback receivers. They check the encoded payloads, fixed signing vectors, redirects, failure isolation, backpressure and shutdown. Live cloud acceptance remains unverified.
+[Datadog](../core/src/test/java/icu/funkye/clever/llm/LlmDatadogUsageExporterTest.java), [SLS](../core/src/test/java/icu/funkye/clever/llm/LlmSlsUsageExporterTest.java) and [S3](../core/src/test/java/icu/funkye/clever/llm/LlmS3UsageExporterTest.java) tests use synthetic credentials, H2 and HTTP loopback receivers. They check the encoded payloads, fixed signing vectors, redirects, failure isolation, backpressure and shutdown. Live cloud acceptance remains unverified.
 
 ### Request and attempt diagnostics
 

@@ -41,6 +41,7 @@ final class ApplicationLifecycle implements AutoCloseable {
         LLM_PRICE_SNAPSHOT,
         LLM_DATADOG_USAGE,
         LLM_SLS_USAGE,
+        LLM_S3_USAGE,
         LLM_HTTP,
         DATA_PLANE_AUDIT,
         TELEMETRY,
