@@ -28,6 +28,7 @@ import icu.funkye.clever.upstream.ApacheLlmTransport;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -89,9 +90,13 @@ class OpenAiResponsesFilesHttpTest {
                     model(registry, LlmRegistry.PLATFORM, "unbound", unbound.id(), LlmRegistry.Capability.RESPONSES);
             var mixed =
                     model(registry, LlmRegistry.PLATFORM, "mixed", unbound.id(), LlmRegistry.Capability.RESPONSES_AUTO);
-            registry.replaceFallbacks(
-                    LlmRegistry.PLATFORM, mixed.id(), 0, List.of(new LlmRegistry.Target(provider.id(), "gpt-4o")));
-            for (var model : List.of(catalog, response, bridge, wrong, mixed)) {
+            var state = model(
+                    registry, LlmRegistry.PLATFORM, "state", unbound.id(), LlmRegistry.Capability.RESPONSES_STATE);
+            for (var routed : List.of(mixed, state)) {
+                registry.replaceFallbacks(
+                        LlmRegistry.PLATFORM, routed.id(), 0, List.of(new LlmRegistry.Target(provider.id(), "gpt-4o")));
+            }
+            for (var model : List.of(catalog, response, bridge, wrong, mixed, state)) {
                 registry.grantModel(model.id(), team);
                 registry.grantModel(model.id(), other);
             }
@@ -132,7 +137,8 @@ class OpenAiResponsesFilesHttpTest {
                                         registry,
                                         accounts),
                                 adapter,
-                                65536)
+                                65536,
+                                cipher)
                         .register(router, files);
                 var bearer = jwt.issueApiToken(caller);
                 try (var gateway = new NettyHttp1TestServer(router)) {
@@ -153,8 +159,25 @@ class OpenAiResponsesFilesHttpTest {
                             "/messages/0/content/0/file");
                     checkDispatch(
                             gateway, bearer, upstream, mixed.name(), handle, "/bound/responses", "/input/0/content/0");
+                    checkStoredFileAffinity(gateway, bearer, upstream, handle);
 
-                    reject(gateway, jwt.issueApiToken(outsider), "respond", handle, 404);
+                    String foreign = jwt.issueApiToken(outsider);
+                    for (var alias : List.of(response, bridge, mixed, state)) {
+                        var input = request(alias.name(), handle);
+                        for (boolean stream : List.of(false, true)) {
+                            var denied = gateway.post(
+                                    "/v1/responses",
+                                    foreign,
+                                    input.put("stream", stream).toString());
+                            assertThat(denied.statusCode()).isEqualTo(404);
+                            assertThat(JSON.readTree(denied.body())
+                                            .at("/error/code")
+                                            .textValue())
+                                    .isEqualTo("file_not_found");
+                            assertThat(denied.body()).doesNotContain(FILE, handle);
+                        }
+                    }
+                    assertThat(upstream.attempts).isEmpty();
                     reject(gateway, bearer, wrong.name(), handle, 404);
                     reject(gateway, bearer, "respond", FILE, 404);
                     String wrongClass = stored(files, ownedFiles, "wrong.pdf", "batch", 100);
@@ -163,7 +186,10 @@ class OpenAiResponsesFilesHttpTest {
                     for (String unusable : List.of(wrongClass, wrongType, huge))
                         reject(gateway, bearer, "respond", unusable, 404);
                     String large = stored(files, ownedFiles, "large.pdf", "user_data", 26_000_000);
-                    assertThat(gateway.post("/v1/responses", bearer, request("bridge", large, large))
+                    assertThat(gateway.post(
+                                            "/v1/responses",
+                                            bearer,
+                                            request("bridge", large, large).toString())
                                     .statusCode())
                             .isEqualTo(400);
                     assertThat(upstream.attempts).isEmpty();
@@ -199,6 +225,39 @@ class OpenAiResponsesFilesHttpTest {
         }
     }
 
+    private static void checkStoredFileAffinity(
+            NettyHttp1TestServer gateway, String bearer, Provider upstream, String handle) throws Exception {
+        // The file is usable on the fallback, but a conversation started on the primary must stay there.
+        checkDispatch(gateway, bearer, upstream, "state", handle, "/bound/responses", "/input/0/content/0");
+        var initial = JSON.createObjectNode().put("model", "state").put("input", "Start");
+        var started = gateway.post("/v1/responses", bearer, initial.toString());
+        assertThat(started.statusCode()).as(started.body()).isEqualTo(200);
+        String previous = JSON.readTree(started.body()).path("id").textValue();
+        assertThat(previous).startsWith("resp_clever");
+        assertThat(upstream.attempts.remove().path()).isEqualTo("/unbound/responses");
+
+        var conflict = request("state", handle).put("previous_response_id", previous);
+        for (boolean stream : List.of(false, true)) {
+            var denied = gateway.post(
+                    "/v1/responses", bearer, conflict.put("stream", stream).toString());
+            assertThat(denied.statusCode()).isEqualTo(404);
+            assertThat(JSON.readTree(denied.body()).at("/error/code").textValue())
+                    .isEqualTo("previous_response_not_found");
+            assertThat(denied.body()).doesNotContain(FILE, handle, previous, "resp_native");
+        }
+        assertThat(upstream.attempts).isEmpty();
+
+        var followUp = initial.put("input", "Continue").put("previous_response_id", previous);
+        var resumed = gateway.post("/v1/responses", bearer, followUp.toString());
+        assertThat(resumed.statusCode()).as(resumed.body()).isEqualTo(200);
+        assertThat(JSON.readTree(resumed.body()).path("previous_response_id").textValue())
+                .isEqualTo(previous);
+        var attempt = upstream.attempts.remove();
+        assertThat(attempt.path()).isEqualTo("/unbound/responses");
+        assertThat(attempt.body().path("previous_response_id").textValue()).isEqualTo("resp_native");
+        assertThat(upstream.attempts).isEmpty();
+    }
+
     private static void catalogNetworks(HikariDataSource db, String modelId, String policy) throws SQLException {
         try (var connection = db.getConnection();
                 var update = connection.prepareStatement("UPDATE clever_llm_model SET allowed_cidrs=? WHERE id=?")) {
@@ -217,7 +276,8 @@ class OpenAiResponsesFilesHttpTest {
             String path,
             String pointer)
             throws Exception {
-        var response = gateway.post("/v1/responses", bearer, request(alias, handle));
+        var response =
+                gateway.post("/v1/responses", bearer, request(alias, handle).toString());
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
         var attempt = provider.attempts.remove();
         assertThat(attempt.path()).isEqualTo(path);
@@ -228,17 +288,18 @@ class OpenAiResponsesFilesHttpTest {
 
     private static void reject(NettyHttp1TestServer gateway, String bearer, String alias, String handle, int status)
             throws Exception {
-        var response = gateway.post("/v1/responses", bearer, request(alias, handle));
+        var response =
+                gateway.post("/v1/responses", bearer, request(alias, handle).toString());
         assertThat(response.statusCode()).as(response.body()).isEqualTo(status);
         assertThat(response.body()).doesNotContain(FILE, handle);
     }
 
-    private static String request(String alias, String... handles) {
+    private static ObjectNode request(String alias, String... handles) {
         var request = JSON.createObjectNode().put("model", alias);
         var content = request.putArray("input").addObject().put("role", "user").putArray("content");
         for (String handle : handles)
             content.addObject().put("type", "input_file").put("file_id", handle);
-        return request.toString();
+        return request;
     }
 
     static HttpRequest upload(java.net.URI uri, String bearer) {
