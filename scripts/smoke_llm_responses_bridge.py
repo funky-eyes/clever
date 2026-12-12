@@ -17,7 +17,7 @@ import httpx
 from openai import OpenAI
 
 from smoke_llm_console import browser, configure
-from smoke_llm_openai_sdk import api, expect_error, gateway
+from smoke_llm_openai_sdk import api, expect_error, gateway, wait_caller_snapshots
 from smoke_llm_responses import ARGUMENTS, TEXT, TOOL
 
 
@@ -127,6 +127,7 @@ class Provider(BaseHTTPRequestHandler):
 
 def verify(jar):
     settings = {
+        "CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS": "250",
         "CLEVER_DB_DIALECT": "postgresql",
         "CLEVER_DB_URL": os.environ["CLEVER_TEST_POSTGRES_URL"],
         "CLEVER_DB_USER": os.environ["CLEVER_TEST_POSTGRES_USER"],
@@ -183,6 +184,7 @@ def verify(jar):
             "allowed_model_ids": [native["id"]] + [row["id"] for row in config.values()],
         }, session)
         assert code == 201
+        wait_caller_snapshots((first, second), issued["access_token"], ("chat-bridge", "anthropic-bridge", "native"))
 
         def client(base):
             return stack.enter_context(OpenAI(base_url=base + "/v1", api_key=issued["access_token"], max_retries=0))
@@ -203,7 +205,8 @@ def verify(jar):
             assert result.usage.total_tokens == 7 and result.usage.input_tokens_details.cached_tokens == 1
             request = origin.hits[-1][1]
             if name == "chat-bridge":
-                assert request["messages"][0] == {"role": "developer", "content": "Follow instructions"}
+                # Legacy instruction policy maps leading instructions to system on compatible origins.
+                assert request["messages"][0] == {"role": "system", "content": "Follow instructions"}
                 assert request["max_completion_tokens"] == 64
             else:
                 assert request["system"][0]["text"] == "Follow instructions" and request["max_tokens"] == 64

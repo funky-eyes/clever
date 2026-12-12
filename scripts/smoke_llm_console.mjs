@@ -41,7 +41,18 @@ try {
     for (const model of input.models) {
       await button('Add model alias').click();
       await dialog.getByLabel('Name', { exact: true }).fill(model.name);
-      await select(dialog.getByLabel('Capability'), responsesCapability);
+      // Both Responses options are near the end of the virtual list. Wrap from the default Chat option.
+      const capability = dialog.getByLabel('Capability', { exact: true });
+      await capability.click();
+      const dropdown = page.locator('.ant-select-dropdown:visible');
+      await dropdown.locator('.ant-select-item-option-selected').waitFor();
+      await page.mouse.move(0, 0);
+      const active = dropdown.locator('.ant-select-item-option-active');
+      for (let step = 0; step < 8 && (await active.innerText()) !== responsesCapability; step++) {
+        await capability.press('ArrowUp');
+      }
+      assert.equal(await active.innerText(), responsesCapability);
+      await capability.press('Enter');
       await select(dialog.getByLabel('Provider', { exact: true }), model.provider);
       await dialog.getByLabel('Provider model ID').fill(model.upstream);
       const saved = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/llm/models'));

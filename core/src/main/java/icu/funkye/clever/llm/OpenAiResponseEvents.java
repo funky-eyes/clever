@@ -179,6 +179,14 @@ final class OpenAiResponseEvents {
             Item state = items.get(index);
             JsonNode item = output.get(index);
             if (!state.matches(item) || (completed && (!state.done || !state.completed))) throw Failure.provider();
+            if (state.search()) {
+                var terminalStatus = item.path("status");
+                if (state.completed != matches(terminalStatus, "completed")
+                        || state.done && matches(terminalStatus, "in_progress")) throw Failure.provider();
+                if ((state.done || !state.searchArguments.isEmpty())
+                        && !state.searchArguments.equals(item.path("arguments"))) throw Failure.provider();
+                continue;
+            }
             if (state.done
                     && ((state.function()
                                     && !item.path(state.argumentField())
@@ -199,7 +207,8 @@ final class OpenAiResponseEvents {
         if (!ids.add(state.id)) throw Failure.provider();
         if (state.function()) {
             if (calls.size() >= request.tools().limit() || !calls.add(state.callId)) throw Failure.provider();
-            appendArguments(state, item.path(state.argumentField()).textValue());
+            if (state.search()) collectSearchArguments(state, item.path("arguments"));
+            else appendArguments(state, item.path(state.argumentField()).textValue());
             if (usage != null) usage.content();
         } else if (!item.path("content").isEmpty()) {
             throw Failure.provider();
@@ -215,7 +224,9 @@ final class OpenAiResponseEvents {
         var item = OpenAiResponses.item(src.path("item"), request, "completed");
         if (!state.matches(item) || matches(item.path("status"), "in_progress")) throw Failure.provider();
         state.completed = matches(item.path("status"), "completed");
-        if (state.function()) {
+        if (state.search()) {
+            collectSearchArguments(state, item.path("arguments"));
+        } else if (state.function()) {
             String args = item.path(state.argumentField()).textValue();
             if (state.completed && state.finalArguments == null) throw Failure.provider();
             if (state.finalArguments == null) completeArguments(state, args);
@@ -293,7 +304,8 @@ final class OpenAiResponseEvents {
     private void arguments(JsonNode src, ObjectNode dst, String event) {
         Item state = activeItem(src, dst);
         boolean custom = event.startsWith("response.custom_tool_call_input.");
-        if (!state.function() || state.custom() != custom || state.finalArguments != null) throw Failure.provider();
+        if (!state.function() || state.search() || state.custom() != custom || state.finalArguments != null)
+            throw Failure.provider();
         boolean delta = event.endsWith(".delta");
         String key = delta ? "delta" : state.argumentField();
         var value = src.path(key);
@@ -321,6 +333,16 @@ final class OpenAiResponseEvents {
         if (chunk.isEmpty()) return;
         if (state.arguments == null) state.arguments = new StringBuilder();
         state.arguments.append(chunk);
+    }
+
+    private void collectSearchArguments(Item state, JsonNode arguments) {
+        var previous = state.searchArguments;
+        if (arguments.equals(previous)) return;
+        int length = OpenAiResponses.searchArgumentBytes(arguments);
+        if (length < 0 || length > TOTAL_ARGUMENT_CHARS - argumentChars || previous != null && !previous.isEmpty())
+            throw Failure.provider();
+        argumentChars += length;
+        state.searchArguments = arguments;
     }
 
     private static void completeArguments(Item state, String value) {
@@ -393,6 +415,7 @@ final class OpenAiResponseEvents {
         int parts;
         StringBuilder arguments;
         String finalArguments;
+        JsonNode searchArguments;
 
         Item(ObjectNode source) {
             id = source.path("id").textValue();
@@ -411,6 +434,10 @@ final class OpenAiResponseEvents {
             return "custom_tool_call".equals(type);
         }
 
+        boolean search() {
+            return "tool_search_call".equals(type);
+        }
+
         String argumentField() {
             return custom() ? "input" : "arguments";
         }
@@ -424,9 +451,12 @@ final class OpenAiResponseEvents {
                     && OpenAiResponses.matches(item.path("type"), type)
                     && (!function()
                             || OpenAiResponses.matches(item.path("call_id"), callId)
-                                    && OpenAiResponses.matches(item.path("name"), name)
-                                    && java.util.Objects.equals(
-                                            namespace, item.path("namespace").stringValue(null)));
+                                    && (search()
+                                            || OpenAiResponses.matches(item.path("name"), name)
+                                                    && java.util.Objects.equals(
+                                                            namespace,
+                                                            item.path("namespace")
+                                                                    .stringValue(null))));
         }
     }
 }
