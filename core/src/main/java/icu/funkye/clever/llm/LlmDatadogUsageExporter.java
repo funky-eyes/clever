@@ -1,35 +1,24 @@
 package icu.funkye.clever.llm;
 
 import icu.funkye.clever.config.RuntimeSettings;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
-import icu.funkye.clever.routing.RequestAbortSignal;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
-import java.sql.SQLException;
-import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
-import java.util.zip.GZIPOutputStream;
 
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 
 /** Best-effort delivery of committed usage metadata to Datadog Logs HTTP intake. */
 public final class LlmDatadogUsageExporter implements AutoCloseable {
-    private static final Logger LOG = LoggerFactory.getLogger(LlmDatadogUsageExporter.class);
     private static final Set<String> SITES = Set.of(
             "datadoghq.com",
             "us3.datadoghq.com",
@@ -40,26 +29,17 @@ public final class LlmDatadogUsageExporter implements AutoCloseable {
             "ddog-gov.com");
     private static final Pattern API_KEY = Pattern.compile("[A-Za-z0-9]{16,128}");
     private static final Pattern SERVICE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.-]{0,63}");
-    private static final int QUEUE_CAPACITY = 1024;
-    private static final int BATCH_SIZE = 64;
-    private static final int RESPONSE_LIMIT = 8192;
-    private static final Duration DELIVERY_TIME = Duration.ofSeconds(2);
-    private static final Duration CLOSE_TIME = Duration.ofSeconds(3);
-    private static final long WARN_INTERVAL = Duration.ofMinutes(1).toNanos();
-
-    private final ApacheLlmTransport transport;
-    private final JdbcLlmUsageStore usage;
     private final URI intake;
     private final Map<String, String> headers;
     private final String service;
-    private final ArrayBlockingQueue<LlmUsageStore.Key> pending;
-    private final Thread worker;
-    private volatile boolean running = true;
-    private volatile boolean cancelled;
-    private final AtomicBoolean overflow = new AtomicBoolean();
-    private long lastWarning;
+    private final LlmUsageExportWorker worker;
 
     public static LlmDatadogUsageExporter fromSystem(ApacheLlmTransport transport, JdbcLlmUsageStore usage) {
+        return fromSystem(transport, usage, PlatformRuntimeMetrics.disabled());
+    }
+
+    public static LlmDatadogUsageExporter fromSystem(
+            ApacheLlmTransport transport, JdbcLlmUsageStore usage, PlatformRuntimeMetrics metrics) {
         String site = RuntimeSettings.getenv("CLEVER_LLM_DATADOG_SITE");
         String key = RuntimeSettings.getenv("CLEVER_LLM_DATADOG_API_KEY");
         String service = RuntimeSettings.getenv("CLEVER_LLM_DATADOG_SERVICE");
@@ -69,7 +49,13 @@ public final class LlmDatadogUsageExporter implements AutoCloseable {
             return null;
         }
         return new LlmDatadogUsageExporter(
-                transport, usage, endpoint(site), key, service == null ? "clever" : service, QUEUE_CAPACITY);
+                transport,
+                usage,
+                endpoint(site),
+                key,
+                service == null ? "clever" : service,
+                LlmUsageExportWorker.QUEUE_CAPACITY,
+                metrics.datadogExport());
     }
 
     static URI endpoint(String site) {
@@ -84,8 +70,17 @@ public final class LlmDatadogUsageExporter implements AutoCloseable {
             String key,
             String service,
             int capacity) {
-        this.transport = Objects.requireNonNull(transport);
-        this.usage = Objects.requireNonNull(usage);
+        this(transport, usage, intake, key, service, capacity, new PlatformRuntimeMetrics.UsageExport());
+    }
+
+    LlmDatadogUsageExporter(
+            ApacheLlmTransport transport,
+            JdbcLlmUsageStore usage,
+            URI intake,
+            String key,
+            String service,
+            int capacity,
+            PlatformRuntimeMetrics.UsageExport metrics) {
         this.intake = Objects.requireNonNull(intake);
         if (key == null || !API_KEY.matcher(key).matches())
             throw new IllegalArgumentException("Invalid Datadog usage API key");
@@ -93,49 +88,13 @@ public final class LlmDatadogUsageExporter implements AutoCloseable {
             throw new IllegalArgumentException("Invalid Datadog usage service name");
         this.service = service;
         headers = Map.of("DD-API-KEY", key, "Content-Encoding", "gzip");
-        pending = new ArrayBlockingQueue<>(capacity);
-        worker = Thread.ofVirtual().name("clever-datadog-usage").start(this::run);
-        usage.observeSettledUsage(this::record);
+        worker = new LlmUsageExportWorker("Datadog", transport, usage, capacity, this::request, metrics);
     }
 
-    private void record(LlmUsageStore.Key key) {
-        if (running && !pending.offer(key)) overflow.set(true);
-    }
-
-    private void run() {
-        var keys = new ArrayList<LlmUsageStore.Key>(BATCH_SIZE);
-        try {
-            while ((running || !pending.isEmpty()) && !Thread.currentThread().isInterrupted()) {
-                var first = pending.poll(250, TimeUnit.MILLISECONDS);
-                if (first == null) continue;
-                keys.add(first);
-                pending.drainTo(keys, BATCH_SIZE - 1);
-                if (overflow.getAndSet(false)) reportFailure();
-                try {
-                    deliver(keys);
-                } catch (SQLException | IOException | RuntimeException unavailable) {
-                    reportFailure();
-                } finally {
-                    keys.clear();
-                }
-            }
-        } catch (InterruptedException stopping) {
-            Thread.currentThread().interrupt();
-        }
-    }
-
-    private void deliver(List<LlmUsageStore.Key> keys) throws SQLException, IOException, InterruptedException {
+    private ApacheLlmTransport.Request request(List<JdbcLlmUsageStore.SettledUsage> events) throws IOException {
         var logs = JSON.createArrayNode();
-        for (var event : usage.settledUsage(keys)) append(logs.addObject(), event);
-        if (logs.isEmpty()) return;
-        var compressed = new ByteArrayOutputStream();
-        try (var gzip = new GZIPOutputStream(compressed)) {
-            gzip.write(JSON.writeValueAsBytes(logs));
-        }
-        var outgoing = new ApacheLlmTransport.Request(intake, headers, compressed.toByteArray());
-        if (cancelled) return;
-        var reply = transport.send(outgoing, DELIVERY_TIME, RESPONSE_LIMIT, RequestAbortSignal.NONE);
-        if (reply.statusCode() < 200 || reply.statusCode() >= 300) reportFailure();
+        for (var event : events) append(logs.addObject(), event);
+        return new ApacheLlmTransport.Request(intake, headers, LlmUsageExportWorker.gzip(JSON.writeValueAsBytes(logs)));
     }
 
     private void append(ObjectNode log, JdbcLlmUsageStore.SettledUsage event) {
@@ -169,26 +128,8 @@ public final class LlmDatadogUsageExporter implements AutoCloseable {
         if (value != null) log.put(field, value);
     }
 
-    private void reportFailure() {
-        long now = System.nanoTime();
-        if (lastWarning != 0 && now - lastWarning < WARN_INTERVAL) return;
-        lastWarning = now;
-        LOG.warn("Datadog LLM usage events could not be delivered");
-    }
-
     @Override
     public void close() throws InterruptedException {
-        running = false;
-        try {
-            if (!worker.join(CLOSE_TIME)) {
-                cancelled = true;
-                worker.interrupt();
-                worker.join(Duration.ofMillis(250));
-            }
-        } finally {
-            cancelled = true;
-            worker.interrupt();
-            pending.clear();
-        }
+        worker.close();
     }
 }
