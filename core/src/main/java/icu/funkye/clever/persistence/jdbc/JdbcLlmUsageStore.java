@@ -1082,7 +1082,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
         } else if (fromMs != 0 || toMs != 0 || !UUID_FILTER.matcher(requestId).matches()) {
             throw new IllegalArgumentException("Invalid usage attribution request");
         }
-        // Project omitted dimensions to NULL before grouping. Keep unclassified rows in the same query.
+        // Project omitted dimensions to NULL before grouping. A stream may end after reporting usage.
         String dimensions =
                 switch (group) {
                     case IDENTITY ->
@@ -1103,7 +1103,10 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                        COALESCE(SUM(CASE WHEN usage_state='provider_reported' THEN CAST(output_tokens AS DECIMAL(38,0)) END),0),
                        COALESCE(SUM(CASE WHEN usage_state='provider_reported' THEN CAST(total_tokens AS DECIMAL(38,0)) END),0),
                        COALESCE(SUM(CASE WHEN usage_state IN ('estimated','estimated_incomplete') THEN CAST(total_tokens AS DECIMAL(38,0)) END),0)
-                FROM (SELECT %s, request_id, usage_state, input_tokens, output_tokens, total_tokens
+                FROM (SELECT %s, request_id,
+                             CASE WHEN usage_state='incomplete' AND total_tokens IS NOT NULL
+                                  THEN 'provider_reported' ELSE usage_state END AS usage_state,
+                             input_tokens, output_tokens, total_tokens
                       FROM clever_llm_usage WHERE team_id=? AND %s) AS scoped
                 GROUP BY user_key, issuer_key, mapping_key
                 ORDER BY CASE WHEN user_key IS NULL THEN 0 ELSE 1 END, user_key,

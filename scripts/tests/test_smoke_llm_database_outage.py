@@ -56,6 +56,100 @@ class Warmed(Exception):
     """Stop the test at the first Docker operation, before any database is touched."""
 
 
+class BudgetPeerTest(unittest.TestCase):
+    def setUp(self):
+        self.clock = Clock()
+        self.upstream = SimpleNamespace(calls=[], server_port=1234)
+        self.replicas = [("a", "session-a", None), ("b", "session-b", None)]
+        self.posts = []
+        self.denial = {"error": {"code": "budget_exceeded", "type": "rate_limit_error",
+                                 "message": "The team LLM spend budget is exhausted.", "param": None}}
+        self.budget = {"version": 1, "period": "day", "estimated": "2", "remaining": "0",
+                       "held": "0", "uncertain": "0", "resets_at_ms": 86400000}
+
+    def configure(self, base, session, endpoint, key, *, team_name, before_token, token_name="sdk"):
+        self.assertTrue(team_name.startswith("budget-"))
+        self.assertEqual(token_name, team_name, "The outage fixture already owns the default token name")
+        before_token("billing", "model")
+        return {"token": {"teams": ["billing"]}, "access_token": "billing-token"}
+
+    def post(self, base, method, path, data=None, bearer=None, **options):
+        self.assertEqual((method, path, bearer), ("POST", "/v1/chat/completions", "billing-token"))
+        self.posts.append(base)
+        if len(self.posts) == 3:
+            self.assertGreaterEqual(self.clock.now, 1)
+            return 429, self.denial, {"x-clever-budget-period": "day", "x-clever-budget-resets-at-ms": "86400000",
+                                      "retry-after": "300"}
+        self.upstream.calls.append(base)
+        return 200, {"usage": {"total_tokens": 5}}, {"x-clever-request-id": str(UUID(int=len(self.posts)))}
+
+    def verify(self):
+        root = "/teams/billing/llm/"
+
+        def manage(base, method, path, data=None, bearer=None, **options):
+            if method == "POST":
+                return self.post(base, method, path, data, bearer, **options)
+            self.assertEqual(bearer, "session-" + base)
+            if method == "PUT":
+                self.assertFalse(self.posts, "No configuration changes after warming the budget")
+                self.assertEqual(base, "a")
+                if path == root + "budget":
+                    self.assertEqual(data["limit"], "2")
+                    return 200, {"version": 1, "remaining": "2"}
+                self.assertEqual(path, root + "pricing/provider?model=vendor-native")
+                self.assertEqual(data["price"]["input_per_million"], "200000")
+                self.assertEqual(data["price"]["output_per_million"], "200000")
+                self.assertEqual(data["price"]["hold"], "1")
+                return 200, {"version": 1}
+            if path == root + "models/model":
+                return 200, {"provider_id": "provider", "provider_model": "vendor-native"}
+            self.assertEqual((base, method, path), ("b", "GET", root + "budget"))
+            return 200, self.budget
+
+        with (patch.object(smoke, "api", side_effect=manage),
+              patch.object(smoke, "setup", side_effect=self.configure),
+              patch.object(smoke, "wait_caller_snapshots") as ready,
+              patch.object(smoke, "wait_for_settlements") as settled,
+              patch.object(smoke, "time", self.clock)):
+            smoke.verify_peer_budget(self.replicas, {"model": "chat"}, self.upstream)
+        ready.assert_called_once()
+        self.assertEqual(self.posts, ["b", "a", "b"])
+        self.assertEqual(self.upstream.calls, ["b", "a"])
+        self.assertEqual(settled.call_args_list, [
+            call("billing", {str(UUID(int=1)): self.replicas[0]}),
+            call("billing", {str(UUID(int=2)): self.replicas[1]}),
+        ])
+
+    def test_peer_denies_after_settled_spend_without_reconfiguring(self):
+        self.verify()
+
+    def test_stale_peer_must_not_retry_into_a_successful_denial(self):
+        post = self.post
+
+        def stale(*args, **kwargs):
+            result = post(*args, **kwargs)
+            if len(self.posts) == 3:
+                self.upstream.calls.append("unexpected")
+                return 200, {"usage": {"total_tokens": 5}}, {}
+            return result
+
+        self.post = stale
+        with self.assertRaises(AssertionError):
+            self.verify()
+        self.assertEqual(self.posts, ["b", "a", "b"])
+
+    def test_rejects_a_quota_error_and_an_unsettled_hold(self):
+        self.denial["error"]["code"] = "quota_exceeded"
+        with self.assertRaises(AssertionError):
+            self.verify()
+        self.assertEqual(len(self.posts), 3)
+        self.setUp()
+        self.budget.update(held="1", estimated="1")
+        with self.assertRaises(AssertionError):
+            self.verify()
+        self.assertEqual(len(self.posts), 2)
+
+
 class OutageWarmupTest(unittest.TestCase):
     def setUp(self):
         self.clock = Clock()
@@ -73,6 +167,7 @@ class OutageWarmupTest(unittest.TestCase):
         self.closed = []
         self.docker = Mock(side_effect=[Warmed(), None])
         self.api = Mock(side_effect=self.manage)
+        self.budget_probe = Mock()
         self.reads = []
         self.quota_calls = []
         self.probe_results = [200, 200, 429, 429]
@@ -122,6 +217,7 @@ class OutageWarmupTest(unittest.TestCase):
               patch.object(smoke, "ThreadingHTTPServer", return_value=nullcontext(self.upstream)),
               patch.object(smoke, "gateway", self.gateway),
               patch.object(smoke, "setup", return_value=human),
+              patch.object(smoke, "verify_peer_budget", self.budget_probe),
               patch.object(smoke, "api", self.api),
               patch.object(smoke, "OpenAI", self.openai),
               patch.object(smoke, "subprocess", SimpleNamespace(run=self.docker)),
@@ -214,6 +310,7 @@ class OutageWarmupTest(unittest.TestCase):
             self.assertEqual(client.chat.completions.create.call_count, 3)
             self.assertEqual(client.chat.completions.with_raw_response.create.call_count, 2)
         output.assert_any_call("postgresql: settled daily quota, peer HTTP 200, local HTTP 429")
+        self.budget_probe.assert_called_once()
 
     def test_mysql_peer_may_observe_daily_limit_without_dispatch(self):
         self.probe_results = [200, 429, 429]

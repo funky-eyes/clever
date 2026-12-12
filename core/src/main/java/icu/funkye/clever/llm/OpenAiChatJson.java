@@ -341,8 +341,7 @@ final class OpenAiChatJson {
         if (whole(written) && written.longValue() <= counts.get("prompt_tokens").longValue() - cacheRead)
             counts.withObjectProperty("prompt_tokens_details").put("cache_write_tokens", written.longValue());
         var reasoning = usage.path("completion_tokens_details").path("reasoning_tokens");
-        if (whole(reasoning)
-                && reasoning.longValue() <= counts.get("completion_tokens").longValue())
+        if (whole(reasoning) && reasoning.longValue() <= meteredOutput(usage))
             counts.putObject("completion_tokens_details").put("reasoning_tokens", reasoning.longValue());
         if (audio) {
             copyAudioTokens(usage, counts, "prompt_tokens");
@@ -364,10 +363,26 @@ final class OpenAiChatJson {
         var written = usage.path("prompt_tokens_details").get("cache_write_tokens");
         return new LlmUsageStore.Counts(
                 usage.get("prompt_tokens").longValue(),
-                usage.get("completion_tokens").longValue(),
+                meteredOutput(usage),
                 cached == null ? null : cached.longValue(),
                 usage.get("total_tokens").longValue(),
                 written == null ? null : written.longValue());
+    }
+
+    private static long meteredOutput(JsonNode usage) {
+        return meteredOutput(
+                usage.get("prompt_tokens").longValue(),
+                usage.get("completion_tokens").longValue(),
+                usage.get("total_tokens").longValue(),
+                usage.path("completion_tokens_details").path("reasoning_tokens"));
+    }
+
+    /** Only fold in separate reasoning when the reported total proves it. Subtract to avoid overflow. */
+    static long meteredOutput(long input, long output, long total, JsonNode reasoning) {
+        long generated = total - input;
+        return generated > output && whole(reasoning) && generated - output == reasoning.longValue()
+                ? generated
+                : output;
     }
 
     static boolean hasContent(JsonNode msg) {

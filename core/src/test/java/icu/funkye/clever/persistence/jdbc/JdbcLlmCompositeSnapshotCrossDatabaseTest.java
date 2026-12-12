@@ -46,6 +46,29 @@ class JdbcLlmCompositeSnapshotCrossDatabaseTest {
         verify("MYSQL", "mysql");
     }
 
+    // Observe the real driver, including MySQL's binary subject grouping.
+    private static int providerAggregates(java.sql.Connection delegate) throws Exception {
+        var count = new java.util.concurrent.atomic.AtomicInteger();
+        var tracked = (java.sql.Connection) java.lang.reflect.Proxy.newProxyInstance(
+                java.sql.Connection.class.getClassLoader(),
+                new Class<?>[] {java.sql.Connection.class},
+                (proxy, method, args) -> {
+                    if (method.getName().equals("prepareStatement")
+                            && args[0] instanceof String sql
+                            && sql.contains("GROUP BY s.currency,")
+                            && sql.contains("u.provider_id")) {
+                        count.incrementAndGet();
+                    }
+                    try {
+                        return method.invoke(delegate, args);
+                    } catch (java.lang.reflect.InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
+        JdbcLlmBudgetSnapshot.load(tracked);
+        return count.get();
+    }
+
     private static void verify(String engine, String dialect) throws Exception {
         assumeTrue("true".equals(System.getenv("CLEVER_SNAPSHOT_ISOLATED_DB")));
         String prefix = "CLEVER_TEST_" + engine + "_";
@@ -201,12 +224,16 @@ class JdbcLlmCompositeSnapshotCrossDatabaseTest {
                     LlmSpendStore.Currency.USD, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE);
             spend.replacePricing(providerId, "upstream", 0, price);
             spend.replaceBudget(team, new LlmSpendStore.Budget(0, LlmSpendStore.Currency.USD, BigDecimal.TEN));
-            spend.replaceScopedBudget(
-                    team,
-                    LlmSpendStore.Scope.PROVIDER,
-                    providerId,
-                    new LlmSpendStore.ScopedBudget(
-                            0, LlmSpendStore.Currency.USD, BigDecimal.TEN, LlmSpendStore.Enforcement.BLOCK, List.of()));
+            var providerBudget = new LlmSpendStore.ScopedBudget(
+                    0, LlmSpendStore.Currency.USD, BigDecimal.TEN, LlmSpendStore.Enforcement.BLOCK, List.of());
+            spend.replaceScopedBudget(team, LlmSpendStore.Scope.PROVIDER, providerId, providerBudget);
+            try (var connection = java.sql.DriverManager.getConnection(
+                    url, System.getenv(prefix + "USER"), System.getenv(prefix + "PASSWORD"))) {
+                int before = providerAggregates(connection);
+                assertThat(before).isPositive();
+                spend.replaceScopedBudget(team, LlmSpendStore.Scope.PROVIDER, backgroundProvider, providerBudget);
+                assertThat(providerAggregates(connection)).isEqualTo(before);
+            }
             spend.createConditionalBudget(
                     team,
                     new LlmQuotaPolicy.Match(null, modelId, null),
@@ -293,6 +320,17 @@ class JdbcLlmCompositeSnapshotCrossDatabaseTest {
                     team, LlmSpendStore.Scope.PROVIDER, icu.funkye.clever.persistence.StableKeyHash.sha256(providerId));
             assertThat(afterReplay.budgets().scoped().get(budgetKey).totals().charged())
                     .isEqualByComparingTo("0.000006");
+            var unusedProvider = new JdbcLlmBudgetSnapshot.ScopedKey(
+                    team,
+                    LlmSpendStore.Scope.PROVIDER,
+                    icu.funkye.clever.persistence.StableKeyHash.sha256(backgroundProvider));
+            assertThat(afterReplay
+                            .budgets()
+                            .scoped()
+                            .get(unusedProvider)
+                            .totals()
+                            .charged())
+                    .isEqualByComparingTo("0");
             assertThat(afterReplay
                             .budgets()
                             .conditional()
@@ -301,11 +339,15 @@ class JdbcLlmCompositeSnapshotCrossDatabaseTest {
                             .totals()
                             .charged())
                     .isEqualByComparingTo("0.000006");
-            assertThat(firstGeneration.sameData(afterReplay)).isTrue();
+            assertThat(firstGeneration.sameData(afterReplay)).isFalse();
+            JdbcLlmCompositeSnapshotLoader.Snapshot.preparePublication(firstGeneration, afterReplay);
+            assertThat(firstGeneration.samePolicyGeneration(afterReplay)).isTrue();
 
             second.stores().require(LlmRegistry.class).updateProvider(provider, true, "rotated-secret");
             var refreshed = secondLoader.load();
-            assertThat(firstGeneration.sameData(refreshed)).isFalse();
+            assertThat(afterReplay.sameData(refreshed)).isFalse();
+            JdbcLlmCompositeSnapshotLoader.Snapshot.preparePublication(afterReplay, refreshed);
+            assertThat(afterReplay.samePolicyGeneration(refreshed)).isFalse();
             var oldRoute =
                     firstGeneration.routes().resolve(token.jti(), team, "chat").getFirst();
             var freshRoute =

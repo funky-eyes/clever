@@ -91,4 +91,51 @@ class JdbcLlmBudgetSnapshotTest {
             }
         }
     }
+
+    @Test
+    void oneProviderAggregateForOneHundredTargetsInTheSameWindow() throws Exception {
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        try (var db = new HikariDataSource(config)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var team = new JdbcIdentityStore(db)
+                    .createTeam("budget-" + UUID.randomUUID(), "", null, List.of())
+                    .id();
+            var registry = new JdbcLlmRegistry(db, SecretCipher.fromBase64(Optional.empty()));
+            var spend = new JdbcLlmUsageStore(db).spend();
+            for (int i = 0; i < 100; i++) {
+                String id = "provider" + i;
+                registry.createProvider(
+                        new LlmRegistry.Provider(id, team, id, "https://example.invalid/v1", "openai", true, false, 0),
+                        null);
+                spend.replaceScopedBudget(
+                        team,
+                        LlmSpendStore.Scope.PROVIDER,
+                        id,
+                        new LlmSpendStore.ScopedBudget(
+                                0,
+                                LlmSpendStore.Currency.USD,
+                                BigDecimal.TEN,
+                                LlmSpendStore.Enforcement.BLOCK,
+                                List.of()));
+            }
+            try (var c = db.getConnection();
+                    var query = c.createStatement()) {
+                query.execute("SET QUERY_STATISTICS TRUE");
+                var snapshot = JdbcLlmBudgetSnapshot.load(c);
+                assertThat(snapshot.scoped()).hasSize(100);
+                assertThat(snapshot.scoped().values())
+                        .allSatisfy(s -> assertThat(s.totals().charged()).isEqualByComparingTo("0"));
+                try (var count = query.executeQuery(
+                        """
+                        SELECT COALESCE(SUM(EXECUTION_COUNT),0) FROM INFORMATION_SCHEMA.QUERY_STATISTICS
+                        WHERE SQL_STATEMENT LIKE 'SELECT s.currency,%' AND SQL_STATEMENT LIKE '%GROUP BY s.currency,u.provider_id%'
+                        """)) {
+                    assertThat(count.next()).isTrue();
+                    assertThat(count.getLong(1)).isOne();
+                }
+            }
+        }
+    }
 }

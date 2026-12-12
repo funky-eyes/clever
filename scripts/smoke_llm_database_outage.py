@@ -5,6 +5,7 @@ import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer
 import os
 from pathlib import Path
@@ -18,7 +19,7 @@ from urllib.error import URLError
 from uuid import UUID
 
 from openai import APIStatusError, OpenAI
-from smoke_llm_openai_sdk import Provider, api, gateway, setup
+from smoke_llm_openai_sdk import Provider, api, gateway, setup, wait_caller_snapshots
 
 
 class HeldProvider(Provider):
@@ -175,6 +176,63 @@ def observe_daily_quota(engine, replicas, team, bearer, args, upstream):
         print(f"{engine}: settled daily quota, peer HTTP {peer}, local HTTP {local}")
 
 
+def verify_peer_budget(replicas, args, upstream):
+    """B warms its own budget. Only A's settled spend can exhaust the rest."""
+    first, second = replicas
+    base, session, _ = first
+
+    def configure(team, model):
+        root = f"/teams/{team}/llm/"
+        status, item = api(base, "GET", root + "models/" + model, bearer=session)
+        assert status == 200 and item["provider_model"] == "vendor-native"
+        # The fixture reports two input and three output tokens, costing USD 1 per call.
+        status, price = api(base, "PUT", root + f"pricing/{item['provider_id']}?model=vendor-native", {
+            "version": 0, "price": {"currency": "USD", "input_per_million": "200000",
+                                    "output_per_million": "200000", "hold": "1"},
+        }, bearer=session)
+        assert status == 200 and price["version"] == 1
+        # Keep this probe away from local midnight, even when CI runs at the UTC boundary.
+        zone = "UTC" if datetime.now(timezone.utc).hour < 22 else "Asia/Tokyo"
+        status, policy = api(base, "PUT", root + "budget", {
+            "version": 0, "currency": "USD", "period": "day", "timezone": zone, "limit": "2",
+        }, bearer=session)
+        assert status == 200 and policy["version"] == 1 and policy["remaining"] == "2"
+
+    # Publish the caller last. Discovery of this grant implies both policies were already present.
+    # Token names are unique per subject, including across the two independent test teams.
+    name = "budget-" + secrets.token_hex(5)
+    token = setup(base, session, f"http://127.0.0.1:{upstream.server_port}/v1/", secrets.token_urlsafe(32),
+                  team_name=name, before_token=configure, token_name=name)
+    team, = token["token"]["teams"]
+    bearer = token["access_token"]
+    before = len(upstream.calls)
+    wait_caller_snapshots([second[0], first[0]], bearer, ["chat"])
+    assert len(upstream.calls) == before
+    seen = set()
+    for source, peer in ((second, first), (first, second)):
+        status, body, headers = api(source[0], "POST", "/v1/chat/completions", args,
+                                    bearer=bearer, include_headers=True)
+        assert status == 200 and body["usage"]["total_tokens"] == 5, status
+        request_id = headers["x-clever-request-id"]
+        assert str(UUID(request_id)) == request_id and request_id not in seen
+        seen.add(request_id)
+        assert len(upstream.calls) == before + len(seen)
+        wait_for_settlements(team, {request_id: peer})
+
+    status, budget = api(second[0], "GET", f"/teams/{team}/llm/budget", bearer=second[1])
+    assert status == 200 and budget["version"] == 1 and budget["estimated"] == "2"
+    assert budget["held"] == budget["uncertain"] == budget["remaining"] == "0"
+    # The management read is durable, not a publication barrier. Allow eight 250 ms refresh
+    # intervals, then probe exactly once. Retrying inference would mask an extra dispatch.
+    time.sleep(2)
+    status, body, headers = api(second[0], "POST", "/v1/chat/completions", args,
+                                bearer=bearer, include_headers=True)
+    assert len(upstream.calls) == before + 2, "Peer budget refusal dispatched upstream"
+    assert status == 429 and body["error"]["code"] == "budget_exceeded", status
+    assert headers["x-clever-budget-period"] == "day" and int(headers["retry-after"]) > 0
+    assert int(headers["x-clever-budget-resets-at-ms"]) == budget["resets_at_ms"]
+
+
 def verify(jar, engine, container):
     prefix = "POSTGRES" if engine == "postgresql" else "MYSQL"
     settings = {
@@ -302,6 +360,8 @@ def verify(jar, engine, container):
                     raise AssertionError(f"{engine}: revoked caller was accepted")
                 assert len(upstream.calls) == before, f"{engine}: request sent after revocation was observed"
         observe_daily_quota(engine, replicas, team, human_token["access_token"], args, upstream)
+        verify_peer_budget(replicas, args, upstream)
+        print(f"PASS {engine}: settled USD spend on A blocked the next request on warm B without dispatch")
         print(f"PASS {engine}: two JVMs, database restart, outage requests, peer settlement and revocation")
 
 

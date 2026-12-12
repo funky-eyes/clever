@@ -2146,6 +2146,9 @@ public final class OpenAiApi {
             } catch (LlmSpendStore.PriceChanged e) {
                 return error(503, "server_error", "routing_price_changed", null, e.getMessage())
                         .withNoStore();
+            } catch (LlmBillingHealth.Unverified e) {
+                return error(503, "server_error", "budget_unverified", null, e.getMessage())
+                        .withNoStore();
             } catch (LlmSpendStore.PriceRequired e) {
                 return error(503, "server_error", "budget_price_unavailable", null, e.getMessage())
                         .withNoStore();

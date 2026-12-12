@@ -95,6 +95,32 @@ class OpenAiResponsesTest {
     }
 
     @Test
+    void acceptsSeparatelyReportedReasoningWithoutRewritingTheResponse() {
+        var source = object(
+                """
+                {"input_tokens":100,"output_tokens":20,"total_tokens":150,"output_tokens_details":{"reasoning_tokens":30}}
+                """);
+        var response = JSON.createObjectNode();
+        assertThat(OpenAiResponses.usage(source, response)).isEqualTo(new LlmUsageStore.Counts(100, 50, null, 150));
+        assertThat(response.at("/usage/output_tokens").longValue()).isEqualTo(20);
+        assertThat(response.at("/usage/output_tokens_details/reasoning_tokens").longValue())
+                .isEqualTo(30);
+        source.put("total_tokens", 120);
+        assertThatThrownBy(() -> OpenAiResponses.usage(source, response)).isInstanceOf(OpenAiApi.Failure.class);
+        source.put("total_tokens", 149);
+        assertThatThrownBy(() -> OpenAiResponses.usage(source, response)).isInstanceOf(OpenAiApi.Failure.class);
+        source.put("total_tokens", 120)
+                .withObjectProperty("output_tokens_details")
+                .put("reasoning_tokens", "30");
+        assertThatThrownBy(() -> OpenAiResponses.usage(source, response)).isInstanceOf(OpenAiApi.Failure.class);
+        source.remove("output_tokens_details");
+        for (String field : new String[] {"input_tokens", "output_tokens", "total_tokens"}) {
+            var malformed = source.deepCopy().put(field, -1);
+            assertThatThrownBy(() -> OpenAiResponses.usage(malformed, response)).isInstanceOf(OpenAiApi.Failure.class);
+        }
+    }
+
+    @Test
     void projectsThePublicAliasValidatesUsageAndRejectsUndeclaredCalls() {
         var request = request("\"input\":\"hello\"," + TOOL);
         var source = object(RESPONSE.formatted("completed", "[" + CALL.formatted("completed", "{}") + "]"));

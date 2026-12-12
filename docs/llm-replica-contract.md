@@ -4,6 +4,34 @@
 
 **Deployment boundary.** Two Clever replicas can share eligible Chat replies through PostgreSQL or MySQL. Each standard gateway still admits requests against its own counters and measures its own routing signals. Routing a caller to a stable gateway can reduce split counting. Choosing an upstream target inside that gateway cannot provide this affinity. See the [quota operating guidance](llm-registry.md#caller-model-and-provider-quotas) and the [decision on per-instance RPM](https://github.com/funky-eyes/clever/issues/365#issuecomment-7473882053).
 
+## Choose a billing topology
+
+[Phase-one billing](https://github.com/funky-eyes/clever/issues/418) uses one primary database for the ledger. Each JDBC gateway admits inference against its local snapshot and reserves money locally. Terminal events reach the database asynchronously. A warm peer incorporates changed monetary totals on the next successful refresh that reads those commits. A balance update alone does not invalidate an unchanged routing policy. Requests already admitted can complete, and a final charge can exceed its hold.
+
+| Deployment | When to choose it | Operating boundary |
+| --- | --- | --- |
+| Single gateway | One process can handle peak demand and planned downtime is acceptable. | All reservations use one process. Allow headroom for outstanding attempts. Preserve its journal volume over restarts and verify replay before reopening traffic. |
+| One public active, one warm standby | Continuity matters and one gateway can serve the full load. | Keep both processes running. Use the external load balancer and network rules to admit public inference on exactly one. The standby refreshes its normal snapshots. Clever has no automatic leader election or fencing. |
+| Active/active | Throughput or availability outweighs short-term overspend risk. | Each replica can reserve the same remaining balance while requests, delivery and refresh overlap. Leave a margin for bursts and outages. If a strict global ceiling is required, enforce it with a shared atomic reservation mechanism outside this gateway. |
+
+Use matching versions, migrations, policy settings, clocks, JWT signing keys, credential encryption keys and, when enabled, attribution keys on both gateways. Connect both to the same writable primary. Give each gateway an exclusive persistent [usage journal](llm-registry.md#billing-delivery-and-local-replay) and keep its own journal key available for recovery. A standby never reads another running process's journal.
+
+Monetary budgets and [#365 token quotas](https://github.com/funky-eyes/clever/issues/365) have different propagation rules. A settled charge can stop later admissions on a warm peer. RPM, TPM, daily tokens and concurrent requests still use per-process counters. Caller affinity can reduce split counting. It cannot coordinate different callers sharing a budget. Neither the billing failure mode `sticky` nor a sticky upstream routing strategy selects a gateway leader.
+
+Scoped budget refresh groups caller and provider totals by team, scope, currency and window boundaries. More distinct periods and timezones can produce more groups. Volume of matching ledger rows, distinct subjects, database capacity, refresh cadence, journal sync latency and delivery backlog still affect throughput. Measure peak load and recovery time with your own policy mix. A configured refresh interval alone gives no bound on commit-to-admission delay during failure.
+
+## Active and standby handover
+
+For a planned change from gateway A to gateway B, keep the database primary unchanged. To test the standby's budget view during a drill, first use a dedicated team with a loopback provider and caching disabled. Spend that team's remaining budget through A, then include its final request in the checks below.
+
+1. **Fence A first.** Remove A from every public inference route, including direct and alternate ingress paths. Keep B out of public rotation. Stop automatic failover rules from reopening A. Retain private management and database access for verification and replay.
+2. **Drain A.** Let admitted requests, streams and WebSocket tasks finish. Confirm that clients using existing connections cannot submit more work. Track the final request IDs and attempt ordinals, including retries. Leave the accounting workers running.
+3. **Verify the ledger.** Reconcile the final requests against `GET /teams/{team}/llm/usage/attempts?request_id={id}`, `GET /teams/{team}/llm/spend` and the applicable budget reports. Check terminal outcomes, outstanding holds, write failures and unacknowledged journal entries. Investigate missing or pending records. A clean shutdown or a client response alone cannot prove settlement.
+4. **Verify B's local view.** Wait for a successful snapshot refresh on B after the last commit. A management read can see the database before B uses that balance for admission. Use the private test path on B to confirm that the exhausted team gets HTTP 429 `budget_exceeded` without an upstream call. A quota rejection or HTTP 503 is inconclusive. Keep customer traffic closed if catch-up is uncertain.
+5. **Open B only.** Verify the load balancer and direct paths, then monitor new settlements and write failures. Keep A fenced when it returns. To fail back, repeat the same steps with A and B reversed, including draining B and checking A's refreshed balance.
+
+**Unplanned loss.** Isolate the old active even if it appears unreachable. If its volume survives, recover it with a single isolated process using the original path, key, database URL and dialect. Let it replay into the same database before the ledger and standby checks. Never resubmit inference to reconstruct accounting. If the disk or key is lost, entries that reached only that disk cannot be recovered by B. A crash before terminal recording or a dropped in-memory write can leave a gap even with an intact database. Reconcile against provider records and keep affected traffic closed if the remaining budget cannot be established. Reopening earlier accepts an explicit risk of missing charges and overspend.
+
 ## Target selection and attempts
 
 | Capability | AISIX OSS | Clever behavior and evidence |

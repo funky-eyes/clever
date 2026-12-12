@@ -25,6 +25,7 @@ import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
@@ -272,6 +273,47 @@ class OpenAiMultiChoiceStreamTest {
                                 .outputTokens())
                         .isEqualTo(12);
                 assertThat(calls).hasValue(8);
+
+                var price = new LlmSpendStore.Price(
+                        LlmSpendStore.Currency.USD, BigDecimal.ONE, null, BigDecimal.TEN, BigDecimal.ONE);
+                usage.spend().replacePricing(plain.providerId(), plain.providerModel(), 0, price);
+                var split = usage(100, 20).put("total_tokens", 150);
+                split.putObject("completion_tokens_details").put("reasoning_tokens", 30);
+                var pricedStream = sse(
+                        initial, chunk(choice(0, "stop", null), choice(1, "stop", null)), chunk().set("usage", split));
+                reply.set(pricedStream + "data: [DONE]\n\n");
+                var responseWithReasoning = gateway.post(PATH, bearer, REQUEST.formatted("plain", 2, true));
+                assertThat(responseWithReasoning.body())
+                        .contains("data: [DONE]", "\"completion_tokens\":20", "\"reasoning_tokens\":30");
+                var metered = settled(
+                        usage,
+                        team,
+                        responseWithReasoning
+                                .headers()
+                                .firstValue("x-clever-request-id")
+                                .orElseThrow());
+                assertThat(metered.outputTokens()).isEqualTo(50L);
+                assertThat(metered.totalTokens()).isEqualTo(150L);
+                assertThat(usage.spend().totals(team, null, plain.id(), plain.providerId()))
+                        .singleElement()
+                        .satisfies(totals -> assertThat(totals.estimated()).isEqualByComparingTo("0.0006"));
+
+                // The provider sent authoritative usage but disconnected before [DONE].
+                reply.set(pricedStream);
+                var interrupted = gateway.post(PATH, bearer, REQUEST.formatted("plain", 2, false));
+                assertThat(interrupted.body()).contains("upstream_error").doesNotContain("total_tokens", "[DONE]");
+                var interruptedId =
+                        interrupted.headers().firstValue("x-clever-request-id").orElseThrow();
+                assertThat(settled(usage, team, interruptedId).usageState()).isEqualTo("incomplete");
+                var report = usage.identityUsage(team, 0, 0, interruptedId, LlmUsageStore.AttributionGroup.USER, 1)
+                        .getFirst();
+                assertThat(report.reported()).isOne();
+                assertThat(report.estimated()).isZero();
+                assertThat(report.output()).isEqualByComparingTo("50");
+                assertThat(report.total()).isEqualByComparingTo("150");
+                assertThat(usage.spend().totals(team, null, plain.id(), plain.providerId()))
+                        .singleElement()
+                        .satisfies(totals -> assertThat(totals.estimated()).isEqualByComparingTo("0.0012"));
             }
         } finally {
             upstream.stop(0);
