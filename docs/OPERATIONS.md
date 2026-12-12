@@ -72,6 +72,7 @@ inside Logback's own full queue. Access logs are operational diagnostics and do 
 separately configured durable audit trail.
 
 ## Durable audit
+- To forward persisted events to a security operations team, see [Send audit events to a SIEM](audit-siem.md). The standalone HTTPS exporter requires global `audit.export` and defaults to security events.
 
 - For the audited event boundaries, selected Context Forge comparison, and loss accounting, see [audit coverage](AUDIT_COVERAGE.md).
 - `GET /audit` and `GET /audit/{id}` require global `audit.read`; `GET /audit/export` uses global `audit.export`. Archive acknowledgement uses global `audit.archive.ack`. Team-narrowed permissions do not implicitly become global.
