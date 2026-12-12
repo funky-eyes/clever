@@ -44,7 +44,7 @@ else
 fi
 actual=${actual%% *}
 [ "$actual" = "$expected" ] || { echo 'Release checksum mismatch.' >&2; exit 1; }
-cp "$demo_dir/Dockerfile" "$demo_dir/demo.py" "$tmp_dir/"
+cp "$demo_dir/Dockerfile" "$demo_dir/demo.py" "$demo_dir/inventory.py" "$tmp_dir/"
 docker --host "$docker_endpoint" build --tag clever-local-demo:0.3.42 "$tmp_dir"
 rm -rf "$tmp_dir"
 trap - EXIT HUP INT TERM

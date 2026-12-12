@@ -21,6 +21,10 @@ class ApplicationLifecycleTest {
         lifecycle.own(OAUTH_PROVIDER, () -> closed.add("oauth-provider"));
         lifecycle.own(TELEMETRY, () -> closed.add("telemetry"));
         lifecycle.own(LLM_HTTP, () -> closed.add("llm-http"));
+        lifecycle.own(LLM_S3_USAGE, () -> closed.add("s3"));
+        lifecycle.own(LLM_SLS_USAGE, () -> closed.add("sls"));
+        lifecycle.own(LLM_DATADOG_USAGE, () -> closed.add("datadog"));
+        lifecycle.own(LLM_USAGE_QUEUE, () -> closed.add("usage-writes"));
         lifecycle.own(LLM_BUDGET_NOTIFIER, () -> closed.add("budget-notifier"));
         lifecycle.own(PRODUCTION_SNAPSHOT, () -> closed.add("snapshot"));
         lifecycle.own(SUBSCRIPTIONS, () -> closed.add("subscriptions"));
@@ -47,13 +51,17 @@ class ApplicationLifecycleTest {
                         "outbox",
                         "oauth-provider",
                         "budget-notifier",
+                        "usage-writes",
+                        "datadog",
+                        "sls",
+                        "s3",
                         "llm-http",
                         "telemetry",
                         "apache-http",
                         "storage"),
                 closed);
         lifecycle.close();
-        assertEquals(12, closed.size());
+        assertEquals(16, closed.size());
     }
 
     @Test

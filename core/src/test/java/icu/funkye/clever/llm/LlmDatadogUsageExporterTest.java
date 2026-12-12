@@ -3,6 +3,7 @@ package icu.funkye.clever.llm;
 import com.sun.net.httpserver.HttpServer;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaStore;
@@ -43,6 +44,57 @@ class LlmDatadogUsageExporterTest {
     private static final String INTAKE = "/api/v2/logs";
 
     @Test
+    void exportersCoexistWithAFailingObserverAndDetachOnClose() throws Exception {
+        try (var db = database();
+                var transport = new ApacheLlmTransport(2, Duration.ofSeconds(1));
+                var one = new Intake(false);
+                var two = new Intake(false)) {
+            var usage = new JdbcLlmUsageStore(db);
+            var model = model(registry(db), "multi", "public-model");
+            var counts = new LlmUsageStore.Counts(1, 1, null, 2);
+            var observed = new ArrayList<LlmUsageStore.Key>();
+            var first = begin(usage, model, LlmRoutingSignal.Kind.CHAT);
+            try (var a = new LlmDatadogUsageExporter(transport, usage, one.uri(), DD_KEY, "first", 2)) {
+                try (var b = new LlmDatadogUsageExporter(transport, usage, two.uri(), DD_KEY, "second", 2)) {
+                    usage.observeSettledUsage(key -> {
+                        observed.add(key);
+                        throw new IllegalStateException("fixture observer failed");
+                    });
+                    assertThat(usage.finish(first, SUCCESS, counts, 10, null)).isTrue();
+                    assertThat(usage.finish(first, SUCCESS, counts, 10, null)).isFalse();
+                }
+                assertThat(two.receipts).hasSize(1);
+                assertThat(two.next().body().at("/0/service").asText()).isEqualTo("second");
+                assertThat(one.next().body().at("/0/service").asText()).isEqualTo("first");
+                var next = begin(usage, model, LlmRoutingSignal.Kind.CHAT);
+                assertThat(usage.finish(next, SUCCESS, counts, 10, null)).isTrue();
+                assertThat(observed).containsExactly(first, next);
+            }
+            assertThat(one.receipts).hasSize(1);
+            assertThat(two.receipts).isEmpty();
+        }
+    }
+
+    @Test
+    void usageDeliveryCountersAreSeparateFromJdbcWriteFailures() {
+        var metrics = new PlatformRuntimeMetrics();
+        assertThat(metrics.prometheus())
+                .contains(
+                        "clever_llm_usage_export_dropped_total{destination=\"datadog\"} 0",
+                        "clever_llm_usage_export_failures_total{destination=\"datadog\"} 0",
+                        "clever_llm_usage_export_delivered_total{destination=\"datadog\"} 0");
+        metrics.slsExport().dropped(3);
+        metrics.slsExport().failed(2);
+        metrics.slsExport().delivered(5);
+        assertThat(metrics.prometheus())
+                .contains(
+                        "clever_llm_usage_export_dropped_total{destination=\"aliyun_sls\"} 3",
+                        "clever_llm_usage_export_failures_total{destination=\"aliyun_sls\"} 2",
+                        "clever_llm_usage_export_delivered_total{destination=\"aliyun_sls\"} 5",
+                        "clever_llm_usage_write_failures_total 0");
+    }
+
+    @Test
     void exportsOnlyCommittedUsageAndSeparatesProviderCountsFromEstimates() throws Exception {
         try (var db = database();
                 var transport = new ApacheLlmTransport(2, Duration.ofSeconds(1));
@@ -60,7 +112,9 @@ class LlmDatadogUsageExporterTest {
                     true,
                     0);
             var observed = new ArrayList<JsonNode>();
-            try (var exporter = new LlmDatadogUsageExporter(transport, usage, intake.uri(), DD_KEY, "gateway", 16)) {
+            var metrics = new PlatformRuntimeMetrics();
+            try (var exporter = new LlmDatadogUsageExporter(
+                    transport, usage, intake.uri(), DD_KEY, "gateway", 16, metrics.datadogExport())) {
                 var key = begin(usage, literal, LlmRoutingSignal.Kind.CHAT);
                 assertThat(intake.receipts.poll(300, TimeUnit.MILLISECONDS)).isNull();
                 assertThat(usage.finish(key, SUCCESS, new LlmUsageStore.Counts(5, 3, 2L, 8, 1L), 31, 11L))
@@ -111,6 +165,8 @@ class LlmDatadogUsageExporterTest {
             }
             assertThat(intake.receipts).isEmpty();
             assertThat(observed).hasSize(3);
+            assertThat(metrics.prometheus())
+                    .contains("clever_llm_usage_export_delivered_total{destination=\"datadog\"} 3");
             var chat = observed.stream()
                     .filter(event -> "provider_reported"
                             .equals(event.path("clever.llm.usage_state").asText()))
@@ -149,7 +205,9 @@ class LlmDatadogUsageExporterTest {
                 var closer = Executors.newVirtualThreadPerTaskExecutor()) {
             var usage = new JdbcLlmUsageStore(db);
             var model = model(registry(db), "literal", "configured-model");
-            try (var exporter = new LlmDatadogUsageExporter(transport, usage, intake.uri(), DD_KEY, "gateway", 1)) {
+            var metrics = new PlatformRuntimeMetrics();
+            try (var exporter = new LlmDatadogUsageExporter(
+                    transport, usage, intake.uri(), DD_KEY, "gateway", 1, metrics.datadogExport())) {
                 var first = begin(usage, model, LlmRoutingSignal.Kind.CHAT);
                 assertThat(usage.finish(first, SUCCESS, new LlmUsageStore.Counts(1, 1, null, 2), 10, null))
                         .isTrue();
@@ -166,9 +224,102 @@ class LlmDatadogUsageExporterTest {
                 assertThat(intake.next().path()).isEqualTo(INTAKE);
             }
             assertThat(intake.receipts).isEmpty();
+            assertThat(metrics.prometheus())
+                    .contains(
+                            "clever_llm_usage_export_failures_total{destination=\"datadog\"} 2",
+                            "clever_llm_usage_export_dropped_total{destination=\"datadog\"} 1",
+                            "clever_llm_usage_export_delivered_total{destination=\"datadog\"} 0",
+                            "clever_llm_usage_export_failures_total{destination=\"aliyun_sls\"} 0");
             assertThat(usage.aggregate(LlmRegistry.PLATFORM, CALLER_ID, null, null)
                             .attempts())
                     .isEqualTo(3);
+        }
+    }
+
+    @Test
+    void anEncodingFailureDiscardsOnlyItsBatchAndDoesNotRetry() throws Exception {
+        try (var db = database();
+                var transport = new ApacheLlmTransport(1, Duration.ofSeconds(1));
+                var intake = new Intake(false)) {
+            var usage = new JdbcLlmUsageStore(db);
+            var target = model(registry(db), "failure", "configured-model");
+            var metrics = new PlatformRuntimeMetrics();
+            var failed = new CountDownLatch(1);
+            var counts = new LlmUsageStore.Counts(1, 1, null, 2);
+            try (var worker = new LlmUsageExportWorker(
+                    "fixture",
+                    transport,
+                    usage,
+                    2,
+                    events -> {
+                        if (failed.getCount() != 0) {
+                            failed.countDown();
+                            throw new IOException("synthetic-private-diagnostic");
+                        }
+                        return new ApacheLlmTransport.Request(intake.uri(), java.util.Map.of(), new byte[0]);
+                    },
+                    metrics.datadogExport())) {
+                var first = begin(usage, target, LlmRoutingSignal.Kind.CHAT);
+                assertThat(usage.finish(first, SUCCESS, counts, 10, null)).isTrue();
+                assertThat(failed.await(3, TimeUnit.SECONDS)).isTrue();
+                var next = begin(usage, target, LlmRoutingSignal.Kind.CHAT);
+                assertThat(usage.finish(next, SUCCESS, counts, 10, null)).isTrue();
+            }
+            assertThat(intake.receipts).hasSize(1);
+            assertThat(metrics.prometheus())
+                    .contains(
+                            "clever_llm_usage_export_failures_total{destination=\"datadog\"} 1",
+                            "clever_llm_usage_export_delivered_total{destination=\"datadog\"} 1")
+                    .doesNotContain("synthetic-private-diagnostic");
+        }
+    }
+
+    @Test
+    void shutdownCancelsABlockedBatchWithoutSendingQueuedEventsAfterTheDeadline() throws Exception {
+        try (var db = database();
+                var transport = new ApacheLlmTransport(1, Duration.ofSeconds(1));
+                var intake = new Intake(false);
+                var closer = Executors.newVirtualThreadPerTaskExecutor()) {
+            var usage = new JdbcLlmUsageStore(db);
+            var target = model(registry(db), "shutdown", "configured-model");
+            var metrics = new PlatformRuntimeMetrics();
+            var encoding = new CountDownLatch(1);
+            var cancelled = new CountDownLatch(1);
+            var counts = new LlmUsageStore.Counts(1, 1, null, 2);
+            LlmUsageExportWorker.Wire stalled = events -> {
+                encoding.countDown();
+                try {
+                    cancelled.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException expected) {
+                    cancelled.countDown();
+                    Thread.currentThread().interrupt();
+                }
+                return new ApacheLlmTransport.Request(intake.uri(), java.util.Map.of(), new byte[0]);
+            };
+            var worker = new LlmUsageExportWorker("fixture", transport, usage, 1, stalled, metrics.slsExport());
+            try {
+                var first = begin(usage, target, LlmRoutingSignal.Kind.CHAT);
+                assertThat(usage.finish(first, SUCCESS, counts, 10, null)).isTrue();
+                assertThat(encoding.await(3, TimeUnit.SECONDS)).isTrue();
+                var queued = begin(usage, target, LlmRoutingSignal.Kind.CHAT);
+                assertThat(usage.finish(queued, SUCCESS, counts, 10, null)).isTrue();
+                closer.submit(() -> {
+                            worker.close();
+                            return null;
+                        })
+                        .get(6, TimeUnit.SECONDS);
+                assertThat(cancelled.getCount()).isZero();
+                var after = begin(usage, target, LlmRoutingSignal.Kind.CHAT);
+                assertThat(usage.finish(after, SUCCESS, counts, 10, null)).isTrue();
+                assertThat(metrics.prometheus())
+                        .contains(
+                                "clever_llm_usage_export_dropped_total{destination=\"aliyun_sls\"} 2",
+                                "clever_llm_usage_export_delivered_total{destination=\"aliyun_sls\"} 0");
+                assertThat(intake.receipts).isEmpty();
+            } finally {
+                cancelled.countDown();
+                worker.close();
+            }
         }
     }
 

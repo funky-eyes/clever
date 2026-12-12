@@ -22,6 +22,22 @@ Docker 28 以前的版本可能让同一网络段上的其他主机访问发布�
 
 脚本校验发布包的 SHA-256，构建本地镜像 `clever-local-demo:0.3.42`，然后在前台启动。首次构建可能需要一些时间；看到 `Clever local demo ready` 后再继续。命令**仅在 Docker 宿主机发布 `127.0.0.1:6011`**。Clever 在容器接口上监听，以便 Docker 转发端口。能访问 Docker 守护进程或容器网络的其他进程仍能访问容器。仅在可信的本机使用，不要在共享主机或生产环境运行。
 
+## 用 Agent 身份查询库存
+
+看到就绪提示后，在第二个终端执行下面的命令。演示会导入两个 REST 操作，为 Agent 签发一小时有效的工作负载凭据。凭据仅能访问一个虚拟 MCP 服务，该服务只发布查询工具。
+
+```sh
+docker exec clever-local-demo python3 /opt/clever-demo/inventory.py
+```
+
+```text
+Reader tools/list: check_inventory
+check_inventory: {"item": "notebook", "available": 12, "writes": 0}
+reserve_item: excluded (-32602) | root /mcp: HTTP 403 | inventory writes: 0
+```
+
+脚本在两次拒绝请求前后分别查询库存，本地服务记录实际写入次数。限制仅针对这个工作负载，管理员仍可通过根入口预订。重启演示可更新凭据。[用 MCP Inspector 复现](INVENTORY.zh-CN.md)。
+
 ## 检查发布端口并登录
 
 在第二个终端运行：

@@ -8,7 +8,7 @@
 
 <a href="https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml"><img alt="JVM build" src="https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml/badge.svg?branch=main"></a> <a href="LICENSE"><img alt="Apache-2.0 AND Anti-996 1.0 Draft" src="https://img.shields.io/badge/license-Apache--2.0%20AND%20Anti--996%201.0%20%28Draft%29-blue"></a> <img alt="Java 25" src="https://img.shields.io/badge/Java-25-ED8B00?logo=openjdk&amp;logoColor=white"> <img alt="Netty" src="https://img.shields.io/badge/Netty-gateway-087f8c"> <img alt="MCP" src="https://img.shields.io/badge/MCP-tools-6750A4"> <img alt="A2A" src="https://img.shields.io/badge/A2A-agents-0066cc"> <img alt="Self-hosted" src="https://img.shields.io/badge/self--hosted-JDBC-2e7d32">
 
-**[快速开始](#快速开始)** &nbsp; · &nbsp; **[使用文档](docs/guide/zh-CN/README.md)** &nbsp; · &nbsp; **[参与贡献](https://github.com/funky-eyes/clever/issues)**
+**[快速开始](#快速开始)** &nbsp; · &nbsp; **[使用文档](docs/guide/zh-CN/README.md)** &nbsp; · &nbsp; **[参与贡献](CONTRIBUTING.md)**
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md)
 
@@ -50,7 +50,9 @@
 
 ## 快速开始
 
-> **Docker 本机体验：**[构建并运行临时演示](examples/docker-quickstart/README.zh-CN.md)，通过宿主机发布的端口体验登录和 MCP 调用。首次运行会下载 JVM 正式包并在本机构建镜像。
+> **让 Agent 查库存，但不能预订** · [运行 Docker 演示](examples/docker-quickstart/README.zh-CN.md)
+>
+> 用 JVM 正式包导入 OpenAPI 示例并验证只读访问。首次运行会在本机构建镜像。
 
 准备受支持的 POSIX 主机和 Java 25 运行环境。0.3.42 JVM 正式版使用 GraalVM JDK 25.4 系列构建和验证。下方本机示例使用 OpenSSL 生成初始登录凭据。
 

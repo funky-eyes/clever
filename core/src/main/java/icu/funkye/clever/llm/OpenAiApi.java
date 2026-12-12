@@ -577,6 +577,18 @@ public final class OpenAiApi {
         var chatRoute = chat ? routes.getFirst() : null;
         var chatPolicy = chat ? generationPolicy : LlmRegistry.ChatPolicy.DISABLED;
         var guardScope = plainChat ? guardrails.scope(caller, chatRoute, semanticProbe) : LlmChatGuardrails.Scope.EMPTY;
+        if (plainChat && body.path("n").asInt(1) > 1) {
+            if (GoogleGemini.requiresChatPolicy(chatPolicy) || guardScope.active())
+                throw Failure.invalid("n", "Multiple choices require a model without Chat policy actions.");
+            routes = trace.filter(
+                    routes,
+                    route -> "openai".equals(route.adapter()) && route.capability() == LlmRegistry.Capability.CHAT,
+                    "protocol_incompatible");
+            if (routes.isEmpty()) {
+                caller.current();
+                throw Failure.invalid("n", "No OpenAI-compatible Chat target supports multiple choices.");
+            }
+        }
         boolean audioInput = plainChat && OpenAiChatContent.hasAudio(body.path("messages"));
         boolean audioOutput = plainChat && body.has("audio");
         if (audioOutput) {

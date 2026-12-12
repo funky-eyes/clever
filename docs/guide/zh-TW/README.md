@@ -406,11 +406,15 @@ Anthropic SDK 可將 Clever 呼叫權杖用作 API Key，使用已授權的 Chat
 
 維運人員可以為 MCP 閘道、虛擬伺服器、透傳路由和其他支援的推論協定綁定護欄。 [協定和路由綁定](../../llm-registry.md#protocol-and-route-guardrail-bindings)
 
-本機輸入規則可檢查全部訊息（預設）或僅檢查最新一輪。每條規則可繼承規則集設定或單獨覆寫。使用最新一輪的規則不會檢查或遮蔽已回答的歷史訊息和 system/developer 指令；外部檢查仍涵蓋全部訊息。啟用逐規則覆寫前，應先升級所有服務副本。
+本機輸入規則可檢查全部訊息（預設）或僅檢查最新一輪。每條規則可繼承規則集設定或單獨覆寫。Presidio 可透過 `external_guardrails.input_messages` 單獨設定輸入範圍，預設也是 `all`。選擇 `latest_turn` 後，該項檢查會略過已回答的歷史訊息和 system/developer 指令。Presidio 只會收到所選範圍內的輸入文字。輸出檢查仍涵蓋完整回答。啟用逐規則覆寫或變更 Presidio 輸入範圍前，請先升級所有服務副本。
 
 規則支援忽略大小寫的關鍵詞及有界正規表示式。維運可按部署、模型、團隊及呼叫端重複使用策略，並為 Chat Completions 設定以語意範例判斷的允許與拒絕檢查。 [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)
 
 同一編輯器也可連接 Presidio Analyzer，並透過獲授權的向量嵌入別名啟用語意快取。 [外部檢查](../../llm-registry.md#external-content-safety-with-presidio) · [語意快取](../../llm-registry.md#semantic-chat-response-caching)
+
+升級所有服務副本後，啟用**外部護欄**並選擇 **OpenAI Moderation**。輸入獨立的 OpenAI 金鑰，將逾時設為 50–2,000 毫秒。切換檢查服務不會沿用金鑰。儲存前請確認 `external_guardrails.input_messages`。此選項會將所選範圍內的輸入文字傳送到 `https://api.openai.com/v1/moderations`，使用 `omni-moderation-latest` 審核，監測模式也會傳送。預設檢查全部訊息（`all`），選擇 `latest_turn` 可略過已回答的歷史訊息和 system/developer 指令。
+
+**監測**模式記錄命中後放行。**執行**模式會在推論前攔截命中的輸入（HTTP 422）。遠端審核失敗時，執行模式預設傳回 HTTP 503。僅在允許這類故障期間繼續請求時啟用 `fail_open`。[OpenAI Moderation 設定](../../llm-registry.md#openai-moderation-for-input-text)
 
 在聊天策略中設定語意選模，或讓有限數量的模型共同回答，再由評審模型生成最終回覆。 [語意路由](../../llm-registry.md#semantic-model-routing) · [多模型評審](../../llm-registry.md#multi-model-ensemble-and-judge)
 

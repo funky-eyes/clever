@@ -37,6 +37,22 @@ container interface so Docker can forward that port. Other processes with access
 to the Docker daemon or the container's network can still reach the container.
 Use this only on a trusted local machine, not on a shared or production host.
 
+## Read the inventory as an agent
+
+In a second terminal, run the following command after the ready message. The demo imports two REST operations, then issues a one-hour workload credential for a virtual MCP server that exposes only the query.
+
+```sh
+docker exec clever-local-demo python3 /opt/clever-demo/inventory.py
+```
+
+```text
+Reader tools/list: check_inventory
+check_inventory: {"item": "notebook", "available": 12, "writes": 0}
+reserve_item: excluded (-32602) | root /mcp: HTTP 403 | inventory writes: 0
+```
+
+The script checks stock before and after both denied requests. The local service counts actual writes. Only this workload is restricted. An administrator can still reserve stock through the root endpoint. Restart the demo to renew the credential. [Reproduce this with MCP Inspector](INVENTORY.md).
+
 ## Check the published port and sign in
 
 In a second terminal:

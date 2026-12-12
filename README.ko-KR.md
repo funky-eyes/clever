@@ -8,7 +8,7 @@ AI 인프라의 라우팅, 보안과 관측을 한곳에서.
 
 <a href="https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml"><img alt="JVM build" src="https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml/badge.svg?branch=main"></a> <a href="LICENSE"><img alt="Apache-2.0 AND Anti-996 1.0 Draft" src="https://img.shields.io/badge/license-Apache--2.0%20AND%20Anti--996%201.0%20%28Draft%29-blue"></a> <img alt="Java 25" src="https://img.shields.io/badge/Java-25-ED8B00?logo=openjdk&amp;logoColor=white"> <img alt="Netty" src="https://img.shields.io/badge/Netty-gateway-087f8c"> <img alt="MCP" src="https://img.shields.io/badge/MCP-tools-6750A4"> <img alt="A2A" src="https://img.shields.io/badge/A2A-agents-0066cc"> <img alt="Self-hosted" src="https://img.shields.io/badge/self--hosted-JDBC-2e7d32">
 
-**[빠른 시작](#quick-start)** &nbsp; · &nbsp; **[문서](docs/guide/ko-KR/README.md)** &nbsp; · &nbsp; **[기여하기](https://github.com/funky-eyes/clever/issues)**
+**[빠른 시작](#quick-start)** &nbsp; · &nbsp; **[문서](docs/guide/ko-KR/README.md)** &nbsp; · &nbsp; **[기여하기](CONTRIBUTING.md)**
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md)
 
@@ -51,7 +51,9 @@ AI 인프라의 라우팅, 보안과 관측을 한곳에서.
 
 ## 빠른 시작
 
-> **Docker 로컬 데모:** [임시 데모를 빌드하고 실행](examples/docker-quickstart/README.ko-KR.md)하여 호스트에 공개된 포트를 통해 로그인과 MCP 호출을 체험하세요. 처음 실행할 때 JVM 정식 패키지를 다운로드해 로컬 이미지를 빌드합니다.
+> **에이전트에 재고 조회만 허용하기** · [Docker 데모 실행](examples/docker-quickstart/README.ko-KR.md)
+>
+> JVM 정식 버전으로 OpenAPI 예제를 가져와 읽기 전용 접근을 확인합니다. 처음 실행할 때 로컬에서 이미지를 빌드합니다.
 
 호환되는 POSIX 호스트 및 Java 25 런타임이 필요합니다. 0.3.42 JVM 정식 릴리스는 GraalVM JDK 25.4 계열에서 빌드하고 검증했습니다. 아래 로컬 예제에서는 OpenSSL로 초기 로그인 자격 증명을 생성합니다.
 

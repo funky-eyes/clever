@@ -406,11 +406,15 @@ Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat
 
 运维人员可以为 MCP 网关、虚拟服务器、透传路由和其他受支持的推理协议绑定护栏。 [协议和路由绑定](../../llm-registry.md#protocol-and-route-guardrail-bindings)
 
-本地输入规则可检查全部消息（默认）或仅检查最新一轮。每条规则可继承规则集的设置或单独覆盖。使用最新一轮的规则不会检查或脱敏已回答的历史消息和 system/developer 指令；外部检查仍覆盖全部消息。启用逐规则覆盖前，应先升级所有服务副本。
+本地输入规则可检查全部消息（默认）或仅检查最新一轮。每条规则可继承规则集的设置或单独覆盖。Presidio 可通过 `external_guardrails.input_messages` 单独设置输入范围，默认也是 `all`。选择 `latest_turn` 后，对应的检查会跳过已回答的历史消息和 system/developer 指令。Presidio 只接收所选范围内的输入文本。输出检查仍覆盖完整回答。启用逐规则覆盖或更改 Presidio 输入范围前，请先升级所有服务副本。
 
 规则支持忽略大小写的关键词和有界正则。运维可在部署、模型、团队及调用方范围复用策略，并为 Chat Completions 配置基于语义示例的允许和拒绝检查。 [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)
 
 同一编辑器也可以连接 Presidio Analyzer，并通过获授权的向量嵌入别名启用语义缓存。 [外部检查](../../llm-registry.md#external-content-safety-with-presidio) · [语义缓存](../../llm-registry.md#semantic-chat-response-caching)
+
+升级所有服务副本后，启用**外部护栏**并选择 **OpenAI Moderation**。输入独立的 OpenAI 密钥，将超时设为 50–2,000 毫秒。切换检查服务不会沿用密钥。保存前请核对 `external_guardrails.input_messages`。该选项会将所选范围内的输入文本发送到 `https://api.openai.com/v1/moderations`，使用 `omni-moderation-latest` 审核，监测模式也会发送。默认检查全部消息（`all`），选择 `latest_turn` 可跳过已回答的历史消息和 system/developer 指令。
+
+**监测**模式记录命中后放行。**执行**模式在推理前拦截命中的输入（HTTP 422）。远程审核失败时，执行模式默认返回 HTTP 503。仅在允许此类故障期间继续请求时开启 `fail_open`。[OpenAI Moderation 设置](../../llm-registry.md#openai-moderation-for-input-text)
 
 在聊天策略中配置语义选模，或让有限数量的模型共同回答并由评审模型生成最终回复。 [语义路由](../../llm-registry.md#semantic-model-routing) · [多模型评审](../../llm-registry.md#multi-model-ensemble-and-judge)
 

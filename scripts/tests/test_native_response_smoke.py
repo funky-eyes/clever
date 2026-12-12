@@ -1,15 +1,17 @@
 """Exact Native MCP/management response regressions, stdlib-only."""
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
+from threading import Thread
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from verify_native_smoke_response import ResponseError, check_response, strict_object
+from verify_native_smoke_response import ResponseError, ToolListPending, check_response, strict_object
 
 
 def rpc(i, result):
@@ -133,6 +135,28 @@ class NativeResponseVerifierTest(unittest.TestCase):
             self.assertEqual(1, bad.returncode, bad.stderr)
             self.assertNotIn("Traceback", bad.stderr)
 
+    def test_snapshot_unavailable_is_pending_only_for_a_named_list_probe(self):
+        body = b'{"detail":"Data-plane snapshot unavailable"}'
+        probe = dict(request_id=8, expected_name="openapi_smoke", wait_for_tool=True)
+        with self.assertRaises(ToolListPending):
+            check_response(body, "mcp-list", 503, **probe)
+        for kind, status, payload, kwargs in (
+            ("mcp-call", 503, body, probe),
+            ("openapi-import", 503, body, probe),
+            ("mcp-list", 502, body, probe),
+            ("mcp-list", 503, body, dict(probe, wait_for_tool=False)),
+            ("mcp-list", 503, body, dict(probe, expected_name=None)),
+            ("mcp-list", 503, body, dict(probe, request_id=True)),
+            ("mcp-list", 503, b'{"detail":"Service unavailable"}', probe),
+            ("mcp-list", 503, body[:-1] + b',"result":{}}', probe),
+            ("mcp-list", 503, body[:-1] + b',"detail":"Data-plane snapshot unavailable"}', probe),
+            ("mcp-list", 503, b'not json', probe),
+        ):
+            with self.subTest(kind=kind, status=status, body=payload, kwargs=kwargs):
+                with self.assertRaises(ResponseError) as error:
+                    check_response(payload, kind, status, **kwargs)
+                self.assertNotIsInstance(error.exception, ToolListPending)
+
     def test_snapshot_wait_accepts_missing_tool_and_correlated_snapshot_change_as_pending(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "response.json"
@@ -164,6 +188,56 @@ class NativeResponseVerifierTest(unittest.TestCase):
 
 
 class NativeSmokeWiringTest(unittest.TestCase):
+    def test_installed_smoke_waits_only_for_snapshot_visibility(self):
+        shell = (ROOT / "smoke-native.sh").read_text()
+        functions = "\n".join(re.search(r"(?ms)^" + name + r"\(\) \{.*?^\}", shell).group()
+                              for name in ("smoke_curl", "smoke_response", "smoke_wait_for_tool"))
+        unavailable = {"detail": "Data-plane snapshot unavailable"}
+        visible = rpc(8, {"resultType": "complete", "tools": [{"name": "openapi_smoke"}]})
+        requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                requests.append((self.path, request["method"], request["id"]))
+                status, body = responses.pop(0) if responses else (500, {})
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode())
+
+        with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Handler) as server:
+            thread = Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+            thread.start()
+            try:
+                for first, expired, expected in (
+                    (unavailable, False, 0), (unavailable, True, 1), ({"detail": "overloaded"}, False, 1)
+                ):
+                    with self.subTest(first=first, expired=expired):
+                        requests.clear()
+                        responses = [(503, first), (200, visible)]
+                        out = Path(tmp) / "list.json"
+                        out.unlink(missing_ok=True)
+                        clock = 'date() { if [ -s "$list_file" ]; then echo 6; else echo 0; fi; }' if expired else ""
+                        command = f"""set -eu
+{functions}
+BASE_URL=http://127.0.0.1:{server.server_port}
+SMOKE_TOKEN=test
+MCP_META='"_meta":{{}}'
+{clock}
+smoke_wait_for_tool "$1" 8 openapi_smoke
+"""
+                        result = subprocess.run(["sh", "-c", command, "smoke", str(out)], cwd=ROOT.parent,
+                                                timeout=6, capture_output=True, text=True)
+                        self.assertEqual(expected, result.returncode, result.stderr)
+                        self.assertEqual([("/mcp", "tools/list", 8)] * (2 if expected == 0 else 1), requests)
+            finally:
+                server.shutdown()
+                thread.join(timeout=2)
+
     def test_openapi_smoke_request_is_a_single_valid_json_document(self):
         # Verify the real shell fixture before it reaches packaged JVM or Native
         # acceptance. Previous lenient parsing hid an extra closing brace.

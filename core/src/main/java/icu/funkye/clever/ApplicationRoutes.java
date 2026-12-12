@@ -63,7 +63,9 @@ import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRealtime;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmRequestExplanationCleanup;
+import icu.funkye.clever.llm.LlmS3UsageExporter;
 import icu.funkye.clever.llm.LlmSharedChatCache;
+import icu.funkye.clever.llm.LlmSlsUsageExporter;
 import icu.funkye.clever.llm.LlmUsageStore;
 import icu.funkye.clever.llm.LlmUsageWriteQueue;
 import icu.funkye.clever.llm.OpenAiApi;
@@ -881,8 +883,12 @@ final class ApplicationRoutes {
                             ApplicationLifecycle.Resource.LLM_EXPLANATION_LOOKUP,
                             new LlmAsyncUsageStore(jdbcUsage, queue, prices));
                 }
-                var datadog = LlmDatadogUsageExporter.fromSystem(client, jdbcUsage);
+                var datadog = LlmDatadogUsageExporter.fromSystem(client, jdbcUsage, platformMetrics);
                 if (datadog != null) lifecycle.own(ApplicationLifecycle.Resource.LLM_DATADOG_USAGE, datadog);
+                var sls = LlmSlsUsageExporter.fromSystem(client, jdbcUsage, platformMetrics);
+                if (sls != null) lifecycle.own(ApplicationLifecycle.Resource.LLM_SLS_USAGE, sls);
+                var s3 = LlmS3UsageExporter.fromSystem(client, jdbcUsage, platformMetrics);
+                if (s3 != null) lifecycle.own(ApplicationLifecycle.Resource.LLM_S3_USAGE, s3);
             }
             var sharedChatCache = stores.find(LlmSharedChatCache.class)
                     .map(LlmJdbcChatCache.class::cast)

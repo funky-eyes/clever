@@ -47,6 +47,163 @@ class LlmExternalChatInspectorTest {
             [{"entity_type":"EMAIL_ADDRESS","score":1.0,"start":2,"end":8}]
             """;
 
+    private static LlmExternalChatInspector.Config moderationPolicy() {
+        return LlmExternalChatInspector.Config.parse(OpenAiChatJson.JSON
+                .createObjectNode()
+                .put("backend", "openai_moderation")
+                .put("direction", "input")
+                .put("mode", "enforce")
+                .put("action", "block")
+                .put("input_messages", "latest_turn")
+                .put("timeout_ms", 1500)
+                .put("fail_open", true));
+    }
+
+    @Test
+    void moderationNeverForwardsToAnArbitraryOriginOrReusesPresidioSettings() {
+        try (var transport = new ApacheLlmTransport(1, Duration.ofSeconds(2))) {
+            var targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            for (String origin : List.of(
+                    "https://example.com/v1/moderations",
+                    "http://localhost/v1/moderations",
+                    "http://user@127.0.0.1/v1/moderations",
+                    "http://127.0.0.1/v1/moderations?query",
+                    "http://127.0.0.1/v1/moderations#fragment",
+                    "http://127.0.0.1/other")) {
+                assertThatThrownBy(() -> new LlmExternalChatInspector(transport, targets, java.net.URI.create(origin)))
+                        .isInstanceOf(IllegalArgumentException.class);
+            }
+        }
+        var mod = moderationPolicy();
+        record InvalidConfig(String endpoint, String language, List<String> entities) {}
+        for (var cfg : List.of(
+                new InvalidConfig("https://example.com/v1/moderations", null, List.of()),
+                new InvalidConfig(mod.endpoint(), "en", List.of()),
+                new InvalidConfig(mod.endpoint(), null, List.of("PERSON")))) {
+            assertThatThrownBy(() -> new LlmExternalChatInspector.Config(
+                            cfg.endpoint(),
+                            INPUT,
+                            ENFORCE,
+                            BLOCK,
+                            cfg.language(),
+                            cfg.entities(),
+                            500,
+                            mod.inputMessages(),
+                            mod.backend(),
+                            false))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    void moderationChecksAuthorityBeforeAndAfterEvenWithFailOpenAndOnlySendsSelectedInput() throws Exception {
+        var requests = new CopyOnWriteArrayList<JsonNode>();
+        var reply = new java.util.concurrent.atomic.AtomicReference<>("{\"results\":[{\"flagged\":false}]}");
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/moderations", exchange -> {
+            try (exchange) {
+                requests.add(OpenAiChatJson.object(exchange.getRequestBody().readAllBytes()));
+                respond(exchange, 200, reply.get());
+            }
+        });
+        server.start();
+        try (var transport = new ApacheLlmTransport(1, Duration.ofSeconds(2))) {
+            var inspector = new LlmExternalChatInspector(
+                    transport,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
+                    java.net.URI.create(
+                            "http://127.0.0.1:" + server.getAddress().getPort() + "/v1/moderations"));
+            var engine = new LlmChatGuardrails(inspector);
+            var config = moderationPolicy();
+            var prompt = prompt("private-history");
+            prompt.withArray("messages").addObject().put("role", "assistant").put("content", "old-answer");
+            prompt.withArray("messages").addObject().put("role", "system").put("content", "system-rule");
+            prompt.withArray("messages").addObject().put("role", "user").put("content", "selected");
+            assertThatThrownBy(() -> inspector.inspect(config, null, List.of("text"), deadline(), ABORT, () -> {}))
+                    .isInstanceOf(LlmExternalChatInspector.Unavailable.class);
+            assertFailure(
+                    () -> inspector.inspect(config, CREDENTIAL, List.of("raw-prompt"), deadline(), ABORT, () -> {
+                        throw new icu.funkye.clever.auth.AuthenticationException(CREDENTIAL);
+                    }),
+                    401,
+                    "invalid_api_key");
+            assertFailure(
+                    () -> inspector.inspect(config, CREDENTIAL, List.of("raw-prompt"), deadline(), ABORT, () -> {
+                        throw new IOException(CREDENTIAL);
+                    }),
+                    503,
+                    "service_unavailable");
+            assertThat(requests).isEmpty();
+            var checks = new AtomicInteger();
+            assertFailure(
+                    () -> inspector.inspect(config, CREDENTIAL, List.of("raw-prompt"), deadline(), ABORT, () -> {
+                        if (checks.incrementAndGet() == 2)
+                            throw new icu.funkye.clever.auth.AuthenticationException(CREDENTIAL);
+                    }),
+                    401,
+                    "invalid_api_key");
+            assertThat(requests).hasSize(1);
+            assertThat(engine.inspectInput(null, config, CREDENTIAL, prompt, deadline(), ABORT))
+                    .isFalse();
+            assertThat(requests.getLast().path("input").stringValue()).isEqualTo("selected");
+            for (String invalid : List.of(
+                    "",
+                    "null",
+                    "[]",
+                    "{}",
+                    "{\"results\":false}",
+                    "{\"results\":[]}",
+                    "{\"results\":[null]}",
+                    "{\"results\":[{}]}",
+                    "{\"results\":[{\"flagged\":0}]}",
+                    "{\"results\":[{\"flagged\":false,\"flagged\":true}]}")) {
+                reply.set(invalid);
+                assertThatThrownBy(() ->
+                                inspector.inspect(config, CREDENTIAL, List.of("text"), deadline(), ABORT, () -> {}))
+                        .isInstanceOf(LlmExternalChatInspector.Unavailable.class);
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void moderationValidatesBackendWindowAndFixedDestination() {
+        var value = OpenAiChatJson.JSON
+                .createObjectNode()
+                .put("backend", "openai_moderation")
+                .put("direction", "input")
+                .put("mode", "enforce")
+                .put("action", "block")
+                .put("timeout_ms", 1000);
+        var config = LlmExternalChatInspector.Config.parse(value);
+        assertThat(config.endpoint()).isEqualTo("https://api.openai.com/v1/moderations");
+        assertThat(config.toJson().has("endpoint")).isFalse();
+        assertThat(LlmExternalChatInspector.Config.parse(config.toJson())).isEqualTo(config);
+        for (String field : List.of("endpoint", "language", "entities", "credential", "fail_open", "unknown")) {
+            assertThatThrownBy(() -> LlmExternalChatInspector.Config.parse(
+                            value.deepCopy().put(field, "invalid")))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        for (String field : List.of("backend", "mode", "direction", "action", "timeout_ms", "input_messages")) {
+            assertThatThrownBy(() -> LlmExternalChatInspector.Config.parse(
+                            value.deepCopy().putNull(field)))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        for (var invalid : List.of(
+                value.deepCopy().put("direction", "both"),
+                value.deepCopy().put("action", "redact"),
+                value.deepCopy().put("timeout_ms", 49),
+                value.deepCopy().put("timeout_ms", 2001),
+                value.deepCopy().put("backend", "unknown"))) {
+            assertThatThrownBy(() -> LlmExternalChatInspector.Config.parse(invalid))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        value.put("input_messages", "latest_turn").put("fail_open", true);
+        var latest = LlmExternalChatInspector.Config.parse(value);
+        assertThat(latest.toJson()).isEqualTo(value);
+    }
+
     @Test
     void validAnalyzerAllowsBlocksAndRedactsAfterLocalRules() throws Exception {
         try (var fixture = new Fixture((exchange, request) ->
@@ -122,6 +279,101 @@ class LlmExternalChatInspectorTest {
                     422,
                     "guardrail_blocked");
             assertThat(fixture.requests.getFirst().body().path("text").asText()).isEqualTo("xxsecret");
+        }
+    }
+
+    @Test
+    void externalInputWindowIsOptionalAndStrict() {
+        var config = new LlmExternalChatInspector.Config(
+                "https://example.test/analyze", INPUT, ENFORCE, BLOCK, "en", List.of("EMAIL_ADDRESS"), 500);
+        assertThat(config.toJson().has("input_messages")).isFalse();
+        assertThat(LlmExternalChatInspector.Config.parse(config.toJson().put("input_messages", "all")))
+                .isEqualTo(config);
+        assertThatThrownBy(() -> LlmExternalChatInspector.Config.parse(null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> LlmExternalChatInspector.Config.parse(OpenAiChatJson.JSON.createArrayNode()))
+                .isInstanceOf(IllegalArgumentException.class);
+        var missing = config.toJson().put("input_messages", "all");
+        missing.remove("language");
+        for (var bad : List.of(
+                config.toJson().putNull("input_messages"),
+                config.toJson().put("input_messages", "Latest_Turn"),
+                config.toJson().put("input_messages", 1),
+                config.toJson().put("input_message", "latest_turn"),
+                missing)) {
+            assertThatThrownBy(() -> LlmExternalChatInspector.Config.parse(bad))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    void malformedHistoryFailsBeforePresidioDispatchInBothWindows() throws Exception {
+        try (var fixture = new Fixture((exchange, request) -> respond(exchange, 200, "[]"))) {
+            var body = prompt("current");
+            body.putArray("messages").addNull().addObject().put("role", "user").put("content", "current");
+            for (var window : List.of("all", "latest_turn")) {
+                var config = LlmExternalChatInspector.Config.parse(
+                        fixture.config(INPUT, ENFORCE, BLOCK).toJson().put("input_messages", window));
+                assertFailure(
+                        () -> fixture.engine.inspectInput(null, config, null, body, deadline(), ABORT),
+                        503,
+                        "guardrail_unavailable");
+            }
+            assertThat(fixture.requests).isEmpty();
+        }
+    }
+
+    @Test
+    void latestTurnSendsOnlySelectedTextAndRedactsOnlyItsOriginalSlots() throws Exception {
+        try (var fixture = new Fixture((exchange, request) ->
+                respond(exchange, 200, request.path("text").stringValue().contains("secret") ? DETECTED : "[]"))) {
+            var config = LlmExternalChatInspector.Config.parse(
+                    fixture.config(BOTH, ENFORCE, REDACT).toJson().put("input_messages", "latest_turn"));
+            assertThat(LlmExternalChatInspector.Config.parse(config.toJson())).isEqualTo(config);
+            var body = (ObjectNode)
+                    OpenAiChatJson.JSON.readTree(
+                            """
+                    {"messages":[{"role":"system","content":"secret policy"},
+                      {"role":"user","content":"old secret"},{"role":"assistant","content":"answered"},
+                      {"role":"user","content":[{"type":"text","text":"😀 secret"}]},
+                      {"role":"tool","content":"tool result"},
+                      {"role":"assistant","content":"prefill","reasoning_content":"reasoning"},
+                      {"role":"developer","content":"secret instruction"}]}
+                    """);
+            assertThat(fixture.engine.inspectInput(null, config, null, body, deadline(), ABORT))
+                    .isTrue();
+            assertThat(fixture.requests)
+                    .extracting(call -> call.body().path("text").asText())
+                    .containsExactly("😀 secret", "tool result", "prefill", "reasoning");
+            assertThat(body.at("/messages/1/content").asText()).isEqualTo("old secret");
+            assertThat(body.at("/messages/3/content/0/text").asText()).isEqualTo("😀 [REDACTED]");
+
+            var output = fixture.engine.inspectOutput(
+                    null, config, null, completion("😀 secret answer"), false, deadline(), ABORT);
+            assertThat(OpenAiChatJson.object(output.response().body())
+                            .at("/choices/0/message/content")
+                            .asText())
+                    .isEqualTo("😀 [REDACTED] answer");
+            assertThat(fixture.requests.getLast().body().path("text").asText()).isEqualTo("😀 secret answer");
+        }
+    }
+
+    @Test
+    void latestTurnDoesNotNarrowLocalEnforcementOrSendInstructionOnlyInput() throws Exception {
+        try (var fixture = new Fixture((exchange, request) -> respond(exchange, 200, "[]"))) {
+            var config = LlmExternalChatInspector.Config.parse(
+                    fixture.config(INPUT, ENFORCE, BLOCK).toJson().put("input_messages", "latest_turn"));
+            var body = prompt("private");
+            ((ObjectNode) body.at("/messages/0")).put("role", "system");
+            assertThat(fixture.engine.inspectInput(null, config, null, body, deadline(), ABORT))
+                    .isFalse();
+            var local =
+                    new LlmChatGuardrails.Policy(ENFORCE, List.of(new LlmChatGuardrails.Rule(INPUT, BLOCK, "private")));
+            assertFailure(
+                    () -> fixture.engine.inspectInput(local, config, null, body, deadline(), ABORT),
+                    422,
+                    "guardrail_blocked");
+            assertThat(fixture.requests).isEmpty();
         }
     }
 

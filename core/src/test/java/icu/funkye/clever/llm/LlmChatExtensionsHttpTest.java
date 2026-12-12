@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.audit.AuditTrailService;
 import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.LocalJwtService;
@@ -17,7 +18,9 @@ import icu.funkye.clever.persistence.LlmJdbcModule;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.StoreRegistry;
 import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
+import icu.funkye.clever.persistence.jdbc.JdbcAuditTrailStore;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
 import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
@@ -29,9 +32,13 @@ import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -127,6 +134,207 @@ class LlmChatExtensionsHttpTest {
                 }
             }
         }
+    }
+
+    @Test
+    @Timeout(30)
+    void openAiModerationUsesTheGuardrailRevisionAndEncryptedCredential() throws Exception {
+        try (var fixture = new Provider();
+                var transport = new ApacheLlmTransport(2, TIMEOUT);
+                var admin = HttpClient.newHttpClient()) {
+            var config = new HikariConfig();
+            config.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+            config.setUsername("sa");
+            try (var db = new HikariDataSource(config);
+                    var adapter = new OpenAiChatAdapter(transport, TIMEOUT, LIMIT, LIMIT)) {
+                new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+                var identities = new JdbcIdentityStore(db);
+                identities.ensureBuiltInRoles();
+                var owner = identities.createUser("moderation-owner", null, null, "hash", false, List.of());
+                String team = identities
+                        .createTeam("moderation-team", "", owner.id(), List.of())
+                        .id();
+                var cipher =
+                        SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+                var registry = new JdbcLlmRegistry(db, cipher);
+                var model = registerModel(
+                        registry,
+                        registerProvider(registry, team, fixture.endpoint(), "chat-wire"),
+                        "chat",
+                        LlmRegistry.Capability.CHAT);
+                String caller = token(registry, owner.id(), team, Set.of(model.id()));
+                var sessions = new SessionTokenService(new JdbcSessionTokenStore(db));
+                long now = Instant.now().getEpochSecond();
+                String manager = sessions.issue(JWT, owner.id(), null, owner.version(), now, now + 3600)
+                        .token();
+                var auth = new AuthService(
+                        CleverConfig.fromSystem(), JWT, new JdbcApiTokenStore(db), identities, sessions);
+                var targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+                var inspector = new LlmExternalChatInspector(
+                        transport, targets, URI.create(fixture.endpoint() + "/moderations"));
+                var router = new Router();
+                new OpenAiApi(
+                                new LlmCallerAccess(auth, registry, targets),
+                                adapter,
+                                LIMIT,
+                                LIMIT,
+                                null,
+                                TelemetryTracer.disabled(),
+                                new LlmChatGuardrails(inspector))
+                        .register(router);
+                new LlmManagementApi(
+                                auth, registry, targets, new AuditTrailService(new JdbcAuditTrailStore(db), identities))
+                        .register(router, new JdbcLlmUsageStore(db), new JdbcLlmQuotaStore(db));
+                try (var gateway = new NettyHttp1TestServer(router)) {
+                    String path = "/teams/" + team + "/llm/models/" + model.id() + "/chat-policy";
+                    URI policy = gateway.get(path, manager).uri();
+                    var configBody = JSON.createObjectNode()
+                            .put("version", 0)
+                            .putNull("guardrails")
+                            .put("cache_ttl_seconds", 0);
+                    var external = configBody
+                            .putObject("external_guardrails")
+                            .put("backend", "openai_moderation")
+                            .put("direction", "input")
+                            .put("mode", "enforce")
+                            .put("action", "block")
+                            .put("timeout_ms", 1000);
+                    assertThat(putPolicy(admin, policy, manager, configBody).statusCode())
+                            .isEqualTo(400);
+                    external.put("credential", "moderation-private-key")
+                            .put("endpoint", fixture.endpoint() + "/moderations");
+                    assertThat(putPolicy(admin, policy, manager, configBody).statusCode())
+                            .isEqualTo(400);
+                    external.remove("endpoint");
+                    var stored = putPolicy(admin, policy, manager, configBody);
+                    assertThat(stored.statusCode()).isEqualTo(200);
+                    assertThat(json(stored)
+                                    .path("external_guardrails")
+                                    .path("has_credential")
+                                    .asBoolean())
+                            .isTrue();
+                    assertThat(stored.body()).doesNotContain("moderation-private-key");
+                    try (var c = db.getConnection();
+                            var s = c.prepareStatement(
+                                    "SELECT chat_inspector_secret_enc FROM clever_llm_model WHERE id=?")) {
+                        s.setString(1, model.id());
+                        try (var r = s.executeQuery()) {
+                            assertThat(r.next()).isTrue();
+                            assertThat(r.getString(1)).isNotBlank().doesNotContain("moderation-private-key");
+                        }
+                    }
+
+                    assertThat(gateway.post(CHAT, null, prompt("flag")).statusCode())
+                            .isEqualTo(401);
+                    assertThat(fixture.moderationCalls.get()).isZero();
+                    var blocked = gateway.post(CHAT, caller, prompt("flag"));
+                    assertThat(blocked.statusCode()).isEqualTo(422);
+                    assertThat(json(blocked).at("/error/code").asText()).isEqualTo("guardrail_blocked");
+                    assertThat(blocked.body()).doesNotContain("moderation-private-key");
+                    assertThat(fixture.chatCalls.get()).isZero();
+                    assertThat(fixture.inspectorAuth.get()).isEqualTo("Bearer moderation-private-key");
+                    assertThat(fixture.moderationRequest.get().propertyNames())
+                            .containsExactlyInAnyOrder("model", "input");
+                    assertThat(fixture.moderationRequest.get().path("model").asText())
+                            .isEqualTo("omni-moderation-latest");
+                    assertThat(fixture.moderationRequest.get().path("input").asText())
+                            .isEqualTo("flag");
+                    assertThat(answer(gateway.post(CHAT, caller, prompt("allowed"))))
+                            .isEqualTo("answer-1");
+                    var array = JSON.readTree(prompt("first text"));
+                    ((tools.jackson.databind.node.ArrayNode) array.path("messages"))
+                            .addObject()
+                            .put("role", "user")
+                            .put("content", "flag");
+                    assertThat(gateway.post(CHAT, caller, array.toString()).statusCode())
+                            .isEqualTo(422);
+                    assertThat(fixture.moderationRequest.get().path("input").isArray())
+                            .isTrue();
+                    assertThat(fixture.moderationRequest.get().at("/input/0").asText())
+                            .isEqualTo("first text");
+                    assertThat(fixture.moderationRequest.get().at("/input/1").asText())
+                            .isEqualTo("flag");
+                    assertThat(gateway.post(CHAT, caller, prompt("wrong-verdict"))
+                                    .statusCode())
+                            .isEqualTo(503);
+
+                    fixture.moderationStatus.set(503);
+                    assertThat(gateway.post(CHAT, caller, prompt("unavailable")).statusCode())
+                            .isEqualTo(503);
+                    configBody.put("version", 1);
+                    var switchService = configBody.deepCopy();
+                    var presidio = switchService
+                            .putObject("external_guardrails")
+                            .put("direction", "input")
+                            .put("mode", "enforce")
+                            .put("action", "block")
+                            .put("endpoint", fixture.origin() + "/analyze")
+                            .put("language", "en")
+                            .put("timeout_ms", 1500);
+                    presidio.putArray("entities").add("EMAIL_ADDRESS");
+                    // Switching backends cannot silently send the stored OpenAI key to an analyzer.
+                    assertThat(putPolicy(admin, policy, manager, switchService).statusCode())
+                            .isEqualTo(400);
+                    presidio.putNull("credential");
+                    presidio.withArray("entities").add("EMAIL_ADDRESS");
+                    assertThat(putPolicy(admin, policy, manager, switchService).statusCode())
+                            .isEqualTo(400);
+                    assertThat(fixture.inspectionCount.get()).isZero();
+                    assertThat(registry.chatPolicy(team, model.id()).inspectorCredential())
+                            .isEqualTo("moderation-private-key");
+                    external.remove("credential");
+                    external.put("fail_open", true);
+                    assertThat(putPolicy(admin, policy, manager, configBody).statusCode())
+                            .isEqualTo(200);
+                    assertThat(answer(gateway.post(CHAT, caller, prompt("unavailable"))))
+                            .isEqualTo("answer-2");
+                    fixture.moderationStatus.set(200);
+
+                    var malformed = gateway.post(CHAT, caller, prompt("wrong-verdict"));
+                    assertThat(answer(malformed)).isEqualTo("answer-3");
+                    int inspectionCount = fixture.moderationCalls.get();
+                    assertThat(gateway.post(CHAT, caller, prompt("x".repeat(16_385)))
+                                    .statusCode())
+                            .isEqualTo(503);
+                    assertThat(fixture.moderationCalls.get()).isEqualTo(inspectionCount);
+                    configBody.put("version", 2);
+                    external.put("mode", "monitor").put("credential", "rotated-moderation-key");
+                    assertThat(putPolicy(admin, policy, manager, configBody).statusCode())
+                            .isEqualTo(200);
+                    assertThat(answer(gateway.post(CHAT, caller, prompt("flag"))))
+                            .isEqualTo("answer-4");
+                    assertThat(fixture.inspectorAuth.get()).isEqualTo("Bearer rotated-moderation-key");
+
+                    configBody.put("version", 3);
+                    external.put("mode", "enforce").remove("credential");
+                    assertThat(putPolicy(admin, policy, manager, configBody).statusCode())
+                            .isEqualTo(200);
+                    fixture.moderationBeforeReply.set(() -> {
+                        try {
+                            registry.replaceChatPolicy(team, model.id(), new LlmRegistry.ChatPolicy(4, null, 0));
+                        } catch (java.sql.SQLException failure) {
+                            throw new IllegalStateException(failure);
+                        }
+                    });
+                    var stale = gateway.post(CHAT, caller, prompt("changing policy"));
+                    assertThat(stale.statusCode()).isEqualTo(409);
+                    assertThat(json(stale).at("/error/code").asText()).isEqualTo("chat_policy_changed");
+                    assertThat(fixture.chatCalls.get()).isEqualTo(4);
+                }
+            }
+        }
+    }
+
+    private static HttpResponse<String> putPolicy(HttpClient client, URI uri, String bearer, ObjectNode body)
+            throws Exception {
+        return client.send(
+                HttpRequest.newBuilder(uri)
+                        .timeout(TIMEOUT)
+                        .header("Content-Type", "application/json")
+                        .header("Authorization", "Bearer " + bearer)
+                        .PUT(HttpRequest.BodyPublishers.ofString(body.toString()))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
     }
 
     private static void exercise(
@@ -405,11 +613,77 @@ class LlmChatExtensionsHttpTest {
                         new LlmRegistry.ChatPolicy(1, null, 60, null, null, settings, null, null, null));
                 assertThat(answer(b.post(CHAT, caller, initial))).isEqualTo("answer-6");
                 registry.updateProvider(vectorWire, true, "rotated-embedding-key");
-                assertThat(answer(a.post(CHAT, caller, prompt("rotated embedding vector"))))
-                        .isEqualTo("answer-7");
+                String rotated = prompt("rotated embedding vector");
+                assertThat(answer(a.post(CHAT, caller, rotated))).isEqualTo("answer-7");
 
                 firstCacheDb.unavailable = true;
-                assertThat(answer(a.post(CHAT, caller, initial))).isEqualTo("answer-8");
+                var uncached = a.post(CHAT, caller, initial);
+                assertThat(answer(uncached)).isEqualTo("answer-8");
+                assertThat(uncached.headers().firstValue("x-clever-cache")).isEmpty();
+                var peerHit = b.post(CHAT, caller, rotated);
+                assertThat(peerHit.headers().firstValue("x-clever-cache")).contains("hit");
+                assertThat(answer(peerHit)).isEqualTo("answer-7");
+                firstCacheDb.unavailable = false;
+                var recovered = a.post(CHAT, caller, rotated);
+                assertThat(recovered.headers().firstValue("x-clever-cache")).contains("hit");
+                assertThat(answer(recovered)).isEqualTo("answer-7");
+                assertThat(provider.chatCalls).hasValue(8);
+
+                var claims = JWT.verify(caller);
+                var key = LlmExactChatCache.key(
+                        JSON.readValue(rotated, ObjectNode.class),
+                        "local:" + claims.jti(),
+                        registry.candidates(claims.jti(), team, "chat"),
+                        registry.chatPolicy(team, chat.id()).version());
+                // Expire only this fixture's row. Both lookup paths must reject it even before cleanup.
+                expireSharedReply(db, key);
+                var readOnly = Map.of("Cache-Control", List.of("no-store"));
+                String similarText = prompt("similar after rotation");
+                assertThat(answer(b.post(CHAT, caller, rotated, readOnly))).isEqualTo("answer-9");
+                assertThat(answer(a.post(CHAT, caller, similarText, readOnly))).isEqualTo("answer-10");
+                purgeExpiredReply(db, secondCache, key);
+                assertThat(answer(a.post(CHAT, caller, rotated))).isEqualTo("answer-11");
+                var refreshed = b.post(CHAT, caller, similarText, readOnly);
+                assertThat(refreshed.headers().firstValue("x-clever-cache")).contains("semantic-hit");
+                assertThat(answer(refreshed)).isEqualTo("answer-11");
+
+                // A warm reply cannot bypass revocation on either gateway.
+                int embeddings = provider.embeddingCalls.get();
+                int cacheReads = firstCacheDb.requests.get() + secondCacheDb.requests.get();
+                assertThat(new JdbcApiTokenStore(db)
+                                .revoke(
+                                        claims.jti(),
+                                        owner.id(),
+                                        false,
+                                        Instant.now().getEpochSecond()))
+                        .isTrue();
+                assertThat(a.post(CHAT, caller, rotated).statusCode()).isEqualTo(401);
+                assertThat(b.post(CHAT, caller, similarText).statusCode()).isEqualTo(401);
+                assertThat(provider.chatCalls).hasValue(11);
+                assertThat(provider.embeddingCalls).hasValue(embeddings);
+                assertThat(firstCacheDb.requests.get() + secondCacheDb.requests.get())
+                        .isEqualTo(cacheReads);
+            }
+        }
+    }
+
+    private static void expireSharedReply(HikariDataSource db, LlmExactChatCache.Key key) throws SQLException {
+        try (var c = db.getConnection();
+                var expire = c.prepareStatement(
+                        "UPDATE clever_llm_chat_cache SET expires_at=0 WHERE digest=? AND embedding IS NOT NULL")) {
+            expire.setString(1, key.digest());
+            assertThat(expire.executeUpdate()).isOne();
+        }
+    }
+
+    private static void purgeExpiredReply(HikariDataSource db, LlmJdbcChatCache cache, LlmExactChatCache.Key key)
+            throws SQLException {
+        cache.purgeExpired();
+        try (var c = db.getConnection();
+                var find = c.prepareStatement("SELECT 1 FROM clever_llm_chat_cache WHERE digest=?")) {
+            find.setString(1, key.digest());
+            try (var rows = find.executeQuery()) {
+                assertThat(rows.next()).isFalse();
             }
         }
     }
@@ -498,6 +772,10 @@ class LlmChatExtensionsHttpTest {
         private final AtomicInteger chatCalls = new AtomicInteger();
         private final AtomicInteger embeddingCalls = new AtomicInteger();
         private final AtomicInteger inspectionCount = new AtomicInteger();
+        private final AtomicInteger moderationCalls = new AtomicInteger();
+        private final AtomicInteger moderationStatus = new AtomicInteger(200);
+        private final AtomicReference<JsonNode> moderationRequest = new AtomicReference<>();
+        private final AtomicReference<Runnable> moderationBeforeReply = new AtomicReference<>();
         private final AtomicReference<String> flagged = new AtomicReference<>();
         private final AtomicReference<String> delayedInspection = new AtomicReference<>();
         private final AtomicReference<String> inspectorAuth = new AtomicReference<>();
@@ -513,6 +791,7 @@ class LlmChatExtensionsHttpTest {
             http.createContext(CHAT, this::chat);
             http.createContext("/v1/embeddings", this::embed);
             http.createContext("/analyze", this::inspect);
+            http.createContext("/v1/moderations", this::moderate);
             http.start();
         }
 
@@ -601,6 +880,30 @@ class LlmChatExtensionsHttpTest {
                             .put("end", text.codePointCount(0, text.length()))
                             .put("score", 0.95);
                 send(exchange, spans);
+            }
+        }
+
+        void moderate(HttpExchange exchange) throws IOException {
+            try (exchange) {
+                moderationCalls.incrementAndGet();
+                inspectorAuth.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                var request = read(exchange);
+                moderationRequest.set(request);
+                var update = moderationBeforeReply.getAndSet(null);
+                if (update != null) update.run();
+                if (moderationStatus.get() != 200) {
+                    exchange.sendResponseHeaders(moderationStatus.get(), -1);
+                    return;
+                }
+                var response = JSON.createObjectNode();
+                var result = response.putArray("results");
+                var input = request.path("input");
+                if (input.isArray())
+                    input.forEach(text -> result.addObject().put("flagged", "flag".equals(text.asText())));
+                else if ("wrong-verdict".equals(input.asText()))
+                    result.addObject().put("flagged", "false");
+                else result.addObject().put("flagged", "flag".equals(input.asText()));
+                send(exchange, response);
             }
         }
 

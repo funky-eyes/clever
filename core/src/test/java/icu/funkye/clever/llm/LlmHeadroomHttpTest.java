@@ -137,13 +137,8 @@ class LlmHeadroomHttpTest {
         }
     }
 
-    @Test
-    @Timeout(15)
-    void cancelsAWaitingSidecarWhenTheCallerDisconnects() throws Exception {
-        var received = new CountDownLatch(1);
-        var released = new CountDownLatch(1);
-        var aborted = new CompletableFuture<Void>();
-        var signal = new RequestAbortSignal() {
+    private static RequestAbortSignal disconnectSignal(CompletableFuture<Void> aborted) {
+        return new RequestAbortSignal() {
             @Override
             public boolean isAborted() {
                 return aborted.isDone();
@@ -154,6 +149,71 @@ class LlmHeadroomHttpTest {
                 return aborted.minimalCompletionStage();
             }
         };
+    }
+
+    @Test
+    @Timeout(15)
+    void disconnectDuringAuthorizationCancelsBeforeSidecarDispatch() throws Exception {
+        var aborted = new CompletableFuture<Void>();
+        var authorizing = new CountDownLatch(1);
+        var interrupted = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        try (var fixture = new Fixture();
+                var transport = new ApacheLlmTransport(2, Duration.ofSeconds(5))) {
+            var policy =
+                    new LlmHeadroom.Policy(new LlmHeadroom.Config(fixture.origin() + "/headroom", 10000, true), null);
+            var headroom = new LlmHeadroom(transport, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            var pending = new java.util.concurrent.FutureTask<>(() -> headroom.prepare(
+                    OpenAiChatJson.request(bytes(CHAT_BODY.formatted(false, OLD))),
+                    "native-chat",
+                    LlmHeadroomTranscript.Wire.CHAT,
+                    policy,
+                    false,
+                    false,
+                    System.nanoTime() + TimeUnit.SECONDS.toNanos(10),
+                    disconnectSignal(aborted),
+                    () -> {
+                        authorizing.countDown();
+                        try {
+                            if (!release.await(10, TimeUnit.SECONDS))
+                                throw new AssertionError("Authorization gate was never released");
+                        } catch (InterruptedException cancelled) {
+                            interrupted.countDown();
+                            throw cancelled;
+                        }
+                    }));
+            var caller = Thread.ofVirtual().start(pending);
+            try {
+                assertThat(authorizing.await(4, TimeUnit.SECONDS)).isTrue();
+                // Abort only once the caller is awaiting the result, with no HTTP exchange racing cancellation.
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
+                while (caller.getState() != Thread.State.TIMED_WAITING) {
+                    if (pending.isDone() || System.nanoTime() >= deadline)
+                        throw new AssertionError("Caller did not wait for authorization");
+                    Thread.yield();
+                }
+                aborted.complete(null);
+                assertThatThrownBy(() -> pending.get(2, TimeUnit.SECONDS))
+                        .hasCauseInstanceOf(IOException.class)
+                        .hasRootCauseMessage("Request aborted");
+                assertThat(interrupted.await(2, TimeUnit.SECONDS)).isTrue();
+                assertThat(fixture.sidecarCalls).hasValue(0);
+                assertThat(fixture.upstreamCalls).hasValue(0);
+            } finally {
+                release.countDown();
+                pending.cancel(true);
+                assertThat(caller.join(Duration.ofSeconds(2))).isTrue();
+            }
+        }
+    }
+
+    @Test
+    @Timeout(15)
+    void cancelsAWaitingSidecarWhenTheCallerDisconnects() throws Exception {
+        var received = new CountDownLatch(1);
+        var released = new CountDownLatch(1);
+        var aborted = new CompletableFuture<Void>();
+        var signal = disconnectSignal(aborted);
         try (var fixture = new Fixture();
                 var transport = new ApacheLlmTransport(2, Duration.ofSeconds(5));
                 var callers = Executors.newVirtualThreadPerTaskExecutor()) {

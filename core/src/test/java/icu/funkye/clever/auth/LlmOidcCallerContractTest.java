@@ -32,9 +32,11 @@ import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
+import java.math.BigInteger;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
@@ -103,6 +105,10 @@ class LlmOidcCallerContractTest {
             refreshed.incrementAndGet();
             send(exchange, jwks.get());
         });
+        String partnerIssuer = issuer + "/partner";
+        byte[] partnerMetadata = JSON.writeValueAsBytes(
+                JSON.createObjectNode().put("issuer", partnerIssuer).put("jwks_uri", issuer + "/jwks"));
+        service.createContext("/partner/.well-known/openid-configuration", exchange -> send(exchange, partnerMetadata));
         service.createContext(CHAT, exchange -> {
             upstream.incrementAndGet();
             receivedAuthorization.set(exchange.getRequestHeaders().get("Authorization"));
@@ -173,12 +179,44 @@ class LlmOidcCallerContractTest {
             var otherCaller = new ApiTokenRecord(
                     id(), owner.id(), "other-caller", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
             registry.issue(otherCaller, Set.of(hidden.id()));
+            var expiredCaller = new ApiTokenRecord(
+                    id(),
+                    owner.id(),
+                    "expired-caller",
+                    Set.of("llm.invoke"),
+                    Set.of(team),
+                    false,
+                    now - 3600,
+                    now - 1,
+                    null);
+            registry.issue(expiredCaller, Set.of(model.id()));
             String apiKey = jwt.issueApiToken(caller);
             var oidcIdentity = new OidcAuthenticator.OidcIdentity(issuer, "subject", null, null, false, null);
             var verifiedIdentity = new OidcAuthenticator.VerifiedIdentity(oidcIdentity, now + 3600);
             var snapshot = new JdbcAuthenticationSnapshotLoader(db).load();
             var snapshotCaller = auth.oidcBoundLlmCaller(caller.jti(), team, verifiedIdentity, () -> snapshot);
             assertThat(snapshotCaller.current()).isEqualTo(caller);
+            assertThat(snapshotCaller.localTokenOwner()).isNull();
+            assertThat(snapshotCaller.cacheIdentity()).matches("oidc:[0-9a-f]{64}");
+            assertThat(auth.oidcBoundLlmCaller(
+                                    caller.jti(),
+                                    team,
+                                    new OidcAuthenticator.VerifiedIdentity(oidcIdentity, now + 3590))
+                            .cacheIdentity())
+                    .isEqualTo(snapshotCaller.cacheIdentity());
+            for (var otherIdentity : List.of(
+                    new OidcAuthenticator.OidcIdentity(issuer, "other-subject", null, null, false, null),
+                    new OidcAuthenticator.OidcIdentity(issuer + "/other", "subject", null, null, false, null))) {
+                assertThat(auth.oidcBoundLlmCaller(
+                                        caller.jti(),
+                                        team,
+                                        new OidcAuthenticator.VerifiedIdentity(otherIdentity, now + 3600))
+                                .cacheIdentity())
+                        .isNotEqualTo(snapshotCaller.cacheIdentity());
+            }
+            assertThat(auth.oidcBoundLlmCaller(otherCaller.jti(), team, verifiedIdentity)
+                            .cacheIdentity())
+                    .isNotEqualTo(snapshotCaller.cacheIdentity());
             var malformedSubject =
                     new OidcAuthenticator.OidcIdentity(issuer, String.valueOf((char) 0xd800), null, null, false, null);
             assertThat(auth.oidcBoundLlmCaller(
@@ -187,7 +225,7 @@ class LlmOidcCallerContractTest {
                                     new OidcAuthenticator.VerifiedIdentity(malformedSubject, now + 3600))
                             .cacheIdentity())
                     .isNull();
-            var profiles = JSON.readTree(bindingProfiles(issuer, caller.jti(), team, outside));
+            var profiles = (ArrayNode) JSON.readTree(bindingProfiles(issuer, caller.jti(), team, outside));
             var mappings = ((ObjectNode) profiles.get(0)).putArray("claim_mappings");
             mapping(mappings.addObject(), "default", 50, otherCaller.jti(), team, "department", "exact", "reports");
             var tied = mapping(mappings.addObject(), "z-tied", 10, otherCaller.jti(), team);
@@ -199,6 +237,22 @@ class LlmOidcCallerContractTest {
             mapping(mappings.addObject(), "disabled-rule", 0, otherCaller.jti(), team, "department", "exact", "reports")
                     .put("enabled", false);
             mapping(mappings.addObject(), "wrong-team", 0, caller.jti(), outside, "blocked", "exact", "yes");
+            mapping(mappings.addObject(), "missing-target", 0, id(), team, "target", "exact", "missing");
+            mapping(mappings.addObject(), "expired-target", 0, expiredCaller.jti(), team, "target", "exact", "expired");
+            String partnerAudience = "partner-inference";
+            var partnerMappings = profiles.addObject()
+                    .put("issuer", partnerIssuer)
+                    .put("audience", partnerAudience)
+                    .putArray("claim_mappings");
+            mapping(
+                    partnerMappings.addObject(),
+                    "a-analysts",
+                    0,
+                    otherCaller.jti(),
+                    team,
+                    "department",
+                    "exact",
+                    "reports");
             var oidc = LlmOidcCallers.parse(
                     profiles.toString(),
                     config,
@@ -217,7 +271,10 @@ class LlmOidcCallerContractTest {
                 new OpenAiApi(new LlmCallerAccess(auth, registry, targets, oidc), adapter, LIMIT).register(router);
                 try (var gateway = new NettyHttp1TestServer(router)) {
                     String bearer = token(oldKey, "old-key", issuer, AUDIENCE, SUBJECT, now + 3600);
-                    var signedClaims = JSON.createObjectNode().put("department", "reports");
+                    var signedClaims = JSON.createObjectNode()
+                            .put("department", "reports")
+                            .put("iat", now - 60)
+                            .put("nbf", now - 60);
                     signedClaims
                             .putObject("realm_access")
                             .putArray("roles")
@@ -233,6 +290,18 @@ class LlmOidcCallerContractTest {
                                     .path("id")
                                     .asText())
                             .isEqualTo("chat");
+                    // Only the preferred rule accepts this department, and it still requires the exact role.
+                    var alternateDepartment = signedClaims.deepCopy().put("department", "analysis");
+                    String analyst = token(
+                            oldKey, "old-key", issuer, AUDIENCE, "MappedAnalyst", now + 3600, alternateDepartment);
+                    var analystModels = gateway.get("/v1/models", analyst);
+                    assertThat(analystModels.statusCode()).isEqualTo(200);
+                    assertThat(JSON.readTree(analystModels.body())
+                                    .at("/data/0/id")
+                                    .asText())
+                            .isEqualTo("chat");
+                    var wrongRole = alternateDepartment.deepCopy();
+                    wrongRole.putObject("realm_access").putArray("roles").add(9).add("Analysts");
                     // Literal dotted claims take precedence over traversal. A string never matches contains.
                     var fallbackClaims = signedClaims.deepCopy().put("realm_access.roles", "analysts");
                     String fallback =
@@ -282,10 +351,52 @@ class LlmOidcCallerContractTest {
                         assertThat(gateway.post(CHAT, denied, PROMPT).statusCode())
                                 .isEqualTo(401);
                     }
+                    // These values would become valid timestamps if converted to long before range checks.
+                    var wrap = BigInteger.ONE.shiftLeft(64);
+                    for (var invalidTimes : List.of(
+                            signedClaims.deepCopy().put("nbf", now + 3600),
+                            signedClaims.deepCopy().put("iat", now + 3600),
+                            signedClaims.deepCopy().put("nbf", wrap.add(BigInteger.valueOf(now - 60))),
+                            signedClaims.deepCopy().put("iat", wrap.add(BigInteger.valueOf(now - 60))),
+                            signedClaims.deepCopy().put("exp", wrap.add(BigInteger.valueOf(now + 3600))))) {
+                        String denied =
+                                token(oldKey, "old-key", issuer, AUDIENCE, "MappedAnalyst", now + 3600, invalidTimes);
+                        assertThat(gateway.post(CHAT, denied, PROMPT).statusCode())
+                                .as("matching claims with invalid token times %s", invalidTimes)
+                                .isEqualTo(401);
+                    }
+                    for (var deniedClaims : List.<ObjectNode>of(
+                            signedClaims.deepCopy().put("target", "missing"),
+                            signedClaims.deepCopy().put("target", "expired"),
+                            wrongRole,
+                            JSON.createObjectNode().put("department", "unmatched"),
+                            JSON.createObjectNode().put("department", 42),
+                            JSON.createObjectNode().put("department", "REPORTS"),
+                            JSON.createObjectNode()
+                                    .set("department", JSON.createArrayNode().add("reports")))) {
+                        String denied =
+                                token(oldKey, "old-key", issuer, AUDIENCE, "MappedAnalyst", now + 3600, deniedClaims);
+                        assertThat(gateway.post(CHAT, denied, PROMPT).statusCode())
+                                .as(
+                                        "claims %s must neither fall through an unusable selected target nor match the wrong type",
+                                        deniedClaims)
+                                .isEqualTo(401);
+                    }
                     assertThat(upstream).hasValue(0);
                     assertThat(refreshed).hasValue(1);
 
-                    assertThat(gateway.post(CHAT, mapped, PROMPT).statusCode()).isEqualTo(200);
+                    var mappedRequest = gateway.post(CHAT, mapped, PROMPT);
+                    assertThat(mappedRequest.statusCode()).isEqualTo(200);
+                    String mappedRequestId = mappedRequest
+                            .headers()
+                            .firstValue("x-clever-request-id")
+                            .orElseThrow();
+                    String mappedIdentity = explanationIdentity(db, mappedRequestId, team, caller.jti());
+                    assertThat(mappedIdentity).matches("[0-9a-f]{64}");
+                    var mappedAttempts = usage.diagnostics(team, mappedRequestId);
+                    assertThat(mappedAttempts).hasSize(1);
+                    assertThat(JSON.writeValueAsString(mappedAttempts))
+                            .doesNotContain(mapped, "MappedAnalyst", issuer, "a-analysts", "ignored@example.test");
                     assertThat(receivedAuthorization.get()).containsExactly("Bearer configured-provider-test-secret");
                     // The second request spends the same quota even when the original Clever API key is used.
                     assertThat(gateway.post(CHAT, apiKey, PROMPT).statusCode()).isEqualTo(200);
@@ -312,6 +423,12 @@ class LlmOidcCallerContractTest {
                     String alternate = token(newKey, "new-key", issuer, AUDIENCE, "SecondSubject", now + 3600);
                     var ownerRequest = gateway.post(CHAT, rotated, PROMPT);
                     assertThat(ownerRequest.statusCode()).isEqualTo(200);
+                    String ownerRequestId = ownerRequest
+                            .headers()
+                            .firstValue("x-clever-request-id")
+                            .orElseThrow();
+                    String ownerIdentity = explanationIdentity(db, ownerRequestId, team, caller.jti());
+                    assertThat(ownerIdentity).matches("[0-9a-f]{64}").isNotEqualTo(mappedIdentity);
                     String explanationPath = "/v1/request-explanations?request_id="
                             + ownerRequest
                                     .headers()
@@ -342,15 +459,66 @@ class LlmOidcCallerContractTest {
                     assertThat(gateway.post(CHAT, apiKey, PROMPT).headers().firstValue("x-clever-cache"))
                             .isEmpty();
                     assertThat(upstream).hasValue(5);
+                    assertThat(usage.explanation(outside, ownerRequestId, ownerIdentity, null))
+                            .isNull();
+                    assertThat(usage.explanation(team, ownerRequestId, mappedIdentity, null))
+                            .isNull();
+                    assertThat(usage.explanation(team, ownerRequestId, ownerIdentity, null))
+                            .isNotNull();
+                    assertThat(JSON.writeValueAsString(usage.explanation(team, ownerRequestId, ownerIdentity, null)))
+                            .doesNotContain(rotated, SUBJECT, issuer, "ignored@example.test");
                     registry.replaceChatPolicy(team, model.id(), new LlmRegistry.ChatPolicy(1, null, 0));
                     beforeRetry.set(() -> registry.update(caller, 0, Set.of(), null));
                     // The backup was selected before the first attempt and must recheck the removed grant.
                     assertThat(gateway.post(CHAT, rotated, PROMPT).statusCode()).isEqualTo(403);
                     assertThat(upstream).hasValue(6);
                     assertThat(backupRequests).hasValue(0);
+                    // Both trusted issuers share the JWKS. Each must still enforce its own audience.
+                    for (String crossed : List.of(
+                            token(
+                                    newKey,
+                                    "new-key",
+                                    partnerIssuer,
+                                    AUDIENCE,
+                                    "MappedAnalyst",
+                                    now + 3600,
+                                    signedClaims),
+                            token(
+                                    newKey,
+                                    "new-key",
+                                    issuer,
+                                    partnerAudience,
+                                    "MappedAnalyst",
+                                    now + 3600,
+                                    signedClaims))) {
+                        assertThat(gateway.get("/v1/models", crossed).statusCode())
+                                .isEqualTo(401);
+                    }
+                    String partnerBearer = token(
+                            newKey,
+                            "new-key",
+                            partnerIssuer,
+                            partnerAudience,
+                            "MappedAnalyst",
+                            now + 3600,
+                            signedClaims);
+                    var partnerModels = gateway.get("/v1/models", partnerBearer);
+                    assertThat(partnerModels.statusCode()).isEqualTo(200);
+                    assertThat(JSON.readTree(partnerModels.body()).path("data").size())
+                            .isEqualTo(1);
+                    assertThat(JSON.readTree(partnerModels.body())
+                                    .path("data")
+                                    .get(0)
+                                    .path("id")
+                                    .asText())
+                            .isEqualTo("hidden");
+                    assertThat(gateway.post(CHAT, partnerBearer, PROMPT).statusCode())
+                            .isEqualTo(403);
+                    assertThat(upstream).hasValue(6);
                     assertThat(gateway.post(CHAT, rotated, PROMPT).statusCode()).isEqualTo(403);
                     registry.update(caller, 1, Set.of(model.id()), true);
                     assertThat(gateway.post(CHAT, rotated, PROMPT).statusCode()).isEqualTo(401);
+                    assertThatThrownBy(snapshotCaller::current).isInstanceOf(AuthenticationException.class);
                     String rotatedMapped =
                             token(newKey, "new-key", issuer, AUDIENCE, "MappedAnalyst", now + 3600, signedClaims);
                     assertThat(gateway.post(CHAT, rotatedMapped, PROMPT).statusCode())
@@ -359,6 +527,9 @@ class LlmOidcCallerContractTest {
                     assertThat(tokens.revoke(caller.jti(), owner.id(), false, now + 1))
                             .isTrue();
                     assertThat(gateway.post(CHAT, rotated, PROMPT).statusCode()).isEqualTo(401);
+                    assertThat(gateway.post(CHAT, rotatedMapped, PROMPT).statusCode())
+                            .isEqualTo(401);
+                    assertThatThrownBy(snapshotCaller::current).isInstanceOf(AuthenticationException.class);
                     assertThat(upstream).hasValue(6);
                     assertThat(backupRequests).hasValue(0);
                 }
@@ -367,7 +538,7 @@ class LlmOidcCallerContractTest {
                 try (var gateway = new NettyHttp1TestServer(disabledRouter)) {
                     String bearer = token(newKey, "new-key", issuer, AUDIENCE, SUBJECT, now + 3600);
                     assertThat(gateway.get("/v1/models", bearer).statusCode()).isEqualTo(401);
-                    assertThat(refreshed).hasValue(2);
+                    assertThat(refreshed).hasValue(3);
                 }
             }
         } finally {
@@ -428,6 +599,122 @@ class LlmOidcCallerContractTest {
         }
     }
 
+    @Test
+    void inferenceCannotReuseTheSignInIssuerAndAudiencePair() throws ReflectiveOperationException {
+        String issuer = "https://id.example.test";
+        String signInAudience = "browser-sign-in";
+        var config = withSignIn(issuer, signInAudience);
+        var profiles = JSON.createArrayNode();
+        var profile = profiles.addObject().put("issuer", issuer).put("audience", signInAudience);
+        mapping(
+                profile.putArray("claim_mappings").addObject(),
+                "reports",
+                0,
+                "caller",
+                "team",
+                "department",
+                "exact",
+                "finance");
+        try (var runtime = new ApacheHttpRuntime()) {
+            assertThatThrownBy(() -> LlmOidcCallers.parse(profiles.toString(), config, runtime))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("separate from the sign-in audience");
+            profile.put("audience", AUDIENCE);
+            var partner = profile.deepCopy().put("issuer", "https://partner.example.test");
+            profiles.add(partner);
+            assertThat(LlmOidcCallers.parse(profiles.toString(), config, runtime))
+                    .isNotNull();
+            partner.put("audience", signInAudience);
+            assertThat(LlmOidcCallers.parse(profiles.toString(), config, runtime))
+                    .isNotNull();
+        }
+    }
+
+    private static CleverConfig withSignIn(String issuer, String audience) throws ReflectiveOperationException {
+        var defaults = CleverConfig.fromSystem();
+        var components = CleverConfig.class.getRecordComponents();
+        Class<?>[] types = new Class<?>[components.length];
+        Object[] values = new Object[components.length];
+        for (int i = 0; i < components.length; i++) {
+            types[i] = components[i].getType();
+            values[i] = switch (components[i].getName()) {
+                case "oidcIssuer" -> Optional.of(issuer);
+                case "oidcAudience" -> Optional.of(audience);
+                default -> components[i].getAccessor().invoke(defaults);
+            };
+        }
+        return CleverConfig.class.getDeclaredConstructor(types).newInstance(values);
+    }
+
+    @Test
+    void rejectsRepeatedIssuersAndProfilesWithoutCallerTargets() {
+        var config = CleverConfig.fromSystem();
+        try (var runtime = new ApacheHttpRuntime()) {
+            var profiles = JSON.createArrayNode();
+            var first = profiles.addObject()
+                    .put("issuer", "https://issuer.example.test")
+                    .put("audience", AUDIENCE);
+            assertThatThrownBy(() -> LlmOidcCallers.parse(profiles.toString(), config, runtime))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("requires bindings or claim_mappings");
+
+            first.putArray("bindings").add(binding(SUBJECT, "caller", "team"));
+            var partner = first.deepCopy().put("audience", "partner-inference");
+            profiles.add(partner);
+            assertThatThrownBy(() -> LlmOidcCallers.parse(profiles.toString(), config, runtime))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("duplicate issuer");
+            partner.put("issuer", "https://partner.example.test");
+            assertThat(LlmOidcCallers.parse(profiles.toString(), config, runtime))
+                    .isNotNull();
+        }
+    }
+
+    @Test
+    void rejectsOutOfRangePrioritiesAndOversizedClaimRulesWithoutTruncation() {
+        var config = CleverConfig.fromSystem();
+        try (var runtime = new ApacheHttpRuntime()) {
+            var profiles = JSON.createArrayNode();
+            var rules = profiles.addObject()
+                    .put("issuer", "https://issuer.example.test")
+                    .put("audience", AUDIENCE)
+                    .putArray("claim_mappings");
+            var rule = mapping(rules.addObject(), "reports", 0, "caller", "team");
+            var conditions = rule.putArray("match");
+            assertThatThrownBy(() -> LlmOidcCallers.parse(profiles.toString(), config, runtime))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("match must be a nonempty array");
+
+            var values = conditions
+                    .addObject()
+                    .put("claim", "realm_access.roles")
+                    .put("op", "contains")
+                    .putArray("values");
+            for (int i = 0; i < 64; i++) values.add("role-" + i);
+            for (int i = 1; i < 16; i++) condition(conditions.addObject(), "claim-" + i, "exact", "required");
+            rule.remove("priority");
+            assertThat(LlmOidcCallers.parse(profiles.toString(), config, runtime))
+                    .isNotNull();
+            rule.put("priority", -1);
+            assertThatThrownBy(() -> LlmOidcCallers.parse(profiles.toString(), config, runtime))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("unsigned 32-bit integer");
+            rule.put("priority", 0xffff_ffffL);
+            assertThat(LlmOidcCallers.parse(profiles.toString(), config, runtime))
+                    .isNotNull();
+
+            values.add("overflow");
+            assertThatThrownBy(() -> LlmOidcCallers.parse(profiles.toString(), config, runtime))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("up to 64 strings");
+            values.remove(64);
+            condition(conditions.addObject(), "extra", "exact", "required");
+            assertThatThrownBy(() -> LlmOidcCallers.parse(profiles.toString(), config, runtime))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("up to 16 conditions");
+        }
+    }
+
     private static ObjectNode mapping(
             ObjectNode mapping,
             String name,
@@ -440,6 +727,26 @@ class LlmOidcCallerContractTest {
         mapping(mapping, name, priority, caller, team);
         condition(mapping.putArray("match").addObject(), claim, op, expected);
         return mapping;
+    }
+
+    private static String explanationIdentity(HikariDataSource db, String requestId, String team, String caller)
+            throws SQLException {
+        try (var connection = db.getConnection();
+                var statement = connection.prepareStatement(
+                        "SELECT team_id,caller_id,identity_key,local_token,decisions_json FROM clever_llm_route_explanation WHERE request_id=?")) {
+            statement.setString(1, requestId);
+            try (var row = statement.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                assertThat(row.getString("team_id")).isEqualTo(team);
+                assertThat(row.getString("caller_id")).isEqualTo(caller);
+                assertThat(row.getBoolean("local_token")).isFalse();
+                assertThat(row.getString("decisions_json"))
+                        .doesNotContain("MappedAnalyst", SUBJECT, "a-analysts", "ignored@example.test", "eyJ");
+                String identity = row.getString("identity_key");
+                assertThat(row.next()).isFalse();
+                return identity;
+            }
+        }
     }
 
     private static ObjectNode mapping(ObjectNode mapping, String name, int priority, String caller, String team) {
