@@ -1,6 +1,7 @@
 package icu.funkye.clever.llm;
 
 import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot;
+import icu.funkye.clever.snapshot.BoundedSnapshot;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
@@ -11,6 +12,102 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class LlmLocalQuotaAdmissionTest {
+    @Test
+    void rotatingBucketsDoesNotReviveOldVersionsOrLetLateCancellationTouchTheNewWindow() {
+        var quota = new LlmLocalQuotaAdmission();
+        var model = new LlmRegistry.Model("model", "team", "chat", "provider", "upstream", true, 0);
+        var initial = grouped(1, "\"caller\"", 3);
+        var revised = grouped(2, "\"caller\"", 1);
+        var first = new LlmUsageStore.Key("first", 1);
+        quota.begin(revised, first, "alice", model, 59_999, 60_000, true);
+        var next = new LlmUsageStore.Key("next", 1);
+        assertThatThrownBy(() -> quota.begin(initial, next, "alice", model, 60_000, 60_000, true))
+                .isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+        quota.begin(revised, next, "alice", model, 60_001, 60_000, true);
+        quota.cancel(first);
+        assertThatThrownBy(() -> quota.begin(revised, first, "alice", model, 60_002, 60_000, true))
+                .isInstanceOf(LlmQuotaStore.Exceeded.class);
+    }
+
+    @Test
+    void changingGroupingAndBackDiscardsAllEarlierBucketsAndDetachesInflightReservations() {
+        var quota = new LlmLocalQuotaAdmission();
+        var model = new LlmRegistry.Model("model", "team", "chat", "provider", "upstream", true, 0);
+        var initial = grouped(1, "[\"caller\",\"model\"]", 1);
+        var otherGroup = grouped(2, "\"provider\"", 1);
+        var restored = grouped(3, "[\"model\",\"caller\"]", 1);
+        var old = new LlmUsageStore.Key("before", 1);
+        var another = new LlmUsageStore.Key("before", 2);
+        quota.begin(initial, old, "alice", model, 1000, 60_000, true);
+        quota.begin(initial, another, "bob", model, 1001, 60_000, true);
+        var intermediate = new LlmUsageStore.Key("middle", 1);
+        quota.begin(otherGroup, intermediate, "alice", model, 1002, 60_000, true);
+        var current = new LlmUsageStore.Key("after", 1);
+        assertThat(quota.begin(restored, current, "alice", model, 1003, 60_000, true)
+                        .rates()
+                        .getFirst()
+                        .version())
+                .isEqualTo(3);
+        quota.begin(restored, new LlmUsageStore.Key("after", 2), "bob", model, 1004, 60_000, true);
+        quota.cancel(old);
+        quota.cancel(intermediate);
+        quota.finish(another, null);
+        for (String caller : List.of("alice", "bob")) {
+            assertThatThrownBy(() ->
+                            quota.begin(restored, new LlmUsageStore.Key("retry", 1), caller, model, 1005, 60_000, true))
+                    .isInstanceOf(LlmQuotaStore.Exceeded.class);
+        }
+    }
+
+    @Test
+    void observedGroupingChangeWithoutAnApplicableBucketStillFencesStaleSnapshots() {
+        var quota = new LlmLocalQuotaAdmission();
+        var model = new LlmRegistry.Model("model", "team", "chat", "provider", "upstream", true, 0);
+        var initial = grouped(1, "\"provider\"", 1);
+        var missingMember = grouped(2, "\"member\"", 1);
+        var restored = grouped(3, "\"provider\"", 1);
+        quota.begin(initial, new LlmUsageStore.Key("first", 1), "alice", model, 1000, 60_000, true);
+        assertThat(quota.begin(missingMember, new LlmUsageStore.Key("second", 1), "alice", model, 1001, 60_000, true)
+                        .rates())
+                .isEmpty();
+        quota.begin(restored, new LlmUsageStore.Key("third", 1), "alice", model, 1002, 60_000, true);
+        var retry = new LlmUsageStore.Key("third", 2);
+        assertThatThrownBy(() -> quota.begin(missingMember, retry, "alice", model, 1003, 60_000, true))
+                .isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+        assertThatThrownBy(() -> quota.begin(restored, retry, "alice", model, 1004, 60_000, true))
+                .isInstanceOf(LlmQuotaStore.Exceeded.class);
+    }
+
+    @Test
+    void loweringCapAndReorderingDimensionsPreserveUsageAndBlockOlderPermissiveVersions() {
+        var quota = new LlmLocalQuotaAdmission();
+        var model = new LlmRegistry.Model("model", "team", "chat", "provider", "upstream", true, 0);
+        var initial = grouped(1, "[\"caller\",\"model\"]", 3);
+        var revised = grouped(2, "[\"model\",\"api_key\"]", 1);
+        var key = new LlmUsageStore.Key("first", 1);
+        quota.begin(initial, key, "alice", model, 1000, 60_000, true);
+        quota.finish(key, null);
+        var next = new LlmUsageStore.Key("first", 2);
+        assertThatThrownBy(() -> quota.begin(revised, next, "alice", model, 1001, 60_000, true))
+                .isInstanceOf(LlmQuotaStore.Exceeded.class);
+        assertThatThrownBy(() -> quota.begin(initial, next, "alice", model, 1002, 60_000, true))
+                .isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+        assertThatThrownBy(() -> quota.begin(revised, next, "alice", model, 1003, 60_000, true))
+                .isInstanceOf(LlmQuotaStore.Exceeded.class);
+    }
+
+    private static JdbcLlmQuotaSnapshot grouped(long version, String grouping, int limit) {
+        var policy = new LlmQuotaPolicy(
+                "rule",
+                version,
+                LlmQuotaPolicy.fromJson(
+                        """
+                {"name":"rule","group_by":%s,"window":"minute","max_requests":%d}
+                """
+                                .formatted(grouping, limit)));
+        return new JdbcLlmQuotaSnapshot(Map.of(), Map.of("team", List.of(policy)), Map.of());
+    }
+
     @Test
     void changingTheGroupingOrDurationResetsCollidingLegacyKeysWithoutLosingTheCallerScope() {
         var quota = new LlmLocalQuotaAdmission();

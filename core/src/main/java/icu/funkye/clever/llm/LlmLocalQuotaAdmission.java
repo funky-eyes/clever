@@ -1,11 +1,13 @@
 package icu.funkye.clever.llm;
 
 import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot;
+import icu.funkye.clever.snapshot.BoundedSnapshot;
 
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 
@@ -15,7 +17,9 @@ final class LlmLocalQuotaAdmission {
     private static final int MAX_ACTIVE = 8192;
     private static final int MAX_COUNTERS = 65_536;
     private final Map<JdbcLlmQuotaSnapshot.Key, State> states = new HashMap<>();
-    private final Map<JdbcLlmQuotaSnapshot.CounterKey, RateState> rates = new HashMap<>();
+    private final Map<String, PolicyRates> rates = new HashMap<>();
+    private int rateCounters;
+    private long lastSweep;
     private final Map<LlmUsageStore.Key, Active> active = new HashMap<>();
 
     private static final class State {
@@ -44,26 +48,71 @@ final class LlmLocalQuotaAdmission {
     }
 
     private record Active(
-            List<JdbcLlmQuotaSnapshot.Key> keys,
-            List<RateReservation> rates,
-            long started,
-            long expires,
-            boolean metered) {}
+            List<JdbcLlmQuotaSnapshot.Key> keys, List<RateState> rates, long started, long expires, boolean metered) {}
 
-    private record RateReservation(RateState state, long slot) {}
-
-    private static final class RateState {
+    /** All buckets of one policy share a window. Replacing this object detaches in-flight reservations. */
+    private static final class PolicyRates {
         final LlmQuotaPolicy.Group group;
         final LlmQuotaPolicy.Window window;
-        long slot;
+        final long slot;
+        Map<String, RateState> buckets = new HashMap<>();
+        long version;
+
+        PolicyRates(LlmQuotaPolicy policy, long slot) {
+            group = policy.definition().group();
+            window = policy.definition().window();
+            version = policy.version();
+            this.slot = slot;
+        }
+    }
+
+    private static final class RateState {
         long used;
 
-        RateState(LlmQuotaPolicy.Definition definition, JdbcLlmQuotaSnapshot.Counter baseline, long now) {
-            group = definition.group();
-            window = definition.window();
-            slot = window.slot(now);
+        RateState(JdbcLlmQuotaSnapshot.Counter baseline, long slot) {
             used = baseline != null && baseline.slot() == slot ? baseline.used() : 0;
         }
+    }
+
+    private PolicyRates observe(JdbcLlmQuotaSnapshot snapshot, LlmQuotaPolicy policy, long now) {
+        var current = rates.get(policy.id());
+        var rule = policy.definition();
+        long slot = rule.window().slot(now);
+        if (current != null) {
+            if (current.version > policy.version()) throw new BoundedSnapshot.SnapshotUnavailableException();
+            // Match JdbcLlmQuotaPolicies.replace: cap, selector and schedule edits preserve every bucket.
+            if (current.window == rule.window() && current.group.equals(rule.group())) {
+                if (current.slot > slot) throw new BoundedSnapshot.SnapshotUnavailableException();
+                if (current.slot == slot) {
+                    current.version = policy.version();
+                    return current;
+                }
+            }
+            rateCounters -= current.buckets.size();
+        } else if (rates.size() >= MAX_COUNTERS) {
+            sweepExpired(snapshot, now);
+            if (rates.size() >= MAX_COUNTERS) throw new IllegalStateException("Local LLM rate policies are full");
+        }
+        var replacement = new PolicyRates(policy, slot);
+        rates.put(policy.id(), replacement);
+        return replacement;
+    }
+
+    private void sweepExpired(JdbcLlmQuotaSnapshot snapshot, long now) {
+        // The shortest window is a second. Even at capacity, scan policies at most once per second.
+        if (now / 1000 <= lastSweep / 1000) return;
+        lastSweep = now;
+        var expired = new HashSet<String>();
+        rates.forEach((id, policy) -> {
+            if (policy.slot >= policy.window.slot(now)) return;
+            rateCounters -= policy.buckets.size();
+            if (!policy.buckets.isEmpty()) policy.buckets = new HashMap<>();
+            expired.add(id);
+        });
+        // Keep the version fence for active policies across window boundaries.
+        if (expired.isEmpty()) return;
+        snapshot.policies().values().forEach(team -> team.forEach(policy -> expired.remove(policy.id())));
+        expired.forEach(rates::remove);
     }
 
     /** Freeze the exact scopes and buckets we reserved for asynchronous settlement. */
@@ -114,31 +163,28 @@ final class LlmLocalQuotaAdmission {
         }
         var deferred = new ArrayList<JdbcLlmQuotaSnapshot.DeferredRate>();
         long callerPolicyWait = -1, targetPolicyWait = -1;
+        if (now / MINUTE > lastSweep / MINUTE) sweepExpired(snapshot, now);
         for (var policy : snapshot.policies().getOrDefault(model.teamId(), List.of())) {
             var rule = policy.definition();
+            var counters = observe(snapshot, policy, now);
             var bucket = rule.bucket(credential, model, Instant.ofEpochMilli(now));
             if (bucket == null) continue;
-            var key = new JdbcLlmQuotaSnapshot.CounterKey(policy.id(), bucket);
-            var state = rates.get(key);
-            if (state == null || !state.group.equals(rule.group()) || state.window != rule.window()) {
-                if (state == null && rates.size() >= MAX_COUNTERS) {
-                    rates.entrySet()
-                            .removeIf(entry -> entry.getValue().slot
-                                    != entry.getValue().window.slot(now));
-                    if (rates.size() >= MAX_COUNTERS)
+            var state = counters.buckets.get(bucket);
+            if (state == null) {
+                if (rateCounters >= MAX_COUNTERS) {
+                    sweepExpired(snapshot, now);
+                    if (rateCounters >= MAX_COUNTERS)
                         throw new IllegalStateException("Local LLM rate counters are full");
                 }
-                state = new RateState(rule, snapshot.counters().get(key), now);
-                rates.put(key, state);
-            }
-            if (state.slot != rule.window().slot(now)) {
-                state.slot = rule.window().slot(now);
-                state.used = 0;
+                var key = new JdbcLlmQuotaSnapshot.CounterKey(policy.id(), bucket);
+                state = new RateState(snapshot.counters().get(key), counters.slot);
+                counters.buckets.put(bucket, state);
+                rateCounters++;
             }
             if (state.used < rule.maxRequests()) {
                 selectedRates.add(state);
                 deferred.add(new JdbcLlmQuotaSnapshot.DeferredRate(
-                        policy.id(), policy.version(), bucket, rule.window(), state.slot));
+                        policy.id(), policy.version(), bucket, rule.window(), counters.slot));
             } else if (rule.targetOnly())
                 targetPolicyWait = Math.max(targetPolicyWait, rule.window().retryAfter(now));
             else callerPolicyWait = Math.max(callerPolicyWait, rule.window().retryAfter(now));
@@ -167,9 +213,7 @@ final class LlmLocalQuotaAdmission {
                 request,
                 new Active(
                         List.copyOf(selected),
-                        selectedRates.stream()
-                                .map(state -> new RateReservation(state, state.slot))
-                                .toList(),
+                        List.copyOf(selectedRates),
                         now,
                         Math.addExact(now, leaseMillis),
                         metered));
@@ -215,7 +259,7 @@ final class LlmLocalQuotaAdmission {
             if (attempt.metered() && state.day == attempt.started() / DAY)
                 state.dayTokens = state.dayTokens.subtract(BigDecimal.ONE);
         }
-        for (var rate : attempt.rates()) if (rate.state().slot == rate.slot()) rate.state().used--;
+        for (var rate : attempt.rates()) rate.used--;
     }
 
     private LlmQuotaStore.Refusal refusal(
