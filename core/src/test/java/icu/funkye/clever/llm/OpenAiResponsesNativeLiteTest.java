@@ -66,9 +66,9 @@ class OpenAiResponsesNativeLiteTest {
         var search = request(REQUEST.replace(
                 "\"model\":\"lite\",",
                 "\"model\":\"lite\",\"tools\":[{\"type\":\"tool_search\",\"execution\":\"client\"}],"));
-        assertThat(OpenAiApi.nativeLiteTarget("openai", OFFICIAL, search)).isFalse();
+        assertThat(OpenAiApi.nativeLiteTarget("openai", OFFICIAL, search)).isTrue();
         assertThat(OpenAiApi.responsesBridge(RESPONSES_AUTO, "openai", OFFICIAL, LlmResponsesSurface.AUTO, search))
-                .isTrue();
+                .isFalse();
         assertThat(OpenAiApi.responsesBridge(
                         RESPONSES_AUTO,
                         "openai",

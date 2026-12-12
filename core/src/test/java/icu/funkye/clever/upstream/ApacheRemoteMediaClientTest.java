@@ -32,6 +32,7 @@ import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.server.NettyHttp1TestServer;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
@@ -514,6 +515,28 @@ class ApacheRemoteMediaClientTest {
                 assertThat(gateway.post(endpoint, jwt.issueApiToken(other), nativeInput)
                                 .statusCode())
                         .isEqualTo(403);
+                // These exact hosts and paths succeed below without the signed query.
+                String query = "?X-Amz-Signature=private-fixture-signature";
+                String signedImage = mediaUrl + query;
+                String signedPdf = fixture.url("localhost", "/document.pdf") + query;
+                for (String body : List.of(
+                        imageRequest(nativeModel.name(), signedImage),
+                        imageRequest(bridgeModel.name(), signedImage),
+                        fileRequest(nativePdf.name(), signedPdf),
+                        fileRequest(chatPdf.name(), signedPdf))) {
+                    var request = (ObjectNode) JSON.readTree(body);
+                    for (boolean stream : List.of(false, true)) {
+                        var rejected = gateway.post(
+                                endpoint, bearer, request.put("stream", stream).toString());
+                        assertThat(rejected.statusCode()).isEqualTo(400);
+                        assertThat(JSON.readTree(rejected.body())
+                                        .at("/error/code")
+                                        .textValue())
+                                .isEqualTo("invalid_request");
+                        assertThat(rejected.body()).doesNotContain(signedImage, signedPdf, "private-fixture-signature");
+                    }
+                }
+                assertThat(fixture.lookups).hasValue(0);
                 assertThat(fixture.calls).hasValue(0);
                 assertThat(calls).hasValue(0);
                 var quota = new JdbcLlmQuotaStore(db);
