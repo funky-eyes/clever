@@ -29,6 +29,7 @@ import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -405,11 +406,77 @@ class LlmChatExtensionsHttpTest {
                         new LlmRegistry.ChatPolicy(1, null, 60, null, null, settings, null, null, null));
                 assertThat(answer(b.post(CHAT, caller, initial))).isEqualTo("answer-6");
                 registry.updateProvider(vectorWire, true, "rotated-embedding-key");
-                assertThat(answer(a.post(CHAT, caller, prompt("rotated embedding vector"))))
-                        .isEqualTo("answer-7");
+                String rotated = prompt("rotated embedding vector");
+                assertThat(answer(a.post(CHAT, caller, rotated))).isEqualTo("answer-7");
 
                 firstCacheDb.unavailable = true;
-                assertThat(answer(a.post(CHAT, caller, initial))).isEqualTo("answer-8");
+                var uncached = a.post(CHAT, caller, initial);
+                assertThat(answer(uncached)).isEqualTo("answer-8");
+                assertThat(uncached.headers().firstValue("x-clever-cache")).isEmpty();
+                var peerHit = b.post(CHAT, caller, rotated);
+                assertThat(peerHit.headers().firstValue("x-clever-cache")).contains("hit");
+                assertThat(answer(peerHit)).isEqualTo("answer-7");
+                firstCacheDb.unavailable = false;
+                var recovered = a.post(CHAT, caller, rotated);
+                assertThat(recovered.headers().firstValue("x-clever-cache")).contains("hit");
+                assertThat(answer(recovered)).isEqualTo("answer-7");
+                assertThat(provider.chatCalls).hasValue(8);
+
+                var claims = JWT.verify(caller);
+                var key = LlmExactChatCache.key(
+                        JSON.readValue(rotated, ObjectNode.class),
+                        "local:" + claims.jti(),
+                        registry.candidates(claims.jti(), team, "chat"),
+                        registry.chatPolicy(team, chat.id()).version());
+                // Expire only this fixture's row. Both lookup paths must reject it even before cleanup.
+                expireSharedReply(db, key);
+                var readOnly = Map.of("Cache-Control", List.of("no-store"));
+                String similarText = prompt("similar after rotation");
+                assertThat(answer(b.post(CHAT, caller, rotated, readOnly))).isEqualTo("answer-9");
+                assertThat(answer(a.post(CHAT, caller, similarText, readOnly))).isEqualTo("answer-10");
+                purgeExpiredReply(db, secondCache, key);
+                assertThat(answer(a.post(CHAT, caller, rotated))).isEqualTo("answer-11");
+                var refreshed = b.post(CHAT, caller, similarText, readOnly);
+                assertThat(refreshed.headers().firstValue("x-clever-cache")).contains("semantic-hit");
+                assertThat(answer(refreshed)).isEqualTo("answer-11");
+
+                // A warm reply cannot bypass revocation on either gateway.
+                int embeddings = provider.embeddingCalls.get();
+                int cacheReads = firstCacheDb.requests.get() + secondCacheDb.requests.get();
+                assertThat(new JdbcApiTokenStore(db)
+                                .revoke(
+                                        claims.jti(),
+                                        owner.id(),
+                                        false,
+                                        Instant.now().getEpochSecond()))
+                        .isTrue();
+                assertThat(a.post(CHAT, caller, rotated).statusCode()).isEqualTo(401);
+                assertThat(b.post(CHAT, caller, similarText).statusCode()).isEqualTo(401);
+                assertThat(provider.chatCalls).hasValue(11);
+                assertThat(provider.embeddingCalls).hasValue(embeddings);
+                assertThat(firstCacheDb.requests.get() + secondCacheDb.requests.get())
+                        .isEqualTo(cacheReads);
+            }
+        }
+    }
+
+    private static void expireSharedReply(HikariDataSource db, LlmExactChatCache.Key key) throws SQLException {
+        try (var c = db.getConnection();
+                var expire = c.prepareStatement(
+                        "UPDATE clever_llm_chat_cache SET expires_at=0 WHERE digest=? AND embedding IS NOT NULL")) {
+            expire.setString(1, key.digest());
+            assertThat(expire.executeUpdate()).isOne();
+        }
+    }
+
+    private static void purgeExpiredReply(HikariDataSource db, LlmJdbcChatCache cache, LlmExactChatCache.Key key)
+            throws SQLException {
+        cache.purgeExpired();
+        try (var c = db.getConnection();
+                var find = c.prepareStatement("SELECT 1 FROM clever_llm_chat_cache WHERE digest=?")) {
+            find.setString(1, key.digest());
+            try (var rows = find.executeQuery()) {
+                assertThat(rows.next()).isFalse();
             }
         }
     }
