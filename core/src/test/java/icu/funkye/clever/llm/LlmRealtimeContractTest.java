@@ -26,6 +26,7 @@ import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -333,6 +334,179 @@ class LlmRealtimeContractTest {
                     .isEqualTo(403);
             assertThat(fixture.supplier.opened).isEmpty();
         }
+    }
+
+    @Test
+    void modelConcurrencyBlocksOnlyTheExtraRealtimeUpgradeUntilSettlement() throws Exception {
+        try (var fixture = new Fixture(MINUTE, MINUTE, 2)) {
+            fixture.quotas.replace(
+                    fixture.team,
+                    LlmQuotaStore.Scope.MODEL,
+                    fixture.model.id(),
+                    0,
+                    new LlmQuotaStore.Limits(null, 1L, null, null));
+            var first = new Peer();
+            var active = fixture.connect(first);
+            take(fixture.supplier.opened);
+            active.connected();
+            take(first.inbound);
+
+            var refusal = fixture.realtime
+                    .open(request(fixture.bearer, "model=alias"), new Peer())
+                    .rejection();
+            assertThat(refusal.status()).isEqualTo(429);
+            assertThat(refusal.headers())
+                    .containsEntry("x-ratelimit-scope", "concurrency")
+                    .containsEntry("x-ratelimit-limit", "1")
+                    .containsEntry("x-ratelimit-remaining", "0")
+                    .containsEntry("cache-control", "no-store");
+            assertThat(new String(refusal.body(), StandardCharsets.UTF_8))
+                    .contains("quota_exceeded")
+                    .doesNotContain(fixture.bearer, LlmRealtimeSocketTest.SECRET, fixture.model.id());
+            assertThat(fixture.supplier.opened).isEmpty();
+            assertThat(fixture.aggregate().pending()).isOne();
+            active.close(1000, "");
+            take(fixture.supplier.disconnected);
+            assertThat(fixture.settled().requests()).isOne();
+
+            var next = new Peer();
+            var resumed = fixture.connect(next);
+            take(fixture.supplier.opened);
+            resumed.connected();
+            take(next.inbound);
+            resumed.close(1000, "");
+            take(fixture.supplier.disconnected);
+            assertThat(fixture.settled().requests()).isEqualTo(2);
+        }
+    }
+
+    @Test
+    void funAsrTargetConcurrencyRejectsTheNewTaskAndPreservesTheActiveOne() throws Exception {
+        try (var fixture = new Fixture(MINUTE, MINUTE, null, LlmRealtimeSocketTest.SECRET, null, 2, true)) {
+            fixture.quotas.replace(
+                    fixture.team,
+                    LlmQuotaStore.Scope.TARGET,
+                    fixture.model.providerId(),
+                    0,
+                    new LlmQuotaStore.Limits(null, 1L, null, null));
+            var first = new Peer();
+            var active =
+                    fixture.realtime.open(funAsrRequest(fixture.bearer), first).session();
+            active.connected();
+            String id = UUID.randomUUID().toString();
+            runFunAsr(fixture, active, first, id);
+
+            assertFunAsrAdmissionRejected(fixture);
+            assertThat(fixture.aggregate().pending()).isOne();
+            active.text(finishFunAsr(id)).toCompletableFuture().get(3, TimeUnit.SECONDS);
+            assertThat(take(fixture.supplier.inbound)).isEqualTo(finishFunAsr(id));
+            relayFunAsr(fixture, first, id, "task-finished", "2.5");
+            take(fixture.supplier.disconnected);
+            var settled = fixture.settled();
+            assertThat(settled.requests()).isOne();
+            assertThat(settled.succeeded()).isOne();
+            assertThat(settled.audioDurationMillis()).isEqualByComparingTo("2500");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rejectsAnUnaffordableHoldBeforeTheProviderHandshake(boolean funAsr) throws Exception {
+        try (var fixture = new Fixture(MINUTE, MINUTE, null, LlmRealtimeSocketTest.SECRET, null, 1, funAsr)) {
+            var spend = fixture.usage.spend();
+            var currency = LlmSpendStore.Currency.USD;
+            spend.replacePricing(
+                    fixture.model.providerId(),
+                    fixture.model.providerModel(),
+                    0,
+                    new LlmSpendStore.Price(
+                            currency,
+                            funAsr ? BigDecimal.ZERO : BigDecimal.ONE,
+                            null,
+                            BigDecimal.ZERO,
+                            BigDecimal.ONE,
+                            funAsr ? BigDecimal.ONE : null));
+            spend.replaceBudget(fixture.team, new LlmSpendStore.Budget(0, currency, new BigDecimal("0.50")));
+            if (funAsr) {
+                assertFunAsrAdmissionRejected(fixture);
+            } else {
+                var rejection = fixture.realtime
+                        .open(request(fixture.bearer, "model=alias"), new Peer())
+                        .rejection();
+                assertThat(rejection.status()).isEqualTo(429);
+                assertThat(rejection.headers())
+                        .containsEntry("cache-control", "no-store")
+                        .containsEntry("x-clever-budget-period", "day")
+                        .containsKey("retry-after");
+                assertThat(new String(rejection.body(), StandardCharsets.UTF_8))
+                        .contains("spend_exceeded")
+                        .doesNotContain(fixture.bearer, LlmRealtimeSocketTest.SECRET, fixture.model.id());
+                assertThat(fixture.supplier.opened).isEmpty();
+            }
+            assertThat(fixture.aggregate().requests()).isZero();
+            assertThat(spend.totals(fixture.team, null, null, null)).isEmpty();
+        }
+    }
+
+    @Test
+    void funAsrChecksTheCurrentProviderBudgetForTheNextTaskOnTheSameConnection() throws Exception {
+        try (var fixture = new Fixture(MINUTE, MINUTE, null, LlmRealtimeSocketTest.SECRET, null, 1, true)) {
+            var spend = fixture.usage.spend();
+            var currency = LlmSpendStore.Currency.USD;
+            spend.replacePricing(
+                    fixture.model.providerId(),
+                    fixture.model.providerModel(),
+                    0,
+                    new LlmSpendStore.Price(
+                            currency, BigDecimal.ZERO, null, BigDecimal.ZERO, BigDecimal.ONE, new BigDecimal("0.01")));
+            var peer = new Peer();
+            var session =
+                    fixture.realtime.open(funAsrRequest(fixture.bearer), peer).session();
+            session.connected();
+            String id = UUID.randomUUID().toString();
+            runFunAsr(fixture, session, peer, id);
+            session.text(finishFunAsr(id)).toCompletableFuture().get(3, TimeUnit.SECONDS);
+            assertThat(take(fixture.supplier.inbound)).isEqualTo(finishFunAsr(id));
+            relayFunAsr(fixture, peer, id, "task-finished", "2");
+            take(fixture.supplier.disconnected);
+            assertThat(fixture.settled().succeeded()).isOne();
+
+            spend.replaceScopedBudget(
+                    fixture.team,
+                    LlmSpendStore.Scope.PROVIDER,
+                    fixture.model.providerId(),
+                    new LlmSpendStore.ScopedBudget(
+                            0, currency, new BigDecimal("0.50"), LlmSpendStore.Enforcement.BLOCK, List.of()));
+            assertFunAsrTaskRejected(fixture, session, peer);
+            assertThat(fixture.aggregate().requests()).isOne();
+            assertThat(spend.totals(fixture.team, null, null, null))
+                    .singleElement()
+                    .satisfies(totals -> {
+                        assertThat(totals.estimated()).isEqualByComparingTo("0.02");
+                        assertThat(totals.held()).isZero();
+                    });
+        }
+    }
+
+    private static void assertFunAsrAdmissionRejected(Fixture fixture) throws Exception {
+        var peer = new Peer();
+        var upgrade = fixture.realtime.open(funAsrRequest(fixture.bearer), peer);
+        assertThat(upgrade.rejection()).isNull();
+        upgrade.session().connected();
+        assertFunAsrTaskRejected(fixture, upgrade.session(), peer);
+    }
+
+    private static void assertFunAsrTaskRejected(Fixture fixture, WebSocketEndpoint.Session session, Peer peer)
+            throws Exception {
+        assertThat(fixture.supplier.opened).isEmpty();
+        String id = UUID.randomUUID().toString();
+        session.text(startFunAsr(id)).toCompletableFuture().get(3, TimeUnit.SECONDS);
+        assertThat(take(peer.inbound))
+                .contains(id, "task-failed", "quota_exceeded")
+                .doesNotContain(fixture.bearer, LlmRealtimeSocketTest.SECRET, fixture.model.id());
+        assertThat(take(peer.closed)).isEqualTo(1008);
+        assertThat(fixture.supplier.opened).isEmpty();
+        assertThat(fixture.supplier.inbound).isEmpty();
     }
 
     @Test
