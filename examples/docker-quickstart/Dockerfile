@@ -11,7 +11,7 @@ RUN echo 'ec99d0c8ec34e99df8fd90872f14100a7d0d41ff9ec2b8cd3866b194c1e2352c  /tmp
     && rm /tmp/clever-0.3.42-jvm.tar.gz \
     && chown -R 10001:10001 /opt/clever /opt/clever-demo
 
-COPY --chown=10001:10001 demo.py /opt/clever-demo/demo.py
+COPY --chown=10001:10001 demo.py inventory.py /opt/clever-demo/
 WORKDIR /opt/clever
 USER 10001:10001
 ENV HOME=/tmp

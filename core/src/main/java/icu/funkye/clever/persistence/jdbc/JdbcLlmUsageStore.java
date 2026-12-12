@@ -19,6 +19,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
 import static icu.funkye.clever.llm.LlmQuotaStore.Scope.*;
@@ -27,6 +28,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
     private final DataSource db;
     private final LlmSpendStore spend;
     private volatile Consumer<Key> settledUsageObserver;
+    private final CopyOnWriteArrayList<Consumer<Key>> exporters = new CopyOnWriteArrayList<>();
 
     public JdbcLlmUsageStore(DataSource db) {
         this.db = db;
@@ -76,6 +78,12 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
 
     public void observeSettledUsage(Consumer<Key> observer) {
         settledUsageObserver = Objects.requireNonNull(observer);
+    }
+
+    /** Subscribe without replacing the existing observer. Exporters detach before their queues drain. */
+    public Runnable subscribeSettledUsage(Consumer<Key> exporter) {
+        exporters.add(Objects.requireNonNull(exporter));
+        return () -> exporters.remove(exporter);
     }
 
     private static final JsonMapper JSON =
@@ -595,15 +603,22 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             boolean refundable)
             throws SQLException {
         boolean updated = settle(key, outcome, counts, audioDurationMillis, duration, first, refundable);
-        var observer = settledUsageObserver;
-        if (updated && observer != null) {
-            try {
-                observer.accept(key);
-            } catch (RuntimeException ignored) {
-                // Optional telemetry cannot change already-committed accounting.
+        if (updated) {
+            var observer = settledUsageObserver;
+            if (observer != null) notifySettled(observer, key);
+            if (!exporters.isEmpty()) {
+                for (var exporter : exporters) notifySettled(exporter, key);
             }
         }
         return updated;
+    }
+
+    private static void notifySettled(Consumer<Key> observer, Key key) {
+        try {
+            observer.accept(key);
+        } catch (RuntimeException ignored) {
+            // A telemetry consumer cannot change committed accounting or skip the other consumers.
+        }
     }
 
     private boolean settle(

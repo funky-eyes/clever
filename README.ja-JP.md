@@ -8,7 +8,7 @@ AI インフラのルーティング、保護、監視を一か所で。
 
 <a href="https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml"><img alt="JVM build" src="https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml/badge.svg?branch=main"></a> <a href="LICENSE"><img alt="Apache-2.0 AND Anti-996 1.0 Draft" src="https://img.shields.io/badge/license-Apache--2.0%20AND%20Anti--996%201.0%20%28Draft%29-blue"></a> <img alt="Java 25" src="https://img.shields.io/badge/Java-25-ED8B00?logo=openjdk&amp;logoColor=white"> <img alt="Netty" src="https://img.shields.io/badge/Netty-gateway-087f8c"> <img alt="MCP" src="https://img.shields.io/badge/MCP-tools-6750A4"> <img alt="A2A" src="https://img.shields.io/badge/A2A-agents-0066cc"> <img alt="Self-hosted" src="https://img.shields.io/badge/self--hosted-JDBC-2e7d32">
 
-**[クイックスタート](#quick-start)** &nbsp; · &nbsp; **[ドキュメント](docs/guide/ja-JP/README.md)** &nbsp; · &nbsp; **[貢献する](https://github.com/funky-eyes/clever/issues)**
+**[クイックスタート](#quick-start)** &nbsp; · &nbsp; **[ドキュメント](docs/guide/ja-JP/README.md)** &nbsp; · &nbsp; **[貢献する](CONTRIBUTING.md)**
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md)
 
@@ -51,7 +51,9 @@ AI インフラのルーティング、保護、監視を一か所で。
 
 ## クイックスタート
 
-> **Docker ローカルデモ:** [一時的なデモをビルドして実行](examples/docker-quickstart/README.ja-JP.md)し、ホストの公開ポートを経由してログインと MCP 呼び出しを試せます。初回は JVM 正式版をダウンロードしてローカルでイメージをビルドします。
+> **エージェントに在庫照会だけを許可する** · [Docker デモを実行](examples/docker-quickstart/README.ja-JP.md)
+>
+> JVM 正式版で OpenAPI のサンプルを取り込み、読み取り専用アクセスを確認します。初回はローカルでイメージをビルドします。
 
 互換性のある POSIX ホストと Java 25 を用意します。0.3.42 JVM 正式版のビルドと検証には GraalVM JDK 25.4 系列を使用しました。下のローカル構成例では初回ログイン用の認証情報を OpenSSL で生成します。
 

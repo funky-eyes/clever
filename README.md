@@ -8,7 +8,7 @@ Route, secure and observe your AI infrastructure from one place.
 
 <a href="https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml"><img alt="JVM build" src="https://github.com/funky-eyes/clever/actions/workflows/graalvm-jvm.yml/badge.svg?branch=main"></a> <a href="LICENSE"><img alt="Apache-2.0 AND Anti-996 1.0 Draft" src="https://img.shields.io/badge/license-Apache--2.0%20AND%20Anti--996%201.0%20%28Draft%29-blue"></a> <img alt="Java 25" src="https://img.shields.io/badge/Java-25-ED8B00?logo=openjdk&amp;logoColor=white"> <img alt="Netty" src="https://img.shields.io/badge/Netty-gateway-087f8c"> <img alt="MCP" src="https://img.shields.io/badge/MCP-tools-6750A4"> <img alt="A2A" src="https://img.shields.io/badge/A2A-agents-0066cc"> <img alt="Self-hosted" src="https://img.shields.io/badge/self--hosted-JDBC-2e7d32">
 
-**[Quick Start](#quick-start)** &nbsp; · &nbsp; **[Documentation](docs/guide/en-US/README.md)** &nbsp; · &nbsp; **[Contribute](https://github.com/funky-eyes/clever/issues)**
+**[Quick Start](#quick-start)** &nbsp; · &nbsp; **[Documentation](docs/guide/en-US/README.md)** &nbsp; · &nbsp; **[Contribute](CONTRIBUTING.md)**
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md)
 
@@ -48,7 +48,9 @@ The following describes the development branch, not a guarantee that every featu
 
 ## Quick start
 
-> **Docker local demo:** [Build and run the disposable demo](examples/docker-quickstart/README.md) to try login and an MCP call through the published host port. The first run downloads the JVM release and builds an image locally.
+> **Let an agent check stock without reserving it** · [Run the Docker demo](examples/docker-quickstart/README.md)
+>
+> Imports a sample OpenAPI document and checks the read-only result with the JVM release. The first run builds a local image.
 
 Use a compatible POSIX host and a Java 25 runtime. The 0.3.42 JVM release was built and tested on the GraalVM JDK 25.4 release line. The local example below uses OpenSSL to create private bootstrap credentials.
 

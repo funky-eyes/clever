@@ -45,6 +45,7 @@ final class OpenAiChatJson {
             "logprobs",
             "top_logprobs",
             "n");
+    static final int MAX_CHOICES = 4;
     private static final Set<String> REASONING_EFFORTS =
             Set.of("none", "minimal", "low", "medium", "high", "xhigh", "max");
     private static final String[] REASONING_FIELDS = {"reasoning_content", "reasoning", "reasoning_text"};
@@ -111,8 +112,13 @@ final class OpenAiChatJson {
                 throw Failure.invalid(
                         "stream_options", "Expected streaming options with an optional boolean include_usage.");
         }
-        if (body.has("n") && !(whole(body.get("n")) && body.get("n").longValue() == 1))
-            throw Failure.invalid("n", "Only one choice is supported.");
+        if (body.has("n")) {
+            var n = body.get("n");
+            if (!whole(n) || n.longValue() < 1 || n.longValue() > MAX_CHOICES)
+                throw Failure.invalid("n", "Expected one to four choices.");
+            if (n.longValue() > 1 && (body.has("audio") || OpenAiChatContent.hasAudio(body.path("messages"))))
+                throw Failure.invalid("n", "Multiple choices require a Chat request without audio.");
+        }
         if (body.has("max_tokens") && body.has("max_completion_tokens"))
             throw Failure.invalid("max_tokens", "Specify one token limit.");
         tokens(body, "max_tokens");
@@ -229,21 +235,59 @@ final class OpenAiChatJson {
 
     static ObjectNode response(
             ObjectNode src, String alias, OpenAiTools.Selection tools, String audioFormat, boolean logprobs) {
+        return response(src, alias, tools, audioFormat, logprobs, 1);
+    }
+
+    static ObjectNode response(
+            ObjectNode src,
+            String alias,
+            OpenAiTools.Selection tools,
+            String audioFormat,
+            boolean logprobs,
+            int expectedChoices) {
         if (src == null
                 || !textEquals(src.path("object"), "chat.completion")
                 || !nonempty(src.path("id"))
                 || !nonempty(src.path("model"))
                 || !whole(src.path("created"))) throw Failure.provider();
-        JsonNode choices = src.path("choices");
-        if (!choices.isArray() || choices.size() != 1) throw Failure.provider();
-        var choice = choices.get(0);
+        var choices = src.path("choices");
+        if (!choices.isArray()
+                || choices.size() != expectedChoices
+                || expectedChoices < 1
+                || expectedChoices > MAX_CHOICES) throw Failure.provider();
+        var result = JSON.createObjectNode()
+                .put("id", src.get("id").textValue())
+                .put("object", "chat.completion")
+                .put("created", src.get("created").longValue())
+                .put("model", alias);
+        var ordered = new ObjectNode[expectedChoices];
+        for (var choice : choices) {
+            var index = choice.path("index");
+            if (!whole(index) || index.longValue() >= expectedChoices || ordered[index.intValue()] != null)
+                throw Failure.provider();
+            ordered[index.intValue()] = projectChoice(choice, index.intValue(), tools, audioFormat, logprobs);
+        }
+        var output = result.putArray("choices");
+        for (var item : ordered) output.add(item);
+        var usage = src.get("usage");
+        if (usage != null && !usage.isNull()) {
+            copyUsage(usage, result, audioFormat != null);
+            if (expectedChoices > 1) checkChoiceTotal(reported(result.get("usage")));
+        }
+        return result;
+    }
+
+    static void checkChoiceTotal(LlmUsageStore.Counts counts) {
+        // The provider reports one aggregate after all alternatives. Avoid overflowing a sum.
+        if (counts.total() - counts.input() != counts.output()) throw Failure.provider();
+    }
+
+    private static ObjectNode projectChoice(
+            JsonNode choice, int index, OpenAiTools.Selection tools, String audioFormat, boolean logprobs) {
         var msg = choice.path("message");
         var finish = choice.path("finish_reason");
-        if (!whole(choice.path("index"))
-                || choice.get("index").longValue() != 0
-                || !finish.isTextual()
-                || !FINISH.contains(finish.textValue())
-                || !textEquals(msg.path("role"), "assistant")) throw Failure.provider();
+        if (!finish.isTextual() || !FINISH.contains(finish.textValue()) || !textEquals(msg.path("role"), "assistant"))
+            throw Failure.provider();
         if (msg.has("function_call")) throw Failure.provider();
         var calls = msg.path("tool_calls");
         boolean hasCalls = !OpenAiTools.absent(calls);
@@ -263,12 +307,7 @@ final class OpenAiChatJson {
                 && !(reasoning != null && OpenAiTools.absent(content) && textEquals(finish, "length"))
                 && !(content.isNull() && (refusal.isTextual() || "content_filter".equals(finish.textValue()))))
             throw Failure.provider();
-        var result = JSON.createObjectNode()
-                .put("id", src.get("id").textValue())
-                .put("object", "chat.completion")
-                .put("created", src.get("created").longValue())
-                .put("model", alias);
-        var item = result.putArray("choices").addObject().put("index", 0).put("finish_reason", finish.textValue());
+        var item = JSON.createObjectNode().put("index", index).put("finish_reason", finish.textValue());
         if (logprobs) OpenAiChatLogprobs.copy(choice, item);
         var message = item.putObject("message").put("role", "assistant");
         if (content.isMissingNode()) message.putNull("content");
@@ -277,11 +316,7 @@ final class OpenAiChatJson {
         if (audio != null) message.set("audio", audio);
         if (refusal.isTextual()) message.set("refusal", refusal);
         if (reasoning != null) message.set("reasoning_content", reasoning);
-        var usage = src.get("usage");
-        if (usage != null && !usage.isNull()) {
-            copyUsage(usage, result, audioFormat != null);
-        }
-        return result;
+        return item;
     }
 
     static void copyUsage(JsonNode usage, ObjectNode result) {

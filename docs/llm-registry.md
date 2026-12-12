@@ -336,6 +336,8 @@ An exact subject binding takes precedence, including a disabled binding or one w
 
 An unmapped identity or an inactive or wrongly scoped caller receives HTTP 401. Requests needing an additional model grant receive HTTP 403. Every identity mapped to the same caller shares its quotas, budgets and aggregate usage. Chat caching and request explanations stay partitioned by issuer, subject and caller. The gateway does not attach raw claims, JWT subjects or mapping names to usage records. [AISIX claim mappings](https://docs.api7.ai/ai-gateway/traffic-controls/claim-mappings)
 
+The [claim-mapping verification matrix](llm-oidc-claim-mapping-verification.md) records the checked selection, revocation and identity-ownership contracts, source revisions and remaining attribution differences.
+
 ## Use an OpenAI client
 
 Point the SDK at Clever's `/v1` base URL and supply the Clever-issued API token. `GET /v1/models` returns the public aliases currently accessible to that token. `POST /v1/chat/completions` returns one buffered text or function-tool completion. The following example uses the OpenAI Python SDK.
@@ -363,7 +365,7 @@ Set a provider's base URL to its API prefix, for example `https://api.openai.com
 | `max_tokens`, `max_completion_tokens` | One positive 32-bit integer limit. |
 | `presence_penalty`, `frequency_penalty` | Numbers in [-2, 2]. |
 | `stop` | A nonempty string or an array of one to four nonempty strings. |
-| `n` | One choice (default). |
+| `n` | Defaults to one. Set 2–4 for multiple indexed answers on eligible OpenAI-compatible Chat targets. |
 | `tools`, `tool_choice`, `parallel_tool_calls` | OpenAI function tools, selection and parallel control. |
 | `response_format` | `text`, `json_object` or `json_schema` in the OpenAI object form. |
 | `reasoning_effort` | Optional effort level for a reasoning-capable OpenAI-compatible target. |
@@ -371,6 +373,10 @@ Set a provider's base URL to its API prefix, for example `https://api.openai.com
 | `stream`, `stream_options` | Boolean, defaults to false. Streaming accepts the optional boolean `include_usage`. |
 
 Send one UTF-8 JSON object with `Content-Type: application/json`. Unknown fields, multipart content and legacy `functions` / `function_call` return HTTP 400. Application-level errors have an `error` object with `message`, `type`, `param` and `code`. Invalid caller credentials return 401; a denied, missing or stale model selection returns 403. The chat body limit is the smaller of 1 MiB and `CLEVER_MAX_REQUEST_BYTES` (413). The listener can reject a body over its own transport limit before handing it to the API.
+
+To request two alternatives, set `n=2` on `chat.completions.create`. The gateway selects eligible `openai` Chat targets only. Audio, Azure and protocol translation are excluded. An alias with Chat guardrails, an applicable guardrail binding, caching, semantic routing, an ensemble or Headroom rejects a multi-choice request before inference. Keep the default when using those features.
+
+A buffered result contains one answer per index in order. Stream consumers should group deltas and tool calls by `choice.index`, even if a chunk contains more than one index. Every choice needs its own finish reason before `[DONE]`. Duplicate indices in a single chunk, additional deltas for a finished choice and an incomplete final stream are upstream errors. Reported usage is one aggregate for the attempt. The gateway estimates missing usage from all observed alternatives.
 
 Provider owners can set `request_parameters` when creating or updating an OpenAI-compatible, Azure OpenAI, or Anthropic provider. The settings apply to the selected provider's outbound Chat, Responses, or Messages generation body, including requests translated to one of those wires. All credential accounts within a provider share the settings. Each attempt uses the revision of the provider authorized for that attempt.
 
@@ -929,6 +935,37 @@ Each replica sends gzip-compressed JSON arrays to its site's fixed HTTPS endpoin
 
 After an attempt's terminal write commits, the gateway adds it to a local queue of up to 1,024 events. The worker sends up to 64 records at a time. A full queue drops incoming events, and a failed delivery drops that batch. Shutdown gives the worker a short opportunity to drain. The export does not replay historical usage or provide durable delivery. Intake errors do not affect requests or accounting.
 
+### Aliyun SLS usage export
+
+For a deployment using JDBC usage accounting, set `CLEVER_LLM_SLS_REGION`, `CLEVER_LLM_SLS_PROJECT` and `CLEVER_LLM_SLS_LOGSTORE` for an existing Alibaba Cloud project and Logstore. Supply `CLEVER_LLM_SLS_ACCESS_KEY_ID` and `CLEVER_LLM_SLS_ACCESS_KEY_SECRET` from the deployment's secret source. An STS credential also requires `CLEVER_LLM_SLS_SECURITY_TOKEN`. Leave the SLS settings unset to keep export off. [SLS public regional endpoints](https://www.alibabacloud.com/help/en/sls/developer-reference/service-entrance)
+
+The gateway sends signed, gzip-compressed Protobuf LogGroups to the selected region's fixed HTTPS PutLogs endpoint. Log fields include the operation, timing, outcome, provider-reported token counts and a configured model label when it can be verified. Estimates and audio durations have separate fields. The export excludes prompts, responses, tool content, request headers, caller and tenant identities, request IDs and credentials. [SLS PutLogs API](https://www.alibabacloud.com/help/en/sls/developer-reference/api-sls-2020-12-30-putlogs)
+
+The [SLS sender](../core/src/main/java/icu/funkye/clever/llm/LlmSlsUsageExporter.java) checks a fixed list of public regions and constructs `https://<project>.<region>.log.aliyuncs.com/logstores/<logstore>/shards/lb`. An incomplete configuration prevents startup. [V1 signing](https://www.alibabacloud.com/help/en/sls/developer-reference/request-signatures) covers the compressed body digest, date, path and sorted service headers, including the temporary token when present. The client does not follow redirects. Restart replicas to pick up credential changes.
+
+### Usage delivery and monitoring
+
+SLS and Datadog can run together. Each destination has a separate, nonblocking queue of up to 1,024 keys per replica. After terminal JDBC settlement commits, the worker reads up to 64 records at a time. It sends each batch once with a two-second HTTP deadline and an 8 KiB response limit. A failure on one destination does not undo settlement or suppress the other subscription. There is no spool, historical replay or automatic retry. Shutdown closes the usage writer before the exporters and keeps the HTTP client available while each exporter drains for up to three seconds. Work remaining at cancellation or process failure can be lost.
+
+The following process-local Prometheus counters use only `destination="datadog"` or `destination="aliyun_sls"`. Count events per destination, since one settled attempt can go to both.
+
+| Counter | Meaning |
+| --- | --- |
+| `clever_llm_usage_export_delivered_total` | Events in batches acknowledged by HTTP 2xx. Acknowledgement does not establish durable storage. |
+| `clever_llm_usage_export_failures_total` | Events lost during lookup, encoding or transport, including a rejected batch. A network failure can leave receiver acceptance unknown. |
+| `clever_llm_usage_export_dropped_total` | Events refused when full or discarded during shutdown. A crash can prevent final accounting. |
+
+For [#368](https://github.com/funky-eyes/clever/issues/368), the comparison uses [AISIX OSS 11bf123](https://github.com/api7/aisix/tree/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-obs/src/sink) and [3061a56](https://github.com/api7/aisix/tree/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-obs/src/sink). Only the object store file differed within that directory, adding a TLS configuration warning. The Clever baseline was [2bd114238](https://github.com/funky-eyes/clever/tree/2bd11423859a696b58d00a6af94396db7f17487e).
+
+| AISIX OSS | Clever support in this change |
+| --- | --- |
+| [Record](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-obs/src/sink/record.rs) wraps usage and optional captured content. | Settled attempt metadata only. The SLS `schema_version` value does not imply identical fields. Identity attribution, request correlation and content capture remain outside this export. |
+| [Datadog](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-obs/src/sink/datadog.rs) and [SLS](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-obs/src/sink/sls.rs) have independent HTTP encoders. | Datadog retains gzip JSON. SLS signs Protobuf with gzip. The compared AISIX SLS sender uses LZ4. Credentials stay in their respective requests. |
+| [Pipeline](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-obs/src/sink/pipeline.rs) uses bounded queues, drop counters and a timed retry budget. | Separate bounded workers, one send per batch, counters above and rate-limited warnings without exception text. |
+| [Object storage](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-obs/src/sink/object_store.rs) writes partitioned NDJSON objects to S3-compatible, GCS and Azure Blob destinations. | Unsupported. Object keys, upload authentication and replay require a separate implementation. OTLP trace delivery and the audit webhook are separate channels. |
+
+[Datadog](../core/src/test/java/icu/funkye/clever/llm/LlmDatadogUsageExporterTest.java) and [SLS](../core/src/test/java/icu/funkye/clever/llm/LlmSlsUsageExporterTest.java) tests use synthetic credentials, H2 and HTTP loopback receivers. They check the encoded payloads, fixed signing vectors, redirects, failure isolation, backpressure and shutdown. Live cloud acceptance remains unverified.
+
 ### Request and attempt diagnostics
 
 Inference routes return a gateway-generated `x-clever-request-id` header on both JSON and SSE responses. The same ID is available as Anthropic `request-id` or OpenAI-style `x-request-id`. In the OpenAI Python SDK, read the header before parsing the raw response. For SSE, use `with_streaming_response` to read the header before iterating.
@@ -1017,7 +1054,7 @@ Each admitted upstream attempt consumes one unit from all matching active polici
 
 In **LLM gateway → Model aliases**, open **Chat policy** for a Chat alias. Settings belong to that alias in its exact team or platform scope. A team grant has its own settings. Upgrade every serving replica before enabling a policy. The editor and the management API require `llm.manage` in the exact scope. Use `GET` and `PUT /teams/{team}/llm/models/{id}/chat-policy`, or `/llm/models/{id}/chat-policy` for the platform alias. `PUT` replaces both settings and requires the current integer `version`. A stale version returns HTTP 409. An unset alias has version `0`, `guardrails: null`, and `cache_ttl_seconds: 0`.
 
-Local `guardrails.input_messages` defaults to `all`, which checks the full history. Set it to `latest_turn` only when earlier answered history and all system/developer instructions may pass without local inspection or redaction. The window starts after the last assistant message before the final non-instruction message; a trailing assistant prefill remains in scope, as do current tool results. Each local rule may optionally specify its own `input_messages` (`all` or `latest_turn`); omitted values inherit the policy window. The choice affects input only. Output checks and external Presidio inspection retain their existing behavior. Roll out the new version to every serving replica before configuring per-rule overrides: older replicas cannot parse them. See the [OSS comparison](GUARDRAIL_OSS_COMPARISON.md).
+Local `guardrails.input_messages` defaults to `all`, which checks the full history. Set it to `latest_turn` only when earlier answered history and all system/developer instructions may pass without local inspection or redaction. The window starts after the last assistant message before the final non-instruction message. It includes a trailing assistant prefill and current tool results. Each local rule may optionally specify its own `input_messages` (`all` or `latest_turn`). Omitted values inherit the policy window. The choice affects input only. Output checks cover the full answer. [Presidio](#external-content-safety-with-presidio) has its own input window. Upgrade all serving replicas before configuring per-rule overrides because older replicas cannot parse them. See the [OSS comparison](GUARDRAIL_OSS_COMPARISON.md).
 
 To enable Headroom, set `headroom` in the Chat policy or use **Enable Headroom compression** in the console. Set `api_base` to an allowed service URL. Clever posts the guarded chat history to `{api_base}/v1/compress`. The optional `timeout_ms` accepts 1 to 60,000 and defaults to 60,000, capped by the remaining request deadline. Omit `credential` to retain the encrypted bearer token, use a string to replace it, or send `null` to clear it. The read API reports only `has_credential`. A different endpoint requires replacement or explicit clearing of the token. Omit `headroom` to retain the policy or send `null` to remove it.
 
@@ -1154,6 +1191,8 @@ Cache SQL is specific to eligible, enabled Chat caching. Existing authorization,
 Open **Chat policy → External guardrails** and select the direction, mode and action for a Microsoft Presidio Analyzer service. Set the full HTTP(S) URL ending in `/analyze`, the Analyzer language, 1–32 entity names and a timeout from 50 to 2,000 milliseconds. The endpoint uses Clever's upstream target policy on configuration and dispatch. Configure TLS for off-host traffic and allow the specific host if it resolves to a private network. [Microsoft Presidio Analyzer](https://microsoft.github.io/presidio/analyzer/)
 
 Set `external_guardrails` on the existing Chat policy `PUT` to configure the inspector. The optional `credential` is a write-only bearer token for the Analyzer's authenticated proxy. Clever encrypts it in storage. Omit `credential` to retain it, send a new value to rotate it, or send `null` to clear it. Changing an authenticated endpoint requires an explicit token or `null`. Reads show `has_credential`. Set `external_guardrails` to `null` to disable the inspector and clear its token.
+
+For Chat input, **Presidio input window** sets `external_guardrails.input_messages` independently of local and semantic rules. Omitting it or choosing `all` sends all applicable input text. Use `latest_turn` to send only current-turn text, including tool results and trailing assistant prefill. Earlier answered history and system/developer instructions bypass Presidio inspection and redaction. Output checks still cover the complete generated answer, including streamed text. Rerank queries and documents have no conversation history and remain fully in scope. Upgrade all serving replicas before enabling `latest_turn`. Older replicas reject the new field, so Clever omits it when storing or returning `all`.
 
 ```json
 {

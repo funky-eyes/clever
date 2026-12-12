@@ -21,6 +21,10 @@ from smoke_llm_openai_sdk import Provider, api, gateway, setup
 
 
 class HeldProvider(Provider):
+    def do_GET(self):
+        self.server.calls.append((self.path, self.headers, None))
+        self.send_error(405, "Model discovery must stay local")
+
     def do_POST(self):
         if self.server.hold.is_set():
             self.server.arrived.set()
@@ -39,6 +43,35 @@ def assert_policy_changed(error):
     assert "no-store" in {
         value.strip().lower() for value in error.response.headers.get("cache-control", "").split(",")
     }
+
+
+def wait_for_chat(client, upstream):
+    """Observe the final bootstrap token and grant before the single warm inference."""
+    deadline = time.monotonic() + 15
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Bootstrap caller snapshot did not become ready")
+        try:
+            models = client.models.list(timeout=min(5, remaining))
+        except APIStatusError as error:
+            if error.status_code == 409:
+                assert_policy_changed(error)
+            elif error.status_code == 401:
+                assert error.code == "invalid_api_key" and error.response.json() == {"error": {
+                    "type": "authentication_error", "code": "invalid_api_key", "param": None,
+                    "message": "A valid Clever API token is required.",
+                }}, error
+            elif error.status_code == 503:
+                assert error.response.json() == {"detail": "Data-plane snapshot unavailable"}, error
+            else:
+                raise
+        else:
+            assert [model.id for model in models.data] == ["chat"], "Unexpected bootstrap model grants"
+            return
+        finally:
+            assert not upstream.calls, "Model discovery dispatched upstream"
+        time.sleep(0.1)
 
 
 def verify(jar, engine, container):
@@ -86,16 +119,10 @@ def verify(jar, engine, container):
                                                  max_retries=0, timeout=20))
         args = {"model": "chat", "messages": [{"role": "user", "content": "outage"}]}
 
-        deadline = time.monotonic() + 15
-        while True:
-            try:
-                warm = client.chat.completions.create(**args)
-                assert warm.usage.total_tokens == 5
-                break
-            except APIStatusError as error:
-                if error.status_code not in (401, 503) or time.monotonic() >= deadline:
-                    raise
-                time.sleep(0.1)
+        wait_for_chat(client, upstream)
+        warm = client.chat.completions.create(**args)
+        assert warm.usage.total_tokens == 5
+        assert len(upstream.calls) == 1, f"{engine}: expected exactly one warm inference"
 
         stopped = True
         try:

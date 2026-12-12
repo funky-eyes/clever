@@ -78,6 +78,8 @@ final class OpenAiResponsesMedia {
             if (remoteAudio) return false;
             if (pdf && "anthropic".equals(adapter))
                 return bridge && !audio && !pdfDetail && fileIds.isEmpty() && model.startsWith("claude-");
+            if (pdf && "bedrock".equals(adapter))
+                return bridge && !audio && !pdfDetail && fileIds.isEmpty() && BedrockLlm.supportsConversePdf(model);
             if (remoteParts > 0 && !LlmRegistry.openAiChatWire(adapter)) return false;
             if (audio)
                 return bridge
@@ -353,7 +355,7 @@ final class OpenAiResponsesMedia {
                 && header[4] == '-';
     }
 
-    private static long pdfBytes(String value) {
+    static long pdfBytes(String value) {
         int padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
         return 3L * ((value.length() - PDF_PREFIX.length()) / 4) - padding;
     }

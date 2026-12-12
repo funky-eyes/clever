@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -1917,6 +1918,46 @@ class GatewayOAuthTokenProviderTest {
                 }
                 assertThat(exchanges).hasValue(2);
             }
+        }
+    }
+
+    @Test
+    void rejectedDataPlaneTokenStaysBlockedWhenBackgroundDeletionFails() throws Exception {
+        var gateway = gateway("http://localhost:12345/mcp", authorizationCodeConfig(12345));
+        var store = new InMemoryOAuthStore();
+        var user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        long now = Instant.now().getEpochSecond();
+        store.saveToken(bound(
+                gateway,
+                new GatewayOAuthToken("g1", "user-1", "rejected", null, "Bearer", now + 3600, List.of(), now, now)));
+        var original = store.findToken("g1", "user-1").orElseThrow();
+        var deletion = new CompletableFuture<Thread>();
+        store.beforeDeleteTokenIfAccessToken(new Runnable() {
+            @Override
+            public void run() {
+                // A maintenance retry sees the same outage until the provider closes.
+                store.beforeDeleteTokenIfAccessToken(this);
+                deletion.complete(Thread.currentThread());
+                throw new IllegalStateException("Credential store unavailable");
+            }
+        });
+        try (var provider = provider(64 * 1024, 0, store)) {
+            assertThat(provider.accessToken(gateway, user)).isEqualTo("rejected");
+            try (var held = provider.resolveDataPlaneAccessToken(gateway, user, null, () -> {})) {
+                held.check();
+                provider.discardDataPlaneRejectedUserToken(held);
+                var worker = deletion.get(5, TimeUnit.SECONDS);
+                assertThat(worker).isNotSameAs(Thread.currentThread());
+                assertThat(worker.join(Duration.ofSeconds(5))).isTrue();
+                assertThatThrownBy(held::check)
+                        .isInstanceOf(McpServiceException.class)
+                        .hasMessageContaining("rejected");
+            }
+            assertThat(store.findToken("g1", "user-1")).contains(original);
+            assertThatThrownBy(() -> provider.resolveDataPlaneAccessToken(gateway, user, null, () -> {}))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("rejected");
+            assertThat(store.refreshLeaseAttempts).hasValue(0);
         }
     }
 

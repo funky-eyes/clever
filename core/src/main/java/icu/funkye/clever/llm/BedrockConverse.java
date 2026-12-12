@@ -22,14 +22,20 @@ import static icu.funkye.clever.llm.OpenAiTools.absent;
 final class BedrockConverse {
     private static final Pattern TOOL_ID = Pattern.compile("[A-Za-z0-9_-]{1,64}");
     private static final Set<String> IMAGE_TYPES = Set.of("jpeg", "png", "webp", "gif");
+    private static final int MAX_PDFS_PER_MESSAGE = 5;
+    private static final long MAX_PDF_BYTES = 4_500_000L;
     private static final int MAX_BLOCKS = 512;
     private static final int MAX_ARGUMENT_CHARS = 64 * 1024;
 
     private BedrockConverse() {}
 
     static ObjectNode request(ObjectNode body) {
+        return request(body, false);
+    }
+
+    static ObjectNode request(ObjectNode body, boolean pdfs) {
         if (body.has("audio") || body.has("modalities") || body.has("reasoning_effort"))
-            throw Failure.invalid("model", "This Bedrock operation supports text Chat and inline images.");
+            throw Failure.invalid("model", "Unsupported Bedrock Chat option.");
         if (body.has("response_format")
                 && !textEquals(body.path("response_format").path("type"), "text"))
             throw Failure.invalid("response_format", "Bedrock Converse supports the text response format.");
@@ -77,7 +83,7 @@ final class BedrockConverse {
                         throw invalidTurn("Bedrock cannot replay unsigned reasoning content.");
                     var blocks = messageBlocks(messages, role);
                     int before = blocks.size();
-                    appendContent(blocks, content, "user".equals(role));
+                    appendContent(blocks, content, "user".equals(role), pdfs);
                     for (var call : message.path("tool_calls")) appendCall(blocks, call, pending);
                     if (blocks.size() == before) throw invalidTurn("A Bedrock message needs content.");
                 }
@@ -86,6 +92,7 @@ final class BedrockConverse {
         }
         if (messages.isEmpty() || !pending.isEmpty())
             throw invalidTurn("Expected a Bedrock conversation with all tool results.");
+        if (pdfs) checkDocumentMessages(messages);
         if (system != null && system.isEmpty()) result.remove("system");
         inferenceConfig(body, result);
         tools(body, result);
@@ -100,15 +107,52 @@ final class BedrockConverse {
         return messages.addObject().put("role", role).putArray("content");
     }
 
-    private static void appendContent(ArrayNode blocks, JsonNode content, boolean images) {
+    private static void appendContent(ArrayNode blocks, JsonNode content, boolean user) {
+        appendContent(blocks, content, user, false);
+    }
+
+    private static void appendContent(ArrayNode blocks, JsonNode content, boolean user, boolean pdfs) {
         if (content.isTextual()) appendText(blocks, content);
         else
             for (var part : content) {
                 if (textEquals(part.path("type"), "text")) appendText(blocks, part.path("text"));
-                else if (images && textEquals(part.path("type"), "image_url"))
+                else if (user && textEquals(part.path("type"), "image_url"))
                     inlineImage(blocks, part.path("image_url"));
-                else throw invalidTurn("Bedrock supports text and inline user images.");
+                else if (user && pdfs && textEquals(part.path("type"), "file")) inlinePdf(blocks, part.path("file"));
+                else throw invalidTurn("Unsupported Bedrock message content.");
             }
+    }
+
+    private static void inlinePdf(ArrayNode blocks, JsonNode file) {
+        String encoded = file.path("file_data").stringValue(null);
+        String data = OpenAiResponsesMedia.inlinePdfData(encoded);
+        if (data == null || !Set.of("file_data", "filename").containsAll(file.propertyNames()))
+            throw invalidTurn("Bedrock requires inline PDF data.");
+        if (OpenAiResponsesMedia.pdfBytes(encoded) > MAX_PDF_BYTES)
+            throw invalidTurn("A Bedrock PDF exceeds the document byte limit.");
+        // Converse passes document names to the model. Never accept instructions from a filename.
+        String name = "Document " + (blocks.size() + 1);
+        blocks.addObject()
+                .putObject("document")
+                .put("format", "pdf")
+                .put("name", name)
+                .putObject("source")
+                .put("bytes", data);
+    }
+
+    private static void checkDocumentMessages(ArrayNode messages) {
+        for (var message : messages) {
+            var blocks = (ArrayNode) message.path("content");
+            int documents = 0;
+            boolean hasText = false;
+            for (var block : blocks) {
+                if (block.has("document")) documents++;
+                if (!block.path("text").stringValue("").isBlank()) hasText = true;
+            }
+            if (documents > MAX_PDFS_PER_MESSAGE)
+                throw invalidTurn("A Bedrock user message can carry up to five PDFs.");
+            if (documents > 0 && !hasText) blocks.addObject().put("text", ".");
+        }
     }
 
     private static void appendText(ArrayNode blocks, JsonNode text) {

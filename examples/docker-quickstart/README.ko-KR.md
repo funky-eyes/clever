@@ -22,6 +22,22 @@ Docker 28 이전 버전에서는 루프백 주소에 공개한 포트에 같은 
 
 스크립트는 배포 아카이브의 SHA-256을 검증하고 로컬 이미지 `clever-local-demo:0.3.42`를 빌드한 뒤 포그라운드에서 시작합니다. 첫 빌드에는 시간이 걸릴 수 있습니다. `Clever local demo ready`가 표시될 때까지 기다리세요. Docker 호스트에서 공개되는 주소는 **`127.0.0.1:6011`뿐**입니다. Docker가 포트를 전달할 수 있도록 Clever는 컨테이너의 인터페이스에서 수신합니다. Docker 데몬 또는 컨테이너 네트워크에 접근할 수 있는 다른 프로세스는 여전히 컨테이너에 접속할 수 있습니다. 신뢰할 수 있는 로컬 머신에서만 사용하고 공유 호스트나 운영 환경에서는 실행하지 마세요.
 
+## 에이전트로 재고 조회하기
+
+준비 완료 메시지가 표시되면 다른 터미널에서 아래 명령을 실행하세요. 데모는 두 개의 REST 작업을 가져옵니다. 한 시간 동안 유효한 워크로드 자격 증명으로 조회 도구만 제공하는 가상 MCP 서버 하나에 접근할 수 있습니다.
+
+```sh
+docker exec clever-local-demo python3 /opt/clever-demo/inventory.py
+```
+
+```text
+Reader tools/list: check_inventory
+check_inventory: {"item": "notebook", "available": 12, "writes": 0}
+reserve_item: excluded (-32602) | root /mcp: HTTP 403 | inventory writes: 0
+```
+
+스크립트는 두 요청이 거부되기 전후의 재고를 확인하며 로컬 서비스가 실제 쓰기 횟수를 기록합니다. 이 제한은 해당 워크로드에만 적용되므로 관리자는 루트 경로를 통해 예약할 수 있습니다. 자격 증명을 갱신하려면 데모를 다시 시작하세요. [MCP Inspector 재현 방법(영어)](INVENTORY.md).
+
 ## 공개 포트 확인 및 로그인
 
 두 번째 터미널에서 다음 명령을 실행합니다.
