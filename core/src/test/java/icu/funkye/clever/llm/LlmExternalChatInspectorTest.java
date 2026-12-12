@@ -126,6 +126,101 @@ class LlmExternalChatInspectorTest {
     }
 
     @Test
+    void externalInputWindowIsOptionalAndStrict() {
+        var config = new LlmExternalChatInspector.Config(
+                "https://example.test/analyze", INPUT, ENFORCE, BLOCK, "en", List.of("EMAIL_ADDRESS"), 500);
+        assertThat(config.toJson().has("input_messages")).isFalse();
+        assertThat(LlmExternalChatInspector.Config.parse(config.toJson().put("input_messages", "all")))
+                .isEqualTo(config);
+        assertThatThrownBy(() -> LlmExternalChatInspector.Config.parse(null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> LlmExternalChatInspector.Config.parse(OpenAiChatJson.JSON.createArrayNode()))
+                .isInstanceOf(IllegalArgumentException.class);
+        var missing = config.toJson().put("input_messages", "all");
+        missing.remove("language");
+        for (var bad : List.of(
+                config.toJson().putNull("input_messages"),
+                config.toJson().put("input_messages", "Latest_Turn"),
+                config.toJson().put("input_messages", 1),
+                config.toJson().put("input_message", "latest_turn"),
+                missing)) {
+            assertThatThrownBy(() -> LlmExternalChatInspector.Config.parse(bad))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    void malformedHistoryFailsBeforePresidioDispatchInBothWindows() throws Exception {
+        try (var fixture = new Fixture((exchange, request) -> respond(exchange, 200, "[]"))) {
+            var body = prompt("current");
+            body.putArray("messages").addNull().addObject().put("role", "user").put("content", "current");
+            for (var window : List.of("all", "latest_turn")) {
+                var config = LlmExternalChatInspector.Config.parse(
+                        fixture.config(INPUT, ENFORCE, BLOCK).toJson().put("input_messages", window));
+                assertFailure(
+                        () -> fixture.engine.inspectInput(null, config, null, body, deadline(), ABORT),
+                        503,
+                        "guardrail_unavailable");
+            }
+            assertThat(fixture.requests).isEmpty();
+        }
+    }
+
+    @Test
+    void latestTurnSendsOnlySelectedTextAndRedactsOnlyItsOriginalSlots() throws Exception {
+        try (var fixture = new Fixture((exchange, request) ->
+                respond(exchange, 200, request.path("text").stringValue().contains("secret") ? DETECTED : "[]"))) {
+            var config = LlmExternalChatInspector.Config.parse(
+                    fixture.config(BOTH, ENFORCE, REDACT).toJson().put("input_messages", "latest_turn"));
+            assertThat(LlmExternalChatInspector.Config.parse(config.toJson())).isEqualTo(config);
+            var body = (ObjectNode)
+                    OpenAiChatJson.JSON.readTree(
+                            """
+                    {"messages":[{"role":"system","content":"secret policy"},
+                      {"role":"user","content":"old secret"},{"role":"assistant","content":"answered"},
+                      {"role":"user","content":[{"type":"text","text":"😀 secret"}]},
+                      {"role":"tool","content":"tool result"},
+                      {"role":"assistant","content":"prefill","reasoning_content":"reasoning"},
+                      {"role":"developer","content":"secret instruction"}]}
+                    """);
+            assertThat(fixture.engine.inspectInput(null, config, null, body, deadline(), ABORT))
+                    .isTrue();
+            assertThat(fixture.requests)
+                    .extracting(call -> call.body().path("text").asText())
+                    .containsExactly("😀 secret", "tool result", "prefill", "reasoning");
+            assertThat(body.at("/messages/1/content").asText()).isEqualTo("old secret");
+            assertThat(body.at("/messages/3/content/0/text").asText()).isEqualTo("😀 [REDACTED]");
+
+            var output = fixture.engine.inspectOutput(
+                    null, config, null, completion("😀 secret answer"), false, deadline(), ABORT);
+            assertThat(OpenAiChatJson.object(output.response().body())
+                            .at("/choices/0/message/content")
+                            .asText())
+                    .isEqualTo("😀 [REDACTED] answer");
+            assertThat(fixture.requests.getLast().body().path("text").asText()).isEqualTo("😀 secret answer");
+        }
+    }
+
+    @Test
+    void latestTurnDoesNotNarrowLocalEnforcementOrSendInstructionOnlyInput() throws Exception {
+        try (var fixture = new Fixture((exchange, request) -> respond(exchange, 200, "[]"))) {
+            var config = LlmExternalChatInspector.Config.parse(
+                    fixture.config(INPUT, ENFORCE, BLOCK).toJson().put("input_messages", "latest_turn"));
+            var body = prompt("private");
+            ((ObjectNode) body.at("/messages/0")).put("role", "system");
+            assertThat(fixture.engine.inspectInput(null, config, null, body, deadline(), ABORT))
+                    .isFalse();
+            var local =
+                    new LlmChatGuardrails.Policy(ENFORCE, List.of(new LlmChatGuardrails.Rule(INPUT, BLOCK, "private")));
+            assertFailure(
+                    () -> fixture.engine.inspectInput(local, config, null, body, deadline(), ABORT),
+                    422,
+                    "guardrail_blocked");
+            assertThat(fixture.requests).isEmpty();
+        }
+    }
+
+    @Test
     void onlyProjectedTextPartsReachTheAnalyzer() throws Exception {
         try (var fixture = new Fixture((exchange, request) -> respond(exchange, 200, "[]"))) {
             var input = OpenAiChatJson.request(
