@@ -84,15 +84,15 @@ class NativeTransportActivationTest(unittest.TestCase):
     def test_netty_below_reviewed_release_baseline_is_rejected(self):
         self.assert_root_mutation_fails(
             lambda root: setattr(element(element(root, "properties"), "netty.version"),
-                                 "text", "4.2.20.Final"),
-            "Netty version must be 4.2.21.Final",
+                                 "text", "4.2.21.Final"),
+            "Netty version must be 4.2.22.Final",
         )
 
     def test_netty_41_is_not_a_supported_dependency_line(self):
         self.assert_root_mutation_fails(
             lambda root: setattr(element(element(root, "properties"), "netty.version"),
                                  "text", "4.1.139.Final"),
-            "Netty version must be 4.2.21.Final",
+            "Netty version must be 4.2.22.Final",
         )
 
     def test_bom_cannot_pin_http3_to_another_netty_version(self):

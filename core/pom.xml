@@ -267,19 +267,19 @@
                   <file>${project.basedir}/../LICENSES/third-party/grpc-java-1.83.1-NOTICE.txt</file>
                 </transformer>
                 <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
-                  <resource>META-INF/clever/LICENSES/third-party/netty-4.2.21.Final-NOTICE.txt</resource>
-                  <file>${project.basedir}/../LICENSES/third-party/netty-4.2.21.Final-NOTICE.txt</file>
+                  <resource>META-INF/clever/LICENSES/third-party/netty-4.2.22.Final-NOTICE.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/netty-4.2.22.Final-NOTICE.txt</file>
                 </transformer>
                 <!-- QUIC native components are statically linked with Quiche and
                      BoringSSL; preserve their original binary redistribution terms
                      independently of Shade's META-INF/license collisions. -->
                 <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
-                  <resource>META-INF/clever/LICENSES/third-party/netty-4.2.21.Final-quiche-LICENSE.txt</resource>
-                  <file>${project.basedir}/../LICENSES/third-party/netty-4.2.21.Final-quiche-LICENSE.txt</file>
+                  <resource>META-INF/clever/LICENSES/third-party/netty-4.2.22.Final-quiche-LICENSE.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/netty-4.2.22.Final-quiche-LICENSE.txt</file>
                 </transformer>
                 <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
-                  <resource>META-INF/clever/LICENSES/third-party/netty-4.2.21.Final-boringssl-LICENSE.txt</resource>
-                  <file>${project.basedir}/../LICENSES/third-party/netty-4.2.21.Final-boringssl-LICENSE.txt</file>
+                  <resource>META-INF/clever/LICENSES/third-party/netty-4.2.22.Final-boringssl-LICENSE.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/netty-4.2.22.Final-boringssl-LICENSE.txt</file>
                 </transformer>
                 <!-- Collect conventional upstream NOTICE.TXT resources where present;
                      other nonstandard notices still require the third-party audit. -->

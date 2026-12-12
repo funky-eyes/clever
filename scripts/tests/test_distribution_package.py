@@ -119,9 +119,9 @@ class DualDistributionTest(unittest.TestCase):
                                          "LICENSES/third-party/re2j-1.9-LICENSE.txt",
                                          "LICENSES/third-party/jspecify-1.0.1-LICENSE.txt",
                                          "LICENSES/third-party/grpc-java-1.83.1-NOTICE.txt",
-                                         "LICENSES/third-party/netty-4.2.21.Final-NOTICE.txt",
-                                         "LICENSES/third-party/netty-4.2.21.Final-quiche-LICENSE.txt",
-                                         "LICENSES/third-party/netty-4.2.21.Final-boringssl-LICENSE.txt"):
+                                         "LICENSES/third-party/netty-4.2.22.Final-NOTICE.txt",
+                                         "LICENSES/third-party/netty-4.2.22.Final-quiche-LICENSE.txt",
+                                         "LICENSES/third-party/netty-4.2.22.Final-boringssl-LICENSE.txt"):
                         self.assertIn(license_name, names)
                         member_name = (one.name.removesuffix(".tar.gz")
                                        + "/" + license_name)

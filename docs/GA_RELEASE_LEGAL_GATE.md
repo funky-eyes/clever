@@ -57,7 +57,7 @@ changes the tree and requires a fresh exact-SHA candidate.
 
 ## Third-party dependency inventory (auditor input, not a legal verdict)
 
-Netty now uses version `4.2.21.Final` consistently in the root POM, embedded JAR resources, release archives and legal regression tests. The upstream 4.2.21-tagged NOTICE, Quiche and BoringSSL files have the same Git blob IDs as the 4.2.19 files: `21367472ae93ec2e7e2fc2998589023498b0ef18`, `c044775c1d9e6065434d079e852e1a4865dfdf0b` and `37a5b7439bf6d245179326da069fa561e20067ef`. Tests bind those exact source bytes and verify their packaged copies. This checks these three texts only; it does not establish the shipped native-component inventory or complete the wider third-party license audit.
+Netty now uses version `4.2.22.Final` consistently in the root POM, embedded JAR resources, release archives and legal regression tests. The upstream 4.2.22-tagged NOTICE, Quiche and BoringSSL files have the same Git blob IDs as in 4.2.21: `21367472ae93ec2e7e2fc2998589023498b0ef18`, `c044775c1d9e6065434d079e852e1a4865dfdf0b` and `37a5b7439bf6d245179326da069fa561e20067ef`. The three texts were also verified byte-for-byte against the 4.2.22 native QUIC JARs for Linux and macOS, on x86-64 and AArch64. Tests bind those exact source bytes and verify the Clever packaged copies. This checks these three texts only; it does not establish the shipped native-component inventory or complete the wider third-party license audit.
 
 The release-only JVM and JVM+AOT RC workflows collect a reproducible third-party
 **dependency metadata** report after the full JVM test pass. It includes:
@@ -185,20 +185,20 @@ Git-tag texts are kept at `LICENSES/third-party/checker-qual-3.55.1.txt`
 and `LICENSES/third-party/slf4j-api-2.0.17.txt`, embedded into the JVM JAR
 and included in both distribution formats. The upstream root NOTICE texts for
 gRPC Java 1.83.1 (Git blob `f70c5620cf75a7c10de39134b889d4c4379b33d2`)
-and Netty 4.2.21.Final (Git blob
+and Netty 4.2.22.Final (Git blob
 `21367472ae93ec2e7e2fc2998589023498b0ef18`) are independently
 preserved at `LICENSES/third-party/grpc-java-1.83.1-NOTICE.txt` and
-`LICENSES/third-party/netty-4.2.21.Final-NOTICE.txt`, both in the shaded
+`LICENSES/third-party/netty-4.2.22.Final-NOTICE.txt`, both in the shaded
 JVM JAR and distribution archives. Their original Git-tag blobs are
 checked by regression tests and the actual JAR/archive copies are verified
 byte-for-byte. The Netty QUIC-linked original
-[Quiche BSD-2-Clause terms](https://github.com/netty/netty/blob/netty-4.2.21.Final/license/LICENSE.quiche.txt),
+[Quiche BSD-2-Clause terms](https://github.com/netty/netty/blob/netty-4.2.22.Final/license/LICENSE.quiche.txt),
 Git blob `c044775c1d9e6065434d079e852e1a4865dfdf0b`,
-and [BoringSSL notices](https://github.com/netty/netty/blob/netty-4.2.21.Final/license/LICENSE.boringssl.txt),
+and [BoringSSL notices](https://github.com/netty/netty/blob/netty-4.2.22.Final/license/LICENSE.boringssl.txt),
 Git blob `37a5b7439bf6d245179326da069fa561e20067ef`,
 are also preserved independently in
-`LICENSES/third-party/netty-4.2.21.Final-quiche-LICENSE.txt` and
-`LICENSES/third-party/netty-4.2.21.Final-boringssl-LICENSE.txt`
+`LICENSES/third-party/netty-4.2.22.Final-quiche-LICENSE.txt` and
+`LICENSES/third-party/netty-4.2.22.Final-boringssl-LICENSE.txt`
 and verified in the JAR/archive. Quiche expressly requires copyright,
 conditions and disclaimer retention in binary redistribution.
 This fixes concrete source-JAR collision/linked-native attribution
