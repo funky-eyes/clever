@@ -1,5 +1,6 @@
 package icu.funkye.clever.persistence.jdbc;
 
+import icu.funkye.clever.llm.LlmQuotaPolicy;
 import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmRoutingSignal;
@@ -145,14 +146,14 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
     public boolean begin(
             Key key, String credential, LlmRegistry.Model model, boolean streaming, long started, long leaseMillis)
             throws SQLException {
-        return begin(key, credential, model, streaming, started, leaseMillis, true, false, null, null)
+        return begin(key, credential, model, streaming, started, leaseMillis, true, false, null, null, false)
                 .admitted();
     }
 
     @Override
     public boolean beginCount(Key key, String credential, LlmRegistry.Model model, long started, long leaseMillis)
             throws SQLException {
-        return begin(key, credential, model, false, started, leaseMillis, false, false, null, null)
+        return begin(key, credential, model, false, started, leaseMillis, false, false, null, null, false)
                 .admitted();
     }
 
@@ -200,7 +201,34 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             String accountId)
             throws SQLException {
         boolean meteredTokens = !countOnly && (attempt == null || attempt.kind() != LlmRoutingSignal.Kind.FUN_ASR);
-        return begin(key, credential, model, streaming, started, leaseMillis, meteredTokens, false, attempt, accountId);
+        return begin(
+                key,
+                credential,
+                model,
+                streaming,
+                started,
+                leaseMillis,
+                meteredTokens,
+                false,
+                attempt,
+                accountId,
+                false);
+    }
+
+    /** The gateway already reserved its own RPM, conditional rates and concurrency. */
+    public Admission beginWithLocalRates(
+            Key key,
+            String credential,
+            LlmRegistry.Model model,
+            boolean streaming,
+            long started,
+            long leaseMillis,
+            boolean countOnly,
+            LlmRoutingSignal.Attempt attempt,
+            String accountId)
+            throws SQLException {
+        boolean metered = !countOnly && (attempt == null || attempt.kind() != LlmRoutingSignal.Kind.FUN_ASR);
+        return begin(key, credential, model, streaming, started, leaseMillis, metered, false, attempt, accountId, true);
     }
 
     private Admission begin(
@@ -213,7 +241,8 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             boolean meteredTokens,
             boolean retriedScope,
             LlmRoutingSignal.Attempt attempt,
-            String accountId)
+            String accountId,
+            boolean localRates)
             throws SQLException {
         Long expectedPriceVersion = attempt == null ? null : attempt.priceVersion();
         // Passthrough token counts have no trusted priceable model identity.
@@ -222,7 +251,8 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                 : attempt.kind() == LlmRoutingSignal.Kind.FUN_ASR
                         || meteredTokens && attempt.kind() != LlmRoutingSignal.Kind.PASSTHROUGH;
         try (var c = db.getConnection()) {
-            if (expectedPriceVersion == null
+            if (!localRates
+                    && expectedPriceVersion == null
                     && model.selectedProviderTags().isEmpty()
                     && model.selectedAccountTags().isEmpty()
                     && insert(
@@ -242,10 +272,16 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             JdbcLlmQuotaStore.transaction(c);
             try {
                 String team = model.teamId();
-                var caller = JdbcLlmQuotaStore.lock(c, team, CALLER, credential);
-                var alias = JdbcLlmQuotaStore.lock(c, team, MODEL, model.id());
-                var target = JdbcLlmQuotaStore.lock(c, team, TARGET, model.providerId());
-                var policies = JdbcLlmQuotaPolicies.lockEnabled(c, team);
+                var caller = localRates
+                        ? JdbcLlmQuotaStore.lockTokens(c, team, CALLER, credential, meteredTokens)
+                        : JdbcLlmQuotaStore.lock(c, team, CALLER, credential);
+                var alias = localRates
+                        ? JdbcLlmQuotaStore.lockTokens(c, team, MODEL, model.id(), meteredTokens)
+                        : JdbcLlmQuotaStore.lock(c, team, MODEL, model.id());
+                var target = localRates
+                        ? JdbcLlmQuotaStore.lockTokens(c, team, TARGET, model.providerId(), meteredTokens)
+                        : JdbcLlmQuotaStore.lock(c, team, TARGET, model.providerId());
+                List<LlmQuotaPolicy> policies = localRates ? List.of() : JdbcLlmQuotaPolicies.lockEnabled(c, team);
                 long now = JdbcLlmQuotaStore.now(c);
                 var conditional = JdbcLlmQuotaPolicies.evaluate(c, policies, credential, model, now);
                 var callerRefusal = JdbcLlmQuotaStore.refusal(c, team, CALLER, credential, caller, now, meteredTokens);
@@ -265,9 +301,9 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                     long delay = targetOnly ? targetWait : wait;
                     throw new LlmQuotaStore.Exceeded(delay, targetOnly, wait(refusal) == delay ? refusal : null);
                 }
-                JdbcLlmQuotaStore.reserve(c, team, CALLER, credential, caller, now, meteredTokens);
-                JdbcLlmQuotaStore.reserve(c, team, MODEL, model.id(), alias, now, meteredTokens);
-                JdbcLlmQuotaStore.reserve(c, team, TARGET, model.providerId(), target, now, meteredTokens);
+                JdbcLlmQuotaStore.reserve(c, team, CALLER, credential, caller, now, meteredTokens, localRates);
+                JdbcLlmQuotaStore.reserve(c, team, MODEL, model.id(), alias, now, meteredTokens, localRates);
+                JdbcLlmQuotaStore.reserve(c, team, TARGET, model.providerId(), target, now, meteredTokens, localRates);
                 conditional.reserve(c);
                 long expires = Math.addExact(now, leaseMillis);
                 insert(
@@ -323,7 +359,8 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                         meteredTokens,
                         true,
                         attempt,
-                        accountId);
+                        accountId,
+                        localRates);
             }
             throw e;
         }
@@ -482,6 +519,19 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
 
     private static long wait(LlmQuotaStore.Refusal refusal) {
         return refusal == null ? -1 : refusal.waitSeconds();
+    }
+
+    /** Distinguish a lost commit acknowledgement from a missing attempt before acknowledging a replay. */
+    public boolean isSettled(Key key) throws SQLException {
+        try (var c = db.getConnection();
+                var s = c.prepareStatement(
+                        "SELECT outcome FROM clever_llm_usage WHERE request_id=? AND attempt_no=?")) {
+            s.setString(1, key.requestId());
+            s.setInt(2, key.attempt());
+            try (var rows = s.executeQuery()) {
+                return rows.next() && !"pending".equals(rows.getString(1));
+            }
+        }
     }
 
     private static boolean exists(Connection c, Key key) throws SQLException {

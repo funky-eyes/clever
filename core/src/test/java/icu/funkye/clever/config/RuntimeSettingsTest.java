@@ -1,5 +1,6 @@
 package icu.funkye.clever.config;
 
+import icu.funkye.clever.llm.LlmAccountingMode;
 import icu.funkye.clever.snapshot.ProductionSnapshotSettings;
 import icu.funkye.clever.snapshot.ShadowSnapshotSettings;
 import org.junit.jupiter.api.Test;
@@ -15,6 +16,27 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class RuntimeSettingsTest {
     @TempDir
     Path directory;
+
+    @Test
+    void accountingUsesDottedPropertyAndEnvironmentWinsEvenOverInvalidFileValue() throws Exception {
+        var file = directory.resolve("clever.properties");
+        assertThat(LlmAccountingMode.from(RuntimeSettings.load(Map.of(), directory)))
+                .isEqualTo(LlmAccountingMode.LOCAL);
+        Files.writeString(file, "clever.llm.accounting.mode=database");
+        assertThat(LlmAccountingMode.from(RuntimeSettings.load(Map.of(), directory)))
+                .isEqualTo(LlmAccountingMode.DATABASE);
+        String key = "CLEVER_LLM_ACCOUNTING_MODE";
+        assertThat(LlmAccountingMode.from(RuntimeSettings.load(Map.of(key, "local"), directory)))
+                .isEqualTo(LlmAccountingMode.LOCAL);
+        assertThatThrownBy(() -> LlmAccountingMode.from(RuntimeSettings.load(Map.of(key, ""), directory)))
+                .isInstanceOf(IllegalArgumentException.class);
+        Files.writeString(file, "clever.llm.accounting.mode=other");
+        assertThatThrownBy(() -> LlmAccountingMode.from(RuntimeSettings.load(Map.of(), directory)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("clever.llm.accounting.mode");
+        assertThat(LlmAccountingMode.from(RuntimeSettings.load(Map.of(key, "database"), directory)))
+                .isEqualTo(LlmAccountingMode.DATABASE);
+    }
 
     @Test
     void http3PortDefaultsToEffectiveTcpPortAndPreservesOverrides() throws Exception {

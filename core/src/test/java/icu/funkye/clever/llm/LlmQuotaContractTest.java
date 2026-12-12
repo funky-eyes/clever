@@ -67,6 +67,7 @@ class LlmQuotaContractTest {
                 var replica = new HikariDataSource(cfg);
                 var workers = Executors.newVirtualThreadPerTaskExecutor()) {
             new JdbcSchemaMigrator(db, dialect).migrate();
+            LlmDatabaseAccountingTest.sharedAdmission(db, replica);
             var identities = new JdbcIdentityStore(db);
             String team = identities
                     .createTeam("quota-" + UUID.randomUUID(), "", null, List.of())

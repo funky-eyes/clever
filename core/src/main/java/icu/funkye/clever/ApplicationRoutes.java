@@ -33,6 +33,7 @@ import icu.funkye.clever.auth.WorkloadManagementApi;
 import icu.funkye.clever.auth.WorkloadStore;
 import icu.funkye.clever.catalog.CatalogApi;
 import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.config.RuntimeSettings;
 import icu.funkye.clever.configuration.ConfigurationApi;
 import icu.funkye.clever.configuration.ConfigurationExportService;
 import icu.funkye.clever.configuration.ConfigurationImportService;
@@ -44,6 +45,7 @@ import icu.funkye.clever.grpc.GrpcMcpToolProvider;
 import icu.funkye.clever.grpc.GrpcReflectionClient;
 import icu.funkye.clever.grpc.GrpcReflectionService;
 import icu.funkye.clever.grpc.GrpcServiceStore;
+import icu.funkye.clever.llm.LlmAccountingMode;
 import icu.funkye.clever.llm.LlmAsyncUsageStore;
 import icu.funkye.clever.llm.LlmBackgroundHealth;
 import icu.funkye.clever.llm.LlmBudgetNotifier;
@@ -860,6 +862,11 @@ final class ApplicationRoutes {
         WebSocketEndpoint realtime = null;
         LlmCallerAccess managementLlmCallers = null;
         LlmCallerStore llm = stores.find(LlmCallerStore.class).orElse(null);
+        var accountingMode = LlmAccountingMode.from(RuntimeSettings.getenv());
+        if (accountingMode == LlmAccountingMode.DATABASE
+                && (llm == null || !(stores.find(LlmUsageStore.class).orElse(null) instanceof JdbcLlmUsageStore))) {
+            throw new IllegalStateException("Database LLM accounting requires JDBC usage storage");
+        }
         if (llm != null) {
             var oidcCallers = LlmOidcCallers.fromSystem(config, core.apacheHttp());
             var targets = new UpstreamTargetPolicy(

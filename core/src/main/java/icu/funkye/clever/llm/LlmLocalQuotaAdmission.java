@@ -17,14 +17,24 @@ final class LlmLocalQuotaAdmission {
     private final Map<JdbcLlmQuotaSnapshot.CounterKey, RateState> rates = new HashMap<>();
     private final Map<LlmUsageStore.Key, Active> active = new HashMap<>();
 
+    private final boolean localRatesOnly;
+
+    LlmLocalQuotaAdmission() {
+        this(false);
+    }
+
+    LlmLocalQuotaAdmission(boolean localRatesOnly) {
+        this.localRatesOnly = localRatesOnly;
+    }
+
     private static final class State {
         long minute, day, requests;
         BigDecimal minuteTokens, dayTokens;
 
-        State(JdbcLlmQuotaSnapshot.Window value) {
+        State(JdbcLlmQuotaSnapshot.Window value, boolean localRatesOnly) {
             minute = value.minute();
             day = value.day();
-            requests = value.requests();
+            requests = localRatesOnly ? 0 : value.requests();
             minuteTokens = value.minuteTokens();
             dayTokens = value.dayTokens();
         }
@@ -85,6 +95,9 @@ final class LlmLocalQuotaAdmission {
         for (var key : keys) {
             var window = snapshot.limits().get(key);
             if (window == null) continue;
+            if (localRatesOnly
+                    && window.limits().rpm() == null
+                    && window.limits().concurrency() == null) continue;
             if (!states.containsKey(key) && states.size() >= MAX_COUNTERS) {
                 states.entrySet()
                         .removeIf(entry -> entry.getValue().day != now / DAY
@@ -93,7 +106,7 @@ final class LlmLocalQuotaAdmission {
                                         .noneMatch(attempt -> attempt.keys().contains(entry.getKey())));
                 if (states.size() >= MAX_COUNTERS) throw new IllegalStateException("Local LLM quota counters are full");
             }
-            var state = states.computeIfAbsent(key, ignored -> new State(window));
+            var state = states.computeIfAbsent(key, ignored -> new State(window, localRatesOnly));
             state.align(now);
             var refusal = refusal(window.limits(), state, key, now, metered);
             if (refusal != null) {
@@ -118,7 +131,8 @@ final class LlmLocalQuotaAdmission {
                     if (rates.size() >= MAX_COUNTERS)
                         throw new IllegalStateException("Local LLM rate counters are full");
                 }
-                state = new RateState(rule, snapshot.counters().get(key), now);
+                state = new RateState(
+                        rule, localRatesOnly ? null : snapshot.counters().get(key), now);
                 rates.put(key, state);
             }
             if (state.slot != rule.window().slot(now)) {

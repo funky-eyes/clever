@@ -181,6 +181,22 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
         }
     }
 
+    // With local request limits, only metered attempts participate in the shared token ledger.
+    static Window lockTokens(Connection c, String team, Scope scope, String id, boolean metered) throws SQLException {
+        if (!metered) return null;
+        var w = lock(c, team, scope, id);
+        if (w == null) return null;
+        var limits = w.limits();
+        if (limits.tpm() == null && limits.dailyTokens() == null) return null;
+        return new Window(
+                new Limits(null, null, limits.tpm(), limits.dailyTokens()),
+                w.minute(),
+                w.day(),
+                w.requests(),
+                w.minuteTokens(),
+                w.dayTokens());
+    }
+
     static String clockMillis(Connection c) throws SQLException {
         return switch (c.getMetaData().getDatabaseProductName()) {
             case "PostgreSQL" -> "FLOOR(EXTRACT(EPOCH FROM clock_timestamp())*1000)";
@@ -247,7 +263,15 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
         return limit != null && used.compareTo(BigDecimal.valueOf(limit)) >= 0;
     }
 
-    static void reserve(Connection c, String team, Scope scope, String id, Window w, long now, boolean meteredTokens)
+    static void reserve(
+            Connection c,
+            String team,
+            Scope scope,
+            String id,
+            Window w,
+            long now,
+            boolean meteredTokens,
+            boolean localRates)
             throws SQLException {
         if (w == null) return;
         boolean minute = w.minute() == now / MINUTE;
@@ -257,7 +281,7 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
                         + MATCH)) {
             s.setLong(1, now / MINUTE);
             s.setLong(2, now / DAY);
-            s.setLong(3, minute ? w.requests() + 1 : 1);
+            s.setLong(3, (minute ? w.requests() : 0) + (localRates ? 0 : 1));
             s.setBigDecimal(4, minute ? w.minuteTokens().add(tokens) : tokens);
             s.setBigDecimal(5, w.day() == now / DAY ? w.dayTokens().add(tokens) : tokens);
             bindTarget(s, 6, team, scope, id);
