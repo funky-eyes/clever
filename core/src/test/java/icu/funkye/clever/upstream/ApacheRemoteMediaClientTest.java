@@ -425,6 +425,13 @@ class ApacheRemoteMediaClientTest {
                              "usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}
                             """;
                 }
+                if (exchange.getRequestURI().getPath().endsWith("/converse")) {
+                    body =
+                            """
+                            {"output":{"message":{"role":"assistant","content":[{"text":"Read with Converse"}]}},
+                             "stopReason":"end_turn","usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5}}
+                            """;
+                }
                 byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().add("Content-Type", "application/json");
                 exchange.sendResponseHeaders(200, bytes.length);
@@ -467,6 +474,33 @@ class ApacheRemoteMediaClientTest {
                     url + "/claude",
                     "claude-pdf",
                     LlmRegistry.Capability.RESPONSES_BRIDGE);
+            var bedrock = new LlmRegistry.Provider(id(), team, "bedrock", url + "/bedrock", "bedrock", true, true, 0);
+            registry.createProvider(
+                    bedrock,
+                    """
+                    {"region":"us-east-1","access_key_id":"AKIATESTTESTTESTTEST",
+                     "secret_access_key":"1234567890123456789012345678901234567890"}
+                    """);
+            var nova = new LlmRegistry.Model(
+                    id(),
+                    team,
+                    "nova-pdf",
+                    bedrock.id(),
+                    "us.amazon.nova-lite-v1:0",
+                    true,
+                    0,
+                    LlmRegistry.Capability.RESPONSES_AUTO);
+            var micro = new LlmRegistry.Model(
+                    id(),
+                    team,
+                    "micro-pdf",
+                    bedrock.id(),
+                    "amazon.nova-micro-v1:0",
+                    true,
+                    0,
+                    LlmRegistry.Capability.RESPONSES_BRIDGE);
+            registry.createModel(nova);
+            registry.createModel(micro);
             long now = Instant.now().getEpochSecond();
             var jwt = new LocalJwtService(Optional.of("remote-images-acceptance-test-key"));
             var caller = new ApiTokenRecord(
@@ -480,6 +514,8 @@ class ApacheRemoteMediaClientTest {
                             nativePdf.id(),
                             chatPdf.id(),
                             vertexAudio.id(),
+                            nova.id(),
+                            micro.id(),
                             claudePdf.id()));
             var other = new ApiTokenRecord(
                     id(), owner.id(), "other", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
@@ -718,6 +754,72 @@ class ApacheRemoteMediaClientTest {
                 assertThat(fixture.receivedCredential.get()).isFalse();
                 assertThat(fixture.calls).hasValue(15);
                 assertThat(calls).hasValue(12);
+
+                String novaRequest = fileRequest(nova.name(), pdfUrl);
+                int lookups = fixture.lookups.get();
+                assertThat(gateway.post(endpoint, jwt.issueApiToken(other), novaRequest)
+                                .statusCode())
+                        .isEqualTo(403);
+                assertThat(disabled.post(endpoint, bearer, novaRequest).statusCode())
+                        .isEqualTo(400);
+                assertThat(gateway.post(endpoint, bearer, fileRequest(micro.name(), pdfUrl))
+                                .statusCode())
+                        .isEqualTo(400);
+                assertThat(gateway.post(
+                                        endpoint,
+                                        bearer,
+                                        novaRequest.replace("\"filename\"", "\"detail\":\"high\",\"filename\""))
+                                .statusCode())
+                        .isEqualTo(400);
+                String signed = fileRequest(nova.name(), pdfUrl + "?X-Amz-Signature=private-fixture-signature");
+                for (boolean stream : List.of(false, true)) {
+                    var rejected = gateway.post(
+                            endpoint, bearer, signed.replace("\"input\":", "\"stream\":" + stream + ",\"input\":"));
+                    assertThat(rejected.statusCode()).isEqualTo(400);
+                    assertThat(rejected.body()).doesNotContain("private-fixture-signature", pdfUrl);
+                }
+                assertThat(gateway.post(
+                                        endpoint,
+                                        bearer,
+                                        novaRequest.replace("\"content\":[", "\"content\":[" + missingHandle + ","))
+                                .statusCode())
+                        .isEqualTo(404);
+                assertThat(fixture.lookups).hasValue(lookups);
+                assertThat(fixture.calls).hasValue(15);
+                assertThat(calls).hasValue(12);
+                quota.replace(
+                        team,
+                        LlmQuotaStore.Scope.TARGET,
+                        nova.providerId(),
+                        0,
+                        new LlmQuotaStore.Limits(null, null, null, 1L));
+                var accepted =
+                        gateway.post(endpoint, bearer, novaRequest, Map.of("cookie", List.of("private-caller-cookie")));
+                assertThat(accepted.statusCode()).as(accepted.body()).isEqualTo(200);
+                assertThat(accepted.body()).contains("Read with Converse");
+                String requestId =
+                        accepted.headers().firstValue("x-clever-request-id").orElseThrow();
+                assertThat(new JdbcLlmUsageStore(db).diagnostics(team, requestId))
+                        .singleElement()
+                        .satisfies(attempt -> {
+                            assertThat(attempt.providerId()).isEqualTo(nova.providerId());
+                            assertThat(attempt.outcome()).isEqualTo("SUCCESS");
+                            assertThat(attempt.totalTokens()).isEqualTo(5L);
+                        });
+                var blocks = JSON.readTree(received.get()).at("/messages/0/content");
+                assertThat(blocks.at("/0/document/format").textValue()).isEqualTo("pdf");
+                assertThat(blocks.at("/0/document/name").textValue()).isEqualTo("Document 1");
+                assertThat(blocks.at("/0/document/source/bytes").textValue()).isEqualTo("JVBERi0xLjcK");
+                assertThat(blocks.at("/1/text").textValue()).isEqualTo(".");
+                assertThat(received.get()).doesNotContain(pdfUrl, "manual.pdf", "citations");
+                assertThat(modelAuthorization.get()).startsWith("AWS4-HMAC-SHA256 ");
+                assertThat(fixture.receivedCredential.get()).isFalse();
+                int afterSuccess = fixture.lookups.get();
+                assertThat(gateway.post(endpoint, bearer, novaRequest).statusCode())
+                        .isEqualTo(429);
+                assertThat(fixture.lookups).hasValue(afterSuccess);
+                assertThat(fixture.calls).hasValue(16);
+                assertThat(calls).hasValue(13);
             }
         } finally {
             upstream.stop(0);
