@@ -2,23 +2,82 @@
 
 [Issue #365](https://github.com/funky-eyes/clever/issues/365) compares the public gateway in [AISIX OSS `11bf123`](https://github.com/api7/aisix/tree/11bf123f094da132ba17c600839583dfdffa925d) with [Clever `2bd1142`](https://github.com/funky-eyes/clever/tree/2bd11423859a696b58d00a6af94396db7f17487e). The [baseline in #354](https://github.com/funky-eyes/clever/issues/354) excludes plugins, commercial budgets and managed services. The [subsequent AISIX changes](https://github.com/api7/aisix/compare/11bf123f094da132ba17c600839583dfdffa925d...3061a56f4bd1bdd81d026d8065b777a2e18deec3) include routing and cache key edits. The comparisons below use the pinned revision.
 
-**Deployment boundary.** Two Clever replicas can share eligible Chat replies through PostgreSQL or MySQL. Each standard gateway still admits requests against its own counters and measures its own routing signals. Routing a caller to a stable gateway can reduce split counting. Choosing an upstream target inside that gateway cannot provide this affinity. See the [quota operating guidance](llm-registry.md#caller-model-and-provider-quotas) and the [decision on per-instance RPM](https://github.com/funky-eyes/clever/issues/365#issuecomment-7473882053).
+**Deployment boundary.** Two Clever replicas can share eligible Chat replies through PostgreSQL or MySQL. Each gateway measures its own routing signals and enforces RPM, conditional rate limits and concurrency per process in both accounting modes. Routing a caller to a stable gateway can reduce split counting. Choosing an upstream target inside that gateway cannot provide this affinity. See the [quota operating guidance](llm-registry.md#caller-model-and-provider-quotas) and the [decision on per-instance RPM](https://github.com/funky-eyes/clever/issues/365#issuecomment-7473882053).
 
 ## Choose a billing topology
 
-[Phase-one billing](https://github.com/funky-eyes/clever/issues/418) uses one primary database for the ledger. Each JDBC gateway admits inference against its local snapshot and reserves money locally. Terminal events reach the database asynchronously. A warm peer incorporates changed monetary totals on the next successful refresh that reads those commits. A balance update alone does not invalidate an unchanged routing policy. Requests already admitted can complete, and a final charge can exceed its hold.
+Set `clever.llm.accounting.mode=local` or `clever.llm.accounting.mode=database` in `clever.properties`. At startup `CLEVER_LLM_ACCOUNTING_MODE` overrides the selected file. An absent setting defaults to `local`. Blank or unsupported values fail startup. Use one mode across the deployment.
 
 | Deployment | When to choose it | Operating boundary |
 | --- | --- | --- |
-| Single gateway | One process can handle peak demand and planned downtime is acceptable. | All reservations use one process. Allow headroom for outstanding attempts. Preserve its journal volume over restarts and verify replay before reopening traffic. |
-| One public active, one warm standby | Continuity matters and one gateway can serve the full load. | Keep both processes running. Use the external load balancer and network rules to admit public inference on exactly one. The standby refreshes its normal snapshots. Clever has no automatic leader election or fencing. |
-| Active/active | Throughput or availability outweighs short-term overspend risk. | Each replica can reserve the same remaining balance while requests, delivery and refresh overlap. Leave a margin for bursts and outages. If a strict global ceiling is required, enforce it with a shared atomic reservation mechanism outside this gateway. |
+| Single gateway, `local` | One process can handle peak demand and planned downtime is acceptable. | All reservations use one process. Allow headroom for outstanding attempts. Preserve its journal volume over restarts and verify replay before reopening traffic. |
+| One public active, one warm standby, `local` | Continuity matters and one gateway can serve the full load. | Keep both processes running. Use the external load balancer and network rules to admit public inference on exactly one. The standby refreshes its normal snapshots. Clever has no automatic leader election or fencing. |
+| Active/active, `local` | Throughput or availability outweighs short-term overspend risk. | Each replica can reserve the same remaining balance while requests, delivery and refresh overlap. Leave a margin for bursts and outages. |
+| Active/active, `database` | Gateways must share token balances and monetary holds. | Use one highly available writable PostgreSQL or MySQL primary. Allow for database round trips and contention on popular accounts. |
 
-Use matching versions, migrations, policy settings, clocks, JWT signing keys, credential encryption keys and, when enabled, attribution keys on both gateways. Connect both to the same writable primary. Give each gateway an exclusive persistent [usage journal](llm-registry.md#billing-delivery-and-local-replay) and keep its own journal key available for recovery. A standby never reads another running process's journal.
+Use matching versions, migrations, policy settings, clocks, JWT signing keys, credential encryption keys and, when enabled, attribution keys on both gateways. Connect both to the same writable primary.
+
+### Database accounting
+
+Before dispatch, a short transaction reserves the applicable token windows and budget holds, captures the price and records the pending attempt. A refusal rolls back the transaction. Exhausted limits return HTTP 429. If Clever cannot verify admission against the primary, it returns HTTP 503 without dispatch or fallback to local accounting. `CLEVER_LLM_BUDGET_FAIL_MODE` controls asynchronous delivery only. Database mode rejects any nonblank `CLEVER_LLM_USAGE_JOURNAL_DIR`, `CLEVER_LLM_USAGE_JOURNAL_KEY` or `CLEVER_LLM_USAGE_JOURNAL_CAPACITY` at startup.
+
+The transaction releases its connection and locks before inference, including streams and Realtime sessions. On completion a second transaction reconciles tokens and spend together by request ID and attempt number. Repeating settlement for the same attempt cannot charge it twice. For a daily limit of five tokens, once A settles five, B rejects the next metered attempt in that window. **Allow headroom.** Several requests can each reserve one token before any of them finishes. Their actual usage and final cost can exceed the reservations.
+
+**Recovery.** After a timeout, process loss or uncertain commit, restore the writable primary and check each affected request ID and attempt against the ledger and provider records. Use the ledger checks in [handover](#active-and-standby-handover). A pending attempt may still be streaming. When a hold expires, its amount moves to uncertain spend and still counts against the original budget window. A later completion can settle it. Check the originating gateway before treating it as interrupted. Keep unknown usage separate from zero and include uncertain holds in reconciliation. Transient SQL settlement failures use the bounded in-memory retry queue (`CLEVER_LLM_USAGE_WRITE_QUEUE_CAPACITY`, `CLEVER_LLM_USAGE_WRITE_MAX_RETRIES`, `CLEVER_LLM_USAGE_WRITE_RETRY_INTERVAL_MS`). If retries are exhausted or the queue fills, the attempt remains pending. Investigate the outstanding record before reopening affected traffic. Never repeat inference to repair a charge.
+
+### Switching modes
+
+1. Block new inference on all replicas. Drain requests, streams and Realtime sessions with the old workers still running. Wait for delivery retries and replay outstanding journals in `local` mode using their original volumes and keys.
+2. Reconcile the last attempts, holds and spend on the primary. Local token counters live in memory. Plan the change at a quota reset or account for the remaining allowance separately.
+3. Stop the old writers. Remove the journal settings before enabling `database`. Start every replica in the same mode, check readiness and verify admission and settlement on a dedicated team before restoring traffic. Follow the same drain and reconciliation steps for rollback.
+
+### Local accounting
+
+[Phase-one billing](https://github.com/funky-eyes/clever/issues/418) uses a local snapshot and local monetary reservations. Terminal events reach the ledger asynchronously. A warm peer incorporates changed monetary totals on the next successful refresh that reads those commits. A balance update alone does not invalidate an unchanged routing policy. Requests already admitted can complete, and a final charge can exceed its hold.
+
+For durable replay, give each gateway an exclusive persistent [usage journal](llm-registry.md#billing-delivery-and-local-replay) and keep its own journal key available for recovery. A standby never reads another running process's journal.
 
 Monetary budgets and [#365 token quotas](https://github.com/funky-eyes/clever/issues/365) have different propagation rules. A settled charge can stop later admissions on a warm peer. RPM, TPM, daily tokens and concurrent requests still use per-process counters. Caller affinity can reduce split counting. It cannot coordinate different callers sharing a budget. Neither the billing failure mode `sticky` nor a sticky upstream routing strategy selects a gateway leader.
 
 Scoped budget refresh groups caller and provider totals by team, scope, currency and window boundaries. More distinct periods and timezones can produce more groups. Volume of matching ledger rows, distinct subjects, database capacity, refresh cadence, journal sync latency and delivery backlog still affect throughput. Measure peak load and recovery time with your own policy mix. A configured refresh interval alone gives no bound on commit-to-admission delay during failure.
+
+### PostgreSQL accounting benchmark
+
+[The benchmark](../core/src/test/java/icu/funkye/clever/llm/LlmAccountingBenchmark.java) ran two stores with independent JDBC pools in one GraalVM 25 JVM against one PostgreSQL database. Eight closed-loop workers shared one team budget and model quota or each used a separate team and model. Each case warmed up with 128 requests, then measured 1,024 synthetic Chat attempts on fresh accounts (three input and two output tokens each). This single run covers accounting only. It excludes HTTP, inference, streaming and inter-pod networking.
+
+| Mode | Teams | Admission P50/P95/P99 (µs) | Completion P50/P95/P99 (µs) | Foreground req/s | Drained req/s | Mean lock waiters |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `local` | 8 | 48.1/96.6/3458.8 | 35.3/78.2/9757.1 | 14453.8 | 268.8 | 4.750 |
+| `database` | 8 | 10175.0/16629.9/42022.8 | 6961.7/11028.9/27532.5 | 411.6 | 410.9 | 0.002 |
+| `local` | 1 | 9.5/26.0/80.3 | 6.2/22.6/47.5 | 53153.8 | 214.8 | 6.469 |
+| `database` | 1 | 21909.2/66245.7/99275.2 | 26002.1/73079.0/108637.5 | 131.2 | 131.2 | 6.561 |
+
+Local completion acknowledges enqueueing. Database completion waits for commit. Foreground throughput ends at the last worker return. Drained throughput includes queued writes. The large local burst rate reflects buffering. With a shared team, database throughput fell from 410.9 to 131.2 drained requests/s. Lock waiters count benchmark sessions waiting on PostgreSQL locks, averaged over `pg_stat_activity` samples taken through drain with a 5 ms pause between queries.
+
+Each case reconciled 1,024 successful attempts, 5,120 tokens in both usage and daily quotas, and USD 0.005120 in estimated spend. Errors, pending attempts, outstanding holds and uncertain spend were all zero.
+
+To reproduce, set `CLEVER_TEST_POSTGRES_URL`, `CLEVER_TEST_POSTGRES_USER` and `CLEVER_TEST_POSTGRES_PASSWORD` for a disposable PostgreSQL database. The test runs migrations and writes fixture data. Run from the repository root on GraalVM 25.
+
+```sh
+mvn -pl core -am -Dskip.installnodenpm=true -Dskip.npm=true \
+  -Dsurefire.failIfNoSpecifiedTests=false -Dtest=LlmAccountingBenchmark \
+  '-DargLine=-Xmx1300m -XX:+UseG1GC' test
+```
+
+#### Contention and team budget aggregation
+
+Use `-Daccounting.workers=N` (1–64, default 8) and `-Daccounting.requests=M` (default 1,024, divisible by N). The benchmark sizes each pool for its workers plus a monitoring connection. Budget for both pools on the PostgreSQL primary.
+
+A follow-up on PostgreSQL 14.18 and GraalVM 25.0.4 used a four-vCPU host with the same workload and a fresh database per version. The original team budget query joined every charge to its usage row. The revised query reads the team, currency, admission time and amounts directly from `clever_llm_spend`. Scoped queries still join usage for attribution.
+
+| Database mode, eight workers | Drained req/s before → after | Admission P99 (ms) | Completion P99 (ms) |
+| --- | ---: | ---: | ---: |
+| Eight teams | 461.5 → 471.0 | 32.2 → 29.7 | 28.2 → 28.9 |
+| One team and model | 136.9 → 172.4 | 102.0 → 63.6 | 101.8 → 73.2 |
+
+All cases reconciled. In the shared case, the mean number of sessions waiting for locks remained near 6.6. During a separate concurrency sweep, sampled lock waits were concentrated on locking reads and reconciliation updates of `clever_llm_quota`. Increasing concurrency on a single model can increase tail latency without increasing throughput.
+
+To isolate history size, a separate SQL comparison used one team and currency with matching usage and settled spend rows in one window. After `ANALYZE` and a warm-up plan for each query, five alternating measurements gave median times of 84.2 → 29.5 ms for 100,000 charges and 782.7 → 265.5 ms for 1,000,000. Both queries returned identical totals. The revised query still scans matching charges. These single-host measurements exclude model inference and network traffic between replicas.
 
 ## Active and standby handover
 
