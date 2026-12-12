@@ -72,6 +72,15 @@ public record LlmRoutingOptions(List<Source> hashOn, Integer primaryRetries, Map
         return new LlmRoutingOptions(sources, limit(body.get("primary_retries"), previous.primaryRetries), overrides);
     }
 
+    LlmRoutingOptions retain(List<LlmRegistry.Target> selected) {
+        var retained = new LinkedHashMap<String, Integer>();
+        for (var target : selected) {
+            var count = targetRetries.get(target.providerId());
+            if (count != null) retained.put(target.providerId(), count);
+        }
+        return new LlmRoutingOptions(hashOn, primaryRetries, retained);
+    }
+
     private static Integer limit(JsonNode node, Integer fallback) {
         if (node == null) return fallback;
         if (node.isNull()) return null;

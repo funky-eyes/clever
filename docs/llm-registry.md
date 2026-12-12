@@ -112,6 +112,8 @@ In **Model aliases → Routing policy**, choose ordered failover, weighted round
 
 The versioned `PUT .../models/{id}/fallbacks` body accepts `strategy` with values `failover`, `round_robin`, `consistent_hash`, `least_cost`, `least_latency` and `least_busy`, plus `primary_weight` and `weight` on each target. Omitted weights retain the current value for existing providers and default to 1 for new ones. Omitting the strategy preserves its current value. A GET for the default configuration may omit these fields. Set `primary_priority` and each target's `priority` to signed 32-bit integers. Omitted priorities retain the current value for existing targets and default to zero for new targets. The routing policy and target list change atomically with the model version.
 
+Custom hash sources and per-target retry overrides are unavailable for Files, Batch, fine-tuning, video, Realtime, Fun-ASR, passthrough and semantic classifier models.
+
 For `consistent_hash`, the optional `hash_on` array selects the first nonempty key in order. For example, this update replaces the target list with one fallback. Use the current version and the actual provider ID.
 
 ```json

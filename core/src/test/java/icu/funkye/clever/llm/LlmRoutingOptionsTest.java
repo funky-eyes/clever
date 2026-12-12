@@ -106,6 +106,11 @@ class LlmRoutingOptionsTest {
         assertThat(DEFAULT.toStorage()).isNull();
         var settings = new LlmRoutingOptions(policy(SOURCES).hashOn(), 0, Map.of("a", 5, "b", 1));
         assertThat(LlmRoutingOptions.fromStorage(settings.toStorage())).isEqualTo(settings);
+        var b = new LlmRegistry.Target("b", "model-b");
+        assertThat(settings.retain(List.of(b, new LlmRegistry.Target("a", "model-a"))))
+                .isEqualTo(settings);
+        assertThat(settings.retain(List.of(b, new LlmRegistry.Target("c", "model-c"))))
+                .isEqualTo(new LlmRoutingOptions(settings.hashOn(), 0, Map.of("b", 1)));
         assertThat(LlmRoutingOptions.parse(
                         JSON.readTree(
                                 """

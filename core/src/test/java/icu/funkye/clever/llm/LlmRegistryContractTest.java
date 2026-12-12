@@ -1312,11 +1312,27 @@ public class LlmRegistryContractTest {
                 .put("provider_id", vertexId)
                 .put("provider_model", "gemini-2.5-flash");
         call(router, "PUT", fallback, session, fallbacks.toString(), 400);
-        target.put("provider_model", "text-embedding-005");
+        target.put("provider_model", "text-embedding-005").put("retries", 4);
+        fallbacks.put("strategy", "consistent_hash").put("primary_retries", 0);
+        fallbacks.putArray("hash_on").addObject().put("type", "api_key");
         call(router, "PUT", fallback, session, fallbacks.toString(), 200);
-        assertThat(replica.fallbacks(team, model.path("id").asText()).targets())
-                .extracting(LlmRegistry.Target::providerId)
-                .containsExactly(vertexId);
+        String id = model.path("id").asText();
+        var saved = replica.fallbacks(team, id);
+        assertThat(saved.targets()).extracting(LlmRegistry.Target::providerId).containsExactly(vertexId);
+        var sources = List.of(new LlmRoutingOptions.Source("api_key", null));
+        assertThat(saved.routingOptions()).isEqualTo(new LlmRoutingOptions(sources, 0, Map.of(vertexId, 4)));
+
+        // The legacy Java update replaces only targets. Keep overrides by provider, then forget a removed one.
+        var updated = new LlmRegistry.Target(vertexId, "text-embedding-005", 3);
+        replica.replaceFallbacks(team, id, saved.version(), List.of(updated));
+        var retained = call(router, "GET", fallback, session, "", 200);
+        assertThat(retained.get("hash_on")).isEqualTo(fallbacks.get("hash_on"));
+        assertThat(retained.path("primary_retries").asInt(-1)).isZero();
+        assertThat(retained.at("/targets/0/retries").asInt(-1)).isEqualTo(4);
+        assertThat(retained.at("/targets/0/weight").asInt(-1)).isEqualTo(3);
+        replica.replaceFallbacks(team, id, saved.version() + 1, List.of());
+        replica.replaceFallbacks(team, id, saved.version() + 2, List.of(updated));
+        assertThat(replica.fallbacks(team, id).routingOptions()).isEqualTo(new LlmRoutingOptions(sources, 0, Map.of()));
     }
 
     private static void exerciseTaggedFallback(

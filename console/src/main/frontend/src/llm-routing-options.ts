@@ -1,3 +1,10 @@
+import type { ModelCapability } from './llm-data';
+
+export function routingControls(capability: ModelCapability) {
+  const showTimeouts = !['files', 'batch', 'fine_tuning', 'video', 'realtime', 'fun_asr', 'passthrough'].includes(capability);
+  return { showTimeouts, showRoutingOptions: showTimeouts && capability !== 'semantic_classifier' };
+}
+
 export type HashSource = { type: 'header' | 'cookie' | 'api_key' | 'client_ip'; name?: string };
 
 export function validHashSources(value: unknown): value is HashSource[] | undefined {

@@ -1395,7 +1395,8 @@ public interface LlmRegistry {
                         current.responsesSurfaces().retain(targets),
                         current.primaryNetworks(),
                         current.effortMappings().retain(targets),
-                        current.instructionPolicies().retain(targets)));
+                        current.instructionPolicies().retain(targets),
+                        current.routingOptions().retain(targets)));
     }
 
     Route resolve(String team, String alias) throws SQLException;
