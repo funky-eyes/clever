@@ -20,6 +20,7 @@ import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 public record LlmRoutingOptions(List<Source> hashOn, Integer primaryRetries, Map<String, Integer> targetRetries) {
     public static final LlmRoutingOptions DEFAULT = new LlmRoutingOptions(List.of(), null, Map.of());
     private static final int MAX_SOURCES = 8;
+    private static final int MAX_KEY_CHARS = 512;
     private static final Pattern TOKEN = Pattern.compile("[a-zA-Z0-9!#$%&'*+.^_`|~-]{1,64}");
     private static final Set<String> RESERVED = Set.of(
             "authorization",
@@ -151,38 +152,67 @@ public record LlmRoutingOptions(List<Source> hashOn, Integer primaryRetries, Map
 
     /** Never retain the raw key. Use only the same resolved address used for caller IP authorization. */
     String hashKey(GatewayRequest request, String credentialId, InetAddress address) {
-        for (var source : hashOn) {
-            String value =
-                    switch (source.type()) {
-                        case "api_key" -> credentialId;
-                        case "client_ip" -> address == null ? null : address.getHostAddress();
-                        case "header" -> {
-                            var fields = request.headerValues(source.name());
-                            if (fields.size() > 1) throw ambiguous();
-                            yield fields.isEmpty() ? null : LlmClientIp.trimOws(fields.getFirst());
-                        }
-                        case "cookie" -> cookie(request.headerValues("cookie"), source.name());
-                        default -> throw invalid();
-                    };
-            if (value == null || value.isEmpty()) continue;
-            if (value.length() > 512 || value.chars().anyMatch(c -> c < 32 || c > 126 || c == ',')) throw ambiguous();
-            return StableKeyHash.sha256(value);
+        for (int i = 0; i < hashOn.size(); i++) {
+            String value = sourceValue(hashOn.get(i), request, credentialId, address);
+            if (value != null && !value.isEmpty()) return checkedHash(value);
         }
         return StableKeyHash.sha256("");
     }
 
+    private static String sourceValue(Source source, GatewayRequest request, String credentialId, InetAddress address) {
+        return switch (source.type()) {
+            case "api_key" -> credentialId;
+            case "client_ip" -> address == null ? null : address.getHostAddress();
+            case "header" -> header(request.headerValues(source.name()));
+            case "cookie" -> cookie(request.headerValues("cookie"), source.name());
+            default -> throw invalid();
+        };
+    }
+
+    private static String checkedHash(String value) {
+        if (value.length() > MAX_KEY_CHARS) throw ambiguous();
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < 32 || c > 126 || c == ',') throw ambiguous();
+        }
+        return StableKeyHash.sha256(value);
+    }
+
+    private static String header(List<String> fields) {
+        if (fields.size() > 1) throw ambiguous();
+        return fields.isEmpty() ? null : LlmClientIp.trimOws(fields.getFirst());
+    }
+
     private static String cookie(List<String> headers, String name) {
         String found = null;
-        for (var field : headers) {
-            for (var pair : field.split(";")) {
-                var trimmed = LlmClientIp.trimOws(pair);
-                int eq = trimmed.indexOf('=');
-                if (eq < 0 || !trimmed.substring(0, eq).equals(name)) continue;
-                if (found != null) throw ambiguous();
-                found = trimmed.substring(eq + 1);
+        for (int i = 0; i < headers.size(); i++) {
+            String field = headers.get(i);
+            int start = 0;
+            while (start < field.length()) {
+                int end = field.indexOf(';', start);
+                if (end < 0) end = field.length();
+                while (start < end && ows(field.charAt(start))) start++;
+                int eq = start + name.length();
+                if (eq < end && field.charAt(eq) == '=' && field.startsWith(name, start)) {
+                    // Empty matches still count as duplicates, even across Cookie fields.
+                    if (found != null) throw ambiguous();
+                    found = cookieValue(field, eq + 1, end);
+                }
+                start = end + 1;
             }
         }
         return found;
+    }
+
+    private static String cookieValue(String field, int start, int end) {
+        // OWS is stripped from the pair, not from the start of the value after '='.
+        while (end > start && ows(field.charAt(end - 1))) end--;
+        if (end - start > MAX_KEY_CHARS) throw ambiguous();
+        return field.substring(start, end);
+    }
+
+    private static boolean ows(char c) {
+        return c == ' ' || c == '\t';
     }
 
     private static OpenAiApi.Failure ambiguous() {

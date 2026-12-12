@@ -50,11 +50,46 @@ class LlmRoutingOptionsTest {
     }
 
     @Test
+    void cookieUsesExactNamesAndTrimsOnlyTheOutsideOfEachPair() {
+        var p = policy(SOURCES);
+        var headers = Map.of(
+                "X-TENANT", List.of(" \t"),
+                "CoOkIe",
+                        List.of(
+                                ";;Session;session=x;Session =y;SessionMore=z; =skip;;",
+                                " \tSession=  key== \t;other=ignored,too;;"));
+        assertThat(p.hashKey(request(headers), "caller", null)).isEqualTo(StableKeyHash.sha256("  key=="));
+        assertThat(p.hashKey(request(Map.of("Cookie", List.of("Session=\t ;session=x"))), "caller", null))
+                .isEqualTo(StableKeyHash.sha256("caller"));
+        var max = "z".repeat(512);
+        assertThat(p.hashKey(request(Map.of("Cookie", List.of("other=x;Session=" + max + " \t;"))), null, null))
+                .isEqualTo(StableKeyHash.sha256(max));
+    }
+
+    @Test
+    void checksOnlyTheFirstAvailableSourceInPolicyOrder() {
+        var p = policy(
+                """
+            [{"type":"cookie","name":"sid"},{"type":"cookie","name":"SID"},{"type":"header","name":"X-Tenant"}]
+            """);
+        var cookies = List.of("SID=second;sid=first;SID=duplicate");
+        var headers = Map.of("Cookie", cookies, "X-Tenant", List.of("duplicate", "duplicate"));
+        assertThat(p.hashKey(request(headers), null, null)).isEqualTo(StableKeyHash.sha256("first"));
+        assertThat(p.hashKey(request(Map.of("Cookie", List.of("sid=;SID=next"))), null, null))
+                .isEqualTo(StableKeyHash.sha256("next"));
+        assertThat(p.hashKey(request(Map.of()), "ignored", null)).isEqualTo(StableKeyHash.sha256(""));
+    }
+
+    @Test
     void rejectsAmbiguousAndUnboundedValuesWithoutReflectingThem() {
         var p = policy(SOURCES);
         for (var headers : List.of(
                 Map.of("x-tenant", List.of("secret"), "X-TENANT", List.of("secret")),
                 Map.of("cookie", List.of("Session=", "Session=secret")),
+                Map.of("cookie", List.of("Session=secret; Session=\t")),
+                Map.of("Cookie", List.of("Session="), "cOoKiE", List.of("  Session=")),
+                Map.of("cookie", List.of("Session=\tsecret")),
+                Map.of("cookie", List.of("Session=" + "a".repeat(513))),
                 Map.of("cookie", List.of("Session=secret,x")),
                 Map.of("cookie", List.of("Session=secret\n")),
                 Map.of("x-tenant", List.of("secret\r")),
@@ -63,8 +98,13 @@ class LlmRoutingOptionsTest {
                 Map.of("x-tenant", List.of("secret\0")),
                 Map.of("x-tenant", List.of("secret\u00ff")))) {
             assertThatThrownBy(() -> p.hashKey(request(headers), "caller", null))
-                    .isInstanceOf(OpenAiApi.Failure.class)
-                    .hasMessageNotContaining("secret");
+                    .isInstanceOfSatisfying(OpenAiApi.Failure.class, error -> {
+                        assertThat(error.status).isEqualTo(400);
+                        assertThat(error.type).isEqualTo("invalid_request_error");
+                        assertThat(error.code).isEqualTo("invalid_request");
+                        assertThat(error.param).isNull();
+                    })
+                    .hasMessage("Expected one bounded routing key.");
         }
     }
 
