@@ -208,6 +208,32 @@ class OpenAiAudioUploadTest {
     }
 
     @Test
+    void projectsOnlyOneStrictUtf8ObjectForShortAndLongTranscriptEvents() {
+        for (String text : List.of("東京🦊", "東京🦊".repeat(500))) {
+            String delta = "{\"delta\":\"" + text + "\",\"type\":\"transcript.text.delta\",\"secret\":\"private\"}";
+            var expected = OpenAiChatJson.JSON
+                    .createObjectNode()
+                    .put("type", "transcript.text.delta")
+                    .put("delta", text);
+            assertThat(transcriptionStream("json").project(bytes(delta)))
+                    .isEqualTo(OpenAiStreamChunks.frame(OpenAiChatJson.JSON.writeValueAsBytes(expected)));
+            byte[] malformed = bytes(delta);
+            malformed[10] = (byte) 0xff; // Inside the first multibyte character.
+            for (byte[] invalid : List.of(
+                    malformed,
+                    bytes("\uFEFF" + delta),
+                    delta.getBytes(StandardCharsets.UTF_16),
+                    delta.getBytes(StandardCharsets.UTF_16LE),
+                    bytes("[" + delta + "]"),
+                    bytes(delta + "{}"),
+                    bytes(delta.replace("\"secret\"", "\"delta\"")))) {
+                assertThatThrownBy(() -> transcriptionStream("json").project(invalid))
+                        .isInstanceOf(OpenAiApi.Failure.class);
+            }
+        }
+    }
+
+    @Test
     void rejectsMalformedOrUnfinishedTranscriptsAndEnforcesTotalStreamLimit() {
         for (String invalid : List.of(
                 "[DONE]",

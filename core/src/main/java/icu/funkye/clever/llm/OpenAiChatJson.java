@@ -12,7 +12,9 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.io.Reader;
 import java.math.BigDecimal;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -62,6 +64,18 @@ final class OpenAiChatJson {
 
     static ObjectNode object(byte[] bytes) {
         return object(bytes, READER);
+    }
+
+    /** Small SSE events can be decoded strictly without allocating an 8 KiB stream buffer per event. */
+    static ObjectNode eventObject(byte[] bytes) {
+        // Bound the temporary UTF-16 storage to the same 8 KiB. Read larger transcripts incrementally.
+        if (bytes.length > 4096) return object(bytes);
+        try (var reader = Reader.of(StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)))) {
+            JsonNode node = READER.readValue(reader);
+            return node instanceof ObjectNode o ? o : null;
+        } catch (JacksonException | IOException e) {
+            return null;
+        }
     }
 
     static ObjectNode requestObject(byte[] bytes) {

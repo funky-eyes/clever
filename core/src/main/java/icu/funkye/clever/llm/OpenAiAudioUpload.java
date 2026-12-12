@@ -433,46 +433,63 @@ final class OpenAiAudioUpload {
                 if (Arrays.equals(data, MARKER)) return OpenAiStreamChunks.DONE;
                 throw Failure.provider();
             }
-            var source = OpenAiChatJson.object(data);
+            var source = OpenAiChatJson.eventObject(data);
             if (source == null || source.has("error")) throw Failure.provider();
-            String type = source.path("type").stringValue("");
-            var target = OpenAiChatJson.JSON.createObjectNode().put("type", type);
-            switch (type) {
-                case "transcript.text.delta" -> {
-                    if (!source.path("delta").isTextual()) throw Failure.provider();
-                    target.set("delta", source.get("delta"));
-                    if (source.has("segment_id")) {
-                        if (!OpenAiChatJson.nonempty(source.path("segment_id"))) throw Failure.provider();
-                        target.set("segment_id", source.get("segment_id"));
-                    }
-                }
-                case "transcript.text.segment" -> {
-                    if (!diarized
-                            || !OpenAiChatJson.nonempty(source.path("id"))
-                            || !OpenAiChatJson.nonempty(source.path("speaker"))
-                            || !source.path("text").isTextual()
-                            || !duration(source.path("start"))
-                            || !duration(source.path("end"))
-                            || source.get("end").doubleValue()
-                                    < source.get("start").doubleValue()) throw Failure.provider();
-                    for (var field : List.of("id", "speaker", "start", "end", "text"))
-                        target.set(field, source.get(field));
-                }
+            var target = projectEvent(source);
+            copyLogprobs(source.get("logprobs"), target);
+            if (done) counts = copyUsage(source.path("usage"), target);
+            if (usage != null) usage.content();
+            return OpenAiStreamChunks.frame(OpenAiChatJson.JSON.writeValueAsBytes(target));
+        }
+
+        private ObjectNode projectEvent(ObjectNode source) {
+            var type = source.path("type");
+            var target = OpenAiChatJson.JSON.createObjectNode().set("type", type);
+            switch (type.stringValue("")) {
+                case "transcript.text.delta" -> copyDelta(source, target);
+                case "transcript.text.segment" -> copySegment(source, target);
                 case "transcript.text.done" -> {
-                    if (!source.path("text").isTextual()) throw Failure.provider();
-                    target.set("text", source.get("text"));
+                    target.set("text", text(source.path("text")));
                     done = true;
                 }
                 default -> throw Failure.provider();
             }
-            if (source.has("logprobs")) {
-                if (!source.get("logprobs").isArray()) throw Failure.provider();
-                var logprobs = target.putArray("logprobs");
-                for (var entry : source.get("logprobs")) logprobs.add(OpenAiChatLogprobs.entry(entry));
-            }
-            if (done) counts = copyUsage(source.path("usage"), target);
-            if (usage != null) usage.content();
-            return OpenAiStreamChunks.frame(OpenAiChatJson.JSON.writeValueAsBytes(target));
+            return target;
+        }
+
+        private static void copyDelta(ObjectNode source, ObjectNode target) {
+            target.set("delta", text(source.path("delta")));
+            var id = source.get("segment_id");
+            if (id != null) target.set("segment_id", nonblank(id));
+        }
+
+        private void copySegment(ObjectNode source, ObjectNode target) {
+            if (!diarized) throw Failure.provider();
+            var start = source.path("start");
+            var end = source.path("end");
+            if (!duration(start) || !duration(end) || end.doubleValue() < start.doubleValue()) throw Failure.provider();
+            target.set("id", nonblank(source.path("id")))
+                    .set("speaker", nonblank(source.path("speaker")))
+                    .set("start", start)
+                    .set("end", end)
+                    .set("text", text(source.path("text")));
+        }
+
+        private static JsonNode text(JsonNode value) {
+            if (!value.isTextual()) throw Failure.provider();
+            return value;
+        }
+
+        private static JsonNode nonblank(JsonNode value) {
+            if (!OpenAiChatJson.nonempty(value)) throw Failure.provider();
+            return value;
+        }
+
+        private static void copyLogprobs(JsonNode value, ObjectNode target) {
+            if (value == null) return;
+            if (!value.isArray()) throw Failure.provider();
+            var logprobs = target.putArray("logprobs");
+            for (var entry : value) logprobs.add(OpenAiChatLogprobs.entry(entry));
         }
     }
 
