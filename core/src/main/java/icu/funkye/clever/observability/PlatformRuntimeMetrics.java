@@ -121,6 +121,7 @@ public final class PlatformRuntimeMetrics {
     private final LongAdder llmUsageFailures = new LongAdder();
     private final UsageExport datadogExport = new UsageExport();
     private final UsageExport slsExport = new UsageExport();
+    private final UsageExport s3Export = new UsageExport();
 
     /** Per-destination event counts. No project, credential or caller labels. */
     public static final class UsageExport {
@@ -147,6 +148,10 @@ public final class PlatformRuntimeMetrics {
 
     public UsageExport slsExport() {
         return slsExport;
+    }
+
+    public UsageExport s3Export() {
+        return s3Export;
     }
 
     private final LongAdder llmInput = new LongAdder(),
@@ -936,7 +941,8 @@ public final class PlatformRuntimeMetrics {
         llmTotal.add(total);
     }
 
-    private static void exportCounter(StringBuilder out, String name, String help, LongAdder datadog, LongAdder sls) {
+    private static void exportCounter(
+            StringBuilder out, String name, String help, LongAdder datadog, LongAdder sls, LongAdder s3) {
         helpType(out, name, help, "counter");
         out.append(name)
                 .append("{destination=\"datadog\"} ")
@@ -946,6 +952,7 @@ public final class PlatformRuntimeMetrics {
                 .append("{destination=\"aliyun_sls\"} ")
                 .append(sls.sum())
                 .append('\n');
+        out.append(name).append("{destination=\"aws_s3\"} ").append(s3.sum()).append('\n');
     }
 
     private void appendLlmUsage(StringBuilder out) {
@@ -954,19 +961,22 @@ public final class PlatformRuntimeMetrics {
                 "clever_llm_usage_export_dropped_total",
                 "Usage events discarded on overload or shutdown.",
                 datadogExport.dropped,
-                slsExport.dropped);
+                slsExport.dropped,
+                s3Export.dropped);
         exportCounter(
                 out,
                 "clever_llm_usage_export_failures_total",
                 "Usage events lost during lookup, encoding or delivery.",
                 datadogExport.failures,
-                slsExport.failures);
+                slsExport.failures,
+                s3Export.failures);
         exportCounter(
                 out,
                 "clever_llm_usage_export_delivered_total",
                 "Usage events accepted by an intake.",
                 datadogExport.delivered,
-                slsExport.delivered);
+                slsExport.delivered,
+                s3Export.delivered);
         scalarCounter(out, "clever_llm_requests_total", "Admitted client LLM requests.", llmRequests.sum());
         scalarCounter(out, "clever_llm_attempts_total", "Admitted provider attempts.", llmAttempts.sum());
         scalarCounter(
