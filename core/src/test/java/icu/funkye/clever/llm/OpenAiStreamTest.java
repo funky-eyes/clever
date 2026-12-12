@@ -3,6 +3,8 @@ package icu.funkye.clever.llm;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
+import icu.funkye.clever.observability.SpanData;
+import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.GatewayStreamSink;
 import icu.funkye.clever.routing.RequestAbortSignal;
@@ -242,22 +244,7 @@ class OpenAiStreamTest {
     @Test
     void estimatesAcceptedOutputWithoutChangingWireUsage() throws Exception {
         var report = new ConcurrentHashMap<Integer, Settlement>();
-        var store = new LlmUsageStore() {
-            @Override
-            public boolean begin(Key key, String credential, LlmRegistry.Model model, boolean streaming, long start) {
-                return true;
-            }
-
-            @Override
-            public boolean finish(Key key, LlmStreamOutcome outcome, Counts counts, long duration, Long firstContent) {
-                return report.putIfAbsent(key.attempt(), new Settlement(outcome, counts)) == null;
-            }
-
-            @Override
-            public Aggregate aggregate(String team, String caller, String model, String provider) {
-                throw new UnsupportedOperationException();
-            }
-        };
+        var store = usageStore(report);
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
             try (exchange) {
@@ -375,6 +362,157 @@ class OpenAiStreamTest {
                         5, exact,
                         6, new Settlement(LlmStreamOutcome.SUCCESS, estimate),
                         7, exact));
+    }
+
+    private static LlmUsageStore usageStore(ConcurrentHashMap<Integer, Settlement> report) {
+        return new LlmUsageStore() {
+            @Override
+            public boolean begin(Key key, String credential, LlmRegistry.Model model, boolean streaming, long start) {
+                return true;
+            }
+
+            @Override
+            public boolean finish(Key key, LlmStreamOutcome outcome, Counts counts, long duration, Long firstContent) {
+                return report.putIfAbsent(key.attempt(), new Settlement(outcome, counts)) == null;
+            }
+
+            @Override
+            public Aggregate aggregate(String team, String caller, String model, String provider) {
+                throw new UnsupportedOperationException();
+            }
+        };
+    }
+
+    @Test
+    void sseSummaryStaysFixedSizeAndCountsBytesBeyondTwoGiB() {
+        var summary = new LlmSseSummary();
+        var exported = new LinkedBlockingQueue<SpanData>();
+        try (var tracer = new TelemetryTracer(true, 1, exported::add);
+                var span = tracer.startDetachedClientSpan("chat", java.util.Map.of())) {
+            for (int i = 0; i < 100_000; i++) {
+                summary.received(65_536);
+                summary.projected();
+                summary.writing();
+                summary.written(65_544);
+            }
+            summary.record(span);
+        }
+        var result = exported.remove();
+        assertThat(result.events()).isEmpty();
+        assertThat(result.attributes())
+                .containsExactlyInAnyOrderEntriesOf(java.util.Map.of(
+                        "clever.llm.sse.upstream.events", 100_000L,
+                        "clever.llm.sse.upstream.data_bytes", 6_553_600_000L,
+                        "clever.llm.sse.upstream.no_output_events", 0L,
+                        "clever.llm.sse.downstream.writes", 100_000L,
+                        "clever.llm.sse.downstream.bytes", 6_554_400_000L,
+                        "clever.llm.sse.downstream.unconfirmed_writes", 0L));
+    }
+
+    @Test
+    void malformedSseAndDisconnectedWritesOnlyExportNumericSummaries() throws Exception {
+        var spans = new LinkedBlockingQueue<SpanData>();
+        var metrics = new PlatformRuntimeMetrics();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        String poisoned = DELTA.replace("你好", "private-fragment!");
+        var invalid = bytes(poisoned);
+        invalid[poisoned.indexOf('!')] = (byte) 0xff;
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
+                exchange.sendResponseHeaders(200, 0);
+                var wire = exchange.getResponseBody();
+                wire.write(bytes("data: " + DELTA + "\n\ndata: "));
+                wire.write(exchange.getRequestURI().getPath().equals("/invalid") ? invalid : bytes(FINISH));
+                wire.write(bytes("\n\ndata: [DONE]\n\n"));
+            }
+        });
+        server.start();
+        var report = new ConcurrentHashMap<Integer, Settlement>();
+        var store = usageStore(report);
+        var timeout = Duration.ofSeconds(5);
+        try (var http = new ApacheLlmTransport(1, timeout);
+                var streams = new OpenAiStreams(http, timeout, 4096, metrics)) {
+            var model = new LlmRegistry.Model("id", "team", "chat", "provider", "gpt-4o", true, 0);
+            var route = new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.CHAT, 1, 5000, null);
+            int attempt = 0;
+            for (String mode : List.of("invalid", "disconnect", "abort", "unsampled")) {
+                var key = new LlmUsageStore.Key("stream", ++attempt);
+                try (var tracer = new TelemetryTracer(true, mode.equals("unsampled") ? 0 : 1, spans::add)) {
+                    var usage = LlmUsageAttempt.withRoute(
+                            route,
+                            tracer,
+                            "openai",
+                            () -> LlmUsageAttempt.begin(store, key, "private-caller", model, true, 5000, metrics));
+                    var uri =
+                            URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/" + mode);
+                    var response = streams.open(
+                            new ApacheLlmTransport.Request(uri, java.util.Map.of(), new byte[0]),
+                            "chat",
+                            false,
+                            RequestAbortSignal.NONE,
+                            usage,
+                            System.nanoTime() + timeout.toNanos(),
+                            OpenAiTools.Selection.NONE,
+                            false,
+                            false);
+                    if (mode.equals("abort")) {
+                        // The provider's first event has been validated but the client never starts reading.
+                        response.abortStream();
+                        assertThat(spans.remove().attributes())
+                                .containsEntry("clever.llm.outcome", "client_closed")
+                                .containsEntry("clever.llm.sse.upstream.events", 1L)
+                                .containsEntry("clever.llm.sse.downstream.writes", 0L)
+                                .containsEntry("clever.llm.sse.downstream.bytes", 0L)
+                                .containsEntry("clever.llm.sse.downstream.unconfirmed_writes", 0L);
+                        continue;
+                    }
+                    var output = new java.io.ByteArrayOutputStream();
+                    boolean disconnect = mode.equals("disconnect");
+                    if (disconnect) {
+                        assertThatThrownBy(() -> response.stream().produce(sink(frame -> {
+                                    if (output.size() > 0) throw new IOException("private-sink-error");
+                                    output.writeBytes(frame);
+                                })))
+                                .isInstanceOf(IOException.class)
+                                .hasMessage("private-sink-error");
+                    } else {
+                        response.stream().produce(sink(output::writeBytes));
+                    }
+                    response.abortStream();
+                    String wire = output.toString(StandardCharsets.UTF_8);
+                    assertThat(wire).contains("你好").doesNotContain("private-fragment", "clever.llm.sse.");
+                    if (mode.equals("unsampled")) {
+                        assertThat(wire).contains("[DONE]");
+                        assertThat(spans).isEmpty();
+                        continue;
+                    }
+                    assertThat(wire).doesNotContain("[DONE]");
+                    if (!disconnect) assertThat(wire).contains("upstream_error");
+                    var span = spans.remove();
+                    assertThat(spans).isEmpty();
+                    assertThat(span.toString()).doesNotContain("private-", "你好", "\uFFFD");
+                    assertThat(span.attributes())
+                            .containsEntry("clever.llm.outcome", disconnect ? "client_closed" : "upstream_error")
+                            .containsEntry("clever.llm.sse.upstream.events", 2L)
+                            .containsEntry(
+                                    "clever.llm.sse.upstream.data_bytes",
+                                    (long) bytes(DELTA).length + (disconnect ? bytes(FINISH).length : invalid.length))
+                            .containsEntry("clever.llm.sse.upstream.no_output_events", disconnect ? 0L : 1L)
+                            .containsEntry("clever.llm.sse.downstream.writes", disconnect ? 1L : 2L)
+                            .containsEntry("clever.llm.sse.downstream.bytes", (long) output.size())
+                            .containsEntry("clever.llm.sse.downstream.unconfirmed_writes", disconnect ? 1L : 0L);
+                }
+            }
+        } finally {
+            server.stop(0);
+        }
+        assertThat(report).hasSize(4);
+        assertThat(report.get(1).outcome()).isEqualTo(LlmStreamOutcome.UPSTREAM_ERROR);
+        assertThat(report.get(2).outcome()).isEqualTo(LlmStreamOutcome.CLIENT_CLOSED);
+        assertThat(report.get(3).outcome()).isEqualTo(LlmStreamOutcome.CLIENT_CLOSED);
+        assertThat(report.get(4).outcome()).isEqualTo(LlmStreamOutcome.SUCCESS);
     }
 
     private record Settlement(LlmStreamOutcome outcome, LlmUsageStore.Counts counts) {}

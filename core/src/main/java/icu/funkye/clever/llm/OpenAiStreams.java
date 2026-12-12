@@ -382,6 +382,7 @@ final class OpenAiStreams implements AutoCloseable {
         volatile LlmStreamOutcome outcome;
 
         final LlmUsageAttempt usage;
+        LlmSseSummary sse;
         final LlmHealthAttempt health = LlmHealthAttempt.current();
         boolean handedOff;
 
@@ -535,6 +536,8 @@ final class OpenAiStreams implements AutoCloseable {
                     : bedrockMessages != null ? BedrockEventStream.CONTENT_TYPE : "text/event-stream";
             if (types.size() != 1 || !JsonContentType.matches(types.getFirst(), contentType))
                 throw OpenAiApi.Failure.provider();
+            // Only the shared SSE decoder has a comparable upstream event boundary.
+            if (usage != null && nativeFrames == null && bedrockMessages == null) sse = usage.beginSse();
             byte[] first = next(firstDeadline);
             handOff();
             return GatewayResponse.stream(200, HEADERS, sink -> produce(sink, first), () -> finish(CLIENT_CLOSED));
@@ -693,15 +696,17 @@ final class OpenAiStreams implements AutoCloseable {
                 byte[] data =
                         bedrockMessages == null ? decoder.next(batch) : bedrockMessage(bedrockMessages.next(batch));
                 if (data != null) {
+                    if (sse != null) sse.received(data.length);
                     byte[] frame;
                     if (bridge != null) frame = bridge.project(data);
                     else if (messages != null) frame = messages.project(data);
                     else if (responses != null) frame = responses.project(data);
                     else frame = anthropic == null ? chunks.project(data) : anthropic.project(data);
                     if (frame != null) {
-                        return responses != null || messages != null || chunks instanceof GoogleGemini.Stream
-                                ? boundedFrame(frame)
-                                : frame;
+                        if (responses != null || messages != null || chunks instanceof GoogleGemini.Stream)
+                            frame = boundedFrame(frame);
+                        if (sse != null) sse.projected();
+                        return frame;
                     }
                 }
             }
@@ -787,9 +792,11 @@ final class OpenAiStreams implements AutoCloseable {
                 writing = Thread.currentThread();
                 terminalWrite = onDelivery != null;
                 if (terminalWrite) input.cancel();
+                if (sse != null) sse.writing();
             }
             try {
                 sink.write(frame);
+                if (sse != null) sse.written(frame.length);
                 if (onDelivery != null) finish(onDelivery);
             } finally {
                 synchronized (this) {
