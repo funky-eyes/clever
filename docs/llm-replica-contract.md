@@ -6,7 +6,7 @@
 
 ## Choose a billing topology
 
-[Issue #427](https://github.com/funky-eyes/clever/issues/427) adds an optional shared reservation path. Both modes use the existing JDBC ledger and require no Redis. Choose one mode for all gateways serving the same quotas and budgets. In the operator properties file set
+[Issue #427](https://github.com/funky-eyes/clever/issues/427) adds an optional shared reservation path. Both modes use the existing JDBC ledger and require no Redis. See [accounting strategies and recovery](llm-accounting-strategies.md) for implementation details. Choose one mode for all gateways serving the same quotas and budgets. In the operator properties file set
 
 ```properties
 clever.llm.accounting.mode=database

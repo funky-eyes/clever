@@ -65,6 +65,32 @@ class LlmLocalRoutingSignalsTest {
                 .isNull();
     }
 
+    @Test
+    void retainsNewestEightStartsIncludingOutOfOrderCompletionsAndTies() {
+        var signals = new LlmLocalRoutingSignals();
+        var model = new LlmRegistry.Model("model", "team", "alias", "provider", "upstream", true, 1);
+        var attempt = new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.CHAT, 4, 1000, null);
+        for (int start : new int[] {2, 5, 9, 3, 7, 4, 8, 1, 6}) {
+            signals.completed(
+                    new LlmLocalRoutingSignals.Pending(model, attempt, false, start),
+                    LlmStreamOutcome.SUCCESS,
+                    start,
+                    null);
+        }
+        signals.completed(
+                new LlmLocalRoutingSignals.Pending(model, attempt, false, 2), LlmStreamOutcome.SUCCESS, 99, null);
+        assertThat(signals.read(
+                                List.of(route("team", "provider", 4)),
+                                LlmRoutingSignal.Kind.CHAT,
+                                false,
+                                List.of(),
+                                ignored -> null,
+                                10)
+                        .get("provider")
+                        .latencyNanos())
+                .isEqualTo(5.5);
+    }
+
     private static LlmRegistry.Route route(String team, String provider, long version) {
         return new LlmRegistry.Route(
                 team,

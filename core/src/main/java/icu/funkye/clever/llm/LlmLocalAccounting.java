@@ -1,0 +1,137 @@
+package icu.funkye.clever.llm;
+
+import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
+
+import java.sql.SQLException;
+
+/** Local spend and token reservations with deferred, idempotent ledger writes. */
+final class LlmLocalAccounting extends LlmAccountingStrategy {
+    private final LlmPriceSnapshot prices;
+    private final LlmBillingHealth health;
+    private final LlmUsageWriteQueue queue;
+    private final LlmLocalBudgetAdmission budgets;
+    private final LlmJdbcUsageEventConsumer jdbc;
+    private final LlmUsageEventPublisher publisher;
+
+    LlmLocalAccounting(
+            JdbcLlmUsageStore durable,
+            LlmUsageWriteQueue queue,
+            LlmPriceSnapshot prices,
+            LlmUsageEventPublisher supplied,
+            LlmBillingHealth health) {
+        super(new LlmLocalQuotaAdmission());
+        this.prices = prices;
+        this.health = health;
+        this.queue = queue;
+        this.budgets = new LlmLocalBudgetAdmission(health);
+        this.jdbc = new LlmJdbcUsageEventConsumer(durable);
+        this.publisher = supplied == null
+                ? queue.publisher(this::deliver)
+                : event -> {
+                    try {
+                        if (event instanceof LlmUsageEvent.AttemptCompleted attempt) budgets.writing(attempt.key());
+                        if (supplied.publish(event)) return true;
+                    } catch (RuntimeException unavailable) {
+                        // A downstream publisher failure cannot invalidate an already returned inference.
+                    }
+                    queue.drop();
+                    return false;
+                };
+    }
+
+    LlmUsageEventPublisher publisher() {
+        return publisher;
+    }
+
+    @Override
+    boolean reserve(LlmAccountingAttempt attempt, LlmRoutingSignal.Attempt route) {
+        attempt.pricing = attempt.countOnly
+                ? null
+                : route != null && route.priceCaptured() ? route.selectedPrice() : prices.get(attempt.model);
+        if (route == null || route.budgets() == null) return true;
+        if (route.kind() != LlmRoutingSignal.Kind.FUN_ASR
+                && (attempt.countOnly || route.kind() == LlmRoutingSignal.Kind.PASSTHROUGH)) return true;
+        var snapshot = route.budgets();
+        if (snapshot.teams().isEmpty()
+                && snapshot.scoped().isEmpty()
+                && snapshot.conditional().isEmpty()) return true;
+        attempt.budgetChecked = true;
+        return budgets.begin(
+                snapshot,
+                attempt.key,
+                attempt.credential,
+                attempt.model,
+                attempt.pricing,
+                route.kind(),
+                attempt.started,
+                attempt.leaseMillis);
+    }
+
+    @Override
+    boolean settle(
+            LlmAccountingAttempt attempt,
+            LlmStreamOutcome outcome,
+            LlmUsageStore.Counts counts,
+            Long audioMillis,
+            long duration,
+            Long first,
+            boolean refundable,
+            boolean audio,
+            LlmUsageJournal journal) {
+        if (attempt.budgetChecked) budgets.finish(attempt.key, counts, audioMillis, refundable, !attempt.countOnly);
+        var event = attempt.event(outcome, counts, audioMillis, duration, first, refundable, audio);
+        if (journal != null) return journal.publish(event);
+        if (!publisher.publish(event) && !attempt.countOnly) {
+            budgets.writing(attempt.key);
+            health.failed();
+        }
+        return true;
+    }
+
+    private void deliver(LlmUsageEvent event) throws SQLException {
+        if (!(event instanceof LlmUsageEvent.AttemptCompleted attempt) || attempt.countOnly()) {
+            jdbc.accept(event);
+            return;
+        }
+        try {
+            replay(attempt);
+            if (attempt.pricing() != null
+                    && attempt.pricing().price() != null
+                    && (attempt.route() == null || attempt.route().kind() != LlmRoutingSignal.Kind.PASSTHROUGH))
+                health.delivered();
+        } catch (SQLException | RuntimeException failure) {
+            health.failed();
+            throw failure;
+        }
+    }
+
+    @Override
+    String journalBinding(String backend) {
+        return backend;
+    }
+
+    @Override
+    void replay(LlmUsageEvent.AttemptCompleted event) throws SQLException {
+        budgets.writing(event.key());
+        jdbc.accept(event);
+    }
+
+    @Override
+    boolean permitsUntracked() {
+        return true;
+    }
+
+    @Override
+    void dropped(boolean countOnly) {
+        if (!countOnly) health.failed();
+        queue.drop();
+    }
+
+    @Override
+    boolean finishUntracked(LlmUsageStore.Key key, LlmUsageStore.Counts counts, Long audioMillis, boolean refundable) {
+        quotas.finish(key, counts);
+        budgets.finish(key, counts, audioMillis, refundable, false);
+        return true;
+    }
+}

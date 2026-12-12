@@ -165,36 +165,30 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
 
     // Always lock caller before model, including settlement. Disabled rows retain their current windows.
     static Window lock(Connection c, String team, Scope scope, String id) throws SQLException {
-        try (var s = c.prepareStatement(SELECT + " AND enabled=TRUE FOR UPDATE")) {
-            bindTarget(s, 1, team, scope, id);
-            try (var r = s.executeQuery()) {
-                return !r.next()
-                        ? null
-                        : new Window(
-                                policy(r).limits(),
-                                r.getLong(6),
-                                r.getLong(7),
-                                r.getLong(8),
-                                r.getBigDecimal(9),
-                                r.getBigDecimal(10));
-            }
-        }
+        return lock(c, team, scope, id, false);
     }
 
-    // With local request limits, only metered attempts participate in the shared token ledger.
     static Window lockTokens(Connection c, String team, Scope scope, String id, boolean metered) throws SQLException {
-        if (!metered) return null;
-        var w = lock(c, team, scope, id);
-        if (w == null) return null;
-        var limits = w.limits();
-        if (limits.tpm() == null && limits.dailyTokens() == null) return null;
-        return new Window(
-                new Limits(null, null, limits.tpm(), limits.dailyTokens()),
-                w.minute(),
-                w.day(),
-                w.requests(),
-                w.minuteTokens(),
-                w.dayTokens());
+        return metered ? lock(c, team, scope, id, true) : null;
+    }
+
+    private static Window lock(Connection c, String team, Scope scope, String id, boolean tokensOnly)
+            throws SQLException {
+        // Filter before FOR UPDATE so PostgreSQL can skip rows used exclusively by local rate limits.
+        String sql = tokensOnly
+                ? SELECT + " AND enabled=TRUE AND (tpm IS NOT NULL OR daily_tokens IS NOT NULL) FOR UPDATE"
+                : SELECT + " AND enabled=TRUE FOR UPDATE";
+        try (var s = c.prepareStatement(sql)) {
+            bindTarget(s, 1, team, scope, id);
+            try (var r = s.executeQuery()) {
+                if (!r.next()) return null;
+                var limits = tokensOnly
+                        ? new Limits(null, null, r.getObject(4, Long.class), r.getObject(5, Long.class))
+                        : policy(r).limits();
+                return new Window(
+                        limits, r.getLong(6), r.getLong(7), r.getLong(8), r.getBigDecimal(9), r.getBigDecimal(10));
+            }
+        }
     }
 
     static String clockMillis(Connection c) throws SQLException {

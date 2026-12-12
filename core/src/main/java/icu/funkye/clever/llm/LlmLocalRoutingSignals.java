@@ -3,7 +3,6 @@ package icu.funkye.clever.llm;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -48,9 +47,14 @@ final class LlmLocalRoutingSignals {
         var series = new Series(
                 Target.of(pending.model(), pending.route()), pending.route().kind(), pending.streaming());
         var values = samples.computeIfAbsent(series, ignored -> new ArrayList<>());
-        values.add(new Sample(pending.started(), value));
-        values.sort(Comparator.comparingLong(Sample::started).reversed());
-        if (values.size() > MAX_SAMPLES) values.removeLast();
+        // Keep the eight newest starts. Equal timestamps retain their original completion order.
+        if (values.size() == MAX_SAMPLES) {
+            if (pending.started() <= values.getLast().started()) return;
+            values.removeLast();
+        }
+        int at = 0;
+        while (at < values.size() && values.get(at).started() >= pending.started()) at++;
+        values.add(at, new Sample(pending.started(), value));
         if (samples.size() > MAX_TARGETS) samples.pollFirstEntry();
     }
 

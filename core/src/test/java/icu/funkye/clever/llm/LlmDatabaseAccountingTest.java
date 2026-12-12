@@ -79,6 +79,7 @@ class LlmDatabaseAccountingTest {
                 var a = LlmAsyncUsageStore.configured(first, qa, pa, DATABASE, "db", METRICS);
                 var b = LlmAsyncUsageStore.configured(second, qb, pb, DATABASE, "db", METRICS);
                 var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            verifyLocalRateRowDoesNotBlockPostgres(db, b, pool, now);
             var barrier = new CyclicBarrier(2);
             var winners = new ConcurrentHashMap<LlmUsageStore.Key, LlmAsyncUsageStore>();
             var results = new ArrayList<Future<?>>();
@@ -154,6 +155,36 @@ class LlmDatabaseAccountingTest {
             assertThat(first.aggregate(paid.teamId(), null, paid.id()).attempts())
                     .isEqualTo(2);
             assertThat(qa.queued() + qb.queued()).isZero();
+        }
+    }
+
+    private static void verifyLocalRateRowDoesNotBlockPostgres(
+            HikariDataSource db, LlmAsyncUsageStore peer, ExecutorService pool, long now) throws Exception {
+        try (var c = db.getConnection()) {
+            if (!"PostgreSQL".equals(c.getMetaData().getDatabaseProductName())) return;
+            var model = model(db);
+            new JdbcLlmQuotaStore(db)
+                    .replace(
+                            model.teamId(),
+                            LlmQuotaStore.Scope.MODEL,
+                            model.id(),
+                            0,
+                            new LlmQuotaStore.Limits(1L, 1L, null, null));
+            c.setAutoCommit(false);
+            try (var lock = c.prepareStatement(
+                    "SELECT target_id FROM clever_llm_quota WHERE team_id=? AND scope_kind='MODEL' AND target_id=? FOR UPDATE")) {
+                lock.setString(1, model.teamId());
+                lock.setString(2, model.id());
+                try (var rows = lock.executeQuery()) {
+                    assertThat(rows.next()).isTrue();
+                }
+                var key = key();
+                var admission = pool.submit(() -> admit(peer, key, model, now, 1));
+                assertThat(admission.get(5, TimeUnit.SECONDS).admitted()).isTrue();
+                assertThat(peer.finish(key, SUCCESS, FIVE, 100, null)).isTrue();
+            } finally {
+                c.rollback();
+            }
         }
     }
 
