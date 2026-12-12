@@ -7,12 +7,17 @@ import json
 import os
 from pathlib import Path
 import signal
+import socket
 import ssl
 import subprocess
 import sys
 import threading
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 from urllib.parse import parse_qs, urlsplit
+
+from scripts import export_audit_siem as exporter
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/export_audit_siem.py"
@@ -65,6 +70,40 @@ class Receiver(http.server.BaseHTTPRequestHandler):
             pass  # Expected when the client times out, stops, or discards an oversized page.
 
     do_GET = do_POST = handle_request
+
+
+class SiemTransportTest(unittest.TestCase):
+    def test_ipv6_target_preserves_last_segment_and_uses_https_default_port(self):
+        for suffix, port in (("", 443), (":8443", 8443)):
+            with self.subTest(port=port), mock.patch("socket.getaddrinfo", side_effect=socket.gaierror) as resolve:
+                url = exporter.endpoint("https://[2001:db8::1:443]" + suffix)
+                with self.assertRaises(socket.gaierror):
+                    exporter.exchange(url, "/", AUDIT, ssl.create_default_context(), 10, None)
+                self.assertEqual(("2001:db8::1:443", port), resolve.call_args.args[:2])
+
+    def test_equivalent_ipv6_origins_are_rejected_before_connecting(self):
+        args = SimpleNamespace(from_ms=5, to_ms=20, page_size=2, max_pages=1, retries=0, timeout=10,
+                               include_audit=False)
+        with mock.patch.dict(os.environ, CLEVER_SIEM_GATEWAY="https://[::1]",
+                             CLEVER_SIEM_WEBHOOK="https://[0:0:0:0:0:0:0:1]:443/ingest",
+                             CLEVER_SIEM_AUDIT_TOKEN=AUDIT, CLEVER_SIEM_WEBHOOK_TOKEN=RECEIVER), \
+                mock.patch("socket.getaddrinfo", side_effect=AssertionError("unexpected connection")):
+            with self.assertRaises(ValueError):
+                exporter.forward(args, {})
+
+    def test_attempt_deadline_prevents_fallthrough_to_another_address(self):
+        addresses = [(socket.AF_INET, socket.SOCK_STREAM, 0, "", (ip, 443)) for ip in ("192.0.2.1", "192.0.2.2")]
+        args = SimpleNamespace(retries=1, timeout=10)
+        report = {"retries": 0}
+        url = exporter.endpoint("https://gateway.invalid")
+        with mock.patch("socket.getaddrinfo", return_value=addresses), mock.patch("socket.socket") as sock, \
+                mock.patch("time.sleep") as backoff:
+            sock.return_value.connect.side_effect = lambda address: exporter.deadline(signal.SIGALRM, None)
+            with self.assertRaisesRegex(exporter.ExportError, "retry_exhausted"):
+                exporter.request(args, report, url, "/", AUDIT, ssl.create_default_context())
+            self.assertEqual([mock.call(("192.0.2.1", 443))] * 2, sock.return_value.connect.call_args_list)
+            backoff.assert_called_once_with(1)
+            self.assertEqual(1, report["retries"])
 
 
 class SiemExportTest(unittest.TestCase):

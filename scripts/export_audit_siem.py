@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import http.client
+import ipaddress
 import json
 import os
 import re
@@ -35,6 +36,10 @@ class Stopped(BaseException):
     pass
 
 
+class AttemptTimeout(Exception):
+    """A whole-attempt deadline must escape socket.create_connection's per-address OSError handler."""
+
+
 def endpoint(value, *, gateway=False):
     if not value.isascii() or re.search(r"[\x00-\x20\x7f\\?#@]", value):
         raise ValueError
@@ -44,6 +49,14 @@ def endpoint(value, *, gateway=False):
     if gateway and url.path not in ("", "/"):
         raise ValueError
     return url
+
+
+def origin(url):
+    host = url.hostname
+    if ":" in host:
+        host = str(ipaddress.IPv6Address(host))
+    # An explicit port keeps http.client from interpreting the final IPv6 segment as a port.
+    return host, url.port or 443
 
 
 def token(name):
@@ -133,7 +146,7 @@ def exchange(url, path, credential, tls, timeout, event):
     if event is not None:
         body = json.dumps(event, separators=(",", ":")).encode("ascii")
         headers.update({"Content-Type": "application/json", "Idempotency-Key": event["event_id"]})
-    conn = http.client.HTTPSConnection(url.hostname, url.port, timeout=timeout, context=tls)
+    conn = http.client.HTTPSConnection(*origin(url), timeout=timeout, context=tls)
     signal.alarm(timeout)
     try:
         conn.request("GET" if event is None else "POST", path, body, headers)
@@ -166,7 +179,7 @@ def request(args, report, url, path, credential, tls, event=None):
                 raise ExportError("rejected")
         except ssl.SSLCertVerificationError:
             raise ExportError("tls_verification_failed") from None
-        except (OSError, http.client.HTTPException):
+        except (AttemptTimeout, OSError, http.client.HTTPException):
             pass
         if attempt == args.retries:
             raise ExportError("retry_exhausted")
@@ -182,8 +195,7 @@ def forward(args, report):
     receiver = endpoint(os.environ["CLEVER_SIEM_WEBHOOK"])
     source_token = token("CLEVER_SIEM_AUDIT_TOKEN")
     receiver_token = token("CLEVER_SIEM_WEBHOOK_TOKEN")
-    if (source_token == receiver_token
-            or (source.hostname, source.port or 443) == (receiver.hostname, receiver.port or 443)):
+    if source_token == receiver_token or origin(source) == origin(receiver):
         raise ValueError
     tls = ssl.create_default_context()
     query = {"from": args.from_ms, "to": args.to_ms, "limit": args.page_size}
@@ -214,7 +226,7 @@ def stop(signum, frame):
 
 
 def deadline(signum, frame):
-    raise TimeoutError
+    raise AttemptTimeout
 
 
 def main():
