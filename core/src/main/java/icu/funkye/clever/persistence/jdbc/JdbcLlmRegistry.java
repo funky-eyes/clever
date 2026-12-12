@@ -20,6 +20,7 @@ import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmResourceTags;
 import icu.funkye.clever.llm.LlmResponsesSurface;
 import icu.funkye.clever.llm.LlmRetryPolicy;
+import icu.funkye.clever.llm.LlmRoutingOptions;
 import icu.funkye.clever.llm.LlmRoutingSignal;
 import icu.funkye.clever.llm.LlmRoutingTags;
 import icu.funkye.clever.llm.LlmSemanticChatCache;
@@ -138,6 +139,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             ",CASE WHEN s.id IS NULL THEN m.effort_mappings ELSE s.effort_mappings END";
     private static final String INSTRUCTION_POLICIES =
             ",CASE WHEN s.id IS NULL THEN m.instruction_policies ELSE s.instruction_policies END";
+    private static final String ROUTING_OPTIONS =
+            ",CASE WHEN s.id IS NULL THEN m.routing_options ELSE s.routing_options END";
     private static final String PRIMARY_TARGET_NETWORKS =
             ",CASE WHEN s.id IS NULL THEN m.primary_allowed_cidrs ELSE s.primary_allowed_cidrs END";
     private static final String BACKUP_TARGET_NETWORKS = ",f.allowed_cidrs";
@@ -147,13 +150,13 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             + HEALTH_COLUMNS + PRIMARY_DEPLOYMENT + ROUTE_CAPABILITY + "," + PRIMARY_PRIORITY_TIER
             + " AS priority_tier" + ROUTE_TAGS + ATTEMPT_TIMEOUTS + MODEL_NETWORKS + PRIMARY_TARGET_NETWORKS
             + RESPONSES_SURFACES + EFFORT_MAPPINGS + ",b.unhealthy_until,b.checked_at,b.status_code"
-            + INSTRUCTION_POLICIES
+            + INSTRUCTION_POLICIES + ROUTING_OPTIONS
             + PRIMARY + ROUTE_HEALTH + BACKGROUND_HEALTH + BY_ALIAS;
     private static final String ROUTE_BACKUP = ROUTE_COLUMNS + "f.priority AS priority," + ROUTING_STRATEGY
             + ",f.target_weight," + RETRY_POLICY
             + HEALTH_COLUMNS + ",f.provider_model" + ROUTE_CAPABILITY + ",f.priority_tier" + ROUTE_TAGS
             + ATTEMPT_TIMEOUTS + MODEL_NETWORKS + BACKUP_TARGET_NETWORKS + RESPONSES_SURFACES + EFFORT_MAPPINGS
-            + ",NULL,NULL,NULL" + INSTRUCTION_POLICIES + BACKUP
+            + ",NULL,NULL,NULL" + INSTRUCTION_POLICIES + ROUTING_OPTIONS + BACKUP
             + ROUTE_HEALTH + BY_ALIAS;
     private static final String ROUTE_ORDER = " ORDER BY priority_tier DESC,priority";
     private static final String ROUTES = ROUTE_PRIMARY + " UNION ALL " + ROUTE_BACKUP + ROUTE_ORDER;
@@ -935,7 +938,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                                         rows.getString(23), rows.getString(24), rows.getString(25)),
                                 responsesSurfaces(rows.getString(26)).select(rows.getInt(9), rows.getString(3)),
                                 effortMappings(rows.getString(27)).select(rows.getInt(9), rows.getString(3)),
-                                instructionPolicies(rows.getString(31)).select(rows.getInt(9), rows.getString(3))));
+                                instructionPolicies(rows.getString(31)).select(rows.getInt(9), rows.getString(3)),
+                                routingOptions(rows.getString(32))));
                     }
                 }
                 return result;
@@ -1343,7 +1347,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                        f.allowed_cidrs,
                        CASE WHEN s.id IS NULL THEN m.responses_surfaces ELSE s.responses_surfaces END,
                        CASE WHEN s.id IS NULL THEN m.effort_mappings ELSE s.effort_mappings END,
-                       CASE WHEN s.id IS NULL THEN m.instruction_policies ELSE s.instruction_policies END
+                       CASE WHEN s.id IS NULL THEN m.instruction_policies ELSE s.instruction_policies END,
+                       CASE WHEN s.id IS NULL THEN m.routing_options ELSE s.routing_options END
                 FROM clever_llm_model m
                   LEFT JOIN clever_llm_model s ON s.id=m.catalog_model_id
                   LEFT JOIN clever_llm_fallback f ON COALESCE(s.team_id,m.team_id)=f.team_id
@@ -1365,6 +1370,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             var surfaces = responsesSurfaces(r.getString(15));
             var efforts = effortMappings(r.getString(16));
             var instructions = instructionPolicies(r.getString(17));
+            var options = routingOptions(r.getString(18));
             var targets = new java.util.ArrayList<Target>(MAX_FALLBACKS);
             do {
                 if (r.getString(2) != null)
@@ -1388,7 +1394,16 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                     surfaces,
                     primaryNetworks,
                     efforts,
-                    instructions);
+                    instructions,
+                    options);
+        }
+    }
+
+    private static LlmRoutingOptions routingOptions(String value) throws SQLException {
+        try {
+            return LlmRoutingOptions.fromStorage(value);
+        } catch (RuntimeException failure) {
+            throw new SQLException("Invalid persisted LLM routing options", failure);
         }
     }
 
@@ -1497,7 +1512,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                         """
                         UPDATE clever_llm_model
                         SET version=version+1,routing_strategy=?,primary_weight=?,retry_policy=?,health_policy=?,
-                            primary_priority_tier=?,routing_tags=?,attempt_timeouts=?,responses_surfaces=?,primary_allowed_cidrs=?,effort_mappings=?,instruction_policies=?
+                            primary_priority_tier=?,routing_tags=?,attempt_timeouts=?,responses_surfaces=?,primary_allowed_cidrs=?,effort_mappings=?,instruction_policies=?,routing_options=?
                         WHERE team_id=? AND id=?
                         """,
                         policy.strategy().wireName(),
@@ -1515,6 +1530,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                         policy.primaryNetworks().storageValue(),
                         policy.effortMappings().toStorage(),
                         policy.instructionPolicies().toStorage(),
+                        policy.routingOptions().toStorage(),
                         team,
                         modelId)) {
                     s.executeUpdate();

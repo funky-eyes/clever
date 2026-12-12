@@ -104,13 +104,36 @@ In **Model aliases → Routing policy**, choose ordered failover, weighted round
 - Eligible targets are grouped by priority. The gateway tries higher tiers first and applies the configured strategy within each tier. Equal priority defaults to zero for existing configurations.
 - Ordered failover follows the configured target order within each tier, with the primary first if it belongs to that tier.
 - Weighted round robin distributes first attempts smoothly in proportion to eligible target weights within a tier. Each replica starts its own rotation per model version and eligible target set. Within each tier the selected target is tried first, followed by the other targets in configured order.
-- Session affinity uses weighted rendezvous hashing across eligible targets. Send exactly one `X-Clever-Session-ID` header containing 1–128 ASCII letters, digits, or characters from `._~-`. The gateway scopes the hash to the caller token and stable model ID and keeps the header at the gateway. Missing headers use weighted round robin. Invalid or duplicate headers return HTTP 400 for this strategy. Replicas with the same eligible targets and weights choose the same order. Removing a target moves sessions previously assigned to that target. Restoring the same target and weight restores its assignments. Rotating the caller token can move its sessions.
+- Session affinity uses weighted rendezvous hashing across eligible targets. By default, send exactly one `X-Clever-Session-ID` header containing 1–128 ASCII letters, digits, or characters from `._~-`. The gateway scopes the hash to the caller token and stable model ID and keeps the header at the gateway. Missing headers use weighted round robin. Invalid or duplicate headers return HTTP 400 for this strategy. Replicas with the same eligible targets and weights choose the same order. Removing a target moves sessions previously assigned to that target. Restoring the same target and weight restores its assignments. Rotating the caller token can move its sessions.
 
 - Lowest cost estimates the current request from each target's versioned input and output rates. The input estimate is the request's byte length divided by four and rounded up. The output estimate uses the requested token limit or 256 by default, and zero for embeddings and reranking. Targets without prices are excluded. Mixed currencies or a pool with no prices return HTTP 503 with `routing_price_unavailable`. If the selected price version changes before admission, HTTP 503 with `routing_price_changed` lets the caller resolve a fresh route. Token-counting, Speech, image generation and editing, and audio upload requests use configured order for this strategy.
 - Lowest latency averages up to eight successful attempts from the past 60 seconds for the same calling team, alias, upstream target, provider version and request type. Buffered calls use attempt duration. Streams use time to first content. Targets with missing or stale samples follow measured targets.
 - Lowest load compares `(1 + in-flight attempts) / weight` using shared admitted-attempt records for the same calling team, alias and current upstream target. An attempt contributes until it settles or its lease expires. Overlapping requests can choose from the same snapshot. Equal scores for all three strategies follow configured target order. Retries and failover use this request's resulting route order.
 
 The versioned `PUT .../models/{id}/fallbacks` body accepts `strategy` with values `failover`, `round_robin`, `consistent_hash`, `least_cost`, `least_latency` and `least_busy`, plus `primary_weight` and `weight` on each target. Omitted weights retain the current value for existing providers and default to 1 for new ones. Omitting the strategy preserves its current value. A GET for the default configuration may omit these fields. Set `primary_priority` and each target's `priority` to signed 32-bit integers. Omitted priorities retain the current value for existing targets and default to zero for new targets. The routing policy and target list change atomically with the model version.
+
+Custom hash sources and per-target retry overrides are unavailable for Files, Batch, fine-tuning, video, Realtime, Fun-ASR, passthrough and semantic classifier models.
+
+For `consistent_hash`, the optional `hash_on` array selects the first nonempty key in order. For example, this update replaces the target list with one fallback. Use the current version and the actual provider ID.
+
+```json
+{
+  "version": 7,
+  "strategy": "consistent_hash",
+  "hash_on": [
+    {"type": "header", "name": "x-route"},
+    {"type": "cookie", "name": "sid"},
+    {"type": "api_key"},
+    {"type": "client_ip"}
+  ],
+  "primary_retries": 0,
+  "targets": [{"provider_id": "backup-id", "provider_model": "backup", "retries": 3}]
+}
+```
+
+- Configure up to eight distinct sources. Header names are case-insensitive and cookie names are case-sensitive. Use HTTP token names of 1–64 characters. Authorization, raw Cookie, common API key and proxy address headers are reserved. Repeated matching values, commas or selected keys outside 1–512 printable ASCII characters return HTTP 400. Empty values fall through to the next source.
+- `api_key` uses the authenticated credential ID. `client_ip` uses the same resolved address as IP access control, including the configured trusted proxy policy. Choose a dedicated routing value without sensitive data. A shared key can select the same target for different callers within a team and alias. All callers still need their own authorization. Custom sources bypass Chat response caching. When no source yields a value the gateway hashes the empty key consistently.
+- Omit `hash_on` to keep the current list on a consistent-hash update. Clear it with `null` or `[]` to restore session behavior. Switching strategy clears the list. The LLM schema adds nullable `routing_options` in migration 47. Upgrade all replicas before enabling these settings. Older binaries can refuse a database with newer migration history.
 
 Use `primary_tags` and each target's `tags` to enable request tag routing. The request header `X-AISIX-Routing-Tags` accepts comma-separated tags and selects targets that match any requested tag. With no match, the gateway selects targets tagged `default`. If no target has any tags, all eligible targets remain available. When tags are configured and no default exists, an untagged request uses all eligible targets, while a tagged request with no match returns HTTP 400. Tags are case-sensitive, with up to 32 printable ASCII tags per list. The header stays at the gateway. Tag filtering runs before priority and strategy selection. A stored Responses continuation retains its original provider binding.
 
@@ -130,8 +153,8 @@ Set **Retry policy** in the same routing editor or send a `retry_policy` object 
 }
 ```
 
-- `max_fallbacks` allows 0–2 additional targets in routing order and defaults to 2. `same_target_retries` allows 0–2 repeats before advancing and defaults to 0. Together they allow up to nine admitted inference attempts. A semantic lookup can add a separate attempt before inference.
-- `delay_ms` adds a fixed 0–5,000 ms wait before each retry or failover and defaults to 0. `retryable_statuses` defaults to `[429]` and accepts any distinct subset of upstream 429, 503 and 529. An empty array disables retries triggered by upstream HTTP statuses.
+- `max_fallbacks` allows 0–2 additional targets in routing order and defaults to 2. `same_target_retries` allows 0–2 repeats before advancing and defaults to 0. Use `primary_retries` on the alias and `retries` on individual targets to override that default with 0–5 repeats. Zero disables same-target retries. Omission preserves an existing override by provider ID, and `null` restores inheritance. These settings share a ceiling of nine admitted inference attempts, including account switches. An early target can exhaust this budget before the last fallback. Semantic lookups before inference and Headroom CCR follow-up calls after a successful response count separately.
+- `delay_ms` adds a fixed 0–5,000 ms wait before each retry or failover and defaults to 0. `retryable_statuses` defaults to `[429]` and accepts any distinct subset of upstream 409, 425, 429, 500, 503 and 529. Opt in only for errors the provider can safely replay. A provider may still bill the earlier attempt, particularly on HTTP 500. An empty array disables retries triggered by upstream HTTP statuses.
 - `max_retry_after_ms` caps the accepted upstream `Retry-After` delay at 0–5,000 ms. Zero ignores hints. Otherwise a valid single delta-seconds or HTTP-date hint can extend the fixed delay. A hint exceeding the cap or remaining deadline ends the request with the upstream error. Invalid or repeated header values are ignored.
 
 Each attempt rechecks current access and credentials and receives the remainder of one request deadline. Database and DNS operations have their own timeout behavior. Without a configured target timeout, an upstream read timeout, lost response or malformed response ends the request.
@@ -670,7 +693,7 @@ Clever records quota admission and usage per provider attempt and attributes it 
 
 ### Audio transcription and translation
 
-Use an OpenAI-compatible alias with the Audio Transcription or Audio Translation capability. Both routes send a bounded multipart upload to the provider and return the selected buffered response format. [Audio upload API](llm-audio-upload.md)
+Use an OpenAI-compatible alias with the Audio Transcription or Audio Translation capability. Both routes send a bounded multipart upload and return buffered results by default. For transcription, set `stream=true` with `json` or `diarized_json` to receive incremental SSE events. [Audio upload API](llm-audio-upload.md)
 
 ### Image Generation
 
@@ -981,11 +1004,25 @@ Each PUT uploads a gzip-compressed UTF-8 NDJSON file to `clever/llm-usage/dt=YYY
 
 [Signature Version 4](https://docs.aws.amazon.com/AmazonS3/latest/API/sig-v4-header-based-auth.html) covers the compressed bytes, escaped object path and `If-None-Match: *`. A random key keeps identical redacted batches distinct. A collision fails the batch without overwriting the existing object. No deduplication or replay is provided.
 
+### Object storage usage export
+
+With JDBC accounting enabled, each replica can also write the [same gzip NDJSON and UTC partitions](#amazon-s3-usage-export) to these three independent destinations. Provision each bucket or container before enabling its exporter. Leave every setting for a destination empty to disable it. Incomplete settings fail startup. Supply secrets through your deployment's secret manager and restart replicas after rotation. The examples in [clever.properties.example](../distribution/conf/clever.properties.example) list the matching properties.
+
+| Destination | Required settings | How the upload works |
+| --- | --- | --- |
+| S3-compatible | `CLEVER_LLM_S3_COMPAT_ENDPOINT`, `CLEVER_LLM_S3_COMPAT_REGION`, `CLEVER_LLM_S3_COMPAT_BUCKET`, `CLEVER_LLM_S3_COMPAT_ACCESS_KEY_ID`, `CLEVER_LLM_S3_COMPAT_SECRET_ACCESS_KEY` | Set an HTTPS origin such as `https://objects.example.com:9443` with no user info, path prefix, query or fragment. Clever sends a path-style SigV4 PUT to `/<bucket>/clever/llm-usage/…`. Use the signing region required by the service. Temporary credentials can include `CLEVER_LLM_S3_COMPAT_SESSION_TOKEN`. |
+| Google Cloud Storage | `CLEVER_LLM_GCS_BUCKET`, `CLEVER_LLM_GCS_SERVICE_ACCOUNT_JSON` | Supply the raw service-account JSON with its RSA private key, preferably as an environment variable to preserve PEM escapes. Clever exchanges a signed JWT at `https://oauth2.googleapis.com/token`, refreshes the [storage-scoped token](https://docs.cloud.google.com/storage/docs/oauth-scopes) on demand and uses the [XML PUT API](https://docs.cloud.google.com/storage/docs/xml-api/put-object-upload) at `https://storage.googleapis.com/<bucket>/…`. Grant only object creation in the target location. |
+| Azure Blob Storage | `CLEVER_LLM_AZURE_BLOB_ACCOUNT`, `CLEVER_LLM_AZURE_BLOB_CONTAINER`, `CLEVER_LLM_AZURE_BLOB_ACCOUNT_KEY` | For an account permitting [Shared Key](https://learn.microsoft.com/en-us/rest/api/storageservices/authorize-with-shared-key), supply its base64-encoded account key. Clever signs a [Put Blob](https://learn.microsoft.com/en-us/rest/api/storageservices/put-blob) request for a block blob at `https://<account>.blob.core.windows.net/<container>/…`. Account keys grant broad access. Use a dedicated storage account. |
+
+Use credentials dedicated to the S3-compatible endpoint. The exporter never falls back to regional AWS settings. Before each upload it checks the host against the gateway's upstream network policy. For a private endpoint, allow its host through `CLEVER_UPSTREAM_ALLOWED_PRIVATE_HOSTS`. The service must accept path-style requests and honor `If-None-Match: *` to prevent replacement. Azure uses the same precondition. GCS sets [`x-goog-if-generation-match: 0`](https://docs.cloud.google.com/storage/docs/request-preconditions) to require a new object.
+
+Custom endpoints apply only to the S3-compatible destination. GCS and Azure use their public cloud endpoints. No worker follows redirects, discovers ambient credentials or creates containers.
+
 ### Usage delivery and monitoring
 
-Datadog, SLS and S3 can run together. Each destination has a separate, nonblocking queue of up to 1,024 keys per replica. After terminal JDBC settlement commits, the worker reads up to 64 records at a time. It sends each batch once with a two-second HTTP deadline and an 8 KiB response limit. A failure on one destination does not undo settlement or suppress other subscriptions. There is no spool, historical replay or automatic retry. Shutdown closes the usage writer before the exporters and keeps the HTTP client available while each exporter drains for up to three seconds. Work remaining at cancellation or process failure can be lost.
+All six destinations can run together. Each destination has a separate, nonblocking queue of up to 1,024 keys per replica. After terminal JDBC settlement commits, the worker reads up to 64 records at a time. It sends each batch once with a two-second delivery budget and an 8 KiB upload response limit. GCS shares that budget with its OAuth exchange, which has a separate 32 KiB response limit. If a GCS upload returns HTTP 401, the worker discards the cached token and requests a new one for the next batch. An HTTP 403 leaves the token in place. Neither response causes the worker to resend the rejected batch. A failure on one destination does not undo settlement or suppress other subscriptions. There is no spool, historical replay or automatic retry. Shutdown closes the usage writer before the exporters and keeps the HTTP client available while each exporter drains for up to three seconds. Work remaining at cancellation or process failure can be lost.
 
-The process-local Prometheus counters below use the fixed destination labels `datadog`, `aliyun_sls` and `aws_s3`. Count events per destination since the same attempt can reach all three.
+The process-local Prometheus counters below use the fixed destination labels `datadog`, `aliyun_sls`, `aws_s3`, `s3_compatible`, `gcs` and `azure_blob`. Count events per destination since the same attempt can reach multiple sinks.
 
 | Counter | Meaning |
 | --- | --- |
@@ -1000,9 +1037,9 @@ For [#368](https://github.com/funky-eyes/clever/issues/368), the comparison uses
 | [Record](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-obs/src/sink/record.rs) wraps usage and optional captured content. | Settled attempt metadata only. The SLS `schema_version` value does not imply identical fields. Identity attribution, request correlation and content capture remain outside this delivery channel. Operators can [export usage attribution for one team](llm-attribution-export.md). |
 | [Datadog](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-obs/src/sink/datadog.rs) and [SLS](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-obs/src/sink/sls.rs) have independent HTTP encoders. | Datadog retains gzip JSON. SLS signs Protobuf with gzip. The compared AISIX SLS sender uses LZ4. Credentials stay in their respective requests. |
 | [Pipeline](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-obs/src/sink/pipeline.rs) uses bounded queues, drop counters and a timed retry budget. | Separate bounded workers, one send per batch, counters above and rate-limited warnings without exception text. |
-| [Object storage](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-obs/src/sink/object_store.rs) writes partitioned NDJSON objects to S3-compatible, GCS and Azure Blob destinations. | Amazon S3 regional HTTPS endpoints and gzip NDJSON only. AISIX hashes the payload for its key. Clever assigns a fresh UUID per batch. Custom S3 endpoints, GCS and Azure Blob remain unsupported. |
+| [Object storage](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-obs/src/sink/object_store.rs) writes partitioned NDJSON objects to S3-compatible, GCS and Azure Blob destinations. | Amazon S3, S3-compatible HTTPS origins, Google Cloud Storage and Azure Blob use gzip NDJSON. AISIX hashes the payload for its key. Clever assigns a fresh UUID per batch and requires explicit credentials. |
 
-[Datadog](../core/src/test/java/icu/funkye/clever/llm/LlmDatadogUsageExporterTest.java), [SLS](../core/src/test/java/icu/funkye/clever/llm/LlmSlsUsageExporterTest.java) and [S3](../core/src/test/java/icu/funkye/clever/llm/LlmS3UsageExporterTest.java) tests use synthetic credentials, H2 and HTTP loopback receivers. They check the encoded payloads, fixed signing vectors, redirects, failure isolation, backpressure and shutdown. Live cloud acceptance remains unverified.
+[Datadog](../core/src/test/java/icu/funkye/clever/llm/LlmDatadogUsageExporterTest.java), [SLS](../core/src/test/java/icu/funkye/clever/llm/LlmSlsUsageExporterTest.java), [S3](../core/src/test/java/icu/funkye/clever/llm/LlmS3UsageExporterTest.java) and [additional object storage](../core/src/test/java/icu/funkye/clever/llm/LlmObjectUsageExporterTest.java) tests use synthetic credentials, H2 and HTTP loopback receivers. They check the encoded payloads, fixed signing vectors, OAuth exchange, redirects, failure isolation, backpressure and shutdown. Live cloud acceptance remains unverified.
 
 ### Request and attempt diagnostics
 
@@ -1080,13 +1117,29 @@ Send `POST` to the collection to create a policy, or `GET` to list its `items`. 
 }
 ```
 
-`match` accepts exact `caller_id`, `model_id` and `provider_id` selectors. Every included selector must match the current authorized attempt. An empty or omitted match covers the whole scope. Caller IDs are the stable Clever caller IDs, including callers authenticated through OIDC bindings. With `group_by` set to `team` (the default), callers share one bucket per policy. Use `caller` to give each caller an independent bucket. A provider selector matches the provider registration selected for the attempt, including a fallback provider.
+`match` accepts exact `caller_id`, `model_id` and `provider_id` selectors. Every included selector must match the current authorized attempt. An empty or omitted match covers the whole scope. A provider selector matches the provider registration selected for the attempt, including a fallback provider.
 
-Choose `second`, `minute`, `hour` or `day` with a positive `max_requests` value. Windows align to UTC epoch boundaries on the database clock. Counter identity uses the policy ID, grouping bucket, window duration and current slot. Editing the name, selectors, cap, enablement or schedules preserves the current count when grouping and duration stay the same. Changing grouping or duration starts fresh counters.
+`group_by` accepts a single dimension or an array of up to eight distinct dimensions. For example, `["member", "model", "tag:region"]` gives each member a separate request limit for each combination of model and region. Two tokens owned by the same verified member share that limit. Reordering the array preserves the counter. Unknown and duplicate dimensions return HTTP 400.
+
+| Dimension | Value for this attempt |
+| --- | --- |
+| `team` | All matching callers share one counter in the policy scope. This is the default for an omitted field or an empty array. |
+| `caller` | Stable Clever caller ID, including an OIDC-bound caller. The API also accepts `api_key` and returns `caller`. |
+| `member` | Enabled team member verified as the local token owner. |
+| `model` | Registered team or platform model ID. Concrete names under one wildcard registration share this ID. |
+| `provider` | Selected provider registration ID. |
+| `provider_key` | Selected account ID on a platform OpenAI-compatible or Anthropic provider. Team-owned providers have no separate account ID. |
+| `tag:<key>` | Configured account tag value, falling back to the provider tag with the same key. Use a lowercase ASCII letter followed by up to 62 lowercase letters, digits or underscores. |
+
+**Missing dimensions skip the entire policy.** For example, a request without a verified member can still pass a member policy. Add a separate `team` or `caller` policy for a limit that also covers those requests. Caller-supplied headers and routing tags never supply grouping values. The console accepts tag dimensions such as `tag:region` in the grouping selector. Upgrade all replicas before writing new dimensions. Original single `team` and `caller` policies keep their existing keys.
+
+Choose `second`, `minute`, `hour` or `day` with a positive `max_requests` value. Windows align to UTC epoch boundaries. The standard gateway uses local admission time on each replica and settles usage asynchronously. Direct JDBC admission uses the database clock and commits usage and reservations together. [Multi-replica limits](#multi-replica-deployments) apply to every grouping. Counter identity uses the policy ID, grouping bucket, window duration and current slot. Editing the name, selectors, cap, enablement or schedules preserves the current count when grouping and duration stay the same. Changing grouping or duration resets persistent counters. When a replica observes that change during admission, it starts a fresh set of buckets. Cancelling an older request only releases its original reservation. If the grouping changes and changes back between observations, the replica can retain the previous count until the window ends.
+
+Choose dimensions with a manageable number of distinct combinations. Each replica tracks up to 65,536 local conditional counters. New combinations fail closed when no expired slot can be reclaimed. The database retains one row per observed combination until the policy is removed or its grouping or window changes. Expired rows are excluded from new admission snapshots.
 
 Each schedule suspends its own policy during a half-open interval in the named IANA timezone. Supply either weekly `days_of_week` or explicit `dates` in `YYYY-MM-DD` format. An overnight interval belongs to its start day. `24:00` is valid for the end time. Repeated local hours on daylight-saving transitions follow the selected wall time in both offsets. Overlapping schedules suspend the policy whenever any window applies. The existing count carries across suspension and resumption.
 
-Each admitted upstream attempt consumes one unit from all matching active policies, including admitted retries. The increments and usage admission commit together. Refusals consume zero units, and duplicate attempts or completion writes cannot charge the bucket twice. The existing caller, model, provider, token, and concurrency gates also apply. A refusal confined to one provider can fall back; a team, caller or model refusal ends the request with HTTP 429. The gateway includes the reset time in `Retry-After`. [AISIX rate limit policies](https://docs.api7.ai/ai-gateway/traffic-controls/rate-limit-policies)
+Each admitted upstream attempt consumes one unit from all matching active policies, including admitted retries. Refusals consume zero units, and duplicate attempts or completion writes cannot charge the bucket twice. The existing caller, model, provider, token and concurrency gates also apply. A refusal tied to a provider selector, provider, account or resource tag can trigger fallback to another eligible target. Each fallback gets its own quota check. A refusal shared across all targets ends the request with HTTP 429. The gateway includes the reset time in `Retry-After`. [AISIX rate limit policies](https://docs.api7.ai/ai-gateway/traffic-controls/rate-limit-policies)
 
 ## Chat guardrails and exact response caching
 

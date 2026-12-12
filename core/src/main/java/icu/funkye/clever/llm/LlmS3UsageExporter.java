@@ -46,7 +46,7 @@ public final class LlmS3UsageExporter implements AutoCloseable {
             "sa-east-1");
     private static final Pattern BUCKET = Pattern.compile(
             "(?!xn--|sthree-)(?!.*(?:-s3alias|--ol-s3|--x-s3|--table-s3)$)[a-z0-9][a-z0-9-]{1,61}[a-z0-9]");
-    private static final ContentType NDJSON = ContentType.create("application/x-ndjson");
+    static final ContentType NDJSON = ContentType.create("application/x-ndjson");
     private static final DateTimeFormatter PARTITION =
             DateTimeFormatter.ofPattern("'dt='uuuu-MM-dd'/hh='HH", Locale.ROOT).withZone(ZoneOffset.UTC);
 
@@ -113,11 +113,15 @@ public final class LlmS3UsageExporter implements AutoCloseable {
         worker = new LlmUsageExportWorker("Amazon S3", transport, usage, capacity, this::request, metrics);
     }
 
-    private ApacheLlmTransport.Request request(List<SettledUsage> events) throws IOException {
+    static String objectPath(List<SettledUsage> events) {
         var partition = PARTITION.format(Instant.ofEpochMilli(events.getFirst().startedMillis()));
         // Distinct redacted batches can have identical bytes. Never collapse them into the same object.
         var path = "/clever/llm-usage/" + partition + "/" + UUID.randomUUID() + ".ndjson.gz";
-        URI target = intake.resolve(BedrockSigV4.encode(path, true));
+        return BedrockSigV4.encode(path, true);
+    }
+
+    private ApacheLlmTransport.Request request(List<SettledUsage> events) throws IOException {
+        URI target = intake.resolve(objectPath(events));
         byte[] body = encode(events);
         return new ApacheLlmTransport.Request(
                 target,

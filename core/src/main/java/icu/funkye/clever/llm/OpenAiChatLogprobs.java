@@ -77,7 +77,7 @@ final class OpenAiChatLogprobs {
         }
     }
 
-    private static ObjectNode entry(JsonNode source) {
+    static ObjectNode entry(JsonNode source) {
         var token = source.path("token");
         var probability = source.path("logprob");
         var bytes = source.get("bytes");

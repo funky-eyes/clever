@@ -246,6 +246,9 @@ export function readUsage(raw: unknown): NumericReport {
 }
 
 export const quotaWindows = ['second', 'minute', 'hour', 'day'] as const;
+export const quotaDimensions = ['team', 'member', 'caller', 'model', 'provider', 'provider_key'] as const;
+export type QuotaDimension = (typeof quotaDimensions)[number] | `tag:${string}`;
+export const maxQuotaDimensions = 8;
 export const weekDays = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
 export type QuotaWindow = (typeof quotaWindows)[number];
 export type WeekDay = (typeof weekDays)[number];
@@ -261,7 +264,7 @@ export type ConditionalQuotaFields = {
   name: string;
   enabled: boolean;
   match?: Match;
-  group_by: 'team' | 'caller';
+  group_by: QuotaDimension[];
   window: QuotaWindow;
   max_requests: string;
   schedules?: Schedule[];
@@ -276,12 +279,23 @@ export type ConditionalQuota = ConditionalQuotaFields & {
 const long = (value: unknown): value is string =>
   typeof value === 'string' && /^(0|[1-9][0-9]{0,18})$/.test(value) && BigInt(value) <= 9223372036854775807n;
 
+function quotaGroup(value: unknown): QuotaDimension[] {
+  const keys = Array.isArray(value) ? value : [value];
+  if (!keys.length || keys.length > maxQuotaDimensions) throw new Error('Invalid quota grouping');
+  const groups = keys.map((key) => key === 'api_key' ? 'caller' : key);
+  if (new Set(groups).size !== groups.length || !groups.every((key) =>
+    typeof key === 'string' && (quotaDimensions.some((fixed) => fixed === key) || /^tag:[a-z][a-z0-9_]{0,62}$/.test(key)))) {
+    throw new Error('Invalid quota grouping');
+  }
+  return groups;
+}
+
 export function readConditionalQuotas(raw: unknown): ConditionalQuota[] {
   const { items } = numbers(raw);
   if (!Array.isArray(items) || !items.every((row) =>
     typeof row?.id === 'string' && typeof row.name === 'string' && typeof row.enabled === 'boolean'
     && long(row.version) && long(row.max_requests) && row.max_requests !== '0'
-    && quotaWindows.includes(row.window) && (row.group_by === 'team' || row.group_by === 'caller')
+    && quotaWindows.includes(row.window)
     && record(row.match)
     && Object.keys(row.match).every((key) => ['caller_id', 'model_id', 'provider_id'].includes(key)
       && typeof row.match[key] === 'string')
@@ -294,7 +308,7 @@ export function readConditionalQuotas(raw: unknown): ConditionalQuota[] {
           && schedule.days_of_week === undefined)))) {
     throw new Error('Invalid quota policies');
   }
-  return items;
+  return items.map((row) => ({ ...row, group_by: quotaGroup(row.group_by) }));
 }
 
 export function conditionalQuotaBody(fields: ConditionalQuotaFields, version?: string): string {
@@ -317,7 +331,8 @@ export function conditionalQuotaBody(fields: ConditionalQuotaFields, version?: s
   const match = Object.fromEntries(Object.entries(fields.match ?? {})
     .filter(([, value]) => typeof value === 'string' && value.trim())
     .map(([key, value]) => [key, value.trim()]));
-  const values = { name: fields.name.trim(), enabled: fields.enabled, match, group_by: fields.group_by,
+  const groups = quotaGroup(fields.group_by);
+  const values = { name: fields.name.trim(), enabled: fields.enabled, match, group_by: groups.length === 1 ? groups[0] : groups,
     window: fields.window, schedules };
   const exactNumbers = version === undefined
     ? '"max_requests":' + fields.max_requests

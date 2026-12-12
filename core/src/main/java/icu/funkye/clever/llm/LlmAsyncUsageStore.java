@@ -183,8 +183,8 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
             boolean countOnly,
             LlmRoutingSignal.Attempt route,
             String account) {
-        Admission admission = route == null || route.quotas() == null
-                ? Admission.ADMITTED
+        var reservation = route == null || route.quotas() == null
+                ? LlmLocalQuotaAdmission.Result.ADMITTED
                 : quotas.begin(
                         route.quotas(),
                         key,
@@ -193,6 +193,7 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
                         start,
                         leaseMillis,
                         !countOnly && route.kind() != LlmRoutingSignal.Kind.FUN_ASR);
+        var admission = reservation.admission();
         if (!admission.admitted()) return admission;
         var pricing =
                 countOnly ? null : route != null && route.priceCaptured() ? route.selectedPrice() : prices.get(model);
@@ -212,32 +213,6 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
                 throw failure;
             }
         }
-        var scopes = new java.util.ArrayList<LlmQuotaStore.Scope>();
-        var rates = new java.util.ArrayList<icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot.DeferredRate>();
-        if (route != null && route.quotas() != null) {
-            for (var scope : LlmQuotaStore.Scope.values()) {
-                var target =
-                        switch (scope) {
-                            case CALLER -> credential;
-                            case MODEL -> model.id();
-                            case TARGET -> model.providerId();
-                        };
-                if (route.quotas()
-                        .limits()
-                        .containsKey(new icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot.Key(
-                                model.teamId(), scope, target))) scopes.add(scope);
-            }
-            for (var policy : route.quotas().policies().getOrDefault(model.teamId(), List.of())) {
-                var rule = policy.definition();
-                if (rule.match().includes(credential, model) && rule.active(java.time.Instant.ofEpochMilli(start)))
-                    rates.add(new icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot.DeferredRate(
-                            policy.id(),
-                            policy.version(),
-                            rule.group().bucket(model.teamId(), credential),
-                            rule.window(),
-                            rule.window().slot(start)));
-            }
-        }
         boolean accepted;
         try {
             accepted = remember(
@@ -252,8 +227,8 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
                             route == null ? null : route.withQuotas(null).withBudgets(null),
                             account,
                             pricing,
-                            List.copyOf(scopes),
-                            List.copyOf(rates)));
+                            reservation.scopes(),
+                            reservation.rates()));
         } catch (LlmBillingHealth.Unverified unavailable) {
             budgets.cancel(key);
             quotas.cancel(key);

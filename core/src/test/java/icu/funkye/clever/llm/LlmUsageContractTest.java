@@ -247,6 +247,12 @@ class LlmUsageContractTest {
                             LlmQuotaPolicy.Window.HOUR,
                             10,
                             List.of()));
+            var grouped = quotaStore.createPolicy(
+                    team,
+                    LlmQuotaPolicy.fromJson(
+                            """
+                    {"name":"grouped","group_by":["caller","provider","model"],"window":"hour","max_requests":1}
+                    """));
             var quotaKey = new icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot.Key(
                     team, LlmQuotaStore.Scope.MODEL, model.id());
             var snapshot = new icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot(
@@ -254,7 +260,7 @@ class LlmUsageContractTest {
                             quotaKey,
                             new icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot.Window(
                                     1, limits, 0, 0, 0, BigDecimal.ZERO, BigDecimal.ZERO)),
-                    Map.of(team, List.of(rule)),
+                    Map.of(team, List.of(rule, grouped)),
                     Map.of());
             var durable = new JdbcLlmUsageStore(flaky);
             var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled());
@@ -267,6 +273,10 @@ class LlmUsageContractTest {
                 flaky.offline = true;
                 var route =
                         new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.CHAT, 1, 1000, null).withQuotas(snapshot);
+                // A failed lease must leave the one-request bucket and the async attempt key available.
+                assertThatThrownBy(() -> async.beginRoutedAdmission(
+                                key, "caller-a", model, false, started, Long.MAX_VALUE, false, route, null))
+                        .isInstanceOf(ArithmeticException.class);
                 assertThat(async.beginRoutedAdmission(key, "caller-a", model, false, started, 1000, false, route, null)
                                 .admitted())
                         .isTrue();
@@ -311,24 +321,26 @@ class LlmUsageContractTest {
                             .isEqualByComparingTo(row.getLong(5) == started / 86_400_000 ? "11" : "0");
                 }
             }
-            try (var c = db.getConnection();
-                    var s = c.prepareStatement(
-                            "SELECT requests_used,window_slot FROM clever_llm_rate_counter WHERE policy_id=? AND bucket_id=?")) {
-                s.setString(1, rule.id());
-                s.setString(2, team);
-                try (var row = s.executeQuery()) {
-                    long requestSlot = LlmQuotaPolicy.Window.HOUR.slot(started);
-                    long firstRecoverySlot = LlmQuotaPolicy.Window.HOUR.slot(recoveryStarted);
-                    long lastRecoverySlot = LlmQuotaPolicy.Window.HOUR.slot(recoveryEnded);
-                    boolean exists = row.next();
-                    if (requestSlot == firstRecoverySlot && requestSlot == lastRecoverySlot) {
-                        assertThat(exists).isTrue();
-                    } else if (requestSlot != firstRecoverySlot && requestSlot != lastRecoverySlot) {
-                        assertThat(exists).isFalse();
-                    }
-                    if (exists) {
-                        assertThat(row.getLong(1)).isOne();
-                        assertThat(row.getLong(2)).isEqualTo(requestSlot);
+            for (var policy : List.of(rule, grouped)) {
+                try (var c = db.getConnection();
+                        var s = c.prepareStatement(
+                                "SELECT requests_used,window_slot FROM clever_llm_rate_counter WHERE policy_id=? AND bucket_id=?")) {
+                    s.setString(1, policy.id());
+                    s.setString(2, policy.definition().bucket("caller-a", model, Instant.ofEpochMilli(started)));
+                    try (var row = s.executeQuery()) {
+                        long requestSlot = LlmQuotaPolicy.Window.HOUR.slot(started);
+                        long firstRecoverySlot = LlmQuotaPolicy.Window.HOUR.slot(recoveryStarted);
+                        long lastRecoverySlot = LlmQuotaPolicy.Window.HOUR.slot(recoveryEnded);
+                        boolean exists = row.next();
+                        if (requestSlot == firstRecoverySlot && requestSlot == lastRecoverySlot) {
+                            assertThat(exists).isTrue();
+                        } else if (requestSlot != firstRecoverySlot && requestSlot != lastRecoverySlot) {
+                            assertThat(exists).isFalse();
+                        }
+                        if (exists) {
+                            assertThat(row.getLong(1)).isOne();
+                            assertThat(row.getLong(2)).isEqualTo(requestSlot);
+                        }
                     }
                 }
             }

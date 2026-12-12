@@ -95,7 +95,7 @@ final class LlmClientIp {
         return port <= 65535;
     }
 
-    private static String trimOws(String value) {
+    static String trimOws(String value) {
         int first = 0;
         int last = value.length();
         while (first < last && ows(value.charAt(first))) first++;

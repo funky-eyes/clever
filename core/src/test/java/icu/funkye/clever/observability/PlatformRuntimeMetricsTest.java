@@ -11,6 +11,23 @@ import static org.assertj.core.api.Assertions.within;
 
 class PlatformRuntimeMetricsTest {
     @Test
+    void exposesFixedUsageDestinationsEvenBeforeTheFirstUpload() {
+        var metrics = new PlatformRuntimeMetrics();
+        var series = metrics.prometheus()
+                .lines()
+                .filter(line -> line.startsWith("clever_llm_usage_export_"))
+                .toList();
+        assertThat(series).hasSize(18);
+        for (var destination :
+                java.util.List.of("datadog", "aliyun_sls", "aws_s3", "s3_compatible", "gcs", "azure_blob")) {
+            for (var name : java.util.List.of("delivered", "failures", "dropped")) {
+                assertThat(series)
+                        .contains("clever_llm_usage_export_" + name + "_total{destination=\"" + destination + "\"} 0");
+            }
+        }
+    }
+
+    @Test
     void taskAndIoMetricsAcceptNullAndUnknownLabelsWithoutUnboundedSeries() throws Exception {
         var metrics = new PlatformRuntimeMetrics();
         assertThat(metrics.prometheus())
