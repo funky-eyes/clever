@@ -32,12 +32,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /** Opt in with -Dtest=LlmAccountingBenchmark and a disposable CLEVER_TEST_POSTGRES_URL. */
 class LlmAccountingBenchmark {
-    private static final int WORKERS = 8;
-    private static final int REQUESTS = 1024;
+    private static final int WORKERS = Integer.getInteger("accounting.workers", 8);
+    private static final int REQUESTS = Integer.getInteger("accounting.requests", 1024);
     private static final LlmUsageStore.Counts USAGE = new LlmUsageStore.Counts(3, 2, null, 5);
 
     @Test
     void compareAccountingModes() throws Exception {
+        assertThat(WORKERS).isBetween(1, 64);
+        assertThat(REQUESTS).isPositive();
+        assertThat(REQUESTS % WORKERS).isZero();
         String application = "accounting-" + UUID.randomUUID();
         try (var first = pool(application);
                 var second = pool(application)) {
@@ -54,14 +57,15 @@ class LlmAccountingBenchmark {
                             var storeB = store(database, right, queueB, pricesB)) {
                         var stores = List.<LlmUsageStore>of(storeA, storeB);
                         var queues = List.of(queueA, queueB);
-                        exercise(first, application, stores, queues, shared, 128);
+                        exercise(first, application, stores, queues, shared, WORKERS * Math.ceilDiv(128, WORKERS));
                         var result = exercise(first, application, stores, queues, shared, REQUESTS);
                         System.out.printf(
                                 Locale.ROOT,
-                                "accounting mode=%s teams=%d n=%d admission_us_p50_p95_p99=%s finish_us_p50_p95_p99=%s "
+                                "accounting mode=%s workers=%d teams=%d n=%d admission_us_p50_p95_p99=%s finish_us_p50_p95_p99=%s "
                                         + "foreground_rps=%.1f drained_rps=%.1f lock_waiters_total=%d samples=%d "
                                         + "errors=0 settled=%d tokens=%d held=0 uncertain=0%n",
                                 database ? "database" : "local",
+                                WORKERS,
                                 shared ? 1 : WORKERS,
                                 REQUESTS,
                                 distribution(result.admission),
@@ -86,7 +90,7 @@ class LlmAccountingBenchmark {
         config.setUsername(System.getenv("CLEVER_TEST_POSTGRES_USER"));
         config.setPassword(System.getenv("CLEVER_TEST_POSTGRES_PASSWORD"));
         config.addDataSourceProperty("ApplicationName", application);
-        config.setMaximumPoolSize(8);
+        config.setMaximumPoolSize(Math.max(8, Math.ceilDiv(WORKERS, 2) + 1));
         return new HikariDataSource(config);
     }
 

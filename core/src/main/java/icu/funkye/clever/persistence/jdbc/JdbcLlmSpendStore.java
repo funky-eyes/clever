@@ -41,13 +41,18 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             """
             SELECT version,currency,daily_limit,budget_period,budget_timezone FROM clever_llm_team_budget WHERE team_id=?
             """;
-    static final String SUMS =
+    private static final String AMOUNTS =
             """
             SELECT s.currency,
               SUM(CASE WHEN s.quote_state='estimated' THEN s.estimated_amount ELSE 0 END),
               SUM(CASE WHEN s.quote_state='pending' AND s.hold_until>? THEN s.hold_amount ELSE 0 END),
               SUM(CASE WHEN s.quote_state='uncertain' OR (s.quote_state='pending' AND s.hold_until<=?)
                        THEN s.hold_amount ELSE 0 END)
+            """;
+    // The spend row already identifies the team. Avoid joining every charge to usage while holding admission locks.
+    private static final String TEAM_SUMS = AMOUNTS + "FROM clever_llm_spend s WHERE s.team_id=?";
+    static final String SUMS = AMOUNTS
+            + """
             FROM clever_llm_usage u JOIN clever_llm_spend s
               ON u.request_id=s.request_id AND u.attempt_no=s.attempt_no
             WHERE s.team_id=?
@@ -695,7 +700,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             throws SQLException {
         try (var s = statement(
                         c,
-                        SUMS + " AND s.currency=? AND s.admitted_ms>=? AND s.admitted_ms<? GROUP BY s.currency",
+                        TEAM_SUMS + " AND s.currency=? AND s.admitted_ms>=? AND s.admitted_ms<? GROUP BY s.currency",
                         now,
                         now,
                         team,

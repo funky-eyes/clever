@@ -64,6 +64,21 @@ mvn -pl core -am -Dskip.installnodenpm=true -Dskip.npm=true \
   '-DargLine=-Xmx1300m -XX:+UseG1GC' test
 ```
 
+#### Contention and team budget aggregation
+
+Use `-Daccounting.workers=N` (1–64, default 8) and `-Daccounting.requests=M` (default 1,024, divisible by N). The benchmark sizes each pool for its workers plus a monitoring connection. Budget for both pools on the PostgreSQL primary.
+
+A follow-up on PostgreSQL 14.18 and GraalVM 25.0.4 used a four-vCPU host with the same workload and a fresh database per version. The original team budget query joined every charge to its usage row. The revised query reads the team, currency, admission time and amounts directly from `clever_llm_spend`. Scoped queries still join usage for attribution.
+
+| Database mode, eight workers | Drained req/s before → after | Admission P99 (ms) | Completion P99 (ms) |
+| --- | ---: | ---: | ---: |
+| Eight teams | 461.5 → 471.0 | 32.2 → 29.7 | 28.2 → 28.9 |
+| One team and model | 136.9 → 172.4 | 102.0 → 63.6 | 101.8 → 73.2 |
+
+All cases reconciled. In the shared case, the mean number of sessions waiting for locks remained near 6.6. During a separate concurrency sweep, sampled lock waits were concentrated on locking reads and reconciliation updates of `clever_llm_quota`. Increasing concurrency on a single model can increase tail latency without increasing throughput.
+
+To isolate history size, a separate SQL comparison used one team and currency with matching usage and settled spend rows in one window. After `ANALYZE` and a warm-up plan for each query, five alternating measurements gave median times of 84.2 → 29.5 ms for 100,000 charges and 782.7 → 265.5 ms for 1,000,000. Both queries returned identical totals. The revised query still scans matching charges. These single-host measurements exclude model inference and network traffic between replicas.
+
 ## Active and standby handover
 
 For a planned change from gateway A to gateway B, keep the database primary unchanged. To test the standby's budget view during a drill, first use a dedicated team with a loopback provider and caching disabled. Spend that team's remaining budget through A, then include its final request in the checks below.
