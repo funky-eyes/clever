@@ -25,7 +25,7 @@ import io.netty.handler.codec.http.websocketx.CloseWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -218,9 +218,9 @@ class LlmRealtimeContractTest {
         }
     }
 
-    @ParameterizedTest
-    @ValueSource(ints = {1000, 3000, 4001, 4999})
-    void preservesProviderCloseCodeAndSettlesUsageWithoutForwardingTheReason(int code) throws Exception {
+    @ParameterizedTest(name = "provider close {0} maps to {1}")
+    @CsvSource({"-1,1000", "1000,1000", "1001,1000", "1008,1011", "3000,3000", "4001,4001", "4999,4999", "5000,1011"})
+    void preservesProviderCloseCodeAndSettlesUsageWithoutForwardingTheReason(int code, int expected) throws Exception {
         try (var fixture = new Fixture(MINUTE, MINUTE)) {
             var peer = new Peer();
             var session = fixture.connect(peer);
@@ -235,17 +235,21 @@ class LlmRealtimeContractTest {
                     """;
             fixture.supplier.send(new TextWebSocketFrame(done));
             assertThat(take(peer.inbound)).isEqualTo(done);
-            fixture.supplier.send(new CloseWebSocketFrame(code, "private fixture close detail"));
+            // A close without a status has no payload. Netty reports it as -1 on receipt.
+            fixture.supplier.send(
+                    code == -1
+                            ? new CloseWebSocketFrame()
+                            : new CloseWebSocketFrame(code, "private fixture close detail"));
 
-            assertThat(take(peer.closed)).isEqualTo(code);
+            assertThat(take(peer.closed)).isEqualTo(expected);
             assertThat(peer.closeReason.get()).isEqualTo("Realtime upstream closed");
             take(fixture.supplier.disconnected);
             assertThat(peer.inbound).isEmpty();
             var usage = fixture.settled();
             assertThat(usage.requests()).isOne();
             assertThat(usage.attempts()).isOne();
-            assertThat(usage.succeeded()).isEqualTo(code == 1000 ? 1 : 0);
-            assertThat(usage.upstreamErrors()).isEqualTo(code == 1000 ? 0 : 1);
+            assertThat(usage.succeeded()).isEqualTo(expected == 1000 ? 1 : 0);
+            assertThat(usage.upstreamErrors()).isEqualTo(expected == 1000 ? 0 : 1);
             assertThat(usage.total()).isEqualByComparingTo("5");
         }
     }
