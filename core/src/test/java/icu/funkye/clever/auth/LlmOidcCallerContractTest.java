@@ -36,6 +36,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
+import java.math.BigInteger;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
@@ -238,9 +239,10 @@ class LlmOidcCallerContractTest {
             mapping(mappings.addObject(), "wrong-team", 0, caller.jti(), outside, "blocked", "exact", "yes");
             mapping(mappings.addObject(), "missing-target", 0, id(), team, "target", "exact", "missing");
             mapping(mappings.addObject(), "expired-target", 0, expiredCaller.jti(), team, "target", "exact", "expired");
+            String partnerAudience = "partner-inference";
             var partnerMappings = profiles.addObject()
                     .put("issuer", partnerIssuer)
-                    .put("audience", AUDIENCE)
+                    .put("audience", partnerAudience)
                     .putArray("claim_mappings");
             mapping(
                     partnerMappings.addObject(),
@@ -269,7 +271,10 @@ class LlmOidcCallerContractTest {
                 new OpenAiApi(new LlmCallerAccess(auth, registry, targets, oidc), adapter, LIMIT).register(router);
                 try (var gateway = new NettyHttp1TestServer(router)) {
                     String bearer = token(oldKey, "old-key", issuer, AUDIENCE, SUBJECT, now + 3600);
-                    var signedClaims = JSON.createObjectNode().put("department", "reports");
+                    var signedClaims = JSON.createObjectNode()
+                            .put("department", "reports")
+                            .put("iat", now - 60)
+                            .put("nbf", now - 60);
                     signedClaims
                             .putObject("realm_access")
                             .putArray("roles")
@@ -285,6 +290,18 @@ class LlmOidcCallerContractTest {
                                     .path("id")
                                     .asText())
                             .isEqualTo("chat");
+                    // Only the preferred rule accepts this department, and it still requires the exact role.
+                    var alternateDepartment = signedClaims.deepCopy().put("department", "analysis");
+                    String analyst = token(
+                            oldKey, "old-key", issuer, AUDIENCE, "MappedAnalyst", now + 3600, alternateDepartment);
+                    var analystModels = gateway.get("/v1/models", analyst);
+                    assertThat(analystModels.statusCode()).isEqualTo(200);
+                    assertThat(JSON.readTree(analystModels.body())
+                                    .at("/data/0/id")
+                                    .asText())
+                            .isEqualTo("chat");
+                    var wrongRole = alternateDepartment.deepCopy();
+                    wrongRole.putObject("realm_access").putArray("roles").add(9).add("Analysts");
                     // Literal dotted claims take precedence over traversal. A string never matches contains.
                     var fallbackClaims = signedClaims.deepCopy().put("realm_access.roles", "analysts");
                     String fallback =
@@ -334,9 +351,24 @@ class LlmOidcCallerContractTest {
                         assertThat(gateway.post(CHAT, denied, PROMPT).statusCode())
                                 .isEqualTo(401);
                     }
+                    // These values would become valid timestamps if converted to long before range checks.
+                    var wrap = BigInteger.ONE.shiftLeft(64);
+                    for (var invalidTimes : List.of(
+                            signedClaims.deepCopy().put("nbf", now + 3600),
+                            signedClaims.deepCopy().put("iat", now + 3600),
+                            signedClaims.deepCopy().put("nbf", wrap.add(BigInteger.valueOf(now - 60))),
+                            signedClaims.deepCopy().put("iat", wrap.add(BigInteger.valueOf(now - 60))),
+                            signedClaims.deepCopy().put("exp", wrap.add(BigInteger.valueOf(now + 3600))))) {
+                        String denied =
+                                token(oldKey, "old-key", issuer, AUDIENCE, "MappedAnalyst", now + 3600, invalidTimes);
+                        assertThat(gateway.post(CHAT, denied, PROMPT).statusCode())
+                                .as("matching claims with invalid token times %s", invalidTimes)
+                                .isEqualTo(401);
+                    }
                     for (var deniedClaims : List.<ObjectNode>of(
                             signedClaims.deepCopy().put("target", "missing"),
                             signedClaims.deepCopy().put("target", "expired"),
+                            wrongRole,
                             JSON.createObjectNode().put("department", "unmatched"),
                             JSON.createObjectNode().put("department", 42),
                             JSON.createObjectNode().put("department", "REPORTS"),
@@ -441,8 +473,35 @@ class LlmOidcCallerContractTest {
                     assertThat(gateway.post(CHAT, rotated, PROMPT).statusCode()).isEqualTo(403);
                     assertThat(upstream).hasValue(6);
                     assertThat(backupRequests).hasValue(0);
+                    // Both trusted issuers share the JWKS. Each must still enforce its own audience.
+                    for (String crossed : List.of(
+                            token(
+                                    newKey,
+                                    "new-key",
+                                    partnerIssuer,
+                                    AUDIENCE,
+                                    "MappedAnalyst",
+                                    now + 3600,
+                                    signedClaims),
+                            token(
+                                    newKey,
+                                    "new-key",
+                                    issuer,
+                                    partnerAudience,
+                                    "MappedAnalyst",
+                                    now + 3600,
+                                    signedClaims))) {
+                        assertThat(gateway.get("/v1/models", crossed).statusCode())
+                                .isEqualTo(401);
+                    }
                     String partnerBearer = token(
-                            newKey, "new-key", partnerIssuer, AUDIENCE, "MappedAnalyst", now + 3600, signedClaims);
+                            newKey,
+                            "new-key",
+                            partnerIssuer,
+                            partnerAudience,
+                            "MappedAnalyst",
+                            now + 3600,
+                            signedClaims);
                     var partnerModels = gateway.get("/v1/models", partnerBearer);
                     assertThat(partnerModels.statusCode()).isEqualTo(200);
                     assertThat(JSON.readTree(partnerModels.body()).path("data").size())
@@ -538,6 +597,53 @@ class LlmOidcCallerContractTest {
                         .hasMessageContaining("CLEVER_LLM_OIDC_ISSUERS");
             }
         }
+    }
+
+    @Test
+    void inferenceCannotReuseTheSignInIssuerAndAudiencePair() throws ReflectiveOperationException {
+        String issuer = "https://id.example.test";
+        String signInAudience = "browser-sign-in";
+        var config = withSignIn(issuer, signInAudience);
+        var profiles = JSON.createArrayNode();
+        var profile = profiles.addObject().put("issuer", issuer).put("audience", signInAudience);
+        mapping(
+                profile.putArray("claim_mappings").addObject(),
+                "reports",
+                0,
+                "caller",
+                "team",
+                "department",
+                "exact",
+                "finance");
+        try (var runtime = new ApacheHttpRuntime()) {
+            assertThatThrownBy(() -> LlmOidcCallers.parse(profiles.toString(), config, runtime))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("separate from the sign-in audience");
+            profile.put("audience", AUDIENCE);
+            var partner = profile.deepCopy().put("issuer", "https://partner.example.test");
+            profiles.add(partner);
+            assertThat(LlmOidcCallers.parse(profiles.toString(), config, runtime))
+                    .isNotNull();
+            partner.put("audience", signInAudience);
+            assertThat(LlmOidcCallers.parse(profiles.toString(), config, runtime))
+                    .isNotNull();
+        }
+    }
+
+    private static CleverConfig withSignIn(String issuer, String audience) throws ReflectiveOperationException {
+        var defaults = CleverConfig.fromSystem();
+        var components = CleverConfig.class.getRecordComponents();
+        Class<?>[] types = new Class<?>[components.length];
+        Object[] values = new Object[components.length];
+        for (int i = 0; i < components.length; i++) {
+            types[i] = components[i].getType();
+            values[i] = switch (components[i].getName()) {
+                case "oidcIssuer" -> Optional.of(issuer);
+                case "oidcAudience" -> Optional.of(audience);
+                default -> components[i].getAccessor().invoke(defaults);
+            };
+        }
+        return CleverConfig.class.getDeclaredConstructor(types).newInstance(values);
     }
 
     @Test
