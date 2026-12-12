@@ -501,6 +501,18 @@ clever.snapshot.outage.max.age.ms=3600000
 # clever.llm.datadog.service=clever
 # Supply the Datadog usage key from the deployment's secret source. Environment: CLEVER_LLM_DATADOG_API_KEY.
 # clever.llm.datadog.api.key=
+# Optional Aliyun SLS region ID for settled LLM usage metadata. Unset by default. Environment: CLEVER_LLM_SLS_REGION.
+# clever.llm.sls.region=cn-hangzhou
+# Existing Aliyun SLS project. Environment: CLEVER_LLM_SLS_PROJECT.
+# clever.llm.sls.project=
+# Existing Aliyun SLS Logstore. Environment: CLEVER_LLM_SLS_LOGSTORE.
+# clever.llm.sls.logstore=
+# Supply Aliyun AccessKey credentials from the deployment's secret source. Environment: CLEVER_LLM_SLS_ACCESS_KEY_ID.
+# clever.llm.sls.access.key.id=
+# AccessKey secret from the deployment's secret source. Environment: CLEVER_LLM_SLS_ACCESS_KEY_SECRET.
+# clever.llm.sls.access.key.secret=
+# Security token for temporary STS credentials. Environment: CLEVER_LLM_SLS_SECURITY_TOKEN.
+# clever.llm.sls.security.token=
 # Legacy env-only MCP h2c switch: CLEVER_MCP_TOOL_CALL_TRANSPORT=apache-h2c. Prefer the hostname list below.
 # Direct cleartext HTTP/2 prior-knowledge MCP and Local Tool hostnames, comma separated. Environment: CLEVER_UPSTREAM_H2C_HOSTS.
 # clever.upstream.h2c.hosts=

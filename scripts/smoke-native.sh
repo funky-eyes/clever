@@ -471,16 +471,16 @@ smoke_wait_for_tool() {
   # Allow the read-only probe to retry if the serving generation changes mid-list.
   list_deadline=$(($(date +%s) + 5))
   while :; do
-    smoke_response "$list_file" 200 --max-time 2 \
+    list_status=$(smoke_curl -sS --max-time 2 -o "$list_file" -w '%{http_code}' \
       -H "authorization: Bearer $SMOKE_TOKEN" \
       -H 'content-type: application/json; charset=utf-8' \
       -H 'accept: application/json, text/event-stream' \
       -H 'mcp-protocol-version: 2026-07-28' \
       -H 'mcp-method: tools/list' \
       --data "{\"jsonrpc\":\"2.0\",\"id\":$list_id,\"method\":\"tools/list\",\"params\":{${MCP_META}}}" \
-      "$BASE_URL/mcp" || return 1
+      "$BASE_URL/mcp") || return 1
     if python3 scripts/verify_native_smoke_response.py --file "$list_file" --kind mcp-list \
-      --id "$list_id" --http-status 200 --expected-name "$tool_name" --wait-for-tool; then
+      --id "$list_id" --http-status "$list_status" --expected-name "$tool_name" --wait-for-tool; then
       return 0
     else
       [ "$?" -eq 3 ] || return 1

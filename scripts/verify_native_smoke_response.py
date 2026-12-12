@@ -63,11 +63,14 @@ def check_response(body: bytes, kind: str, http_status: int, *, request_id: int 
                    expected_name: str | None = None, expected_source: str | None = None,
                    require_output_schema: bool = False, wait_for_tool: bool = False) -> None:
     expected_status = 201 if kind in {"tool-create", "openapi-import"} else 200
+    waiting = (wait_for_tool and kind == "mcp-list" and expected_name
+               and type(request_id) is int and request_id >= 0)
     if http_status != expected_status:
+        if waiting and http_status == 503 and strict_object(body) == {"detail": "Data-plane snapshot unavailable"}:
+            raise ToolListPending("mcp-list: data-plane snapshot unavailable")
         raise ResponseError(f"{kind}: expected HTTP {expected_status}, received {http_status}")
     data = strict_object(body)
-    if (wait_for_tool and kind == "mcp-list" and expected_name
-            and type(request_id) is int and request_id >= 0
+    if (waiting
             and data.get("jsonrpc") == "2.0" and type(data.get("id")) is int
             and data["id"] == request_id and "result" not in data):
         failure = data.get("error")
