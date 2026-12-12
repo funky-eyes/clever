@@ -3,12 +3,14 @@ package icu.funkye.clever.llm;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.auth.ApiTokenRecord;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.*;
 import icu.funkye.clever.security.SecretCipher;
 import org.junit.jupiter.api.Test;
 
+import java.math.BigDecimal;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -228,6 +230,129 @@ class LlmQuotaContractTest {
             assertThat(afterCount.total()).isEqualByComparingTo(beforeCount.total());
             quotas.replace(team, MODEL, secondAlias.id(), 0, new LlmQuotaStore.Limits(1L, null, null, null));
             assertMinuteLimit(b, caller, secondAlias, true);
+            quotas.replace(team, CALLER, caller, 4, unlimited);
+            sharedAccounting(db, replica, registry, p, caller, quotas, a, b, workers);
+        }
+    }
+
+    private static void sharedAccounting(
+            HikariDataSource db,
+            HikariDataSource replica,
+            JdbcLlmRegistry registry,
+            LlmRegistry.Provider provider,
+            String caller,
+            JdbcLlmQuotaStore quotas,
+            JdbcLlmUsageStore first,
+            JdbcLlmUsageStore second,
+            ExecutorService workers)
+            throws Exception {
+        String team = provider.teamId();
+        var model = new LlmRegistry.Model(key().requestId(), team, "shared-ledger", provider.id(), "ledger", true, 0);
+        registry.createModel(model);
+        var limits = new LlmQuotaStore.Limits(1L, null, null, 1L);
+        quotas.replace(team, MODEL, model.id(), 0, limits);
+        var window = new JdbcLlmQuotaSnapshot.Window(1, limits, 0, 0, 0, BigDecimal.ZERO, BigDecimal.ZERO);
+        var snapshot = new JdbcLlmQuotaSnapshot(
+                Map.of(new JdbcLlmQuotaSnapshot.Key(team, MODEL, model.id()), window), Map.of(), Map.of());
+        var route = new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.CHAT, 1, 60000, null, false, null, false)
+                .withQuotas(snapshot);
+        var metrics = PlatformRuntimeMetrics.disabled();
+        try (var queue = new LlmUsageWriteQueue(metrics);
+                var prices = new LlmPriceSnapshot(first);
+                var a = LlmAsyncUsageStore.database(first, queue, prices);
+                var b = LlmAsyncUsageStore.database(second, queue, prices)) {
+            var barrier = new CyclicBarrier(2);
+            var keys = List.of(key(), key());
+            var stores = List.of(a, b);
+            long start = System.currentTimeMillis();
+            var results = new ArrayList<Future<Boolean>>();
+            for (int i = 0; i < 2; i++) {
+                var store = stores.get(i);
+                var attempt = keys.get(i);
+                results.add(workers.submit(() -> {
+                    barrier.await(5, TimeUnit.SECONDS);
+                    try {
+                        return store.beginRoutedAdmission(
+                                        attempt, caller, model, true, start, 60000, false, route, null)
+                                .admitted();
+                    } catch (LlmQuotaStore.Exceeded e) {
+                        assertThat(e.refusal().dimension()).isEqualTo(LlmQuotaStore.Dimension.DAILY_TOKENS);
+                        return false;
+                    }
+                }));
+            }
+            boolean won = results.getFirst().get(10, TimeUnit.SECONDS);
+            assertThat(results.getLast().get(10, TimeUnit.SECONDS))
+                    .as("one shared token, two replicas")
+                    .isNotEqualTo(won);
+            var winner = won ? a : b;
+            var peer = won ? b : a;
+            var key = keys.get(won ? 0 : 1);
+            assertThat(second.aggregate(team, caller, model.id()).pending()).isOne();
+            assertThat(db.getHikariPoolMXBean().getActiveConnections()).isZero();
+            assertThat(replica.getHikariPoolMXBean().getActiveConnections()).isZero();
+            var actual = new LlmUsageStore.Counts(4, 1, null, 5);
+            assertThat(winner.finish(key, SUCCESS, actual, 100, 50L)).isTrue();
+            assertThat(peer.finish(key, SUCCESS, actual, 101, 51L)).isFalse();
+            assertThat(second.aggregate(team, caller, model.id()).total()).isEqualByComparingTo("5");
+            quotas.replace(team, MODEL, model.id(), 1, new LlmQuotaStore.Limits(1L, null, null, 5L));
+            assertThatThrownBy(() ->
+                            peer.beginRoutedAdmission(key(), caller, model, false, start, 60000, false, route, null))
+                    .isInstanceOfSatisfying(
+                            LlmQuotaStore.Exceeded.class,
+                            e -> assertThat(e.refusal().dimension()).isEqualTo(LlmQuotaStore.Dimension.DAILY_TOKENS));
+            // Only the first replica consumed its local RPM. Refusals on its peer must have rolled back.
+            quotas.replace(team, MODEL, model.id(), 2, new LlmQuotaStore.Limits(1L, null, null, 6L));
+            assertThatThrownBy(() ->
+                            winner.beginRoutedAdmission(key(), caller, model, false, start, 60000, false, route, null))
+                    .isInstanceOfSatisfying(
+                            LlmQuotaStore.Exceeded.class,
+                            e -> assertThat(e.refusal().dimension()).isEqualTo(LlmQuotaStore.Dimension.RPM));
+            var last = key();
+            assertThat(peer.beginRoutedAdmission(last, caller, model, true, start, 60000, false, route, null)
+                            .admitted())
+                    .isTrue();
+            assertThat(peer.finish(last, CLIENT_CLOSED, null, 100, null)).isTrue();
+            var result = first.aggregate(team, caller, model.id());
+            assertThat(result.incomplete()).isOne();
+            assertThat(result.pending()).isZero();
+            assertThat(result.attempts()).isEqualTo(2);
+
+            // A peer sees a long-running hold even after the routing lease. A refused hold must also roll back tokens.
+            var spend = first.spend();
+            var usd = LlmSpendStore.Currency.USD;
+            var price = new LlmSpendStore.Price(usd, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE);
+            spend.replacePricing(provider.id(), "ledger", 0, price);
+            spend.replaceBudget(team, new LlmSpendStore.Budget(0, usd, BigDecimal.ONE));
+            quotas.replace(team, MODEL, model.id(), 3, new LlmQuotaStore.Limits(null, null, null, 12L));
+            var stream = key();
+            assertThat(a.begin(stream, caller, model, true, start, 1)).isTrue();
+            try (var c = db.getConnection();
+                    var statement = c.prepareStatement(
+                            "UPDATE clever_llm_spend SET hold_until=admitted_ms WHERE request_id=?")) {
+                statement.setString(1, stream.requestId());
+                assertThat(statement.executeUpdate()).isOne();
+            }
+            assertThat(second.spend().budget(team).totals().uncertain()).isEqualByComparingTo("1");
+            var denied = key();
+            assertThatThrownBy(() -> b.begin(denied, caller, model, false, start))
+                    .isInstanceOf(LlmSpendStore.Exceeded.class);
+            assertThat(first.aggregate(team, caller, model.id()).pending()).isOne();
+            spend.replacePricing(
+                    provider.id(),
+                    "ledger",
+                    1,
+                    new LlmSpendStore.Price(usd, BigDecimal.TEN, null, BigDecimal.TEN, BigDecimal.ONE));
+            assertThat(a.finish(stream, SUCCESS, actual, 100, null)).isTrue();
+            assertThat(b.finish(stream, SUCCESS, actual, 100, null)).isFalse();
+            assertThat(second.spend().budget(team).totals().charged()).isEqualByComparingTo("0.000005");
+            spend.replaceBudget(team, new LlmSpendStore.Budget(1, usd, BigDecimal.TEN));
+            assertThat(b.begin(denied, caller, model, false, start)).isTrue();
+            assertThat(b.finish(denied, CLIENT_CLOSED, null, 100, null)).isTrue();
+            assertThat(spend.budget(team).totals().uncertain()).isEqualByComparingTo("1");
+            var count = key();
+            assertThat(a.beginCount(count, caller, model, start, 1000)).isTrue();
+            assertThat(a.finish(count, SUCCESS, null, 100, null)).isTrue();
         }
     }
 

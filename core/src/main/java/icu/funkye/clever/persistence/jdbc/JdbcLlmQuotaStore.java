@@ -200,19 +200,27 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
     }
 
     // A zero wait on a concurrency refusal means the slot release time is unknown.
-    static Refusal refusal(Connection c, String team, Scope scope, String id, Window w, long now, boolean meteredTokens)
+    static Refusal refusal(
+            Connection c,
+            String team,
+            Scope scope,
+            String id,
+            Window w,
+            long now,
+            boolean meteredTokens,
+            boolean localRates)
             throws SQLException {
         if (w == null) return null;
         var l = w.limits();
         if (meteredTokens && w.day() == now / DAY && exhausted(w.dayTokens(), l.dailyTokens()))
             return new Refusal(Dimension.DAILY_TOKENS, l.dailyTokens(), reset(now, DAY));
         if (w.minute() == now / MINUTE) {
-            if (l.rpm() != null && w.requests() >= l.rpm())
+            if (!localRates && l.rpm() != null && w.requests() >= l.rpm())
                 return new Refusal(Dimension.RPM, l.rpm(), reset(now, MINUTE));
             if (meteredTokens && exhausted(w.minuteTokens(), l.tpm()))
                 return new Refusal(Dimension.TPM, l.tpm(), reset(now, MINUTE));
         }
-        if (l.concurrency() == null) return null;
+        if (localRates || l.concurrency() == null) return null;
         String column =
                 switch (scope) {
                     case CALLER -> "caller";
@@ -247,7 +255,15 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
         return limit != null && used.compareTo(BigDecimal.valueOf(limit)) >= 0;
     }
 
-    static void reserve(Connection c, String team, Scope scope, String id, Window w, long now, boolean meteredTokens)
+    static void reserve(
+            Connection c,
+            String team,
+            Scope scope,
+            String id,
+            Window w,
+            long now,
+            boolean meteredTokens,
+            boolean localRates)
             throws SQLException {
         if (w == null) return;
         boolean minute = w.minute() == now / MINUTE;
@@ -257,7 +273,7 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
                         + MATCH)) {
             s.setLong(1, now / MINUTE);
             s.setLong(2, now / DAY);
-            s.setLong(3, minute ? w.requests() + 1 : 1);
+            s.setLong(3, (minute ? w.requests() : 0) + (localRates ? 0 : 1));
             s.setBigDecimal(4, minute ? w.minuteTokens().add(tokens) : tokens);
             s.setBigDecimal(5, w.day() == now / DAY ? w.dayTokens().add(tokens) : tokens);
             bindTarget(s, 6, team, scope, id);

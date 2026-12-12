@@ -17,6 +17,54 @@ class RuntimeSettingsTest {
     Path directory;
 
     @Test
+    void accountingModeDefaultsToLocalAndHonorsTheSelectedFileAndEnvironment() throws Exception {
+        String key = "CLEVER_LLM_ACCOUNTING_MODE";
+        assertThat(RuntimeSettings.load(Map.of(), directory)).containsEntry(key, "local");
+        Files.writeString(directory.resolve("clever.properties"), "clever.llm.accounting.mode=local\n");
+        Files.writeString(directory.resolve("selected.properties"), "clever.llm.accounting.mode=database\n");
+        assertThat(RuntimeSettings.load(Map.of("CLEVER_CONFIG_FILE", "selected.properties"), directory))
+                .containsEntry(key, "database");
+        assertThat(RuntimeSettings.load(Map.of("CLEVER_CONFIG_FILE", "selected.properties", key, "local"), directory))
+                .containsEntry(key, "local");
+        assertThat(RuntimeSettings.load(Map.of(key, "database", "CLEVER_LLM_BUDGET_FAIL_MODE", "closed"), directory))
+                .containsEntry(key, "database")
+                .containsEntry("CLEVER_LLM_BUDGET_FAIL_MODE", "closed");
+    }
+
+    @Test
+    void accountingModeRejectsInvalidEffectiveValuesWithoutEchoingThem() throws Exception {
+        String key = "CLEVER_LLM_ACCOUNTING_MODE";
+        Files.writeString(directory.resolve("clever.properties"), "clever.llm.accounting.mode=secret-value\n");
+        assertThatThrownBy(() -> RuntimeSettings.load(Map.of(), directory))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(key)
+                .hasMessageNotContaining("secret-value");
+        assertThat(RuntimeSettings.load(Map.of(key, "local"), directory)).containsEntry(key, "local");
+        for (String invalid : new String[] {"", " ", "DATABASE", "local ", "async"}) {
+            assertThatThrownBy(() -> RuntimeSettings.load(Map.of(key, invalid), directory))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining(key);
+        }
+    }
+
+    @Test
+    void accountingModeReservesJournalSettingsForLocalDelivery() throws Exception {
+        String mode = "CLEVER_LLM_ACCOUNTING_MODE";
+        String journal = "CLEVER_LLM_USAGE_JOURNAL_";
+        Files.writeString(directory.resolve("clever.properties"), "clever.llm.accounting.mode=database\n");
+        for (String suffix : new String[] {"DIR", "KEY", "CAPACITY"}) {
+            assertThatThrownBy(() -> RuntimeSettings.load(Map.of(journal + suffix, "private-value"), directory))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("journal")
+                    .hasMessageNotContaining("private-value");
+        }
+        assertThat(RuntimeSettings.load(Map.of(journal + "KEY", "", journal + "DIR", " "), directory))
+                .containsEntry(mode, "database");
+        assertThat(RuntimeSettings.load(Map.of(mode, "local", journal + "CAPACITY", "500"), directory))
+                .containsEntry(journal + "CAPACITY", "500");
+    }
+
+    @Test
     void http3PortDefaultsToEffectiveTcpPortAndPreservesOverrides() throws Exception {
         assertThat(RuntimeSettings.load(Map.of(), directory))
                 .containsEntry("CLEVER_PORT", "6011")

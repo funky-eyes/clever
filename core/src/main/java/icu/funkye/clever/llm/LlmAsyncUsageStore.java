@@ -30,6 +30,7 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
             List<icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot.DeferredRate> rates) {}
 
     private final JdbcLlmUsageStore durable;
+    private final boolean databaseAccounting;
     private final LlmUsageWriteQueue queue;
     private final LlmBillingHealth health;
     private final LlmUsageJournal journal;
@@ -64,6 +65,8 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
             CleverConfig config,
             PlatformRuntimeMetrics metrics)
             throws IOException {
+        if ("database".equals(RuntimeSettings.getenv("CLEVER_LLM_ACCOUNTING_MODE")))
+            return database(durable, queue, prices);
         var health = LlmBillingHealth.fromSystem();
         var budgets = new LlmLocalBudgetAdmission(health);
         var jdbc = new LlmJdbcUsageEventConsumer(durable);
@@ -76,7 +79,13 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
                 },
                 health,
                 metrics);
-        return new LlmAsyncUsageStore(durable, queue, prices, null, health, journal, budgets);
+        return new LlmAsyncUsageStore(durable, queue, prices, null, health, journal, budgets, false);
+    }
+
+    static LlmAsyncUsageStore database(JdbcLlmUsageStore durable, LlmUsageWriteQueue queue, LlmPriceSnapshot prices) {
+        var health = LlmBillingHealth.fromSystem();
+        return new LlmAsyncUsageStore(
+                durable, queue, prices, null, health, null, new LlmLocalBudgetAdmission(health), true);
     }
 
     LlmAsyncUsageStore(
@@ -86,7 +95,7 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
             LlmUsageEventPublisher publisher,
             LlmBillingHealth health,
             LlmUsageJournal journal) {
-        this(durable, queue, prices, publisher, health, journal, new LlmLocalBudgetAdmission(health));
+        this(durable, queue, prices, publisher, health, journal, new LlmLocalBudgetAdmission(health), false);
     }
 
     private LlmAsyncUsageStore(
@@ -96,7 +105,9 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
             LlmUsageEventPublisher publisher,
             LlmBillingHealth health,
             LlmUsageJournal journal,
-            LlmLocalBudgetAdmission budgets) {
+            LlmLocalBudgetAdmission budgets,
+            boolean databaseAccounting) {
+        this.databaseAccounting = databaseAccounting;
         this.journal = journal;
         this.health = health;
         this.budgets = budgets;
@@ -148,6 +159,9 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
     @Override
     public boolean begin(
             Key key, String credential, LlmRegistry.Model model, boolean streaming, long start, long leaseMillis) {
+        if (databaseAccounting)
+            return beginRoutedAdmission(key, credential, model, streaming, start, leaseMillis, false, null, null)
+                    .admitted();
         return remember(
                 key,
                 new Started(
@@ -166,6 +180,9 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
 
     @Override
     public boolean beginCount(Key key, String credential, LlmRegistry.Model model, long start, long leaseMillis) {
+        if (databaseAccounting)
+            return beginRoutedAdmission(key, credential, model, false, start, leaseMillis, true, null, null)
+                    .admitted();
         return remember(
                 key,
                 new Started(
@@ -192,8 +209,41 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
                         model,
                         start,
                         leaseMillis,
-                        !countOnly && route.kind() != LlmRoutingSignal.Kind.FUN_ASR);
+                        !databaseAccounting && !countOnly && route.kind() != LlmRoutingSignal.Kind.FUN_ASR);
         if (!admission.admitted()) return admission;
+        if (databaseAccounting) {
+            var event = new Started(
+                    credential,
+                    model,
+                    streaming,
+                    start,
+                    leaseMillis,
+                    countOnly,
+                    route == null ? null : route.withQuotas(null).withBudgets(null),
+                    account,
+                    null,
+                    List.of(),
+                    List.of());
+            if (!inFlight.tryAcquire() || !putStarted(key, event)) {
+                quotas.cancel(key);
+                return Admission.DUPLICATE;
+            }
+            boolean committed = false;
+            try {
+                committed = durable.beginAccounting(
+                                key, credential, model, streaming, start, leaseMillis, countOnly, route, account)
+                        .admitted();
+                return committed ? admission : Admission.DUPLICATE;
+            } catch (SQLException unavailable) {
+                // An ambiguous commit must never authorize dispatch. Leave any committed row pending.
+                return Admission.DUPLICATE;
+            } finally {
+                if (!committed) {
+                    if (started.remove(key, event)) inFlight.release();
+                    quotas.cancel(key);
+                }
+            }
+        }
         var pricing =
                 countOnly ? null : route != null && route.priceCaptured() ? route.selectedPrice() : prices.get(model);
         boolean reserveBudget = route != null
@@ -355,14 +405,28 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
             boolean audio) {
         var event = started.remove(key);
         quotas.finish(key, counts);
+        if (event != null) {
+            inFlight.release();
+            observations.completed(
+                    new LlmLocalRoutingSignals.Pending(
+                            event.model(), event.route(), event.streaming(), event.started()),
+                    outcome,
+                    duration,
+                    first);
+        }
+        if (databaseAccounting) {
+            try {
+                return settle(key, outcome, counts, audioMillis, duration, first, refundable, audio);
+            } catch (SQLException unavailable) {
+                // Repeat only the idempotent settlement. A lost commit acknowledgement is safe to replay.
+                queue.submitLocal(
+                        key.requestId(),
+                        () -> settle(key, outcome, counts, audioMillis, duration, first, refundable, audio));
+                return false;
+            }
+        }
         budgets.finish(key, counts, audioMillis, refundable, event != null && !event.countOnly());
         if (event == null) return journal == null;
-        inFlight.release();
-        observations.completed(
-                new LlmLocalRoutingSignals.Pending(event.model(), event.route(), event.streaming(), event.started()),
-                outcome,
-                duration,
-                first);
         var completed = new LlmUsageEvent.AttemptCompleted(
                 key,
                 event.credential(),
@@ -389,6 +453,21 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
             health.failed();
         }
         return true;
+    }
+
+    private boolean settle(
+            Key key,
+            LlmStreamOutcome outcome,
+            Counts counts,
+            Long audioMillis,
+            long duration,
+            Long first,
+            boolean refundable,
+            boolean audio)
+            throws SQLException {
+        return audio
+                ? durable.finishAudio(key, outcome, audioMillis, duration, first, refundable)
+                : durable.finish(key, outcome, counts, duration, first, refundable);
     }
 
     @Override
