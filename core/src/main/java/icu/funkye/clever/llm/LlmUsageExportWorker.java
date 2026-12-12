@@ -35,6 +35,9 @@ final class LlmUsageExportWorker implements AutoCloseable {
     interface TimedWire {
         ApacheLlmTransport.Request request(List<JdbcLlmUsageStore.SettledUsage> events, long deadline)
                 throws IOException, InterruptedException;
+
+        /** Forget a rejected credential for the next batch only. Never replay the failed upload. */
+        default void onUnauthorized() {}
     }
 
     private final String name;
@@ -135,6 +138,7 @@ final class LlmUsageExportWorker implements AutoCloseable {
         long remaining = deadline - System.nanoTime();
         if (remaining <= 0) throw new java.net.http.HttpTimeoutException("Usage delivery deadline exceeded");
         var reply = transport.send(outgoing, Duration.ofNanos(remaining), RESPONSE_LIMIT, RequestAbortSignal.NONE);
+        if (reply.statusCode() == 401) wire.onUnauthorized();
         int delivered = reply.statusCode() >= 200 && reply.statusCode() < 300 ? events.size() : 0;
         metrics.delivered(delivered);
         if (delivered != keys.size()) {

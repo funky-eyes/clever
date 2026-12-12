@@ -128,6 +128,71 @@ class LlmObjectUsageExporterTest {
     }
 
     @Test
+    void rejectedGcsTokenIsRefreshedForTheNextBatchButForbiddenUploadsDoNotRefreshOrReplay() throws Exception {
+        var exchanges = new AtomicInteger();
+        var puts = new AtomicInteger();
+        var receipts = new LinkedBlockingQueue<Boolean>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var origin = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
+        server.createContext("/token", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                byte[] body =
+                        """
+                        {"access_token":"fixture-%d","token_type":"Bearer","expires_in":3600}
+                        """
+                                .formatted(exchanges.incrementAndGet())
+                                .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.createContext("/google-usage/", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                int attempt = puts.incrementAndGet();
+                String expected = attempt == 1 ? "Bearer fixture-1" : "Bearer fixture-2";
+                boolean correctToken =
+                        expected.equals(exchange.getRequestHeaders().getFirst("Authorization"));
+                exchange.sendResponseHeaders(attempt == 1 ? 401 : attempt < 4 ? 403 : 200, -1);
+                receipts.add(correctToken);
+            }
+        });
+        server.start();
+        try (var http = new ApacheLlmTransport(1, Duration.ofSeconds(1));
+                var db = new HikariDataSource(LlmSlsUsageExporterTest.database())) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var usage = new JdbcLlmUsageStore(db);
+            var model =
+                    LlmSlsUsageExporterTest.registerModel(db, "private-alias", "safe-model", "private-provider-key");
+            var metrics = new PlatformRuntimeMetrics();
+            var wire = gcs(googleSettings(origin + "/token"), http, origin);
+            try (var worker = start("gcs", http, usage, wire, metrics.gcsExport())) {
+                for (int batch = 1; batch <= 4; batch++) {
+                    var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+                    assertThat(usage.begin(key, "private-caller", model, false, System.currentTimeMillis()))
+                            .isTrue();
+                    assertThat(usage.finish(key, SUCCESS, new LlmUsageStore.Counts(5, 3, 1L, 8), 19, 7L))
+                            .isTrue();
+                    assertThat(receipts.poll(4, TimeUnit.SECONDS))
+                            .as("expected GCS token for batch %d", batch)
+                            .isTrue();
+                }
+            }
+            assertThat(exchanges.get()).isEqualTo(2);
+            assertThat(puts.get()).isEqualTo(4);
+            assertThat(metrics.prometheus())
+                    .contains(
+                            "clever_llm_usage_export_failures_total{destination=\"gcs\"} 3",
+                            "clever_llm_usage_export_delivered_total{destination=\"gcs\"} 1")
+                    .doesNotContain("fixture-", "Bearer");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void azureSharedKeySignsEncodedPathAndPreconditionWithAnIndependentVector() {
         var uri = URI.create(
                 "https://exampleaccount.blob.core.windows.net/example-container/clever/llm-usage/dt%3D2026-10-05/hh%3D11/object.ndjson.gz");
@@ -247,6 +312,7 @@ class LlmObjectUsageExporterTest {
     void sendsSettledRedactedBatchesIndependentlyAndNeverFollowsRedirects() throws Exception {
         var receipts = new LinkedBlockingQueue<Delivery>();
         var tokens = new LinkedBlockingQueue<Delivery>();
+        var azurePuts = new AtomicInteger();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var origin = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
         server.createContext("/", exchange -> {
@@ -268,7 +334,7 @@ class LlmObjectUsageExporterTest {
                     receipts.add(delivery);
                     if (path.startsWith("/example-container/")) {
                         exchange.getResponseHeaders().set("Location", origin + "/redirect");
-                        exchange.sendResponseHeaders(307, -1);
+                        exchange.sendResponseHeaders(azurePuts.incrementAndGet() == 1 ? 401 : 307, -1);
                     } else exchange.sendResponseHeaders(200, -1);
                 }
             }
@@ -314,6 +380,7 @@ class LlmObjectUsageExporterTest {
                 }
             }
             assertThat(receipts).isEmpty();
+            assertThat(azurePuts.get()).isEqualTo(2);
             assertThat(tokens).hasSize(1);
             verifyTokenRequest(tokens.remove(), origin);
             assertThat(usage.aggregate(LlmRegistry.PLATFORM, "private-caller", null, null)

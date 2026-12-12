@@ -9,6 +9,7 @@ import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -17,6 +18,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Base64;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -131,14 +133,23 @@ public final class LlmObjectUsageExporter {
                 || !GCS.equals(origin) && !VertexLlm.loopback(origin))
             throw new IllegalArgumentException("Invalid GCS usage destination");
         var access = new VertexOAuth.StorageAccess(serviceAccount, origin);
-        return (events, deadline) -> {
-            URI target = origin.resolve("/" + bucket + objectPath(events));
-            byte[] bytes = encode(events);
-            var headers = Map.of(
-                    "content-encoding", "gzip",
-                    "x-goog-if-generation-match", "0",
-                    "authorization", "Bearer " + access.authorize(http, deadline));
-            return new ApacheLlmTransport.Request(target, headers, bytes, NDJSON, "PUT");
+        return new TimedWire() {
+            @Override
+            public ApacheLlmTransport.Request request(List<JdbcLlmUsageStore.SettledUsage> events, long deadline)
+                    throws IOException, InterruptedException {
+                URI target = origin.resolve("/" + bucket + objectPath(events));
+                byte[] bytes = encode(events);
+                var headers = Map.of(
+                        "content-encoding", "gzip",
+                        "x-goog-if-generation-match", "0",
+                        "authorization", "Bearer " + access.authorize(http, deadline));
+                return new ApacheLlmTransport.Request(target, headers, bytes, NDJSON, "PUT");
+            }
+
+            @Override
+            public void onUnauthorized() {
+                access.invalidate();
+            }
         };
     }
 

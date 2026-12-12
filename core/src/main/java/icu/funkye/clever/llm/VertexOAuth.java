@@ -202,6 +202,10 @@ final class VertexOAuth {
                         RequestAbortSignal.NONE);
             return active(current, deadline, RequestAbortSignal.NONE);
         }
+
+        void invalidate() {
+            current = null;
+        }
     }
 
     private static Token exchange(
