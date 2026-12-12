@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 from urllib.error import URLError
+from uuid import UUID
 
 from openai import APIStatusError, OpenAI
 from smoke_llm_openai_sdk import Provider, api, gateway, setup
@@ -28,7 +29,8 @@ class HeldProvider(Provider):
     def do_POST(self):
         if self.server.hold.is_set():
             self.server.arrived.set()
-            if not self.server.release.wait(15):
+            # Cover DELETE (5s) plus shared revocation discovery (10s) within the 20s upstream limit.
+            if not self.server.release.wait(18):
                 raise TimeoutError("Held provider response was not released")
         super().do_POST()
 
@@ -74,6 +76,105 @@ def wait_for_chat(client, upstream):
         time.sleep(0.1)
 
 
+def require_human_outage(client, args):
+    # The authorization store can wait 10 seconds for a database connection.
+    try:
+        client.chat.completions.create(**args)
+    except APIStatusError as error:
+        assert error.status_code == 503, (error.status_code, error.code)
+    else:
+        raise AssertionError("Human-delegated token was accepted during the outage")
+
+
+def wait_for_settlements(team, pending):
+    """Check each acknowledged request via the other replica's management endpoint."""
+    deadline = time.monotonic() + 60
+    while pending:
+        for request_id, (base, session, _) in tuple(pending.items()):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"{len(pending)} deferred settlements did not recover")
+            try:
+                status, result = api(base, "GET", f"/teams/{team}/llm/usage/attempts?request_id={request_id}",
+                                     bearer=session, timeout_seconds=min(5, remaining))
+            except (URLError, TimeoutError):
+                continue
+            if status != 200:
+                continue
+            assert result["request_id"] == request_id
+            attempts = result["attempts"]
+            assert len(attempts) <= 1, "Duplicate attempts for a request"
+            if not attempts or attempts[0]["outcome"] == "pending":
+                continue
+            attempt, = attempts
+            assert attempt["attempt"] == 1 and attempt["operation"] == "chat"
+            assert attempt["outcome"] == "success" and attempt["usage_state"] == "provider_reported"
+            assert attempt["tokens"]["total"] == 5
+            del pending[request_id]
+        if pending:
+            time.sleep(0.25)
+
+
+def wait_for_revocation(clients, upstream):
+    # HeldProvider records the in-flight chat only after it is released.
+    before = len(upstream.calls)
+    deadline = time.monotonic() + 10
+    for client in clients:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AssertionError("Revoked caller remained usable")
+            try:
+                client.models.list(timeout=min(5, remaining))
+            except APIStatusError as error:
+                if error.status_code == 401:
+                    assert error.code == "invalid_api_key"
+                    break
+                if error.status_code == 409:
+                    assert_policy_changed(error)
+                else:
+                    assert error.status_code == 503, (error.status_code, error.code)
+            finally:
+                assert len(upstream.calls) == before, "Model lookup dispatched upstream"
+            time.sleep(0.1)
+
+
+def observe_daily_quota(engine, replicas, team, bearer, args, upstream):
+    """Report peer visibility after durable settlement without requiring global admission."""
+    first, second = replicas
+    seen = set()
+
+    def attempt(source, peer):
+        before = len(upstream.calls)
+        status, body, headers = api(source[0], "POST", "/v1/chat/completions", args,
+                                    bearer=bearer, include_headers=True)
+        if status == 429:
+            assert body == {"error": {"message": "LLM quota exceeded.", "type": "rate_limit_error",
+                                      "code": "quota_exceeded", "param": None}}
+            assert headers["x-ratelimit-scope"] == "daily_tokens" and headers["x-ratelimit-limit"] == "5"
+            assert len(upstream.calls) == before, "Quota refusal dispatched upstream"
+        else:
+            assert status == 200 and body["usage"]["total_tokens"] == 5, status
+            assert len(upstream.calls) == before + 1
+            request_id = headers["x-clever-request-id"]
+            assert str(UUID(request_id)) == request_id and request_id not in seen
+            seen.add(request_id)
+            wait_for_settlements(team, {request_id: peer})
+        return status
+
+    day = time.time() // 86400
+    initial = attempt(first, second)
+    assert initial == 200
+    peer = attempt(second, first)
+    local = attempt(first, second)
+    peer_local = attempt(second, first) if peer == 200 else peer
+    if time.time() // 86400 != day:
+        print(f"{engine}: UTC day changed, daily quota observations are not comparable")
+    else:
+        assert local == peer_local == 429, "A replica did not enforce its daily token limit"
+        print(f"{engine}: settled daily quota, peer HTTP {peer}, local HTTP {local}")
+
+
 def verify(jar, engine, container):
     prefix = "POSTGRES" if engine == "postgresql" else "MYSQL"
     settings = {
@@ -100,74 +201,69 @@ def verify(jar, engine, container):
         upstream.hold = threading.Event()
         upstream.arrived = threading.Event()
         upstream.release = threading.Event()
-        threading.Thread(target=upstream.serve_forever, daemon=True).start()
+        server = threading.Thread(target=upstream.serve_forever, daemon=True)
+        server.start()
+        stack.callback(server.join)
         stack.callback(upstream.shutdown)
-        root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-        base, session, process = stack.enter_context(gateway(jar, root, settings))
+        roots = [Path(stack.enter_context(tempfile.TemporaryDirectory())) for _ in range(2)]
+        replicas = [stack.enter_context(gateway(jar, root, settings)) for root in roots]
+        (base, session, _), (peer_base, peer_session, _) = replicas
+        assert base != peer_base
         human_token = setup(base, session, f"http://127.0.0.1:{upstream.server_port}/v1/", secrets.token_urlsafe(32),
                             team_name="outage-" + secrets.token_hex(5))
         team, = human_token["token"]["teams"]
+        # Give the independent human caller a limit before publishing the final bootstrap grant.
+        quota = f"/teams/{team}/llm/quotas/callers/{human_token['token']['id']}"
+        status, policy = api(base, "PUT", quota, {"version": 0, "daily_tokens": 5}, bearer=session)
+        assert status == 200 and policy["version"] == 1 and policy["daily_tokens"] == 5
         status, token = api(base, "POST", "/tokens", {
             "name": "outage-bootstrap", "team_id": team, "permissions": ["llm.invoke"],
             "allowed_model_ids": human_token["token"]["allowed_model_ids"],
         }, bearer=settings["CLEVER_MANAGEMENT_BOOTSTRAP_TOKEN"])
-        assert status == 201, (status, token)
+        assert status == 201, status
         assert token["token"]["subject"] == "bootstrap"
-        client = stack.enter_context(OpenAI(base_url=base + "/v1", api_key=token["access_token"], max_retries=0,
-                                           timeout=5))
-        human_client = stack.enter_context(OpenAI(base_url=base + "/v1", api_key=human_token["access_token"],
-                                                 max_retries=0, timeout=20))
+
+        def clients_for(key, timeout):
+            return [stack.enter_context(OpenAI(base_url=url + "/v1", api_key=key, max_retries=0, timeout=timeout))
+                    for url, _, _ in replicas]
+
+        clients = clients_for(token["access_token"], 5)
+        humans = clients_for(human_token["access_token"], 20)
         args = {"model": "chat", "messages": [{"role": "user", "content": "outage"}]}
 
-        wait_for_chat(client, upstream)
-        warm = client.chat.completions.create(**args)
-        assert warm.usage.total_tokens == 5
-        assert len(upstream.calls) == 1, f"{engine}: expected exactly one warm inference"
+        for client in clients:
+            wait_for_chat(client, upstream)
+        for client in clients:
+            before = len(upstream.calls)
+            warm = client.chat.completions.create(**args)
+            assert warm.usage.total_tokens == 5
+            assert len(upstream.calls) == before + 1, f"{engine}: expected one warm inference per replica"
 
-        stopped = True
+        pending = {}
         try:
             subprocess.run(["docker", "stop", "--time", "1", container], check=True, capture_output=True)
             # Exceed the normal snapshot age while retaining the configured outage window.
             time.sleep(6)
             before = len(upstream.calls)
-            # Human-delegated tokens require the live authorization store even with a warm snapshot.
-            # The pool can wait 10 seconds before reporting that the database is unavailable.
-            try:
-                human_client.chat.completions.create(**args)
-            except APIStatusError as error:
-                assert error.status_code == 503, (error.status_code, error.code)
-            else:
-                raise AssertionError(f"{engine}: human-delegated token was accepted during the outage")
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                probes = [executor.submit(require_human_outage, human, args) for human in humans]
+                for probe in probes:
+                    probe.result()
             assert len(upstream.calls) == before, f"{engine}: human request dispatched during the outage"
-            requests = []
-            for _ in range(2):
-                response = client.chat.completions.with_raw_response.create(**args)
-                assert response.parse().usage.total_tokens == 5
-                requests.append(response.headers["x-clever-request-id"])
-            assert len(upstream.calls) == before + 2 and process.poll() is None
+            for client, peer in zip(clients, reversed(replicas), strict=True):
+                for _ in range(2):
+                    before = len(upstream.calls)
+                    response = client.chat.completions.with_raw_response.create(**args)
+                    assert response.parse().usage.total_tokens == 5
+                    assert len(upstream.calls) == before + 1, f"{engine}: expected one outage dispatch"
+                    request_id = response.headers["x-clever-request-id"]
+                    assert str(UUID(request_id)) == request_id and request_id not in pending
+                    pending[request_id] = peer
+            assert all(process.poll() is None for _, _, process in replicas)
         finally:
-            if stopped:
-                subprocess.run(["docker", "start", container], check=True, capture_output=True)
+            subprocess.run(["docker", "start", container], check=True, capture_output=True)
 
-        # Each acknowledged outage request must reach durable settlement exactly once.
-        deadline = time.monotonic() + 60
-        pending = set(requests)
-        while pending and time.monotonic() < deadline:
-            for request_id in tuple(pending):
-                try:
-                    status, result = api(base, "GET", f"/teams/{team}/llm/usage/attempts?request_id={request_id}",
-                                         bearer=session)
-                except (URLError, TimeoutError):
-                    continue
-                if status != 200:
-                    continue
-                attempts = result["attempts"]
-                if len(attempts) == 1 and attempts[0]["outcome"] == "success":
-                    assert attempts[0]["tokens"]["total"] == 5
-                    pending.remove(request_id)
-            if pending:
-                time.sleep(0.25)
-        assert not pending, f"{engine}: deferred settlements did not recover"
+        wait_for_settlements(team, pending)
 
         # Force revocation after the provider has received a request but before its reply.
         # Once revocation is observed, an already-sent request is either rejected as 401
@@ -176,28 +272,12 @@ def verify(jar, engine, container):
         before = len(upstream.calls)
         upstream.hold.set()
         with ThreadPoolExecutor(max_workers=1) as executor:
-            inflight = executor.submit(client.with_options(timeout=25).chat.completions.create, **args)
+            inflight = executor.submit(clients[0].with_options(timeout=25).chat.completions.create, **args)
             try:
                 assert upstream.arrived.wait(10), f"{engine}: provider did not receive the held request"
-                status, _ = api(base, "DELETE", "/tokens/" + token["token"]["id"], bearer=session)
+                status, _ = api(peer_base, "DELETE", "/tokens/" + token["token"]["id"], bearer=peer_session)
                 assert status == 204
-                deadline = time.monotonic() + 10
-                while True:
-                    try:
-                        client.models.list()
-                    except APIStatusError as error:
-                        if error.status_code == 401:
-                            assert error.code == "invalid_api_key"
-                            break
-                        if error.status_code == 409:
-                            assert_policy_changed(error)
-                        else:
-                            assert error.status_code == 503, (error.status_code, error.code)
-                    # HeldProvider records the chat only after its response is released.
-                    assert len(upstream.calls) == before, f"{engine}: model lookup dispatched upstream"
-                    if time.monotonic() >= deadline:
-                        raise AssertionError(f"{engine}: revoked caller remained usable")
-                    time.sleep(0.1)
+                wait_for_revocation(clients, upstream)
             finally:
                 upstream.hold.clear()
                 upstream.release.set()
@@ -211,16 +291,18 @@ def verify(jar, engine, container):
             else:
                 raise AssertionError(f"{engine}: response after observed revocation was accepted")
         assert len(upstream.calls) == before + 1, f"{engine}: held request dispatch count changed"
-        for _ in range(2):
-            before = len(upstream.calls)
-            try:
-                client.chat.completions.create(**args)
-            except APIStatusError as error:
-                assert (error.status_code, error.code) == (401, "invalid_api_key")
-            else:
-                raise AssertionError(f"{engine}: revoked caller was accepted")
-            assert len(upstream.calls) == before, f"{engine}: request sent after revocation was observed"
-        print(f"PASS {engine}: database restart, outage requests, async settlement and revocation")
+        for client in clients:
+            for _ in range(2):
+                before = len(upstream.calls)
+                try:
+                    client.chat.completions.create(**args)
+                except APIStatusError as error:
+                    assert (error.status_code, error.code) == (401, "invalid_api_key")
+                else:
+                    raise AssertionError(f"{engine}: revoked caller was accepted")
+                assert len(upstream.calls) == before, f"{engine}: request sent after revocation was observed"
+        observe_daily_quota(engine, replicas, team, human_token["access_token"], args, upstream)
+        print(f"PASS {engine}: two JVMs, database restart, outage requests, peer settlement and revocation")
 
 
 def interrupted(signum, _frame):
