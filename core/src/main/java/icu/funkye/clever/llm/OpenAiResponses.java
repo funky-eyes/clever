@@ -47,6 +47,8 @@ final class OpenAiResponses {
     private static final Set<String> REASONING_EFFORTS =
             Set.of("none", "minimal", "low", "medium", "high", "xhigh", "max");
     private static final Set<String> ITEM_STATUSES = Set.of("in_progress", "completed", "incomplete");
+    private static final Set<String> SEARCH_CALL =
+            Set.of("id", "type", "call_id", "status", "execution", "arguments", "created_by");
 
     private OpenAiResponses() {}
 
@@ -365,7 +367,9 @@ final class OpenAiResponses {
             var clean = item(item, request, "completed".equals(status) ? status : "incomplete");
             if (!ids.add(clean.get("id").textValue())) throw Failure.provider();
             if ("completed".equals(status) && !matches(clean.path("status"), "completed")) throw Failure.provider();
-            if (matches(clean.path("type"), "function_call") || matches(clean.path("type"), "custom_tool_call")) {
+            if (matches(clean.path("type"), "function_call")
+                    || matches(clean.path("type"), "custom_tool_call")
+                    || matches(clean.path("type"), "tool_search_call")) {
                 if (calls == null) calls = new HashSet<>();
                 if (++functionCount > request.tools().limit()
                         || !calls.add(clean.get("call_id").textValue())) throw Failure.provider();
@@ -392,10 +396,12 @@ final class OpenAiResponses {
 
     static ObjectNode item(JsonNode item, Request request, String defaultStatus) {
         var tools = request.bridgeTools();
-        if (tools == null
-                || !tools.nativeWire()
-                || !(matches(item.path("type"), "function_call") || matches(item.path("type"), "custom_tool_call")))
+        if (tools == null || !tools.nativeWire()) return item(item, request.tools());
+        boolean search = matches(item.path("type"), "tool_search_call");
+        if (!search && !matches(item.path("type"), "function_call") && !matches(item.path("type"), "custom_tool_call"))
             return item(item, request.tools());
+        tools.checkNewCall(item);
+        if (search) return nativeSearchCall(item, request);
         var declared = tools.nativeTool(item, request.tools());
         String type = item.path("type").textValue();
         String field = "custom_tool_call".equals(type) ? "input" : "arguments";
@@ -417,6 +423,32 @@ final class OpenAiResponses {
                 .put(field, payload.textValue());
         if (declared.namespace() != null) result.put("namespace", declared.namespace());
         return result;
+    }
+
+    private static ObjectNode nativeSearchCall(JsonNode item, Request request) {
+        var status = item.path("status").stringValue(null);
+        var arguments = item.path("arguments");
+        if (!request.bridgeTools().allowsSearch(request.tools())
+                || !fields(item, SEARCH_CALL)
+                || !matches(item.path("execution"), "client")
+                || !id(item.path("id"))
+                || !name(item.path("call_id"))
+                || status == null
+                || !ITEM_STATUSES.contains(status)
+                || searchArgumentBytes(arguments) < 0) throw Failure.provider();
+        return JSON.createObjectNode()
+                .put("type", "tool_search_call")
+                .put("id", item.get("id").textValue())
+                .put("call_id", item.get("call_id").textValue())
+                .put("status", status)
+                .put("execution", "client")
+                .set("arguments", arguments);
+    }
+
+    static int searchArgumentBytes(JsonNode arguments) {
+        if (!arguments.isObject()) return -1;
+        int length = JSON.writeValueAsBytes(arguments).length;
+        return length <= MAX_ARGUMENT_CHARS ? length : -1;
     }
 
     static ObjectNode item(JsonNode item, Selection selection) {
