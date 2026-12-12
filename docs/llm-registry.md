@@ -1323,6 +1323,8 @@ Browser clients can offer the WebSocket subprotocols `realtime` and `openai-inse
 
 The gateway opens one upstream session for the alias’s provider and model. Text and audio use Realtime JSON events. Audio chunks carry Base64 in the protocol event. Session updates cannot switch models. The bridge allows up to 32 concurrent or pending sessions per JVM. It limits messages to 1 MiB, idle sessions to 5 minutes, and total session length to 60 minutes. It closes the peer on disconnect, revocation or provider change. Established sessions use one upstream connection for their lifetime.
 
+When the Realtime provider closes with application code `3000`–`4999`, Clever sends the same code to the client with the fixed reason `Realtime upstream closed`. The session settles as an upstream error, including any usage already reported by the provider.
+
 Session admission uses the caller, alias and provider quotas. The gateway aggregates provider-reported tokens from distinct completed responses and completed transcription items, and settles one usage record when the session closes. Duration-only transcription reports do not count as tokens. Sessions with a missing usage report on any terminal response are marked as having unavailable usage. [OpenAI Realtime WebSocket guide](https://developers.openai.com/api/docs/guides/realtime-websocket)
 
 ## DashScope Fun-ASR WebSocket
