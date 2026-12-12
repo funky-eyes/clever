@@ -363,7 +363,7 @@ Set a provider's base URL to its API prefix, for example `https://api.openai.com
 | `max_tokens`, `max_completion_tokens` | One positive 32-bit integer limit. |
 | `presence_penalty`, `frequency_penalty` | Numbers in [-2, 2]. |
 | `stop` | A nonempty string or an array of one to four nonempty strings. |
-| `n` | One choice (default). |
+| `n` | Defaults to one. Set 2–4 for multiple indexed answers on eligible OpenAI-compatible Chat targets. |
 | `tools`, `tool_choice`, `parallel_tool_calls` | OpenAI function tools, selection and parallel control. |
 | `response_format` | `text`, `json_object` or `json_schema` in the OpenAI object form. |
 | `reasoning_effort` | Optional effort level for a reasoning-capable OpenAI-compatible target. |
@@ -371,6 +371,10 @@ Set a provider's base URL to its API prefix, for example `https://api.openai.com
 | `stream`, `stream_options` | Boolean, defaults to false. Streaming accepts the optional boolean `include_usage`. |
 
 Send one UTF-8 JSON object with `Content-Type: application/json`. Unknown fields, multipart content and legacy `functions` / `function_call` return HTTP 400. Application-level errors have an `error` object with `message`, `type`, `param` and `code`. Invalid caller credentials return 401; a denied, missing or stale model selection returns 403. The chat body limit is the smaller of 1 MiB and `CLEVER_MAX_REQUEST_BYTES` (413). The listener can reject a body over its own transport limit before handing it to the API.
+
+To request two alternatives, set `n=2` on `chat.completions.create`. The gateway selects eligible `openai` Chat targets only. Audio, Azure and protocol translation are excluded. An alias with Chat guardrails, an applicable guardrail binding, caching, semantic routing, an ensemble or Headroom rejects a multi-choice request before inference. Keep the default when using those features.
+
+A buffered result contains one answer per index in order. Stream consumers should group deltas and tool calls by `choice.index`, even if a chunk contains more than one index. Every choice needs its own finish reason before `[DONE]`. Duplicate indices in a single chunk, additional deltas for a finished choice and an incomplete final stream are upstream errors. Reported usage is one aggregate for the attempt. The gateway estimates missing usage from all observed alternatives.
 
 Provider owners can set `request_parameters` when creating or updating an OpenAI-compatible, Azure OpenAI, or Anthropic provider. The settings apply to the selected provider's outbound Chat, Responses, or Messages generation body, including requests translated to one of those wires. All credential accounts within a provider share the settings. Each attempt uses the revision of the provider authorized for that attempt.
 

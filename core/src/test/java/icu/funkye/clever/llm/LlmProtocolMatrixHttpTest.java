@@ -65,7 +65,7 @@ class LlmProtocolMatrixHttpTest {
                         "/v1/chat/completions",
                         token,
                         """
-                        {"model":"chat","n":2,"stream":%s,"messages":[{"role":"user","content":"hello"}]}
+                        {"model":"chat","n":5,"stream":%s,"messages":[{"role":"user","content":"hello"}]}
                         """
                                 .formatted(stream));
                 assertThat(denied.statusCode()).as(denied.body()).isEqualTo(400);
