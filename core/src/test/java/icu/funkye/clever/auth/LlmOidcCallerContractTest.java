@@ -540,6 +540,75 @@ class LlmOidcCallerContractTest {
         }
     }
 
+    @Test
+    void rejectsRepeatedIssuersAndProfilesWithoutCallerTargets() {
+        var config = CleverConfig.fromSystem();
+        try (var runtime = new ApacheHttpRuntime()) {
+            var profiles = JSON.createArrayNode();
+            var first = profiles.addObject()
+                    .put("issuer", "https://issuer.example.test")
+                    .put("audience", AUDIENCE);
+            assertThatThrownBy(() -> LlmOidcCallers.parse(profiles.toString(), config, runtime))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("requires bindings or claim_mappings");
+
+            first.putArray("bindings").add(binding(SUBJECT, "caller", "team"));
+            var partner = first.deepCopy().put("audience", "partner-inference");
+            profiles.add(partner);
+            assertThatThrownBy(() -> LlmOidcCallers.parse(profiles.toString(), config, runtime))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("duplicate issuer");
+            partner.put("issuer", "https://partner.example.test");
+            assertThat(LlmOidcCallers.parse(profiles.toString(), config, runtime))
+                    .isNotNull();
+        }
+    }
+
+    @Test
+    void rejectsOutOfRangePrioritiesAndOversizedClaimRulesWithoutTruncation() {
+        var config = CleverConfig.fromSystem();
+        try (var runtime = new ApacheHttpRuntime()) {
+            var profiles = JSON.createArrayNode();
+            var rules = profiles.addObject()
+                    .put("issuer", "https://issuer.example.test")
+                    .put("audience", AUDIENCE)
+                    .putArray("claim_mappings");
+            var rule = mapping(rules.addObject(), "reports", 0, "caller", "team");
+            var conditions = rule.putArray("match");
+            assertThatThrownBy(() -> LlmOidcCallers.parse(profiles.toString(), config, runtime))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("match must be a nonempty array");
+
+            var values = conditions
+                    .addObject()
+                    .put("claim", "realm_access.roles")
+                    .put("op", "contains")
+                    .putArray("values");
+            for (int i = 0; i < 64; i++) values.add("role-" + i);
+            for (int i = 1; i < 16; i++) condition(conditions.addObject(), "claim-" + i, "exact", "required");
+            rule.remove("priority");
+            assertThat(LlmOidcCallers.parse(profiles.toString(), config, runtime))
+                    .isNotNull();
+            rule.put("priority", -1);
+            assertThatThrownBy(() -> LlmOidcCallers.parse(profiles.toString(), config, runtime))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("unsigned 32-bit integer");
+            rule.put("priority", 0xffff_ffffL);
+            assertThat(LlmOidcCallers.parse(profiles.toString(), config, runtime))
+                    .isNotNull();
+
+            values.add("overflow");
+            assertThatThrownBy(() -> LlmOidcCallers.parse(profiles.toString(), config, runtime))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("up to 64 strings");
+            values.remove(64);
+            condition(conditions.addObject(), "extra", "exact", "required");
+            assertThatThrownBy(() -> LlmOidcCallers.parse(profiles.toString(), config, runtime))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("up to 16 conditions");
+        }
+    }
+
     private static ObjectNode mapping(
             ObjectNode mapping,
             String name,
