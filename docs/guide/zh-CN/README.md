@@ -406,7 +406,7 @@ Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat
 
 运维人员可以为 MCP 网关、虚拟服务器、透传路由和其他受支持的推理协议绑定护栏。 [协议和路由绑定](../../llm-registry.md#protocol-and-route-guardrail-bindings)
 
-本地输入规则可检查全部消息（默认）或仅检查最新一轮。每条规则可继承规则集的设置或单独覆盖。使用最新一轮的规则不会检查或脱敏已回答的历史消息和 system/developer 指令；外部检查仍覆盖全部消息。启用逐规则覆盖前，应先升级所有服务副本。
+本地输入规则可检查全部消息（默认）或仅检查最新一轮。每条规则可继承规则集的设置或单独覆盖。Presidio 可通过 `external_guardrails.input_messages` 单独设置输入范围，默认也是 `all`。选择 `latest_turn` 后，对应的检查会跳过已回答的历史消息和 system/developer 指令。Presidio 只接收所选范围内的输入文本。输出检查仍覆盖完整回答。启用逐规则覆盖或更改 Presidio 输入范围前，请先升级所有服务副本。
 
 规则支持忽略大小写的关键词和有界正则。运维可在部署、模型、团队及调用方范围复用策略，并为 Chat Completions 配置基于语义示例的允许和拒绝检查。 [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)
 

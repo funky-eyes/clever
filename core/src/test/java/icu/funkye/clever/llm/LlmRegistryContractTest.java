@@ -959,10 +959,21 @@ public class LlmRegistryContractTest {
         ext.put("endpoint", endpoint).put("credential", "unsafe secret with spaces");
         assertThat(call(router, "PUT", item, session, change.toString(), 400).toString())
                 .doesNotContain("unsafe secret with spaces");
-        ext.put("credential", secret);
+        ext.put("credential", secret).put("input_messages", "latest");
+        assertThat(call(router, "PUT", item, session, change.toString(), 400).toString())
+                .doesNotContain(secret);
+        assertThat(store.chatPolicy(team, modelId).externalGuardrails()).isNull();
+        ext.put("input_messages", "latest_turn");
         var saved = call(router, "PUT", item, session, change.toString(), 200);
         assertThat(saved.path("version").asLong()).isEqualTo(5);
         assertThat(saved.at("/external_guardrails/has_credential").asBoolean()).isTrue();
+        assertThat(saved.at("/external_guardrails/input_messages").asText()).isEqualTo("latest_turn");
+        assertThat(store.chatPolicy(team, modelId)
+                        .externalGuardrails()
+                        .toJson()
+                        .path("input_messages")
+                        .asText())
+                .isEqualTo("latest_turn");
         assertThat(saved.at("/external_guardrails/credential").isMissingNode()).isTrue();
         assertThat(saved.toString()).doesNotContain(secret);
         assertThat(saved.path("semantic_cache")).isEqualTo(semantic);

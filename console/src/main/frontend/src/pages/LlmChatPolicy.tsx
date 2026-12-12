@@ -16,6 +16,7 @@ const defaultRule: GuardrailRuleField = { direction: 'input', action: 'block', m
 const credentialModes = { keep: 'llmKeep', replace: 'llmReplace', clear: 'llmClear' } as const;
 const defaultExternal = {
   endpoint: '', direction: 'input', mode: 'monitor', action: 'redact', language: 'en', entities: [], timeout_ms: 500,
+  input_messages: 'all',
 } as const;
 const entityPattern = /^[A-Z][A-Z0-9_]{0,63}$/;
 const minThreshold = 0.95;
@@ -36,6 +37,7 @@ const validId = (value: unknown): value is string => typeof value === 'string' &
 
 type External = {
   endpoint: string;
+  input_messages?: keyof typeof inputWindows;
   direction: keyof typeof directions;
   mode: keyof typeof modes;
   action: keyof typeof actions;
@@ -136,6 +138,8 @@ function policyView(raw: unknown, invalid: string): Policy {
     throw new Error(invalid);
   const external = value.external_guardrails;
   if (external != null && (typeof external.endpoint !== 'string' || external.endpoint.length > 2048
+    || (external.input_messages !== undefined
+      && (typeof external.input_messages !== 'string' || !Object.hasOwn(inputWindows, external.input_messages)))
     || !Object.hasOwn(directions, external.direction) || !Object.hasOwn(modes, external.mode)
     || !Object.hasOwn(actions, external.action) || !/^[a-z]{2}$/.test(external.language)
     || !Array.isArray(external.entities) || !validEntities(external.entities)
@@ -264,6 +268,7 @@ export function LlmChatPolicy({
         externalEnabled: !!external,
         external: external ? {
           endpoint: external.endpoint, direction: external.direction, mode: external.mode, action: external.action,
+          input_messages: external.input_messages ?? 'all',
           language: external.language, entities: external.entities, timeout_ms: external.timeout_ms,
         } : { ...defaultExternal, entities: [] },
         inspectorCredentialMode: 'keep',
@@ -356,6 +361,7 @@ export function LlmChatPolicy({
     setError('');
     const external = !values.externalEnabled ? null : {
       ...values.external,
+      input_messages: values.external.input_messages === 'latest_turn' ? 'latest_turn' : undefined,
       ...(values.inspectorCredentialMode === 'replace' ? { credential: values.inspectorCredential } : {}),
       ...(values.inspectorCredentialMode === 'clear' ? { credential: null } : {}),
     };
@@ -491,6 +497,10 @@ export function LlmChatPolicy({
         </Form.Item>
         <Form.Item name={['external', 'direction']} label={t('llmGuardrailDirection')} rules={[{ required: true }]}>
           <Select options={options(directions)} />
+        </Form.Item>
+        <Form.Item name={['external', 'input_messages']} label={t('llmPresidioInputWindow')}
+          extra={t('llmPresidioInputWindowHelp')} rules={[{ required: true }]}>
+          <Select options={options(inputWindows)} />
         </Form.Item>
         <Form.Item name={['external', 'mode']} label={t('llmGuardrailMode')} rules={[{ required: true }]}>
           <Select options={options(modes)} />

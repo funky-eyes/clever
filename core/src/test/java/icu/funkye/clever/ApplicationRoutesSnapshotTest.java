@@ -7344,12 +7344,7 @@ class ApplicationRoutesSnapshotTest {
                                 driver.measuring.set(true);
                                 var listed = post(netty, path, credential, method);
                                 long stableDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
-                                while (listed.statusCode() == 200
-                                        && JSON.readTree(listed.body())
-                                                        .path("error")
-                                                        .path("code")
-                                                        .asInt()
-                                                == -32003
+                                while (listSnapshotChanged(listed.statusCode(), listed.body())
                                         && System.nanoTime() < stableDeadline) {
                                     // A list is safe to retry after a generation change rejects it.
                                     Thread.sleep(25);
@@ -7390,6 +7385,8 @@ class ApplicationRoutesSnapshotTest {
                     denyToolList.set(true);
                     try {
                         var denied = post(netty, session, "tools/list");
+                        assertThat(listSnapshotChanged(denied.statusCode(), denied.body()))
+                                .isFalse();
                         assertThat(JSON.readTree(denied.body())
                                         .path("error")
                                         .path("message")
@@ -7420,6 +7417,8 @@ class ApplicationRoutesSnapshotTest {
                     // The HTTP and business policies share a generation, so the outer fence
                     // rejects this read-only response after the policy changes.
                     assertThat(changedList.statusCode()).as(changedList.body()).isEqualTo(503);
+                    assertThat(listSnapshotChanged(changedList.statusCode(), changedList.body()))
+                            .isTrue();
                     listRefresh = driver.refreshCommits.get();
                     plugins.pluginRuntimeStore().clearPluginMode("RetryWithBackoffPlugin", "test");
                     awaitRefreshes(driver, listRefresh + 2);
@@ -7947,6 +7946,23 @@ class ApplicationRoutesSnapshotTest {
             Thread.sleep(25);
         }
         throw new AssertionError("HTTP plugin state " + enabled + " not observed; last response: " + lastResponse);
+    }
+
+    // Only used by side-effect-free discovery after the binding writes. A request may
+    // cross the HTTP generation fence (503) or the inner caller fence (JSON-RPC).
+    private static boolean listSnapshotChanged(int status, String body) {
+        if (status == 503) return body.equals("{\"detail\":\"Data-plane snapshot unavailable\"}");
+        if (status != 200) return false;
+        var rpc = JSON.readTree(body);
+        var error = rpc.path("error");
+        return "2.0".equals(rpc.path("jsonrpc").asText())
+                && rpc.path("id").isInt()
+                && rpc.path("id").intValue() == 1
+                && !rpc.has("result")
+                && error.path("code").isInt()
+                && error.path("code").intValue() == -32003
+                && "Caller snapshot changed during request"
+                        .equals(error.path("message").asText());
     }
 
     private static void awaitJdbcPath(

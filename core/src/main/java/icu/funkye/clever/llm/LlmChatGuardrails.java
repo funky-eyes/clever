@@ -551,8 +551,12 @@ public final class LlmChatGuardrails {
         var external = new ExternalInspection(config, credential, deadline, abort, check);
         try {
             var fields = new ArrayList<InspectedField>();
-            for (var item : messages(body)) {
-                if (!(item instanceof ObjectNode message)) throw new InspectionException();
+            var messages = messages(body);
+            boolean latest = config.inputMessages() == InputMessages.LATEST_TURN;
+            int first = latest ? latestTurn(messages) : 0;
+            for (int i = first; i < messages.size(); i++) {
+                if (!(messages.get(i) instanceof ObjectNode message)) throw new InspectionException();
+                if (latest && instruction(message)) continue;
                 addField(fields, messageContent(message), false);
                 addField(fields, Fragments.single(message, "reasoning_content"), false);
             }

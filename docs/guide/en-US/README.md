@@ -406,7 +406,7 @@ Open **Model aliases → Chat policy** to configure local Chat guardrails and op
 
 Operators can attach guardrails to MCP Gateways, Virtual Servers, passthrough routes and other supported inference protocols. [Protocol and route bindings](../../llm-registry.md#protocol-and-route-guardrail-bindings)
 
-Local input rules can inspect all messages (default) or only the latest turn. Each rule can inherit that choice or override it individually. For a rule using latest turn, earlier answered history and system/developer instructions are not inspected or redacted; external inspection still checks all messages. Upgrade every serving replica before using per-rule overrides.
+Local input rules can inspect all messages (default) or only the latest turn. Each rule can inherit that choice or override it individually. Presidio has a separate `external_guardrails.input_messages` setting that also defaults to `all`. With `latest_turn`, the selected check skips earlier answered history and system/developer instructions. Presidio receives only the selected input text. Output inspection still covers the full answer. Upgrade every serving replica before enabling per-rule overrides or changing the Presidio window.
 
 Rules support case-insensitive keywords and bounded regular expressions. Operators can reuse policies across deployment, model, team and caller scopes and configure semantic allow/deny screening for Chat Completions. [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)
 
