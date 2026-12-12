@@ -67,8 +67,9 @@ class BudgetPeerTest(unittest.TestCase):
         self.budget = {"version": 1, "period": "day", "estimated": "2", "remaining": "0",
                        "held": "0", "uncertain": "0", "resets_at_ms": 86400000}
 
-    def configure(self, base, session, endpoint, key, *, team_name, before_token):
+    def configure(self, base, session, endpoint, key, *, team_name, before_token, token_name="sdk"):
         self.assertTrue(team_name.startswith("budget-"))
+        self.assertEqual(token_name, team_name, "The outage fixture already owns the default token name")
         before_token("billing", "model")
         return {"token": {"teams": ["billing"]}, "access_token": "billing-token"}
 

@@ -199,8 +199,10 @@ def verify_peer_budget(replicas, args, upstream):
         assert status == 200 and policy["version"] == 1 and policy["remaining"] == "2"
 
     # Publish the caller last. Discovery of this grant implies both policies were already present.
+    # Token names are unique per subject, including across the two independent test teams.
+    name = "budget-" + secrets.token_hex(5)
     token = setup(base, session, f"http://127.0.0.1:{upstream.server_port}/v1/", secrets.token_urlsafe(32),
-                  team_name="budget-" + secrets.token_hex(5), before_token=configure)
+                  team_name=name, before_token=configure, token_name=name)
     team, = token["token"]["teams"]
     bearer = token["access_token"]
     before = len(upstream.calls)
