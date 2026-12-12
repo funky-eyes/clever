@@ -3,8 +3,8 @@ import { Alert, Button, Card, Form, Input, Modal, Popconfirm, Select, Space, Swi
 import { ApiHttpError } from '../api-error';
 import type { MessageKey } from '../i18n';
 import {
-  conditionalQuotaBody, quotaWindows, readConditionalQuotas, weekDays,
-  type ConditionalQuota, type ConditionalQuotaFields, type LlmApi, type Model, type Provider,
+  conditionalQuotaBody, maxQuotaDimensions, quotaDimensions, quotaWindows, readConditionalQuotas, weekDays,
+  type ConditionalQuota, type ConditionalQuotaFields, type LlmApi, type Model, type Provider, type QuotaDimension,
 } from '../llm-data';
 import { createRequestScope, type RequestScope } from '../request-scope';
 
@@ -20,12 +20,16 @@ type Props = {
 const windowText = {
   second: 'llmQuotaSecond', minute: 'llmQuotaMinute', hour: 'llmQuotaHour', day: 'llmQuotaDay',
 } as const;
+const groupText = {
+  team: 'llmTeam', member: 'llmBudgetMember', caller: 'llmCallerId', model: 'llmModel',
+  provider: 'llmProvider', provider_key: 'llmQuotaProviderKey',
+} as const;
 const weekdayText = {
   mon: 'llmQuotaMonday', tue: 'llmQuotaTuesday', wed: 'llmQuotaWednesday', thu: 'llmQuotaThursday',
   fri: 'llmQuotaFriday', sat: 'llmQuotaSaturday', sun: 'llmQuotaSunday',
 } as const;
 const initial: ConditionalQuotaFields = {
-  name: '', enabled: true, match: {}, group_by: 'team', window: 'minute', max_requests: '', schedules: [],
+  name: '', enabled: true, match: {}, group_by: ['team'], window: 'minute', max_requests: '', schedules: [],
 };
 
 export function LlmConditionalQuotas({ api, t, path, manage, models, providers, refresh }: Props) {
@@ -122,6 +126,9 @@ export function LlmConditionalQuotas({ api, t, path, manage, models, providers, 
 
   const notice = error && <Alert type="error" showIcon title={t(error)} />;
   const matchLabels = { caller_id: 'llmCallerId', model_id: 'llmModel', provider_id: 'llmProvider' } as const;
+  const groupLabel = (key: QuotaDimension) => Object.hasOwn(groupText, key)
+    ? t(groupText[key as keyof typeof groupText]) : key;
+  const tagKeys = [...new Set(providers.flatMap((provider) => Object.keys(provider.tags ?? {})))].sort();
   return (
     <Card
       title={t('llmQuotaPolicies')}
@@ -147,7 +154,7 @@ export function LlmConditionalQuotas({ api, t, path, manage, models, providers, 
             ))}
             {!Object.keys(row.match).length && t('llmQuotaPolicyAll')}
           </Space> },
-          { title: t('llmQuotaPolicyGroup'), render: (_, row) => t(row.group_by === 'team' ? 'llmTeam' : 'llmCallerId') },
+          { title: t('llmQuotaPolicyGroup'), render: (_, row) => row.group_by.map(groupLabel).join(' + ') },
           { title: t('llmQuotaPolicyLimit'), render: (_, row) => row.max_requests + ' / ' + t(windowText[row.window]) },
           { title: t('llmQuotaPolicySchedules'), render: (_, row) => row.schedules.length },
           { title: t('actions'), render: (_, row) => <Space>
@@ -189,8 +196,12 @@ export function LlmConditionalQuotas({ api, t, path, manage, models, providers, 
           <Form.Item name={['match', 'provider_id']} label={t('llmProvider')}>
             <Select allowClear showSearch optionFilterProp="label" options={providers.map((p) => ({ value: p.id, label: p.name }))} />
           </Form.Item>
-          <Form.Item name="group_by" label={t('llmQuotaPolicyGroup')}>
-            <Select options={[{ value: 'team', label: t('llmTeam') }, { value: 'caller', label: t('llmCallerId') }]} />
+          <Form.Item name="group_by" label={t('llmQuotaPolicyGroup')} extra={t('llmQuotaGroupHelp')}
+            rules={[{ required: true, type: 'array', min: 1, max: maxQuotaDimensions }]}>
+            <Select mode="tags" maxCount={maxQuotaDimensions} tokenSeparators={[',']} options={[
+              ...quotaDimensions.map((value) => ({ value, label: groupLabel(value) })),
+              ...tagKeys.map((key) => ({ value: 'tag:' + key, label: 'tag:' + key })),
+            ]} />
           </Form.Item>
           <Space wrap align="start">
             <Form.Item name="max_requests" label={t('llmQuotaPolicyLimit')} rules={[{ required: true }]}>

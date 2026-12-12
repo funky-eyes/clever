@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 
 import javax.sql.DataSource;
 import java.time.DayOfWeek;
+import java.time.Instant;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Locale;
@@ -87,6 +88,26 @@ class LlmConditionalQuotaContractTest {
             var teamMatch = new LlmQuotaPolicy.Match(null, null, null);
             var aliceMatch = new LlmQuotaPolicy.Match(alice, model.id(), null);
 
+            var combined = new LlmQuotaPolicy.Group(List.of("provider", "caller", "model"));
+            var dimensions = policies.createPolicy(team, definition(teamMatch, combined, DAY, 1));
+            var aliceBucket = dimensions.definition().bucket(alice, model, Instant.EPOCH);
+            assertThat(aliceBucket).hasSize(64);
+            assertThat(a.begin(key(), alice, model, false, 0)).isTrue();
+            var reordered = new LlmQuotaPolicy.Group(List.of("model", "api_key", "provider"));
+            replica.replacePolicy(team, dimensions.id(), 0, definition(teamMatch, reordered, DAY, 1));
+            assertThatThrownBy(() -> b.begin(key(), alice, model, false, 0))
+                    .isInstanceOfSatisfying(LlmQuotaStore.Exceeded.class, error -> assertThat(error.targetOnly())
+                            .isTrue());
+            assertThat(b.begin(key(), bob, model, false, 0)).isTrue();
+            assertThat(uses(primary, dimensions.id(), aliceBucket)).isOne();
+            assertThat(uses(primary, dimensions.id(), dimensions.definition().bucket(bob, model, Instant.EPOCH)))
+                    .isOne();
+            assertThatThrownBy(() -> replica.policy(outside, dimensions.id()))
+                    .isInstanceOf(NoSuchElementException.class);
+            policies.replacePolicy(team, dimensions.id(), 1, definition(teamMatch, TEAM, DAY, 1));
+            assertThat(uses(primary, dimensions.id(), aliceBucket)).isZero();
+            policies.deletePolicy(team, dimensions.id(), 2);
+
             // Existing unmetered admission remains available with no policies.
             var baseline = key();
             assertThat(a.begin(baseline, alice, model, false, 0)).isTrue();
@@ -116,7 +137,8 @@ class LlmConditionalQuotaContractTest {
             var winner = firstWon ? first : second;
             var admitted = firstWon ? alice : bob;
             var denied = firstWon ? bob : alice;
-            assertThat(a.aggregate(team, null, model.id()).attempts()).isEqualTo(2); // baseline and winner
+            assertThat(a.aggregate(team, null, model.id()).attempts())
+                    .isEqualTo(4); // two grouped attempts, baseline and winner
             assertThat(uses(primary, shared.id(), team)).isEqualTo(1);
             assertThat(uses(primary, perCaller.id(), admitted)).isEqualTo(1);
             assertThat(uses(primary, perCaller.id(), denied)).isZero();

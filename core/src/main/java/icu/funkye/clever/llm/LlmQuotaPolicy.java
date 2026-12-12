@@ -1,5 +1,6 @@
 package icu.funkye.clever.llm;
 
+import icu.funkye.clever.persistence.StableKeyHash;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -9,6 +10,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -26,12 +28,67 @@ public record LlmQuotaPolicy(String id, long version, Definition definition) {
     private static final Set<String> SCHEDULE_FIELDS =
             Set.of("timezone", "days_of_week", "dates", "start_time", "end_time");
 
-    public enum Group {
-        TEAM,
-        CALLER;
+    /** A canonical set. Single-team and single-caller policies retain their original database keys. */
+    public record Group(List<String> dimensions) {
+        private static final List<String> FIXED =
+                List.of("team", "member", "caller", "model", "provider", "provider_key");
+        private static final int MAX_DIMENSIONS = 8;
+        public static final Group TEAM = new Group(List.of("team"));
+        public static final Group CALLER = new Group(List.of("caller"));
 
-        public String bucket(String team, String caller) {
-            return this == CALLER ? caller : team;
+        public Group {
+            if (dimensions.size() > MAX_DIMENSIONS) throw new IllegalArgumentException("Too many group_by dimensions");
+            var unique = new HashSet<String>();
+            for (String raw : dimensions) {
+                String dimension = "api_key".equals(raw) ? "caller" : raw;
+                if (dimension == null
+                        || !(FIXED.contains(dimension) || dimension.matches("tag:[a-z][a-z0-9_]{0,62}"))
+                        || !unique.add(dimension))
+                    throw new IllegalArgumentException("Invalid or repeated group_by dimension");
+            }
+            if (unique.isEmpty()) unique.add("team");
+            dimensions = unique.stream()
+                    .sorted(Comparator.comparingInt(
+                                    (String key) -> key.startsWith("tag:") ? FIXED.size() : FIXED.indexOf(key))
+                            .thenComparing(Comparator.naturalOrder()))
+                    .toList();
+        }
+
+        private boolean perTarget() {
+            return dimensions.stream()
+                    .anyMatch(key -> key.equals("provider") || key.equals("provider_key") || key.startsWith("tag:"));
+        }
+
+        private String bucket(String caller, LlmRegistry.Model model) {
+            if (equals(TEAM)) return model.teamId();
+            if (equals(CALLER)) return caller;
+            var tuple = new StringBuilder();
+            for (var key : dimensions) {
+                String value =
+                        switch (key) {
+                            case "team" -> model.teamId();
+                            case "caller" -> caller;
+                            case "member" -> model.selectedMemberId();
+                            case "model" -> model.id();
+                            case "provider" -> model.providerId();
+                            case "provider_key" -> model.selectedAccountId();
+                            default -> {
+                                String tag = key.substring("tag:".length());
+                                yield model.selectedAccountTags()
+                                        .getOrDefault(
+                                                tag,
+                                                model.selectedProviderTags().get(tag));
+                            }
+                        };
+                if (value == null) return null;
+                tuple.append(key.length())
+                        .append(':')
+                        .append(key)
+                        .append(value.length())
+                        .append(':')
+                        .append(value);
+            }
+            return StableKeyHash.composite(model.teamId(), tuple.toString());
         }
     }
 
@@ -128,13 +185,24 @@ public record LlmQuotaPolicy(String id, long version, Definition definition) {
             return enabled && suspensions.stream().noneMatch(schedule -> schedule.includes(when));
         }
 
+        /** Missing grouping data makes the entire policy inapplicable to this attempt. */
+        public String bucket(String caller, LlmRegistry.Model model, Instant when) {
+            return match.includes(caller, model) && active(when) ? group.bucket(caller, model) : null;
+        }
+
+        public boolean targetOnly() {
+            return match.providerId() != null || group.perTarget();
+        }
+
         public ObjectNode toJson() {
             var node = JSON.createObjectNode()
                     .put("name", name)
                     .put("enabled", enabled)
-                    .put("group_by", wire(group))
                     .put("window", wire(window))
                     .put("max_requests", maxRequests);
+            if (group.dimensions().size() == 1)
+                node.put("group_by", group.dimensions().getFirst());
+            else group.dimensions().forEach(node.putArray("group_by")::add);
             var selectors = node.putObject("match");
             if (match.callerId() != null) selectors.put("caller_id", match.callerId());
             if (match.modelId() != null) selectors.put("model_id", match.modelId());
@@ -187,7 +255,7 @@ public record LlmQuotaPolicy(String id, long version, Definition definition) {
                 text(object, "name", null),
                 enabled == null || enabled.booleanValue(),
                 new Match(optional(match, "caller_id"), optional(match, "model_id"), optional(match, "provider_id")),
-                group(text(object, "group_by", "team")),
+                group(object.get("group_by")),
                 window(text(object, "window", null)),
                 requests.longValue(),
                 schedules(object.get("schedules")));
@@ -281,12 +349,17 @@ public record LlmQuotaPolicy(String id, long version, Definition definition) {
         return value.name().toLowerCase(Locale.ROOT);
     }
 
-    private static Group group(String value) {
-        return switch (value) {
-            case "team" -> Group.TEAM;
-            case "caller" -> Group.CALLER;
-            default -> throw new IllegalArgumentException("Invalid group_by");
-        };
+    private static Group group(JsonNode value) {
+        if (value == null) return Group.TEAM;
+        if (value.isTextual()) return new Group(List.of(value.textValue()));
+        if (!value.isArray() || value.size() > Group.MAX_DIMENSIONS)
+            throw new IllegalArgumentException("Invalid group_by");
+        var dimensions = new ArrayList<String>(value.size());
+        for (var key : value) {
+            if (!key.isTextual()) throw new IllegalArgumentException("Invalid group_by dimension");
+            dimensions.add(key.textValue());
+        }
+        return new Group(dimensions);
     }
 
     private static Window window(String value) {

@@ -1080,13 +1080,29 @@ Send `POST` to the collection to create a policy, or `GET` to list its `items`. 
 }
 ```
 
-`match` accepts exact `caller_id`, `model_id` and `provider_id` selectors. Every included selector must match the current authorized attempt. An empty or omitted match covers the whole scope. Caller IDs are the stable Clever caller IDs, including callers authenticated through OIDC bindings. With `group_by` set to `team` (the default), callers share one bucket per policy. Use `caller` to give each caller an independent bucket. A provider selector matches the provider registration selected for the attempt, including a fallback provider.
+`match` accepts exact `caller_id`, `model_id` and `provider_id` selectors. Every included selector must match the current authorized attempt. An empty or omitted match covers the whole scope. A provider selector matches the provider registration selected for the attempt, including a fallback provider.
 
-Choose `second`, `minute`, `hour` or `day` with a positive `max_requests` value. Windows align to UTC epoch boundaries on the database clock. Counter identity uses the policy ID, grouping bucket, window duration and current slot. Editing the name, selectors, cap, enablement or schedules preserves the current count when grouping and duration stay the same. Changing grouping or duration starts fresh counters.
+`group_by` accepts a single dimension or an array of up to eight distinct dimensions. For example, `["member", "model", "tag:region"]` gives each member a separate request limit for each combination of model and region. Two tokens owned by the same verified member share that limit. Reordering the array preserves the counter. Unknown and duplicate dimensions return HTTP 400.
+
+| Dimension | Value for this attempt |
+| --- | --- |
+| `team` | All matching callers share one counter in the policy scope. This is the default for an omitted field or an empty array. |
+| `caller` | Stable Clever caller ID, including an OIDC-bound caller. The API also accepts `api_key` and returns `caller`. |
+| `member` | Enabled team member verified as the local token owner. |
+| `model` | Registered team or platform model ID. Concrete names under one wildcard registration share this ID. |
+| `provider` | Selected provider registration ID. |
+| `provider_key` | Selected account ID on a platform OpenAI-compatible or Anthropic provider. Team-owned providers have no separate account ID. |
+| `tag:<key>` | Configured account tag value, falling back to the provider tag with the same key. Use a lowercase ASCII letter followed by up to 62 lowercase letters, digits or underscores. |
+
+**Missing dimensions skip the entire policy.** For example, a request without a verified member can still pass a member policy. Add a separate `team` or `caller` policy for a limit that also covers those requests. Caller-supplied headers and routing tags never supply grouping values. The console accepts tag dimensions such as `tag:region` in the grouping selector. Upgrade all replicas before writing new dimensions. Original single `team` and `caller` policies keep their existing keys.
+
+Choose `second`, `minute`, `hour` or `day` with a positive `max_requests` value. Windows align to UTC epoch boundaries. The standard gateway uses local admission time on each replica and settles usage asynchronously. Direct JDBC admission uses the database clock and commits usage and reservations together. [Multi-replica limits](#multi-replica-deployments) apply to every grouping. Counter identity uses the policy ID, grouping bucket, window duration and current slot. Editing the name, selectors, cap, enablement or schedules preserves the current count when grouping and duration stay the same. Changing grouping or duration resets persistent counters.
+
+Choose dimensions with a manageable number of distinct combinations. Each replica tracks up to 65,536 local conditional counters. New combinations fail closed when no expired slot can be reclaimed. The database retains one row per observed combination until the policy is removed or its grouping or window changes. Expired rows are excluded from new admission snapshots.
 
 Each schedule suspends its own policy during a half-open interval in the named IANA timezone. Supply either weekly `days_of_week` or explicit `dates` in `YYYY-MM-DD` format. An overnight interval belongs to its start day. `24:00` is valid for the end time. Repeated local hours on daylight-saving transitions follow the selected wall time in both offsets. Overlapping schedules suspend the policy whenever any window applies. The existing count carries across suspension and resumption.
 
-Each admitted upstream attempt consumes one unit from all matching active policies, including admitted retries. The increments and usage admission commit together. Refusals consume zero units, and duplicate attempts or completion writes cannot charge the bucket twice. The existing caller, model, provider, token, and concurrency gates also apply. A refusal confined to one provider can fall back; a team, caller or model refusal ends the request with HTTP 429. The gateway includes the reset time in `Retry-After`. [AISIX rate limit policies](https://docs.api7.ai/ai-gateway/traffic-controls/rate-limit-policies)
+Each admitted upstream attempt consumes one unit from all matching active policies, including admitted retries. Refusals consume zero units, and duplicate attempts or completion writes cannot charge the bucket twice. The existing caller, model, provider, token and concurrency gates also apply. A refusal tied to a provider selector, provider, account or resource tag can trigger fallback to another eligible target. Each fallback gets its own quota check. A refusal shared across all targets ends the request with HTTP 429. The gateway includes the reset time in `Retry-After`. [AISIX rate limit policies](https://docs.api7.ai/ai-gateway/traffic-controls/rate-limit-policies)
 
 ## Chat guardrails and exact response caching
 

@@ -3,11 +3,107 @@ package icu.funkye.clever.llm;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class LlmQuotaPolicyTest {
+    @Test
+    void groupsByCanonicalTrustedDimensionsAndKeepsExistingSingleKeys() {
+        var attempt = model("team", "owner", "account", "east", Map.of("zone", "北:一"));
+        assertThat(grouped("[]").bucket("a", attempt, Instant.EPOCH)).isEqualTo("team");
+        assertThat(grouped("\"team\"").bucket("a", attempt, Instant.EPOCH)).isEqualTo("team");
+        assertThat(grouped("[\"api_key\"]").bucket("a", attempt, Instant.EPOCH)).isEqualTo("a");
+        assertThat(grouped("\"caller\"").toJson().get("group_by").textValue()).isEqualTo("caller");
+
+        var rule = grouped("[\"tag:zone\",\"provider_key\",\"model\",\"member\",\"provider\",\"api_key\"]");
+        assertThat(rule)
+                .isEqualTo(grouped("[\"caller\",\"model\",\"member\",\"provider\",\"provider_key\",\"tag:zone\"]"));
+        assertThat(LlmQuotaPolicy.fromJson(rule.toJson().toString())).isEqualTo(rule);
+        String bucket = rule.bucket("a", attempt, Instant.EPOCH);
+        assertThat(bucket).matches("[0-9a-f]{64}");
+        assertThat(rule.bucket("b", attempt, Instant.EPOCH)).isNotEqualTo(bucket);
+        assertThat(rule.bucket("a", model("team", "owner", "account", "west", Map.of("zone", "北:一")), Instant.EPOCH))
+                .isEqualTo(bucket);
+        for (var other : List.of(
+                model("team2", "owner", "account", "east", Map.of("zone", "北:一")),
+                model("team", "other", "account", "east", Map.of("zone", "北:一")),
+                model("team", "owner", "backup", "east", Map.of("zone", "北:一")),
+                model("team", "owner", "account", "east", Map.of()))) {
+            assertThat(rule.bucket("a", other, Instant.EPOCH)).isNotNull().isNotEqualTo(bucket);
+        }
+        assertThat(rule.bucket("a", model("team", null, "account", "east", Map.of()), Instant.EPOCH))
+                .isNull();
+        assertThat(rule.bucket("a", model("team", "owner", null, "east", Map.of()), Instant.EPOCH))
+                .isNull();
+        assertThat(grouped("[\"caller\",\"tag:missing\"]").bucket("a", attempt, Instant.EPOCH))
+                .isNull();
+    }
+
+    @Test
+    void validatesTheEntireDimensionListBeforeAcceptingAnyPart() {
+        assertThatThrownBy(() -> new LlmQuotaPolicy.Group(java.util.Collections.nCopies(9, "caller")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new LlmQuotaPolicy.Group(java.util.Arrays.asList("member", null)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(grouped("\"provider_key\"").targetOnly()).isTrue();
+        assertThat(grouped("\"member\"").targetOnly()).isFalse();
+        String maxKey = "t".repeat(63);
+        var max = grouped("[\"team\",\"model\",\"member\",\"caller\",\"provider\",\"provider_key\",\"tag:zone\",\"tag:"
+                + maxKey + "\"]");
+        var model = model("team", "owner", "account", "east", Map.of(maxKey, "界".repeat(128)));
+        assertThat(max.bucket("a", model, Instant.EPOCH)).hasSize(64);
+        for (var invalid : List.of(
+                "null",
+                "false",
+                "0",
+                "{}",
+                "[true]",
+                "[{}]",
+                "[null]",
+                "[[]]",
+                "\"unknown\"",
+                "\"tag:\"",
+                "\"tag:Zone\"",
+                "\"tag:" + maxKey + "a\"",
+                "[\"caller\",\"api_key\"]",
+                "[\"model\",\"model\"]",
+                "[\"member\",\"unknown\"]",
+                "[\"tag:a\",\"tag:a\"]",
+                "[\"tag:a\",\"tag:b\",\"tag:c\",\"tag:d\",\"tag:e\",\"tag:f\",\"tag:g\",\"tag:h\",\"tag:i\"]")) {
+            assertThatThrownBy(() -> grouped(invalid)).isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    private static LlmRegistry.Model model(
+            String team, String owner, String account, String zone, Map<String, String> tags) {
+        return new LlmRegistry.Model(
+                "model",
+                team,
+                "chat",
+                "provider",
+                "native",
+                true,
+                0,
+                LlmRegistry.Capability.CHAT,
+                null,
+                null,
+                Map.of("zone", zone),
+                account,
+                tags,
+                owner);
+    }
+
+    private static LlmQuotaPolicy.Definition grouped(String group) {
+        return LlmQuotaPolicy.fromJson(
+                """
+                {"name":"grouped","window":"day","max_requests":1,"group_by":%s}
+                """
+                        .formatted(group));
+    }
+
     @Test
     void fixedWindowsUseUtcEpochAndCeilRetryAfter() {
         var midnight = Instant.parse("2026-12-02T00:00:00Z").toEpochMilli();
