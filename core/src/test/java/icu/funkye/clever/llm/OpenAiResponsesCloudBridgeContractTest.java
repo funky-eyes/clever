@@ -327,17 +327,7 @@ class OpenAiResponsesCloudBridgeContractTest {
                     assertRequest(fixture.calls.remove(), model.name(), false);
                     var stream = gateway.post(route, bearer, INPUT.formatted(model.name(), true));
                     assertThat(stream.statusCode()).as(stream.body()).isEqualTo(200);
-                    assertThat(stream.body())
-                            .contains("event: response.output_text.delta", ANSWER)
-                            .doesNotContain("event: error", "[DONE]");
-                    var terminal = stream.body()
-                            .lines()
-                            .filter(line -> line.startsWith("data: "))
-                            .toList()
-                            .getLast();
-                    var event = JSON.readTree(terminal.substring(6));
-                    assertThat(event.path("type").textValue()).isEqualTo("response.completed");
-                    assertReply(event.path("response"), model.name());
+                    assertStreamReply(stream.body(), model.name());
                     assertRequest(fixture.calls.remove(), model.name(), true);
                 }
                 verifyMixedResponses(gateway, bearer, route, fixture);
@@ -836,6 +826,41 @@ class OpenAiResponsesCloudBridgeContractTest {
         assertThat(nativeCall.body().at("/input/0/content/1/image_url").textValue())
                 .isEqualTo(image);
 
+        var retry = (ObjectNode)
+                JSON.readTree(request.formatted("mixed", image).replace("Describe this.", "Rate limit primary."));
+        for (boolean streaming : List.of(false, true)) {
+            var fallback =
+                    gateway.post(route, bearer, retry.put("stream", streaming).toString());
+            assertThat(fallback.statusCode()).as(fallback.body()).isEqualTo(200);
+            if (streaming) assertStreamReply(fallback.body(), "mixed");
+            else assertReply(JSON.readTree(fallback.body()), "mixed");
+
+            var primary = fixture.calls.remove();
+            assertThat(primary.path()).isEqualTo("/native/responses");
+            assertThat(primary.authorization()).isEqualTo("Bearer native-key");
+            assertThat(primary.key()).isNull();
+            assertThat(primary.body().path("model").textValue()).isEqualTo("native-deployment");
+            assertThat(primary.body().path("stream").asBoolean(false)).isEqualTo(streaming);
+            assertThat(primary.body().path("input")).isEqualTo(retry.path("input"));
+            assertThat(primary.body().has("messages")).isFalse();
+
+            var bridge = fixture.calls.remove();
+            assertThat(bridge.path())
+                    .isEqualTo("/openai/deployments/deployment/chat/completions?api-version=2024-10-21");
+            assertThat(bridge.authorization()).isNull();
+            assertThat(bridge.key()).isEqualTo("fixture-key");
+            assertThat(bridge.body().path("model").textValue()).isEqualTo("deployment");
+            assertThat(bridge.body().path("stream").asBoolean(false)).isEqualTo(streaming);
+            assertThat(bridge.body().has("input")).isFalse();
+            assertThat(bridge.body().at("/messages/0/content/0/text").textValue())
+                    .isEqualTo("Rate limit primary.");
+            assertThat(bridge.body().at("/messages/0/content/1/type").textValue())
+                    .isEqualTo("image_url");
+            assertThat(bridge.body().at("/messages/0/content/1/image_url"))
+                    .isEqualTo(JSON.createObjectNode().put("url", image).put("detail", "low"));
+            assertThat(fixture.calls).isEmpty();
+        }
+
         var azure = gateway.post(route, bearer, request.formatted("azure", image));
         assertThat(azure.statusCode()).as(azure.body()).isEqualTo(200);
         var upstream = fixture.calls.remove();
@@ -863,6 +888,15 @@ class OpenAiResponsesCloudBridgeContractTest {
                         .statusCode())
                 .isEqualTo(400);
         assertThat(fixture.calls).isEmpty();
+    }
+
+    private static void assertStreamReply(String body, String alias) {
+        assertThat(body).contains("event: response.output_text.delta", ANSWER).doesNotContain("event: error", "[DONE]");
+        var terminal =
+                body.lines().filter(line -> line.startsWith("data: ")).toList().getLast();
+        var event = JSON.readTree(terminal.substring(6));
+        assertThat(event.path("type").textValue()).isEqualTo("response.completed");
+        assertReply(event.path("response"), alias);
     }
 
     private static void assertReply(JsonNode body, String alias) {
@@ -1089,7 +1123,10 @@ class OpenAiResponsesCloudBridgeContractTest {
                 calls.add(new Call(path, headers.getFirst("Authorization"), headers.getFirst("api-key"), body));
                 if (path.equals("/native/responses") || path.equals("/alternate/responses")) {
                     if (path.equals("/native/responses")
-                            && "Rate limit primary.".equals(body.path("input").stringValue(null))) {
+                            && ("Rate limit primary.".equals(body.path("input").stringValue(null))
+                                    || "Rate limit primary."
+                                            .equals(body.at("/input/0/content/0/text")
+                                                    .stringValue(null)))) {
                         var before = beforeNativeRejection.getAndSet(null);
                         if (before != null) before.run();
                         exchange.sendResponseHeaders(429, -1);
