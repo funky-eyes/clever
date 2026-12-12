@@ -26,6 +26,12 @@ export function validHashSources(value: unknown): value is HashSource[] | undefi
 export const validTargetRetries = (value: unknown) => value === undefined ||
   (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 5);
 
+export function savedTargetRetries(
+  targets: readonly { provider_id: string; retries?: number | null }[], providerId: string,
+) {
+  return targets.find(target => target.provider_id === providerId)?.retries ?? null;
+}
+
 export const hashSourcesForSave = (sources?: HashSource[]) => sources?.length
   ? sources.map(({ type, name }) => type === 'header' || type === 'cookie' ? { type, name } : { type })
   : null;

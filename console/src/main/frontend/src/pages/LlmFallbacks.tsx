@@ -3,7 +3,7 @@ import { Alert, Button, Form, Input, InputNumber, Modal, Select, Space, Switch, 
 import { ApiHttpError } from '../api-error';
 import type { MessageKey } from '../i18n';
 import { supportsModelCapability, type LlmApi, type Model, type Provider } from '../llm-data';
-import { hashSourcesForSave, routingControls, validHashSources, validTargetRetries, type HashSource } from '../llm-routing-options';
+import { hashSourcesForSave, routingControls, savedTargetRetries, validHashSources, validTargetRetries, type HashSource } from '../llm-routing-options';
 import { upstreamModelHelp } from '../llm-provider-help';
 
 const strategies = ['failover', 'round_robin', 'consistent_hash', 'least_cost', 'least_latency', 'least_busy'] as const;
@@ -122,6 +122,7 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
   ];
   const healthEnabled = Form.useWatch('health_enabled', form);
   const targets = Form.useWatch('targets', form);
+  const savedTargets = useRef<readonly Target[]>([]);
   const [targetHealth, setTargetHealth] = useState<TargetHealth[]>([]);
   const showResponsesSurface = model.capability === 'responses_auto';
   const instructionOptions = Object.entries(instructionPolicies).map(([value, label]) => ({ value, label: t(label) }));
@@ -170,6 +171,7 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
         )
           throw Error(t('llmInvalidResponse'));
         if (policy.version !== model.version) throw Error(t('llmConflict'));
+        savedTargets.current = policy.targets;
         setVersion(policy.version);
         setTargetHealth(policy.target_health ?? []);
         form.setFieldsValue({
@@ -364,6 +366,10 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
                   <div key={key}>
                     <Form.Item label={t('llmProvider')} name={[name, 'provider_id']} rules={[{ required: true }]}>
                       <Select
+                        onChange={(providerId: string) => {
+                          if (showRoutingOptions)
+                            form.setFieldValue(['targets', name, 'retries'], savedTargetRetries(savedTargets.current, providerId));
+                        }}
                         showSearch
                         optionFilterProp="label"
                         options={providers
