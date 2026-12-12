@@ -21,6 +21,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.Signature;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
@@ -32,8 +34,11 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.GZIPInputStream;
 
@@ -122,6 +127,74 @@ class LlmObjectUsageExporterTest {
                 assertThat(put.headers()).containsEntry("authorization", "Bearer " + expected);
             }
             assertThat(requests.get()).isEqualTo(3);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void cancelledJdbcReadCannotStartGcsTokenExchangeOrUploadAfterClose() throws Exception {
+        var requests = new LinkedBlockingQueue<String>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var origin = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                requests.add(exchange.getRequestURI().getPath());
+                exchange.getRequestBody().readAllBytes();
+                exchange.sendResponseHeaders(500, -1);
+            }
+        });
+        server.start();
+        var pauseRead = new AtomicBoolean();
+        var reading = new CompletableFuture<Thread>();
+        var resume = new CompletableFuture<Void>();
+        try (var http = new ApacheLlmTransport(1, Duration.ofSeconds(1));
+                var db = new HikariDataSource(LlmSlsUsageExporterTest.database()) {
+                    @Override
+                    public Connection getConnection() throws SQLException {
+                        if (pauseRead.compareAndSet(true, false)) {
+                            reading.complete(Thread.currentThread());
+                            resume.orTimeout(8, TimeUnit.SECONDS).join();
+                            // Simulate a driver that consumes interruption and still completes the read.
+                            Thread.interrupted();
+                        }
+                        return super.getConnection();
+                    }
+                };
+                var closer = Executors.newVirtualThreadPerTaskExecutor()) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var usage = new JdbcLlmUsageStore(db);
+            usage.observeSettledUsage(key -> pauseRead.set(true));
+            var model =
+                    LlmSlsUsageExporterTest.registerModel(db, "private-alias", "safe-model", "private-provider-key");
+            var metrics = new PlatformRuntimeMetrics();
+            var wire = gcs(googleSettings(origin + "/token"), http, origin);
+            try (var worker = start("gcs", http, usage, wire, metrics.gcsExport())) {
+                var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+                assertThat(usage.begin(key, "private-caller", model, false, System.currentTimeMillis()))
+                        .isTrue();
+                assertThat(usage.finish(key, SUCCESS, new LlmUsageStore.Counts(5, 3, 1L, 8), 19, 7L))
+                        .isTrue();
+                Thread reader;
+                try {
+                    reader = reading.get(3, TimeUnit.SECONDS);
+                    // Force the cancellation path without waiting out the normal drain period.
+                    closer.submit(() -> {
+                                Thread.currentThread().interrupt();
+                                assertThatThrownBy(worker::close).isInstanceOf(InterruptedException.class);
+                            })
+                            .get(3, TimeUnit.SECONDS);
+                } finally {
+                    resume.complete(null);
+                }
+                assertThat(reader.join(Duration.ofSeconds(4))).isTrue();
+                assertThat(requests).isEmpty();
+                assertThat(metrics.prometheus())
+                        .contains(
+                                "clever_llm_usage_export_dropped_total{destination=\"gcs\"} 1",
+                                "clever_llm_usage_export_failures_total{destination=\"gcs\"} 0",
+                                "clever_llm_usage_export_delivered_total{destination=\"gcs\"} 0");
+            }
         } finally {
             server.stop(0);
         }

@@ -123,6 +123,8 @@ final class LlmUsageExportWorker implements AutoCloseable {
 
     private void deliver(List<LlmUsageStore.Key> keys) throws SQLException, IOException, InterruptedException {
         var events = usage.settledUsage(keys);
+        // A JDBC read can outlive cancellation. GCS request preparation may itself send an OAuth request.
+        if (cancelled) throw new InterruptedException();
         if (events.isEmpty()) {
             metrics.failed(keys.size());
             reportFailure();
@@ -131,10 +133,7 @@ final class LlmUsageExportWorker implements AutoCloseable {
         // Credential exchange and the upload share one budget.
         long deadline = System.nanoTime() + DELIVERY_TIME.toNanos();
         var outgoing = wire.request(events, deadline);
-        if (cancelled) {
-            metrics.dropped(keys.size());
-            return;
-        }
+        if (cancelled) throw new InterruptedException();
         long remaining = deadline - System.nanoTime();
         if (remaining <= 0) throw new java.net.http.HttpTimeoutException("Usage delivery deadline exceeded");
         var reply = transport.send(outgoing, Duration.ofNanos(remaining), RESPONSE_LIMIT, RequestAbortSignal.NONE);
