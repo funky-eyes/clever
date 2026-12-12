@@ -176,6 +176,18 @@ class LlmModelNetworksContractTest {
                 String bearer = jwt.issueApiToken(token);
                 var allowed = forwarded("10.1.2.3, 198.51.100.10");
                 var denied = forwarded("10.1.2.3, 203.0.113.4, 198.51.100.10");
+                // Discovery is grant-based. The source network is checked on invocation.
+                for (var source : List.of(allowed, denied)) {
+                    var listing = proxy.get("/v1/models", bearer, source);
+                    assertEquals(200, listing.statusCode(), listing.body());
+                    var ids = JSON.readTree(listing.body())
+                            .path("data")
+                            .valueStream()
+                            .map(entry -> entry.path("id").stringValue(null))
+                            .toList();
+                    assertTrue(ids.containsAll(List.of("open", "restricted", "shared-cidr")), listing.body());
+                    assertFalse(ids.contains("private"), listing.body());
+                }
                 assertRestricted(sockets.post(CHAT_PATH, bearer, CHAT_BODY.formatted("restricted"), allowed));
                 assertRestricted(proxy.post(CHAT_PATH, bearer, CHAT_BODY.formatted("restricted"), denied));
                 assertRestricted(proxy.post(CHAT_PATH, bearer, CHAT_BODY.formatted("shared-cidr"), denied));
