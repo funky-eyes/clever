@@ -1332,6 +1332,7 @@ public class LlmRegistryContractTest {
         var primaryCalls = new AtomicInteger();
         var backupCalls = new AtomicInteger();
         var primaryAvailable = new java.util.concurrent.atomic.AtomicBoolean();
+        var backupFailures = new AtomicInteger();
         upstream.createContext("/tags-a/v1/chat/completions", exchange -> {
             try (exchange) {
                 primaryCalls.incrementAndGet();
@@ -1342,7 +1343,8 @@ public class LlmRegistryContractTest {
         upstream.createContext("/tags-b/v1/chat/completions", exchange -> {
             try (exchange) {
                 backupCalls.incrementAndGet();
-                taggedReply(exchange, "default-answer");
+                if (backupFailures.getAndUpdate(n -> Math.max(0, n - 1)) > 0) exchange.sendResponseHeaders(409, -1);
+                else taggedReply(exchange, "default-answer");
             }
         });
         String root = "/teams/" + team + "/llm/";
@@ -1579,6 +1581,72 @@ public class LlmRegistryContractTest {
         var currentNetworks = call(router, "GET", fallbackPath, owner, "", 200);
         assertThat(currentNetworks.has("primary_allowed_cidrs")).isFalse();
         assertThat(currentNetworks.at("/targets/0").has("allowed_cidrs")).isFalse();
+
+        fallback.put("version", 8).put("strategy", "consistent_hash").put("primary_weight", 1);
+        backupTarget.put("priority", 0);
+        var sources = fallback.putArray("hash_on");
+        sources.addObject().put("type", "header").put("name", "x-shard");
+        sources.addObject().put("type", "cookie").put("name", "sid");
+        sources.addObject().put("type", "api_key");
+        call(router, "PUT", fallbackPath, owner, fallback.toString(), 200);
+        assertThat(call(router, "GET", fallbackPath, owner, "", 200).get("hash_on"))
+                .isEqualTo(sources);
+        int beforeHash = primaryCalls.get() + backupCalls.get();
+        for (var duplicate : List.of(Map.of("X-Shard", List.of("a", "b")), Map.of("Cookie", List.of("sid=a; sid=b"))))
+            assertThat(netty.post(path, token, chat, duplicate).statusCode()).isEqualTo(400);
+        assertThat(primaryCalls.get() + backupCalls.get()).isEqualTo(beforeHash);
+        for (var headers : List.of(
+                Map.of("X-Shard", List.of("key")),
+                Map.of("Cookie", List.of("sid=key")),
+                Map.<String, List<String>>of())) {
+            var first = netty.post(path, token, chat, headers);
+            assertThat(first.statusCode()).isEqualTo(200);
+            var second = netty.post(path, token, chat, headers);
+            assertThat(JSON.readTree(second.body()).at("/choices/0/message/content"))
+                    .isEqualTo(JSON.readTree(first.body()).at("/choices/0/message/content"));
+            assertThat(second.headers().firstValue("x-clever-cache")).isEmpty();
+        }
+        assertThat(primaryCalls.get() + backupCalls.get()).isEqualTo(beforeHash + 6);
+        fallback.put("version", 9)
+                .put("strategy", "failover")
+                .putNull("hash_on")
+                .put("primary_retries", 0);
+        backupTarget.put("retries", 3);
+        fallback.putObject("retry_policy")
+                .put("same_target_retries", 1)
+                .putArray("retryable_statuses")
+                .add(429)
+                .add(409);
+        call(router, "PUT", fallbackPath, owner, fallback.toString(), 200);
+        call(router, "PUT", fallbackPath, owner, fallback.toString(), 409);
+        var savedRetries = call(router, "GET", fallbackPath, owner, "", 200);
+        assertThat(savedRetries.has("hash_on")).isFalse();
+        assertThat(savedRetries.path("primary_retries").asInt(-1)).isZero();
+        assertThat(savedRetries.at("/targets/0/retries").asInt(-1)).isEqualTo(3);
+        int a = primaryCalls.get(), b = backupCalls.get();
+        primaryAvailable.set(false);
+        backupFailures.set(3);
+        assertThat(netty.post(path, token, chat).body()).contains("default-answer");
+        assertThat(primaryCalls).hasValue(a + 1);
+        assertThat(backupCalls).hasValue(b + 4);
+        fallback.put("version", 10);
+        backupTarget.put("retries", 6);
+        call(router, "PUT", fallbackPath, owner, fallback.toString(), 400);
+        backupTarget.putNull("retries");
+        fallback.putNull("primary_retries");
+        call(router, "PUT", fallbackPath, owner, fallback.toString(), 200);
+        var cleared = call(router, "GET", fallbackPath, owner, "", 200);
+        assertThat(cleared.has("primary_retries")).isFalse();
+        assertThat(cleared.at("/targets/0").has("retries")).isFalse();
+
+        fallback.put("version", 11).put("primary_retries", 5);
+        backupTarget.put("retries", 5);
+        call(router, "PUT", fallbackPath, owner, fallback.toString(), 200);
+        backupFailures.set(5);
+        var exhausted = netty.post(path, token, chat);
+        assertThat(exhausted.statusCode()).isEqualTo(502);
+        assertThat(primaryCalls).hasValue(a + 7);
+        assertThat(backupCalls).hasValue(b + 7);
 
         var googleProvider = JSON.createObjectNode()
                 .put("name", "semantic-google")

@@ -676,8 +676,61 @@ public interface LlmRegistry {
             LlmModelNetworks networks,
             LlmResponsesSurface responsesSurface,
             LlmEffortMapping effortMapping,
-            LlmInstructionPolicy instructionPolicy) {
+            LlmInstructionPolicy instructionPolicy,
+            LlmRoutingOptions routingOptions) {
+        public Route(
+                String teamId,
+                String alias,
+                String modelId,
+                long modelVersion,
+                String providerId,
+                long providerVersion,
+                String baseUrl,
+                int priority,
+                String adapter,
+                RoutingStrategy strategy,
+                int weight,
+                LlmRetryPolicy retryPolicy,
+                LlmHealthStore.Candidate health,
+                String providerModel,
+                Capability capability,
+                int priorityTier,
+                LlmRoutingTags routingTags,
+                String registrationAlias,
+                LlmTargetTimeouts timeouts,
+                LlmModelNetworks networks,
+                LlmResponsesSurface responsesSurface,
+                LlmEffortMapping effortMapping,
+                LlmInstructionPolicy instructionPolicy) {
+            this(
+                    teamId,
+                    alias,
+                    modelId,
+                    modelVersion,
+                    providerId,
+                    providerVersion,
+                    baseUrl,
+                    priority,
+                    adapter,
+                    strategy,
+                    weight,
+                    retryPolicy,
+                    health,
+                    providerModel,
+                    capability,
+                    priorityTier,
+                    routingTags,
+                    registrationAlias,
+                    timeouts,
+                    networks,
+                    responsesSurface,
+                    effortMapping,
+                    instructionPolicy,
+                    LlmRoutingOptions.DEFAULT);
+        }
+
         public Route {
+            java.util.Objects.requireNonNull(routingOptions);
             java.util.Objects.requireNonNull(instructionPolicy);
             java.util.Objects.requireNonNull(effortMapping);
             java.util.Objects.requireNonNull(responsesSurface);
@@ -854,7 +907,8 @@ public interface LlmRegistry {
                     networks,
                     responsesSurface,
                     effortMapping,
-                    instructionPolicy);
+                    instructionPolicy,
+                    routingOptions);
         }
 
         public Route(
@@ -1111,8 +1165,41 @@ public interface LlmRegistry {
             LlmResponsesSurface.Policy responsesSurfaces,
             LlmModelNetworks primaryNetworks,
             LlmEffortMapping.Policy effortMappings,
-            LlmInstructionPolicy.Policy instructionPolicies) {
+            LlmInstructionPolicy.Policy instructionPolicies,
+            LlmRoutingOptions routingOptions) {
+        public Fallbacks(
+                long version,
+                List<Target> targets,
+                RoutingStrategy strategy,
+                int primaryWeight,
+                LlmRetryPolicy retryPolicy,
+                LlmHealthPolicy healthPolicy,
+                int primaryPriorityTier,
+                LlmRoutingTags routingTags,
+                LlmTargetTimeouts.Policy timeouts,
+                LlmResponsesSurface.Policy responsesSurfaces,
+                LlmModelNetworks primaryNetworks,
+                LlmEffortMapping.Policy effortMappings,
+                LlmInstructionPolicy.Policy instructionPolicies) {
+            this(
+                    version,
+                    targets,
+                    strategy,
+                    primaryWeight,
+                    retryPolicy,
+                    healthPolicy,
+                    primaryPriorityTier,
+                    routingTags,
+                    timeouts,
+                    responsesSurfaces,
+                    primaryNetworks,
+                    effortMappings,
+                    instructionPolicies,
+                    LlmRoutingOptions.DEFAULT);
+        }
+
         public Fallbacks {
+            java.util.Objects.requireNonNull(routingOptions);
             java.util.Objects.requireNonNull(instructionPolicies);
             java.util.Objects.requireNonNull(effortMappings);
             java.util.Objects.requireNonNull(responsesSurfaces);

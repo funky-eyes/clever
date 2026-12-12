@@ -695,7 +695,11 @@ public final class OpenAiApi {
                 guardRevision,
                 guardScope);
         var cacheBackend = chatCache.resolve(chatPolicy.cacheBackend());
+        var routingOptions = routes.getFirst().routingOptions();
+        boolean customHash = routes.getFirst().strategy() == LlmRegistry.RoutingStrategy.CONSISTENT_HASH
+                && !routingOptions.hashOn().isEmpty();
         var cacheKey = chatPolicy.cacheTtlSeconds() > 0
+                        && !customHash
                         && (cacheBackend == LlmRegistry.CacheBackend.MEMORY || sharedCache != null)
                         && !audioOutput
                         && chatPolicy.semanticRouting() == null
@@ -877,6 +881,7 @@ public final class OpenAiApi {
             if (strategy == LlmRegistry.RoutingStrategy.LEAST_COST && !tokenPriced)
                 active = LlmRegistry.RoutingStrategy.FAILOVER;
             if (strategy == LlmRegistry.RoutingStrategy.CONSISTENT_HASH
+                    && !customHash
                     && request.headerValues(LlmTargetSelection.SESSION_HEADER).isEmpty())
                 active = LlmRegistry.RoutingStrategy.ROUND_ROBIN;
             trace.strategy(active.wireName());
@@ -903,8 +908,10 @@ public final class OpenAiApi {
                 var eligible = routes;
                 routes = targetSelection.order(
                         eligible,
-                        caller.credentialId(),
-                        request.headerValues(LlmTargetSelection.SESSION_HEADER),
+                        customHash ? routes.getFirst().teamId() : caller.credentialId(),
+                        customHash
+                                ? List.of(routingOptions.hashKey(request, caller.credentialId(), caller.address()))
+                                : request.headerValues(LlmTargetSelection.SESSION_HEADER),
                         signals,
                         estimatedInput,
                         estimatedOutput);
@@ -1452,6 +1459,10 @@ public final class OpenAiApi {
                     trace.skipRemaining(routes, index + 1, "retry_not_permitted");
                     throw e;
                 }
+                if (attempt >= LlmRetryPolicy.MAX_INFERENCE_ATTEMPTS) {
+                    trace.skipRemaining(routes, index + 1, "fallback_limit");
+                    throw e;
+                }
                 if (index > primaryIndex && repeats == 0 && !accountFallback) fallbacksTried++;
                 boolean pooledThrottle =
                         account != null && accountPlan.pooled() && e instanceof Failure f && f.upstreamStatus == 429;
@@ -1471,7 +1482,8 @@ public final class OpenAiApi {
                     accountFallback = true;
                     continue;
                 }
-                boolean sameTarget = !pooledThrottle && repeats < policy.sameTargetRetries();
+                boolean sameTarget =
+                        !pooledThrottle && repeats < route.routingOptions().retries(route);
                 if (!sameTarget && (last || fallbacksTried >= policy.maxFallbacks())) {
                     trace.skipRemaining(routes, index + 1, "fallback_limit");
                     throw e;

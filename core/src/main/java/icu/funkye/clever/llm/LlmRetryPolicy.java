@@ -22,9 +22,11 @@ import java.util.concurrent.TimeoutException;
 /** Versioned retry limits shared by all inference protocols for an alias. */
 public record LlmRetryPolicy(
         int maxFallbacks, int sameTargetRetries, int delayMs, Set<Integer> retryableStatuses, int maxRetryAfterMs) {
+    // Target overrides redistribute the existing attempt budget, including account failover.
+    static final int MAX_INFERENCE_ATTEMPTS = 9;
     private static final int MAX_SAME_TARGET_RETRIES = 2;
     private static final int MAX_DELAY_MS = 5_000;
-    private static final Set<Integer> PROVIDER_REJECTIONS = Set.of(429, 503, 529);
+    private static final Set<Integer> PROVIDER_REJECTIONS = Set.of(409, 425, 429, 500, 503, 529);
     private static final Set<String> FIELDS =
             Set.of("max_fallbacks", "same_target_retries", "delay_ms", "retryable_statuses", "max_retry_after_ms");
     public static final LlmRetryPolicy DEFAULT = new LlmRetryPolicy(LlmRegistry.MAX_FALLBACKS, 0, 0, Set.of(429), 0);
@@ -41,7 +43,7 @@ public record LlmRetryPolicy(
             throw new IllegalArgumentException("LLM retry policy limits are out of range");
         retryableStatuses = Set.copyOf(retryableStatuses);
         if (!PROVIDER_REJECTIONS.containsAll(retryableStatuses))
-            throw new IllegalArgumentException("Retry statuses must be selected from 429, 503 and 529");
+            throw new IllegalArgumentException("Retry statuses must be selected from 409, 425, 429, 500, 503 and 529");
     }
 
     public static LlmRetryPolicy parse(JsonNode node, LlmRetryPolicy current) {
@@ -84,7 +86,7 @@ public record LlmRetryPolicy(
     private static Set<Integer> statuses(JsonNode node, Set<Integer> fallback) {
         if (node == null) return fallback;
         if (!node.isArray() || node.size() > PROVIDER_REJECTIONS.size())
-            throw new IllegalArgumentException("Expected an array of up to three retry statuses");
+            throw new IllegalArgumentException("Expected an array of up to six retry statuses");
         var result = new HashSet<Integer>();
         for (var value : node) {
             if (!value.isIntegralNumber() || !value.canConvertToInt() || !result.add(value.intValue()))

@@ -3,6 +3,7 @@ import { Alert, Button, Form, Input, InputNumber, Modal, Select, Space, Switch, 
 import { ApiHttpError } from '../api-error';
 import type { MessageKey } from '../i18n';
 import { supportsModelCapability, type LlmApi, type Model, type Provider } from '../llm-data';
+import { hashSourcesForSave, validHashSources, validTargetRetries, type HashSource } from '../llm-routing-options';
 import { upstreamModelHelp } from '../llm-provider-help';
 
 const strategies = ['failover', 'round_robin', 'consistent_hash', 'least_cost', 'least_latency', 'least_busy'] as const;
@@ -24,6 +25,7 @@ type Target = {
   provider_model: string;
   weight?: number;
   priority?: number;
+  retries?: number | null;
   tags?: string[];
   timeout_ms?: number;
   stream_timeout_ms?: number;
@@ -51,6 +53,8 @@ type RoutingFields = {
   strategy: Strategy;
   primary_weight?: number;
   primary_priority?: number;
+  hash_on?: HashSource[];
+  primary_retries?: number | null;
   primary_tags?: string[];
   primary_timeout_ms?: number;
   primary_stream_timeout_ms?: number;
@@ -70,7 +74,7 @@ function validHealth(policy: HealthPolicy | undefined, targets: TargetHealth[] |
     && Array.isArray(targets) && targets.length <= 3
     && targets.every(target => typeof target?.provider_id === 'string' && Object.hasOwn(healthLabels, target.status));
 }
-const RETRY_STATUSES = [429, 503, 529];
+const RETRY_STATUSES = [409, 425, 429, 500, 503, 529];
 const DEFAULT_RETRY: RetryPolicy = {
   max_fallbacks: 2, same_target_retries: 0, delay_ms: 0, retryable_statuses: [429], max_retry_after_ms: 0,
 };
@@ -111,6 +115,11 @@ type Props = {
 export function LlmFallbacks({ api, t, path, model, providers, manage, close, refresh }: Props) {
   const [form] = Form.useForm<RoutingFields>();
   const strategy = Form.useWatch('strategy', form);
+  const sources = Form.useWatch('hash_on', form);
+  const sourceTypes = [
+    { value: 'header', label: t('llmHashHeader') }, { value: 'cookie', label: t('llmHashCookie') },
+    { value: 'api_key', label: t('llmHashKey') }, { value: 'client_ip', label: t('llmHashIp') },
+  ];
   const healthEnabled = Form.useWatch('health_enabled', form);
   const targets = Form.useWatch('targets', form);
   const [targetHealth, setTargetHealth] = useState<TargetHealth[]>([]);
@@ -148,13 +157,14 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
           !validTimeout(policy.primary_timeout_ms) || !validTimeout(policy.primary_stream_timeout_ms) ||
           (policy.primary_responses_surface !== undefined && !validResponsesSurface(policy.primary_responses_surface)) ||
           (policy.primary_mid_conversation_system !== undefined && !validInstructionPolicy(policy.primary_mid_conversation_system)) ||
+          !validHashSources(policy.hash_on) || !validTargetRetries(policy.primary_retries) ||
           !validRetry(policy.retry_policy) ||
           !validHealth(policy.health_policy, policy.target_health) ||
           !policy.targets.every((v) => typeof v?.provider_id === 'string' && typeof v.provider_model === 'string'
             && (v.weight === undefined || validWeight(v.weight))
             && (v.priority === undefined || validPriority(v.priority))
             && (v.tags === undefined || validTags(v.tags))
-            && validTimeout(v.timeout_ms) && validTimeout(v.stream_timeout_ms)
+            && validTargetRetries(v.retries) && validTimeout(v.timeout_ms) && validTimeout(v.stream_timeout_ms)
             && (v.responses_surface === undefined || validResponsesSurface(v.responses_surface))
             && (v.mid_conversation_system === undefined || validInstructionPolicy(v.mid_conversation_system)))
         )
@@ -166,6 +176,8 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
           strategy: policy.strategy ?? 'failover',
           primary_weight: policy.primary_weight ?? 1,
           primary_priority: policy.primary_priority ?? 0,
+          hash_on: policy.hash_on ?? [],
+          primary_retries: policy.primary_retries,
           primary_tags: policy.primary_tags ?? [],
           primary_timeout_ms: policy.primary_timeout_ms ?? 0,
           primary_stream_timeout_ms: policy.primary_stream_timeout_ms ?? 0,
@@ -195,14 +207,16 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
     try {
       const { health_enabled, health_policy, ...routing } = values;
       if (showTimeouts) {
+        routing.primary_retries ??= null;
         routing.primary_timeout_ms ??= 0;
         routing.primary_stream_timeout_ms ??= 0;
         routing.targets = routing.targets?.map(target => ({
-          ...target, timeout_ms: target.timeout_ms ?? 0, stream_timeout_ms: target.stream_timeout_ms ?? 0,
+          ...target, retries: target.retries ?? null, timeout_ms: target.timeout_ms ?? 0, stream_timeout_ms: target.stream_timeout_ms ?? 0,
         })) ?? [];
       }
       await api(path, { method: 'PUT', signal: c.signal, body: JSON.stringify({
-        ...routing, version, targets: routing.targets ?? [], health_policy: health_enabled ? health_policy : null,
+        ...routing, version, hash_on: routing.strategy === 'consistent_hash' ? hashSourcesForSave(routing.hash_on) : null,
+        targets: routing.targets ?? [], health_policy: health_enabled ? health_policy : null,
       }) });
       if (!c.signal.aborted) {
         close();
@@ -243,7 +257,29 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
             { value: 'least_busy', label: t('llmRouteLeastBusy') },
           ]} />
         </Form.Item>
-        {strategy === 'consistent_hash' && <Typography.Paragraph>{t('llmAffinityHeader')}</Typography.Paragraph>}
+        {strategy === 'consistent_hash' && <>
+          <Typography.Paragraph>{t('llmAffinityHeader')}</Typography.Paragraph>
+          <Form.List name="hash_on">
+            {(fields, { add, remove, move }) => <>
+              {fields.map(({ key, name }) => <Space key={key} align="start" wrap>
+                <Form.Item name={[name, 'type']} label={t('llmHashSource')} rules={[{ required: true }]}>
+                  <Select options={sourceTypes} style={{ minWidth: 150 }} />
+                </Form.Item>
+                {['header', 'cookie'].includes(sources?.[name]?.type ?? '') &&
+                  <Form.Item name={[name, 'name']} label={t('llmHashName')} rules={[{ required: true, whitespace: true }]}>
+                    <Input maxLength={64} />
+                  </Form.Item>}
+                {manage && <Space>
+                  {name > 0 && <Button onClick={() => move(name, name - 1)}>{t('llmEarlier')}</Button>}
+                  <Button onClick={() => remove(name)}>{t('llmDelete')}</Button>
+                </Space>}
+              </Space>)}
+              {manage && fields.length < 8 && <Form.Item>
+                <Button onClick={() => add({ type: 'header' })}>{t('llmHashAdd')}</Button>
+              </Form.Item>}
+            </>}
+          </Form.List>
+        </>}
         {strategy === 'least_cost' && <Typography.Paragraph>{t('llmLeastCostHelp')}</Typography.Paragraph>}
         {strategy === 'least_latency' && <Typography.Paragraph>{t('llmLeastLatencyHelp')}</Typography.Paragraph>}
         {strategy === 'least_busy' && <Typography.Paragraph>{t('llmLeastBusyHelp')}</Typography.Paragraph>}
@@ -284,6 +320,9 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
         <Form.Item name={['retry_policy', 'same_target_retries']} label={t('llmSameTargetRetries')} rules={[{ required: true }]}>
           <InputNumber min={0} max={2} precision={0} />
         </Form.Item>
+        {showTimeouts && <Form.Item name="primary_retries" label={t('llmPrimaryRetries')} extra={t('llmRetryInherit')}>
+          <InputNumber min={0} max={5} precision={0} />
+        </Form.Item>}
         <Form.Item name={['retry_policy', 'delay_ms']} label={t('llmRetryDelay')} rules={[{ required: true }]}>
           <InputNumber min={0} max={5000} precision={0} />
         </Form.Item>
@@ -354,6 +393,9 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
                       <Select options={instructionOptions} />
                     </Form.Item>}
                     {showTimeouts && <>
+                      <Form.Item label={t('llmTargetRetries')} name={[name, 'retries']} extra={t('llmRetryInherit')}>
+                        <InputNumber min={0} max={5} precision={0} />
+                      </Form.Item>
                       <Form.Item label={t('llmTargetAttemptTimeout')} name={[name, 'timeout_ms']}>
                         <InputNumber min={0} max={maxTargetTimeoutMs} precision={0} />
                       </Form.Item>
