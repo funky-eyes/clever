@@ -72,6 +72,23 @@ class LlmHeadroomTurnTest {
     }
 
     @Test
+    void countsAllToolUsesBeforeDeferringApplicationCalls() {
+        var choice = request.putObject("tool_choice").put("type", "auto").put("disable_parallel_tool_use", true);
+        rejectsRound();
+        choice.put("disable_parallel_tool_use", false);
+        assertThat(turn.next(request, response, receipt, 0)
+                        .at("/messages/1/content")
+                        .size())
+                .isEqualTo(2);
+        choice.put("disable_parallel_tool_use", true);
+        response.withArray("content").remove(1);
+        assertThat(turn.next(request, response, receipt, 0)
+                        .at("/messages/1/content/0/text")
+                        .textValue())
+                .isEqualTo("provider");
+    }
+
+    @Test
     void validatesTheReceiptAgainstTheOriginalRetrieval() {
         var assistant = (ObjectNode) receipt.at("/request/messages/1/content/0");
         assistant.put("id", "a");
@@ -106,6 +123,7 @@ class LlmHeadroomTurnTest {
         var history = receipt.withObject("/request").putArray("messages").addAll(request.withArray("messages"));
         var offered = history.addObject()
                 .put("role", "assistant")
+                .put("reasoning_content", "sidecar")
                 .putArray("tool_calls")
                 .add(retrieve);
         history.addObject().put("role", "tool").put("tool_call_id", "r").put("content", "result");
@@ -113,6 +131,11 @@ class LlmHeadroomTurnTest {
         assertThat(next.at("/messages/1/tool_calls"))
                 .isEqualTo(JSON.createArrayNode().add(retrieve));
         assertThat(next.at("/messages/2/tool_call_id").textValue()).isEqualTo("r");
+        assertThat(next.at("/messages/1").has("reasoning_content")).isFalse();
+        message.put("reasoning_content", "provider").put("refusal", "internal");
+        var assistant = chat.next(request, response, receipt, 0).at("/messages/1");
+        assertThat(assistant.path("reasoning_content").stringValue(null)).isEqualTo("provider");
+        assertThat(assistant.has("refusal")).isFalse();
         offered.add(application);
         assertThatThrownBy(() -> chat.next(request, response, receipt, 0)).isInstanceOf(OpenAiApi.Failure.class);
     }

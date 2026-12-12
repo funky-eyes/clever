@@ -57,6 +57,7 @@ class LlmHeadroomContinuationHttpTest {
     private static final String HASH = "d124ed96c0a9";
     private static final String TURN = "9f5db45e547b4f93a159320d6d30fd6c";
     private static final String EXCERPT = "only the retrieved context";
+    private static final String PROVIDER_REASONING = "provider reasoning token";
     private static final String APPLICATION_TOOL = "existing_tool";
     private static final String HISTORY = "A long original input to be compressed. ".repeat(25);
     private static final String SIDECAR = "headroom-fixture-credential";
@@ -159,13 +160,26 @@ class LlmHeadroomContinuationHttpTest {
             assertThat(answer.statusCode()).as(answer.body()).isEqualTo(200);
             assertThat(answer.body())
                     .contains(APPLICATION_TOOL, "final-app")
-                    .doesNotContain(RETRIEVE, HASH, "deferred-app", EXCERPT);
+                    .doesNotContain(RETRIEVE, HASH, "deferred-app", EXCERPT, PROVIDER_REASONING, "sidecar reasoning");
             assertThat(mock.sent).hasSize(2);
             assertThat(mock.relays).hasSize(2);
-            assertThat(mock.sent.getLast().path("messages").toString())
+            var replay = mock.sent.getLast();
+            assertThat(replay.path("messages").toString())
                     .contains(RETRIEVE, EXCERPT, "r0")
                     .doesNotContain("deferred-app", APPLICATION_TOOL);
-            assertThat(mock.sent.getLast().path("tools").toString()).contains(APPLICATION_TOOL);
+            assertThat(replay.path("tools").toString()).contains(APPLICATION_TOOL);
+            if (surface == Surface.CHAT) {
+                assertThat(replay.at("/messages/3/reasoning_content").stringValue(null))
+                        .isEqualTo(PROVIDER_REASONING);
+                assertThat(replay.at("/messages/3/tool_calls/0/id").textValue()).isEqualTo("r0");
+                assertThat(replay.at("/messages/4/tool_call_id").textValue()).isEqualTo("r0");
+                assertThat(replay.toString()).doesNotContain("sidecar reasoning", "private vendor field");
+            } else {
+                assertThat(replay.at("/messages/3/content/0/text").textValue()).isEqualTo("provider text");
+                assertThat(replay.at("/messages/3/content/1/id").textValue()).isEqualTo("r0");
+                assertThat(replay.at("/messages/4/content/0/tool_use_id").textValue())
+                        .isEqualTo("r0");
+            }
             var requestId = answer.headers().firstValue("x-clever-request-id").orElseThrow();
             assertThat(gateway.usage.diagnostics(gateway.team, requestId))
                     .extracting(LlmUsageStore.Attempt::ordinal)
@@ -173,6 +187,71 @@ class LlmHeadroomContinuationHttpTest {
             var total = gateway.usage.aggregate(gateway.team, null, gateway.model.id());
             assertThat(total.requests()).isOne();
             assertThat(total.output()).isEqualByComparingTo("10");
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = Surface.class,
+            names = {"CHAT", "MESSAGES"})
+    @Timeout(20)
+    void rejectsMixedCallsWhenParallelToolsAreDisabled(Surface surface) throws Exception {
+        try (var mock = new Mock(surface, Outcome.MIXED_TOOLS);
+                var gateway = new Gateway(mock, true, false)) {
+            var request = (ObjectNode) JSON.readTree(surface.request());
+            if (surface == Surface.CHAT) request.put("parallel_tool_calls", false);
+            else request.putObject("tool_choice").put("type", "auto").put("disable_parallel_tool_use", true);
+            var answer = gateway.server.post(surface.path, gateway.bearer, request.toString());
+            assertThat(answer.statusCode()).as(answer.body()).isEqualTo(502);
+            assertThat(answer.body()).doesNotContain(RETRIEVE, HASH, "deferred-app", EXCERPT);
+            assertThat(mock.sent).hasSize(1);
+            assertThat(gateway.usage
+                            .aggregate(gateway.team, null, gateway.model.id())
+                            .attempts())
+                    .isOne();
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    void permitsTextAlongsideOneRetrievalWhenParallelMessagesToolsAreDisabled() throws Exception {
+        try (var mock = new Mock(Surface.MESSAGES, Outcome.REDRIVE);
+                var gateway = new Gateway(mock, true, false)) {
+            var request = (ObjectNode) JSON.readTree(Surface.MESSAGES.request());
+            request.putObject("tool_choice").put("type", "auto").put("disable_parallel_tool_use", true);
+            var answer = gateway.server.post(Surface.MESSAGES.path, gateway.bearer, request.toString());
+            assertThat(answer.statusCode()).as(answer.body()).isEqualTo(200);
+            assertThat(mock.sent).hasSize(2);
+            assertThat(mock.sent.getLast().path("tool_choice")).isEqualTo(request.path("tool_choice"));
+            assertThat(mock.sent.getLast().at("/messages/3/content/0/text").textValue())
+                    .isEqualTo("provider text");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"output", "input"})
+    @Timeout(20)
+    void enforcesGuardrailsBeforeRelayAndBeforeRedrive(String direction) throws Exception {
+        boolean output = direction.equals("output");
+        var guardrails = JSON.createObjectNode().put("mode", "enforce");
+        guardrails
+                .putArray("rules")
+                .addObject()
+                .put("direction", direction)
+                .put("action", "block")
+                .put("literal", output ? PROVIDER_REASONING : EXCERPT);
+        try (var mock = new Mock(Surface.CHAT, Outcome.MIXED_TOOLS);
+                var gateway = new Gateway(mock, true, false, false, guardrails)) {
+            var answer = gateway.server.post(Surface.CHAT.path, gateway.bearer, Surface.CHAT.request());
+            assertThat(answer.statusCode()).as(answer.body()).isEqualTo(422);
+            assertThat(answer.body())
+                    .contains("guardrail_blocked")
+                    .doesNotContain(PROVIDER_REASONING, EXCERPT, RETRIEVE);
+            assertThat(mock.relays).hasSize(output ? 0 : 1);
+            assertThat(mock.sent).hasSize(1);
+            var total = gateway.usage.aggregate(gateway.team, null, gateway.model.id());
+            assertThat(total.attempts()).isOne();
+            assertThat(total.output()).isEqualByComparingTo("3");
         }
     }
 
@@ -501,6 +580,11 @@ class LlmHeadroomContinuationHttpTest {
         }
 
         Gateway(Mock mock, boolean retrieval, boolean quota, boolean accountPool) throws Exception {
+            this(mock, retrieval, quota, accountPool, null);
+        }
+
+        Gateway(Mock mock, boolean retrieval, boolean quota, boolean accountPool, ObjectNode guardrails)
+                throws Exception {
             var config = new HikariConfig();
             config.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
             config.setUsername("sa");
@@ -554,7 +638,7 @@ class LlmHeadroomContinuationHttpTest {
                     .token();
             var configBody = JSON.createObjectNode()
                     .put("version", 0)
-                    .putNull("guardrails")
+                    .set("guardrails", guardrails)
                     .put("cache_ttl_seconds", 0);
             configBody
                     .putObject("headroom")
@@ -724,6 +808,7 @@ class LlmHeadroomContinuationHttpTest {
                                 .put("tool_call_id", "r" + round)
                                 .put("content", EXCERPT);
                     }
+                    if (surface == Surface.CHAT) assistant.put("reasoning_content", "sidecar reasoning");
                     if (outcome == Outcome.FORGED_RELAY)
                         assistant
                                 .withArray(surface == Surface.MESSAGES ? "content" : "tool_calls")
@@ -832,6 +917,8 @@ class LlmHeadroomContinuationHttpTest {
                                 .put("index", 0)
                                 .put("finish_reason", withToolCall ? "tool_calls" : "stop");
                         var message = choice.putObject("message").put("role", "assistant");
+                        if (withRetrieval && mixed)
+                            message.put("reasoning_content", PROVIDER_REASONING).put("vendor", "private vendor field");
                         if (withToolCall)
                             message.putNull("content").putArray("tool_calls").add(call(surface, round, withRetrieval));
                         else message.put("content", "final answer");
@@ -842,6 +929,8 @@ class LlmHeadroomContinuationHttpTest {
                                 .putNull("stop_sequence")
                                 .put("stop_reason", withToolCall ? "tool_use" : "end_turn");
                         var content = response.putArray("content");
+                        if (withRetrieval)
+                            content.addObject().put("type", "text").put("text", "provider text");
                         if (withToolCall) content.add(call(surface, round, withRetrieval));
                         else content.addObject().put("type", "text").put("text", "final answer");
                     }

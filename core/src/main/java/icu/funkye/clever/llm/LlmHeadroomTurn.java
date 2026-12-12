@@ -167,10 +167,12 @@ record LlmHeadroomTurn(String id, Wire wire, Set<String> hashes) {
                 }
             } else {
                 var received = response.path("choices").path(0).path("message");
-                rows.addObject()
+                var message = rows.addObject()
                         .put("role", "assistant")
                         .set("content", received.get("content"))
                         .set("tool_calls", replay);
+                var reasoning = received.path("reasoning_content");
+                if (reasoning.isTextual()) message.set("reasoning_content", reasoning);
             }
             for (int index = start + 1; index < offered.size(); index++) {
                 var block = offered.path(index);
@@ -208,6 +210,10 @@ record LlmHeadroomTurn(String id, Wire wire, Set<String> hashes) {
     private JsonNode providerReplay(ObjectNode current, ObjectNode response) {
         var blocks = responseCalls(response);
         if (wire == Wire.RESPONSES) return blocks;
+        int maxCalls = wire == Wire.MESSAGES
+                        && current.at("/tool_choice/disable_parallel_tool_use").asBoolean(false)
+                ? 1
+                : MAX_CALLS;
         var declared = new HashSet<String>();
         for (var tool : current.path("tools")) declared.add(callName(tool, wire));
         var ids = new HashSet<String>();
@@ -218,7 +224,7 @@ record LlmHeadroomTurn(String id, Wire wire, Set<String> hashes) {
                 continue;
             }
             var id = block.path("id");
-            if (!OpenAiTools.id(id) || !ids.add(id.textValue()) || ids.size() > MAX_CALLS) throw LlmHeadroom.error();
+            if (!OpenAiTools.id(id) || !ids.add(id.textValue()) || ids.size() > maxCalls) throw LlmHeadroom.error();
             String name = callName(block, wire);
             if (RETRIEVE.equals(name)) replay.add(block);
             else if (!declared.contains(name)) throw LlmHeadroom.error();

@@ -67,7 +67,7 @@ mvn -B -ntp -pl core -am \
   -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-Live Headroom interoperability, replica affinity and live model/provider compatibility remain open under [#363](https://github.com/funky-eyes/clever/issues/363).
+Live Headroom interoperability, replica affinity and live model and provider compatibility remain unverified and require a separately authorized environment. See [#363](https://github.com/funky-eyes/clever/issues/363) for the scope of the loopback tests.
 
 ## Offline provider conformance
 
