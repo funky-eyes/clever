@@ -245,6 +245,8 @@ class OpenAiResponsesCloudBridgeContractTest {
                     0,
                     LlmRegistry.Capability.CHAT);
             registry.createModel(bedrockChat);
+            var bedrockPdf = saveModel(
+                    registry, team, "bedrock-pdf", bedrock.providerId(), "us.anthropic.claude-haiku-4-5-20251001-v1:0");
             var claudeProvider = new LlmRegistry.Provider(
                     UUID.randomUUID().toString(),
                     team,
@@ -287,6 +289,7 @@ class OpenAiResponsesCloudBridgeContractTest {
                             vertex.id(),
                             vertexText.id(),
                             bedrockChat.id(),
+                            bedrockPdf.id(),
                             mixed.id(),
                             nativePdf.id(),
                             chatPdf.id(),
@@ -882,6 +885,32 @@ class OpenAiResponsesCloudBridgeContractTest {
                 .put("filename", "notes.pdf")
                 .put("file_data", inlinePdf);
         var pdfDetail = pdf.deepCopy().put("detail", "high");
+        for (boolean stream : List.of(false, true)) {
+            var response = gateway.post(route, bearer, mediaRequest("bedrock-pdf", stream, pdf));
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+            if (stream)
+                assertThat(response.body())
+                        .contains("event: response.completed", ANSWER)
+                        .doesNotContain("event: error");
+            else assertReply(JSON.readTree(response.body()), "bedrock-pdf");
+            var call = fixture.calls.remove();
+            assertThat(call.path()).endsWith(stream ? "/converse-stream" : "/converse");
+            assertThat(call.authorization()).startsWith("AWS4-HMAC-SHA256 ");
+            var blocks = call.body().at("/messages/2/content");
+            assertThat(blocks.size()).isEqualTo(2);
+            assertThat(blocks.at("/0/text").textValue()).isEqualTo("Describe this.");
+            assertThat(blocks.at("/1/document/source/bytes").textValue())
+                    .isEqualTo(inlinePdf.substring(inlinePdf.indexOf(',') + 1));
+            assertThat(call.body().toString()).doesNotContain("notes.pdf", "citations", "file_id");
+        }
+        var tooMany = (ObjectNode) JSON.readTree(mediaRequest("bedrock-pdf", false, pdf, pdf, pdf, pdf, pdf));
+        tooMany.withArray("input")
+                .addObject()
+                .put("role", "user")
+                .putArray("content")
+                .add(pdf);
+        assertThat(gateway.post(route, bearer, tooMany.toString()).statusCode()).isEqualTo(400);
+        assertThat(fixture.calls).isEmpty();
         var nativeResponse = gateway.post(route, bearer, mediaRequest("native-pdf", false, pdfDetail));
         assertThat(nativeResponse.statusCode()).as(nativeResponse.body()).isEqualTo(200);
         var nativeCall = fixture.calls.remove();
