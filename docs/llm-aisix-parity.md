@@ -42,16 +42,18 @@ A completed row requires compatible HTTP behavior and management configuration f
 
 ## Headroom compression and CCR
 
-The comparison uses [AISIX OSS `11bf123`](https://github.com/api7/aisix/tree/11bf123f094da132ba17c600839583dfdffa925d) and [Clever `d852f38`](https://github.com/funky-eyes/clever/commit/d852f38f2e2f54649c97acf349c98a48ab5c9412). The [AISIX gateway implementation](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-gateway/src/headroom.rs) and [its wire fixtures](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/tests/e2e/src/cases/headroom-e2e.test.ts) establish the OSS reference. The Clever fixtures start the gateway with H2 and use real HTTP connections to synthetic Headroom and model endpoints.
+The comparison uses [AISIX OSS `11bf123`](https://github.com/api7/aisix/tree/11bf123f094da132ba17c600839583dfdffa925d) and starts from [Clever `26a6f90`](https://github.com/funky-eyes/clever/commit/26a6f90192e71b7e95e4ddb63f8d13accd2158af). The mixed-tool behavior below extends that Clever revision. The [AISIX gateway implementation](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-gateway/src/headroom.rs) and [its wire fixtures](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/tests/e2e/src/cases/headroom-e2e.test.ts) establish the OSS reference. The Clever fixtures start the gateway with H2 and use real HTTP connections to synthetic Headroom and model endpoints.
 
 | Clever request and provider path | Compression and CCR | Evidence |
 | --- | --- | --- |
 | Chat on an OpenAI-compatible or Azure Chat wire | Eligible history compresses for JSON and SSE. Buffered turns can request CCR. | OpenAI-compatible JSON and SSE exercised over loopback. Azure with Headroom remains unverified. |
-| Native Anthropic Messages | Eligible history compresses with a Messages discriminator. Buffered turns without Anthropic beta options can request CCR. | Native JSON continuation and marker-free compression exercised over loopback. Messages SSE with Headroom remains unverified. |
-| Native stateless OpenAI-compatible Responses | Eligible text history compresses. Buffered CCR uses a Chat transcript with Headroom while the provider receives Responses items. | JSON continuation, native replay and marker-free compression exercised over loopback. Responses SSE with Headroom remains unverified. |
+| Native Anthropic Messages | Eligible history compresses with a Messages discriminator. Buffered turns without Anthropic beta options can request CCR. | Native JSON continuation and marker-free SSE compression exercised over loopback. |
+| Native stateless OpenAI-compatible Responses | Eligible text history compresses. Buffered CCR uses a Chat transcript with Headroom while the provider receives Responses items. | JSON continuation, native replay and marker-free SSE compression exercised over loopback. |
 | Translated Chat, Messages and stateless Responses | Eligible paths support marker-free compression. Clever's CCR gate requires the selected wire above. AISIX also exercises bridged Responses continuation. | Source comparison. The provider-specific translated combinations require separate runs. |
-| Streaming, forced tool selection and Responses with parallel application tools | Eligible requests compress without adding the internal retrieval tool. | Chat SSE and forced tool selection on all three buffered wires exercised over loopback. The Responses parallel-tool gate was checked in source. |
+| Streaming, forced tool selection and Responses with parallel application tools | Eligible requests compress without adding the internal retrieval tool. | Loopback tests exercise SSE and forced tool selection on all three wires, plus Responses application tools with parallel calls enabled explicitly or by default. |
 | No eligible history, stored Responses, media-bearing Responses and Messages or Responses with active protocol guardrails | Clever skips Headroom for these requests. The OSS Responses transcript supports marker-free compression on some stateful history. | No eligible Chat history exercised over loopback. The other exclusions were checked in source. |
+
+In a buffered Chat or native Messages turn, the model can request retrieval and an application tool together. As in the [AISIX mixed-tool case](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/tests/e2e/src/cases/headroom-e2e.test.ts#L489-L500), Headroom receives the full first reply. Clever replays only the model's retrieval calls with their matching results and retains the application tool definitions for the next round. The model can then plan the application call with the retrieved context. The client sees only the final round. A relay that injects an application call, changes retrieval arguments or supplies a result for another ID fails before another provider request. The 16-call limit counts both kinds of calls. Native Responses continues to reject mixed retrieval and application calls during CCR.
 
 Both gateways use `POST /v1/compress` and send active CCR replies to `POST /v1/compress/response`. The relay uses the same selected gateway-to-Headroom connection settings and requires session affinity. Clever's loopback tests cover a base URL path prefix, separate sidecar and provider credentials, guardrail denial before provider dispatch, malformed or unavailable compression, fail-open compression, and an initial provider 429 with zero relay calls or extra provider attempts. A relay failure still fails the request with HTTP 502 when initial compression is configured to fail open.
 
@@ -61,11 +63,11 @@ Run the focused verification with GraalVM JDK 25.
 
 ```sh
 mvn -B -ntp -pl core -am \
-  -Dtest=LlmHeadroomHttpTest,LlmHeadroomContinuationHttpTest,MiniMaxResponsesContractTest \
+  -Dtest=LlmHeadroomTurnTest,LlmHeadroomHttpTest,LlmHeadroomContinuationHttpTest,MiniMaxResponsesContractTest,LlmProtocolGuardrailsTest \
   -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-Live Headroom interoperability, replica affinity and live model/provider compatibility remain open under [#363](https://github.com/funky-eyes/clever/issues/363).
+Live Headroom interoperability, replica affinity and live model and provider compatibility remain unverified and require a separately authorized environment. See [#363](https://github.com/funky-eyes/clever/issues/363) for the scope of the loopback tests.
 
 ## Offline provider conformance
 
