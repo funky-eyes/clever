@@ -1,0 +1,41 @@
+name: Quickstart and client feedback
+description: Tell us which client worked or where you got stuck.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This is a public issue. Use fictional data. Omit credentials, private URLs, production configuration, raw logs and security reports.
+  - type: input
+    id: version
+    attributes:
+      label: Clever release or commit
+      placeholder: "0.3.42 JVM or a short commit SHA"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS, installation method and client versions
+      placeholder: "Linux amd64, Docker Engine 28, MCP Inspector 2.19.0, MCP 2026-07-28"
+    validations:
+      required: true
+  - type: dropdown
+    id: step
+    attributes:
+      label: How far did you get?
+      options:
+        - Installation or startup failed
+        - Login failed
+        - Tool discovery failed
+        - Tool invocation failed
+        - The example worked
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What happened?
+      description: Give the smallest reproducible steps, expected result and actual result, or describe your successful setup.
+    validations:
+      required: true
