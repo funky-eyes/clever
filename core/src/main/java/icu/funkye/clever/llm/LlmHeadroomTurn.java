@@ -5,6 +5,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -123,7 +124,8 @@ record LlmHeadroomTurn(String id, Wire wire, Set<String> hashes) {
                 || !nextRound.canConvertToInt()
                 || nextRound.intValue() != round + 1) throw LlmHeadroom.error();
 
-        var expected = calls(responseCalls(response), wire);
+        var replay = providerReplay(current, response);
+        var expected = calls(replay, wire);
         var relayWire = wire == Wire.RESPONSES ? Wire.CHAT : wire;
         var history = current.path(wire.history);
         var offered = answer.path("request").path(relayWire.history);
@@ -140,12 +142,12 @@ record LlmHeadroomTurn(String id, Wire wire, Set<String> hashes) {
 
         var updated = current.deepCopy();
         var rows = (ArrayNode) updated.get(wire.history);
-        var remaining = new java.util.HashSet<>(expected.keySet());
+        var remaining = new HashSet<>(expected.keySet());
         if (wire == Wire.MESSAGES) {
             if (offered.size() != start + 2
                     || !"user".equals(offered.path(start + 1).path("role").stringValue(null)))
                 throw LlmHeadroom.error();
-            rows.addObject().put("role", "assistant").set("content", response.get("content"));
+            rows.addObject().put("role", "assistant").set("content", replay);
             var results = rows.addObject().put("role", "user").putArray("content");
             for (var block : offered.path(start + 1).path("content")) {
                 String callId = block.path("tool_use_id").stringValue(null);
@@ -168,7 +170,7 @@ record LlmHeadroomTurn(String id, Wire wire, Set<String> hashes) {
                 rows.addObject()
                         .put("role", "assistant")
                         .set("content", received.get("content"))
-                        .set("tool_calls", received.get("tool_calls"));
+                        .set("tool_calls", replay);
             }
             for (int index = start + 1; index < offered.size(); index++) {
                 var block = offered.path(index);
@@ -199,6 +201,29 @@ record LlmHeadroomTurn(String id, Wire wire, Set<String> hashes) {
                 if (RETRIEVE.equals(tools.path(index).path("name").stringValue(null))) tools.remove(index);
             }
         }
+    }
+
+    // Only the validated provider reply may mix application calls with retrievals.
+    // Let the model plan those calls again with the retrieved context. Never filter a relay receipt.
+    private JsonNode providerReplay(ObjectNode current, ObjectNode response) {
+        var blocks = responseCalls(response);
+        if (wire == Wire.RESPONSES) return blocks;
+        var declared = new HashSet<String>();
+        for (var tool : current.path("tools")) declared.add(callName(tool, wire));
+        var ids = new HashSet<String>();
+        var replay = JSON.createArrayNode();
+        for (var block : blocks) {
+            if (wire == Wire.MESSAGES && OpenAiChatJson.textEquals(block.path("type"), "text")) {
+                replay.add(block);
+                continue;
+            }
+            var id = block.path("id");
+            if (!OpenAiTools.id(id) || !ids.add(id.textValue()) || ids.size() > MAX_CALLS) throw LlmHeadroom.error();
+            String name = callName(block, wire);
+            if (RETRIEVE.equals(name)) replay.add(block);
+            else if (!declared.contains(name)) throw LlmHeadroom.error();
+        }
+        return replay;
     }
 
     private Map<String, JsonNode> calls(JsonNode nodes, Wire format) {
