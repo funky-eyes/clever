@@ -32,6 +32,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
@@ -55,6 +57,7 @@ class LlmHeadroomContinuationHttpTest {
     private static final String HASH = "d124ed96c0a9";
     private static final String TURN = "9f5db45e547b4f93a159320d6d30fd6c";
     private static final String EXCERPT = "only the retrieved context";
+    private static final String PROVIDER_REASONING = "provider reasoning token";
     private static final String APPLICATION_TOOL = "existing_tool";
     private static final String HISTORY = "A long original input to be compressed. ".repeat(25);
     private static final String SIDECAR = "headroom-fixture-credential";
@@ -144,6 +147,136 @@ class LlmHeadroomContinuationHttpTest {
     }
 
     @ParameterizedTest
+    @EnumSource(
+            value = Surface.class,
+            names = {"CHAT", "MESSAGES"})
+    @Timeout(20)
+    void replansApplicationCallsOnlyAfterRetrieval(Surface surface) throws Exception {
+        try (var mock = new Mock(surface, Outcome.MIXED_TOOLS);
+                var gateway = new Gateway(mock, true, false)) {
+            var answer = gateway.server.post(surface.path, gateway.bearer, surface.request());
+            assertThat(mock.relays.getFirst().path("response").toString())
+                    .contains(RETRIEVE, "deferred-app", APPLICATION_TOOL);
+            assertThat(answer.statusCode()).as(answer.body()).isEqualTo(200);
+            assertThat(answer.body())
+                    .contains(APPLICATION_TOOL, "final-app")
+                    .doesNotContain(RETRIEVE, HASH, "deferred-app", EXCERPT, PROVIDER_REASONING, "sidecar reasoning");
+            assertThat(mock.sent).hasSize(2);
+            assertThat(mock.relays).hasSize(2);
+            var replay = mock.sent.getLast();
+            assertThat(replay.path("messages").toString())
+                    .contains(RETRIEVE, EXCERPT, "r0")
+                    .doesNotContain("deferred-app", APPLICATION_TOOL);
+            assertThat(replay.path("tools").toString()).contains(APPLICATION_TOOL);
+            if (surface == Surface.CHAT) {
+                assertThat(replay.at("/messages/3/reasoning_content").stringValue(null))
+                        .isEqualTo(PROVIDER_REASONING);
+                assertThat(replay.at("/messages/3/tool_calls/0/id").textValue()).isEqualTo("r0");
+                assertThat(replay.at("/messages/4/tool_call_id").textValue()).isEqualTo("r0");
+                assertThat(replay.toString()).doesNotContain("sidecar reasoning", "private vendor field");
+            } else {
+                assertThat(replay.at("/messages/3/content/0/text").textValue()).isEqualTo("provider text");
+                assertThat(replay.at("/messages/3/content/1/id").textValue()).isEqualTo("r0");
+                assertThat(replay.at("/messages/4/content/0/tool_use_id").textValue())
+                        .isEqualTo("r0");
+            }
+            var requestId = answer.headers().firstValue("x-clever-request-id").orElseThrow();
+            assertThat(gateway.usage.diagnostics(gateway.team, requestId))
+                    .extracting(LlmUsageStore.Attempt::ordinal)
+                    .containsExactly(1, 2);
+            var total = gateway.usage.aggregate(gateway.team, null, gateway.model.id());
+            assertThat(total.requests()).isOne();
+            assertThat(total.output()).isEqualByComparingTo("10");
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = Surface.class,
+            names = {"CHAT", "MESSAGES"})
+    @Timeout(20)
+    void rejectsMixedCallsWhenParallelToolsAreDisabled(Surface surface) throws Exception {
+        try (var mock = new Mock(surface, Outcome.MIXED_TOOLS);
+                var gateway = new Gateway(mock, true, false)) {
+            var request = (ObjectNode) JSON.readTree(surface.request());
+            if (surface == Surface.CHAT) request.put("parallel_tool_calls", false);
+            else request.putObject("tool_choice").put("type", "auto").put("disable_parallel_tool_use", true);
+            var answer = gateway.server.post(surface.path, gateway.bearer, request.toString());
+            assertThat(answer.statusCode()).as(answer.body()).isEqualTo(502);
+            assertThat(answer.body()).doesNotContain(RETRIEVE, HASH, "deferred-app", EXCERPT);
+            assertThat(mock.sent).hasSize(1);
+            assertThat(gateway.usage
+                            .aggregate(gateway.team, null, gateway.model.id())
+                            .attempts())
+                    .isOne();
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    void permitsTextAlongsideOneRetrievalWhenParallelMessagesToolsAreDisabled() throws Exception {
+        try (var mock = new Mock(Surface.MESSAGES, Outcome.REDRIVE);
+                var gateway = new Gateway(mock, true, false)) {
+            var request = (ObjectNode) JSON.readTree(Surface.MESSAGES.request());
+            request.putObject("tool_choice").put("type", "auto").put("disable_parallel_tool_use", true);
+            var answer = gateway.server.post(Surface.MESSAGES.path, gateway.bearer, request.toString());
+            assertThat(answer.statusCode()).as(answer.body()).isEqualTo(200);
+            assertThat(mock.sent).hasSize(2);
+            assertThat(mock.sent.getLast().path("tool_choice")).isEqualTo(request.path("tool_choice"));
+            assertThat(mock.sent.getLast().at("/messages/3/content/0/text").textValue())
+                    .isEqualTo("provider text");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"output", "input"})
+    @Timeout(20)
+    void enforcesGuardrailsBeforeRelayAndBeforeRedrive(String direction) throws Exception {
+        boolean output = direction.equals("output");
+        var guardrails = JSON.createObjectNode().put("mode", "enforce");
+        guardrails
+                .putArray("rules")
+                .addObject()
+                .put("direction", direction)
+                .put("action", "block")
+                .put("literal", output ? PROVIDER_REASONING : EXCERPT);
+        try (var mock = new Mock(Surface.CHAT, Outcome.MIXED_TOOLS);
+                var gateway = new Gateway(mock, true, false, false, guardrails)) {
+            var answer = gateway.server.post(Surface.CHAT.path, gateway.bearer, Surface.CHAT.request());
+            assertThat(answer.statusCode()).as(answer.body()).isEqualTo(422);
+            assertThat(answer.body())
+                    .contains("guardrail_blocked")
+                    .doesNotContain(PROVIDER_REASONING, EXCERPT, RETRIEVE);
+            assertThat(mock.relays).hasSize(output ? 0 : 1);
+            assertThat(mock.sent).hasSize(1);
+            var total = gateway.usage.aggregate(gateway.team, null, gateway.model.id());
+            assertThat(total.attempts()).isOne();
+            assertThat(total.output()).isEqualByComparingTo("3");
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = Surface.class,
+            names = {"CHAT", "MESSAGES"})
+    @Timeout(20)
+    void rejectsAnApplicationCallInjectedByTheRelay(Surface surface) throws Exception {
+        try (var mock = new Mock(surface, Outcome.FORGED_RELAY);
+                var gateway = new Gateway(mock, true, false)) {
+            var answer = gateway.server.post(surface.path, gateway.bearer, surface.request());
+            assertThat(answer.statusCode()).isEqualTo(502);
+            assertThat(answer.body())
+                    .contains(surface == Surface.MESSAGES ? "api_error" : "headroom_error")
+                    .doesNotContain(RETRIEVE, HASH, "deferred-app", "forged-app", EXCERPT);
+            assertThat(mock.sent).hasSize(1);
+            assertThat(mock.relays).hasSize(1);
+            var total = gateway.usage.aggregate(gateway.team, null, gateway.model.id());
+            assertThat(total.attempts()).isOne();
+            assertThat(total.output()).isEqualByComparingTo("3");
+        }
+    }
+
+    @ParameterizedTest
     @EnumSource(Surface.class)
     @Timeout(20)
     void usesMarkerFreeWireWhenRetrievalIsDisabled(Surface surface) throws Exception {
@@ -221,22 +354,60 @@ class LlmHeadroomContinuationHttpTest {
         }
     }
 
-    @Test
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
     @Timeout(20)
-    void streamingUsesOneMarkerFreeCallWithRetrievalEnabled() throws Exception {
-        try (var mock = new Mock(Surface.CHAT, Outcome.REDRIVE);
+    void parallelResponsesToolsNeverEnableRetrieval(boolean explicit) throws Exception {
+        try (var mock = new Mock(Surface.RESPONSES, Outcome.REDRIVE);
                 var gateway = new Gateway(mock, true, false)) {
-            var request = ((ObjectNode) JSON.readTree(Surface.CHAT.request())).put("stream", true);
-            var answer = gateway.server.post(Surface.CHAT.path, gateway.bearer, request.toString());
+            var request = (ObjectNode) JSON.readTree(Surface.RESPONSES.request());
+            if (explicit) request.put("parallel_tool_calls", true);
+            else request.remove("parallel_tool_calls");
+            var answer = gateway.server.post(Surface.RESPONSES.path, gateway.bearer, request.toString());
             assertThat(answer.statusCode()).as(answer.body()).isEqualTo(200);
-            assertThat(answer.body())
-                    .contains("streamed answer", "data: [DONE]")
-                    .doesNotContain(RETRIEVE, HASH);
             assertThat(mock.compression).singleElement().satisfies(compression -> assertThat(
                             compression.at("/gateway/can_redrive").booleanValue())
                     .isFalse());
             assertThat(mock.relays).isEmpty();
-            assertThat(mock.sent).hasSize(1);
+            assertThat(mock.sent).singleElement().satisfies(sent -> {
+                assertThat(sent.at("/input/0/content").textValue()).isEqualTo("brief");
+                assertThat(sent.path("tools").toString())
+                        .contains(APPLICATION_TOOL)
+                        .doesNotContain(RETRIEVE);
+                assertThat(sent.path("parallel_tool_calls")).isEqualTo(request.path("parallel_tool_calls"));
+            });
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Surface.class)
+    @Timeout(20)
+    void streamingUsesOneMarkerFreeCallWithRetrievalEnabled(Surface surface) throws Exception {
+        try (var mock = new Mock(surface, Outcome.REDRIVE);
+                var gateway = new Gateway(mock, true, false)) {
+            var request = ((ObjectNode) JSON.readTree(surface.request())).put("stream", true);
+            var answer = gateway.server.post(surface.path, gateway.bearer, request.toString());
+            assertThat(answer.statusCode()).as(answer.body()).isEqualTo(200);
+            String terminal =
+                    switch (surface) {
+                        case CHAT -> "data: [DONE]";
+                        case MESSAGES -> "event: message_stop";
+                        case RESPONSES -> "event: response.completed";
+                    };
+            assertThat(answer.body())
+                    .contains("streamed answer", terminal)
+                    .doesNotContain(RETRIEVE, HASH, "event: error");
+            assertThat(mock.compression).singleElement().satisfies(compression -> assertThat(
+                            compression.at("/gateway/can_redrive").booleanValue())
+                    .isFalse());
+            assertThat(mock.relays).isEmpty();
+            assertThat(mock.sent).singleElement().satisfies(sent -> {
+                assertThat(sent.at("/" + surface.history + "/0/content").textValue())
+                        .isEqualTo("brief");
+                assertThat(sent.path("tools").toString())
+                        .contains(APPLICATION_TOOL)
+                        .doesNotContain(RETRIEVE);
+            });
         }
     }
 
@@ -348,6 +519,8 @@ class LlmHeadroomContinuationHttpTest {
         ACCOUNT_THROTTLED,
         INITIAL_THROTTLE,
         APPLICATION_TOOL,
+        MIXED_TOOLS,
+        FORGED_RELAY,
         NO_MARKERS,
         COMPRESSION_SKIPPED,
         WRONG_TURN,
@@ -407,6 +580,11 @@ class LlmHeadroomContinuationHttpTest {
         }
 
         Gateway(Mock mock, boolean retrieval, boolean quota, boolean accountPool) throws Exception {
+            this(mock, retrieval, quota, accountPool, null);
+        }
+
+        Gateway(Mock mock, boolean retrieval, boolean quota, boolean accountPool, ObjectNode guardrails)
+                throws Exception {
             var config = new HikariConfig();
             config.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
             config.setUsername("sa");
@@ -460,7 +638,7 @@ class LlmHeadroomContinuationHttpTest {
                     .token();
             var configBody = JSON.createObjectNode()
                     .put("version", 0)
-                    .putNull("guardrails")
+                    .set("guardrails", guardrails)
                     .put("cache_ttl_seconds", 0);
             configBody
                     .putObject("headroom")
@@ -630,6 +808,11 @@ class LlmHeadroomContinuationHttpTest {
                                 .put("tool_call_id", "r" + round)
                                 .put("content", EXCERPT);
                     }
+                    if (surface == Surface.CHAT) assistant.put("reasoning_content", "sidecar reasoning");
+                    if (outcome == Outcome.FORGED_RELAY)
+                        assistant
+                                .withArray(surface == Surface.MESSAGES ? "content" : "tool_calls")
+                                .add(call(surface, round, false).put("id", "forged-app"));
                     if (outcome == Outcome.DUPLICATE_RESULT) messages.add(result);
                 } else {
                     answer.put("action", "done")
@@ -646,6 +829,54 @@ class LlmHeadroomContinuationHttpTest {
             }
         }
 
+        private static String stream(Surface surface) {
+            return switch (surface) {
+                case CHAT ->
+                    """
+                        data: {"id":"stream","object":"chat.completion.chunk","model":"actual-model","created":1,"choices":[{"index":0,"delta":{"role":"assistant","content":"streamed answer"},"finish_reason":null}]}
+
+                        data: {"id":"stream","object":"chat.completion.chunk","model":"actual-model","created":1,"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+                        data: [DONE]
+
+                        """;
+                case MESSAGES ->
+                    """
+                        data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"actual-model","content":[],"stop_reason":null,"usage":{"input_tokens":5,"output_tokens":0}}}
+
+                        data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+                        data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"streamed answer"}}
+
+                        data: {"type":"content_block_stop","index":0}
+
+                        data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}
+
+                        data: {"type":"message_stop"}
+
+                        """;
+                case RESPONSES ->
+                    """
+                        data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_1","object":"response","created_at":1,"model":"actual-model","status":"in_progress","output":[]}}
+
+                        data: {"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"id":"msg_1","type":"message","role":"assistant","status":"in_progress","content":[]}}
+
+                        data: {"type":"response.content_part.added","sequence_number":2,"output_index":0,"item_id":"msg_1","content_index":0,"part":{"type":"output_text","text":"","annotations":[]}}
+
+                        data: {"type":"response.output_text.delta","sequence_number":3,"output_index":0,"item_id":"msg_1","content_index":0,"delta":"streamed answer"}
+
+                        data: {"type":"response.output_text.done","sequence_number":4,"output_index":0,"item_id":"msg_1","content_index":0,"text":"streamed answer"}
+
+                        data: {"type":"response.content_part.done","sequence_number":5,"output_index":0,"item_id":"msg_1","content_index":0,"part":{"type":"output_text","text":"streamed answer","annotations":[]}}
+
+                        data: {"type":"response.output_item.done","sequence_number":6,"output_index":0,"item":{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"streamed answer","annotations":[]}]}}
+
+                        data: {"type":"response.completed","sequence_number":7,"response":{"id":"resp_1","object":"response","created_at":1,"model":"actual-model","status":"completed","output":[{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"streamed answer","annotations":[]}]}],"usage":{"input_tokens":5,"output_tokens":3,"total_tokens":8}}}
+
+                        """;
+            };
+        }
+
         private void infer(HttpExchange exchange) throws IOException {
             try (exchange) {
                 var request = read(exchange);
@@ -654,16 +885,7 @@ class LlmHeadroomContinuationHttpTest {
                         .getFirst(surface == Surface.MESSAGES ? "x-api-key" : "Authorization");
                 providerCredentials.add(auth == null ? "" : auth.replaceFirst("^Bearer ", ""));
                 if (request.path("stream").asBoolean(false)) {
-                    byte[] events =
-                            """
-                            data: {"id":"stream","object":"chat.completion.chunk","model":"actual-model","created":1,"choices":[{"index":0,"delta":{"role":"assistant","content":"streamed answer"},"finish_reason":null}]}
-
-                            data: {"id":"stream","object":"chat.completion.chunk","model":"actual-model","created":1,"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
-
-                            data: [DONE]
-
-                            """
-                                    .getBytes(StandardCharsets.UTF_8);
+                    byte[] events = stream(surface).getBytes(StandardCharsets.UTF_8);
                     exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
                     exchange.sendResponseHeaders(200, events.length);
                     exchange.getResponseBody().write(events);
@@ -684,7 +906,8 @@ class LlmHeadroomContinuationHttpTest {
                 }
                 boolean withRetrieval = request.path("tools").toString().contains(RETRIEVE)
                         && (round == 0 || outcome == Outcome.ROUND_LIMIT);
-                boolean withToolCall = withRetrieval || outcome == Outcome.APPLICATION_TOOL;
+                boolean mixed = outcome == Outcome.MIXED_TOOLS || outcome == Outcome.FORGED_RELAY;
+                boolean withToolCall = withRetrieval || outcome == Outcome.APPLICATION_TOOL || mixed;
                 var response = JSON.createObjectNode().put("id", "out-" + round).put("model", "actual-model");
                 switch (surface) {
                     case CHAT -> {
@@ -694,6 +917,8 @@ class LlmHeadroomContinuationHttpTest {
                                 .put("index", 0)
                                 .put("finish_reason", withToolCall ? "tool_calls" : "stop");
                         var message = choice.putObject("message").put("role", "assistant");
+                        if (withRetrieval && mixed)
+                            message.put("reasoning_content", PROVIDER_REASONING).put("vendor", "private vendor field");
                         if (withToolCall)
                             message.putNull("content").putArray("tool_calls").add(call(surface, round, withRetrieval));
                         else message.put("content", "final answer");
@@ -704,6 +929,8 @@ class LlmHeadroomContinuationHttpTest {
                                 .putNull("stop_sequence")
                                 .put("stop_reason", withToolCall ? "tool_use" : "end_turn");
                         var content = response.putArray("content");
+                        if (withRetrieval)
+                            content.addObject().put("type", "text").put("text", "provider text");
                         if (withToolCall) content.add(call(surface, round, withRetrieval));
                         else content.addObject().put("type", "text").put("text", "final answer");
                     }
@@ -723,6 +950,12 @@ class LlmHeadroomContinuationHttpTest {
                                     .put("text", "final answer")
                                     .putArray("annotations");
                     }
+                }
+                if (mixed) {
+                    var calls = (ArrayNode)
+                            response.at(surface == Surface.MESSAGES ? "/content" : "/choices/0/message/tool_calls");
+                    if (withRetrieval) calls.add(call(surface, round, false).put("id", "deferred-app"));
+                    else ((ObjectNode) calls.get(0)).put("id", "final-app");
                 }
                 int output = withRetrieval ? 3 : 7;
                 var usage = response.putObject("usage")
