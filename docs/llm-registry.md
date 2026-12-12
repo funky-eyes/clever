@@ -670,7 +670,7 @@ Clever records quota admission and usage per provider attempt and attributes it 
 
 ### Audio transcription and translation
 
-Use an OpenAI-compatible alias with the Audio Transcription or Audio Translation capability. Both routes send a bounded multipart upload to the provider and return the selected buffered response format. [Audio upload API](llm-audio-upload.md)
+Use an OpenAI-compatible alias with the Audio Transcription or Audio Translation capability. Both routes send a bounded multipart upload and return buffered results by default. For transcription, set `stream=true` with `json` or `diarized_json` to receive incremental SSE events. [Audio upload API](llm-audio-upload.md)
 
 ### Image Generation
 

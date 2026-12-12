@@ -15,7 +15,27 @@ with open("interview.wav", "rb") as recording:
 
 Send `multipart/form-data` with one `model` text part and one nonempty `file` part. Supported upload formats are WAV, MP3/MPEG/MPGA, FLAC, Ogg, MP4/M4A and WebM. Clever checks the file signature against its filename or media type and passes the original bytes, filename, content type, other fields and multipart boundary upstream. The provider decodes the recording and applies its model-specific rules. The entire form, including metadata, must fit the smaller of `CLEVER_MAX_REQUEST_BYTES` and 25 MiB. The default gateway limit is 8 MiB. The upstream response uses the existing response-size limit and request deadline.
 
-Both operations accept optional `prompt`, `temperature` and `response_format`. Transcription also accepts `language` (ISO 639-1), `timestamp_granularities[]` with `verbose_json`, `include[]=logprobs` with `json`, and `chunking_strategy` with `auto` or SDK `server_vad` fields. Select options supported by the configured upstream model. These routes return buffered results. Explicit `stream=false` is accepted on transcription.
+Both operations accept optional `prompt`, `temperature` and `response_format`. Transcription also accepts `language` (ISO 639-1), `timestamp_granularities[]` with `verbose_json`, `include[]=logprobs` with `json`, and `chunking_strategy` with `auto` or SDK `server_vad` fields. Select options supported by the configured upstream model. Both routes return buffered results by default. Transcription also accepts an explicit `stream=false`.
+
+## Streaming a transcription
+
+Set the multipart field `stream=true` with `response_format=json` (the default) or `diarized_json`. Translation stays buffered and rejects the `stream` field. Enable streaming only on models and fallbacks that serve `text/event-stream` for the selected format.
+
+```python
+with open("interview.wav", "rb") as recording:
+    events = client.audio.transcriptions.create(
+        model="transcribe", file=recording, stream=True
+    )
+    for event in events:
+        if event.type == "transcript.text.delta":
+            print(event.delta, end="", flush=True)
+```
+
+Clever sends partial text as it arrives. A diarized stream can also carry a `segment_id` on each delta and a `transcript.text.segment` event with the speaker, text, start and end times. A complete stream must contain `transcript.text.done` with the full text. Providers may then close the stream or send `[DONE]`. Only the final transcript supplies usage. [OpenAI streaming transcription](https://developers.openai.com/api/docs/guides/speech-to-text)
+
+The upstream SSE body must fit `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES`, and each event must fit the smaller of that limit and 256 KiB. A malformed first event or a JSON response to a streaming request returns HTTP 502. After the first event, an interrupted stream reports a sanitized SSE error when possible. The gateway never replays the upload after delivery starts.
+
+## Buffered formats
 
 | `response_format` | Gateway response |
 | --- | --- |

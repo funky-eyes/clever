@@ -515,8 +515,9 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             long deadline)
             throws Exception {
         var request = input.upstream(provider.endpoint(model, input.operation().path()), model.providerModel());
-        var attempt = prepareMedia(request, provider, model, abort, key, credential, false, deadline);
+        var attempt = prepareMedia(request, provider, model, abort, key, credential, input.stream(), deadline);
         var usage = attempt.usage();
+        if (input.stream()) return streams.openTranscription(attempt.request(), input, abort, usage, deadline);
         try {
             var upstream = boundedResponse(attempt.request(), abort, remaining(deadline), usage);
             checkStatus(upstream.statusCode(), upstream.headers(), upstream.body());

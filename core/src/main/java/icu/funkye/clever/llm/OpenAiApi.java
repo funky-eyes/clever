@@ -862,8 +862,9 @@ public final class OpenAiApi {
             }
         }
         var kind = observationKind(capability, anthropic);
-        boolean streaming =
-                speech != null || body != null && body.path("stream").asBoolean(false);
+        boolean streaming = speech != null
+                || audio != null && audio.stream()
+                || body != null && body.path("stream").asBoolean(false);
         var strategy = routes.getFirst().strategy();
         boolean tokenPriced =
                 switch (kind) {

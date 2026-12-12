@@ -5,12 +5,14 @@ import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -18,7 +20,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-/** OpenAI-compatible buffered audio upload request and response contracts. */
+/** OpenAI-compatible audio uploads with buffered results or streaming transcriptions. */
 final class OpenAiAudioUpload {
     static final int MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 
@@ -127,13 +129,14 @@ final class OpenAiAudioUpload {
             String alias,
             Operation operation,
             Format format,
+            boolean stream,
             LlmMultipartForm form,
             LlmMultipartForm.Part model,
             int maxBytes) {
         ApacheLlmTransport.Request upstream(URI target, String providerModel) {
             return new ApacheLlmTransport.Request(
                     target,
-                    Map.of("content-type", form.contentType(), "accept", format.mime),
+                    Map.of("content-type", form.contentType(), "accept", stream ? "text/event-stream" : format.mime),
                     form.replaceText(model, providerModel, maxBytes),
                     form.entityType());
         }
@@ -178,6 +181,7 @@ final class OpenAiAudioUpload {
         var granularities = new HashSet<String>();
         var chunking = new HashSet<String>();
         Format format = Format.JSON;
+        boolean stream = false;
         for (var part : form.parts()) {
             String name = part.name();
             if ("timestamp_granularities[]".equals(name) && operation == Operation.TRANSCRIPTION) {
@@ -199,7 +203,10 @@ final class OpenAiAudioUpload {
                     else if (name.startsWith("chunking_strategy")) {
                         validateChunking(name, value);
                         chunking.add(name);
-                    } else validateOption(name, value);
+                    } else {
+                        validateOption(name, value);
+                        if ("stream".equals(name)) stream = "true".equals(value);
+                    }
                 }
             }
         }
@@ -218,7 +225,9 @@ final class OpenAiAudioUpload {
                 || !chunking.isEmpty()
                         && !(chunking.contains("chunking_strategy") || chunking.contains("chunking_strategy[type]")))
             throw Failure.invalid("chunking_strategy", "Expected auto or one server_vad configuration.");
-        return new Request(alias, operation, format, form, model, limit);
+        if (stream && format != Format.JSON && format != Format.DIARIZED_JSON)
+            throw Failure.invalid("response_format", "Streaming transcription requires json or diarized_json.");
+        return new Request(alias, operation, format, stream, form, model, limit);
     }
 
     private static Format format(String value, Operation operation) {
@@ -242,7 +251,7 @@ final class OpenAiAudioUpload {
                 switch (name) {
                     case "temperature" -> inRange(value, 0, 1);
                     case "language" -> LANGUAGE.matcher(value).matches();
-                    case "stream" -> "false".equals(value);
+                    case "stream" -> "false".equals(value) || "true".equals(value);
                     case "include[]" -> "logprobs".equals(value);
                     default -> value.indexOf(0) < 0;
                 };
@@ -344,7 +353,11 @@ final class OpenAiAudioUpload {
             if (!valid) throw Failure.provider();
             target.set(key, value);
         }
-        var usage = source.path("usage");
+        var counts = copyUsage(source.path("usage"), target);
+        return new Result(OpenAiApi.json(200, target), counts);
+    }
+
+    private static LlmUsageStore.Counts copyUsage(JsonNode usage, ObjectNode target) {
         var counts = tokenUsage(usage);
         if (counts != null) {
             var reported = target.putObject("usage")
@@ -365,7 +378,7 @@ final class OpenAiAudioUpload {
         } else if (OpenAiChatJson.textEquals(usage.path("type"), "duration") && duration(usage.path("seconds"))) {
             target.putObject("usage").put("type", "duration").set("seconds", usage.get("seconds"));
         }
-        return new Result(OpenAiApi.json(200, target), counts);
+        return counts;
     }
 
     private static LlmUsageStore.Counts tokenUsage(JsonNode usage) {
@@ -387,6 +400,80 @@ final class OpenAiAudioUpload {
 
     private static boolean duration(JsonNode value) {
         return value.isNumber() && Double.isFinite(value.doubleValue()) && value.doubleValue() >= 0;
+    }
+
+    static final class Stream extends OpenAiStreams.BoundedChunks {
+        private static final byte[] MARKER = "[DONE]".getBytes(StandardCharsets.US_ASCII);
+        private final boolean diarized;
+        private final LlmUsageAttempt usage;
+        private boolean done;
+        private volatile LlmUsageStore.Counts counts;
+
+        Stream(Request input, int maxBytes, LlmUsageAttempt usage) {
+            super(maxBytes);
+            diarized = input.format() == Format.DIARIZED_JSON;
+            this.usage = usage;
+        }
+
+        @Override
+        public LlmUsageStore.Counts counts() {
+            return counts;
+        }
+
+        @Override
+        byte[] end(boolean incomplete) {
+            if (!done || incomplete) throw Failure.provider();
+            return END;
+        }
+
+        @Override
+        public byte[] project(byte[] data) {
+            // A final transcript is mandatory. Some providers append a separate [DONE] marker.
+            if (done) {
+                if (Arrays.equals(data, MARKER)) return OpenAiStreamChunks.DONE;
+                throw Failure.provider();
+            }
+            var source = OpenAiChatJson.object(data);
+            if (source == null || source.has("error")) throw Failure.provider();
+            String type = source.path("type").stringValue("");
+            var target = OpenAiChatJson.JSON.createObjectNode().put("type", type);
+            switch (type) {
+                case "transcript.text.delta" -> {
+                    if (!source.path("delta").isTextual()) throw Failure.provider();
+                    target.set("delta", source.get("delta"));
+                    if (source.has("segment_id")) {
+                        if (!OpenAiChatJson.nonempty(source.path("segment_id"))) throw Failure.provider();
+                        target.set("segment_id", source.get("segment_id"));
+                    }
+                }
+                case "transcript.text.segment" -> {
+                    if (!diarized
+                            || !OpenAiChatJson.nonempty(source.path("id"))
+                            || !OpenAiChatJson.nonempty(source.path("speaker"))
+                            || !source.path("text").isTextual()
+                            || !duration(source.path("start"))
+                            || !duration(source.path("end"))
+                            || source.get("end").doubleValue()
+                                    < source.get("start").doubleValue()) throw Failure.provider();
+                    for (var field : List.of("id", "speaker", "start", "end", "text"))
+                        target.set(field, source.get(field));
+                }
+                case "transcript.text.done" -> {
+                    if (!source.path("text").isTextual()) throw Failure.provider();
+                    target.set("text", source.get("text"));
+                    done = true;
+                }
+                default -> throw Failure.provider();
+            }
+            if (source.has("logprobs")) {
+                if (!source.get("logprobs").isArray()) throw Failure.provider();
+                var logprobs = target.putArray("logprobs");
+                for (var entry : source.get("logprobs")) logprobs.add(OpenAiChatLogprobs.entry(entry));
+            }
+            if (done) counts = copyUsage(source.path("usage"), target);
+            if (usage != null) usage.content();
+            return OpenAiStreamChunks.frame(OpenAiChatJson.JSON.writeValueAsBytes(target));
+        }
     }
 
     private static void validateUtf8(byte[] bytes) {

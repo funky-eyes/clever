@@ -40,10 +40,13 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -67,7 +70,7 @@ class AzureOpenAiMediaContractTest {
     private static final String NATIVE_FILE = "file-azure-native";
 
     @Test
-    void rejectsStreamingTranscriptionBeforeDispatchOnCompatibleAndAzureTargets() throws Exception {
+    void streamsTranscriptionBeforeUpstreamCompletesOnCompatibleAndAzureTargets() throws Exception {
         try (var fixture = new Fixture()) {
             var compatible = new LlmRegistry.Provider(
                     UUID.randomUUID().toString(),
@@ -87,7 +90,7 @@ class AzureOpenAiMediaContractTest {
                 String modelId = fixture.modelIds.get(alias);
                 String path = "/v1/audio/transcriptions";
                 var denied = fixture.gateway.postBytes(
-                        path, caller, MULTIPART, form(text("model", alias), audio, text("stream", "true")));
+                        path, caller, MULTIPART, form(text("model", alias), audio, text("stream", "yes")));
                 assertThat(denied.statusCode()).isEqualTo(400);
                 assertThat(OpenAiChatJson.object(denied.body())
                                 .at("/error/param")
@@ -109,8 +112,243 @@ class AzureOpenAiMediaContractTest {
                 assertThat(fixture.observed).isEmpty();
                 assertThat(fixture.usage.aggregate(fixture.team, null, modelId).attempts())
                         .isOne();
+
+                var release = new CountDownLatch(1);
+                var accept = new AtomicReference<String>();
+                var delta = bytes("data: {\"type\":\"transcript.text.delta\",\"delta\":\"一杯\"}\n\n");
+                String done =
+                        """
+                        data: {"type":"transcript.text.done","text":"一杯茶","usage":{"type":"tokens","input_tokens":7,"output_tokens":3,"total_tokens":10}}
+
+                        """;
+                String tail = provider == azure ? done : done + "data: [DONE]\n\n";
+                fixture.onResource.set((exchange, url, body) -> {
+                    accept.set(exchange.getRequestHeaders().getFirst("Accept"));
+                    sendAndHold(exchange, delta, release);
+                    exchange.getResponseBody().write(bytes(tail));
+                    return true;
+                });
+                var streamed = fixture.gateway.postBytes(
+                        path,
+                        caller,
+                        MULTIPART,
+                        form(text("model", alias), audio, text("stream", "true")),
+                        HttpResponse.BodyHandlers.ofInputStream());
+                try (var stream = streamed.body()) {
+                    assertThat(streamed.statusCode()).isEqualTo(200);
+                    assertThat(streamed.headers().firstValue("content-type").orElseThrow())
+                            .startsWith("text/event-stream");
+                    assertThat(streamed.headers().firstValue("cache-control")).contains("no-store");
+                    assertThat(stream.readNBytes(delta.length)).isEqualTo(delta);
+                    release.countDown();
+                    assertThat(stream.readAllBytes()).isEqualTo(bytes(tail));
+                } finally {
+                    release.countDown();
+                    fixture.onResource.set(null);
+                }
+                assertThat(accept.get()).isEqualTo("text/event-stream");
+                var sent = fixture.observed.remove();
+                assertThat(sent.path()).isEqualTo(wire.path());
+                assertThat(sent.contentType()).isEqualTo(MULTIPART);
+                assertThat(sent.authorization()).isEqualTo(provider == azure ? null : "Bearer compatible-key");
+                assertThat(sent.apiKey()).isEqualTo(provider == azure ? "fixture-key" : null);
+                assertThat(sent.body()).isEqualTo(form(text("model", DEPLOYMENT), audio, text("stream", "true")));
+                assertThat(fixture.observed).isEmpty();
+                var totals = awaitSettlement(fixture, modelId);
+                assertThat(totals.attempts()).isEqualTo(2);
+                assertThat(totals.succeeded()).isEqualTo(2);
+                assertThat(totals.reported()).isOne();
+                assertThat(totals.total()).isEqualByComparingTo("10");
+                var receipt =
+                        streamed.headers().firstValue("x-clever-request-id").orElseThrow();
+                assertThat(fixture.usage.diagnostics(fixture.team, receipt))
+                        .singleElement()
+                        .satisfies(attempt -> {
+                            assertThat(attempt.streaming()).isTrue();
+                            assertThat(attempt.firstContentNanos()).isNotNull();
+                        });
             }
         }
+    }
+
+    @Test
+    void refusesInvalidStreamsAndRetriesOnlyBeforeDeliveringTranscriptBytes() throws Exception {
+        try (var fixture = new Fixture()) {
+            var provider = fixture.provider("v1", "primary-key");
+            var backup = fixture.provider("", "backup-key");
+            String alias = fixture.alias(provider, LlmRegistry.Capability.AUDIO_TRANSCRIPTION);
+            String translation = fixture.alias(provider, LlmRegistry.Capability.AUDIO_TRANSLATION);
+            String modelId = fixture.modelIds.get(alias);
+            fixture.registry.replaceFallbacks(
+                    fixture.team,
+                    modelId,
+                    new LlmRegistry.Fallbacks(0, List.of(new LlmRegistry.Target(backup.id(), "backup-native"))));
+            String caller = fixture.caller(alias, translation);
+            String path = "/v1/audio/transcriptions";
+            var audio = file("file", "input.wav", "audio/wav", WAV);
+            var request = form(text("model", alias), audio, text("stream", "true"));
+            assertThat(fixture.gateway.postBytes(path, null, MULTIPART, request).statusCode())
+                    .isEqualTo(401);
+            assertThat(fixture.gateway
+                            .postBytes(path, fixture.caller(translation), MULTIPART, request)
+                            .statusCode())
+                    .isEqualTo(403);
+            assertThat(fixture.gateway
+                            .postBytes(
+                                    "/v1/audio/translations",
+                                    caller,
+                                    MULTIPART,
+                                    form(text("model", translation), audio, text("stream", "true")))
+                            .statusCode())
+                    .isEqualTo(400);
+            assertThat(fixture.observed).isEmpty();
+            assertThat(fixture.usage.aggregate(fixture.team, null, modelId).attempts())
+                    .isZero();
+
+            // A buffered JSON response and an early terminator must both fail before HTTP 200.
+            assertThat(fixture.gateway
+                            .postBytes(path, caller, MULTIPART, request)
+                            .statusCode())
+                    .isEqualTo(502);
+            fixture.onResource.set((exchange, url, body) -> {
+                reply(exchange, "text/event-stream", bytes("data: [DONE]\n\n"));
+                return true;
+            });
+            assertThat(fixture.gateway
+                            .postBytes(path, caller, MULTIPART, request)
+                            .statusCode())
+                    .isEqualTo(502);
+            assertThat(fixture.observed).hasSize(2);
+            fixture.observed.clear();
+
+            String delta = "data: {\"type\":\"transcript.text.delta\",\"delta\":\"一杯\"}\n\n";
+            for (String tail : List.of(
+                    "",
+                    "data: [DONE]\n\n",
+                    "data: {\"error\":\"secret\"}\n\n",
+                    "data: " + "x".repeat(LIMIT) + "\n\n")) {
+                fixture.onResource.set((exchange, url, body) -> {
+                    reply(exchange, "text/event-stream", bytes(delta + tail));
+                    return true;
+                });
+                var response = fixture.gateway.postBytes(path, caller, MULTIPART, request);
+                assertThat(response.statusCode()).isEqualTo(200);
+                assertThat(new String(response.body(), StandardCharsets.UTF_8))
+                        .startsWith(delta)
+                        .contains("upstream_error")
+                        .doesNotContain("[DONE]", "secret");
+                assertThat(fixture.observed.remove().apiKey()).isEqualTo("primary-key");
+                assertThat(fixture.observed).isEmpty();
+            }
+            var held = new CountDownLatch(1);
+            fixture.onResource.set((exchange, url, body) -> {
+                sendAndHold(exchange, bytes(delta), held);
+                return true;
+            });
+            try {
+                try (var stream = fixture.gateway
+                        .postBytes(path, caller, MULTIPART, request, HttpResponse.BodyHandlers.ofInputStream())
+                        .body()) {
+                    assertThat(stream.readNBytes(bytes(delta).length)).isEqualTo(bytes(delta));
+                }
+                assertThat(awaitSettlement(fixture, modelId).clientClosed()).isOne();
+            } finally {
+                held.countDown();
+            }
+            assertThat(fixture.observed.remove().apiKey()).isEqualTo("primary-key");
+            assertThat(fixture.observed).isEmpty();
+
+            fixture.onResource.set((exchange, url, body) -> {
+                if (url.startsWith("/openai/v1/")) reply(exchange, 429, "application/json", bytes("{}"));
+                else
+                    reply(
+                            exchange,
+                            "text/event-stream",
+                            bytes("data: {\"type\":\"transcript.text.done\",\"text\":\"tea\"}\n\n"));
+                return true;
+            });
+            var response = fixture.gateway.postBytes(path, caller, MULTIPART, request);
+            assertThat(response.statusCode()).isEqualTo(200);
+            assertThat(new String(response.body(), StandardCharsets.UTF_8)).contains("transcript.text.done", "tea");
+            assertThat(fixture.observed.remove().apiKey()).isEqualTo("primary-key");
+            var retried = fixture.observed.remove();
+            assertThat(retried.apiKey()).isEqualTo("backup-key");
+            assertThat(retried.body()).isEqualTo(form(text("model", "backup-native"), audio, text("stream", "true")));
+            assertThat(fixture.observed).isEmpty();
+            var totals = awaitSettlement(fixture, modelId);
+            assertThat(totals.attempts()).isEqualTo(9);
+            assertThat(totals.succeeded()).isOne();
+            assertThat(totals.upstreamErrors()).isEqualTo(7);
+            assertThat(totals.reported()).isZero();
+        }
+    }
+
+    @Test
+    void appliesTheTargetStreamTimeoutBeforeAndAfterTheFirstTranscript() throws Exception {
+        try (var fixture = new Fixture()) {
+            var provider = fixture.provider("v1", "primary-key");
+            String alias = fixture.alias(provider, LlmRegistry.Capability.AUDIO_TRANSCRIPTION);
+            String modelId = fixture.modelIds.get(alias);
+            fixture.registry.replaceFallbacks(
+                    fixture.team,
+                    modelId,
+                    new LlmRegistry.Fallbacks(
+                            0,
+                            List.of(),
+                            LlmRegistry.RoutingStrategy.FAILOVER,
+                            1,
+                            LlmRetryPolicy.DEFAULT,
+                            null,
+                            0,
+                            LlmRoutingTags.EMPTY,
+                            new LlmTargetTimeouts.Policy(new LlmTargetTimeouts(0, 750), Map.of())));
+            String caller = fixture.caller(alias);
+            var request =
+                    form(text("model", alias), file("file", "input.wav", "audio/wav", WAV), text("stream", "true"));
+            String delta = "data: {\"type\":\"transcript.text.delta\",\"delta\":\"abc\"}\n\n";
+            for (String start : List.of(": waiting\n\n", delta)) {
+                var held = new CountDownLatch(1);
+                fixture.onResource.set((exchange, url, body) -> {
+                    sendAndHold(exchange, bytes(start), held);
+                    return true;
+                });
+                try {
+                    var response = fixture.gateway.postBytes("/v1/audio/transcriptions", caller, MULTIPART, request);
+                    assertThat(response.statusCode()).isEqualTo(start.equals(delta) ? 200 : 504);
+                    var body = new String(response.body(), StandardCharsets.UTF_8);
+                    assertThat(body).contains("upstream_timeout").doesNotContain("[DONE]");
+                    if (start.equals(delta)) assertThat(body).startsWith(delta);
+                } finally {
+                    held.countDown();
+                }
+            }
+            assertThat(awaitSettlement(fixture, modelId).timedOut()).isEqualTo(2);
+            assertThat(fixture.observed).hasSize(2);
+        }
+    }
+
+    private static void sendAndHold(HttpExchange exchange, byte[] delta, CountDownLatch release) throws IOException {
+        exchange.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+        exchange.sendResponseHeaders(200, 0);
+        exchange.getResponseBody().write(delta);
+        exchange.getResponseBody().flush();
+        try {
+            if (!release.await(4, TimeUnit.SECONDS)) throw new IOException("First delta was buffered");
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException(interrupted);
+        }
+    }
+
+    private static LlmUsageStore.Aggregate awaitSettlement(Fixture fixture, String modelId) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        var totals = fixture.usage.aggregate(fixture.team, null, modelId);
+        while (totals.pending() != 0 && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+            totals = fixture.usage.aggregate(fixture.team, null, modelId);
+        }
+        assertThat(totals.pending()).isZero();
+        return totals;
     }
 
     @Test
