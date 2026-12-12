@@ -39,7 +39,7 @@ def post(path, payload, token=None, method=None):
     if method:
         headers.update({'Mcp-Protocol-Version': VERSION, 'Mcp-Method': method})
         if method == 'tools/call':
-            headers['Mcp-Name'] = TOOL
+            headers['Mcp-Name'] = payload['params']['name']
     req = urllib.request.Request(BASE + path, data=json.dumps(payload).encode(), headers=headers)
     with CLIENT.open(req, timeout=4) as response:
         return json.load(response)
@@ -148,6 +148,9 @@ def child_environment(password):
 
 
 def run():
+    import inventory
+
+    stock = None
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(ROOT, 0o700)
     READY.unlink(missing_ok=True)
@@ -205,8 +208,16 @@ def run():
             stopping.wait(.25)
         if stopping.is_set():
             return
+        stock = inventory.start()
+        path, reader = inventory.provision(post, token, stock.server_port)
+        inventory.verify(post, META, path, reader, wait=True)
+        if stock.writes:
+            raise RuntimeError('Unexpected inventory write')
+        inventory.save_config(ROOT, BASE + path, reader)
         READY.write_text('ready\n')
         print('Clever local demo ready: http://127.0.0.1:6011/console/', flush=True)
+        print('Try the read-only inventory agent:', flush=True)
+        print('  docker exec clever-local-demo python3 /opt/clever-demo/inventory.py', flush=True)
         print('Login: admin; retrieve the password with:', flush=True)
         print('  docker exec clever-local-demo cat /tmp/clever-local-demo/admin-password', flush=True)
         print('Try an MCP call with:', flush=True)
@@ -223,6 +234,9 @@ def run():
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
+        if stock is not None:
+            stock.shutdown()
+            stock.server_close()
         fixture.shutdown()
         fixture.server_close()
 
