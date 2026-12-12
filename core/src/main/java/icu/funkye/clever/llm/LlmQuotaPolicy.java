@@ -182,7 +182,11 @@ public record LlmQuotaPolicy(String id, long version, Definition definition) {
         }
 
         public boolean active(Instant when) {
-            return enabled && suspensions.stream().noneMatch(schedule -> schedule.includes(when));
+            if (!enabled) return false;
+            for (int i = 0; i < suspensions.size(); i++) {
+                if (suspensions.get(i).includes(when)) return false;
+            }
+            return true;
         }
 
         /** Missing grouping data makes the entire policy inapplicable to this attempt. */

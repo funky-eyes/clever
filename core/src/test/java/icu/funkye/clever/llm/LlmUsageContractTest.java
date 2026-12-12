@@ -273,6 +273,10 @@ class LlmUsageContractTest {
                 flaky.offline = true;
                 var route =
                         new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.CHAT, 1, 1000, null).withQuotas(snapshot);
+                // A failed lease must leave the one-request bucket and the async attempt key available.
+                assertThatThrownBy(() -> async.beginRoutedAdmission(
+                                key, "caller-a", model, false, started, Long.MAX_VALUE, false, route, null))
+                        .isInstanceOf(ArithmeticException.class);
                 assertThat(async.beginRoutedAdmission(key, "caller-a", model, false, started, 1000, false, route, null)
                                 .admitted())
                         .isTrue();

@@ -268,6 +268,148 @@ class LlmLocalQuotaAdmissionTest {
     }
 
     @Test
+    void callerDenialBlocksFailoverAndKeepsDirectDiagnosticsOnlyForTheLongestWait() {
+        var model = new LlmRegistry.Model("model", "team", "chat", "provider", "upstream", true, 0);
+        var target = new JdbcLlmQuotaSnapshot.Key("team", LlmQuotaStore.Scope.TARGET, "provider");
+        var caller = new JdbcLlmQuotaSnapshot.Key("team", LlmQuotaStore.Scope.CALLER, "caller");
+        var rpm = new JdbcLlmQuotaSnapshot.Window(
+                1, new LlmQuotaStore.Limits(1L, null, null, null), 0, 0, 1, BigDecimal.ZERO, BigDecimal.ZERO);
+        var request = new LlmUsageStore.Key("blocked", 1);
+        var policies = grouped(1, "\"caller\"", 1).policies();
+        var baseline =
+                Map.of(new JdbcLlmQuotaSnapshot.CounterKey("rule", "caller"), new JdbcLlmQuotaSnapshot.Counter(0, 1));
+        var tied = new JdbcLlmQuotaSnapshot(Map.of(caller, rpm, target, rpm), policies, baseline);
+        var quota = new LlmLocalQuotaAdmission();
+        assertThatThrownBy(() -> quota.begin(tied, request, "caller", model, 1000, 500, false))
+                .isInstanceOfSatisfying(LlmQuotaStore.Exceeded.class, e -> {
+                    assertThat(e.targetOnly()).isFalse();
+                    assertThat(e.refusal()).isEqualTo(new LlmQuotaStore.Refusal(LlmQuotaStore.Dimension.RPM, 1, 59));
+                });
+        var targetFirst = new JdbcLlmQuotaSnapshot(Map.of(target, rpm), policies, baseline);
+        assertThatThrownBy(() -> quota.begin(targetFirst, request, "caller", model, 1000, 500, false))
+                .isInstanceOfSatisfying(LlmQuotaStore.Exceeded.class, e -> {
+                    assertThat(e.targetOnly()).isFalse();
+                    assertThat(e.retryAfter()).isEqualTo(59);
+                    assertThat(e.refusal()).isNull();
+                });
+    }
+
+    @Test
+    void rejectedLeaseCannotConsumeEitherDirectOrGroupedCapacity() {
+        var quota = new LlmLocalQuotaAdmission();
+        var model = new LlmRegistry.Model("model", "team", "chat", "provider", "upstream", true, 0);
+        var key = new JdbcLlmQuotaSnapshot.Key("team", LlmQuotaStore.Scope.CALLER, "caller");
+        var window = new JdbcLlmQuotaSnapshot.Window(
+                1, new LlmQuotaStore.Limits(1L, null, 1L, 1L), 0, 0, 0, BigDecimal.ZERO, BigDecimal.ZERO);
+        var snapshot = new JdbcLlmQuotaSnapshot(
+                Map.of(key, window), grouped(1, "\"caller\"", 1).policies(), Map.of());
+        var request = new LlmUsageStore.Key("overflow", 1);
+        assertThatThrownBy(() -> quota.begin(snapshot, request, "caller", model, 1000, Long.MAX_VALUE, true))
+                .isInstanceOf(ArithmeticException.class);
+        var admitted = quota.begin(snapshot, request, "caller", model, 1000, 1000, true);
+        assertThat(admitted.scopes()).containsExactly(LlmQuotaStore.Scope.CALLER);
+        assertThat(admitted.rates()).hasSize(1);
+    }
+
+    @Test
+    void saturatedLeaseIndexRecoversWhenEqualDeadlinesExpireTogether() {
+        var quota = new LlmLocalQuotaAdmission();
+        var model = new LlmRegistry.Model("model", "team", "chat", "provider", "upstream", true, 0);
+        var snapshot = grouped(1, "\"caller\"", 8193);
+        for (int i = 1; i <= 8192; i++) {
+            quota.begin(snapshot, new LlmUsageStore.Key("batch", i), "caller", model, 1000, 100, false);
+        }
+        var next = new LlmUsageStore.Key("next", 1);
+        assertThatThrownBy(() -> quota.begin(snapshot, next, "caller", model, 1099, 100, false))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Local LLM quota tracking is full");
+        assertThat(quota.begin(snapshot, next, "caller", model, 1100, 100, false)
+                        .admission()
+                        .admitted())
+                .isTrue();
+        quota.finish(next, null);
+        assertThatThrownBy(() -> quota.begin(snapshot, next, "caller", model, 1101, 100, false))
+                .isInstanceOf(LlmQuotaStore.Exceeded.class);
+    }
+
+    @Test
+    void reclaimOnlyRemovesInactiveUnconfiguredCountersFromEarlierDays() {
+        var quota = new LlmLocalQuotaAdmission();
+        var model = new LlmRegistry.Model("model", "team", "chat", "provider", "upstream", true, 0);
+        var window = new JdbcLlmQuotaSnapshot.Window(
+                1, new LlmQuotaStore.Limits(null, 1L, null, null), 0, 0, 0, BigDecimal.ZERO, BigDecimal.ZERO);
+        var active = new JdbcLlmQuotaSnapshot.Key("team", LlmQuotaStore.Scope.CALLER, "active");
+        var retained = new JdbcLlmQuotaSnapshot.Key("team", LlmQuotaStore.Scope.CALLER, "retained");
+        var limits = new java.util.HashMap<JdbcLlmQuotaSnapshot.Key, JdbcLlmQuotaSnapshot.Window>();
+        limits.put(active, window);
+        limits.put(retained, window);
+        for (int i = 2; i < 65_536; i++) {
+            limits.put(new JdbcLlmQuotaSnapshot.Key("team", LlmQuotaStore.Scope.CALLER, "retired-" + i), window);
+        }
+        var initial = new JdbcLlmQuotaSnapshot(limits, Map.of(), Map.of());
+        var slow = new LlmUsageStore.Key("slow", 1);
+        var next = new LlmUsageStore.Key("next", 1);
+        long day = 86_400_000;
+        quota.begin(initial, slow, "active", model, 1000, day, false);
+        for (var key : limits.keySet()) {
+            if (key.equals(active)) continue;
+            quota.begin(initial, next, key.target(), model, 1000, 500, false);
+            quota.finish(next, null);
+        }
+        var fresh = new JdbcLlmQuotaSnapshot.Key("team", LlmQuotaStore.Scope.CALLER, "new");
+        var revised = new JdbcLlmQuotaSnapshot(Map.of(fresh, window, retained, window), Map.of(), Map.of());
+        assertThatThrownBy(() -> quota.begin(revised, next, "new", model, 1001, 500, false))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Local LLM quota counters are full");
+        quota.begin(revised, next, "new", model, day, 500, false);
+        quota.finish(next, null);
+        assertThatThrownBy(() -> quota.begin(initial, next, "active", model, day, 500, false))
+                .isInstanceOf(LlmQuotaStore.Exceeded.class);
+        quota.finish(slow, null);
+        assertThat(quota.begin(initial, next, "active", model, day, 500, false)
+                        .admission()
+                        .admitted())
+                .isTrue();
+    }
+
+    @Test
+    void mixedLeasesReleaseBothScopesExactlyOnceWithoutRefundingExpiredRequests() {
+        var quota = new LlmLocalQuotaAdmission();
+        var model = new LlmRegistry.Model("model", "team", "chat", "provider", "upstream", true, 0);
+        var caller = new JdbcLlmQuotaSnapshot.Key("team", LlmQuotaStore.Scope.CALLER, "caller");
+        var target = new JdbcLlmQuotaSnapshot.Key("team", LlmQuotaStore.Scope.TARGET, "provider");
+        var window = new JdbcLlmQuotaSnapshot.Window(
+                1, new LlmQuotaStore.Limits(20L, 3L, null, null), 0, 0, 0, BigDecimal.ZERO, BigDecimal.ZERO);
+        var snapshot = new JdbcLlmQuotaSnapshot(Map.of(caller, window, target, window), Map.of(), Map.of());
+        var slow = new LlmUsageStore.Key("slow", 1);
+        var first = new LlmUsageStore.Key("short", 1);
+        var second = new LlmUsageStore.Key("short", 2);
+        var next = new LlmUsageStore.Key("next", 1);
+        quota.begin(snapshot, slow, "caller", model, 1000, 500, false);
+        quota.begin(snapshot, first, "caller", model, 1001, 99, false);
+        quota.begin(snapshot, second, "caller", model, 1002, 98, true);
+        assertThatThrownBy(() -> quota.begin(snapshot, next, "caller", model, 1099, 500, false))
+                .isInstanceOfSatisfying(LlmQuotaStore.Exceeded.class, e -> assertThat(e.targetOnly())
+                        .isFalse());
+        var result = quota.begin(snapshot, next, "caller", model, 1100, 500, false);
+        assertThat(result.scopes()).containsExactly(LlmQuotaStore.Scope.CALLER, LlmQuotaStore.Scope.TARGET);
+        assertThat(result.admission().requests().remaining()).isEqualTo(16);
+        quota.cancel(first);
+        quota.finish(second, null);
+        quota.begin(snapshot, first, "caller", model, 1101, 500, false);
+        assertThatThrownBy(() -> quota.begin(snapshot, second, "other", model, 1102, 500, false))
+                .isInstanceOfSatisfying(LlmQuotaStore.Exceeded.class, e -> assertThat(e.targetOnly())
+                        .isTrue());
+        quota.finish(slow, null);
+        quota.cancel(slow);
+        quota.begin(snapshot, second, "caller", model, 1103, 500, true);
+        assertThatThrownBy(() -> quota.begin(snapshot, slow, "caller", model, 1104, 500, false))
+                .isInstanceOf(LlmQuotaStore.Exceeded.class);
+        quota.cancel(next);
+        quota.begin(snapshot, slow, "caller", model, 1104, 500, false);
+    }
+
+    @Test
     void duplicateAttemptsAndExpiredLeasesDoNotBlockForever() {
         var quota = new LlmLocalQuotaAdmission();
         var model = new LlmRegistry.Model("model", "team", "chat", "provider", "upstream", true, 0);
