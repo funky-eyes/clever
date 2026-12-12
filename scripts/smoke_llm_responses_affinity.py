@@ -16,7 +16,7 @@ import time
 from openai import OpenAI
 
 from smoke_llm_console import browser, configure
-from smoke_llm_openai_sdk import api, expect_error, gateway
+from smoke_llm_openai_sdk import api, expect_error, gateway, wait_caller_revoked, wait_caller_snapshots
 from smoke_llm_responses import ARGUMENTS, TEXT, TOOL, Provider as NativeProvider
 
 
@@ -29,8 +29,8 @@ class Provider(NativeProvider):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         assert self.path == "/v1/responses", self.path
-        assert self.headers["Authorization"] == "Bearer " + self.server.key
         self.server.hits.append(body)
+        assert self.headers["Authorization"] == "Bearer " + self.server.key
         previous = body.get("previous_response_id")
         status = self.server.status
         if status == 200 and previous is not None and previous not in self.server.stored:
@@ -64,6 +64,7 @@ class Provider(NativeProvider):
 
 def verify(jar):
     settings = {
+        "CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS": "250",
         "CLEVER_DB_DIALECT": "postgresql",
         "CLEVER_DB_URL": os.environ["CLEVER_TEST_POSTGRES_URL"],
         "CLEVER_DB_USER": os.environ["CLEVER_TEST_POSTGRES_USER"],
@@ -144,6 +145,9 @@ def verify(jar):
         token = issue(actor, session, [alias["id"], other_alias, stateless])
         different_caller = issue(actor, session, [alias["id"]])
         other_team = issue(other_actor, other_session, [other_team_model])
+        wait_caller_snapshots((first, second), token, ("affinity", "affinity-secondary", "native-stateless"))
+        for bearer in (different_caller, other_team):
+            wait_caller_snapshots((second,), bearer, ("affinity",))
 
         def sdk(base, access=token):
             return stack.enter_context(OpenAI(base_url=base + "/v1", api_key=access, max_retries=0))
@@ -166,6 +170,7 @@ def verify(jar):
         call = started.output[0]
         assert (call.name, call.arguments) == ("lookup", ARGUMENTS)
 
+        continuation_started = time.monotonic()
         with b.responses.create(model="affinity", previous_response_id=started.id,
                                 input=[{"type": "function_call_output", "call_id": call.call_id, "output": TEXT}],
                                 stream=True) as stream:
@@ -228,10 +233,14 @@ def verify(jar):
 
         backup.key = secrets.token_urlsafe(28)
         manage("PUT", root + "providers/" + fallback["id"], session, {"version": 0, "secret": backup.key})
+        # Wait for a grant issued after rotation on the same snapshot, without replaying a POST.
+        rotation_probe = issue(actor, session, [alias["id"]])
+        wait_caller_snapshots((second,), rotation_probe, ("affinity",))
         before = hits()
         expect_error(lambda: b.responses.create(model="affinity", previous_response_id=continued.id, input="rotated"),
                      404, NOT_FOUND)
         assert hits() == before
+        assert time.monotonic() - continuation_started < TTL_SECONDS - 1, "Rotation check overlapped expiry"
 
         # The upstream continues to retain the original response after the gateway handle expires.
         time.sleep(max(0, TTL_SECONDS + 0.5 - (time.monotonic() - issued_at)))
@@ -242,6 +251,7 @@ def verify(jar):
         fresh = a.responses.create(model="affinity", input="check the live caller delegation")
         before = hits()
         manage("DELETE", f"/teams/{actor['team']}/members/{actor['username']}", admin)
+        wait_caller_revoked(second, token)
         for previous in (fresh.id, "resp_unknown"):
             expect_error(lambda: b.responses.create(model="affinity", previous_response_id=previous, input="blocked"),
                          401, "invalid_api_key")

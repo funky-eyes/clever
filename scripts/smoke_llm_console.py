@@ -14,7 +14,7 @@ import threading
 import time
 
 from openai import APIStatusError, OpenAI
-from smoke_llm_openai_sdk import Provider, ThreadingHTTPServer, api, gateway
+from smoke_llm_openai_sdk import Provider, ThreadingHTTPServer, api, gateway, policy_changed_probe
 
 
 def configure(base, admin, suffix):
@@ -74,15 +74,22 @@ def await_models(client, expected, timeout=20):
     """Observe the caller grant on the serving replica before any inference is sent."""
     deadline = time.monotonic() + timeout
     while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise AssertionError("Caller grant did not reach the serving replica")
         try:
-            actual = [model.id for model in client.models.list().data]
+            actual = [model.id for model in client.models.list(timeout=min(5, remaining)).data]
             if actual == expected:
                 return
         except APIStatusError as error:
-            if error.status_code not in (401, 403, 503):
+            # Only a new read-only discovery probe is safe during a snapshot change.
+            if error.status_code == 409:
+                body = error.response.json()
+                if not (isinstance(body, dict) and set(body) == {"error"}
+                        and policy_changed_probe(error.status_code, body, error.response.headers)):
+                    raise
+            elif error.status_code not in (401, 403, 503):
                 raise
-        if time.monotonic() >= deadline:
-            raise AssertionError("Caller grant did not reach the serving replica")
         time.sleep(0.1)
 
 
