@@ -119,6 +119,45 @@ class OpenAiResponsesNativeSearchTest {
     }
 
     @Test
+    void countsDeferredAndLoadedMembersTogetherAndRejectsRepeatedLoads() {
+        var replay = (ObjectNode) JSON.readTree(REPLAY);
+        var additional = ((ObjectNode) replay.at("/input/0")).withArrayProperty("tools");
+        // Reserve the final slot for orders.lookup from the search result.
+        while (additional.size() < OpenAiResponses.MAX_ITEMS - 1) {
+            String name = "deferred_" + additional.size();
+            additional.addObject().put("type", "function").put("name", name).put("defer_loading", true);
+        }
+        assertThat(nativeRequest(replay.toString()).tools().names())
+                .containsExactlyInAnyOrder("tool_search", "orders__lookup");
+        additional.addObject().put("type", "function").put("name", "one_more").put("defer_loading", true);
+        assertThat(request(replay.toString()).bridgeTools().canUseNative()).isFalse();
+
+        var repeated = (ObjectNode) JSON.readTree(REPLAY);
+        var result = ((ObjectNode) repeated.at("/input/3/tools/0")).withArrayProperty("tools");
+        result.add(result.get(0).deepCopy());
+        assertThat(request(repeated.toString()).bridgeTools().canUseNative()).isFalse();
+    }
+
+    @Test
+    void aLiteralFunctionNamedToolSearchDoesNotAuthorizeAClientSearch() {
+        var literal = nativeRequest(
+                """
+                {"model":"lite","input":[
+                  {"type":"additional_tools","tools":[{"type":"function","name":"tool_search"}]},
+                  {"role":"user","content":"Find an order."}],"tool_choice":{"type":"function","name":"tool_search"}}
+                """);
+        var ordinary = envelope("completed", function("tool_search", null));
+        assertThat(OpenAiResponses.response(bytes(ordinary.toString()), "lite", literal)
+                        .body()
+                        .at("/output/0/type")
+                        .textValue())
+                .isEqualTo("function_call");
+        var search = envelope("completed", search("completed", "Find the order."));
+        assertThatThrownBy(() -> OpenAiResponses.response(bytes(search.toString()), "lite", literal))
+                .isInstanceOf(OpenAiApi.Failure.class);
+    }
+
+    @Test
     void rejectsHistoricalItemAndCallIdsIndependentlyAcrossNativeToolKinds() {
         var replay = nativeRequest(REPLAY);
         var streaming = nativeRequest(
@@ -332,6 +371,30 @@ class OpenAiResponsesNativeSearchTest {
             assertThat(receive(adapter, request, target))
                     .contains("event: response.incomplete", "max_output_tokens")
                     .doesNotContain("event: error");
+            // A truncated search may lack item.done, but cannot replace arguments already exposed to the client.
+            var prefilled = itemEvent("response.output_item.added", 1, search("in_progress", "partial"));
+            for (var initial : List.of(added, prefilled)) {
+                wire.set(sse(start, initial, stopped));
+                assertThat(receive(adapter, request, target))
+                        .contains("event: response.incomplete", "partial")
+                        .doesNotContain("event: error", "event: response.output_item.done");
+            }
+            var original = itemEvent("response.output_item.added", 1, search("in_progress", "original"));
+            wire.set(sse(start, original, stopped));
+            assertThat(receive(adapter, request, target))
+                    .contains("event: error", "original")
+                    .doesNotContain("event: response.incomplete", "partial");
+            var missing = search("completed", null);
+            missing.remove("arguments");
+            wire.set(sse(start, added, itemEvent("response.output_item.done", 2, missing), terminal));
+            assertThat(receive(adapter, request, target))
+                    .contains("event: error", "upstream_error")
+                    .doesNotContain("event: response.output_item.done", "event: response.completed");
+            partial.putArray("output").add(search("in_progress", "partial"));
+            wire.set(sse(start, added, partialDone, stopped));
+            assertThat(receive(adapter, request, target))
+                    .contains("event: error", "upstream_error")
+                    .doesNotContain("event: response.incomplete");
             partial.putArray("output").add(search("completed", "partial"));
             for (String forged : List.of(sse(start, added, partialDone, stopped), sse(start, added, stopped))) {
                 wire.set(forged);
