@@ -8,6 +8,7 @@ import icu.funkye.clever.auth.LlmOidcCallers;
 import icu.funkye.clever.auth.LocalJwtService;
 import icu.funkye.clever.auth.SessionTokenService;
 import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.llm.LlmUsageStore.IdentityUsage;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StableKeyHash;
@@ -45,6 +46,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static icu.funkye.clever.llm.LlmUsageStore.AttributionGroup.*;
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -53,6 +55,60 @@ import static org.assertj.core.api.Assertions.within;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class LlmUsageContractTest {
+    @Test
+    void usageMigrationAddsNullableAttributionKeys() throws Exception {
+        var cfg = new HikariConfig();
+        cfg.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        cfg.setUsername("sa");
+        try (var db = new HikariDataSource(cfg)) {
+            var migrator = new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2);
+            migrator.migrate();
+            // Recreate only the pre-46 usage table shape in this private H2 fixture.
+            var team = new JdbcIdentityStore(db)
+                    .createTeam("legacy-usage", "", null, List.of())
+                    .id();
+            var legacy = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+            var usage = new JdbcLlmUsageStore(db);
+            var model = new LlmRegistry.Model("model", team, "chat", "provider", "wire", true, 1);
+            assertThat(usage.begin(legacy, "caller", model, false, 42)).isTrue();
+            assertThat(usage.finish(legacy, SUCCESS, new LlmUsageStore.Counts(1, 2, null, 3), 7, null))
+                    .isTrue();
+            try (var c = db.getConnection();
+                    var sql = c.createStatement()) {
+                sql.execute("DROP INDEX idx_llm_usage_team_started");
+                sql.execute("ALTER TABLE clever_llm_usage DROP COLUMN attribution_user_key");
+                sql.execute("ALTER TABLE clever_llm_usage DROP COLUMN attribution_issuer_key");
+                sql.execute("ALTER TABLE clever_llm_usage DROP COLUMN attribution_mapping_key");
+                assertThat(sql.executeUpdate("UPDATE clever_llm_usage SET member_id='legacy-member'"))
+                        .isOne();
+                assertThat(sql.executeUpdate(
+                                "DELETE FROM clever_schema_migration WHERE module_id='llm' AND version=46"))
+                        .isOne();
+            }
+            migrator.migrate();
+            migrator.migrate();
+            var restored = usage.identityUsage(team, 0, 0, legacy.requestId(), IDENTITY, 1);
+            assertThat(restored).hasSize(1);
+            var row = restored.getFirst();
+            assertThat(row.userKey()).isNull();
+            assertThat(row.issuerKey()).isNull();
+            assertThat(row.mappingKey()).isNull();
+            assertThat(row.total()).isEqualByComparingTo("3");
+            try (var c = db.getConnection();
+                    var statement = c.createStatement();
+                    var rows = statement.executeQuery("SELECT * FROM clever_llm_usage WHERE 1=0")) {
+                var columns = rows.getMetaData();
+                var nullable = new ArrayList<String>();
+                for (int i = 1; i <= columns.getColumnCount(); i++) {
+                    if (columns.isNullable(i) == java.sql.ResultSetMetaData.columnNullable
+                            && columns.getPrecision(i) == 64) nullable.add(columns.getColumnName(i));
+                }
+                assertThat(nullable)
+                        .contains("attribution_user_key", "attribution_issuer_key", "attribution_mapping_key");
+            }
+        }
+    }
+
     @Test
     void rejectedAlternatePublisherDoesNotFailRequestsAndRecordsDrops() throws Exception {
         var cfg = new HikariConfig();
@@ -827,6 +883,186 @@ class LlmUsageContractTest {
             exerciseAccountAndMemberBudgets(db, replica, writer, reader);
             exerciseRoutingSignals(db, replica, writer, reader, counts);
             exerciseAccountAttribution(db, writer, reader, counts);
+            exerciseIdentityUsage(db, writer, reader, team);
+        }
+    }
+
+    @Test
+    void identityUsageRequiresOneBoundedTeamSelector() {
+        var db = new HikariConfig();
+        db.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID());
+        String team = UUID.randomUUID().toString();
+        String id = UUID.randomUUID().toString();
+        try (var pool = new HikariDataSource(db)) {
+            var store = new JdbcLlmUsageStore(pool);
+            for (String bad : new String[] {null, LlmRegistry.PLATFORM, "@Platform", "team"}) {
+                assertThatThrownBy(() -> store.identityUsage(bad, 0, 1, null, USER, 1))
+                        .isInstanceOf(IllegalArgumentException.class);
+            }
+            for (int limit : List.of(0, 1002)) {
+                assertThatThrownBy(() -> store.identityUsage(team, 0, 1, null, USER, limit))
+                        .isInstanceOf(IllegalArgumentException.class);
+            }
+            for (long[] range : List.of(
+                    new long[] {-1, 1}, new long[] {0, 0}, new long[] {0, 86_400_001}, new long[] {0, 253402300800000L
+                    })) {
+                assertThatThrownBy(() -> store.identityUsage(team, range[0], range[1], null, USER, 1))
+                        .isInstanceOf(IllegalArgumentException.class);
+            }
+            assertThatThrownBy(() -> store.identityUsage(team, 0, 0, "bad", USER, 1))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> store.identityUsage(team, 1, 2, id, USER, 1))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> store.identityUsage(team, 0, 2, id, USER, 1))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    private static void exerciseIdentityUsage(
+            HikariDataSource db, JdbcLlmUsageStore writer, LlmUsageStore reader, String otherTeam) throws Exception {
+        String request = UUID.randomUUID().toString();
+        String team = new JdbcIdentityStore(db)
+                .createTeam("attribution-" + request, "", null, List.of())
+                .id();
+        var model = new LlmRegistry.Model("attribution-model", team, "chat", "provider", "wire", true, 1);
+        String alice = "a".repeat(64), bob = "b".repeat(64), local = "c".repeat(64);
+        String issuer = "d".repeat(64), mapping = "e".repeat(64);
+        var route = new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.CHAT, 0, 60_000, null);
+        var mapped = route.withAttribution(new LlmUsageAttribution(alice, issuer, mapping));
+        var other = route.withAttribution(new LlmUsageAttribution(bob, issuer, mapping));
+        var reported = new LlmUsageStore.Counts(8, 3, 2L, 11);
+        var estimate = new LlmUsageStore.Counts(5, 2, null, 7, null, true);
+
+        var first = new LlmUsageStore.Key(request, 1);
+        assertThat(writer.beginRouted(first, "shared", model, false, 100, 60_000, false, mapped))
+                .isTrue();
+        assertThat(writer.finish(first, SUCCESS, reported, 30, null)).isTrue();
+        var retry = new LlmUsageStore.Key(request, 2);
+        writer.recordDeferred(retry, "shared", model, true, 101, 60_000, false, mapped, null, null);
+        // Replaying an existing admission must never substitute a different identity.
+        writer.recordDeferred(retry, "shared", model, true, 101, 60_000, false, other, null, null);
+        assertThat(writer.finish(retry, CLIENT_CLOSED, estimate, 33, null)).isTrue();
+
+        var second = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        assertThat(writer.beginRouted(second, "shared", model, false, 102, 60_000, false, other))
+                .isTrue();
+        assertThat(writer.finish(second, SUCCESS, estimate, 20, null)).isTrue();
+        var direct = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        assertThat(writer.beginRouted(
+                        direct,
+                        "direct",
+                        model,
+                        false,
+                        102,
+                        60_000,
+                        false,
+                        route.withAttribution(new LlmUsageAttribution(alice, issuer, null))))
+                .isTrue();
+        assertThat(writer.finish(direct, SUCCESS, reported, 40, null)).isTrue();
+        var member = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        assertThat(writer.beginRouted(
+                        member,
+                        "local",
+                        model,
+                        true,
+                        103,
+                        60_000,
+                        false,
+                        route.withAttribution(new LlmUsageAttribution(local, null, null))))
+                .isTrue();
+        assertThat(writer.finish(member, CLIENT_CLOSED, reported, 25, null)).isTrue();
+        var missing = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        assertThat(writer.begin(missing, "shared", model, false, 103)).isTrue();
+        assertThat(writer.finish(missing, SUCCESS, reported, 25, null)).isTrue();
+        var outside = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        assertThat(writer.beginRouted(outside, "shared", model, false, 104, 60_000, false, mapped))
+                .isTrue();
+        assertThat(writer.finish(outside, SUCCESS, reported, 25, null)).isTrue();
+
+        var rows = reader.identityUsage(team, 100, 104, null, IDENTITY, 1001);
+        assertThat(rows)
+                .extracting(
+                        IdentityUsage::userKey,
+                        IdentityUsage::issuerKey,
+                        IdentityUsage::mappingKey,
+                        IdentityUsage::attempts)
+                .containsExactly(
+                        tuple(null, null, null, 1L),
+                        tuple(alice, issuer, null, 1L),
+                        tuple(alice, issuer, mapping, 2L),
+                        tuple(bob, issuer, mapping, 1L),
+                        tuple(local, null, null, 1L));
+        assertThat(rows.get(2).toString()).doesNotContain(alice, issuer, mapping);
+        assertThat(reader.identityUsage(team, 100, 104, null, IDENTITY, 2)).isEqualTo(rows.subList(0, 2));
+        assertThat(reader.identityUsage(team, 0, 0, request, IDENTITY, 10)).containsExactly(rows.get(2));
+        assertThat(reader.identityUsage(otherTeam, 0, 0, request, IDENTITY, 10)).isEmpty();
+        var users = reader.identityUsage(team, 100, 104, null, USER, 10);
+        assertThat(users)
+                .extracting(IdentityUsage::userKey, IdentityUsage::requests, IdentityUsage::attempts)
+                .containsExactly(tuple(null, 1L, 1L), tuple(alice, 2L, 3L), tuple(bob, 1L, 1L), tuple(local, 1L, 1L));
+        var user = users.get(1);
+        assertThat(user.issuerKey()).isNull();
+        assertThat(user.mappingKey()).isNull();
+        assertThat(user.reported()).isEqualTo(2);
+        assertThat(user.estimated()).isOne();
+        assertThat(user.input()).isEqualByComparingTo("16");
+        assertThat(user.output()).isEqualByComparingTo("6");
+        assertThat(user.total()).isEqualByComparingTo("22");
+        assertThat(user.estimatedTotal()).isEqualByComparingTo("7");
+        assertThat(users.get(2).total()).isEqualByComparingTo("0");
+        assertThat(users.get(3).total()).isEqualByComparingTo("0");
+        assertThat(reader.identityUsage(team, 100, 104, null, ISSUER, 10))
+                .extracting(
+                        IdentityUsage::issuerKey,
+                        IdentityUsage::userKey,
+                        IdentityUsage::attempts,
+                        IdentityUsage::estimated)
+                .containsExactly(tuple(null, null, 2L, 0L), tuple(issuer, null, 4L, 2L));
+        assertThat(reader.identityUsage(team, 100, 104, null, MAPPING, 10))
+                .extracting(
+                        IdentityUsage::issuerKey,
+                        IdentityUsage::mappingKey,
+                        IdentityUsage::requests,
+                        IdentityUsage::attempts)
+                .containsExactly(
+                        tuple(null, null, 2L, 2L), tuple(issuer, null, 1L, 1L), tuple(issuer, mapping, 2L, 3L));
+        var queued = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        try (var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled());
+                var prices = new LlmPriceSnapshot(writer);
+                var async = new LlmAsyncUsageStore(writer, queue, prices)) {
+            assertThat(async.beginRoutedAdmission(
+                                    queued,
+                                    "shared",
+                                    model,
+                                    false,
+                                    System.currentTimeMillis(),
+                                    60_000,
+                                    false,
+                                    other,
+                                    null)
+                            .admitted())
+                    .isTrue();
+            assertThat(async.finish(queued, SUCCESS, reported, 21, null)).isTrue();
+        }
+        var persisted = reader.identityUsage(team, 0, 0, queued.requestId(), IDENTITY, 1);
+        assertThat(persisted)
+                .extracting(IdentityUsage::userKey, IdentityUsage::issuerKey, IdentityUsage::mappingKey)
+                .containsExactly(tuple(bob, issuer, mapping));
+        assertThat(persisted.getFirst().total()).isEqualByComparingTo("11");
+        try (var c = db.getConnection();
+                var update = c.prepareStatement(
+                        "UPDATE clever_llm_usage SET attribution_mapping_key=? WHERE request_id=? AND attempt_no=1")) {
+            update.setString(1, "sensitive-value");
+            update.setString(2, request);
+            assertThat(update.executeUpdate()).isOne();
+            try {
+                assertThatThrownBy(() -> reader.identityUsage(team, 0, 0, request, IDENTITY, 10))
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessage("Invalid stored usage attribution key");
+            } finally {
+                update.setString(1, mapping);
+                assertThat(update.executeUpdate()).isOne();
+            }
         }
     }
 

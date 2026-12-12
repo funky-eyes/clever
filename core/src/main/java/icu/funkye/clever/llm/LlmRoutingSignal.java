@@ -31,7 +31,31 @@ public record LlmRoutingSignal(LlmSpendStore.Pricing price, Double latencyNanos,
             LlmSpendStore.Pricing selectedPrice,
             boolean priceCaptured,
             icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot quotas,
-            icu.funkye.clever.persistence.jdbc.JdbcLlmBudgetSnapshot budgets) {
+            icu.funkye.clever.persistence.jdbc.JdbcLlmBudgetSnapshot budgets,
+            LlmUsageAttribution attribution) {
+        public Attempt(
+                Kind kind,
+                long providerVersion,
+                long leaseMillis,
+                Long priceVersion,
+                Boolean fallback,
+                LlmSpendStore.Pricing selectedPrice,
+                boolean priceCaptured,
+                icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot quotas,
+                icu.funkye.clever.persistence.jdbc.JdbcLlmBudgetSnapshot budgets) {
+            this(
+                    kind,
+                    providerVersion,
+                    leaseMillis,
+                    priceVersion,
+                    fallback,
+                    selectedPrice,
+                    priceCaptured,
+                    quotas,
+                    budgets,
+                    null);
+        }
+
         public Attempt(
                 Kind kind,
                 long providerVersion,
@@ -53,7 +77,8 @@ public record LlmRoutingSignal(LlmSpendStore.Pricing price, Double latencyNanos,
                     selectedPrice,
                     priceCaptured,
                     quotas,
-                    budgets);
+                    budgets,
+                    attribution);
         }
 
         public Attempt withBudgets(icu.funkye.clever.persistence.jdbc.JdbcLlmBudgetSnapshot budgets) {
@@ -66,7 +91,23 @@ public record LlmRoutingSignal(LlmSpendStore.Pricing price, Double latencyNanos,
                     selectedPrice,
                     priceCaptured,
                     quotas,
-                    budgets);
+                    budgets,
+                    attribution);
+        }
+
+        public Attempt withAttribution(LlmUsageAttribution attribution) {
+            if (this.attribution == attribution) return this;
+            return new Attempt(
+                    kind,
+                    providerVersion,
+                    leaseMillis,
+                    priceVersion,
+                    fallback,
+                    selectedPrice,
+                    priceCaptured,
+                    quotas,
+                    budgets,
+                    attribution);
         }
 
         public Attempt(

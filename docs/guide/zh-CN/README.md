@@ -386,6 +386,8 @@ Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat
 
 进程内用量发布器使用并行消费者，默认共享容量为 10,000 条，包含排队、等待重试和正在执行的写入；可通过 `CLEVER_LLM_USAGE_WRITE_QUEUE_CAPACITY` 设置正整数调整容量。进行中请求的记账跟踪另有 8,192 条固定上限；达到上限后，即使队列未满，新增请求的记账也可能丢失。同一请求的事件按提交顺序处理，失败分组退避时其他请求仍可处理。数据库写入发生可重试的 SQL 错误后，在首次尝试之外最多重试 3 次，固定间隔 1 秒。可通过 `CLEVER_LLM_USAGE_WRITE_MAX_RETRIES` 配置重试次数（非负整数，0 表示不重试），通过 `CLEVER_LLM_USAGE_WRITE_RETRY_INTERVAL_MS` 配置间隔（正整数，单位毫秒）。重试耗尽后丢弃该写入；队列满时立即丢弃新写入。已确认的数据或约束错误及无关运行时错误也会立即丢弃。每次丢弃都会增加 `clever_llm_usage_write_failures_total`；累计丢弃数达到 2 的幂时记录日志。正常关闭最多等待所有消费者 10 秒，剩余写入可能丢失；类型化事件接口不提供持久化或消息中间件投递。 账号冷却写入沿用原有行为：数据库提交成功但确认丢失时，重试可能再次累加限流次数并延长冷却；这与用量费用结算无关。
 
+如需按用户、OIDC 签发方或映射规则统计 Token 用量，请在各副本配置相同的 `CLEVER_LLM_USAGE_ATTRIBUTION_KEY`。默认关闭采集。同时拥有该团队 `llm.read` 和 `llm.manage` 权限的操作员可以[查询并导出使用化名标识的用量](../../llm-attribution-export.md)。报告分列提供方上报值和估算值，原有调用方配额保持不变。
+
 为 DashScope Fun-ASR 模型设置每秒音频单价。Clever 按供应商报告的时长结算每个 WebSocket 任务，包括断开前已报告的部分用量。[模型计价](../../llm-registry.md#spend-estimates-and-team-budgets)
 
 在 `/v1/chat/completions` 中通过 `tools` 声明函数，从返回的 `tool_calls` 读取调用。应用校验参数后自行执行，并用携带 `tool_call_id` 的 `tool` 消息提交结果。[函数调用格式](../../llm-registry.md#function-tools)

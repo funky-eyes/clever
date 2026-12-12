@@ -218,7 +218,21 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                         45,
                         "LLM per-target instruction policies",
                         connection -> JdbcSchemaMigrator.ensureColumn(
-                                connection, "clever_llm_model", "instruction_policies", "TEXT")));
+                                connection, "clever_llm_model", "instruction_policies", "TEXT")),
+                new JdbcMigration(46, "Pseudonymous LLM usage attribution", connection -> {
+                    JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_usage", "attribution_user_key", "CHAR(64)");
+                    JdbcSchemaMigrator.ensureColumn(
+                            connection, "clever_llm_usage", "attribution_issuer_key", "CHAR(64)");
+                    JdbcSchemaMigrator.ensureColumn(
+                            connection, "clever_llm_usage", "attribution_mapping_key", "CHAR(64)");
+                    JdbcSchemaMigrator.ensureIndex(
+                            connection,
+                            "idx_llm_usage_team_started",
+                            "clever_llm_usage",
+                            false,
+                            "team_id",
+                            "started_ms");
+                }));
     }
 
     private static boolean supportsSharedChatCache(String dialect) {

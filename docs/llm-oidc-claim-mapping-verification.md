@@ -27,9 +27,9 @@ The real HTTP/H2 assertions are in [`LlmOidcCallerContractTest.bindsSignedDiscov
 
 ## Attribution and configuration differences
 
-Clever usage totals remain aggregated by managed caller. The JDBC explanation owner contains the team, caller, opaque identity digest and local-token flag. Tests inspect those persisted values and exercise exact-team and exact-identity lookup. Attempt diagnostics and explanation decisions exclude the test bearer, raw subject, email, issuer and mapping name. Subjects sharing a caller continue to share its quotas and aggregate usage.
+The existing usage endpoint still aggregates by managed caller. The JDBC explanation owner contains the team, caller, opaque identity digest and local-token flag. Tests inspect those persisted values and exercise exact-team and exact-identity lookup. Attempt diagnostics and explanation decisions exclude the test bearer, raw subject, email, issuer and mapping name. Subjects sharing a caller continue to share its quotas and aggregate usage.
 
-AISIX provides subject/provider/mapping fields in usage telemetry. Clever's current per-identity partitioning supplies ownership isolation. An authorized, opt-in export contract for identity attribution remains an open design item under [#366](https://github.com/funky-eyes/clever/issues/366), coordinated with the request/attempt export work in [#367](https://github.com/funky-eyes/clever/issues/367).
+AISIX provides subject/provider/mapping fields in usage telemetry. Clever can attach team-scoped HMAC identifiers to metered attempts. A direct binding records the verified user and issuer without a rule. A claim match also records the selected rule. Two OIDC subjects sharing a caller can be reported separately. The [team report and export](llm-attribution-export.md) keep these fields separate from [request diagnostics](llm-correlation-export.md) and deployment-wide usage delivery.
 
 Clever loads operator-managed issuer profiles at replica startup. [`AuthService.oidcBoundLlmCaller`](../core/src/main/java/icu/funkye/clever/auth/AuthService.java) checks the current token and delegation for a human-delegated caller even when it uses an authentication snapshot. A bootstrap caller uses the snapshot's own check. These fixtures establish neither a deployment-wide revocation deadline nor the ability to recall requests already sent.
 
@@ -42,7 +42,7 @@ Use GraalVM JDK 25 and run the focused cases from the repository root.
 ```sh
 mvn -pl core -am -Dskip.installnodenpm=true -Dskip.npm=true \
   -Dsurefire.failIfNoSpecifiedTests=false \
-  -Dtest='LlmOidcCallerContractTest,LlmCallerAccessContractTest#h2,LlmSnapshotCallerTest,OidcAudienceShapeTest,OidcAuthorizedPartyBindingTest' test
+  -Dtest='LlmAttributionHttpTest,LlmUsageIdentityTest,LlmUsageAttributionTest,LlmUsageContractTest#h2,LlmOidcCallerContractTest,LlmCallerAccessContractTest#h2,LlmSnapshotCallerTest,OidcAudienceShapeTest,OidcAuthorizedPartyBindingTest' test
 ```
 
 The contract fixture starts a loopback OIDC discovery/JWKS service, signs synthetic JWTs, serves a loopback model endpoint, uses the production HTTP routes and persists records in H2. Real identity-provider interoperability and PostgreSQL/MySQL execution of these added assertions remain outside this fixture's measured scope. The comparison is source-based for AISIX, whose Rust runtime was not executed in this verification.

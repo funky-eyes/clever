@@ -99,11 +99,12 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             """
             INSERT INTO clever_llm_usage (request_id,attempt_no,team_id,caller_id,model_id,alias_name,
             provider_id,provider_model,streaming,started_ms,usage_state,outcome,caller_lease_ms,model_lease_ms,provider_lease_ms,
-            route_kind,route_provider_version,route_model_key,route_started_ms,route_expires_at_ms,route_fallback,account_id,member_id)
+            route_kind,route_provider_version,route_model_key,route_started_ms,route_expires_at_ms,route_fallback,account_id,member_id,
+            attribution_user_key,attribution_issuer_key,attribution_mapping_key)
             """;
     private static final String UNMETERED = INSERT
             + """
-            SELECT ?,?,?,?,?,?,?,?,?,?,'pending','pending',NULL,NULL,NULL,?,?,?,%s,%s+?,?,?,? WHERE NOT EXISTS (
+            SELECT ?,?,?,?,?,?,?,?,?,?,'pending','pending',NULL,NULL,NULL,?,?,?,%s,%s+?,?,?,?,?,?,? WHERE NOT EXISTS (
               SELECT 1 FROM clever_llm_quota WHERE team_id=? AND enabled=TRUE
                AND ((scope_kind='CALLER' AND target_id=?) OR (scope_kind='MODEL' AND target_id=?) OR (scope_kind='TARGET' AND target_id=?)))
             AND NOT EXISTS (SELECT 1 FROM clever_llm_rate_policy WHERE team_id=? AND enabled=TRUE)
@@ -120,7 +121,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
               AND NOT EXISTS (SELECT 1 FROM clever_llm_price WHERE provider_id=? AND model_key=? AND currency IS NOT NULL)))
             """;
     private static final String METERED =
-            INSERT + " VALUES (?,?,?,?,?,?,?,?,?,?,'pending','pending',?,?,?,?,?,?,%s,%s+?,?,?,?)";
+            INSERT + " VALUES (?,?,?,?,?,?,?,?,?,?,'pending','pending',?,?,?,?,?,?,%s,%s+?,?,?,?,?,?,?)";
     private static final String PENDING = " WHERE request_id=? AND attempt_no=? AND outcome='pending'";
     private static final String FINISH =
             """
@@ -534,6 +535,11 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             s.setObject(index++, attempt == null ? null : attempt.fallback(), Types.BOOLEAN);
             s.setString(index++, model.selectedAccountId() == null ? accountId : model.selectedAccountId());
             s.setString(index++, model.selectedMemberId());
+            // Keep the verified dispatch identity across asynchronous settlement and retries.
+            var attribution = attempt == null ? null : attempt.attribution();
+            s.setString(index++, attribution == null ? null : attribution.userKey());
+            s.setString(index++, attribution == null ? null : attribution.issuerKey());
+            s.setString(index++, attribution == null ? null : attribution.mappingKey());
             if (unmetered) {
                 s.setString(index++, model.teamId());
                 s.setString(index++, credential);
@@ -1058,6 +1064,83 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                 }
                 return List.copyOf(items);
             }
+        }
+    }
+
+    private static final java.util.regex.Pattern UUID_FILTER =
+            java.util.regex.Pattern.compile("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}");
+
+    @Override
+    public List<IdentityUsage> identityUsage(
+            String team, long fromMs, long toMs, String requestId, AttributionGroup group, int limit)
+            throws SQLException {
+        if (team == null || !UUID_FILTER.matcher(team).matches() || limit < 1 || limit > 1001)
+            throw new IllegalArgumentException("Invalid usage attribution scope");
+        if (requestId == null) {
+            if (fromMs < 0 || toMs <= fromMs || toMs > 253402300799999L || toMs - fromMs > 86_400_000L)
+                throw new IllegalArgumentException("Invalid usage attribution window");
+        } else if (fromMs != 0 || toMs != 0 || !UUID_FILTER.matcher(requestId).matches()) {
+            throw new IllegalArgumentException("Invalid usage attribution request");
+        }
+        // Project omitted dimensions to NULL before grouping. Keep unclassified rows in the same query.
+        String dimensions =
+                switch (group) {
+                    case IDENTITY ->
+                        "attribution_user_key AS user_key, attribution_issuer_key AS issuer_key, attribution_mapping_key AS mapping_key";
+                    case USER -> "attribution_user_key AS user_key, NULL AS issuer_key, NULL AS mapping_key";
+                    case ISSUER -> "NULL AS user_key, attribution_issuer_key AS issuer_key, NULL AS mapping_key";
+                    case MAPPING ->
+                        "NULL AS user_key, attribution_issuer_key AS issuer_key, attribution_mapping_key AS mapping_key";
+                };
+        String filter = requestId == null ? "started_ms >= ? AND started_ms < ?" : "request_id = ?";
+        String sql =
+                """
+                SELECT user_key, issuer_key, mapping_key,
+                       COUNT(DISTINCT request_id), COUNT(*),
+                       COUNT(CASE WHEN usage_state='provider_reported' THEN 1 END),
+                       COUNT(CASE WHEN usage_state IN ('estimated','estimated_incomplete') THEN 1 END),
+                       COALESCE(SUM(CASE WHEN usage_state='provider_reported' THEN CAST(input_tokens AS DECIMAL(38,0)) END),0),
+                       COALESCE(SUM(CASE WHEN usage_state='provider_reported' THEN CAST(output_tokens AS DECIMAL(38,0)) END),0),
+                       COALESCE(SUM(CASE WHEN usage_state='provider_reported' THEN CAST(total_tokens AS DECIMAL(38,0)) END),0),
+                       COALESCE(SUM(CASE WHEN usage_state IN ('estimated','estimated_incomplete') THEN CAST(total_tokens AS DECIMAL(38,0)) END),0)
+                FROM (SELECT %s, request_id, usage_state, input_tokens, output_tokens, total_tokens
+                      FROM clever_llm_usage WHERE team_id=? AND %s) AS scoped
+                GROUP BY user_key, issuer_key, mapping_key
+                ORDER BY CASE WHEN user_key IS NULL THEN 0 ELSE 1 END, user_key,
+                         CASE WHEN issuer_key IS NULL THEN 0 ELSE 1 END, issuer_key,
+                         CASE WHEN mapping_key IS NULL THEN 0 ELSE 1 END, mapping_key
+                LIMIT ?
+                """
+                        .formatted(dimensions, filter);
+        try (var connection = db.getConnection();
+                var query = connection.prepareStatement(sql)) {
+            query.setString(1, team);
+            if (requestId == null) {
+                query.setLong(2, fromMs);
+                query.setLong(3, toMs);
+                query.setInt(4, limit);
+            } else {
+                query.setString(2, requestId);
+                query.setInt(3, limit);
+            }
+            var results = new ArrayList<IdentityUsage>();
+            try (var rows = query.executeQuery()) {
+                while (rows.next()) {
+                    results.add(new IdentityUsage(
+                            rows.getString(1),
+                            rows.getString(2),
+                            rows.getString(3),
+                            rows.getLong(4),
+                            rows.getLong(5),
+                            rows.getLong(6),
+                            rows.getLong(7),
+                            rows.getBigDecimal(8),
+                            rows.getBigDecimal(9),
+                            rows.getBigDecimal(10),
+                            rows.getBigDecimal(11)));
+                }
+            }
+            return List.copyOf(results);
         }
     }
 

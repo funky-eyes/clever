@@ -3,6 +3,7 @@ package icu.funkye.clever.auth;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.config.RuntimeSettings;
 import icu.funkye.clever.llm.LlmRegistry;
+import icu.funkye.clever.llm.LlmUsageAttribution;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.upstream.ApacheHttpRuntime;
 import tools.jackson.core.StreamReadFeature;
@@ -41,9 +42,15 @@ public final class LlmOidcCallers {
     private static final LlmOidcCallers DISABLED = new LlmOidcCallers(Map.of());
 
     private final Map<String, Issuer> issuers;
+    private final LlmUsageIdentity usage;
 
     private LlmOidcCallers(Map<String, Issuer> issuers) {
+        this(issuers, LlmUsageIdentity.parse(null));
+    }
+
+    private LlmOidcCallers(Map<String, Issuer> issuers, LlmUsageIdentity usage) {
         this.issuers = Map.copyOf(issuers);
+        this.usage = usage;
     }
 
     public static LlmOidcCallers disabled() {
@@ -51,7 +58,12 @@ public final class LlmOidcCallers {
     }
 
     public static LlmOidcCallers fromSystem(CleverConfig config, ApacheHttpRuntime runtime) {
-        return parse(RuntimeSettings.getenv(SETTING), config, runtime);
+        return parse(RuntimeSettings.getenv(SETTING), config, runtime)
+                .withUsageAttributionKey(RuntimeSettings.getenv(LlmUsageIdentity.SETTING));
+    }
+
+    public LlmOidcCallers withUsageAttributionKey(String key) {
+        return new LlmOidcCallers(issuers, LlmUsageIdentity.parse(key));
     }
 
     static LlmOidcCallers parse(String value, CleverConfig config, ApacheHttpRuntime runtime) {
@@ -105,14 +117,28 @@ public final class LlmOidcCallers {
             AuthService auth,
             java.util.function.Supplier<DataPlaneAuthenticationSnapshot> snapshots)
             throws AuthenticationException {
+        return verifyForUsage(request, auth, snapshots).identity();
+    }
+
+    public record VerifiedCaller(AuthService.ApiCaller identity, LlmUsageAttribution attribution) {}
+
+    public VerifiedCaller verifyForUsage(
+            GatewayRequest request,
+            AuthService auth,
+            java.util.function.Supplier<DataPlaneAuthenticationSnapshot> snapshots)
+            throws AuthenticationException {
         if (issuers.isEmpty()) {
-            return snapshots == null ? auth.verifyApiCaller(request) : auth.verifyApiCallerSnapshot(request, snapshots);
+            return local(
+                    snapshots == null
+                            ? auth.verifyApiCaller(request)
+                            : auth.verifyApiCallerSnapshot(request, snapshots));
         }
         String token = AuthService.requireSingleApiCallerBearer(request);
         if (AuthService.isLocalJwtAlgorithm(token)) {
-            return snapshots == null
-                    ? auth.verifyApiCallerBearer(token)
-                    : auth.verifyApiCallerSnapshot(request, snapshots);
+            return local(
+                    snapshots == null
+                            ? auth.verifyApiCallerBearer(token)
+                            : auth.verifyApiCallerSnapshot(request, snapshots));
         }
         Issuer issuer = issuers.get(OidcAuthenticator.inferenceIssuerHint(token));
         if (issuer == null) throw new AuthenticationException("OIDC issuer is not approved for inference");
@@ -121,16 +147,24 @@ public final class LlmOidcCallers {
         Binding binding = issuer.bindings().get(verified.identity().subject());
         if (binding != null) {
             if (!binding.enabled()) throw new AuthenticationException("OIDC inference caller is not enabled");
-            return auth.oidcBoundLlmCaller(
-                    binding.target().callerId(), binding.target().teamId(), verified, snapshots);
+            var target = binding.target();
+            return new VerifiedCaller(
+                    auth.oidcBoundLlmCaller(target.callerId(), target.teamId(), verified, snapshots),
+                    usage.oidc(target.teamId(), verified.identity(), null));
         }
         for (ClaimMapping mapping : issuer.mappings()) {
             if (mapping.matches(jwt.claims())) {
-                return auth.oidcBoundLlmCaller(
-                        mapping.target().callerId(), mapping.target().teamId(), verified, snapshots);
+                var target = mapping.target();
+                return new VerifiedCaller(
+                        auth.oidcBoundLlmCaller(target.callerId(), target.teamId(), verified, snapshots),
+                        usage.oidc(target.teamId(), verified.identity(), mapping.name()));
             }
         }
         throw new AuthenticationException("OIDC inference caller is not enabled");
+    }
+
+    private VerifiedCaller local(AuthService.ApiCaller caller) {
+        return new VerifiedCaller(caller, usage.local(caller.teams(), caller.localTokenOwner()));
     }
 
     private static Map<String, Binding> bindings(JsonNode entries) {
