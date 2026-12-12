@@ -336,6 +336,8 @@ An exact subject binding takes precedence, including a disabled binding or one w
 
 An unmapped identity or an inactive or wrongly scoped caller receives HTTP 401. Requests needing an additional model grant receive HTTP 403. Every identity mapped to the same caller shares its quotas, budgets and aggregate usage. Chat caching and request explanations stay partitioned by issuer, subject and caller. The gateway does not attach raw claims, JWT subjects or mapping names to usage records. [AISIX claim mappings](https://docs.api7.ai/ai-gateway/traffic-controls/claim-mappings)
 
+The [claim-mapping verification matrix](llm-oidc-claim-mapping-verification.md) records the checked selection, revocation and identity-ownership contracts, source revisions and remaining attribution differences.
+
 ## Use an OpenAI client
 
 Point the SDK at Clever's `/v1` base URL and supply the Clever-issued API token. `GET /v1/models` returns the public aliases currently accessible to that token. `POST /v1/chat/completions` returns one buffered text or function-tool completion. The following example uses the OpenAI Python SDK.
