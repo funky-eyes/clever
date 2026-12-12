@@ -412,6 +412,10 @@ Anthropic SDK 可將 Clever 呼叫權杖用作 API Key，使用已授權的 Chat
 
 同一編輯器也可連接 Presidio Analyzer，並透過獲授權的向量嵌入別名啟用語意快取。 [外部檢查](../../llm-registry.md#external-content-safety-with-presidio) · [語意快取](../../llm-registry.md#semantic-chat-response-caching)
 
+升級所有服務副本後，啟用**外部護欄**並選擇 **OpenAI Moderation**。輸入獨立的 OpenAI 金鑰，將逾時設為 50–2,000 毫秒。切換檢查服務不會沿用金鑰。儲存前請確認 `external_guardrails.input_messages`。此選項會將所選範圍內的輸入文字傳送到 `https://api.openai.com/v1/moderations`，使用 `omni-moderation-latest` 審核，監測模式也會傳送。預設檢查全部訊息（`all`），選擇 `latest_turn` 可略過已回答的歷史訊息和 system/developer 指令。
+
+**監測**模式記錄命中後放行。**執行**模式會在推論前攔截命中的輸入（HTTP 422）。遠端審核失敗時，執行模式預設傳回 HTTP 503。僅在允許這類故障期間繼續請求時啟用 `fail_open`。[OpenAI Moderation 設定](../../llm-registry.md#openai-moderation-for-input-text)
+
 在聊天策略中設定語意選模，或讓有限數量的模型共同回答，再由評審模型生成最終回覆。 [語意路由](../../llm-registry.md#semantic-model-routing) · [多模型評審](../../llm-registry.md#multi-model-ensemble-and-judge)
 
 在平台目錄的 OpenAI 相容或 Anthropic 供應商上開啟 API Key 帳戶，可設定備用金鑰、查看冷卻和供應商回報的用量。[供應商帳戶](../../llm-registry.md#manage-a-secondary-provider-api-key)

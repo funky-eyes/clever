@@ -47,6 +47,163 @@ class LlmExternalChatInspectorTest {
             [{"entity_type":"EMAIL_ADDRESS","score":1.0,"start":2,"end":8}]
             """;
 
+    private static LlmExternalChatInspector.Config moderationPolicy() {
+        return LlmExternalChatInspector.Config.parse(OpenAiChatJson.JSON
+                .createObjectNode()
+                .put("backend", "openai_moderation")
+                .put("direction", "input")
+                .put("mode", "enforce")
+                .put("action", "block")
+                .put("input_messages", "latest_turn")
+                .put("timeout_ms", 1500)
+                .put("fail_open", true));
+    }
+
+    @Test
+    void moderationNeverForwardsToAnArbitraryOriginOrReusesPresidioSettings() {
+        try (var transport = new ApacheLlmTransport(1, Duration.ofSeconds(2))) {
+            var targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            for (String origin : List.of(
+                    "https://example.com/v1/moderations",
+                    "http://localhost/v1/moderations",
+                    "http://user@127.0.0.1/v1/moderations",
+                    "http://127.0.0.1/v1/moderations?query",
+                    "http://127.0.0.1/v1/moderations#fragment",
+                    "http://127.0.0.1/other")) {
+                assertThatThrownBy(() -> new LlmExternalChatInspector(transport, targets, java.net.URI.create(origin)))
+                        .isInstanceOf(IllegalArgumentException.class);
+            }
+        }
+        var mod = moderationPolicy();
+        record InvalidConfig(String endpoint, String language, List<String> entities) {}
+        for (var cfg : List.of(
+                new InvalidConfig("https://example.com/v1/moderations", null, List.of()),
+                new InvalidConfig(mod.endpoint(), "en", List.of()),
+                new InvalidConfig(mod.endpoint(), null, List.of("PERSON")))) {
+            assertThatThrownBy(() -> new LlmExternalChatInspector.Config(
+                            cfg.endpoint(),
+                            INPUT,
+                            ENFORCE,
+                            BLOCK,
+                            cfg.language(),
+                            cfg.entities(),
+                            500,
+                            mod.inputMessages(),
+                            mod.backend(),
+                            false))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    void moderationChecksAuthorityBeforeAndAfterEvenWithFailOpenAndOnlySendsSelectedInput() throws Exception {
+        var requests = new CopyOnWriteArrayList<JsonNode>();
+        var reply = new java.util.concurrent.atomic.AtomicReference<>("{\"results\":[{\"flagged\":false}]}");
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/moderations", exchange -> {
+            try (exchange) {
+                requests.add(OpenAiChatJson.object(exchange.getRequestBody().readAllBytes()));
+                respond(exchange, 200, reply.get());
+            }
+        });
+        server.start();
+        try (var transport = new ApacheLlmTransport(1, Duration.ofSeconds(2))) {
+            var inspector = new LlmExternalChatInspector(
+                    transport,
+                    new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
+                    java.net.URI.create(
+                            "http://127.0.0.1:" + server.getAddress().getPort() + "/v1/moderations"));
+            var engine = new LlmChatGuardrails(inspector);
+            var config = moderationPolicy();
+            var prompt = prompt("private-history");
+            prompt.withArray("messages").addObject().put("role", "assistant").put("content", "old-answer");
+            prompt.withArray("messages").addObject().put("role", "system").put("content", "system-rule");
+            prompt.withArray("messages").addObject().put("role", "user").put("content", "selected");
+            assertThatThrownBy(() -> inspector.inspect(config, null, List.of("text"), deadline(), ABORT, () -> {}))
+                    .isInstanceOf(LlmExternalChatInspector.Unavailable.class);
+            assertFailure(
+                    () -> inspector.inspect(config, CREDENTIAL, List.of("raw-prompt"), deadline(), ABORT, () -> {
+                        throw new icu.funkye.clever.auth.AuthenticationException(CREDENTIAL);
+                    }),
+                    401,
+                    "invalid_api_key");
+            assertFailure(
+                    () -> inspector.inspect(config, CREDENTIAL, List.of("raw-prompt"), deadline(), ABORT, () -> {
+                        throw new IOException(CREDENTIAL);
+                    }),
+                    503,
+                    "service_unavailable");
+            assertThat(requests).isEmpty();
+            var checks = new AtomicInteger();
+            assertFailure(
+                    () -> inspector.inspect(config, CREDENTIAL, List.of("raw-prompt"), deadline(), ABORT, () -> {
+                        if (checks.incrementAndGet() == 2)
+                            throw new icu.funkye.clever.auth.AuthenticationException(CREDENTIAL);
+                    }),
+                    401,
+                    "invalid_api_key");
+            assertThat(requests).hasSize(1);
+            assertThat(engine.inspectInput(null, config, CREDENTIAL, prompt, deadline(), ABORT))
+                    .isFalse();
+            assertThat(requests.getLast().path("input").stringValue()).isEqualTo("selected");
+            for (String invalid : List.of(
+                    "",
+                    "null",
+                    "[]",
+                    "{}",
+                    "{\"results\":false}",
+                    "{\"results\":[]}",
+                    "{\"results\":[null]}",
+                    "{\"results\":[{}]}",
+                    "{\"results\":[{\"flagged\":0}]}",
+                    "{\"results\":[{\"flagged\":false,\"flagged\":true}]}")) {
+                reply.set(invalid);
+                assertThatThrownBy(() ->
+                                inspector.inspect(config, CREDENTIAL, List.of("text"), deadline(), ABORT, () -> {}))
+                        .isInstanceOf(LlmExternalChatInspector.Unavailable.class);
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void moderationValidatesBackendWindowAndFixedDestination() {
+        var value = OpenAiChatJson.JSON
+                .createObjectNode()
+                .put("backend", "openai_moderation")
+                .put("direction", "input")
+                .put("mode", "enforce")
+                .put("action", "block")
+                .put("timeout_ms", 1000);
+        var config = LlmExternalChatInspector.Config.parse(value);
+        assertThat(config.endpoint()).isEqualTo("https://api.openai.com/v1/moderations");
+        assertThat(config.toJson().has("endpoint")).isFalse();
+        assertThat(LlmExternalChatInspector.Config.parse(config.toJson())).isEqualTo(config);
+        for (String field : List.of("endpoint", "language", "entities", "credential", "fail_open", "unknown")) {
+            assertThatThrownBy(() -> LlmExternalChatInspector.Config.parse(
+                            value.deepCopy().put(field, "invalid")))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        for (String field : List.of("backend", "mode", "direction", "action", "timeout_ms", "input_messages")) {
+            assertThatThrownBy(() -> LlmExternalChatInspector.Config.parse(
+                            value.deepCopy().putNull(field)))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        for (var invalid : List.of(
+                value.deepCopy().put("direction", "both"),
+                value.deepCopy().put("action", "redact"),
+                value.deepCopy().put("timeout_ms", 49),
+                value.deepCopy().put("timeout_ms", 2001),
+                value.deepCopy().put("backend", "unknown"))) {
+            assertThatThrownBy(() -> LlmExternalChatInspector.Config.parse(invalid))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        value.put("input_messages", "latest_turn").put("fail_open", true);
+        var latest = LlmExternalChatInspector.Config.parse(value);
+        assertThat(latest.toJson()).isEqualTo(value);
+    }
+
     @Test
     void validAnalyzerAllowsBlocksAndRedactsAfterLocalRules() throws Exception {
         try (var fixture = new Fixture((exchange, request) ->
