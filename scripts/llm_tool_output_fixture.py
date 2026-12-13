@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
 import time
 from urllib.parse import urlsplit
+from typing import NamedTuple
 from uuid import UUID
 
 VARIANTS = ("baseline", "collapsed", "missing-fact")
@@ -17,19 +18,77 @@ REQUIRED_FACTS = (
 REPEATED_LINE = "INFO Checked cached build input; no changes detected"
 
 
-def fixture_text(variant):
+class Task(NamedTuple):
+    label: str
+    header: str
+    repeated: str
+    facts: tuple
+    prompt: str
+    answer: str
+
+
+_TASKS = {
+    "build-log": Task(
+        "repeated build log", "Starting isolated build", REPEATED_LINE, REQUIRED_FACTS,
+        "Return exactly three lines copied verbatim, with no Markdown: the ERROR line, "
+        "the DETAIL line and the line giving the build exit status, in that order.",
+        "\n".join(REQUIRED_FACTS),
+    ),
+    "locate-code": Task(
+        "repeated search results", "Search results for decode_worker",
+        "tests/worker.py:37:    assert decode_worker(payload) == expected",
+        ("src/worker.py:37:def decode_worker(payload):",
+         "src/worker.py:73:    return decode_worker(payload)",
+         "src/legacy.py:37:def decode_worker_v1(payload):",
+         "Search exited with status 0"),
+        "Return only the path:line defining the exact function decode_worker in src, "
+        "excluding calls and similarly named functions. No Markdown.",
+        "src/worker.py:37",
+    ),
+    "fix-test": Task(
+        "failing boundary assertion", "Running tests/test_limit.py",
+        "INFO Resetting the worker queue for the next test",
+        ("CONTRACT accepts(n) is True for n <= 8 and False otherwise",
+         "FAIL tests/test_limit.py:18: assert accepts(8) is False",
+         "AssertionError: assert True is False", "Tests exited with status 1"),
+        "Return only the corrected Python assert statement for the failing boundary test. "
+        "Keep the input and the 'is' comparison, changing only the expected boolean "
+        "to match the contract. No Markdown.",
+        "assert accepts(8) is True",
+    ),
+}
+TASKS = tuple(_TASKS)
+
+
+def task_label(task):
+    return _TASKS[task].label
+
+
+def task_prompt(task):
+    return _TASKS[task].prompt
+
+
+def grade_answer(task, answer):
+    # Match the complete answer without executing model-supplied code.
+    return isinstance(answer, str) and answer.strip().splitlines() == _TASKS[task].answer.splitlines()
+
+
+def fixture_text(variant, task="build-log"):
     if variant not in VARIANTS:
         raise ValueError(f"unknown tool-output variant: {variant}")
+    if task not in TASKS:
+        raise ValueError(f"unknown tool-output task: {task}")
+    case = _TASKS[task]
     repetitions = 64 if variant == "baseline" else 1
-    facts = REQUIRED_FACTS[1:] if variant == "missing-fact" else REQUIRED_FACTS
-    lines = ["Starting isolated build", *([REPEATED_LINE] * repetitions), *facts]
+    facts = case.facts[1:] if variant == "missing-fact" else case.facts
+    lines = [case.header, *([case.repeated] * repetitions), *facts]
     return "\n".join(lines) + "\n"
 
 
-def observe_tool_text(text):
+def observe_tool_text(text, task="build-log"):
     return {
         "tool_output_bytes": len(text.encode("utf-8")),
-        "evidence_preserved": all(fact in text for fact in REQUIRED_FACTS),
+        "evidence_preserved": all(fact in text for fact in _TASKS[task].facts),
     }
 
 

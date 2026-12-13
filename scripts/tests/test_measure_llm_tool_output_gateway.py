@@ -13,7 +13,8 @@ from uuid import UUID, uuid4
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
-from llm_tool_output_fixture import REQUIRED_FACTS
+from llm_tool_output_fixture import fixture_text
+from measure_llm_tool_output_gateway import tool_result
 
 TEAM = str(uuid4())
 PROVIDER = str(uuid4())
@@ -78,7 +79,14 @@ try:
 except HTTPError:
     print("Private failure body and " + token, file=sys.stderr)
     sys.exit(9)
-answer = "\n".join(text.splitlines()[-3:])
+if text.startswith("Search results"):
+    assert "decode_worker" in sys.argv[-1]
+    answer = "src/worker.py:37"
+elif text.startswith("Running tests"):
+    assert "corrected Python assert" in sys.argv[-1]
+    answer = "assert accepts(8) is True" if claude else "assert accepts(8) is False"
+else:
+    answer = "\n".join(text.splitlines()[-3:])
 print(json.dumps({"type": "result", "result": answer}) if claude else answer)
 '''
 
@@ -191,14 +199,61 @@ class ApprovedGatewayExperimentTest(unittest.TestCase):
         self.addCleanup(self.gateway.shutdown)
         self.addCleanup(self.gateway.release_headers.set)
 
-    def run_experiment(self, pairs=1):
+    def run_experiment(self, pairs=1, task=None):
         return subprocess.run(
             [sys.executable, str(SCRIPTS / "measure_llm_tool_output_gateway.py"),
              "--gateway", f"http://127.0.0.1:{self.gateway.server_port}", "--team", TEAM,
              "--claude-alias", "claude-alias", "--codex-alias", "codex-alias",
-             "--claude", str(self.cli), "--codex", str(self.cli), "--pairs", str(pairs)],
+             "--claude", str(self.cli), "--codex", str(self.cli), "--pairs", str(pairs),
+             *(["--task", task] if task else [])],
             env=self.env, text=True, capture_output=True, timeout=35,
         )
+
+    def test_task_selection_grades_both_clients_and_limits_deltas_to_comparable_pairs(self):
+        for task in ("locate-code", "fix-test"):
+            with self.subTest(task=task):
+                self.gateway.rows.clear()
+                result = self.run_experiment(task=task)
+                self.assertEqual(0, result.returncode, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(task, report["task"])
+                claude, codex = (lane["pairs"][0] for lane in report["results"])
+                for pair in (claude, codex):
+                    for arm in pair["arms"]:
+                        expected = fixture_text(arm["arm"], task).encode("utf-8")
+                        self.assertEqual(len(expected), arm["fixture_bytes"])
+                self.assertTrue(claude["comparable"])
+                self.assertFalse(claude["provider_token_comparable"])
+                self.assertNotIn("collapsed_minus_baseline_tokens", claude)
+                if task == "locate-code":
+                    self.assertTrue(codex["provider_token_comparable"])
+                    self.assertEqual({"input": 0, "output": 0, "total": 0}, codex["collapsed_minus_baseline_tokens"])
+                else:
+                    self.assertFalse(codex["comparable"])
+                    self.assertNotIn("collapsed_minus_baseline_tokens", codex)
+                    for arm in codex["arms"]:
+                        self.assertEqual(["result_facts"], arm["failures"])
+
+    def test_claude_read_requires_all_fixture_lines_in_order_with_repetitions(self):
+        fixture = Path(self.dir.name, "fixture.log")
+        fixture.write_text(fixture_text("baseline"), encoding="utf-8")
+        lines = fixture.read_text(encoding="utf-8").splitlines()
+
+        def verifies(contents):
+            numbered = "\n".join(f"{i}→{line}" for i, line in enumerate(contents, 1))
+            body = {"messages": [
+                {"role": "assistant", "content": [{"type": "tool_use", "name": "Read", "id": "tool_1",
+                                                   "input": {"file_path": str(fixture)}}]},
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool_1", "content": numbered}]},
+            ]}
+            return tool_result("claude", body, fixture)[1]
+
+        self.assertTrue(verifies(lines))
+        self.assertTrue(verifies(lines + [""]))  # Claude Code also numbers the final empty line.
+        self.assertFalse(verifies(lines + ["unexpected"]))
+        self.assertFalse(verifies(lines[1:]))
+        self.assertFalse(verifies(lines[:1] + lines[2:]))
+        self.assertFalse(verifies(lines[::-1]))
 
     def test_entrypoint_alternates_arms_and_preserves_partial_unavailable_and_failed_results(self):
         self.gateway.fail_codex = self.gateway.no_usage = True

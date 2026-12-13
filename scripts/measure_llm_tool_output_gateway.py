@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run paired CLI build-log tasks on a preconfigured Clever test gateway."""
+"""Run paired CLI coding tasks on a preconfigured Clever test gateway."""
 
 import argparse
 import base64
@@ -19,7 +19,7 @@ import time
 from uuid import uuid4
 
 from llm_tool_output_fixture import (
-    REQUIRED_FACTS, REPEATED_LINE, fixture_text, gateway_connection, gateway_origin, observe_inference,
+    TASKS, fixture_text, gateway_connection, gateway_origin, grade_answer, observe_inference, task_label, task_prompt,
 )
 from smoke_llm_claude_code import run_claude
 from smoke_llm_codex_cli import run_codex
@@ -142,9 +142,8 @@ def tool_result(client, body, fixture):
         for _, trace in results:
             if isinstance(trace, str):
                 lines = [re.sub(r"^\s*\d+[→\t]", "", line) for line in trace.splitlines()]
-                if all(fact in lines for fact in REQUIRED_FACTS) and lines.count(REPEATED_LINE) == (
-                    fixture.read_text(encoding="utf-8").splitlines().count(REPEATED_LINE)
-                ):
+                expected = fixture.read_text(encoding="utf-8").splitlines()
+                if lines == expected or lines == expected + [""]:
                     return tool_ids, True
         return tool_ids, False
 
@@ -335,17 +334,16 @@ def collect(origin, base, manager, arm, capture, before):
     return requests, provider_measurement(requests, before, after)
 
 
-def run_arm(url, origin, base, manager, arm, executable, root):
+def run_arm(url, origin, base, manager, arm, executable, root, task="build-log"):
     before = aggregate(origin, base, manager, arm)
     if before["usage_states"]["pending"]:
         raise ExperimentError("Experiment caller has pending usage from another run")
     fixture = root / "fixture.log"
-    fixture.write_text(fixture_text(arm.name), encoding="utf-8")
+    fixture.write_text(fixture_text(arm.name, task), encoding="utf-8")
     capture = Capture(arm, fixture)
     file = str(fixture) if arm.client == "claude" else "fixture.log"
     action = f"Use only the Read tool on {file}" if arm.client == "claude" else "Use only /bin/cat fixture.log once"
-    prompt = (action + ". Return exactly three lines copied verbatim, with no Markdown: the ERROR line, "
-              "the DETAIL line and the line giving the build exit status, in that order.")
+    prompt = action + ". " + task_prompt(task)
     result = None
     relay_token = secrets.token_urlsafe(32)
     with observe_inference(url, arm.token, inspection=capture, local_token=relay_token) as (relay, _):
@@ -368,7 +366,7 @@ def run_arm(url, origin, base, manager, arm, executable, root):
             answer = next((item.get("result") for item in reversed(events) if item.get("type") == "result"), "")
         else:
             answer = "" if result is None else result.stdout
-        facts = isinstance(answer, str) and tuple(answer.strip().splitlines()) == REQUIRED_FACTS
+        facts = grade_answer(task, answer)
     except (AttributeError, TypeError, ValueError):
         facts = False
         capture.failed("client_output")
@@ -422,6 +420,7 @@ def main():
     parser.add_argument("--codex-alias", required=True)
     parser.add_argument("--claude", default="claude")
     parser.add_argument("--codex", default="codex")
+    parser.add_argument("--task", choices=TASKS, default="build-log")
     parser.add_argument("--pairs", type=int, choices=range(1, 6), default=1)
     args = parser.parse_args()
 
@@ -442,7 +441,7 @@ def main():
         parser.error("Invalid gateway preflight report")
 
     base = f"/teams/{args.team}/llm/usage"
-    report = {"scope": "configured gateway", "fixture": "repeated build log", "results": []}
+    report = {"scope": "configured gateway", "task": args.task, "fixture": task_label(args.task), "results": []}
     for client, binary in binaries.items():
         lane = {"client": client, "version": versions[client], "alias": aliases[client], "pairs": []}
         report["results"].append(lane)
@@ -455,7 +454,7 @@ def main():
                 for name in order:
                     root.mkdir()
                     try:
-                        sample = run_arm(args.gateway, origin, base, manager, arms[(client, name)], binary, root)
+                        sample = run_arm(args.gateway, origin, base, manager, arms[(client, name)], binary, root, args.task)
                     except (ExperimentError, AttributeError, KeyError, TypeError, ValueError):
                         sample = {"arm": name, "task_success": False, "attributed": False,
                                   "failures": ["attribution_failed"]}
