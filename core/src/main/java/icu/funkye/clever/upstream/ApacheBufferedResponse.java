@@ -8,10 +8,10 @@ import org.apache.hc.core5.http.nio.AsyncResponseConsumer;
 import org.apache.hc.core5.http.nio.CapacityChannel;
 import org.apache.hc.core5.http.protocol.HttpContext;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.http.HttpHeaders;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.List;
 
 final class ApacheBufferedResponse<T> implements AsyncResponseConsumer<T> {
@@ -24,7 +24,8 @@ final class ApacheBufferedResponse<T> implements AsyncResponseConsumer<T> {
     private final Result<T> result;
     private int status;
     private HttpHeaders headers;
-    private ByteArrayOutputStream body;
+    // Body callbacks are serialized by the reactor. Cancellation can detach the buffer from another thread.
+    private volatile Buffer body;
     private FutureCallback<T> callback;
 
     ApacheBufferedResponse(int limit, Result<T> result) {
@@ -45,7 +46,7 @@ final class ApacheBufferedResponse<T> implements AsyncResponseConsumer<T> {
         }
         long length = entity.getContentLength();
         if (length > limit) throw new LimitExceeded();
-        body = new ByteArrayOutputStream((int) (length < 0 ? Math.min(256, limit) : Math.min(8192, length)));
+        body = new Buffer(limit, length);
     }
 
     @Override
@@ -53,26 +54,26 @@ final class ApacheBufferedResponse<T> implements AsyncResponseConsumer<T> {
 
     @Override
     public void updateCapacity(CapacityChannel channel) throws IOException {
-        channel.update((int) Math.min(8192L, (long) limit - body.size() + 1));
+        var buffer = body;
+        if (buffer != null) channel.update((int) Math.min(8192L, (long) limit - buffer.size + 1));
     }
 
     @Override
     public void consume(ByteBuffer data) throws IOException {
-        int size = data.remaining();
-        if (size > limit - body.size()) throw new LimitExceeded();
-        if (data.hasArray()) {
-            body.write(data.array(), data.arrayOffset() + data.position(), size);
+        var buffer = body;
+        if (buffer == null) {
             data.position(data.limit());
-        } else {
-            byte[] chunk = new byte[size];
-            data.get(chunk);
-            body.writeBytes(chunk);
+            return;
         }
+        buffer.append(data, limit);
     }
 
     @Override
     public void streamEnd(List<? extends Header> trailers) {
-        callback.completed(result.create(status, headers, body.toByteArray()));
+        var buffer = body;
+        if (buffer == null) return;
+        body = null;
+        callback.completed(result.create(status, headers, buffer.finish()));
     }
 
     @Override
@@ -89,6 +90,35 @@ final class ApacheBufferedResponse<T> implements AsyncResponseConsumer<T> {
         for (Throwable cause = failure; cause != null; cause = cause.getCause())
             if (cause instanceof LimitExceeded) return true;
         return false;
+    }
+
+    private static final class Buffer {
+        private byte[] bytes;
+        private int size;
+        private int growthLimit;
+
+        Buffer(int limit, long length) {
+            // Use Content-Length to avoid growing past the expected end, without reserving it up front.
+            growthLimit = length < 0 ? limit : (int) length;
+            bytes = new byte[Math.min(length < 0 ? 256 : 8192, growthLimit)];
+        }
+
+        void append(ByteBuffer data, int limit) throws LimitExceeded {
+            int length = data.remaining();
+            if (length > limit - size) throw new LimitExceeded();
+            int required = size + length;
+            if (required > bytes.length) {
+                if (required > growthLimit) growthLimit = limit;
+                long capacity = Math.max(required, 2L * bytes.length);
+                bytes = Arrays.copyOf(bytes, (int) Math.min(growthLimit, capacity));
+            }
+            data.get(bytes, size, length);
+            size = required;
+        }
+
+        byte[] finish() {
+            return size == bytes.length ? bytes : Arrays.copyOf(bytes, size);
+        }
     }
 
     private static final class LimitExceeded extends IOException {
