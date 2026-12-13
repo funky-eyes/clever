@@ -27,6 +27,16 @@ final class LlmLocalQuotaAdmission {
             .thenComparing(a -> a.key().requestId())
             .thenComparingInt(a -> a.key().attempt()));
 
+    private final boolean deferExpiry;
+
+    LlmLocalQuotaAdmission() {
+        this(false);
+    }
+
+    LlmLocalQuotaAdmission(boolean deferExpiry) {
+        this.deferExpiry = deferExpiry;
+    }
+
     private static final class State {
         final LlmQuotaStore.Scope scope;
         int inFlight;
@@ -234,8 +244,13 @@ final class LlmLocalQuotaAdmission {
         var attempt = new Active(request, plan.limits, plan.rates, now, Math.addExact(now, leaseMillis), metered);
         var result = plan.reserve(metered);
         active.put(request, attempt);
-        deadlines.add(attempt);
+        // A pending JDBC admission must remain refundable even if the lease elapses while blocked.
+        if (!deferExpiry) deadlines.add(attempt);
         return result;
+    }
+
+    synchronized void activate(LlmUsageStore.Key key) {
+        deadlines.add(active.get(key));
     }
 
     private void checkLimits(
