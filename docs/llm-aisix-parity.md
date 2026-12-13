@@ -6,6 +6,8 @@ The [follow-up issues](https://github.com/funky-eyes/clever/issues/354) compare 
 
 The [custom guardrail extension inventory](llm-aisix-custom-guardrail.md) compares the pinned OSS script capability with Clever's existing HTTP plugin and inspection interfaces. It is a bounded part of the ongoing [full OSS inventory](https://github.com/funky-eyes/clever/issues/443), not evidence of complete parity.
 
+The [Chat cache source matrix](llm-aisix-cache-matrix.md) records separately the baseline differences, open fixes, and unverified runtime behavior.
+
 ## API families and provider behavior
 
 | AISIX family | Clever contract | Remaining compatibility work |
