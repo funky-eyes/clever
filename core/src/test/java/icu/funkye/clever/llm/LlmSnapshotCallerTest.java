@@ -161,8 +161,8 @@ class LlmSnapshotCallerTest {
             try (var prices = new LlmPriceSnapshot(durable);
                     var queue =
                             new LlmUsageWriteQueue(icu.funkye.clever.observability.PlatformRuntimeMetrics.disabled());
-                    var transport = new ApacheLlmTransport(2, java.time.Duration.ofSeconds(10))) {
-                var async = new LlmAsyncUsageStore(durable, queue, prices);
+                    var transport = new ApacheLlmTransport(2, java.time.Duration.ofSeconds(10));
+                    var async = new LlmAsyncUsageStore(durable, queue, prices)) {
                 var access = LlmCallerAccess.fromSystemWithSnapshot(
                         auth,
                         stores.require(LlmCallerStore.class),

@@ -276,12 +276,18 @@ public final class JdbcAuthenticationSnapshotLoader {
 
         /** A newly issued session cannot change the authority of an existing LLM request. */
         boolean sameDataExceptAddedSessions(Snapshot next) {
-            return next != null
-                    && users.equals(next.users)
-                    && next.sessions.entrySet().containsAll(sessions.entrySet())
-                    && tokens.equals(next.tokens)
-                    && (oidc == null ? next.oidc == null : oidc.sameData(next.oidc))
-                    && (workloads == null ? next.workloads == null : workloads.sameData(next.workloads));
+            if (next == null
+                    || !users.equals(next.users)
+                    || !tokens.equals(next.tokens)
+                    || !(oidc == null ? next.oidc == null : oidc.sameData(next.oidc))
+                    || !(workloads == null ? next.workloads == null : workloads.sameData(next.workloads))
+                    || next.sessions.size() < sessions.size()) return false;
+
+            // Map.copyOf's entry set can scan linearly per contains(); look up each existing JTI directly.
+            for (var session : sessions.entrySet()) {
+                if (!session.getValue().equals(next.sessions.get(session.getKey()))) return false;
+            }
+            return true;
         }
 
         @Override
