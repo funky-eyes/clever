@@ -78,6 +78,23 @@ class JdbcLlmBudgetSnapshotTest {
                     new LlmSpendStore.Pricing(1, price));
             usage.finish(
                     key, LlmStreamOutcome.SUCCESS, new LlmUsageStore.Counts(1_000_000, 0, null, 1_000_000), 10, null);
+            // Team balances are fully represented by the spend ledger. Only scoped totals need usage attributes.
+            try (var c = db.getConnection();
+                    var query = c.createStatement()) {
+                query.execute("SET QUERY_STATISTICS TRUE");
+                assertThat(usage.spend().budget(team).totals().charged()).isEqualByComparingTo("1");
+                try (var count = query.executeQuery(
+                        """
+                        SELECT COALESCE(SUM(EXECUTION_COUNT),0) FROM INFORMATION_SCHEMA.QUERY_STATISTICS
+                        WHERE SQL_STATEMENT LIKE 'SELECT s.currency,%' AND SQL_STATEMENT LIKE '%clever_llm_spend%'
+                          AND SQL_STATEMENT NOT LIKE '%clever_llm_usage%'
+                        """)) {
+                    assertThat(count.next()).isTrue();
+                    assertThat(count.getLong(1))
+                            .as("team balance without usage join")
+                            .isOne();
+                }
+            }
             try (var c = db.getConnection()) {
                 var loaded = JdbcLlmBudgetSnapshot.load(c);
                 assertThat(initial.sameConfiguration(loaded)).isTrue();
