@@ -483,7 +483,7 @@ public interface LlmRegistry {
             LlmChatEnsemble.Settings ensemble,
             LlmHeadroom.Policy headroom,
             CacheBackend cacheBackend) {
-        public static final int MAX_CACHE_TTL_SECONDS = 3600;
+        public static final int MAX_CACHE_TTL_SECONDS = 604_800;
         public static final ChatPolicy DISABLED = new ChatPolicy(0, null, 0);
 
         public ChatPolicy(long version, LlmChatGuardrails.Policy guardrails, int cacheTtlSeconds) {

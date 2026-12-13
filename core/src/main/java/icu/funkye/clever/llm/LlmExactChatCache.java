@@ -23,7 +23,7 @@ import static icu.funkye.clever.llm.OpenAiChatJson.whole;
 
 /** Reuse of complete, normalized text completions. Authorization and inspection belong to the caller. */
 final class LlmExactChatCache {
-    static final int MAX_TTL_SECONDS = 3_600;
+    static final int MAX_TTL_SECONDS = LlmRegistry.ChatPolicy.MAX_CACHE_TTL_SECONDS;
     private static final int MAX_ENTRIES = 512;
     private static final int MAX_BYTES = 16 * 1024 * 1024;
     private static final int MAX_ENTRY_BYTES = 256 * 1024;

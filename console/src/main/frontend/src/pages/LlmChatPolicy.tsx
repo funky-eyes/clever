@@ -11,7 +11,7 @@ import type { LlmApi, Model, Provider } from '../llm-data';
 
 const MAX_RULES = 32;
 const MAX_LITERAL_LENGTH = 256;
-const MAX_TTL_SECONDS = 3600;
+const MAX_TTL_SECONDS = 604800;
 const modes = { monitor: 'llmGuardrailMonitor', enforce: 'llmGuardrailEnforce' } as const;
 const directions = { input: 'llmGuardrailInput', output: 'llmGuardrailOutput', both: 'llmGuardrailBoth' } as const;
 const actions = { block: 'llmGuardrailBlock', redact: 'llmGuardrailRedact' } as const;

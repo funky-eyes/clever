@@ -422,7 +422,7 @@ Chat で音声を出力するには、音声出力用の機能を選択して `m
 
 **Spend & budgets** では、チーム、呼び出し元、プロバイダーごとに UTC 日次予算、または IANA タイムゾーンに基づく暦週、暦月、暦四半期の予算を設定できます。呼び出し元とプロバイダーの予算は警告またはブロックを選択でき、しきい値の通知をコンソールと運用用 webhook で受け取れます。 [スコープ別予算](../../llm-registry.md#caller-and-provider-spend-budgets)
 
-**モデルエイリアス → Chat policy** でローカルの Chat ガードレールを設定し、対象となるテキストリクエストの完全一致レスポンスキャッシュを有効にできます。 [Chat ポリシー](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
+**モデルエイリアス → Chat policy** でローカルの Chat ガードレールを設定し、対象となるテキストリクエストの完全一致レスポンスキャッシュを有効にできます。キャッシュ TTL は 1～604,800 秒です。3,600 秒を超える値を設定する前に全レプリカを更新してください。旧バージョンに戻す前に、対象 TTL を 3,600 秒以下に下げ、全レプリカが更新を確認したことを確認してください。 [Chat ポリシー](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
 運用担当者は MCP ゲートウェイ、仮想サーバー、パススルールート、対応する推論プロトコルにガードレールを関連付けられます。 [プロトコルとルートの設定](../../llm-registry.md#protocol-and-route-guardrail-bindings)
 

@@ -422,7 +422,7 @@ Anthropic SDK 可將 Clever 呼叫權杖用作 API Key，使用已授權的 Chat
 
 在**支出與預算**中為團隊、呼叫端或供應商選擇 UTC 日預算，或依 IANA 時區計算的曆季預算。呼叫端與供應商預算支援警告或封鎖，臨界值通知可在主控台查看，也可傳送到維運設定的 webhook。 [按範圍設定支出預算](../../llm-registry.md#caller-and-provider-spend-budgets)
 
-在**模型別名 → 聊天策略**中設定本機 Chat 護欄，也可為符合條件的文字請求啟用精確回應快取。 [聊天策略](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
+在**模型別名 → 聊天策略**中設定本機 Chat 護欄，也可為符合條件的文字請求啟用精確回應快取。快取 TTL 可設定為 1–604,800 秒；設定超過 3,600 秒前須升級所有副本。回退舊版本前，須將相關 TTL 降至 3,600 秒或以下，並確認所有副本已觀察到更新。 [聊天策略](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
 維運人員可以為 MCP 閘道、虛擬伺服器、透傳路由和其他支援的推論協定綁定護欄。 [協定和路由綁定](../../llm-registry.md#protocol-and-route-guardrail-bindings)
 
