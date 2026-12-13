@@ -23,6 +23,9 @@ import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOu
 public final class OpenAiChatAdapter implements AutoCloseable {
     private static final ScopedValue<MediaUsage> MEDIA_USAGE = ScopedValue.newInstance();
 
+    /** The account changed after admission but before dispatch. The usage key is already consumed. */
+    static final class AccountUnavailableAfterAdmission extends Exception {}
+
     private static final class MediaUsage {
         final LlmUsageStore.Key key;
         final LlmUsageAttempt attempt;
@@ -173,6 +176,9 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                         acceptsEffort,
                         null);
             });
+        } catch (LlmProviderAccountStore.Unavailable stale) {
+            if (media.claimed) throw stale;
+            throw settleBeforeAccountRefresh(media.attempt, abort);
         } catch (Exception failure) {
             if (!media.claimed) finishFailure(media.attempt, abort, failure, deadline);
             throw failure;
@@ -336,10 +342,19 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         if (beforeSend == null) return;
         try {
             beforeSend.run();
+        } catch (LlmProviderAccountStore.Unavailable stale) {
+            if (usage == null) throw stale;
+            throw settleBeforeAccountRefresh(usage, abort);
         } catch (Exception failure) {
             finishFailure(usage, abort, failure);
             throw failure;
         }
+    }
+
+    private static AccountUnavailableAfterAdmission settleBeforeAccountRefresh(
+            LlmUsageAttempt usage, RequestAbortSignal abort) {
+        usage.finishBeforeRetry(abort.isAborted() ? CLIENT_CLOSED : UPSTREAM_ERROR, true);
+        return new AccountUnavailableAfterAdmission();
     }
 
     GatewayResponse completeText(

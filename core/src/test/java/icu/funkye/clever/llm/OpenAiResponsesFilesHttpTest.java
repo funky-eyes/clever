@@ -220,6 +220,27 @@ class OpenAiResponsesFilesHttpTest {
                     registry.updateProvider(provider, true, "rotated-test-only");
                     reject(gateway, bearer, "respond", handle, 404);
                     assertThat(upstream.attempts).isEmpty();
+
+                    // An inline PDF uses the provider fence after admission, without a stored file binding.
+                    var route = registry.resolve(team, "bridge");
+                    var primary = accounts.plan(route).choices().getFirst();
+                    assertThat(primary.cooldownRemainingMillis()).isZero();
+                    usage.duringAdmission.set(() -> accounts.limited(route, primary, 60_000, "rate_limited"));
+                    var inline = gateway.post(
+                            "/v1/responses",
+                            bearer,
+                            """
+                            {"model":"bridge","input":[{"role":"user","content":[
+                            {"type":"input_file","file_data":"data:application/pdf;base64,JVBERi0xLjcK"}]}]}
+                            """);
+                    assertThat(inline.statusCode()).as(inline.body()).isEqualTo(200);
+                    assertThat(upstream.attempts.remove().authorization()).isEqualTo("Bearer secondary-test-only");
+                    assertThat(upstream.attempts).isEmpty();
+                    var receipt =
+                            inline.headers().firstValue("x-clever-request-id").orElseThrow();
+                    assertThat(usage.store().diagnostics(team, receipt))
+                            .extracting(LlmUsageStore.Attempt::ordinal)
+                            .containsExactly(1, 2);
                 }
             }
         }

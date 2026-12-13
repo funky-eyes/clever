@@ -1,5 +1,6 @@
 package icu.funkye.clever.llm;
 
+import icu.funkye.clever.upstream.ApacheRemoteMediaClientTest;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -21,7 +22,11 @@ class LlmCooldownHttpCrossDatabaseTest {
         String prefix = "CLEVER_TEST_" + engine + "_";
         String url = System.getenv(prefix + "URL");
         assumeTrue(url != null && !url.isBlank());
-        LlmCooldownHttpSnapshotTest.verify(LlmHttpPluginCrossDatabaseTest.config(
-                url, System.getenv(prefix + "USER"), System.getenv(prefix + "PASSWORD"), dialect));
+        var config = LlmHttpPluginCrossDatabaseTest.config(
+                url, System.getenv(prefix + "USER"), System.getenv(prefix + "PASSWORD"), dialect);
+        LlmCooldownHttpSnapshotTest.verify(config);
+        for (boolean database : new boolean[] {false, true}) {
+            ApacheRemoteMediaClientTest.verifyAccountRefresh(config, database);
+        }
     }
 }
