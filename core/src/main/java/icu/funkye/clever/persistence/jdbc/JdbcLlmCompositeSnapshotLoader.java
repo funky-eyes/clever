@@ -67,7 +67,7 @@ public final class JdbcLlmCompositeSnapshotLoader {
         private boolean samePolicyData(Snapshot other) {
             return this == other
                     || (other != null
-                            && authentication.sameData(other.authentication)
+                            && authentication.sameDataExceptAddedSessions(other.authentication)
                             && routes.samePolicyData(other.routes)
                             && prices.equals(other.prices)
                             && quotas.sameConfiguration(other.quotas)

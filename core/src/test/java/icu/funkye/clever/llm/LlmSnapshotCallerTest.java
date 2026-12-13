@@ -30,6 +30,211 @@ import static org.assertj.core.api.Assertions.*;
 
 class LlmSnapshotCallerTest {
     @Test
+    void newSessionsPreservePolicyGenerationButExistingAuthorityChangesDoNot() throws Exception {
+        String url = "jdbc:h2:mem:llm-session-generation-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        try (var backend = new JdbcStorageBackend(config(url), cipher)) {
+            var stores = backend.stores();
+            var identities = stores.require(IdentityStore.class);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("owner", null, null, "hash", false, List.of());
+            var sessions = stores.require(SessionTokenStore.class);
+            long now = Instant.now().getEpochSecond();
+            assertThat(sessions.createForUserVersion(
+                            new SessionTokenRecord("existing", owner.id(), now, now + 3600, 0), owner.version()))
+                    .isTrue();
+            var loader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
+            var first = loader.load();
+            assertThat(sessions.createForUserVersion(
+                            new SessionTokenRecord("new", owner.id(), now, now + 3600, 0), owner.version()))
+                    .isTrue();
+            var added = loader.load();
+            assertThat(first.sameData(added)).isFalse();
+            JdbcLlmCompositeSnapshotLoader.Snapshot.preparePublication(first, added);
+            assertThat(first.samePolicyGeneration(added)).isTrue();
+            assertThat(added.authentication()
+                            .authenticate(
+                                    new LocalJwtService.TokenClaims(
+                                            owner.id(),
+                                            "new",
+                                            "session",
+                                            Set.of(),
+                                            null,
+                                            false,
+                                            false,
+                                            now,
+                                            now + 3600),
+                                    now,
+                                    false)
+                            .subject())
+                    .isEqualTo(owner.id());
+
+            try (var connection = java.sql.DriverManager.getConnection(url, "sa", "");
+                    var statement = connection.prepareStatement(
+                            "UPDATE clever_session_token SET expires_at=? WHERE jti='existing'")) {
+                statement.setLong(1, now + 3000);
+                assertThat(statement.executeUpdate()).isOne();
+                var changed = loader.load();
+                JdbcLlmCompositeSnapshotLoader.Snapshot.preparePublication(added, changed);
+                assertThat(added.samePolicyGeneration(changed)).isFalse();
+                statement.setLong(1, now + 3600);
+                assertThat(statement.executeUpdate()).isOne();
+                var restored = loader.load();
+                JdbcLlmCompositeSnapshotLoader.Snapshot.preparePublication(changed, restored);
+                assertThat(added.samePolicyGeneration(restored)).isFalse();
+            }
+            assertThat(sessions.revoke("existing", owner.id(), now + 1)).isTrue();
+            var revoked = loader.load();
+            JdbcLlmCompositeSnapshotLoader.Snapshot.preparePublication(added, revoked);
+            assertThat(added.samePolicyGeneration(revoked)).isFalse();
+            assertThat(first.samePolicyGeneration(revoked)).isFalse();
+            identities.createTeam("new-team", "", owner.id(), List.of());
+            var membershipChanged = loader.load();
+            JdbcLlmCompositeSnapshotLoader.Snapshot.preparePublication(revoked, membershipChanged);
+            assertThat(revoked.samePolicyGeneration(membershipChanged)).isFalse();
+        }
+    }
+
+    @Test
+    void loginDuringUpstreamResponseDoesNotInvalidateTheDelegatedCall() throws Exception {
+        String url = "jdbc:h2:mem:llm-login-race-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        var jwt = new LocalJwtService(Optional.of("test-only-llm-login-race-signing-key"));
+        var entered = new AtomicReference<>(new CountDownLatch(1));
+        var release = new AtomicReference<>(new CountDownLatch(1));
+        var calls = new AtomicInteger();
+        var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext("/v1/chat/completions", exchange -> {
+            try (exchange) {
+                calls.incrementAndGet();
+                entered.get().countDown();
+                try {
+                    if (!release.get().await(10, TimeUnit.SECONDS)) throw new IllegalStateException("test timeout");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new java.io.IOException(e);
+                }
+                byte[] body = ("{\"id\":\"one\",\"object\":\"chat.completion\",\"created\":1,"
+                                + "\"model\":\"upstream\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\","
+                                + "\"content\":\"ok\"},\"finish_reason\":\"stop\"}],"
+                                + "\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":1,\"total_tokens\":3}}")
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        upstream.start();
+        try (var backend = new JdbcStorageBackend(config(url), cipher);
+                var workers = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var stores = backend.stores();
+            var identities = stores.require(IdentityStore.class);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("owner", null, null, "hash", true, List.of());
+            var team = identities.createTeam("team", "", owner.id(), List.of()).id();
+            var registry = stores.require(LlmRegistry.class);
+            registry.createProvider(
+                    new LlmRegistry.Provider(
+                            "provider",
+                            team,
+                            "provider",
+                            "http://127.0.0.1:" + upstream.getAddress().getPort() + "/v1",
+                            "openai",
+                            true,
+                            true,
+                            0),
+                    "secret");
+            registry.createModel(new LlmRegistry.Model("model", team, "chat", "provider", "upstream", true, 0));
+            long now = Instant.now().getEpochSecond();
+            var token = new ApiTokenRecord(
+                    "caller", owner.id(), "caller", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
+            stores.require(LlmCallerStore.class).issue(token, Set.of("model"));
+            var loader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
+            var current = new AtomicReference<>(loader.load());
+            var auth = new AuthService(
+                    CleverConfig.fromSystem(),
+                    jwt,
+                    stores.require(ApiTokenStore.class),
+                    identities,
+                    new SessionTokenService(stores.require(SessionTokenStore.class)));
+            var durable = (JdbcLlmUsageStore) stores.require(LlmUsageStore.class);
+            try (var prices = new LlmPriceSnapshot(durable);
+                    var queue =
+                            new LlmUsageWriteQueue(icu.funkye.clever.observability.PlatformRuntimeMetrics.disabled());
+                    var transport = new ApacheLlmTransport(2, java.time.Duration.ofSeconds(10))) {
+                var async = new LlmAsyncUsageStore(durable, queue, prices);
+                var access = LlmCallerAccess.fromSystemWithSnapshot(
+                        auth,
+                        stores.require(LlmCallerStore.class),
+                        new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
+                        LlmOidcCallers.disabled(),
+                        registry,
+                        stores.require(LlmProviderAccountStore.class),
+                        current::get,
+                        async);
+                try (var adapter = new OpenAiChatAdapter(
+                        transport,
+                        java.time.Duration.ofSeconds(10),
+                        65536,
+                        65536,
+                        icu.funkye.clever.observability.PlatformRuntimeMetrics.disabled(),
+                        async)) {
+                    var router = new Router();
+                    LlmHttpPluginSnapshot.configure(
+                            router, icu.funkye.clever.plugins.PluginPipeline.disabled(), current::get);
+                    new OpenAiApi(access, adapter, 65536).register(router);
+                    try (var gateway = new NettyHttp1TestServer(router)) {
+                        var response = workers.submit(() -> gateway.post(
+                                "/v1/chat/completions",
+                                jwt.issueApiToken(token),
+                                "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}"));
+                        assertThat(entered.get().await(10, TimeUnit.SECONDS)).isTrue();
+                        var sessions = new SessionTokenService(stores.require(SessionTokenStore.class));
+                        sessions.issue(jwt, owner.id(), null, owner.version(), now, now + 3600);
+                        var previous = current.get();
+                        var next = loader.load();
+                        JdbcLlmCompositeSnapshotLoader.Snapshot.preparePublication(previous, next);
+                        current.set(next);
+                        release.get().countDown();
+                        var reply = response.get(15, TimeUnit.SECONDS);
+                        assertThat(reply.statusCode()).as(reply.body()).isEqualTo(200);
+                        assertThat(reply.body()).contains("ok");
+                        assertThat(calls).hasValue(1);
+                        entered.set(new CountDownLatch(1));
+                        release.set(new CountDownLatch(1));
+                        var inFlight = workers.submit(() -> gateway.post(
+                                "/v1/chat/completions",
+                                jwt.issueApiToken(token),
+                                "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}"));
+                        assertThat(entered.get().await(10, TimeUnit.SECONDS)).isTrue();
+                        assertThat(stores.require(ApiTokenStore.class).revoke(token.jti(), owner.id(), false, now + 1))
+                                .isTrue();
+                        var revoked = loader.load();
+                        JdbcLlmCompositeSnapshotLoader.Snapshot.preparePublication(next, revoked);
+                        current.set(revoked);
+                        release.get().countDown();
+                        var uncertain = inFlight.get(15, TimeUnit.SECONDS);
+                        assertThat(uncertain.statusCode()).as(uncertain.body()).isEqualTo(409);
+                        assertThat(uncertain.body()).contains("policy_changed", "unknown");
+                        assertThat(uncertain.headers().firstValue("x-should-retry"))
+                                .contains("false");
+                        var denied = gateway.post(
+                                "/v1/chat/completions",
+                                jwt.issueApiToken(token),
+                                "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}");
+                        assertThat(denied.statusCode()).isEqualTo(401);
+                        assertThat(calls).hasValue(2);
+                    }
+                }
+            }
+            assertThat(durable.aggregate(team, token.jti(), "model").attempts()).isEqualTo(2);
+        } finally {
+            release.get().countDown();
+            upstream.stop(0);
+        }
+    }
+
+    @Test
     void backgroundHealthRetainsConfiguredTargetsWithoutCallerGrants() throws Exception {
         String url = "jdbc:h2:mem:llm-ungranted-health-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
         var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));

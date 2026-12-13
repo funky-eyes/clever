@@ -274,6 +274,16 @@ public final class JdbcAuthenticationSnapshotLoader {
                     && (workloads == null ? other.workloads == null : workloads.sameData(other.workloads));
         }
 
+        /** A newly issued session cannot change the authority of an existing LLM request. */
+        boolean sameDataExceptAddedSessions(Snapshot next) {
+            return next != null
+                    && users.equals(next.users)
+                    && next.sessions.entrySet().containsAll(sessions.entrySet())
+                    && tokens.equals(next.tokens)
+                    && (oidc == null ? next.oidc == null : oidc.sameData(next.oidc))
+                    && (workloads == null ? next.workloads == null : workloads.sameData(next.workloads));
+        }
+
         @Override
         public icu.funkye.clever.auth.WorkloadRecord authenticateWorkload(String credential, long now)
                 throws AuthenticationException {
