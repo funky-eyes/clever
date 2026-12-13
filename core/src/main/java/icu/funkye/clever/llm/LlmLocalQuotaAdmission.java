@@ -52,13 +52,17 @@ final class LlmLocalQuotaAdmission {
         }
 
         void align(long now) {
-            if (minute != now / MINUTE) {
-                minute = now / MINUTE;
+            // Request time is sampled before acquiring the admission lock. Never rewind either counter.
+            long nextMinute = now / MINUTE;
+            long nextDay = now / DAY;
+            if (nextMinute < minute || nextDay < day) throw new BoundedSnapshot.SnapshotUnavailableException();
+            if (minute != nextMinute) {
+                minute = nextMinute;
                 requests = 0;
                 minuteTokens = BigDecimal.ZERO;
             }
-            if (day != now / DAY) {
-                day = now / DAY;
+            if (day != nextDay) {
+                day = nextDay;
                 dayTokens = BigDecimal.ZERO;
             }
         }
@@ -288,7 +292,7 @@ final class LlmLocalQuotaAdmission {
 
     private void reclaim(JdbcLlmQuotaSnapshot snapshot, long now) {
         states.entrySet()
-                .removeIf(entry -> entry.getValue().day != now / DAY
+                .removeIf(entry -> entry.getValue().day < now / DAY
                         && entry.getValue().inFlight == 0
                         && !snapshot.limits().containsKey(entry.getKey()));
         if (states.size() >= MAX_COUNTERS) throw new IllegalStateException("Local LLM quota counters are full");

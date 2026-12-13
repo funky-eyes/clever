@@ -13,6 +13,49 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class LlmLocalQuotaAdmissionTest {
     @Test
+    void aDelayedRequestCannotReopenAnEarlierWindowOrEraseCurrentCharges() {
+        verifyBoundary(60_000, new LlmQuotaStore.Limits(1L, null, null, null), LlmQuotaStore.Dimension.RPM);
+        verifyBoundary(60_000, new LlmQuotaStore.Limits(null, null, 5L, null), LlmQuotaStore.Dimension.TPM);
+        verifyBoundary(
+                86_400_000, new LlmQuotaStore.Limits(null, null, null, 5L), LlmQuotaStore.Dimension.DAILY_TOKENS);
+    }
+
+    private static void verifyBoundary(long boundary, LlmQuotaStore.Limits limit, LlmQuotaStore.Dimension dimension) {
+        var quota = new LlmLocalQuotaAdmission();
+        var model = new LlmRegistry.Model("model", "team", "chat", "provider", "upstream", true, 0);
+        var caller = new JdbcLlmQuotaSnapshot.Key("team", LlmQuotaStore.Scope.CALLER, "alice");
+        var window = new JdbcLlmQuotaSnapshot.Window(1, limit, 0, 0, 0, BigDecimal.ZERO, BigDecimal.ZERO);
+        var snapshot = new JdbcLlmQuotaSnapshot(
+                Map.of(caller, window), grouped(1, "\"caller\"", 10).policies(), Map.of());
+        var current = new LlmUsageStore.Key("current", 1);
+        var delayed = new LlmUsageStore.Key("delayed", 1);
+        quota.begin(snapshot, current, "alice", model, boundary, 60_000, true);
+        quota.finish(current, new LlmUsageStore.Counts(4, 1, null, 5));
+        // The old request sampled time before the boundary but acquired the admission lock second.
+        assertThatThrownBy(() -> quota.begin(snapshot, delayed, "alice", model, boundary - 1, 60_000, true))
+                .isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+        assertThatThrownBy(() -> quota.begin(snapshot, delayed, "alice", model, boundary + 1, 60_000, true))
+                .isInstanceOfSatisfying(
+                        LlmQuotaStore.Exceeded.class,
+                        e -> assertThat(e.refusal().dimension()).isEqualTo(dimension));
+    }
+
+    @Test
+    void aDelayedFirstAdmissionCannotResetALaterSnapshotWindow() {
+        var quota = new LlmLocalQuotaAdmission();
+        var model = new LlmRegistry.Model("model", "team", "chat", "provider", "upstream", true, 0);
+        var key = new JdbcLlmQuotaSnapshot.Key("team", LlmQuotaStore.Scope.MODEL, model.id());
+        var window = new JdbcLlmQuotaSnapshot.Window(
+                1, new LlmQuotaStore.Limits(1L, null, null, null), 1, 0, 1, BigDecimal.ZERO, BigDecimal.ZERO);
+        var snapshot = new JdbcLlmQuotaSnapshot(Map.of(key, window), Map.of(), Map.of());
+        var attempt = new LlmUsageStore.Key("delayed", 1);
+        assertThatThrownBy(() -> quota.begin(snapshot, attempt, "alice", model, 59_999, 100, false))
+                .isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+        assertThatThrownBy(() -> quota.begin(snapshot, attempt, "alice", model, 60_000, 100, false))
+                .isInstanceOf(LlmQuotaStore.Exceeded.class);
+    }
+
+    @Test
     void rotatingBucketsDoesNotReviveOldVersionsOrLetLateCancellationTouchTheNewWindow() {
         var quota = new LlmLocalQuotaAdmission();
         var model = new LlmRegistry.Model("model", "team", "chat", "provider", "upstream", true, 0);
@@ -358,6 +401,9 @@ class LlmLocalQuotaAdmissionTest {
         }
         var fresh = new JdbcLlmQuotaSnapshot.Key("team", LlmQuotaStore.Scope.CALLER, "new");
         var revised = new JdbcLlmQuotaSnapshot(Map.of(fresh, window, retained, window), Map.of(), Map.of());
+        // A stale request at capacity cannot reclaim a newer day's inactive counter.
+        quota.begin(initial, next, "retired-2", model, day, 500, false);
+        quota.finish(next, null);
         assertThatThrownBy(() -> quota.begin(revised, next, "new", model, 1001, 500, false))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("Local LLM quota counters are full");
