@@ -145,9 +145,25 @@ test('conditional quota policy reads and sends exact 64-bit limits and versions'
   assert.equal(row.max_requests, '9223372036854775807');
   assert.equal(row.version, '9007199254740993');
   const outbound = conditionalQuotaBody(row, row.version);
+  assert.deepEqual(row.group_by, ['caller']);
+  assert.equal(JSON.parse(outbound).group_by, 'caller');
   assert.match(outbound, /"max_requests":9223372036854775807,"version":9007199254740993/);
   assert.deepEqual(JSON.parse(outbound).schedules, row.schedules);
   assert.throws(() => conditionalQuotaBody({ ...row, max_requests: '9223372036854775808' }));
   assert.throws(() => conditionalQuotaBody({ ...row, schedules: [{ ...row.schedules[0], dates: ['2026-12-01'] }] }));
   assert.throws(() => readConditionalQuotas(raw.replace('"mon"', '1')));
+});
+
+test('conditional quota dimensions survive editing and invalid groups are rejected in full', () => {
+  const policy = { id: 'p', version: 1, name: 'by region', enabled: true, match: {}, window: 'hour',
+    max_requests: 10, schedules: [], group_by: ['model', 'member', 'provider', 'provider_key', 'tag:zone', 'api_key'] };
+  const read = (group_by) => readConditionalQuotas(JSON.stringify({ items: [{ ...policy, group_by }] }))[0];
+  const row = read(policy.group_by);
+  assert.deepEqual(row.group_by, ['model', 'member', 'provider', 'provider_key', 'tag:zone', 'caller']);
+  assert.deepEqual(JSON.parse(conditionalQuotaBody(row, row.version)).group_by, row.group_by);
+  for (const group_by of [[], null, ['member', 'bad'], ['tag:'], ['tag:Zone'], ['caller', 'api_key'],
+    ['tag:a', 'tag:a'], [null], Array.from({ length: 9 }, (_, n) => 'tag:k' + n)]) {
+    assert.throws(() => read(group_by));
+    assert.throws(() => conditionalQuotaBody({ ...row, group_by }));
+  }
 });

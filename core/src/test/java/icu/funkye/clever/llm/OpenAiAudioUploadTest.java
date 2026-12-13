@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpHeaders;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
@@ -105,7 +106,11 @@ class OpenAiAudioUploadTest {
         rejects(MODEL + MODEL + FILE, TRANSCRIPTION, 400);
         rejects(MODEL + FILE + FILE, TRANSCRIPTION, 400);
         rejects(MODEL + FILE + text("arbitrary", "private"), TRANSCRIPTION, 400);
-        rejects(MODEL + FILE + text("stream", "true"), TRANSCRIPTION, 400);
+        rejects(MODEL + FILE + text("stream", "True"), TRANSCRIPTION, 400);
+        rejects(MODEL + FILE + text("stream", "true"), TRANSLATION, 400);
+        rejects(MODEL + FILE + text("stream", "true") + text("stream", "false"), TRANSCRIPTION, 400);
+        for (var format : List.of("text", "vtt", "srt", "verbose_json"))
+            rejects(MODEL + FILE + text("stream", "true") + text("response_format", format), TRANSCRIPTION, 400);
         rejects(MODEL + FILE + text("language", "fr"), TRANSLATION, 400);
         rejects(MODEL + FILE + text("response_format", "diarized_json"), TRANSLATION, 400);
         rejects(
@@ -118,6 +123,143 @@ class OpenAiAudioUploadTest {
         rejects(MODEL + file("mismatch.mp3", "audio/mpeg", WAV), TRANSCRIPTION, 415);
         rejects(MODEL + file("format.wav", "audio/mpeg", WAV), TRANSCRIPTION, 415);
         rejects(MODEL + file("no.wav", "audio/wav", ""), TRANSLATION, 400);
+    }
+
+    @Test
+    void requestsSseForStreamingTranscriptionsAndPreservesMultipartBytes() {
+        var uri = URI.create("https://fixture.example/v1/audio/transcriptions");
+        for (var format : List.of("json", "diarized_json")) {
+            var form = MODEL + FILE + text("stream", "true") + text("response_format", format);
+            var request = parse(form, TRANSCRIPTION).upstream(uri, "model-v2");
+            assertThat(request.headers())
+                    .containsEntry("accept", "text/event-stream")
+                    .containsEntry("content-type", CONTENT_TYPE);
+            assertThat(request.body()).isEqualTo(bytes((form + CLOSE).replace("voice-alias", "model-v2")));
+        }
+        assertThat(parse(MODEL + FILE + text("stream", "false"), TRANSCRIPTION)
+                        .upstream(uri, "model-v2")
+                        .headers())
+                .containsEntry("accept", "application/json");
+    }
+
+    @Test
+    void projectsOnlyTranscriptFieldsAndAccountsForFinalUsageOnce() {
+        var stream = transcriptionStream("json");
+        var delta =
+                """
+                {"type":"transcript.text.delta","delta":"東京","model":"private","logprobs":[
+                {"token":"東","logprob":-0.1,"bytes":[230,157,177],"provider_private":true}]}
+                """;
+        assertThat(new String(stream.project(bytes(delta)), StandardCharsets.UTF_8))
+                .contains("東京", "\"token\":\"東\"", "\"logprob\":-0.1", "\"bytes\":[230,157,177]")
+                .doesNotContain("private");
+        assertThat(stream.counts()).isNull();
+        var completed = bytes(
+                """
+                {"type":"transcript.text.done","text":"東京","usage":{"type":"tokens","input_tokens":10,
+                "output_tokens":3,"total_tokens":13,"input_token_details":{"audio_tokens":8,"text_tokens":2}}}
+                """);
+        assertThat(new String(stream.project(completed), StandardCharsets.UTF_8))
+                .contains("\"total_tokens\":13", "\"audio_tokens\":8", "\"text_tokens\":2");
+        assertThat(stream.counts()).isEqualTo(new LlmUsageStore.Counts(10, 3, null, 13));
+        assertThatThrownBy(() -> stream.project(completed)).isInstanceOf(OpenAiApi.Failure.class);
+        assertThatThrownBy(() -> stream.end(true)).isInstanceOf(OpenAiApi.Failure.class);
+        assertThat(stream.project(bytes("[DONE]"))).isSameAs(OpenAiStreamChunks.DONE);
+
+        var diarized = transcriptionStream("diarized_json");
+        assertThat(new String(
+                        diarized.project(
+                                bytes(
+                                        """
+                {"type":"transcript.text.delta","segment_id":"seg_0","delta":"hello"}
+                """)),
+                        StandardCharsets.UTF_8))
+                .contains("\"segment_id\":\"seg_0\"");
+        var segment =
+                """
+                {"type":"transcript.text.segment","id":"seg_0","speaker":"A","start":0.5,"end":1.1,
+                "text":"hello","secret":"private"}
+                """;
+        assertThat(new String(diarized.project(bytes(segment)), StandardCharsets.UTF_8))
+                .contains("\"speaker\":\"A\"", "\"start\":0.5", "\"end\":1.1", "\"text\":\"hello\"")
+                .doesNotContain("secret", "private");
+        assertThat(new String(
+                        diarized.project(
+                                bytes(
+                                        """
+                {"type":"transcript.text.done","text":"hello","usage":{"type":"duration","seconds":2}}
+                """)),
+                        StandardCharsets.UTF_8))
+                .contains("\"seconds\":2");
+        assertThat(diarized.counts()).isNull();
+        assertThat(diarized.end(false)).isEmpty();
+        assertThatThrownBy(() -> transcriptionStream("json").project(bytes(segment)))
+                .isInstanceOf(OpenAiApi.Failure.class);
+        for (var invalid : List.of(
+                segment.replace("\"seg_0\"", "0"),
+                segment.replace("\"A\"", "null"),
+                segment.replace("\"hello\"", "[]"),
+                segment.replace("0.5", "-1"),
+                segment.replace("1.1", "false"),
+                segment.replace("1.1", "0.1"))) {
+            assertThatThrownBy(() -> transcriptionStream("diarized_json").project(bytes(invalid)))
+                    .isInstanceOf(OpenAiApi.Failure.class);
+        }
+    }
+
+    @Test
+    void projectsOnlyOneStrictUtf8ObjectForShortAndLongTranscriptEvents() {
+        for (String text : List.of("東京🦊", "東京🦊".repeat(500))) {
+            String delta = "{\"delta\":\"" + text + "\",\"type\":\"transcript.text.delta\",\"secret\":\"private\"}";
+            var expected = OpenAiChatJson.JSON
+                    .createObjectNode()
+                    .put("type", "transcript.text.delta")
+                    .put("delta", text);
+            assertThat(transcriptionStream("json").project(bytes(delta)))
+                    .isEqualTo(OpenAiStreamChunks.frame(OpenAiChatJson.JSON.writeValueAsBytes(expected)));
+            byte[] malformed = bytes(delta);
+            malformed[10] = (byte) 0xff; // Inside the first multibyte character.
+            for (byte[] invalid : List.of(
+                    malformed,
+                    bytes("\uFEFF" + delta),
+                    delta.getBytes(StandardCharsets.UTF_16),
+                    delta.getBytes(StandardCharsets.UTF_16LE),
+                    bytes("[" + delta + "]"),
+                    bytes(delta + "{}"),
+                    bytes(delta.replace("\"secret\"", "\"delta\"")))) {
+                assertThatThrownBy(() -> transcriptionStream("json").project(invalid))
+                        .isInstanceOf(OpenAiApi.Failure.class);
+            }
+        }
+    }
+
+    @Test
+    void rejectsMalformedOrUnfinishedTranscriptsAndEnforcesTotalStreamLimit() {
+        for (String invalid : List.of(
+                "[DONE]",
+                "{",
+                "{\"type\":\"transcript.text.delta\",\"error\":{},\"delta\":\"bad\"}",
+                "{\"type\":\"unknown\"}",
+                "{\"type\":\"transcript.text.delta\",\"delta\":4}",
+                "{\"type\":\"transcript.text.delta\",\"delta\":\"ok\",\"delta\":\"bad\"}",
+                "{\"type\":\"transcript.text.delta\",\"delta\":\"a\",\"segment_id\":false}",
+                "{\"type\":\"transcript.text.done\",\"text\":null}",
+                "{\"type\":\"transcript.text.done\",\"text\":\"ok\",\"logprobs\":{}}",
+                "{\"type\":\"transcript.text.delta\",\"delta\":\"a\",\"logprobs\":[42]}")) {
+            assertThatThrownBy(() -> transcriptionStream("json").project(bytes(invalid)))
+                    .as(invalid)
+                    .isInstanceOf(OpenAiApi.Failure.class);
+        }
+        var stream = transcriptionStream("json");
+        stream.readBatch(ByteBuffer.allocate(LIMIT - 1));
+        stream.readBatch(ByteBuffer.allocate(1));
+        assertThatThrownBy(() -> stream.readBatch(ByteBuffer.allocate(1))).isInstanceOf(OpenAiApi.Failure.class);
+        assertThatThrownBy(() -> stream.end(false)).isInstanceOf(OpenAiApi.Failure.class);
+    }
+
+    private static OpenAiAudioUpload.Stream transcriptionStream(String format) {
+        var request = parse(MODEL + FILE + text("stream", "true") + text("response_format", format), TRANSCRIPTION);
+        return new OpenAiAudioUpload.Stream(request, LIMIT, null);
     }
 
     @Test

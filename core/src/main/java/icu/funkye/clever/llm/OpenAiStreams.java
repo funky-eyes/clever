@@ -137,6 +137,17 @@ final class OpenAiStreams implements AutoCloseable {
                 request, abort, deadline, new Attempt(new GoogleGemini.Stream(responseLimit, usage), null, usage));
     }
 
+    GatewayResponse openTranscription(
+            ApacheLlmTransport.Request request,
+            OpenAiAudioUpload.Request input,
+            RequestAbortSignal abort,
+            LlmUsageAttempt usage,
+            long deadline)
+            throws IOException, InterruptedException {
+        var chunks = new OpenAiAudioUpload.Stream(input, responseLimit, usage);
+        return dispatch(request, abort, deadline, new Attempt(chunks, null, usage));
+    }
+
     GatewayResponse openSpeech(
             ApacheLlmTransport.Request request,
             OpenAiSpeech.Format format,
@@ -317,6 +328,23 @@ final class OpenAiStreams implements AutoCloseable {
         byte[] project(byte[] data);
 
         LlmUsageStore.Counts counts();
+    }
+
+    /** SSE protocols with a total wire-byte limit and a protocol-specific clean EOF. */
+    abstract static class BoundedChunks implements CompletionChunks {
+        static final byte[] END = new byte[0];
+        private int remainingBytes;
+
+        BoundedChunks(int maxBytes) {
+            remainingBytes = maxBytes;
+        }
+
+        final void readBatch(ByteBuffer batch) {
+            if (batch.remaining() > remainingBytes) throw OpenAiApi.Failure.provider();
+            remainingBytes -= batch.remaining();
+        }
+
+        abstract byte[] end(boolean incomplete);
     }
 
     private final class NativeFrames {
@@ -682,10 +710,10 @@ final class OpenAiStreams implements AutoCloseable {
                 if (anthropic != null && anthropic.donePending()) return OpenAiStreamChunks.DONE;
                 if (batch == null || !batch.hasRemaining()) {
                     batch = null;
-                    if (chunks instanceof GoogleGemini.Stream gemini) {
+                    if (chunks instanceof BoundedChunks bounded) {
                         batch = readProvider(deadline, true);
-                        if (batch == null) return gemini.end(decoder.hasIncompleteEvent());
-                        gemini.readBatch(batch);
+                        if (batch == null) return bounded.end(decoder.hasIncompleteEvent());
+                        bounded.readBatch(batch);
                     } else {
                         batch = readProvider(deadline, false);
                     }
@@ -704,7 +732,7 @@ final class OpenAiStreams implements AutoCloseable {
                     else if (responses != null) frame = responses.project(data);
                     else frame = anthropic == null ? chunks.project(data) : anthropic.project(data);
                     if (frame != null) {
-                        if (responses != null || messages != null || chunks instanceof GoogleGemini.Stream)
+                        if (responses != null || messages != null || chunks instanceof BoundedChunks)
                             frame = boundedFrame(frame);
                         if (sse != null) sse.projected();
                         return frame;
@@ -746,7 +774,7 @@ final class OpenAiStreams implements AutoCloseable {
             try {
                 long defaultIdleDeadline = 0;
                 while (sink.isOpen()) {
-                    if (frame == GoogleGemini.Stream.END) {
+                    if (frame == BoundedChunks.END) {
                         finish(SUCCESS);
                         return;
                     }

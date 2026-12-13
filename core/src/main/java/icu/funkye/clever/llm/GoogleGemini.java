@@ -4,7 +4,6 @@ import icu.funkye.clever.upstream.ApacheLlmTransport;
 import tools.jackson.databind.JsonNode;
 
 import java.net.URI;
-import java.nio.ByteBuffer;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -155,25 +154,19 @@ final class GoogleGemini {
         return value.longValue();
     }
 
-    static final class Stream implements OpenAiStreams.CompletionChunks {
-        static final byte[] END = new byte[0];
+    static final class Stream extends OpenAiStreams.BoundedChunks {
         private final LlmUsageAttempt usage;
         private final Set<Integer> unfinished = new HashSet<>();
         private final Set<Integer> finished = new HashSet<>();
         private boolean blocked;
-        private int remainingBytes;
         private volatile LlmUsageStore.Counts counts;
 
         Stream(int maxBytes, LlmUsageAttempt usage) {
-            remainingBytes = maxBytes;
+            super(maxBytes);
             this.usage = usage;
         }
 
-        void readBatch(ByteBuffer batch) {
-            if (batch.remaining() > remainingBytes) throw Failure.provider();
-            remainingBytes -= batch.remaining();
-        }
-
+        @Override
         byte[] end(boolean incomplete) {
             if (incomplete || !unfinished.isEmpty() || finished.isEmpty() && !blocked) throw Failure.provider();
             return END;

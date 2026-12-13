@@ -88,7 +88,8 @@ class JdbcLlmQuotaSnapshotTest {
                         new JdbcLlmQuotaSnapshot.DeferredRate(
                                 rule.id(), rule.version() + 1, team, LlmQuotaPolicy.Window.MINUTE, 1),
                         61_000);
-                assertThat(JdbcLlmQuotaSnapshot.load(connection).counters()).isEmpty();
+                assertThat(JdbcLlmQuotaSnapshot.load(connection, 61_000).counters())
+                        .isEmpty();
                 JdbcLlmQuotaPolicies.reserveDeferred(
                         connection,
                         new JdbcLlmQuotaSnapshot.DeferredRate(
@@ -97,11 +98,16 @@ class JdbcLlmQuotaSnapshotTest {
                 connection.commit();
             }
             try (var connection = db.getConnection()) {
-                assertThat(JdbcLlmQuotaSnapshot.load(connection)
+                assertThat(JdbcLlmQuotaSnapshot.load(connection, 61_000)
                                 .counters()
                                 .get(new JdbcLlmQuotaSnapshot.CounterKey(rule.id(), team))
                                 .used())
                         .isOne();
+                assertThat(JdbcLlmQuotaSnapshot.load(connection, 120_000).counters())
+                        .isEmpty();
+                // Filtering the snapshot does not delete a row an in-flight settlement may still lock.
+                assertThat(JdbcLlmQuotaSnapshot.load(connection, 119_999).counters())
+                        .hasSize(1);
             }
             store.replace(team, LlmQuotaStore.Scope.MODEL, "model", 1, new LlmQuotaStore.Limits(4L, 2L, 100L, 1000L));
             try (var connection = db.getConnection()) {

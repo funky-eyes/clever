@@ -47,6 +47,25 @@ class LlmRetryPolicyTest {
                 .isFalse();
     }
 
+    @Test
+    void transientProviderStatusesRequireExplicitOptIn() {
+        var extra = new LlmRetryPolicy(1, 0, 0, Set.of(409, 425, 500), 0);
+        for (int status : List.of(409, 425, 500)) {
+            var rejected = OpenAiApi.Failure.rejectedByProvider(status, 0);
+            assertThat(extra.permits(rejected)).isTrue();
+            assertThat(LlmRetryPolicy.DEFAULT.permits(rejected)).isFalse();
+            assertThat(OpenAiApi.refundableRejection(rejected)).isFalse();
+        }
+    }
+
+    @Test
+    void rejectsUnlistedAndOversizedStatusSets() {
+        for (var values : List.of("[400]", "[401]", "[403]", "[502]", "[429,429]", "[408,409,425,429,500,503,529]")) {
+            org.assertj.core.api.Assertions.assertThatIllegalArgumentException()
+                    .isThrownBy(() -> LlmRetryPolicy.fromStorage("{\"retryable_statuses\":" + values + "}"));
+        }
+    }
+
     private static HttpHeaders headers(List<String> values) {
         return HttpHeaders.of(values.isEmpty() ? Map.of() : Map.of("Retry-After", values), (name, value) -> true);
     }

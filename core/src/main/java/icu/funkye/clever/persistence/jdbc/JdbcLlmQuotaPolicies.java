@@ -68,7 +68,7 @@ final class JdbcLlmQuotaPolicies {
             var current = get(connection, team, id);
             if (current.version() != expected) throw new LlmRegistry.Conflict();
             checkSelectors(connection, team, current.definition().match(), definition.match());
-            if (current.definition().group() != definition.group()
+            if (!current.definition().group().equals(definition.group())
                     || current.definition().window() != definition.window()) {
                 try (var statement =
                         connection.prepareStatement("DELETE FROM clever_llm_rate_counter WHERE policy_id=?")) {
@@ -233,11 +233,12 @@ final class JdbcLlmQuotaPolicies {
         long targetWait = -1;
         for (var policy : policies) {
             var definition = policy.definition();
-            if (!definition.match().includes(credential, model) || !definition.active(when)) continue;
-            var counter = counter(connection, policy, credential, model.teamId(), now);
+            var bucket = definition.bucket(credential, model, when);
+            if (bucket == null) continue;
+            var counter = counter(connection, policy, bucket, now);
             if (counter.used() < definition.maxRequests()) {
                 counters.add(counter);
-            } else if (definition.match().providerId() != null) {
+            } else if (definition.targetOnly()) {
                 targetWait = Math.max(targetWait, definition.window().retryAfter(now));
             } else {
                 callerWait = Math.max(callerWait, definition.window().retryAfter(now));
@@ -246,11 +247,9 @@ final class JdbcLlmQuotaPolicies {
         return new Reservations(List.copyOf(counters), callerWait, targetWait);
     }
 
-    private static Counter counter(
-            Connection connection, LlmQuotaPolicy policy, String credential, String team, long now)
+    private static Counter counter(Connection connection, LlmQuotaPolicy policy, String bucket, long now)
             throws SQLException {
         var definition = policy.definition();
-        var bucket = definition.group().bucket(team, credential);
         long slot = definition.window().slot(now);
         try (var statement = connection.prepareStatement(
                 """
