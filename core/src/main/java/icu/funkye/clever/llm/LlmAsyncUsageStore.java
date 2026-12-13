@@ -16,12 +16,15 @@ import java.util.function.Function;
 
 /** Gateway-local routing and rate tracking. Usage delivery is asynchronous unless database mode is selected. */
 public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
+    private static final int TRACKING_CAPACITY = 8192;
+
     private final JdbcLlmUsageStore durable;
     private final LlmUsageWriteQueue queue;
     private final LlmUsageJournal journal;
     private final LlmUsageEventPublisher publisher;
     private final LlmAsyncExplanationLookup callerExplanations;
-    private final Semaphore inFlight = new Semaphore(8192);
+    private final Semaphore inFlight;
+    private final Semaphore finishing;
     private final ConcurrentHashMap<Key, LlmAccountingAttempt> started = new ConcurrentHashMap<>();
     private final LlmLocalRoutingSignals observations = new LlmLocalRoutingSignals();
     private final LlmAccountingStrategy accounting;
@@ -98,6 +101,18 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
             LlmAccountingStrategy accounting,
             LlmUsageJournal journal,
             LlmUsageEventPublisher publisher) {
+        this(durable, queue, accounting, journal, publisher, TRACKING_CAPACITY);
+    }
+
+    LlmAsyncUsageStore(
+            JdbcLlmUsageStore durable,
+            LlmUsageWriteQueue queue,
+            LlmAccountingStrategy accounting,
+            LlmUsageJournal journal,
+            LlmUsageEventPublisher publisher,
+            int capacity) {
+        this.inFlight = new Semaphore(capacity);
+        this.finishing = new Semaphore(capacity);
         this.durable = durable;
         this.queue = queue;
         this.accounting = accounting;
@@ -246,11 +261,12 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
                     && accounting.finishUntracked(
                             key, outcome, counts, audioMillis, duration, first, refundable, audio);
         }
+        var ownedSlot = inFlight;
         try {
-            // Keep the key in FINISHING, but free the tracking slot before settlement can block.
-            try {
-                accounting.releaseRates(attempt, counts);
-            } finally {
+            accounting.releaseRates(attempt, counts);
+            // If settlement slots fill, keep the original slot until this write completes.
+            if (finishing.tryAcquire()) {
+                ownedSlot = finishing;
                 inFlight.release();
             }
             observations.completed(attempt.observation(), outcome, duration, first);
@@ -258,6 +274,7 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
                     attempt, outcome, counts, audioMillis, duration, first, refundable, audio, journal);
         } finally {
             started.remove(key, attempt);
+            ownedSlot.release();
         }
     }
 

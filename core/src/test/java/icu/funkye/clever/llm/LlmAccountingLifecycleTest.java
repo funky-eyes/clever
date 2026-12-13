@@ -210,8 +210,8 @@ class LlmAccountingLifecycleTest {
     }
 
     private static final class PausedPool extends HikariDataSource {
-        private final CountDownLatch waiting = new CountDownLatch(1);
-        private final CountDownLatch release = new CountDownLatch(1);
+        private CountDownLatch waiting = new CountDownLatch(1);
+        private CountDownLatch release = new CountDownLatch(1);
         private volatile Thread paused;
         private boolean fail;
 
@@ -294,6 +294,85 @@ class LlmAccountingLifecycleTest {
                             .isEqualTo(2);
                 } else {
                     assertThat(published).containsExactly(FIRST.requestId(), SECOND.requestId());
+                }
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"local,false", "local,true", "database,false", "database,true"})
+    void saturatedSettlementKeepsTheOriginalSlotAndReleasesItAfterwards(String mode, boolean fail) throws Exception {
+        boolean database = mode.equals("database");
+        try (var db = new PausedPool();
+                var queue = new LlmUsageWriteQueue(METRICS)) {
+            db.fail = fail;
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var usage = new JdbcLlmUsageStore(db);
+            var published = new ConcurrentLinkedQueue<String>();
+            LlmUsageEventPublisher publisher = event -> {
+                published.add(event.requestId());
+                if (Thread.currentThread() == db.paused) {
+                    db.pause();
+                    if (fail) throw new IllegalStateException("Simulated publisher failure");
+                }
+                return true;
+            };
+            try (var prices = new LlmPriceSnapshot(usage);
+                    var store = new LlmAsyncUsageStore(
+                            usage,
+                            queue,
+                            database
+                                    ? new LlmDatabaseAccounting(usage, METRICS, queue)
+                                    : new LlmLocalAccounting(
+                                            usage, queue, prices, publisher, LlmBillingHealth.fromSystem()),
+                            null,
+                            publisher,
+                            1);
+                    var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+                long now = System.currentTimeMillis();
+                // Repeating the saturation cycle catches leaked or duplicated permits in either pool.
+                for (int round = 1; round <= 2; round++) {
+                    var first = new LlmUsageStore.Key("first-" + round, 1);
+                    var second = new LlmUsageStore.Key("second-" + round, 1);
+                    var overflow = new LlmUsageStore.Key("overflow-" + round, 1);
+                    db.release = new CountDownLatch(1);
+                    published.clear();
+                    var writes = new java.util.ArrayList<Future<Boolean>>();
+                    try {
+                        for (var key : java.util.List.of(first, second)) {
+                            assertThat(store.begin(key, "caller", MODEL, false, now))
+                                    .isTrue();
+                            db.waiting = new CountDownLatch(1);
+                            writes.add(workers.submit(() -> {
+                                db.paused = Thread.currentThread();
+                                return store.finish(key, SUCCESS, ONE, 10, null);
+                            }));
+                            assertThat(db.waiting.await(5, TimeUnit.SECONDS)).isTrue();
+                            assertThat(store.finish(key, SUCCESS, ONE, 10, null))
+                                    .isFalse();
+                            assertThat(store.beginCount(key, "caller", MODEL, now, 60000))
+                                    .isFalse();
+                        }
+                        // Both writes are blocked. One owns the settlement slot, the other its original slot.
+                        assertThat(store.beginCount(overflow, "caller", MODEL, now, 60000))
+                                .isEqualTo(!database);
+                        if (!database) {
+                            assertThat(store.finish(overflow, SUCCESS, null, 10, null))
+                                    .isTrue();
+                            assertThat(published).containsExactly(first.requestId(), second.requestId());
+                        }
+                    } finally {
+                        db.release.countDown();
+                    }
+                    for (var write : writes)
+                        assertThat(write.get(5, TimeUnit.SECONDS)).isEqualTo(!database || !fail);
+                }
+                if (database) {
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                    while (queue.queued() != 0 && System.nanoTime() < deadline) Thread.sleep(5);
+                    assertThat(queue.queued()).isZero();
+                    assertThat(usage.aggregate(MODEL.teamId(), null, MODEL.id()).succeeded())
+                            .isEqualTo(4);
                 }
             }
         }
