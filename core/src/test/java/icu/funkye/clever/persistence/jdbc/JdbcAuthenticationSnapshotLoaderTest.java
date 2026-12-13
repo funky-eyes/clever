@@ -6,7 +6,10 @@ import icu.funkye.clever.auth.LocalJwtService.TokenClaims;
 import icu.funkye.clever.auth.Principal;
 import icu.funkye.clever.auth.RoleCatalog;
 import icu.funkye.clever.auth.SessionTokenRecord;
+import icu.funkye.clever.auth.WorkloadKind;
+import icu.funkye.clever.auth.WorkloadRecord;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
+import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
@@ -19,6 +22,108 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JdbcAuthenticationSnapshotLoaderTest {
+    @Test
+    void sessionAdditionsPreservePolicyOnlyWhenExistingRecordsAndAuthorityAreUnchanged() throws Exception {
+        var ds = policyDatabase();
+        var users = new JdbcIdentityStore(ds);
+        var owner = users.createUser("owner", null, null, "hash", false, List.of());
+        var sessions = new JdbcSessionTokenStore(ds);
+        var loader = new JdbcAuthenticationSnapshotLoader(ds, () -> 101);
+        assertThat(sessions.createForUserVersion(
+                        new SessionTokenRecord("one", owner.id(), 100, 1000, 0), owner.version()))
+                .isTrue();
+        var original = loader.load();
+        assertThat(original.sameDataExceptAddedSessions(null)).isFalse();
+
+        assertThat(sessions.createForUserVersion(
+                        new SessionTokenRecord("two", owner.id(), 100, 1000, 0), owner.version()))
+                .isTrue();
+        var added = loader.load();
+        assertThat(original.sameData(added)).isFalse();
+        assertThat(original.sameDataExceptAddedSessions(added)).isTrue();
+        assertThat(added.sameDataExceptAddedSessions(original)).isFalse();
+
+        assertThat(sessions.revoke("one", owner.id(), 101)).isTrue();
+        assertThat(sessions.createForUserVersion(
+                        new SessionTokenRecord("three", owner.id(), 100, 1000, 0), owner.version()))
+                .isTrue();
+        var replaced = loader.load();
+        assertThat(added.sameDataExceptAddedSessions(replaced)).isFalse();
+
+        // When session membership is identical, the other authority inputs still fence the old policy.
+        new JdbcApiTokenStore(ds)
+                .create(new ApiTokenRecord(
+                        "api", owner.id(), "token", Set.of("tools.read"), Set.of(), false, 100, 1000, null));
+        var apiAdded = loader.load();
+        assertThat(replaced.sameDataExceptAddedSessions(apiAdded)).isFalse();
+        try (var c = ds.getConnection();
+                var s = c.prepareStatement("UPDATE clever_user SET enabled=FALSE WHERE id=?")) {
+            s.setString(1, owner.id());
+            assertThat(s.executeUpdate()).isOne();
+        }
+        assertThat(apiAdded.sameDataExceptAddedSessions(loader.load())).isFalse();
+    }
+
+    @Test
+    void sessionComparisonAlsoFencesOidcAndWorkloadAuthority() throws Exception {
+        var ds = policyDatabase();
+        var owner = new JdbcIdentityStore(ds).createUser("owner", null, null, "hash", false, List.of());
+        var loader = new JdbcAuthenticationSnapshotLoader(ds, () -> 101);
+        var oidcLoader = new JdbcAuthenticationSnapshotLoader(ds, () -> 101, true);
+        var withoutOidc = loader.load();
+        var withOidc = oidcLoader.load();
+        assertThat(withoutOidc.sameDataExceptAddedSessions(withOidc)).isFalse();
+        assertThat(withOidc.sameDataExceptAddedSessions(withoutOidc)).isFalse();
+        assertThat(withOidc.sameDataExceptAddedSessions(oidcLoader.load())).isTrue();
+
+        try (var c = ds.getConnection();
+                var s = c.prepareStatement(
+                        "INSERT INTO clever_external_identity (identity_hash,issuer,subject,user_id,created_at) VALUES (?,?,?,?,?)")) {
+            String issuer = "https://issuer.example";
+            String subject = "external-owner";
+            s.setString(1, StableKeyHash.composite(issuer, subject));
+            s.setString(2, issuer);
+            s.setString(3, subject);
+            s.setString(4, owner.id());
+            s.setLong(5, 100);
+            assertThat(s.executeUpdate()).isOne();
+        }
+        assertThat(withOidc.sameDataExceptAddedSessions(oidcLoader.load())).isFalse();
+
+        try (var c = ds.getConnection()) {
+            var withWorkloads = withoutOidc.withWorkloads(JdbcWorkloadAuthenticationSnapshot.load(c, 101));
+            assertThat(withoutOidc.sameDataExceptAddedSessions(withWorkloads)).isFalse();
+            assertThat(withWorkloads.sameDataExceptAddedSessions(withoutOidc)).isFalse();
+            assertThat(withWorkloads.sameDataExceptAddedSessions(
+                            withoutOidc.withWorkloads(JdbcWorkloadAuthenticationSnapshot.load(c, 101))))
+                    .isTrue();
+
+            new JdbcWorkloadStore(ds)
+                    .create(new WorkloadRecord(
+                            "agent",
+                            WorkloadKind.AGENT,
+                            "Worker",
+                            Set.of("tools.read"),
+                            Set.of(),
+                            true,
+                            owner.id(),
+                            100,
+                            100,
+                            0));
+            assertThat(withWorkloads.sameDataExceptAddedSessions(
+                            withoutOidc.withWorkloads(JdbcWorkloadAuthenticationSnapshot.load(c, 101))))
+                    .isFalse();
+        }
+    }
+
+    private static JdbcDataSource policyDatabase() throws Exception {
+        var ds = new JdbcDataSource();
+        ds.setURL("jdbc:h2:mem:policy_" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
+        new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2).migrate();
+        new JdbcIdentityStore(ds).ensureBuiltInRoles();
+        return ds;
+    }
+
     @Test
     void bootstrapApiTokenRequiresItsTrustAnchorInTheSnapshot() throws Exception {
         var ds = new JdbcDataSource();
@@ -152,6 +257,7 @@ class JdbcAuthenticationSnapshotLoaderTest {
             s.executeUpdate("UPDATE clever_user_role SET role_name='viewer' WHERE id='r1'");
         }
         var demoted = loader.load();
+        assertThat(first.sameDataExceptAddedSessions(demoted)).isFalse();
         assertThatThrownBy(() -> demoted.authenticate(api, 101, false)).isInstanceOf(AuthenticationException.class);
         assertThat(demoted.authenticate(session, 101, false).hasPermission("tools.create", "t1"))
                 .isFalse();

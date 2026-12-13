@@ -5,6 +5,8 @@ import icu.funkye.clever.auth.ApiTokenStore;
 import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.IdentityStore;
 import icu.funkye.clever.auth.LocalJwtService.TokenClaims;
+import icu.funkye.clever.auth.SessionTokenRecord;
+import icu.funkye.clever.auth.SessionTokenStore;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.llm.LlmCallerStore;
 import icu.funkye.clever.llm.LlmFileStore;
@@ -252,6 +254,19 @@ class JdbcLlmCompositeSnapshotCrossDatabaseTest {
             assertThat(firstGeneration.routes().resolve(token.jti(), team, "chat"))
                     .hasSize(1);
             assertThat(firstGeneration.sameData(secondGeneration)).isTrue();
+            var sessions = stores.require(SessionTokenStore.class);
+            String sessionId = UUID.randomUUID().toString();
+            assertThat(sessions.createForUserVersion(
+                            new SessionTokenRecord(sessionId, owner.id(), now, now + 3600, 0), owner.version()))
+                    .isTrue();
+            var afterLogin = secondLoader.load();
+            assertThat(firstGeneration.sameData(afterLogin)).isFalse();
+            JdbcLlmCompositeSnapshotLoader.Snapshot.preparePublication(firstGeneration, afterLogin);
+            assertThat(firstGeneration.samePolicyGeneration(afterLogin)).isTrue();
+            assertThat(sessions.revoke(sessionId, owner.id(), now + 1)).isTrue();
+            var afterLogout = secondLoader.load();
+            JdbcLlmCompositeSnapshotLoader.Snapshot.preparePublication(afterLogin, afterLogout);
+            assertThat(afterLogin.samePolicyGeneration(afterLogout)).isFalse();
             assertThat(firstGeneration
                             .quotas()
                             .limits()
