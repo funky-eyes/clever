@@ -1,0 +1,470 @@
+package icu.funkye.clever.llm;
+
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.persistence.JdbcSchemaMigrator;
+import icu.funkye.clever.persistence.StandardDatabaseDialect;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmBudgetSnapshot;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.Base64;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.*;
+
+import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.SUCCESS;
+import static org.assertj.core.api.Assertions.*;
+
+class LlmAccountingLifecycleTest {
+    private static final PlatformRuntimeMetrics METRICS = PlatformRuntimeMetrics.disabled();
+    private static final LlmRegistry.Model MODEL =
+            new LlmRegistry.Model("model", LlmRegistry.PLATFORM, "chat", "provider", "upstream", true, 1);
+    private static final LlmUsageStore.Key FIRST = new LlmUsageStore.Key("first", 1);
+    private static final LlmUsageStore.Key SECOND = new LlmUsageStore.Key("second", 1);
+    private static final LlmUsageStore.Counts ONE = new LlmUsageStore.Counts(1, 0, null, 1);
+
+    private static HikariConfig config() {
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        return config;
+    }
+
+    private static LlmUsageStore.Admission reserve(LlmAsyncUsageStore store, LlmUsageStore.Key key, long now) {
+        return reserve(store, key, now, "caller");
+    }
+
+    private static LlmUsageStore.Admission reserve(
+            LlmAsyncUsageStore store, LlmUsageStore.Key key, long now, String caller) {
+        var limit = new JdbcLlmQuotaSnapshot.Key(MODEL.teamId(), LlmQuotaStore.Scope.CALLER, caller);
+        var window = new JdbcLlmQuotaSnapshot.Window(
+                1, new LlmQuotaStore.Limits(1L, null, null, null), 0, 0, 0, BigDecimal.ZERO, BigDecimal.ZERO);
+        var quotas = new JdbcLlmQuotaSnapshot(Map.of(limit, window), Map.of(), Map.of());
+        var route = new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.CHAT, 1, 10, null, false, null, true)
+                .withQuotas(quotas);
+        return store.beginRoutedAdmission(key, caller, MODEL, false, now, 10, false, route, null);
+    }
+
+    private static LlmRoutingSignal.Attempt pricedRoute(String caller, BigDecimal cap) {
+        var limit = new JdbcLlmQuotaSnapshot.Key(MODEL.teamId(), LlmQuotaStore.Scope.CALLER, caller);
+        var window = new JdbcLlmQuotaSnapshot.Window(
+                1, new LlmQuotaStore.Limits(1L, null, null, null), 0, 0, 0, BigDecimal.ZERO, BigDecimal.ZERO);
+        var quotas = new JdbcLlmQuotaSnapshot(Map.of(limit, window), Map.of(), Map.of());
+        var usd = LlmSpendStore.Currency.USD;
+        var pricing = new LlmSpendStore.Pricing(
+                1, new LlmSpendStore.Price(usd, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE));
+        var budget = new LlmSpendStore.BudgetState(
+                new LlmSpendStore.Budget(1, usd, cap),
+                0,
+                86_400_000,
+                new LlmSpendStore.Totals(usd, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO));
+        return new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.CHAT, 1, 60000, 1L, false, pricing)
+                .withQuotas(quotas)
+                .withBudgets(new JdbcLlmBudgetSnapshot(Map.of(MODEL.teamId(), budget), Map.of(), Map.of()));
+    }
+
+    @Test
+    void localLimitsTakePriorityOverFullJournalAndCapacityFailureRefundsOnlyTheNewAttempt(@TempDir Path directory)
+            throws Exception {
+        var health = LlmBillingHealth.fromSystem();
+        var settings = Map.of(
+                "CLEVER_LLM_USAGE_JOURNAL_DIR",
+                        directory.toRealPath().resolve("journal").toString(),
+                "CLEVER_LLM_USAGE_JOURNAL_KEY", Base64.getEncoder().encodeToString(new byte[32]),
+                "CLEVER_LLM_USAGE_JOURNAL_CAPACITY", "1");
+        try (var db = new HikariDataSource(config());
+                var queue = new LlmUsageWriteQueue(METRICS)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var usage = new JdbcLlmUsageStore(db);
+            var journal = LlmUsageJournal.open(settings, "db", ignored -> {}, health, METRICS);
+            try (var prices = new LlmPriceSnapshot(usage);
+                    var store = new LlmAsyncUsageStore(usage, queue, prices, null, health, journal)) {
+                var first = pricedRoute("caller", BigDecimal.ONE);
+                var second = pricedRoute("peer", BigDecimal.ONE);
+                var raised = pricedRoute("peer", BigDecimal.TWO);
+                assertThat(store.beginRoutedAdmission(FIRST, "caller", MODEL, true, 1000, 60000, false, first, null)
+                                .admitted())
+                        .isTrue();
+                assertThatThrownBy(() -> store.beginRoutedAdmission(
+                                SECOND, "caller", MODEL, true, 1001, 60000, false, first, null))
+                        .isInstanceOfSatisfying(
+                                LlmQuotaStore.Exceeded.class,
+                                e -> assertThat(e.refusal().dimension()).isEqualTo(LlmQuotaStore.Dimension.RPM));
+                assertThatThrownBy(() -> store.beginRoutedAdmission(
+                                SECOND, "peer", MODEL, true, 1001, 60000, false, second, null))
+                        .isInstanceOf(LlmSpendStore.Exceeded.class);
+                assertThatThrownBy(() -> store.beginRoutedAdmission(
+                                SECOND, "peer", MODEL, true, 1001, 60000, false, raised, null))
+                        .isInstanceOf(LlmBillingHealth.Unverified.class);
+                // The original reservation still owns the only journal slot, RPM and the entire original budget.
+                assertThatThrownBy(() -> store.beginRoutedAdmission(
+                                SECOND, "peer", MODEL, true, 1001, 60000, false, second, null))
+                        .isInstanceOf(LlmSpendStore.Exceeded.class);
+                assertThat(store.finish(FIRST, SUCCESS, null, 10, null, true)).isTrue();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (!journal.reserve()) {
+                    if (System.nanoTime() >= deadline) fail("Journal did not release the completed entry");
+                    Thread.sleep(5);
+                }
+                journal.cancel();
+                assertThat(store.beginRoutedAdmission(SECOND, "peer", MODEL, true, 1002, 60000, false, second, null)
+                                .admitted())
+                        .isTrue();
+                assertThat(store.finish(SECOND, SUCCESS, ONE, 10, null)).isTrue();
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"local", "database"})
+    void duplicateWithoutRouteCannotCancelTheOwnersRateReservation(String mode) throws Exception {
+        try (var db = new HikariDataSource(config());
+                var queue = new LlmUsageWriteQueue(METRICS)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var usage = new JdbcLlmUsageStore(db);
+            try (var prices = new LlmPriceSnapshot(usage);
+                    var store = mode.equals("database")
+                            ? LlmAsyncUsageStore.database(usage, queue, prices)
+                            : new LlmAsyncUsageStore(usage, queue, prices)) {
+                assertThat(reserve(store, FIRST, 1000).admitted()).isTrue();
+                assertThat(store.beginCount(FIRST, "caller", MODEL, 1000, 10)).isFalse();
+                assertThat(store.begin(FIRST, "caller", MODEL, false, 1000, 10)).isFalse();
+                assertThatThrownBy(() -> reserve(store, SECOND, 1001)).isInstanceOf(LlmQuotaStore.Exceeded.class);
+                assertThat(store.finish(FIRST, SUCCESS, ONE, 10, null)).isTrue();
+            }
+        }
+    }
+
+    @Test
+    void rejectedRequestCannotEvictALiveStreamWhenLocalTrackingIsFull() throws Exception {
+        try (var db = new HikariDataSource(config());
+                var queue = new LlmUsageWriteQueue(METRICS)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var usage = new JdbcLlmUsageStore(db);
+            var events = new java.util.ArrayList<LlmUsageEvent>();
+            try (var prices = new LlmPriceSnapshot(usage);
+                    var store = new LlmAsyncUsageStore(usage, queue, prices, events::add)) {
+                long now = System.currentTimeMillis();
+                assertThat(store.begin(FIRST, "caller", MODEL, true, now - 1000, 1))
+                        .isTrue();
+                assertThat(reserve(store, SECOND, now).admitted()).isTrue();
+                for (int i = 2; i < 8192; i++) {
+                    assertThat(store.beginCount(new LlmUsageStore.Key("fill-" + i, 1), "caller", MODEL, now, 600_000))
+                            .isTrue();
+                }
+                assertThatThrownBy(() -> reserve(store, new LlmUsageStore.Key("refused", 1), now))
+                        .isInstanceOf(LlmQuotaStore.Exceeded.class);
+                assertThat(store.finish(FIRST, SUCCESS, ONE, 10, null)).isTrue();
+                assertThat(events).extracting(LlmUsageEvent::requestId).containsExactly(FIRST.requestId());
+            }
+        }
+    }
+
+    @Test
+    void databaseRatesTakePriorityOverFullTrackingAndRejectedAttemptsNeverBorrowAConnection() throws Exception {
+        var requestThread = Thread.currentThread();
+        try (var db = new HikariDataSource(config()) {
+                    int connections;
+
+                    @Override
+                    public Connection getConnection() throws SQLException {
+                        if (Thread.currentThread() == requestThread) connections++;
+                        return super.getConnection();
+                    }
+                };
+                var queue = new LlmUsageWriteQueue(METRICS)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var usage = new JdbcLlmUsageStore(db);
+            try (var prices = new LlmPriceSnapshot(usage);
+                    var store = LlmAsyncUsageStore.database(usage, queue, prices)) {
+                assertThat(reserve(store, FIRST, 1000).admitted()).isTrue();
+                for (int i = 1; i < 8192; i++) {
+                    assertThat(store.beginCount(new LlmUsageStore.Key("fill-" + i, 1), "caller", MODEL, 1000, 60000))
+                            .isTrue();
+                }
+                int before = db.connections;
+                assertThatThrownBy(() -> reserve(store, SECOND, 1001))
+                        .isInstanceOfSatisfying(
+                                LlmQuotaStore.Exceeded.class,
+                                e -> assertThat(e.refusal().dimension()).isEqualTo(LlmQuotaStore.Dimension.RPM));
+                assertThat(reserve(store, SECOND, 1001, "peer").admitted()).isFalse();
+                assertThat(db.connections).isEqualTo(before);
+                assertThat(store.finish(FIRST, SUCCESS, ONE, 10, null)).isTrue();
+                assertThat(reserve(store, SECOND, 1002, "peer").admitted()).isTrue();
+                assertThat(store.finish(SECOND, SUCCESS, ONE, 10, null)).isTrue();
+            }
+        }
+    }
+
+    private static final class PausedPool extends HikariDataSource {
+        private CountDownLatch waiting = new CountDownLatch(1);
+        private CountDownLatch release = new CountDownLatch(1);
+        private volatile Thread paused;
+        private boolean fail;
+
+        PausedPool() {
+            super(config());
+        }
+
+        private void pause() {
+            waiting.countDown();
+            try {
+                if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("Accounting was never released");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            }
+        }
+
+        @Override
+        public Connection getConnection() throws SQLException {
+            if (Thread.currentThread() == paused) {
+                pause();
+                if (fail) throw new SQLException("Simulated database failure");
+            }
+            return super.getConnection();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"local", "database", "database-failure"})
+    void settlementRetainsTheKeyButReleasesExactlyOneTrackingSlot(String mode) throws Exception {
+        boolean database = !mode.equals("local");
+        try (var db = new PausedPool();
+                var queue = new LlmUsageWriteQueue(METRICS)) {
+            db.fail = mode.equals("database-failure");
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var usage = new JdbcLlmUsageStore(db);
+            var published = new ConcurrentLinkedQueue<String>();
+            LlmUsageEventPublisher publisher = event -> {
+                if (event.requestId().equals(FIRST.requestId())) db.pause();
+                return published.add(event.requestId());
+            };
+            try (var prices = new LlmPriceSnapshot(usage);
+                    var store = database
+                            ? LlmAsyncUsageStore.database(usage, queue, prices)
+                            : new LlmAsyncUsageStore(usage, queue, prices, publisher);
+                    var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+                long now = System.currentTimeMillis();
+                assertThat(store.begin(FIRST, "caller", MODEL, false, now)).isTrue();
+                for (int i = 1; i < 8192; i++) {
+                    assertThat(store.beginCount(new LlmUsageStore.Key("fill-" + i, 1), "caller", MODEL, now, 600_000))
+                            .isTrue();
+                }
+                var finishing = workers.submit(() -> {
+                    if (database) db.paused = Thread.currentThread();
+                    return store.finish(FIRST, SUCCESS, ONE, 10, null);
+                });
+                try {
+                    assertThat(db.waiting.await(5, TimeUnit.SECONDS)).isTrue();
+                    assertThat(store.finish(FIRST, SUCCESS, ONE, 10, null)).isFalse();
+                    assertThat(store.begin(FIRST, "caller", MODEL, false, now)).isFalse();
+                    assertThat(store.begin(SECOND, "caller", MODEL, false, now)).isTrue();
+                } finally {
+                    db.release.countDown();
+                }
+                assertThat(finishing.get(5, TimeUnit.SECONDS)).isEqualTo(!db.fail);
+
+                // Returning from settlement must not release the same slot a second time.
+                var overflow = new LlmUsageStore.Key("overflow", 1);
+                assertThat(store.beginCount(overflow, "caller", MODEL, now, 600_000))
+                        .isEqualTo(!database);
+                if (!database)
+                    assertThat(store.finish(overflow, SUCCESS, null, 10, null)).isTrue();
+                assertThat(store.finish(SECOND, SUCCESS, ONE, 10, null)).isTrue();
+                if (database) {
+                    // The failed settlement can be retried on a queue worker, outside the paused connection.
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                    while (queue.queued() != 0 && System.nanoTime() < deadline) Thread.sleep(5);
+                    assertThat(queue.queued()).isZero();
+                    assertThat(usage.aggregate(MODEL.teamId(), null, MODEL.id()).succeeded())
+                            .isEqualTo(2);
+                } else {
+                    assertThat(published).containsExactly(FIRST.requestId(), SECOND.requestId());
+                }
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"local,false", "local,true", "database,false", "database,true"})
+    void saturatedSettlementKeepsTheOriginalSlotAndReleasesItAfterwards(String mode, boolean fail) throws Exception {
+        boolean database = mode.equals("database");
+        try (var db = new PausedPool();
+                var queue = new LlmUsageWriteQueue(METRICS)) {
+            db.fail = fail;
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var usage = new JdbcLlmUsageStore(db);
+            var published = new ConcurrentLinkedQueue<String>();
+            LlmUsageEventPublisher publisher = event -> {
+                published.add(event.requestId());
+                if (Thread.currentThread() == db.paused) {
+                    db.pause();
+                    if (fail) throw new IllegalStateException("Simulated publisher failure");
+                }
+                return true;
+            };
+            try (var prices = new LlmPriceSnapshot(usage);
+                    var store = new LlmAsyncUsageStore(
+                            usage,
+                            queue,
+                            database
+                                    ? new LlmDatabaseAccounting(usage, METRICS, queue)
+                                    : new LlmLocalAccounting(
+                                            usage, queue, prices, publisher, LlmBillingHealth.fromSystem()),
+                            null,
+                            publisher,
+                            1);
+                    var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+                long now = System.currentTimeMillis();
+                // Repeating the saturation cycle catches leaked or duplicated permits in either pool.
+                for (int round = 1; round <= 2; round++) {
+                    var first = new LlmUsageStore.Key("first-" + round, 1);
+                    var second = new LlmUsageStore.Key("second-" + round, 1);
+                    var overflow = new LlmUsageStore.Key("overflow-" + round, 1);
+                    db.release = new CountDownLatch(1);
+                    published.clear();
+                    var writes = new java.util.ArrayList<Future<Boolean>>();
+                    try {
+                        for (var key : java.util.List.of(first, second)) {
+                            assertThat(store.begin(key, "caller", MODEL, false, now))
+                                    .isTrue();
+                            db.waiting = new CountDownLatch(1);
+                            writes.add(workers.submit(() -> {
+                                db.paused = Thread.currentThread();
+                                return store.finish(key, SUCCESS, ONE, 10, null);
+                            }));
+                            assertThat(db.waiting.await(5, TimeUnit.SECONDS)).isTrue();
+                            assertThat(store.finish(key, SUCCESS, ONE, 10, null))
+                                    .isFalse();
+                            assertThat(store.beginCount(key, "caller", MODEL, now, 60000))
+                                    .isFalse();
+                        }
+                        // Both writes are blocked. One owns the settlement slot, the other its original slot.
+                        assertThat(store.beginCount(overflow, "caller", MODEL, now, 60000))
+                                .isEqualTo(!database);
+                        if (!database) {
+                            assertThat(store.finish(overflow, SUCCESS, null, 10, null))
+                                    .isTrue();
+                            assertThat(published).containsExactly(first.requestId(), second.requestId());
+                        }
+                    } finally {
+                        db.release.countDown();
+                    }
+                    for (var write : writes)
+                        assertThat(write.get(5, TimeUnit.SECONDS)).isEqualTo(!database || !fail);
+                }
+                if (database) {
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                    while (queue.queued() != 0 && System.nanoTime() < deadline) Thread.sleep(5);
+                    assertThat(queue.queued()).isZero();
+                    assertThat(usage.aggregate(MODEL.teamId(), null, MODEL.id()).succeeded())
+                            .isEqualTo(4);
+                }
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "invalid,600,Expected sticky or closed budget fail mode",
+        "closed,0,Budget delivery grace period must be 1 to 86400 seconds",
+        "closed,600,READY"
+    })
+    void databaseStartupValidatesBudgetSettings(String mode, String grace, String expected, @TempDir Path directory)
+            throws Exception {
+        // RuntimeSettings reads the environment once per process.
+        var output = directory.resolve("startup.log");
+        var command = new ProcessBuilder(
+                        Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                        "-cp",
+                        System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
+                        Startup.class.getName())
+                .redirectErrorStream(true)
+                .redirectOutput(output.toFile());
+        var environment = command.environment();
+        environment.keySet().removeIf(key -> key.startsWith("CLEVER_"));
+        environment.put(
+                "CLEVER_CONFIG_FILE",
+                Files.createFile(directory.resolve("empty.properties")).toString());
+        environment.put("CLEVER_LLM_ACCOUNTING_MODE", "database");
+        environment.put("CLEVER_LLM_BUDGET_FAIL_MODE", mode);
+        environment.put("CLEVER_LLM_BUDGET_CLOSED_GRACE_SECONDS", grace);
+        var child = command.start();
+        try {
+            assertThat(child.waitFor(20, TimeUnit.SECONDS)).isTrue();
+            var log = Files.readString(output);
+            assertThat(child.exitValue()).as(log).isZero();
+            assertThat(log).contains("FACTORY " + expected);
+        } finally {
+            if (child.isAlive()) child.destroyForcibly().waitFor(5, TimeUnit.SECONDS);
+        }
+    }
+
+    public static final class Startup {
+        public static void main(String[] args) throws Exception {
+            try (var db = new HikariDataSource(config());
+                    var queue = new LlmUsageWriteQueue(METRICS)) {
+                new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+                var usage = new JdbcLlmUsageStore(db);
+                var config = CleverConfig.fromSystem();
+                try (var prices = new LlmPriceSnapshot(usage);
+                        var store = LlmAsyncUsageStore.fromSystem(usage, queue, prices, config, METRICS)) {
+                    assertThat(store.begin(FIRST, "caller", MODEL, false, System.currentTimeMillis()))
+                            .isTrue();
+                    assertThat(usage.aggregate(MODEL.teamId(), null, MODEL.id()).pending())
+                            .isOne();
+                    System.out.println("FACTORY READY");
+                } catch (IllegalArgumentException invalid) {
+                    System.out.println("FACTORY " + invalid.getMessage());
+                }
+            }
+        }
+    }
+
+    @Test
+    void unfinishedAdmissionCannotBeSettledAndCanRollBackPastItsLease() throws Exception {
+        try (var db = new PausedPool();
+                var queue = new LlmUsageWriteQueue(METRICS)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var usage = new JdbcLlmUsageStore(db);
+            try (var prices = new LlmPriceSnapshot(usage);
+                    var store = LlmAsyncUsageStore.database(usage, queue, prices);
+                    var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+                db.fail = true;
+                var task = workers.submit(() -> {
+                    db.paused = Thread.currentThread();
+                    return reserve(store, FIRST, 1000);
+                });
+                try {
+                    assertThat(db.waiting.await(5, TimeUnit.SECONDS)).isTrue();
+                    assertThatThrownBy(() -> reserve(store, SECOND, 1020)).isInstanceOf(LlmQuotaStore.Exceeded.class);
+                    assertThat(store.finish(FIRST, SUCCESS, ONE, 10, null)).isFalse();
+                    assertThat(queue.queued()).isZero();
+                    assertThat(store.beginCount(FIRST, "caller", MODEL, 1020, 10))
+                            .isFalse();
+                } finally {
+                    db.release.countDown();
+                }
+                assertThat(task.get(5, TimeUnit.SECONDS).admitted()).isFalse();
+                assertThat(reserve(store, SECOND, 1030).admitted()).isTrue();
+                assertThat(store.finish(SECOND, SUCCESS, ONE, 10, null)).isTrue();
+                assertThat(usage.aggregate(MODEL.teamId(), null, MODEL.id()).attempts())
+                        .isOne();
+            }
+        }
+    }
+}

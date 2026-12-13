@@ -1431,9 +1431,13 @@ public final class OpenAiApi {
             long providerStarted = System.nanoTime();
             try {
                 response = dispatch.run(prepared.body(), key, health);
-            } catch (LlmProviderAccountStore.Unavailable e) {
+            } catch (LlmProviderAccountStore.Unavailable | OpenAiChatAdapter.AccountUnavailableAfterAdmission e) {
                 if (binding != null) throw LlmResponsesAffinity.notFound();
-                if (accountRefreshes++ == 0) continue;
+                boolean admitted = e instanceof OpenAiChatAdapter.AccountUnavailableAfterAdmission;
+                if (accountRefreshes++ == 0 && (!admitted || attempt < LlmRetryPolicy.MAX_INFERENCE_ATTEMPTS)) {
+                    if (admitted) attempt++;
+                    continue;
+                }
                 trace.skip(route, "provider_account_unavailable");
                 throw upstreamUnavailable();
             } catch (LlmQuotaStore.Exceeded e) {

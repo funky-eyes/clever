@@ -26,7 +26,7 @@ from smoke_session_auth import SessionHttpsClient, SESSION_TOKEN
 from measure_jvm_mcp_load import measure as measure_mcp
 from smoke_jvm_restart import strict_json
 from jvm_driver_command import jvm_command
-from verify_native_smoke_response import ToolListPending, check_response
+from verify_native_smoke_response import MAX_BYTES, ToolListPending, check_response
 
 VERSION = "2026-07-28"
 PORTS = (18081, 18082)
@@ -100,16 +100,27 @@ def wait_for_mcp_fixture(client: SessionHttpsClient, token: str, tool: str) -> N
     deadline = time.monotonic() + 5
     while (remaining := deadline - time.monotonic()) > 0:
         try:
-            with client.opener.open(call, timeout=min(remaining, 2)) as response:
-                check_response(response.read(1024 * 1024 + 1), "mcp-list", response.status,
-                               request_id=18, expected_name=tool, wait_for_tool=True)
-            return
-        except ToolListPending:
-            pass
+            response = client.opener.open(call, timeout=min(remaining, 2))
+            status = response.status
         except error.HTTPError as exc:
-            exc.close()
-            if exc.code != 401:
-                raise
+            response = exc
+            status = exc.code
+        with response:
+            # Only the shared validator can classify a 503 as a pending snapshot.
+            body = response.read(MAX_BYTES + 1) if status in (200, 503) else b""
+        if status != 401:
+            try:
+                check_response(body, "mcp-list", status, request_id=18,
+                               expected_name=tool, wait_for_tool=True)
+            except ToolListPending:
+                pass
+            except (ValueError, RecursionError):
+                print(f"MCP fixture probe rejected HTTP {status}", file=sys.stderr)
+                raise HaFailure("invalid MCP fixture response") from None
+            else:
+                if time.monotonic() < deadline:
+                    return
+                break
         time.sleep(min(0.2, max(0, deadline - time.monotonic())))
     raise HaFailure("fixture session and Tool did not become visible before fault injection")
 

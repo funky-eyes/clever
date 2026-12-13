@@ -12,6 +12,7 @@ import icu.funkye.clever.auth.SessionTokenService;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.llm.LlmCallerAccess;
 import icu.funkye.clever.llm.LlmChatGuardrails;
+import icu.funkye.clever.llm.LlmMediaAccountRefreshScenario;
 import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.OpenAiApi;
@@ -31,6 +32,8 @@ import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.server.NettyHttp1TestServer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -72,7 +75,7 @@ import static icu.funkye.clever.upstream.ApacheRemoteMediaClient.Kind.WAV;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-class ApacheRemoteMediaClientTest {
+public class ApacheRemoteMediaClientTest {
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
     private static final String PNG =
@@ -360,6 +363,35 @@ class ApacheRemoteMediaClientTest {
             } finally {
                 release.countDown();
             }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void accountCooledDuringDownloadUsesFreshUsageAttempt(boolean database) throws Exception {
+        verifyAccountRefresh(LlmMediaAccountRefreshScenario.h2(), database, LlmMediaAccountRefreshScenario.Quota.NONE);
+    }
+
+    public static void verifyAccountRefresh(CleverConfig config, boolean database) throws Exception {
+        for (var quota : LlmMediaAccountRefreshScenario.Quota.values()) {
+            verifyAccountRefresh(config, database, quota);
+        }
+    }
+
+    public static void verifyAccountRefresh(
+            CleverConfig config, boolean database, LlmMediaAccountRefreshScenario.Quota quota) throws Exception {
+        String alias = "vision-" + id().substring(0, 18);
+        try (var fixture = new ImageServer();
+                var runtime = new ApacheHttpRuntime(2);
+                var images = client(runtime, fixture, Set.of("localhost"))) {
+            LlmMediaAccountRefreshScenario.verify(
+                    config,
+                    database,
+                    quota,
+                    images,
+                    alias,
+                    imageRequest(alias, fixture.url("localhost", "/image")),
+                    fixture.beforeBody);
         }
     }
 

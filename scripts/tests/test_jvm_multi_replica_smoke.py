@@ -7,10 +7,73 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import smoke_jvm_multi_replica as ha
+
+
+class FixtureProbeContracts(unittest.TestCase):
+    pending = b'{"detail":"Data-plane snapshot unavailable"}'
+
+    def setUp(self):
+        self.client = Mock(base_url=ha.base(18082))
+
+    def failure(self, code, body):
+        return HTTPError(self.client.base_url + "/mcp", code, "secret reason", {}, io.BytesIO(body))
+
+    def success(self):
+        result = {"resultType": "complete", "tools": [{"name": "fixture"}]}
+        response = io.BytesIO(json.dumps({"jsonrpc": "2.0", "id": 18, "result": result}).encode())
+        response.status = 200
+        return response
+
+    def wait(self):
+        ha.wait_for_mcp_fixture(self.client, "secret-token", "fixture")
+
+    def test_urllib_snapshot_error_and_unpublished_session_can_converge(self):
+        for code, body in ((503, self.pending), (401, b"not JSON")):
+            with self.subTest(code=code), patch.object(ha.time, "sleep") as sleep:
+                first, ready = self.failure(code, body), self.success()
+                self.client.opener.open.reset_mock()
+                self.client.opener.open.side_effect = [first, ready]
+                self.wait()
+                self.assertTrue(first.closed and ready.closed)
+                self.assertEqual(self.client.opener.open.call_count, 2)
+                sleep.assert_called_once_with(0.2)
+
+    def test_other_errors_stop_immediately_and_log_only_the_status(self):
+        for code, body in ((503, b'{"detail":"secret failure"}'),
+                           (503, b'{"detail":"Data-plane snapshot unavailable","secret":true}'),
+                           (503, b"secret invalid JSON"), (403, self.pending), (500, self.pending)):
+            with self.subTest(code=code, body=body), patch.object(ha.time, "sleep") as sleep:
+                first = self.failure(code, body)
+                self.client.opener.open.reset_mock()
+                self.client.opener.open.side_effect = [first]
+                with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(ha.HaFailure):
+                    self.wait()
+                self.assertTrue(first.closed)
+                self.client.opener.open.assert_called_once()
+                sleep.assert_not_called()
+                self.assertIn(f"HTTP {code}", err.getvalue())
+                self.assertNotIn("secret", err.getvalue())
+
+    def test_pending_response_does_not_extend_the_original_deadline(self):
+        self.client.opener.open.side_effect = [self.failure(503, self.pending)]
+        with patch.object(ha.time, "monotonic", side_effect=[0, 4.875, 4.9375, 5]), \
+                patch.object(ha.time, "sleep") as sleep, self.assertRaises(ha.HaFailure):
+            self.wait()
+        self.client.opener.open.assert_called_once()
+        self.assertEqual(self.client.opener.open.call_args.kwargs["timeout"], 0.125)
+        sleep.assert_called_once_with(0.0625)
+
+    def test_success_arriving_after_the_deadline_does_not_permit_fault_injection(self):
+        self.client.opener.open.return_value = self.success()
+        with patch.object(ha.time, "monotonic", side_effect=[0, 4.875, 5.01]), \
+                patch.object(ha.time, "sleep") as sleep, self.assertRaises(ha.HaFailure):
+            self.wait()
+        sleep.assert_not_called()
 
 
 class TwoReplicaContracts(unittest.TestCase):
