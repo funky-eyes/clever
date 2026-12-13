@@ -172,7 +172,7 @@ final class JdbcLlmConditionalBudgets {
         T run(Connection c) throws SQLException;
     }
 
-    private static void verifyMember(Connection c, String team, String member) throws SQLException {
+    static void verifyMember(Connection c, String team, String member) throws SQLException {
         try (var s = statement(
                         c, "SELECT user_id FROM clever_team_member WHERE team_id=? AND user_id=?", team, member);
                 var row = s.executeQuery()) {

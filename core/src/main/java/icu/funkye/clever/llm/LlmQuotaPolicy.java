@@ -24,7 +24,7 @@ public record LlmQuotaPolicy(String id, long version, Definition definition) {
             JsonMapper.builderWithJackson2Defaults().build();
     private static final Set<String> DEFINITION_FIELDS =
             Set.of("name", "enabled", "match", "group_by", "window", "max_requests", "schedules");
-    private static final Set<String> MATCH_FIELDS = Set.of("caller_id", "model_id", "provider_id");
+    private static final Set<String> MATCH_FIELDS = Set.of("caller_id", "member_id", "model_id", "provider_id");
     private static final Set<String> SCHEDULE_FIELDS =
             Set.of("timezone", "days_of_week", "dates", "start_time", "end_time");
 
@@ -164,8 +164,21 @@ public record LlmQuotaPolicy(String id, long version, Definition definition) {
             Group group,
             Window window,
             long maxRequests,
-            List<Suspension> suspensions) {
+            List<Suspension> suspensions,
+            String memberId) {
+        public Definition(
+                String name,
+                boolean enabled,
+                Match match,
+                Group group,
+                Window window,
+                long maxRequests,
+                List<Suspension> suspensions) {
+            this(name, enabled, match, group, window, maxRequests, suspensions, null);
+        }
+
         public Definition {
+            validateId(memberId, 36);
             if (name == null
                     || name.isBlank()
                     || name.length() > 100
@@ -191,6 +204,7 @@ public record LlmQuotaPolicy(String id, long version, Definition definition) {
 
         /** Missing grouping data makes the entire policy inapplicable to this attempt. */
         public String bucket(String caller, LlmRegistry.Model model, Instant when) {
+            if (memberId != null && !memberId.equals(model.selectedMemberId())) return null;
             return match.includes(caller, model) && active(when) ? group.bucket(caller, model) : null;
         }
 
@@ -209,6 +223,7 @@ public record LlmQuotaPolicy(String id, long version, Definition definition) {
             else group.dimensions().forEach(node.putArray("group_by")::add);
             var selectors = node.putObject("match");
             if (match.callerId() != null) selectors.put("caller_id", match.callerId());
+            if (memberId != null) selectors.put("member_id", memberId);
             if (match.modelId() != null) selectors.put("model_id", match.modelId());
             if (match.providerId() != null) selectors.put("provider_id", match.providerId());
             var schedules = node.putArray("schedules");
@@ -262,7 +277,8 @@ public record LlmQuotaPolicy(String id, long version, Definition definition) {
                 group(object.get("group_by")),
                 window(text(object, "window", null)),
                 requests.longValue(),
-                schedules(object.get("schedules")));
+                schedules(object.get("schedules")),
+                optional(match, "member_id"));
     }
 
     private static List<Suspension> schedules(JsonNode value) {

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { registryPage, registryPayload, providerAdapters, supportsModelCapability, llmPath, policyBody, readPolicy, readUsage, conditionalQuotaBody, readConditionalQuotas } from '../src/llm-data.ts';
 import { wantsRawApiResponse } from '../src/raw-response.ts';
 
@@ -152,6 +153,34 @@ test('conditional quota policy reads and sends exact 64-bit limits and versions'
   assert.throws(() => conditionalQuotaBody({ ...row, max_requests: '9223372036854775808' }));
   assert.throws(() => conditionalQuotaBody({ ...row, schedules: [{ ...row.schedules[0], dates: ['2026-12-01'] }] }));
   assert.throws(() => readConditionalQuotas(raw.replace('"mon"', '1')));
+});
+
+test('conditional quota member filter survives edits independently of grouping and other selectors', () => {
+  const member = 'User_' + 'a'.repeat(31);
+  const policy = { id: 'p', version: 1, name: 'member', enabled: true, group_by: 'team',
+    window: 'hour', max_requests: 10, schedules: [] };
+  const read = (member_id) => readConditionalQuotas(JSON.stringify({
+    items: [{ ...policy, match: { member_id, model_id: 'm' } }],
+  }))[0];
+  const row = read(member);
+  const save = (member_id) => JSON.parse(conditionalQuotaBody({
+    ...row, match: { ...row.match, member_id },
+  }, row.version));
+  assert.deepEqual(row.match, { member_id: member, model_id: 'm' });
+  assert.deepEqual(save(' ' + member + ' ').match, row.match);
+  assert.equal(save(member).group_by, 'team');
+  assert.deepEqual(save('').match, { model_id: 'm' });
+  for (const invalid of [123, null, true, ['other'], 'other member', member + 'b']) {
+    assert.throws(() => read(invalid));
+    assert.throws(() => save(invalid));
+  }
+});
+
+test('only team policy forms expose the member selector with its own help and table label', () => {
+  const page = readFileSync(new URL('../src/pages/LlmConditionalQuotas.tsx', import.meta.url), 'utf8');
+  assert.ok(page.includes("member_id: 'llmBudgetMember'"));
+  assert.match(page, /path\.startsWith\('\/teams\/'\) && <Form\.Item name=\{\['match', 'member_id'\]\}/);
+  assert.ok(page.includes("extra={t('llmQuotaMemberHelp')}"));
 });
 
 test('conditional quota dimensions survive editing and invalid groups are rejected in full', () => {

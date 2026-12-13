@@ -360,9 +360,11 @@ Choose **Capability → Text to Speech** for an OpenAI-compatible provider with 
 
 Choose **Capability → Image Generation** on an OpenAI-compatible provider and grant the alias to the caller token. Use `client.images.generate(model="illustrator", prompt="A blue bicycle")` and decode `data[0].b64_json` to get the image. The route returns one buffered PNG, JPEG or WebP per call. [Image Generation API](../../llm-registry.md#image-generation)
 
-For uploaded media, choose **Image Editing**, **Audio Transcription** or **Audio Translation** on a compatible alias and grant it to the caller token. The OpenAI SDK sends multipart uploads through `client.images.edit`, `client.audio.transcriptions.create` and `client.audio.translations.create`. In **Quotas → Conditional quota policies**, configure request limits for matching callers, models and providers, and schedule pauses for each policy. [Image Editing API](../../llm-image-editing.md) · [Audio Upload API](../../llm-audio-upload.md) · [Conditional Quotas](../../llm-registry.md#conditional-request-quotas)
+For uploaded media, choose **Image Editing**, **Audio Transcription** or **Audio Translation** on a compatible alias and grant it to the caller token. The OpenAI SDK sends multipart uploads through `client.images.edit`, `client.audio.transcriptions.create` and `client.audio.translations.create`. In **Quotas → Conditional quota policies**, configure request limits for matching callers, team members, models and providers, and schedule pauses for each policy. [Image Editing API](../../llm-image-editing.md) · [Audio Upload API](../../llm-audio-upload.md) · [Conditional Quotas](../../llm-registry.md#conditional-request-quotas)
 
 For [streaming transcription](../../llm-audio-upload.md), send `stream=true` with `json` or `diarized_json`. Read the SSE events until `transcript.text.done`. Translation remains buffered.
+
+To limit one person in a team policy, enter their user ID in **Team member ID** (`match.member_id`). Only requests using a local API token verified to belong to that member match. Leave this field blank to skip the member filter.
 
 In [conditional quotas](../../llm-registry.md#conditional-request-quotas), group by up to eight dimensions. For example, select `member`, `model` and `tag:region` to count each combination separately on each gateway. A missing value skips the policy. Add a team rule to cover all requests.
 

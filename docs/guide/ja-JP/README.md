@@ -360,9 +360,11 @@ Speech エンドポイントを提供する OpenAI 互換プロバイダーで**
 
 OpenAI 互換プロバイダーのモデルエイリアスで**画像生成**を選び、呼び出しトークンにエイリアスを許可します。`client.images.generate(model="illustrator", prompt="青い自転車")` を呼び出し、`data[0].b64_json` をデコードすると画像を取得できます。応答には PNG、JPEG、WebP のいずれかの画像が 1 枚含まれます。 [Image Generation API](../../llm-registry.md#image-generation)
 
-ファイルをアップロードするには、互換エイリアスに**画像編集**、**音声文字起こし**、または**音声翻訳**の権限を設定し、呼び出しトークンに許可します。OpenAI SDK の `client.images.edit`、`client.audio.transcriptions.create`、`client.audio.translations.create` で multipart を送信できます。**クォータ → 条件付きクォータポリシー**で、呼び出し元、モデル、プロバイダーの一致条件に応じたリクエスト上限と停止時間帯を設定できます。 [Image Editing API](../../llm-image-editing.md) · [Audio Upload API](../../llm-audio-upload.md) · [Conditional Quotas](../../llm-registry.md#conditional-request-quotas)
+ファイルをアップロードするには、互換エイリアスに**画像編集**、**音声文字起こし**、または**音声翻訳**の権限を設定し、呼び出しトークンに許可します。OpenAI SDK の `client.images.edit`、`client.audio.transcriptions.create`、`client.audio.translations.create` で multipart を送信できます。**クォータ → 条件付きクォータポリシー**で、呼び出し元、チームメンバー、モデル、プロバイダーの一致条件に応じたリクエスト上限と停止時間帯を設定できます。 [Image Editing API](../../llm-image-editing.md) · [Audio Upload API](../../llm-audio-upload.md) · [Conditional Quotas](../../llm-registry.md#conditional-request-quotas)
 
 [ストリーミング文字起こし](../../llm-audio-upload.md)では `stream=true` と `json` または `diarized_json` を指定し、`transcript.text.done` まで SSE イベントを読み取ります。翻訳結果は一括で返ります。
+
+チームの特定のメンバーだけに制限を適用するには、**チームメンバー ID**（`match.member_id`）にそのユーザー ID を入力します。対象は、そのメンバーの所有と確認されたローカル API トークンによるリクエストだけです。空欄にするとメンバーで絞り込みません。
 
 [条件付きクォータ](../../llm-registry.md#conditional-request-quotas)は最大 8 つの項目を組み合わせられます。`member`、`model`、`tag:region` を選ぶと、各ゲートウェイで組み合わせごとに計数します。値が一つでも欠けるとそのポリシーは適用されません。全リクエストを対象にするにはチームのルールを追加します。
 

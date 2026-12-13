@@ -182,10 +182,10 @@ export function registryPayload(kind: Collection, values: RegistryFields, old?: 
 }
 
 // Database BIGINT limits and DECIMAL usage totals must survive JSON parsing without rounding.
-function numbers(raw: unknown): Record<string, unknown> {
+function numbers(raw: unknown, numericFields?: readonly string[]): Record<string, unknown> {
   if (typeof raw !== 'string') throw new Error('invalid_llm_response');
-  const value = JSON.parse(raw, (_key: string, v: unknown, context?: { source?: string }) => {
-    if (typeof v !== 'number') return v;
+  const value = JSON.parse(raw, (key: string, v: unknown, context?: { source?: string }) => {
+    if (typeof v !== 'number' || (numericFields && !numericFields.includes(key))) return v;
     const digits = context?.source ?? (Number.isSafeInteger(v) ? String(v) : '');
     if (!/^(0|[1-9]\d*)$/.test(digits)) throw new Error('invalid_llm_number');
     return digits;
@@ -252,7 +252,8 @@ export const maxQuotaDimensions = 8;
 export const weekDays = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
 export type QuotaWindow = (typeof quotaWindows)[number];
 export type WeekDay = (typeof weekDays)[number];
-type Match = { caller_id?: string; model_id?: string; provider_id?: string };
+type Match = { caller_id?: string; member_id?: string; model_id?: string; provider_id?: string };
+const memberId = /^[A-Za-z0-9_-]{1,36}$/;
 type Schedule = {
   timezone: string;
   start_time: string;
@@ -291,14 +292,14 @@ function quotaGroup(value: unknown): QuotaDimension[] {
 }
 
 export function readConditionalQuotas(raw: unknown): ConditionalQuota[] {
-  const { items } = numbers(raw);
+  const { items } = numbers(raw, ['max_requests', 'version']);
   if (!Array.isArray(items) || !items.every((row) =>
     typeof row?.id === 'string' && typeof row.name === 'string' && typeof row.enabled === 'boolean'
     && long(row.version) && long(row.max_requests) && row.max_requests !== '0'
     && quotaWindows.includes(row.window)
     && record(row.match)
-    && Object.keys(row.match).every((key) => ['caller_id', 'model_id', 'provider_id'].includes(key)
-      && typeof row.match[key] === 'string')
+    && Object.keys(row.match).every((key) => ['caller_id', 'member_id', 'model_id', 'provider_id'].includes(key)
+      && typeof row.match[key] === 'string' && (key !== 'member_id' || memberId.test(row.match[key])))
     && Array.isArray(row.schedules) && row.schedules.every((schedule: unknown) =>
       record(schedule) && typeof schedule.timezone === 'string'
       && typeof schedule.start_time === 'string' && typeof schedule.end_time === 'string'
@@ -328,6 +329,10 @@ export function conditionalQuotaBody(fields: ConditionalQuotaFields, version?: s
     }
     return { timezone, start_time, end_time, ...(weekdays.length ? { days_of_week: weekdays } : { dates }) };
   });
+  const member = fields.match?.member_id;
+  if (member !== undefined && (typeof member !== 'string' || (member.trim() && !memberId.test(member.trim())))) {
+    throw new Error('Invalid quota member');
+  }
   const match = Object.fromEntries(Object.entries(fields.match ?? {})
     .filter(([, value]) => typeof value === 'string' && value.trim())
     .map(([key, value]) => [key, value.trim()]));
