@@ -3,22 +3,29 @@ package icu.funkye.clever.llm;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.auth.ApiTokenRecord;
+import icu.funkye.clever.auth.MemberSeed;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
 import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 
 import javax.sql.DataSource;
+import java.math.BigDecimal;
 import java.time.DayOfWeek;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.Set;
@@ -70,6 +77,7 @@ class LlmConditionalQuotaContractTest {
                 var secondary = new HikariDataSource(config);
                 var workers = Executors.newVirtualThreadPerTaskExecutor()) {
             new JdbcSchemaMigrator(primary, dialect).migrate();
+            verifyDatabaseMemberLimit(primary, secondary);
             var identities = new JdbcIdentityStore(primary);
             String team =
                     identities.createTeam("rates-" + id(), "", null, List.of()).id();
@@ -87,6 +95,8 @@ class LlmConditionalQuotaContractTest {
             String unaffiliated = caller(primary, outside);
             var teamMatch = new LlmQuotaPolicy.Match(null, null, null);
             var aliceMatch = new LlmQuotaPolicy.Match(alice, model.id(), null);
+
+            verifyMemberSelectors(identities, team, outside, policies, replica);
 
             var combined = new LlmQuotaPolicy.Group(List.of("provider", "caller", "model"));
             var dimensions = policies.createPolicy(team, definition(teamMatch, combined, DAY, 1));
@@ -248,6 +258,146 @@ class LlmConditionalQuotaContractTest {
                 assertThat(replica.policy(team, exactPolicy.id())).isEqualTo(exactPolicy);
             }
         }
+    }
+
+    private static void verifyMemberSelectors(
+            JdbcIdentityStore identities,
+            String team,
+            String outside,
+            JdbcLlmQuotaStore policies,
+            JdbcLlmQuotaStore replica)
+            throws Exception {
+        identities.ensureBuiltInRoles();
+        var member = identities.createUser("member-" + id(), null, null, "hash", false, List.of());
+        identities.addTeamMembers(team, List.of(new MemberSeed(member.id(), "developer")));
+        var ownerRule = LlmQuotaPolicy.fromJson(
+                """
+                {"name":"owner","window":"day","max_requests":1,"match":{"member_id":"%s"}}
+                """
+                        .formatted(member.id()));
+        assertThatThrownBy(() -> policies.createPolicy(outside, ownerRule)).isInstanceOf(NoSuchElementException.class);
+        assertThatThrownBy(() -> policies.createPolicy(LlmRegistry.PLATFORM, ownerRule))
+                .isInstanceOf(NoSuchElementException.class);
+        var scoped = policies.createPolicy(team, ownerRule);
+        assertThat(replica.policy(team, scoped.id())).isEqualTo(scoped);
+        assertThat(identities.removeTeamMember(team, member.id())).isTrue();
+        assertThatThrownBy(() -> policies.createPolicy(team, ownerRule)).isInstanceOf(NoSuchElementException.class);
+        // Unrelated edits may retain an inert member, but cannot restore it once removed.
+        replica.replacePolicy(team, scoped.id(), 0, ownerRule);
+        var cleared = policies.replacePolicy(
+                team, scoped.id(), 1, definition(new LlmQuotaPolicy.Match(null, null, null), TEAM, DAY, 1));
+        assertThatThrownBy(() -> replica.replacePolicy(team, scoped.id(), 2, ownerRule))
+                .isInstanceOf(NoSuchElementException.class);
+        assertThat(policies.policy(team, scoped.id())).isEqualTo(cleared);
+        policies.deletePolicy(team, scoped.id(), 2);
+    }
+
+    private static void verifyDatabaseMemberLimit(DataSource primary, DataSource secondary) throws Exception {
+        var identities = new JdbcIdentityStore(primary);
+        identities.ensureBuiltInRoles();
+        var owner = identities.createUser("owner-" + id(), null, null, "hash", false, List.of());
+        var peer = identities.createUser("peer-" + id(), null, null, "hash", false, List.of());
+        var team = identities
+                .createTeam("shared-" + id(), "", owner.id(), List.of(new MemberSeed(peer.id(), "developer")))
+                .id();
+        var quotas = new JdbcLlmQuotaStore(primary);
+        var member = quotas.createPolicy(
+                team,
+                LlmQuotaPolicy.fromJson(
+                        """
+                {"name":"owner","window":"day","max_requests":1,"match":{"member_id":"%s"}}
+                """
+                                .formatted(owner.id())));
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        var registry = new JdbcLlmRegistry(primary, cipher);
+        var provider = new LlmRegistry.Provider(id(), team, "up", "http://127.0.0.1:1234/v1", "openai", true, true, 0);
+        registry.createProvider(provider, "fixture");
+        var model = new LlmRegistry.Model(id(), team, "chat", provider.id(), "wire", true, 0);
+        registry.createModel(model);
+        var ownerToken = id();
+        var peerToken = id();
+        var ownerModel = grantedModel(registry, model, ownerToken, owner.id());
+        var peerModel = grantedModel(registry, model, peerToken, peer.id());
+        var limits = new LlmQuotaStore.Limits(null, null, null, 6L);
+        quotas.replace(team, LlmQuotaStore.Scope.MODEL, model.id(), 0, limits);
+        var window = new JdbcLlmQuotaSnapshot.Window(1, limits, 0, 0, 0, BigDecimal.ZERO, BigDecimal.ZERO);
+        var snapshot = new JdbcLlmQuotaSnapshot(
+                Map.of(new JdbcLlmQuotaSnapshot.Key(team, LlmQuotaStore.Scope.MODEL, model.id()), window),
+                Map.of(team, new JdbcLlmQuotaStore(secondary).policies(team)),
+                Map.of());
+        var route = new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.CHAT, 1, 60000, null).withQuotas(snapshot);
+        var writer = new JdbcLlmUsageStore(primary);
+        var reader = new JdbcLlmUsageStore(secondary);
+        var counts = new LlmUsageStore.Counts(2, 1, null, 3);
+        try (var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled());
+                var prices = new LlmPriceSnapshot(writer);
+                var a = LlmAsyncUsageStore.database(writer, queue, prices);
+                var b = LlmAsyncUsageStore.database(reader, queue, prices)) {
+            long now = System.currentTimeMillis();
+            var first = key();
+            assertThat(a.beginRoutedAdmission(first, ownerToken, ownerModel, false, now, 60000, false, route, null)
+                            .admitted())
+                    .isTrue();
+            assertThat(reader.aggregate(team, ownerToken, model.id()).pending()).isOne();
+            assertThat(a.finish(first, SUCCESS, counts, 10, null)).isTrue();
+            assertThat(b.finish(first, SUCCESS, counts, 10, null)).isFalse();
+            assertThatThrownBy(() -> a.beginRoutedAdmission(
+                            key(), ownerToken, ownerModel, false, now, 60000, false, route, null))
+                    .isInstanceOfSatisfying(LlmQuotaStore.Exceeded.class, e -> {
+                        assertThat(e.refusal()).isNull();
+                        assertThat(e.targetOnly()).isFalse();
+                    });
+            var next = key();
+            assertThat(a.beginRoutedAdmission(next, peerToken, peerModel, false, now, 60000, false, route, null)
+                            .admitted())
+                    .isTrue();
+            assertThat(a.finish(next, SUCCESS, counts, 10, null)).isTrue();
+
+            // A fresh node has a local member slot, but both members exhausted the shared token ledger.
+            var retry = key();
+            assertThatThrownBy(() -> b.beginRoutedAdmission(
+                            retry, ownerToken, ownerModel, false, now, 60000, false, route, null))
+                    .isInstanceOfSatisfying(
+                            LlmQuotaStore.Exceeded.class,
+                            e -> assertThat(e.refusal().dimension()).isEqualTo(LlmQuotaStore.Dimension.DAILY_TOKENS));
+            var settled = reader.aggregate(team, null, model.id());
+            assertThat(settled.attempts()).isEqualTo(2);
+            assertThat(settled.pending()).isZero();
+            assertThat(settled.succeeded()).isEqualTo(2);
+            assertThat(settled.total()).isEqualByComparingTo("6");
+            // A single free token permits one reservation only if both refusals left balances unchanged.
+            quotas.replace(
+                    team, LlmQuotaStore.Scope.MODEL, model.id(), 1, new LlmQuotaStore.Limits(null, null, null, 7L));
+            assertThat(b.beginRoutedAdmission(retry, ownerToken, ownerModel, false, now, 60000, false, route, null)
+                            .admitted())
+                    .isTrue();
+            assertThat(b.finish(retry, SUCCESS, new LlmUsageStore.Counts(1, 0, null, 1), 10, null))
+                    .isTrue();
+            assertThat(writer.aggregate(team, ownerToken, model.id()).total()).isEqualByComparingTo("4");
+            assertThat(writer.aggregate(team, peerToken, model.id()).total()).isEqualByComparingTo("3");
+            assertThat(uses(primary, member.id(), team)).isZero();
+            assertThat(queue.queued()).isZero();
+        }
+    }
+
+    private static LlmRegistry.Model grantedModel(
+            JdbcLlmRegistry registry, LlmRegistry.Model model, String token, String owner) throws Exception {
+        String team = model.teamId();
+        registry.issue(
+                new ApiTokenRecord(
+                        token, owner, token, Set.of("llm.invoke"), Set.of(team), false, 1, Long.MAX_VALUE, null),
+                Set.of(model.id()));
+        var route = registry.resolveGranted(token, team, model.name());
+        var selected = registry.dispatchGranted(
+                token,
+                route,
+                null,
+                owner,
+                new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
+                () -> {},
+                (picked, adapter, uri, secret) -> picked);
+        assertThat(selected.selectedMemberId()).isEqualTo(owner);
+        return selected;
     }
 
     private static long uses(DataSource db, String policy, String bucket) throws Exception {

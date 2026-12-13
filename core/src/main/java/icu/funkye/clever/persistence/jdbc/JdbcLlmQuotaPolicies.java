@@ -46,7 +46,7 @@ final class JdbcLlmQuotaPolicies {
                     if (rows.getInt(1) >= LlmQuotaPolicy.MAX_POLICIES_PER_SCOPE) throw new LlmRegistry.Conflict();
                 }
             }
-            checkSelectors(connection, team, UNFILTERED, definition.match());
+            checkSelectors(connection, team, null, definition);
             String id = UUID.randomUUID().toString();
             try (var statement = connection.prepareStatement(
                     """
@@ -67,7 +67,7 @@ final class JdbcLlmQuotaPolicies {
         return write(team, connection -> {
             var current = get(connection, team, id);
             if (current.version() != expected) throw new LlmRegistry.Conflict();
-            checkSelectors(connection, team, current.definition().match(), definition.match());
+            checkSelectors(connection, team, current.definition(), definition);
             if (!current.definition().group().equals(definition.group())
                     || current.definition().window() != definition.window()) {
                 try (var statement =
@@ -123,11 +123,18 @@ final class JdbcLlmQuotaPolicies {
     }
 
     private static void checkSelectors(
-            Connection connection, String team, LlmQuotaPolicy.Match previous, LlmQuotaPolicy.Match next)
+            Connection connection, String team, LlmQuotaPolicy.Definition current, LlmQuotaPolicy.Definition definition)
             throws SQLException {
+        var previous = current == null ? UNFILTERED : current.match();
+        var next = definition.match();
         checkSelector(connection, team, Scope.CALLER, previous.callerId(), next.callerId());
         checkSelector(connection, team, Scope.MODEL, previous.modelId(), next.modelId());
         checkSelector(connection, team, Scope.TARGET, previous.providerId(), next.providerId());
+        String member = definition.memberId();
+        if (member != null && (current == null || !member.equals(current.memberId()))) {
+            if (LlmRegistry.PLATFORM.equals(team)) throw new NoSuchElementException();
+            JdbcLlmConditionalBudgets.verifyMember(connection, team, member);
+        }
     }
 
     private static void checkSelector(Connection connection, String team, Scope scope, String previous, String next)

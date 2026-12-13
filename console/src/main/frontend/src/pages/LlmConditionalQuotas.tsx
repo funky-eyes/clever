@@ -125,7 +125,9 @@ export function LlmConditionalQuotas({ api, t, path, manage, models, providers, 
   }
 
   const notice = error && <Alert type="error" showIcon title={t(error)} />;
-  const matchLabels = { caller_id: 'llmCallerId', model_id: 'llmModel', provider_id: 'llmProvider' } as const;
+  const matchLabels = {
+    caller_id: 'llmCallerId', member_id: 'llmBudgetMember', model_id: 'llmModel', provider_id: 'llmProvider',
+  } as const;
   const groupLabel = (key: QuotaDimension) => Object.hasOwn(groupText, key)
     ? t(groupText[key as keyof typeof groupText]) : key;
   const tagKeys = [...new Set(providers.flatMap((provider) => Object.keys(provider.tags ?? {})))].sort();
@@ -190,6 +192,10 @@ export function LlmConditionalQuotas({ api, t, path, manage, models, providers, 
           <Form.Item name={['match', 'caller_id']} label={t('llmCallerId')}>
             <Input maxLength={64} />
           </Form.Item>
+          {path.startsWith('/teams/') && <Form.Item name={['match', 'member_id']}
+            label={t('llmBudgetMember')} extra={t('llmQuotaMemberHelp')}>
+            <Input maxLength={36} />
+          </Form.Item>}
           <Form.Item name={['match', 'model_id']} label={t('llmModel')}>
             <Select allowClear showSearch optionFilterProp="label" options={models.map((m) => ({ value: m.id, label: m.name }))} />
           </Form.Item>

@@ -1,5 +1,6 @@
 package icu.funkye.clever.llm;
 
+import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
@@ -10,6 +11,61 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class LlmQuotaPolicyTest {
+    @Test
+    void memberFilterRequiresTheExactVerifiedOwnerAndAllOtherSelectors() {
+        var member = "User_" + "a".repeat(31);
+        var template =
+                """
+                {"name":"owner","match":{"member_id":%s,"caller_id":"key"},"window":"day","max_requests":1}
+                """;
+        var rule = LlmQuotaPolicy.fromJson(template.formatted("\"" + member + "\""));
+        var attempt = model("team", member, null, "east", Map.of());
+        assertThat(rule.bucket("key", attempt, Instant.EPOCH)).isEqualTo("team");
+        assertThat(rule.bucket("other", attempt, Instant.EPOCH)).isNull();
+        for (String other : new String[] {null, "user_" + "a".repeat(31), "key"}) {
+            assertThat(rule.bucket("key", model("team", other, null, "east", Map.of()), Instant.EPOCH))
+                    .isNull();
+        }
+        assertThat(rule.targetOnly()).isFalse();
+        assertThat(rule.toJson().path("match").path("member_id").textValue()).isEqualTo(member);
+        assertThat(LlmQuotaPolicy.fromJson(rule.toJson().toString())).isEqualTo(rule);
+        assertThat(grouped("[]").toJson().path("match").has("member_id")).isFalse();
+        for (String invalid : List.of("null", "12", "false", "[]", "\"\"", "\"a b\"", "\"" + member + "x\"")) {
+            assertThatThrownBy(() -> LlmQuotaPolicy.fromJson(template.formatted(invalid)))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    void localAdmissionDefersOnlyMatchingMemberChargesAndSharesTheLimitAcrossTokens() {
+        var quota = new LlmLocalQuotaAdmission();
+        var rule = new LlmQuotaPolicy(
+                "rule",
+                2,
+                LlmQuotaPolicy.fromJson(
+                        """
+                {"name":"member","match":{"member_id":"owner"},"window":"minute","max_requests":1}
+                """));
+        var snapshot = new JdbcLlmQuotaSnapshot(Map.of(), Map.of("team", List.of(rule)), Map.of());
+        var unbound = model("team", null, null, "east", Map.of());
+        var first = new LlmUsageStore.Key("first", 1);
+        assertThat(quota.begin(snapshot, first, "owner", unbound, 61000, 1000, true)
+                        .rates())
+                .isEmpty();
+        quota.finish(first, null);
+        var owner = model("team", "owner", null, "east", Map.of());
+        var second = new LlmUsageStore.Key("second", 1);
+        assertThat(quota.begin(snapshot, second, "key-a", owner, 61001, 1000, true)
+                        .rates())
+                .containsExactly(
+                        new JdbcLlmQuotaSnapshot.DeferredRate("rule", 2, "team", LlmQuotaPolicy.Window.MINUTE, 1));
+        quota.finish(second, null);
+        assertThatThrownBy(() ->
+                        quota.begin(snapshot, new LlmUsageStore.Key("third", 1), "key-b", owner, 61002, 1000, true))
+                .isInstanceOfSatisfying(LlmQuotaStore.Exceeded.class, e -> assertThat(e.targetOnly())
+                        .isFalse());
+    }
+
     @Test
     void groupsByCanonicalTrustedDimensionsAndKeepsExistingSingleKeys() {
         var attempt = model("team", "owner", "account", "east", Map.of("zone", "北:一"));
