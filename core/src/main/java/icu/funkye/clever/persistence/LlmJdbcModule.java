@@ -232,7 +232,12 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                             false,
                             "team_id",
                             "started_ms");
-                }));
+                }),
+                new JdbcMigration(
+                        47,
+                        "LLM consistent hash inputs and per-target retries",
+                        connection -> JdbcSchemaMigrator.ensureColumn(
+                                connection, "clever_llm_model", "routing_options", "TEXT")));
     }
 
     private static boolean supportsSharedChatCache(String dialect) {

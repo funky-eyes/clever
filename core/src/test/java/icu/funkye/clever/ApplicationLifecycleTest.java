@@ -21,6 +21,9 @@ class ApplicationLifecycleTest {
         lifecycle.own(OAUTH_PROVIDER, () -> closed.add("oauth-provider"));
         lifecycle.own(TELEMETRY, () -> closed.add("telemetry"));
         lifecycle.own(LLM_HTTP, () -> closed.add("llm-http"));
+        lifecycle.own(LLM_AZURE_BLOB_USAGE, () -> closed.add("azure-blob"));
+        lifecycle.own(LLM_GCS_USAGE, () -> closed.add("gcs"));
+        lifecycle.own(LLM_S3_COMPAT_USAGE, () -> closed.add("s3-compatible"));
         lifecycle.own(LLM_S3_USAGE, () -> closed.add("s3"));
         lifecycle.own(LLM_SLS_USAGE, () -> closed.add("sls"));
         lifecycle.own(LLM_DATADOG_USAGE, () -> closed.add("datadog"));
@@ -55,13 +58,16 @@ class ApplicationLifecycleTest {
                         "datadog",
                         "sls",
                         "s3",
+                        "s3-compatible",
+                        "gcs",
+                        "azure-blob",
                         "llm-http",
                         "telemetry",
                         "apache-http",
                         "storage"),
                 closed);
         lifecycle.close();
-        assertEquals(16, closed.size());
+        assertEquals(19, closed.size());
     }
 
     @Test

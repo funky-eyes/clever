@@ -51,6 +51,10 @@ public record JdbcLlmQuotaSnapshot(
     }
 
     static JdbcLlmQuotaSnapshot load(Connection connection) throws SQLException {
+        return load(connection, System.currentTimeMillis());
+    }
+
+    static JdbcLlmQuotaSnapshot load(Connection connection, long startedAt) throws SQLException {
         var limits = new HashMap<Key, Window>();
         try (var statement = connection.prepareStatement(
                         """
@@ -79,12 +83,14 @@ public record JdbcLlmQuotaSnapshot(
             }
         }
         var policies = new HashMap<String, List<LlmQuotaPolicy>>();
+        var firstSlots = new HashMap<String, Long>();
         try (var statement = connection.prepareStatement(
                         "SELECT team_id,id,version,definition FROM clever_llm_rate_policy WHERE enabled=TRUE");
                 var rows = statement.executeQuery()) {
             while (rows.next()) {
                 var rule = new LlmQuotaPolicy(
                         rows.getString(2), rows.getLong(3), LlmQuotaPolicy.fromJson(rows.getString(4)));
+                firstSlots.put(rule.id(), rule.definition().window().slot(startedAt));
                 policies.computeIfAbsent(rows.getString(1), ignored -> new ArrayList<>())
                         .add(rule);
             }
@@ -98,10 +104,13 @@ public record JdbcLlmQuotaSnapshot(
                  WHERE p.enabled=TRUE
                 """);
                 var rows = statement.executeQuery()) {
-            while (rows.next())
-                counters.put(
-                        new CounterKey(rows.getString(1), rows.getString(2)),
-                        new Counter(rows.getLong(3), rows.getLong(4)));
+            while (rows.next()) {
+                // No new local reservation can use a window already expired when this load began.
+                String policy = rows.getString(1);
+                long slot = rows.getLong(3);
+                if (slot < firstSlots.get(policy)) continue;
+                counters.put(new CounterKey(policy, rows.getString(2)), new Counter(slot, rows.getLong(4)));
+            }
         }
         return new JdbcLlmQuotaSnapshot(limits, policies, counters);
     }

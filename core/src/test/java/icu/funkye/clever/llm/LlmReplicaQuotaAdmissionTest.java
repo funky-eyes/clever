@@ -30,6 +30,7 @@ class LlmReplicaQuotaAdmissionTest {
         assertThat(refusal(a, revised))
                 .isEqualTo(new LlmQuotaStore.Refusal(LlmQuotaStore.Dimension.DAILY_TOKENS, 5, 86_399));
         assertThat(b.begin(revised, new LlmUsageStore.Key("b2", 1), "caller", MODEL, 1000, 10_000, true)
+                        .admission()
                         .requests())
                 .isEqualTo(new LlmQuotaStore.RequestWindow(2, 0, 59));
 
@@ -42,6 +43,7 @@ class LlmReplicaQuotaAdmissionTest {
             LlmLocalQuotaAdmission node, JdbcLlmQuotaSnapshot snapshot, String requestId) {
         var request = new LlmUsageStore.Key(requestId, 1);
         assertThat(node.begin(snapshot, request, "caller", MODEL, 1000, 10_000, true)
+                        .admission()
                         .requests())
                 .isEqualTo(new LlmQuotaStore.RequestWindow(1, 0, 59));
         assertThat(refusal(node, snapshot)).isEqualTo(new LlmQuotaStore.Refusal(LlmQuotaStore.Dimension.RPM, 1, 59));
