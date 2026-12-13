@@ -38,6 +38,9 @@ import java.util.UUID;
 
 /** JDBC authority for users, memberships, roles and scoped role assignments. */
 public final class JdbcIdentityStore implements IdentityStore {
+    // Bound SQL text and bind parameter growth for users with unusually many memberships.
+    private static final int MAX_FILTERED_PRINCIPAL_TEAMS = 64;
+
     private final DataSource dataSource;
 
     public JdbcIdentityStore(DataSource dataSource) {
@@ -675,13 +678,26 @@ public final class JdbcIdentityStore implements IdentityStore {
             Map<String, LinkedHashSet<String>> scoped = new LinkedHashMap<>();
             String sql = "SELECT ur.scope_type,ur.scope_id,rp.permission FROM clever_user_role ur "
                     + "JOIN clever_role_permission rp ON rp.role_name=ur.role_name WHERE ur.user_id=?";
+            int teamCount = effectiveTeams == null ? 0 : effectiveTeams.size();
+            boolean filterTeams = teamCount > 0 && teamCount <= MAX_FILTERED_PRINCIPAL_TEAMS;
+            if (teamCount == 0) {
+                sql += " AND ur.scope_type='GLOBAL'";
+            } else if (filterTeams) {
+                sql += " AND (ur.scope_type='GLOBAL' OR (ur.scope_type='TEAM' AND ur.scope_id IN ("
+                        + "?,".repeat(teamCount - 1) + "?)))";
+            }
             try (PreparedStatement ps = connection.prepareStatement(sql)) {
                 ps.setString(1, user.id());
+                if (filterTeams) {
+                    int parameter = 2;
+                    for (String team : effectiveTeams) ps.setString(parameter++, team);
+                }
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         String scope = rs.getString("scope_type");
                         String scopeId = rs.getString("scope_id");
                         String permission = rs.getString("permission");
+                        // SQL collation may be case-insensitive; exact Java checks prevent scope expansion.
                         if (RoleCatalog.Scope.GLOBAL.name().equals(scope)) globalPermissions.add(permission);
                         else if (RoleCatalog.Scope.TEAM.name().equals(scope)
                                 && effectiveTeams != null
