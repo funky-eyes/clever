@@ -49,9 +49,10 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
             CleverConfig config,
             PlatformRuntimeMetrics metrics)
             throws IOException {
+        // Validate budget settings at startup even when only local delivery needs the watchdog.
+        var health = LlmBillingHealth.fromSystem();
         if ("database".equals(RuntimeSettings.getenv("CLEVER_LLM_ACCOUNTING_MODE")))
             return database(durable, queue, metrics);
-        var health = LlmBillingHealth.fromSystem();
         var local = new LlmLocalAccounting(durable, queue, prices, null, health);
         var journal = LlmUsageJournal.open(
                 RuntimeSettings.getenv(),
@@ -246,13 +247,17 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
                             key, outcome, counts, audioMillis, duration, first, refundable, audio);
         }
         try {
-            accounting.releaseRates(attempt, counts);
+            // Keep the key in FINISHING, but free the tracking slot before settlement can block.
+            try {
+                accounting.releaseRates(attempt, counts);
+            } finally {
+                inFlight.release();
+            }
             observations.completed(attempt.observation(), outcome, duration, first);
             return accounting.settle(
                     attempt, outcome, counts, audioMillis, duration, first, refundable, audio, journal);
         } finally {
             started.remove(key, attempt);
-            inFlight.release();
         }
     }
 

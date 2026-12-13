@@ -2,6 +2,7 @@ package icu.funkye.clever.llm;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
@@ -11,9 +12,11 @@ import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.math.BigDecimal;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -206,27 +209,150 @@ class LlmAccountingLifecycleTest {
         }
     }
 
-    // Hold only the admission thread at connection acquisition. Other requests still exercise local rates.
     private static final class PausedPool extends HikariDataSource {
         private final CountDownLatch waiting = new CountDownLatch(1);
         private final CountDownLatch release = new CountDownLatch(1);
         private volatile Thread paused;
+        private boolean fail;
 
         PausedPool() {
             super(config());
         }
 
-        @Override
-        public Connection getConnection() throws SQLException {
-            if (Thread.currentThread() != paused) return super.getConnection();
+        private void pause() {
             waiting.countDown();
             try {
-                if (!release.await(5, TimeUnit.SECONDS)) throw new AssertionError("Admission was never released");
+                if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("Accounting was never released");
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                throw new SQLException(e);
+                throw new AssertionError(e);
             }
-            throw new SQLException("Admission failed");
+        }
+
+        @Override
+        public Connection getConnection() throws SQLException {
+            if (Thread.currentThread() == paused) {
+                pause();
+                if (fail) throw new SQLException("Simulated database failure");
+            }
+            return super.getConnection();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"local", "database", "database-failure"})
+    void settlementRetainsTheKeyButReleasesExactlyOneTrackingSlot(String mode) throws Exception {
+        boolean database = !mode.equals("local");
+        try (var db = new PausedPool();
+                var queue = new LlmUsageWriteQueue(METRICS)) {
+            db.fail = mode.equals("database-failure");
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var usage = new JdbcLlmUsageStore(db);
+            var published = new ConcurrentLinkedQueue<String>();
+            LlmUsageEventPublisher publisher = event -> {
+                if (event.requestId().equals(FIRST.requestId())) db.pause();
+                return published.add(event.requestId());
+            };
+            try (var prices = new LlmPriceSnapshot(usage);
+                    var store = database
+                            ? LlmAsyncUsageStore.database(usage, queue, prices)
+                            : new LlmAsyncUsageStore(usage, queue, prices, publisher);
+                    var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+                long now = System.currentTimeMillis();
+                assertThat(store.begin(FIRST, "caller", MODEL, false, now)).isTrue();
+                for (int i = 1; i < 8192; i++) {
+                    assertThat(store.beginCount(new LlmUsageStore.Key("fill-" + i, 1), "caller", MODEL, now, 600_000))
+                            .isTrue();
+                }
+                var finishing = workers.submit(() -> {
+                    if (database) db.paused = Thread.currentThread();
+                    return store.finish(FIRST, SUCCESS, ONE, 10, null);
+                });
+                try {
+                    assertThat(db.waiting.await(5, TimeUnit.SECONDS)).isTrue();
+                    assertThat(store.finish(FIRST, SUCCESS, ONE, 10, null)).isFalse();
+                    assertThat(store.begin(FIRST, "caller", MODEL, false, now)).isFalse();
+                    assertThat(store.begin(SECOND, "caller", MODEL, false, now)).isTrue();
+                } finally {
+                    db.release.countDown();
+                }
+                assertThat(finishing.get(5, TimeUnit.SECONDS)).isEqualTo(!db.fail);
+
+                // Returning from settlement must not release the same slot a second time.
+                var overflow = new LlmUsageStore.Key("overflow", 1);
+                assertThat(store.beginCount(overflow, "caller", MODEL, now, 600_000))
+                        .isEqualTo(!database);
+                if (!database)
+                    assertThat(store.finish(overflow, SUCCESS, null, 10, null)).isTrue();
+                assertThat(store.finish(SECOND, SUCCESS, ONE, 10, null)).isTrue();
+                if (database) {
+                    // The failed settlement can be retried on a queue worker, outside the paused connection.
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                    while (queue.queued() != 0 && System.nanoTime() < deadline) Thread.sleep(5);
+                    assertThat(queue.queued()).isZero();
+                    assertThat(usage.aggregate(MODEL.teamId(), null, MODEL.id()).succeeded())
+                            .isEqualTo(2);
+                } else {
+                    assertThat(published).containsExactly(FIRST.requestId(), SECOND.requestId());
+                }
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "invalid,600,Expected sticky or closed budget fail mode",
+        "closed,0,Budget delivery grace period must be 1 to 86400 seconds",
+        "closed,600,READY"
+    })
+    void databaseStartupValidatesBudgetSettings(String mode, String grace, String expected, @TempDir Path directory)
+            throws Exception {
+        // RuntimeSettings reads the environment once per process.
+        var output = directory.resolve("startup.log");
+        var command = new ProcessBuilder(
+                        Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                        "-cp",
+                        System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
+                        Startup.class.getName())
+                .redirectErrorStream(true)
+                .redirectOutput(output.toFile());
+        var environment = command.environment();
+        environment.keySet().removeIf(key -> key.startsWith("CLEVER_"));
+        environment.put(
+                "CLEVER_CONFIG_FILE",
+                Files.createFile(directory.resolve("empty.properties")).toString());
+        environment.put("CLEVER_LLM_ACCOUNTING_MODE", "database");
+        environment.put("CLEVER_LLM_BUDGET_FAIL_MODE", mode);
+        environment.put("CLEVER_LLM_BUDGET_CLOSED_GRACE_SECONDS", grace);
+        var child = command.start();
+        try {
+            assertThat(child.waitFor(20, TimeUnit.SECONDS)).isTrue();
+            var log = Files.readString(output);
+            assertThat(child.exitValue()).as(log).isZero();
+            assertThat(log).contains("FACTORY " + expected);
+        } finally {
+            if (child.isAlive()) child.destroyForcibly().waitFor(5, TimeUnit.SECONDS);
+        }
+    }
+
+    public static final class Startup {
+        public static void main(String[] args) throws Exception {
+            try (var db = new HikariDataSource(config());
+                    var queue = new LlmUsageWriteQueue(METRICS)) {
+                new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+                var usage = new JdbcLlmUsageStore(db);
+                var config = CleverConfig.fromSystem();
+                try (var prices = new LlmPriceSnapshot(usage);
+                        var store = LlmAsyncUsageStore.fromSystem(usage, queue, prices, config, METRICS)) {
+                    assertThat(store.begin(FIRST, "caller", MODEL, false, System.currentTimeMillis()))
+                            .isTrue();
+                    assertThat(usage.aggregate(MODEL.teamId(), null, MODEL.id()).pending())
+                            .isOne();
+                    System.out.println("FACTORY READY");
+                } catch (IllegalArgumentException invalid) {
+                    System.out.println("FACTORY " + invalid.getMessage());
+                }
+            }
         }
     }
 
@@ -239,6 +365,7 @@ class LlmAccountingLifecycleTest {
             try (var prices = new LlmPriceSnapshot(usage);
                     var store = LlmAsyncUsageStore.database(usage, queue, prices);
                     var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+                db.fail = true;
                 var task = workers.submit(() -> {
                     db.paused = Thread.currentThread();
                     return reserve(store, FIRST, 1000);
