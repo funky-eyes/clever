@@ -265,9 +265,10 @@ class LlmUsageContractTest {
             var durable = new JdbcLlmUsageStore(flaky);
             var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled());
             var prices = new LlmPriceSnapshot(durable);
-            var async = new LlmAsyncUsageStore(durable, queue, prices);
             var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
             long started = System.currentTimeMillis() - requestAgeMillis;
+            var local = new LlmLocalAccounting(durable, queue, prices, null, LlmBillingHealth.fromSystem());
+            var async = new LlmAsyncUsageStore(durable, queue, local, null, local.publisher(), 8, () -> started);
             long recoveryStarted;
             try {
                 flaky.offline = true;

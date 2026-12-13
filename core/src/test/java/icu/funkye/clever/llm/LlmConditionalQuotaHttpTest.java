@@ -22,6 +22,7 @@ import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
 import icu.funkye.clever.persistence.jdbc.JdbcAuditTrailStore;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
@@ -38,6 +39,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import javax.sql.DataSource;
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -430,6 +432,107 @@ class LlmConditionalQuotaHttpTest {
                 upstream.stop(0);
             }
         }
+    }
+
+    @Test
+    void delayedChatUsesTheLastRequestAndFurtherRetriesNeverReachUpstream() throws Exception {
+        var hits = new AtomicInteger();
+        var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext("/primary" + CHAT, exchange -> complete(exchange, hits));
+        upstream.start();
+        var cfg = new HikariConfig();
+        cfg.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        cfg.setUsername("sa");
+        try (var db = new HikariDataSource(cfg);
+                var transport = new ApacheLlmTransport(4, TIMEOUT);
+                var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled())) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var identities = new JdbcIdentityStore(db);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("owner", null, null, "hash", false, List.of());
+            var team = identities.createTeam("team", "", owner.id(), List.of()).id();
+            var registry = new JdbcLlmRegistry(db, CIPHER);
+            var target = provider(
+                    registry,
+                    team,
+                    "primary",
+                    "http://127.0.0.1:" + upstream.getAddress().getPort());
+            var model = new LlmRegistry.Model(id(), team, "chat", target.id(), "native", true, 0);
+            registry.createModel(model);
+            var token = caller(registry, new JdbcLlmQuotaStore(db), owner.id(), model, null);
+            var usage = new JdbcLlmUsageStore(db);
+            try (var prices = new LlmPriceSnapshot(usage);
+                    var store = new LlmAsyncUsageStore(
+                            usage,
+                            queue,
+                            new LlmLocalAccounting(usage, queue, prices, event -> true, LlmBillingHealth.fromSystem()),
+                            null,
+                            event -> true,
+                            8,
+                            () -> 60000L);
+                    var adapter = new OpenAiChatAdapter(
+                            transport, TIMEOUT, MAX_BYTES, MAX_BYTES, new PlatformRuntimeMetrics(), reordered(store));
+                    var server = gateway(db, usage, adapter)) {
+                for (String remaining : List.of("1", "0")) {
+                    var response = server.post(CHAT, token, PROMPT);
+                    json(response, 200);
+                    assertThat(header(response, "x-ratelimit-remaining-requests"))
+                            .isEqualTo(remaining);
+                }
+                expectRefusal(server.post(CHAT, token, PROMPT), "rpm", 2, 60);
+                expectRefusal(server.post(CHAT, token, PROMPT), "rpm", 2, 60);
+                assertThat(hits.get()).isEqualTo(2);
+            }
+        } finally {
+            upstream.stop(0);
+        }
+    }
+
+    // Supply the snapshot and the pre-lock samples in arrival order. Admission and settlement use the real store.
+    private static LlmUsageStore reordered(LlmAsyncUsageStore store) {
+        return new LlmUsageStore() {
+            private final AtomicInteger arrivals = new AtomicInteger();
+
+            @Override
+            public Admission beginRoutedAdmission(
+                    Key key,
+                    String caller,
+                    LlmRegistry.Model model,
+                    boolean streaming,
+                    long started,
+                    long lease,
+                    boolean countOnly,
+                    LlmRoutingSignal.Attempt route,
+                    String account) {
+                var limit = new JdbcLlmQuotaSnapshot.Key(model.teamId(), LlmQuotaStore.Scope.CALLER, caller);
+                var window = new JdbcLlmQuotaSnapshot.Window(
+                        1, new LlmQuotaStore.Limits(2L, null, null, null), 0, 0, 0, BigDecimal.ZERO, BigDecimal.ZERO);
+                var snapshot = new JdbcLlmQuotaSnapshot(Map.of(limit, window), Map.of(), Map.of());
+                long sample = arrivals.incrementAndGet() == 2 ? 59999 : 60000;
+                return store.beginRoutedAdmission(
+                        key, caller, model, streaming, sample, lease, countOnly, route.withQuotas(snapshot), account);
+            }
+
+            @Override
+            public boolean begin(Key key, String caller, LlmRegistry.Model model, boolean streaming, long start) {
+                throw new AssertionError("Expected routed admission");
+            }
+
+            @Override
+            public boolean finish(
+                    Key key,
+                    PlatformRuntimeMetrics.LlmStreamOutcome outcome,
+                    Counts counts,
+                    long duration,
+                    Long first) {
+                return store.finish(key, outcome, counts, duration, first);
+            }
+
+            @Override
+            public Aggregate aggregate(String team, String caller, String model, String provider) {
+                throw new AssertionError("Unexpected aggregation");
+            }
+        };
     }
 
     private static String caller(
