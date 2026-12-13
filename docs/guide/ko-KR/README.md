@@ -360,9 +360,11 @@ Speech 엔드포인트를 제공하는 OpenAI 호환 공급자에서 **텍스트
 
 OpenAI 호환 공급자의 모델 별칭에서 **이미지 생성** 기능을 선택하고 호출 토큰에 별칭을 부여합니다. `client.images.generate(model="illustrator", prompt="파란색 자전거")`를 호출하고 `data[0].b64_json`을 디코딩합니다. 요청마다 PNG, JPEG 또는 WebP 이미지 한 장을 버퍼링해 반환합니다. [Image Generation API](../../llm-registry.md#image-generation)
 
-파일을 업로드하려면 호환 별칭에서 **이미지 편집**, **오디오 전사** 또는 **오디오 번역**을 선택하고 호출 토큰에 별칭을 부여합니다. OpenAI SDK의 `client.images.edit`, `client.audio.transcriptions.create`, `client.audio.translations.create`는 multipart 업로드를 지원합니다. **할당량 → 조건부 할당량 정책**에서 호출자, 모델, 공급자 조건에 따라 요청 한도와 일시 중지 시간을 구성할 수 있습니다. [Image Editing API](../../llm-image-editing.md) · [Audio Upload API](../../llm-audio-upload.md) · [Conditional Quotas](../../llm-registry.md#conditional-request-quotas)
+파일을 업로드하려면 호환 별칭에서 **이미지 편집**, **오디오 전사** 또는 **오디오 번역**을 선택하고 호출 토큰에 별칭을 부여합니다. OpenAI SDK의 `client.images.edit`, `client.audio.transcriptions.create`, `client.audio.translations.create`는 multipart 업로드를 지원합니다. **할당량 → 조건부 할당량 정책**에서 호출자, 팀 구성원, 모델, 공급자 조건에 따라 요청 한도와 일시 중지 시간을 구성할 수 있습니다. [Image Editing API](../../llm-image-editing.md) · [Audio Upload API](../../llm-audio-upload.md) · [Conditional Quotas](../../llm-registry.md#conditional-request-quotas)
 
 [스트리밍 음성 인식](../../llm-audio-upload.md)에서 `stream=true`와 `json` 또는 `diarized_json`을 지정하고 `transcript.text.done`까지 SSE 이벤트를 읽습니다. 번역은 전체 결과를 한 번에 반환합니다.
+
+특정 팀 구성원에게만 한도를 적용하려면 **팀 구성원 ID**(`match.member_id`)에 해당 구성원의 사용자 ID를 입력합니다. 해당 구성원 소유로 확인된 로컬 API 토큰을 사용하는 요청에만 정책이 적용됩니다. 비워 두면 구성원으로 필터링하지 않습니다.
 
 [조건부 할당량](../../llm-registry.md#conditional-request-quotas)에서 최대 8개 차원을 조합합니다. `member`, `model`, `tag:region`을 선택하면 각 게이트웨이가 조합별로 집계합니다. 값이 하나라도 없으면 정책을 건너뜁니다. 모든 요청에 적용하려면 팀 규칙을 추가합니다.
 

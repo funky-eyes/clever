@@ -360,9 +360,11 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 为 OpenAI 兼容供应商的模型别名选择**图像生成**能力，并向调用令牌授权。调用 `client.images.generate(model="illustrator", prompt="一辆蓝色自行车")`，解码 `data[0].b64_json` 即可得到图像。每次调用缓冲返回一张 PNG、JPEG 或 WebP 图像。 [Image Generation API](../../llm-registry.md#image-generation)
 
-处理上传文件时，为兼容别名选择**图像编辑**、**音频转写**或**音频翻译**能力，并向调用令牌授权。OpenAI SDK 可通过 `client.images.edit`、`client.audio.transcriptions.create` 和 `client.audio.translations.create` 提交 multipart 文件。在**配额 → 条件配额策略**中，可以为匹配的调用方、模型或供应商配置请求上限和暂停时段。 [Image Editing API](../../llm-image-editing.md) · [Audio Upload API](../../llm-audio-upload.md) · [Conditional Quotas](../../llm-registry.md#conditional-request-quotas)
+处理上传文件时，为兼容别名选择**图像编辑**、**音频转写**或**音频翻译**能力，并向调用令牌授权。OpenAI SDK 可通过 `client.images.edit`、`client.audio.transcriptions.create` 和 `client.audio.translations.create` 提交 multipart 文件。在**配额 → 条件配额策略**中，可以为匹配的调用方、团队成员、模型或供应商配置请求上限和暂停时段。 [Image Editing API](../../llm-image-editing.md) · [Audio Upload API](../../llm-audio-upload.md) · [Conditional Quotas](../../llm-registry.md#conditional-request-quotas)
 
 [流式转录](../../llm-audio-upload.md)使用 `stream=true` 和 `json` 或 `diarized_json`，读取 SSE 事件直至 `transcript.text.done`。翻译仍一次返回完整结果。
+
+仅限制某位团队成员时，在**团队成员 ID**（`match.member_id`）中填写其用户 ID。只有经验证属于该成员的本地 API 令牌请求才会匹配。留空则不按成员筛选。
 
 在[条件配额](../../llm-registry.md#conditional-request-quotas)里最多组合 8 个维度。例如选择 `member`、`model` 和 `tag:region`，各网关按成员、模型和区域的组合分别计数。缺少任一维度时跳过该策略，需要覆盖所有请求时请另设团队规则。
 

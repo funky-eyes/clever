@@ -3,6 +3,7 @@ package icu.funkye.clever.llm;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.auth.ApiTokenRecord;
+import icu.funkye.clever.auth.MemberSeed;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
@@ -87,6 +88,8 @@ class LlmConditionalQuotaContractTest {
             String unaffiliated = caller(primary, outside);
             var teamMatch = new LlmQuotaPolicy.Match(null, null, null);
             var aliceMatch = new LlmQuotaPolicy.Match(alice, model.id(), null);
+
+            verifyMemberSelectors(identities, team, outside, policies, replica);
 
             var combined = new LlmQuotaPolicy.Group(List.of("provider", "caller", "model"));
             var dimensions = policies.createPolicy(team, definition(teamMatch, combined, DAY, 1));
@@ -248,6 +251,38 @@ class LlmConditionalQuotaContractTest {
                 assertThat(replica.policy(team, exactPolicy.id())).isEqualTo(exactPolicy);
             }
         }
+    }
+
+    private static void verifyMemberSelectors(
+            JdbcIdentityStore identities,
+            String team,
+            String outside,
+            JdbcLlmQuotaStore policies,
+            JdbcLlmQuotaStore replica)
+            throws Exception {
+        identities.ensureBuiltInRoles();
+        var member = identities.createUser("member-" + id(), null, null, "hash", false, List.of());
+        identities.addTeamMembers(team, List.of(new MemberSeed(member.id(), "developer")));
+        var ownerRule = LlmQuotaPolicy.fromJson(
+                """
+                {"name":"owner","window":"day","max_requests":1,"match":{"member_id":"%s"}}
+                """
+                        .formatted(member.id()));
+        assertThatThrownBy(() -> policies.createPolicy(outside, ownerRule)).isInstanceOf(NoSuchElementException.class);
+        assertThatThrownBy(() -> policies.createPolicy(LlmRegistry.PLATFORM, ownerRule))
+                .isInstanceOf(NoSuchElementException.class);
+        var scoped = policies.createPolicy(team, ownerRule);
+        assertThat(replica.policy(team, scoped.id())).isEqualTo(scoped);
+        assertThat(identities.removeTeamMember(team, member.id())).isTrue();
+        assertThatThrownBy(() -> policies.createPolicy(team, ownerRule)).isInstanceOf(NoSuchElementException.class);
+        // Unrelated edits may retain an inert member, but cannot restore it once removed.
+        replica.replacePolicy(team, scoped.id(), 0, ownerRule);
+        var cleared = policies.replacePolicy(
+                team, scoped.id(), 1, definition(new LlmQuotaPolicy.Match(null, null, null), TEAM, DAY, 1));
+        assertThatThrownBy(() -> replica.replacePolicy(team, scoped.id(), 2, ownerRule))
+                .isInstanceOf(NoSuchElementException.class);
+        assertThat(policies.policy(team, scoped.id())).isEqualTo(cleared);
+        policies.deletePolicy(team, scoped.id(), 2);
     }
 
     private static long uses(DataSource db, String policy, String bucket) throws Exception {

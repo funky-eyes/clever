@@ -12,6 +12,7 @@ import icu.funkye.clever.audit.SecurityAuditService;
 import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.LocalJwtService;
+import icu.funkye.clever.auth.MemberSeed;
 import icu.funkye.clever.auth.SessionTokenService;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
@@ -232,6 +233,36 @@ class LlmConditionalQuotaHttpTest {
                 assertThat(second.post(CHAT, alternate, PROMPT).statusCode()).isEqualTo(200);
                 assertThat(first.post(CHAT, apiKey, PROMPT).statusCode()).isEqualTo(429);
                 assertThat(primaryHits).hasValue(2);
+                assertThat(backupHits).hasValue(5);
+
+                var regionalItem =
+                        base.resolve(policies + "/" + regional.path("id").asText() + "?version=0");
+                assertThat(send(http, regionalItem, "DELETE", admin, null, null).statusCode())
+                        .isEqualTo(204);
+                var memberLimit =
+                        """
+                        {"name":"one owner","window":"day","max_requests":1,"match":{"member_id":"%s"}}
+                        """;
+                assertThat(first.post(policies, admin, memberLimit.formatted(outsider.id()))
+                                .statusCode())
+                        .isEqualTo(404);
+                assertThat(json(second.get(policies, admin), 200).path("items")).isEmpty();
+                json(first.post(policies, admin, memberLimit.formatted(owner.id())), 201);
+                assertThat(json(second.get(policies, admin), 200)
+                                .path("items")
+                                .get(0)
+                                .path("match")
+                                .path("member_id")
+                                .textValue())
+                        .isEqualTo(owner.id());
+                var peer = identities.createUser("peer", null, null, "hash", false, List.of());
+                identities.addTeamMembers(team, List.of(new MemberSeed(peer.id(), "developer")));
+                String peerToken = caller(registry, new JdbcLlmQuotaStore(db), peer.id(), model, null);
+                assertThat(first.post(CHAT, apiKey, PROMPT).statusCode()).isEqualTo(200);
+                assertThat(second.post(CHAT, alternate, PROMPT).statusCode()).isEqualTo(429);
+                assertThat(second.post(CHAT, peerToken, PROMPT).statusCode()).isEqualTo(200);
+                assertThat(first.post(CHAT, peerToken, PROMPT).statusCode()).isEqualTo(200);
+                assertThat(primaryHits).hasValue(5);
                 assertThat(backupHits).hasValue(5);
             }
         } finally {

@@ -1117,7 +1117,9 @@ Send `POST` to the collection to create a policy, or `GET` to list its `items`. 
 }
 ```
 
-`match` accepts exact `caller_id`, `model_id` and `provider_id` selectors. Every included selector must match the current authorized attempt. An empty or omitted match covers the whole scope. A provider selector matches the provider registration selected for the attempt, including a fallback provider.
+`match` accepts exact `caller_id`, `model_id` and `provider_id` selectors. Team policies also accept `member_id`. Every included selector must match the current authorized attempt. An empty or omitted match covers the whole scope. A provider selector matches the provider registration selected for the attempt, including a fallback provider.
+
+To limit one team member across their tokens, enter their case-sensitive user ID in **Team member ID** (`match.member_id`) and keep the default `team` grouping. The ID must belong to that team when added or changed. Only an enabled team member verified as the local API token owner can match. An unbound caller, a caller-supplied header or an OIDC subject alone cannot establish membership. To give each verified member a separate allowance, leave the filter blank and group by `member`.
 
 `group_by` accepts a single dimension or an array of up to eight distinct dimensions. For example, `["member", "model", "tag:region"]` gives each member a separate request limit for each combination of model and region. Two tokens owned by the same verified member share that limit. Reordering the array preserves the counter. Unknown and duplicate dimensions return HTTP 400.
 

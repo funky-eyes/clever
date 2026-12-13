@@ -360,9 +360,11 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 為 OpenAI 相容供應商的模型別名選擇**圖像生成**能力，並將別名授權給呼叫權杖。呼叫 `client.images.generate(model="illustrator", prompt="一輛藍色腳踏車")`，解碼 `data[0].b64_json` 即可取得圖像。每次呼叫緩衝傳回一張 PNG、JPEG 或 WebP 圖像。 [Image Generation API](../../llm-registry.md#image-generation)
 
-處理上傳檔案時，為相容別名選擇**圖像編輯**、**音訊轉錄**或**音訊翻譯**能力，並授權給呼叫權杖。OpenAI SDK 可透過 `client.images.edit`、`client.audio.transcriptions.create` 和 `client.audio.translations.create` 提交 multipart 檔案。在**配額 → 條件配額策略**中，可以為符合條件的呼叫端、模型或供應商設定請求上限和暫停時段。 [Image Editing API](../../llm-image-editing.md) · [Audio Upload API](../../llm-audio-upload.md) · [Conditional Quotas](../../llm-registry.md#conditional-request-quotas)
+處理上傳檔案時，為相容別名選擇**圖像編輯**、**音訊轉錄**或**音訊翻譯**能力，並授權給呼叫權杖。OpenAI SDK 可透過 `client.images.edit`、`client.audio.transcriptions.create` 和 `client.audio.translations.create` 提交 multipart 檔案。在**配額 → 條件配額策略**中，可以為符合條件的呼叫端、團隊成員、模型或供應商設定請求上限和暫停時段。 [Image Editing API](../../llm-image-editing.md) · [Audio Upload API](../../llm-audio-upload.md) · [Conditional Quotas](../../llm-registry.md#conditional-request-quotas)
 
 [串流轉錄](../../llm-audio-upload.md)使用 `stream=true` 和 `json` 或 `diarized_json`，讀取 SSE 事件直到 `transcript.text.done`。翻譯仍一次傳回完整結果。
+
+若只限制某位團隊成員，請在**團隊成員 ID**（`match.member_id`）填入該成員的使用者 ID。只有經驗證屬於該成員的本機 API 權杖請求才會符合條件。留空則不依成員篩選。
 
 在[條件配額](../../llm-registry.md#conditional-request-quotas)中最多組合 8 個維度。例如選取 `member`、`model` 與 `tag:region`，每個閘道會依成員、模型和區域的組合分別計數。缺少任一維度時會略過該策略。需要涵蓋所有請求時，請另設團隊規則。
 
