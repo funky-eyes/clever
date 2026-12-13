@@ -120,6 +120,7 @@ class JdbcAuthenticationSnapshotLoaderTest {
         var ds = new JdbcDataSource();
         ds.setURL("jdbc:h2:mem:policy_" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
         new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2).migrate();
+        new JdbcIdentityStore(ds).ensureBuiltInRoles();
         return ds;
     }
 
