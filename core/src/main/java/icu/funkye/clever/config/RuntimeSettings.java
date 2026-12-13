@@ -102,6 +102,18 @@ public final class RuntimeSettings {
         values.putIfAbsent("CLEVER_PORT", "6011");
         defaultIfBlank(values, "CLEVER_HTTP3_PORT", values.get("CLEVER_PORT"));
         values.putIfAbsent("CLEVER_AUTH_REQUIRED", "true");
+        String modeKey = "CLEVER_LLM_ACCOUNTING_MODE";
+        values.putIfAbsent(modeKey, "local");
+        String mode = values.get(modeKey);
+        if (!"local".equals(mode) && !"database".equals(mode)) {
+            throw new IllegalArgumentException(modeKey + " must be local or database");
+        }
+        if ("database".equals(mode)
+                && (nonblank(values.get("CLEVER_LLM_USAGE_JOURNAL_DIR"))
+                        || nonblank(values.get("CLEVER_LLM_USAGE_JOURNAL_KEY"))
+                        || nonblank(values.get("CLEVER_LLM_USAGE_JOURNAL_CAPACITY")))) {
+            throw new IllegalArgumentException(modeKey + "=database requires removing local usage journal settings");
+        }
         return Map.copyOf(values);
     }
 
