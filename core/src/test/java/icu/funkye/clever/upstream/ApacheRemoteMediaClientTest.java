@@ -369,10 +369,17 @@ public class ApacheRemoteMediaClientTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void accountCooledDuringDownloadUsesFreshUsageAttempt(boolean database) throws Exception {
-        verifyAccountRefresh(LlmMediaAccountRefreshScenario.h2(), database);
+        verifyAccountRefresh(LlmMediaAccountRefreshScenario.h2(), database, LlmMediaAccountRefreshScenario.Quota.NONE);
     }
 
     public static void verifyAccountRefresh(CleverConfig config, boolean database) throws Exception {
+        for (var quota : LlmMediaAccountRefreshScenario.Quota.values()) {
+            verifyAccountRefresh(config, database, quota);
+        }
+    }
+
+    public static void verifyAccountRefresh(
+            CleverConfig config, boolean database, LlmMediaAccountRefreshScenario.Quota quota) throws Exception {
         String alias = "vision-" + id().substring(0, 18);
         try (var fixture = new ImageServer();
                 var runtime = new ApacheHttpRuntime(2);
@@ -380,6 +387,7 @@ public class ApacheRemoteMediaClientTest {
             LlmMediaAccountRefreshScenario.verify(
                     config,
                     database,
+                    quota,
                     images,
                     alias,
                     imageRequest(alias, fixture.url("localhost", "/image")),

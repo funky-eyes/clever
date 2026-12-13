@@ -33,6 +33,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 public final class LlmMediaAccountRefreshScenario {
     private LlmMediaAccountRefreshScenario() {}
 
+    public enum Quota {
+        NONE,
+        MEMBER,
+        MEMBER_AND_KEY
+    }
+
+    private record MemberTokens(ApiTokenRecord first, ApiTokenRecord sibling, ApiTokenRecord peer) {}
+
     public static CleverConfig h2() throws Exception {
         return LlmSnapshotCallerTest.config("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
     }
@@ -40,6 +48,7 @@ public final class LlmMediaAccountRefreshScenario {
     public static void verify(
             CleverConfig config,
             boolean database,
+            Quota quota,
             ApacheRemoteMediaClient images,
             String alias,
             String mediaRequest,
@@ -114,7 +123,26 @@ public final class LlmMediaAccountRefreshScenario {
                     now + 3600,
                     null);
             var grants = stores.require(LlmCallerStore.class);
-            grants.issue(token, Set.of(registry.models(team, "", 10).getFirst().id()));
+            var models = Set.of(registry.models(team, "", 10).getFirst().id());
+            grants.issue(token, models);
+            MemberTokens members = null;
+            if (quota != Quota.NONE) {
+                var peer = identities.createUser("peer-" + suffix, null, null, "hash", false, List.of());
+                identities.addTeamMembers(team, List.of(new MemberSeed(peer.id(), "developer")));
+                members = new MemberTokens(
+                        issue(grants, models, team, owner.id(), "first-" + suffix),
+                        issue(grants, models, team, owner.id(), "sibling-" + suffix),
+                        issue(grants, models, team, peer.id(), "peer-" + suffix));
+                String policy = quota == Quota.MEMBER
+                        ? """
+                          {"name":"owner","window":"day","max_requests":1,"match":{"member_id":"%s"}}
+                          """
+                                .formatted(owner.id())
+                        : """
+                          {"name":"per account","window":"day","max_requests":1,"group_by":["member","provider_key"]}
+                          """;
+                stores.require(LlmQuotaStore.class).createPolicy(team, LlmQuotaPolicy.fromJson(policy));
+            }
             var auth = new AuthService(
                     LlmSnapshotCallerTest.bootstrapConfig(),
                     jwt,
@@ -175,40 +203,98 @@ public final class LlmMediaAccountRefreshScenario {
                             throw new IllegalStateException(e);
                         }
                     });
-                    var bearer = jwt.issueApiToken(token);
+                    var bearer = jwt.issueApiToken(members == null ? token : members.first());
+                    String textRequest = "{\"model\":\"" + alias + "\",\"input\":\"text\"}";
                     var pending = executor.submit(() -> gateway.post("/v1/responses", bearer, mediaRequest));
                     try {
                         assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
                         assertThat(calls).isEmpty();
-                        var text = gateway.post(
-                                "/v1/responses", bearer, "{\"model\":\"" + alias + "\",\"input\":\"text\"}");
+                        // The bootstrap caller cools the primary without using either member's quota.
+                        var text = gateway.post("/v1/responses", jwt.issueApiToken(token), textRequest);
                         assertThat(text.statusCode()).as(text.body()).isEqualTo(200);
                     } finally {
                         release.countDown();
                     }
                     result = pending.get(10, TimeUnit.SECONDS);
+                    if (members != null) {
+                        assertQuotaExceeded(
+                                gateway.post("/v1/responses", jwt.issueApiToken(members.sibling()), textRequest));
+                        var peer = jwt.issueApiToken(members.peer());
+                        var accepted = gateway.post("/v1/responses", peer, textRequest);
+                        assertThat(accepted.statusCode()).as(accepted.body()).isEqualTo(200);
+                        var repeated = gateway.post("/v1/responses", peer, textRequest);
+                        if (quota == Quota.MEMBER_AND_KEY) {
+                            assertQuotaExceeded(repeated);
+                        } else {
+                            // An owner-only selector leaves the peer entirely outside the policy.
+                            assertThat(repeated.statusCode())
+                                    .as(repeated.body())
+                                    .isEqualTo(200);
+                        }
+                    }
                 }
             }
             var attempts = durable.diagnostics(
                     team, result.headers().firstValue("x-clever-request-id").orElseThrow());
-            assertThat(result.statusCode())
-                    .as("%s, calls=%s, ledger=%s", result.body(), calls, attempts)
-                    .isEqualTo(200);
-            assertThat(calls).containsExactly("Bearer primary text", "Bearer backup text", "Bearer backup image");
-            assertThat(attempts).extracting(LlmUsageStore.Attempt::ordinal).containsExactly(1, 2);
-            assertThat(attempts).extracting(LlmUsageStore.Attempt::accountId).containsExactly(pool, secondary);
-            assertThat(attempts)
-                    .extracting(LlmUsageStore.Attempt::outcome)
-                    .containsExactly("UPSTREAM_ERROR", "SUCCESS");
-            assertThat(attempts).extracting(LlmUsageStore.Attempt::totalTokens).containsExactly(null, 5L);
+            var expected = new ArrayList<>(List.of("Bearer primary text", "Bearer backup text"));
+            if (quota == Quota.MEMBER) {
+                // A refunded monetary hold does not refund an admitted attempt's request count.
+                assertQuotaExceeded(result);
+                assertThat(attempts).singleElement().satisfies(attempt -> {
+                    assertThat(attempt.ordinal()).isOne();
+                    assertThat(attempt.accountId()).isEqualTo(pool);
+                    assertThat(attempt.outcome()).isEqualTo("UPSTREAM_ERROR");
+                    assertThat(attempt.totalTokens()).isNull();
+                });
+            } else {
+                assertThat(result.statusCode())
+                        .as("%s, calls=%s, ledger=%s", result.body(), calls, attempts)
+                        .isEqualTo(200);
+                expected.add("Bearer backup image");
+                assertThat(attempts).extracting(LlmUsageStore.Attempt::ordinal).containsExactly(1, 2);
+                assertThat(attempts)
+                        .extracting(LlmUsageStore.Attempt::accountId)
+                        .containsExactly(pool, secondary);
+                assertThat(attempts)
+                        .extracting(LlmUsageStore.Attempt::outcome)
+                        .containsExactly("UPSTREAM_ERROR", "SUCCESS");
+                assertThat(attempts)
+                        .extracting(LlmUsageStore.Attempt::totalTokens)
+                        .containsExactly(null, 5L);
+            }
+            if (members != null) {
+                expected.add("Bearer backup text");
+                if (quota == Quota.MEMBER) expected.add("Bearer backup text");
+                assertThat(durable.aggregate(team, members.sibling().jti(), null)
+                                .attempts())
+                        .isZero();
+                assertThat(durable.aggregate(team, members.peer().jti(), null).attempts())
+                        .isEqualTo(quota == Quota.MEMBER ? 2 : 1);
+            }
+            assertThat(calls).containsExactlyElementsOf(expected);
             assertThat(durable.aggregate(team, null, null).pending()).isZero();
-            // Only the successful text and image calls should be billed, five tokens each.
+            // Each successful call is billed for five tokens.
             var totals = spend.budget(team).totals();
             assertThat(totals.held()).isZero();
             assertThat(totals.uncertain()).isZero();
-            assertThat(totals.estimated()).isEqualByComparingTo("0.000010");
+            assertThat(totals.estimated()).isEqualByComparingTo(quota == Quota.NONE ? "0.000010" : "0.000015");
         } finally {
             provider.stop(0);
         }
+    }
+
+    private static ApiTokenRecord issue(LlmCallerStore grants, Set<String> models, String team, String user, String id)
+            throws Exception {
+        long now = Instant.now().getEpochSecond();
+        var token = new ApiTokenRecord(id, user, id, Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
+        grants.issue(token, models);
+        return token;
+    }
+
+    private static void assertQuotaExceeded(HttpResponse<String> response) {
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(429);
+        assertThat(response.body()).contains("\"quota_exceeded\"");
+        assertThat(Long.parseLong(response.headers().firstValue("retry-after").orElseThrow()))
+                .isBetween(1L, 86400L);
     }
 }
