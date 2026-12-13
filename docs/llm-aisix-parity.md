@@ -4,6 +4,8 @@ This audit compares Clever main [2c4d64b](https://github.com/funky-eyes/clever/c
 
 The [follow-up issues](https://github.com/funky-eyes/clever/issues/354) compare [Clever 2b6a758](https://github.com/funky-eyes/clever/tree/2b6a75800306bdbb1317025bcce0aed317504568) with [AISIX OSS 3061a56](https://github.com/api7/aisix/tree/3061a56f4bd1bdd81d026d8065b777a2e18deec3) for [streaming transcription](llm-audio-upload.md), [routing and conditional quotas](llm-replica-contract.md) and [object storage](llm-registry.md#object-storage-usage-export). Local fixtures exercise simulated providers. Live cloud permissions and provider behavior still need separate verification.
 
+The [custom guardrail extension inventory](llm-aisix-custom-guardrail.md) compares the pinned OSS script capability with Clever's existing HTTP plugin and inspection interfaces. It is a bounded part of the ongoing [full OSS inventory](https://github.com/funky-eyes/clever/issues/443), not evidence of complete parity.
+
 ## API families and provider behavior
 
 | AISIX family | Clever contract | Remaining compatibility work |
