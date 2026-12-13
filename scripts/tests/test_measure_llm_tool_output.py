@@ -85,7 +85,8 @@ class ToolOutputMeasurementTest(unittest.TestCase):
             variant = command[-1]
             success = variant != "missing-fact"
             row = {"alias": "same", "provider_model": "same", "operation": "responses"}
-            body = {"client": "test", "variant": variant, "task_success": success, "evidence_preserved": success,
+            body = {"client": "test", "task": command[command.index("--task") + 1], "variant": variant,
+                    "task_success": success, "evidence_preserved": success,
                     "tool_output_bytes": 10 if variant == "baseline" else 2, "wall_ms": 42, "tool_calls": 1,
                     "usage": {"source": "loopback_mock", "provider_reported_attempts": 2,
                               "attempts": [dict(row, request_id=str(uuid4())) for _ in range(2)]}}
@@ -95,11 +96,30 @@ class ToolOutputMeasurementTest(unittest.TestCase):
         result = measure("test", "cli", ["launcher"], 2)
         self.assertEqual([call.args[0][-1] for call in run.call_args_list],
                          ["baseline", "collapsed", "collapsed", "baseline", "missing-fact"])
+        self.assertEqual(result["task"], "build-log")
         self.assertEqual(result["cli_version"], "test-cli 1.0")
         self.assertEqual(result["bytes_saved"], 16)
         self.assertTrue(result["missing_fact_rejected"])
         self.assertEqual(len({UUID(row["request_id"]) for pair in result["pairs"]
                               for arm in pair["order"] for row in pair[arm]["usage"]["attempts"]}), 8)
+
+        for task in ("locate-code", "fix-test"):
+            with self.subTest(task=task):
+                run.reset_mock()
+                result = measure("test", "cli", ["launcher"], 1, task)
+                self.assertEqual(result["task"], task)
+                self.assertTrue(result["missing_fact_rejected"])
+                self.assertEqual([call.args[0] for call in run.call_args_list], [
+                    ["launcher", "--task", task, "--tool-output-variant", variant]
+                    for variant in ("baseline", "collapsed", "missing-fact")
+                ])
+
+    @patch("measure_llm_tool_output.subprocess.check_output", return_value="cli 1.0")
+    @patch("measure_llm_tool_output.subprocess.run")
+    def test_rejects_an_observation_from_another_task(self, run, _version):
+        run.return_value.stdout = json.dumps({"client": "test", "variant": "baseline", "task": "build-log"})
+        with self.assertRaisesRegex(RuntimeError, "mismatched observation"):
+            measure("test", "cli", ["launcher"], 1, "locate-code")
 
 
 if __name__ == "__main__":

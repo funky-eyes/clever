@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import nullcontext
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -15,7 +16,9 @@ import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from llm_tool_output_fixture import VARIANTS, fixture_text, observe_inference, observe_tool_text, settled_usage
+from llm_tool_output_fixture import (
+    TASKS, VARIANTS, fixture_text, observe_inference, observe_tool_text, settled_usage,
+)
 
 ALIAS = "team-claude"
 TEXT = "Clever Claude fixture complete"
@@ -133,8 +136,8 @@ def run_claude(executable, root, gateway_url, alias, token, prompt, *, isolated=
     )
 
 
-def run(jar, executable, tool_output_variant=None):
-    from smoke_llm_openai_sdk import api, gateway
+def run(jar, executable, tool_output_variant=None, task="build-log"):
+    from smoke_llm_openai_sdk import api, gateway, wait_caller_snapshots
 
     with tempfile.TemporaryDirectory(prefix="clever-claude-code-") as temp, \
             ThreadingHTTPServer(("127.0.0.1", 0), Provider) as provider:
@@ -146,8 +149,8 @@ def run(jar, executable, tool_output_variant=None):
             fixture.write_text(CONTENTS, encoding="utf-8")
         else:
             fixture = root / "fixture.log"
-            fixture.write_text(fixture_text(tool_output_variant), encoding="utf-8")
-            provider.observe_tool_result = observe_tool_text
+            fixture.write_text(fixture_text(tool_output_variant, task), encoding="utf-8")
+            provider.observe_tool_result = partial(observe_tool_text, task=task)
         provider.fixture = fixture
         provider.key = secrets.token_urlsafe(24)
         provider.calls = []
@@ -171,6 +174,8 @@ def run(jar, executable, tool_output_variant=None):
                 name="Claude Code smoke", team_id=team, permissions=["llm.invoke"],
                 allowed_model_ids=[team_model]))
             token = caller["access_token"]
+            if tool_output_variant:
+                wait_caller_snapshots((base,), token, (ALIAS,))
 
             observer = observe_inference(base, token) if tool_output_variant else nullcontext((base, ()))
             with observer as (inference_base, requests):
@@ -197,9 +202,9 @@ def run(jar, executable, tool_output_variant=None):
                 assert provider.observation is not None, "Missing correlated plain-text Read result"
                 assert provider.observation["evidence_preserved"] is expected_evidence
                 usage = settled_usage(api, base, admin, team, caller["token"]["id"], requests)
-                print(json.dumps(dict(client="claude-code", variant=tool_output_variant, wall_ms=wall_ms,
-                                      tool_calls=1, task_success=final.get("result") == TEXT, usage=usage,
-                                      **provider.observation)))
+                print(json.dumps(dict(client="claude-code", task=task, variant=tool_output_variant,
+                                      wall_ms=wall_ms, tool_calls=1, task_success=final.get("result") == TEXT,
+                                      usage=usage, **provider.observation)))
                 return
             history = calls[-1][1]["messages"]
             returned = [block for message in history if isinstance(message["content"], list)
@@ -252,5 +257,8 @@ if __name__ == "__main__":
     parser.add_argument("--claude", default="claude")
     parser.add_argument("--tool-output-variant", choices=VARIANTS,
                         help="observe synthetic Read output through the loopback fixture")
+    parser.add_argument("--task", choices=TASKS, help="task for --tool-output-variant (default: build-log)")
     args = parser.parse_args()
-    run(args.jar.resolve(), args.claude, args.tool_output_variant)
+    if args.task and not args.tool_output_variant:
+        parser.error("--task requires --tool-output-variant")
+    run(args.jar.resolve(), args.claude, args.tool_output_variant, args.task or "build-log")

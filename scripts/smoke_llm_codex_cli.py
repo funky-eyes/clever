@@ -14,7 +14,9 @@ import tempfile
 import threading
 import time
 
-from llm_tool_output_fixture import VARIANTS, fixture_text, observe_inference, observe_tool_text, settled_usage
+from llm_tool_output_fixture import (
+    TASKS, VARIANTS, fixture_text, observe_inference, observe_tool_text, settled_usage,
+)
 
 
 FINAL_TEXT = "CLEVER_CODEX_TOOL_LOOP_COMPLETE"
@@ -85,8 +87,9 @@ class Provider(BaseHTTPRequestHandler):
         assert isinstance(output, str)
         header, separator, stdout = output.partition("\nOutput:\n")
         assert separator and "\nProcess exited with code 0\n" in header, "Codex fixture read failed"
-        assert stdout == fixture_text(self.server.output_variant), "Codex fixture output differs from the local file"
-        observation = observe_tool_text(stdout)
+        expected = fixture_text(self.server.output_variant, self.server.task)
+        assert stdout == expected, "Codex fixture output differs from the local file"
+        observation = observe_tool_text(stdout, self.server.task)
         self.server.observation = observation
         final_text = EVIDENCE_OK if observation["evidence_preserved"] else EVIDENCE_MISSING
         return self.responses_frames(step, "responses", final_step=2, final_text=final_text)
@@ -189,15 +192,16 @@ def run_codex(binary, root, gateway_url, alias, token, *,
     assert result.returncode == 0 and result.stdout.strip() == expected_output, (alias, result.returncode, error)
 
 
-def verify(jar, codex, capabilities, output_variant=None):
-    from smoke_llm_openai_sdk import api, gateway
+def verify(jar, codex, capabilities, output_variant=None, task="build-log"):
+    from smoke_llm_openai_sdk import api, gateway, wait_caller_snapshots
 
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="clever-codex-cli-")))
         if output_variant:
-            (root / "fixture.log").write_text(fixture_text(output_variant), encoding="utf-8")
+            (root / "fixture.log").write_text(fixture_text(output_variant, task), encoding="utf-8")
         origin = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Provider))
         origin.key, origin.calls = secrets.token_urlsafe(20), {}
+        origin.task = task
         origin.output_variant, origin.observation = output_variant, None
         threading.Thread(target=origin.serve_forever, daemon=True).start()
         stack.callback(origin.shutdown)
@@ -225,17 +229,18 @@ def verify(jar, codex, capabilities, output_variant=None):
                                                      "allowed_model_ids": [model["id"]]})
             token = caller["access_token"]
             if output_variant:
+                wait_caller_snapshots((base,), token, (alias,))
                 expected_success = output_variant != "missing-fact"
                 with observe_inference(base, token) as (inference_base, requests):
                     started = time.monotonic()
                     run_codex(codex, root, inference_base, alias, token,
-                              prompt="Read fixture.log with the local command tool and verify its build evidence.",
+                              prompt="Read fixture.log with the local command tool and verify its task evidence.",
                               expected_output=EVIDENCE_OK if expected_success else EVIDENCE_MISSING)
                     wall_ms = round((time.monotonic() - started) * 1000)
                 assert origin.calls.get(capability) == 2 and origin.observation is not None
                 assert origin.observation["evidence_preserved"] == expected_success
                 usage = settled_usage(api, base, admin, team, caller["token"]["id"], requests)
-                print(json.dumps({"client": "codex", "variant": output_variant, **origin.observation,
+                print(json.dumps({"client": "codex", "task": task, "variant": output_variant, **origin.observation,
                                   "wall_ms": wall_ms, "tool_calls": 1, "task_success": expected_success,
                                   "usage": usage}))
             else:
@@ -250,10 +255,13 @@ if __name__ == "__main__":
     parser.add_argument("--codex", default="codex")
     parser.add_argument("--capability", choices=CAPABILITIES, action="append")
     parser.add_argument("--tool-output-variant", choices=VARIANTS)
+    parser.add_argument("--task", choices=TASKS, help="task for --tool-output-variant (default: build-log)")
     args = parser.parse_args()
+    if args.task and not args.tool_output_variant:
+        parser.error("--task requires --tool-output-variant")
     if args.tool_output_variant and args.capability not in (None, ["responses"]):
         parser.error("--tool-output-variant requires the native stateless responses capability")
     capabilities = ("responses",) if args.tool_output_variant else args.capability or CAPABILITIES
     print(subprocess.check_output([args.codex, "--version"], text=True).strip(),
           file=sys.stderr if args.tool_output_variant else sys.stdout)
-    verify(args.jar.resolve(), args.codex, capabilities, args.tool_output_variant)
+    verify(args.jar.resolve(), args.codex, capabilities, args.tool_output_variant, args.task or "build-log")
