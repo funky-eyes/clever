@@ -316,7 +316,15 @@ Use an existing GraalVM 25 JVM package and the installed Claude Code and Codex b
 python3 scripts/measure_llm_tool_output.py /path/to/clever-core.jar --pairs 2
 ```
 
-Each CLI runs baseline and collapsed versions of the same synthetic build log, with the order reversed in alternating pairs. A separate control removes a required error line and must fail the fixture's evidence check. The JSON report includes CLI versions, UTF-8 bytes, wall time, tool calls, task outcomes and the matched route. The runner correlates the two inference responses in each arm with their settled Clever request and attempt records. The reported token counts come from the loopback mock. A null cache count means the fixture supplied no cache usage. Real-model success and provider token savings are tracked separately. [Tool-output experiment](https://github.com/funky-eyes/clever/issues/295)
+Both measurement scripts accept `--task`. Run each task separately with `--pairs 2` to reverse the order in the second pair. Each arm starts with a fresh workspace. The baseline contains 64 copies of one line and the collapsed fixture keeps one. The loopback control removes a required line and must fail the evidence check.
+
+| Task | Real-model grading | Evidence that must survive |
+| --- | --- | --- |
+| `build-log` (default) | Reproduce the error, detail and exit status in order. | Keep the unique error even when most of the log repeats. |
+| `locate-code` | Identify the exact function definition by path and line. | Keep distinct hits, including calls and similar names. Deduplicating by symbol alone can hide the definition. |
+| `fix-test` | Return the corrected assertion with the original boundary input. | Keep the contract, failure location, observed result and exit status. Changing the input to make the test pass fails grading. |
+
+The fixtures contain synthetic text. The clients only read a file. The grader checks the proposed assertion as text and never executes model output. The loopback run verifies tool evidence and request accounting. It reports CLI versions, UTF-8 bytes, wall time, tool calls, matched routes and settled attempts. Loopback token counts are synthetic. A null cache count means the fixture supplied no cache usage. [Tool-output experiment](https://github.com/funky-eyes/clever/issues/295)
 
 ### Measure the same task with real models
 
@@ -337,11 +345,11 @@ This command sends inference requests to the selected Clever gateway. Use its HT
 ```sh
 python3 scripts/measure_llm_tool_output_gateway.py \
   --gateway https://clever-test.example.com --team 11111111-1111-4111-8111-111111111111 \
-  --claude-alias test-messages --codex-alias test-responses --pairs 2 \
+  --claude-alias test-messages --codex-alias test-responses --task locate-code --pairs 2 \
   > comparison.json
 ```
 
-The fixtures contain synthetic build logs. Claude Code runs with the Read tool and Codex uses its read-only sandbox. The runner checks that the clients read the fixture and grades the reported build error against the expected facts. The JSON report records the matched arms, outcomes, request IDs, attempt ordinals, provider model and settled usage. It reports cached input separately as the change in the dedicated caller's aggregate. Missing usage stays unavailable. Review task success and route consistency before interpreting token differences. [Real-model evaluation](https://github.com/funky-eyes/clever/issues/295)
+Claude Code uses the Read tool and Codex uses its read-only sandbox. The runner checks the complete fixture read and grades the answer for the selected task. Compare `collapsed_minus_baseline_tokens` only for successful pairs with matching routes and complete provider usage. Negative values indicate fewer tokens. Include failed tasks in the success rate even when their token delta is unavailable. The JSON report records the matched arms, outcomes, request IDs, attempt ordinals, provider model and settled usage. It reports cached input separately as the change in the dedicated caller's aggregate. Missing usage stays unavailable. Review task success and route consistency before interpreting token differences. [Real-model evaluation](https://github.com/funky-eyes/clever/issues/295)
 
 ## Authenticate an inference caller with OIDC
 

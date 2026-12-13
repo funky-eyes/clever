@@ -8,13 +8,16 @@ from pathlib import Path
 import subprocess
 import sys
 
-def measure(client, executable, command, pair_count):
+from llm_tool_output_fixture import TASKS, task_label
+
+
+def measure(client, executable, command, pair_count, task="build-log"):
     version = subprocess.check_output([executable, "--version"], text=True, timeout=10).strip()
     request_ids = set()
 
     def sample(variant):
         result = subprocess.run(
-            [*command, "--tool-output-variant", variant],
+            [*command, "--task", task, "--tool-output-variant", variant],
             check=True,
             capture_output=True,
             text=True,
@@ -24,7 +27,8 @@ def measure(client, executable, command, pair_count):
         if len(observations) != 1:
             raise RuntimeError(f"{client} {variant} returned {len(observations)} observations")
         observation = observations[0]
-        if observation["client"] != client or observation["variant"] != variant:
+        if (observation["client"] != client or observation["variant"] != variant
+                or observation.get("task") != task):
             raise RuntimeError(f"{client} {variant} returned mismatched observation")
         expected_success = variant != "missing-fact"
         if observation["evidence_preserved"] is not expected_success:
@@ -66,6 +70,7 @@ def measure(client, executable, command, pair_count):
     collapsed_bytes = sum(pair["collapsed"]["tool_output_bytes"] for pair in pair_results)
     return {
         "client": client,
+        "task": task,
         "cli_version": version,
         "baseline_bytes": baseline_bytes,
         "collapsed_bytes": collapsed_bytes,
@@ -81,6 +86,7 @@ def main():
     parser.add_argument("jar", type=Path)
     parser.add_argument("--claude", default="claude")
     parser.add_argument("--codex", default="codex")
+    parser.add_argument("--task", choices=TASKS, default="build-log")
     parser.add_argument("--pairs", type=int, choices=range(1, 11), default=1,
                         help="matched pairs per CLI, alternating the order of the arms")
     args = parser.parse_args()
@@ -90,13 +96,14 @@ def main():
     with ThreadPoolExecutor(max_workers=2) as workers:
         claude = workers.submit(measure, "claude-code", args.claude, [
             sys.executable, str(scripts / "smoke_llm_claude_code.py"), jar, "--claude", args.claude,
-        ], args.pairs)
+        ], args.pairs, args.task)
         codex = workers.submit(measure, "codex", args.codex, [
             sys.executable, str(scripts / "smoke_llm_codex_cli.py"), "--jar", jar, "--codex", args.codex,
-        ], args.pairs)
+        ], args.pairs, args.task)
         print(json.dumps({
             "scope": "loopback protocol fixture",
-            "fixture": "repeated build log",
+            "task": args.task,
+            "fixture": task_label(args.task),
             "token_source": "synthetic provider usage recorded by Clever",
             "results": [claude.result(), codex.result()],
         }, indent=2))
