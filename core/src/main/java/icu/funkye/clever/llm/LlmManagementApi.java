@@ -1002,6 +1002,7 @@ public final class LlmManagementApi {
             if (tiered) result.put("primary_priority", current.primaryPriorityTier());
             if (!current.routingTags().primary().isEmpty())
                 current.routingTags().primary().forEach(result.putArray("primary_tags")::add);
+            current.routingOptions().write(result);
             current.timeouts().primary().write(result, "primary_");
             current.responsesSurfaces().primary().write(result, "primary_responses_surface");
             if (!current.primaryNetworks().configured().isEmpty())
@@ -1038,6 +1039,8 @@ public final class LlmManagementApi {
                 if (tiered) item.put("priority", t.priorityTier());
                 var tags = current.routingTags().targets().get(t.providerId());
                 if (tags != null) tags.forEach(item.putArray("tags")::add);
+                var retries = current.routingOptions().targetRetries().get(t.providerId());
+                if (retries != null) item.put("retries", retries);
                 current.timeouts().get(t.providerId()).write(item, "");
                 current.responsesSurfaces().get(t.providerId()).write(item, "responses_surface");
                 if (!t.networks().configured().isEmpty())
@@ -1325,6 +1328,8 @@ public final class LlmManagementApi {
                 "strategy",
                 "primary_weight",
                 "primary_priority",
+                "hash_on",
+                "primary_retries",
                 "primary_tags",
                 "primary_timeout_ms",
                 "primary_stream_timeout_ms",
@@ -1408,6 +1413,7 @@ public final class LlmManagementApi {
                                     "tags",
                                     "timeout_ms",
                                     "stream_timeout_ms",
+                                    "retries",
                                     "responses_surface",
                                     "allowed_cidrs",
                                     "effort_mapping",
@@ -1452,6 +1458,14 @@ public final class LlmManagementApi {
                             o.get("allowed_cidrs"),
                             existing.map(LlmRegistry.Target::networks).orElse(LlmModelNetworks.NONE))));
         }
+        LlmRoutingOptions options;
+        try {
+            options = LlmRoutingOptions.parse(
+                    b, current.routingOptions(), strategy == LlmRegistry.RoutingStrategy.CONSISTENT_HASH);
+        } catch (IllegalArgumentException invalid) {
+            throw new BadInput(invalid.getMessage());
+        }
+        requireRoutingOptions(model.capability(), options);
         var tagPolicy = new LlmRoutingTags(primaryTags, tagSets);
         requireTagRouting(model.capability(), tagPolicy);
         var timeoutPolicy = new LlmTargetTimeouts.Policy(primaryTimeouts, timeoutsByProvider);
@@ -1473,7 +1487,8 @@ public final class LlmManagementApi {
                         new LlmResponsesSurface.Policy(primarySurface, surfacesByProvider),
                         primaryNetworks,
                         new LlmEffortMapping.Policy(primaryEffort, effortsByProvider),
-                        new LlmInstructionPolicy.Policy(primaryInstruction, instructionsByProvider)));
+                        new LlmInstructionPolicy.Policy(primaryInstruction, instructionsByProvider),
+                        options));
         return json(200, JSON.createObjectNode().put("version", version + 1));
     }
 
@@ -1565,6 +1580,12 @@ public final class LlmManagementApi {
                         || !LlmRetryPolicy.DEFAULT.equals(retry)
                         || health != null))
             throw new BadInput("This model capability uses a single provider without routing overrides");
+    }
+
+    private static void requireRoutingOptions(LlmRegistry.Capability capability, LlmRoutingOptions options) {
+        if ((!capability.usesInferenceTimeouts() || capability == LlmRegistry.Capability.SEMANTIC_CLASSIFIER)
+                && !LlmRoutingOptions.DEFAULT.equals(options))
+            throw new BadInput("Unsupported hash sources or target retries for this model");
     }
 
     private static void requireTagRouting(LlmRegistry.Capability capability, LlmRoutingTags policy) {
@@ -1840,6 +1861,7 @@ public final class LlmManagementApi {
                 if (!routing.responsesSurfaces().equals(LlmResponsesSurface.Policy.DEFAULT))
                     throw new BadInput("Clear the Responses surface overrides before changing the model capability");
                 requireTagRouting(capability, routing.routingTags());
+                requireRoutingOptions(capability, routing.routingOptions());
                 requirePrimaryOnlyRouting(
                         capability,
                         routing.targets().isEmpty(),

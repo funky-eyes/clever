@@ -47,6 +47,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -207,6 +208,31 @@ class LlmConditionalQuotaHttpTest {
                 assertThat(second.post(CHAT, apiKey, PROMPT).statusCode()).isEqualTo(200);
                 assertThat(primaryHits).hasValue(1);
                 assertThat(backupHits).hasValue(4);
+
+                // Two tokens for one verified member share a per-model, per-region limit.
+                var firstPolicy = URI.create(policies + "/" + created.path("id").asText() + "?version=0");
+                assertThat(send(http, base.resolve(firstPolicy), "DELETE", admin, null, null)
+                                .statusCode())
+                        .isEqualTo(204);
+                var dimensions =
+                        """
+                        {"name":"regional","window":"day","max_requests":1,"group_by":["tag:region","member","model"]}
+                        """;
+                assertThat(first.post(policies, admin, dimensions.replace("tag:region", "member"))
+                                .statusCode())
+                        .isEqualTo(400);
+                assertThat(first.post(policies, admin, dimensions.replace("tag:region", "header:region"))
+                                .statusCode())
+                        .isEqualTo(400);
+                assertThat(json(second.get(policies, admin), 200).path("items")).isEmpty();
+                var regional = json(first.post(policies, admin, dimensions), 201);
+                assertThat(regional.path("group_by").toString()).isEqualTo("[\"member\",\"model\",\"tag:region\"]");
+                String alternate = caller(registry, new JdbcLlmQuotaStore(db), owner.id(), model, null);
+                assertThat(first.post(CHAT, apiKey, PROMPT).statusCode()).isEqualTo(200);
+                assertThat(second.post(CHAT, alternate, PROMPT).statusCode()).isEqualTo(200);
+                assertThat(first.post(CHAT, apiKey, PROMPT).statusCode()).isEqualTo(429);
+                assertThat(primaryHits).hasValue(2);
+                assertThat(backupHits).hasValue(5);
             }
         } finally {
             upstream.stop(0);
@@ -417,8 +443,8 @@ class LlmConditionalQuotaHttpTest {
 
     private static LlmRegistry.Provider provider(JdbcLlmRegistry registry, String team, String name, String endpoint)
             throws Exception {
-        var provider =
-                new LlmRegistry.Provider(id(), team, name, endpoint + "/" + name + "/v1", "openai", true, true, 0);
+        var provider = new LlmRegistry.Provider(
+                id(), team, name, endpoint + "/" + name + "/v1", "openai", true, true, 0, Map.of("region", name));
         registry.createProvider(provider, "provider-only-secret");
         return provider;
     }

@@ -2289,6 +2289,15 @@ class ApplicationRoutesSnapshotTest {
                 String token = oidcRouteToken(keys, issuer);
                 try (var netty = new NettyHttp1TestServer(routes.router())) {
                     awaitRefreshes(driver, 2);
+                    // The bootstrap caller does not need JWKS. A2A resolves the Agent before rejecting
+                    // text/plain, so this probe observes the serving snapshot without dispatching.
+                    java.util.concurrent.Callable<Integer> agentProbe = () -> netty.postBytes(
+                                    "/a2a/another-oidc-planner/jsonrpc",
+                                    config.managementBootstrapToken().orElseThrow(),
+                                    "text/plain",
+                                    new byte[0])
+                            .statusCode();
+                    assertThat(agentProbe.call()).isEqualTo(404);
                     String a2aPath = "/a2a/oidc-planner/jsonrpc";
                     String a2aRequest = "{\"jsonrpc\":\"2.0\",\"id\":\"jwks-probe\",\"method\":\"SendMessage\"}";
                     var a2aInFlight = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
@@ -2310,7 +2319,16 @@ class ApplicationRoutesSnapshotTest {
                                         "unused",
                                         true,
                                         1L));
-                        awaitRefreshes(driver, driver.refreshCommits.get() + 2);
+                        // Composite JDBC commits include the independent list refresher and precede publication.
+                        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
+                        int status = agentProbe.call();
+                        while (status == 404 && System.nanoTime() < deadline) {
+                            Thread.sleep(25);
+                            status = agentProbe.call();
+                        }
+                        assertThat(status)
+                                .as("new Agent visible to the A2A route")
+                                .isEqualTo(415);
                     } finally {
                         jwksGate.resume.countDown();
                     }

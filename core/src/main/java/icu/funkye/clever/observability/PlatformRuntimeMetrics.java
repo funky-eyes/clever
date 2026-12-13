@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.DoubleAdder;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -122,6 +123,9 @@ public final class PlatformRuntimeMetrics {
     private final UsageExport datadogExport = new UsageExport();
     private final UsageExport slsExport = new UsageExport();
     private final UsageExport s3Export = new UsageExport();
+    private final UsageExport compatibleS3Export = new UsageExport();
+    private final UsageExport gcsExport = new UsageExport();
+    private final UsageExport azureBlobExport = new UsageExport();
 
     /** Per-destination event counts. No project, credential or caller labels. */
     public static final class UsageExport {
@@ -152,6 +156,18 @@ public final class PlatformRuntimeMetrics {
 
     public UsageExport s3Export() {
         return s3Export;
+    }
+
+    public UsageExport compatibleS3Export() {
+        return compatibleS3Export;
+    }
+
+    public UsageExport gcsExport() {
+        return gcsExport;
+    }
+
+    public UsageExport azureBlobExport() {
+        return azureBlobExport;
     }
 
     private final LongAdder llmInput = new LongAdder(),
@@ -941,18 +957,23 @@ public final class PlatformRuntimeMetrics {
         llmTotal.add(total);
     }
 
-    private static void exportCounter(
-            StringBuilder out, String name, String help, LongAdder datadog, LongAdder sls, LongAdder s3) {
+    private void exportCounter(StringBuilder out, String name, String help, Function<UsageExport, LongAdder> counter) {
         helpType(out, name, help, "counter");
+        exportValue(out, name, "datadog", counter.apply(datadogExport));
+        exportValue(out, name, "aliyun_sls", counter.apply(slsExport));
+        exportValue(out, name, "aws_s3", counter.apply(s3Export));
+        exportValue(out, name, "s3_compatible", counter.apply(compatibleS3Export));
+        exportValue(out, name, "gcs", counter.apply(gcsExport));
+        exportValue(out, name, "azure_blob", counter.apply(azureBlobExport));
+    }
+
+    private static void exportValue(StringBuilder out, String name, String destination, LongAdder counter) {
         out.append(name)
-                .append("{destination=\"datadog\"} ")
-                .append(datadog.sum())
+                .append("{destination=\"")
+                .append(destination)
+                .append("\"} ")
+                .append(counter.sum())
                 .append('\n');
-        out.append(name)
-                .append("{destination=\"aliyun_sls\"} ")
-                .append(sls.sum())
-                .append('\n');
-        out.append(name).append("{destination=\"aws_s3\"} ").append(s3.sum()).append('\n');
     }
 
     private void appendLlmUsage(StringBuilder out) {
@@ -960,23 +981,17 @@ public final class PlatformRuntimeMetrics {
                 out,
                 "clever_llm_usage_export_dropped_total",
                 "Usage events discarded on overload or shutdown.",
-                datadogExport.dropped,
-                slsExport.dropped,
-                s3Export.dropped);
+                usage -> usage.dropped);
         exportCounter(
                 out,
                 "clever_llm_usage_export_failures_total",
                 "Usage events lost during lookup, encoding or delivery.",
-                datadogExport.failures,
-                slsExport.failures,
-                s3Export.failures);
+                usage -> usage.failures);
         exportCounter(
                 out,
                 "clever_llm_usage_export_delivered_total",
                 "Usage events accepted by an intake.",
-                datadogExport.delivered,
-                slsExport.delivered,
-                s3Export.delivered);
+                usage -> usage.delivered);
         scalarCounter(out, "clever_llm_requests_total", "Admitted client LLM requests.", llmRequests.sum());
         scalarCounter(out, "clever_llm_attempts_total", "Admitted provider attempts.", llmAttempts.sum());
         scalarCounter(

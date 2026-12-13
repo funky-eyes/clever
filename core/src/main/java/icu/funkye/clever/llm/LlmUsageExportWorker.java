@@ -32,10 +32,18 @@ final class LlmUsageExportWorker implements AutoCloseable {
         ApacheLlmTransport.Request request(List<JdbcLlmUsageStore.SettledUsage> events) throws IOException;
     }
 
+    interface TimedWire {
+        ApacheLlmTransport.Request request(List<JdbcLlmUsageStore.SettledUsage> events, long deadline)
+                throws IOException, InterruptedException;
+
+        /** Forget a rejected credential for the next batch only. Never replay the failed upload. */
+        default void onUnauthorized() {}
+    }
+
     private final String name;
     private final ApacheLlmTransport transport;
     private final JdbcLlmUsageStore usage;
-    private final Wire wire;
+    private final TimedWire wire;
     private final PlatformRuntimeMetrics.UsageExport metrics;
     private final ArrayBlockingQueue<LlmUsageStore.Key> pending;
     private final Thread worker;
@@ -51,6 +59,16 @@ final class LlmUsageExportWorker implements AutoCloseable {
             JdbcLlmUsageStore usage,
             int capacity,
             Wire wire,
+            PlatformRuntimeMetrics.UsageExport metrics) {
+        this(name, transport, usage, capacity, (events, deadline) -> wire.request(events), metrics);
+    }
+
+    LlmUsageExportWorker(
+            String name,
+            ApacheLlmTransport transport,
+            JdbcLlmUsageStore usage,
+            int capacity,
+            TimedWire wire,
             PlatformRuntimeMetrics.UsageExport metrics) {
         this.name = name;
         this.transport = java.util.Objects.requireNonNull(transport);
@@ -105,17 +123,21 @@ final class LlmUsageExportWorker implements AutoCloseable {
 
     private void deliver(List<LlmUsageStore.Key> keys) throws SQLException, IOException, InterruptedException {
         var events = usage.settledUsage(keys);
+        // A JDBC read can outlive cancellation. GCS request preparation may itself send an OAuth request.
+        if (cancelled) throw new InterruptedException();
         if (events.isEmpty()) {
             metrics.failed(keys.size());
             reportFailure();
             return;
         }
-        var outgoing = wire.request(events);
-        if (cancelled) {
-            metrics.dropped(keys.size());
-            return;
-        }
-        var reply = transport.send(outgoing, DELIVERY_TIME, RESPONSE_LIMIT, RequestAbortSignal.NONE);
+        // Credential exchange and the upload share one budget.
+        long deadline = System.nanoTime() + DELIVERY_TIME.toNanos();
+        var outgoing = wire.request(events, deadline);
+        if (cancelled) throw new InterruptedException();
+        long remaining = deadline - System.nanoTime();
+        if (remaining <= 0) throw new java.net.http.HttpTimeoutException("Usage delivery deadline exceeded");
+        var reply = transport.send(outgoing, Duration.ofNanos(remaining), RESPONSE_LIMIT, RequestAbortSignal.NONE);
+        if (reply.statusCode() == 401) wire.onUnauthorized();
         int delivered = reply.statusCode() >= 200 && reply.statusCode() < 300 ? events.size() : 0;
         metrics.delivered(delivered);
         if (delivered != keys.size()) {
