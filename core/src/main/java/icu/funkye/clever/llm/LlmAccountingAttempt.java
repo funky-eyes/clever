@@ -11,13 +11,13 @@ final class LlmAccountingAttempt {
     final String credential;
     final LlmRegistry.Model model;
     final boolean streaming;
-    final long started;
     final long leaseMillis;
     final boolean countOnly;
     final LlmRoutingSignal.Attempt route;
     final String account;
 
     // Written by the reserving thread only, published by activate().
+    long started;
     LlmSpendStore.Pricing pricing;
     List<LlmQuotaStore.Scope> quotaScopes = List.of();
     List<JdbcLlmQuotaSnapshot.DeferredRate> rates = List.of();

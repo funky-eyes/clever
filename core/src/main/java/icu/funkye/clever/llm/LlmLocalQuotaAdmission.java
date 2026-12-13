@@ -12,6 +12,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
+import java.util.function.LongSupplier;
 
 /** Per-process quota accounting. No database operation runs on the request thread. */
 final class LlmLocalQuotaAdmission {
@@ -62,7 +63,7 @@ final class LlmLocalQuotaAdmission {
         }
 
         void align(long now) {
-            // Request time is sampled before acquiring the admission lock. Never rewind either counter.
+            // A backwards clock or a future snapshot must never rewind either counter.
             long nextMinute = now / MINUTE;
             long nextDay = now / DAY;
             if (nextMinute < minute || nextDay < day) throw new BoundedSnapshot.SnapshotUnavailableException();
@@ -214,6 +215,20 @@ final class LlmLocalQuotaAdmission {
             for (int i = 0; i < rates.size(); i++) rates.get(i).used++;
             return new Result(admission, List.of(scopes), List.copyOf(deferred));
         }
+    }
+
+    synchronized Result begin(
+            JdbcLlmQuotaSnapshot snapshot, LlmAccountingAttempt attempt, boolean metered, LongSupplier clock) {
+        // Serialize the sample with window advancement. Deferred settlement must use this same window.
+        attempt.started = clock.getAsLong();
+        return begin(
+                snapshot,
+                attempt.key,
+                attempt.credential,
+                attempt.model,
+                attempt.started,
+                attempt.leaseMillis,
+                metered);
     }
 
     synchronized Result begin(

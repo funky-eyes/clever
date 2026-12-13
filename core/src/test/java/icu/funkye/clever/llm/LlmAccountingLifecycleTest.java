@@ -9,6 +9,7 @@ import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmBudgetSnapshot;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
+import icu.funkye.clever.snapshot.BoundedSnapshot;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -21,9 +22,11 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.SUCCESS;
 import static org.assertj.core.api.Assertions.*;
@@ -76,6 +79,84 @@ class LlmAccountingLifecycleTest {
                 .withBudgets(new JdbcLlmBudgetSnapshot(Map.of(MODEL.teamId(), budget), Map.of(), Map.of()));
     }
 
+    @ParameterizedTest
+    @CsvSource({"local,60000", "database,60000", "local,86400000", "database,86400000", "local,1000", "database,1000"})
+    void delayedSampleUsesTheWindowAtAdmission(String mode, long boundary) throws Exception {
+        var clock = new AtomicLong(boundary - 1);
+        var sampled = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        var events = new ConcurrentLinkedQueue<LlmUsageEvent>();
+        var route = new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.CHAT, 1, 60000, null, false, null, true)
+                .withQuotas(rolloverSnapshot(boundary));
+        try (var db = new HikariDataSource(config());
+                var queue = new LlmUsageWriteQueue(METRICS);
+                var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var usage = new JdbcLlmUsageStore(db);
+            var prices = new LlmPriceSnapshot(usage);
+            LlmAccountingStrategy accounting = mode.equals("database")
+                    ? new LlmDatabaseAccounting(usage, METRICS, queue)
+                    : new LlmLocalAccounting(usage, queue, prices, events::add, LlmBillingHealth.fromSystem());
+            try (prices;
+                    var store = new LlmAsyncUsageStore(usage, queue, accounting, null, events::add, 8, () -> {
+                        assertThat(Thread.holdsLock(accounting.quotas)).isTrue();
+                        return clock.get();
+                    })) {
+                var delayed = workers.submit(() -> {
+                    long start = clock.get();
+                    sampled.countDown();
+                    if (!resume.await(5, TimeUnit.SECONDS)) throw new AssertionError("Admission stalled");
+                    return store.beginRoutedAdmission(FIRST, "caller", MODEL, false, start, 60000, false, route, null);
+                });
+                try {
+                    assertThat(sampled.await(5, TimeUnit.SECONDS)).isTrue();
+                    clock.set(boundary);
+                    assertThat(store.beginRoutedAdmission(
+                                            SECOND, "caller", MODEL, false, boundary, 60000, false, route, null)
+                                    .admitted())
+                            .isTrue();
+                } finally {
+                    resume.countDown();
+                }
+                assertThat(delayed.get(5, TimeUnit.SECONDS).admitted()).isTrue();
+                assertThat(store.finish(FIRST, SUCCESS, ONE, 10, null)).isTrue();
+                assertThat(store.finish(SECOND, SUCCESS, ONE, 10, null)).isTrue();
+                var third = new LlmUsageStore.Key("third", 1);
+                // A real clock rollback still fails closed. Retrying the same key cannot reclaim either charge.
+                clock.set(boundary - 1);
+                assertThatThrownBy(() -> store.beginRoutedAdmission(
+                                third, "caller", MODEL, false, boundary, 60000, false, route, null))
+                        .isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+                clock.set(boundary);
+                assertThatThrownBy(() -> store.beginRoutedAdmission(
+                                third, "caller", MODEL, false, boundary, 60000, false, route, null))
+                        .isInstanceOf(LlmQuotaStore.Exceeded.class);
+                if (mode.equals("local")) {
+                    assertThat(events).hasSize(2).allSatisfy(event -> assertThat(
+                                    ((LlmUsageEvent.AttemptCompleted) event).startedMillis())
+                            .isEqualTo(boundary));
+                }
+            }
+        }
+    }
+
+    private static JdbcLlmQuotaSnapshot rolloverSnapshot(long boundary) {
+        if (boundary == 1000) {
+            var policy = new LlmQuotaPolicy(
+                    "rule",
+                    1,
+                    LlmQuotaPolicy.fromJson(
+                            """
+                    {"name":"rule","group_by":"caller","window":"second","max_requests":2}
+                    """));
+            return new JdbcLlmQuotaSnapshot(Map.of(), Map.of(MODEL.teamId(), List.of(policy)), Map.of());
+        }
+        var key = new JdbcLlmQuotaSnapshot.Key(MODEL.teamId(), LlmQuotaStore.Scope.CALLER, "caller");
+        var limits = new LlmQuotaStore.Limits(2L, null, 2L, 2L);
+        var window = new JdbcLlmQuotaSnapshot.Window(1, limits, 0, 0, 0, BigDecimal.ZERO, BigDecimal.ZERO);
+        return new JdbcLlmQuotaSnapshot(Map.of(key, window), Map.of(), Map.of());
+    }
+
     @Test
     void localLimitsTakePriorityOverFullJournalAndCapacityFailureRefundsOnlyTheNewAttempt(@TempDir Path directory)
             throws Exception {
@@ -90,8 +171,11 @@ class LlmAccountingLifecycleTest {
             new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
             var usage = new JdbcLlmUsageStore(db);
             var journal = LlmUsageJournal.open(settings, "db", ignored -> {}, health, METRICS);
-            try (var prices = new LlmPriceSnapshot(usage);
-                    var store = new LlmAsyncUsageStore(usage, queue, prices, null, health, journal)) {
+            var prices = new LlmPriceSnapshot(usage);
+            var local = new LlmLocalAccounting(usage, queue, prices, null, health);
+            try (prices;
+                    var store = new LlmAsyncUsageStore(
+                            usage, queue, local, journal, local.publisher(), 8192, () -> 1000L)) {
                 var first = pricedRoute("caller", BigDecimal.ONE);
                 var second = pricedRoute("peer", BigDecimal.ONE);
                 var raised = pricedRoute("peer", BigDecimal.TWO);
@@ -144,6 +228,61 @@ class LlmAccountingLifecycleTest {
                 assertThat(store.begin(FIRST, "caller", MODEL, false, 1000, 10)).isFalse();
                 assertThatThrownBy(() -> reserve(store, SECOND, 1001)).isInstanceOf(LlmQuotaStore.Exceeded.class);
                 assertThat(store.finish(FIRST, SUCCESS, ONE, 10, null)).isTrue();
+            }
+        }
+    }
+
+    @Test
+    void delayedAdmissionKeepsItsFullLeaseWhenTrackingIsSaturated() throws Exception {
+        try (var db = new HikariDataSource(config());
+                var queue = new LlmUsageWriteQueue(METRICS)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var usage = new JdbcLlmUsageStore(db);
+            var events = new ConcurrentLinkedQueue<LlmUsageEvent>();
+            try (var prices = new LlmPriceSnapshot(usage);
+                    var store = new LlmAsyncUsageStore(
+                            usage,
+                            queue,
+                            new LlmLocalAccounting(usage, queue, prices, events::add, LlmBillingHealth.fromSystem()),
+                            null,
+                            events::add,
+                            2)) {
+                var target = new LlmRegistry.Route(
+                        MODEL.teamId(),
+                        "chat",
+                        MODEL.id(),
+                        1,
+                        MODEL.providerId(),
+                        1,
+                        "https://example.invalid/v1",
+                        0,
+                        "openai",
+                        LlmRegistry.RoutingStrategy.LEAST_BUSY,
+                        1,
+                        LlmRetryPolicy.DEFAULT,
+                        null,
+                        MODEL.providerModel(),
+                        LlmRegistry.Capability.CHAT,
+                        0);
+                var route = new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.CHAT, 1, 60000, null, false, null, true)
+                        .withQuotas(rolloverSnapshot(60000));
+                long old = System.currentTimeMillis() - 120000;
+                // Only the non-routed attempt has actually exhausted its lease.
+                assertThat(store.beginCount(SECOND, "caller", MODEL, old, 60000))
+                        .isTrue();
+                assertThat(store.beginRoutedAdmission(FIRST, "caller", MODEL, false, old, 60000, false, route, null)
+                                .admitted())
+                        .isTrue();
+                var third = new LlmUsageStore.Key("third", 1);
+                assertThat(store.beginCount(third, "caller", MODEL, System.currentTimeMillis(), 60000))
+                        .isTrue();
+                assertThat(store.routingSignals(List.of(target), LlmRoutingSignal.Kind.CHAT, false, ignored -> null)
+                                .get(MODEL.providerId())
+                                .inFlight())
+                        .isOne();
+                assertThat(store.finish(FIRST, SUCCESS, ONE, 10, null)).isTrue();
+                assertThat(events).extracting(LlmUsageEvent::requestId).containsExactly(FIRST.requestId());
+                assertThat(store.finish(third, SUCCESS, null, 10, null)).isTrue();
             }
         }
     }

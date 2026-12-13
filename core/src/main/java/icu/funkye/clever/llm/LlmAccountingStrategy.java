@@ -2,6 +2,8 @@ package icu.funkye.clever.llm;
 
 import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
 
+import java.util.function.LongSupplier;
+
 /**
  * Selected once per gateway. A backend owns its reservation and settlement contract.
  * Per-gateway limits are checked before capacity and backend admission.
@@ -13,18 +15,12 @@ abstract class LlmAccountingStrategy {
         this.quotas = quotas;
     }
 
-    final LlmUsageStore.Admission reserveRates(LlmAccountingAttempt attempt, LlmRoutingSignal.Attempt route) {
+    final LlmUsageStore.Admission reserveRates(
+            LlmAccountingAttempt attempt, LlmRoutingSignal.Attempt route, LongSupplier clock) {
         var snapshot = route == null ? null : route.quotas();
         var local = LlmUsageStore.Admission.ADMITTED;
         if (snapshot != null) {
-            var reservation = quotas.begin(
-                    snapshot,
-                    attempt.key,
-                    attempt.credential,
-                    attempt.model,
-                    attempt.started,
-                    attempt.leaseMillis,
-                    metered(attempt));
+            var reservation = quotas.begin(snapshot, attempt, metered(attempt), clock);
             local = reservation.admission();
             if (!local.admitted()) return local;
             attempt.quotaScopes = reservation.scopes();

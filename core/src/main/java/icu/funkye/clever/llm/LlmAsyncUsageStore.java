@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 
 /** Gateway-local routing and rate tracking. Usage delivery is asynchronous unless database mode is selected. */
 public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
@@ -29,6 +30,7 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
     private final LlmLocalRoutingSignals observations = new LlmLocalRoutingSignals();
     private final LlmAccountingStrategy accounting;
     private final boolean bestEffort;
+    private final LongSupplier quotaClock;
 
     private record AccountGroup(String providerId, String accountId) {}
 
@@ -111,6 +113,18 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
             LlmUsageJournal journal,
             LlmUsageEventPublisher publisher,
             int capacity) {
+        this(durable, queue, accounting, journal, publisher, capacity, System::currentTimeMillis);
+    }
+
+    LlmAsyncUsageStore(
+            JdbcLlmUsageStore durable,
+            LlmUsageWriteQueue queue,
+            LlmAccountingStrategy accounting,
+            LlmUsageJournal journal,
+            LlmUsageEventPublisher publisher,
+            int capacity,
+            LongSupplier quotaClock) {
+        this.quotaClock = quotaClock;
         this.inFlight = new Semaphore(capacity);
         this.finishing = new Semaphore(capacity);
         this.durable = durable;
@@ -162,7 +176,7 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
         boolean reserved = false;
         boolean active = false;
         try {
-            var admission = accounting.reserveRates(attempt, route);
+            var admission = accounting.reserveRates(attempt, route, quotaClock);
             if (!admission.admitted()) return admission;
             if (journal == null) {
                 // A database admission can commit a durable hold. Secure its tracking slot before JDBC.
@@ -202,6 +216,7 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
     private void evictExpired() {
         long now = System.currentTimeMillis();
         started.forEach((key, attempt) -> {
+            if (!attempt.active()) return;
             long age = now - attempt.started;
             if (age >= 0 && age >= attempt.leaseMillis && attempt.evict()) {
                 started.remove(key, attempt);
