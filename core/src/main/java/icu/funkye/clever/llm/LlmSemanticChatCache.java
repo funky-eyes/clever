@@ -25,9 +25,13 @@ public final class LlmSemanticChatCache {
     static final int MAX_DIMENSIONS = 3072;
     private static final int MAX_ENTRIES = 256;
     private static final int MAX_ENTRIES_PER_NAMESPACE = 32;
-    private static final Set<String> SETTINGS_FIELDS = Set.of("embedding_model_id", "threshold");
+    private static final Set<String> SETTINGS_FIELDS = Set.of("embedding_model_id", "threshold", "include_history");
 
-    public record Settings(String embeddingModelId, double threshold) {
+    public record Settings(String embeddingModelId, double threshold, boolean includeHistory) {
+        public Settings(String embeddingModelId, double threshold) {
+            this(embeddingModelId, threshold, false);
+        }
+
         public Settings {
             if (embeddingModelId == null
                     || !embeddingModelId.matches("[A-Za-z0-9_-]{1,36}")
@@ -35,22 +39,26 @@ public final class LlmSemanticChatCache {
         }
 
         public static Settings parse(JsonNode node) {
-            if (node == null || !node.isObject() || !node.propertyNames().equals(SETTINGS_FIELDS))
+            if (node == null || !node.isObject() || !SETTINGS_FIELDS.containsAll(node.propertyNames()))
                 throw invalidSettings();
             var model = node.path("embedding_model_id");
             var threshold = node.path("threshold");
-            if (!model.isTextual() || !threshold.isNumber()) throw invalidSettings();
+            var history = node.path("include_history");
+            if (!model.isTextual() || !threshold.isNumber() || (!history.isMissingNode() && !history.isBoolean()))
+                throw invalidSettings();
             try {
-                return new Settings(model.textValue(), threshold.doubleValue());
+                return new Settings(model.textValue(), threshold.doubleValue(), history.asBoolean(false));
             } catch (JsonNodeException failure) {
                 throw invalidSettings();
             }
         }
 
         public ObjectNode toJson() {
-            return JSON.createObjectNode()
+            var output = JSON.createObjectNode()
                     .put("embedding_model_id", embeddingModelId)
                     .put("threshold", threshold);
+            if (includeHistory) output.put("include_history", true);
+            return output;
         }
     }
 
@@ -133,16 +141,41 @@ public final class LlmSemanticChatCache {
             List<LlmRegistry.Route> chatRoutes,
             long policyVersion,
             LlmRegistry.Route embeddingRoute) {
+        return query(body, cacheIdentity, chatRoutes, policyVersion, embeddingRoute, false);
+    }
+
+    static Query query(
+            ObjectNode body,
+            String cacheIdentity,
+            List<LlmRegistry.Route> chatRoutes,
+            LlmRegistry.ChatPolicy policy,
+            LlmRegistry.Route embeddingRoute) {
+        return query(
+                body,
+                cacheIdentity,
+                chatRoutes,
+                policy.version(),
+                embeddingRoute,
+                policy.semanticCache().includeHistory());
+    }
+
+    static Query query(
+            ObjectNode body,
+            String cacheIdentity,
+            List<LlmRegistry.Route> chatRoutes,
+            long policyVersion,
+            LlmRegistry.Route embeddingRoute,
+            boolean includeHistory) {
         if (embeddingRoute == null
                 || chatRoutes.isEmpty()
                 || embeddingRoute.capability() != LlmRegistry.Capability.EMBEDDINGS
                 || !chatRoutes.getFirst().teamId().equals(embeddingRoute.teamId())) return null;
-        String prompt = eligibleText(body);
+        String prompt = eligibleText(body, includeHistory);
         if (prompt == null) return null;
 
         var shape = body.deepCopy();
-        // The remaining request retains all generation options and uses the exact cache's canonical fingerprint.
-        ((ObjectNode) shape.path("messages").get(0)).put("content", "");
+        // Keep the message roles and boundaries in the namespace while comparing their text semantically.
+        for (var message : shape.path("messages")) ((ObjectNode) message).put("content", "");
         var fingerprint = LlmExactChatCache.key(shape, cacheIdentity, chatRoutes, policyVersion);
         if (fingerprint == null) return null;
         var namespace = new Namespace(
@@ -158,17 +191,42 @@ public final class LlmSemanticChatCache {
     }
 
     static String eligibleText(ObjectNode body) {
+        return eligibleText(body, false);
+    }
+
+    static String eligibleText(ObjectNode body, Settings settings) {
+        return eligibleText(body, settings.includeHistory());
+    }
+
+    static String eligibleText(ObjectNode body, boolean includeHistory) {
         var messages = body.path("messages");
-        if (!messages.isArray()
-                || messages.size() != 1
-                || !textEquals(messages.get(0).path("role"), "user")
-                || !LlmExactChatCache.eligible(body)) return null;
-        String prompt = messages.get(0).path("content").textValue();
-        return prompt.isBlank()
-                        || prompt.length() > MAX_TEXT_LENGTH
-                        || !StandardCharsets.UTF_8.newEncoder().canEncode(prompt)
-                ? null
-                : prompt;
+        if (!messages.isArray() || messages.isEmpty() || !LlmExactChatCache.eligible(body)) return null;
+        if (messages.size() == 1 && textEquals(messages.get(0).path("role"), "user")) {
+            String prompt = messages.get(0).path("content").textValue();
+            return validText(prompt) ? prompt : null;
+        }
+        if (!includeHistory) return null;
+        var transcript = new StringBuilder();
+        boolean hasText = false;
+        for (var message : messages) {
+            String content = message.path("content").textValue();
+            if (content.length() > MAX_TEXT_LENGTH) return null;
+            hasText |= !content.isBlank();
+            transcript
+                    .append(message.path("role").textValue())
+                    .append(": ")
+                    .append(content.replace("\\", "\\\\").replace("\n", "\\n"))
+                    .append('\n');
+            if (transcript.length() > MAX_TEXT_LENGTH) return null;
+        }
+        String prompt = transcript.toString();
+        return hasText && validText(prompt) ? prompt : null;
+    }
+
+    private static boolean validText(String prompt) {
+        return !prompt.isBlank()
+                && prompt.length() <= MAX_TEXT_LENGTH
+                && StandardCharsets.UTF_8.newEncoder().canEncode(prompt);
     }
 
     static Vector vector(GatewayResponse response) {

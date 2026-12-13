@@ -129,6 +129,23 @@ class LlmChatExtensionsHttpTest {
                                     guardrails)
                             .register(router);
                     try (var gateway = new NettyHttp1TestServer(router)) {
+                        String history =
+                                """
+                                {"model":"chat","messages":[{"role":"system","content":"private instruction"},
+                                {"role":"user","content":"question"}]}
+                                """;
+                        assertThat(gateway.post(CHAT, caller, history).statusCode())
+                                .isEqualTo(200);
+                        assertThat(fixture.embeddingCalls).hasValue(0);
+                        var current = registry.chatPolicy(team, chat.id());
+                        var enabled = LlmSemanticChatCache.Settings.parse(
+                                semantic.toJson().put("include_history", true));
+                        registry.replaceChatPolicy(
+                                team,
+                                chat.id(),
+                                new LlmRegistry.ChatPolicy(
+                                        current.version(), null, 60, external, AUTHORIZATION.substring(7), enabled));
+                        fixture.chatCalls.set(0);
                         exercise(gateway, fixture, registry, vectorProvider, usage, caller, other, chatOnly);
                     }
                 }
@@ -399,6 +416,9 @@ class LlmChatExtensionsHttpTest {
                     {"role":"user","content":"clear question"}]}
                 """;
         assertThat(answer(gateway.post(CHAT, caller, history))).isEqualTo("answer-5");
+        var similarHistory = gateway.post(CHAT, caller, history.replace("clear question", "similar question"));
+        assertThat(similarHistory.headers().firstValue("x-clever-cache")).contains("semantic-hit");
+        assertThat(answer(similarHistory)).isEqualTo("answer-5");
         var media =
                 """
                 {"model":"chat","messages":[{"role":"user","content":[{"type":"text","text":"clear question"},
@@ -411,7 +431,7 @@ class LlmChatExtensionsHttpTest {
                     "tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}]}
                 """;
         assertThat(answer(gateway.post(CHAT, caller, tools))).isEqualTo("answer-7");
-        assertThat(fixture.embeddingCalls).hasValue(5);
+        assertThat(fixture.embeddingCalls).hasValue(7);
         registry.updateProvider(
                 new LlmRegistry.Provider(
                         vectorProvider.id(),
@@ -426,7 +446,7 @@ class LlmChatExtensionsHttpTest {
                 null);
         assertThat(answer(gateway.post(CHAT, caller, prompt("post-revision similarity"))))
                 .isEqualTo("answer-8");
-        assertThat(fixture.embeddingCalls).hasValue(6);
+        assertThat(fixture.embeddingCalls).hasValue(8);
 
         var slow = gateway.post(CHAT, caller, prompt("slow embedding"));
         assertThat(fixture.probeEntered.getCount()).isZero();

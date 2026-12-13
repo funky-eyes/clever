@@ -55,8 +55,9 @@ final class LlmSemanticProbe {
             LlmJdbcChatCache shared,
             boolean cacheRead)
             throws InterruptedException {
-        if (policy.semanticCache() == null || LlmSemanticChatCache.eligibleText(body) == null || abort.isAborted())
-            return null;
+        if (policy.semanticCache() == null
+                || LlmSemanticChatCache.eligibleText(body, policy.semanticCache()) == null
+                || abort.isAborted()) return null;
         long now = System.nanoTime();
         long budget = Math.min(LOOKUP_NANOS, deadline - now - CHAT_RESERVE_NANOS);
         if (budget <= 0) return null;
@@ -270,7 +271,7 @@ final class LlmSemanticProbe {
         String embeddingId = policy.semanticCache().embeddingModelId();
         var route = callers.semanticEmbeddingRoute(caller, chatRoutes.getFirst().teamId(), embeddingId);
         if (route == null) return null;
-        var query = LlmSemanticChatCache.query(body, caller.cacheIdentity(), chatRoutes, policy.version(), route);
+        var query = LlmSemanticChatCache.query(body, caller.cacheIdentity(), chatRoutes, policy, route);
         if (query == null) return null;
         var payload = OpenAiChatJson.JSON
                 .createObjectNode()
@@ -357,8 +358,8 @@ final class LlmSemanticProbe {
                     caller,
                     chatRoutes.getFirst().teamId(),
                     policy.semanticCache().embeddingModelId());
-            var currentQuery = LlmSemanticChatCache.query(
-                    body, caller.cacheIdentity(), chatRoutes, policy.version(), currentRoute);
+            var currentQuery =
+                    LlmSemanticChatCache.query(body, caller.cacheIdentity(), chatRoutes, policy, currentRoute);
             return currentQuery != null && result.query().namespace().equals(currentQuery.namespace());
         } catch (InterruptedException interrupted) {
             throw interrupted;

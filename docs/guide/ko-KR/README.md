@@ -430,7 +430,7 @@ Chat 오디오 출력 기능을 선택하고 `modalities=["text","audio"]`를 �
 
 규칙은 대소문자를 무시하는 키워드와 실행량이 제한된 정규식을 지원합니다. 운영자는 배포, 모델, 팀, 호출자 범위에서 정책을 재사용하고 Chat Completions에 의미 기반 허용 및 차단 검사를 설정할 수 있습니다. [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)
 
-같은 편집기에서 Presidio Analyzer를 연결하고 권한이 있는 Embeddings 별칭으로 시맨틱 캐시를 활성화할 수 있습니다. [외부 검사](../../llm-registry.md#external-content-safety-with-presidio) · [시맨틱 캐시](../../llm-registry.md#semantic-chat-response-caching)
+같은 편집기에서 Presidio Analyzer를 연결하고 권한이 있는 Embeddings 별칭으로 시맨틱 캐시를 활성화할 수 있습니다. 대화 기록 포함은 기본적으로 꺼져 있으며 켜면 system 및 developer 지시를 포함한 대상 기록이 임베딩 공급자에게 전송됩니다. 활성화 전에 모든 복제본을 업그레이드하고 이전 버전으로 되돌리기 전에 옵션을 끄세요. [외부 검사](../../llm-registry.md#external-content-safety-with-presidio) · [시맨틱 캐시](../../llm-registry.md#semantic-chat-response-caching)
 
 모든 서비스 복제본을 업데이트한 다음 **External guardrails** 를 켜고 **OpenAI Moderation** 을 선택하세요. 별도의 OpenAI 키를 입력하고 시간 제한을 50~2,000ms로 설정합니다. 서비스를 변경하면 키를 재사용하지 않습니다. 저장하기 전에 `external_guardrails.input_messages`를 확인하세요. 모니터링 모드에서도 선택한 범위의 입력 텍스트를 `https://api.openai.com/v1/moderations`로 보내 `omni-moderation-latest`로 검사합니다. 기본값 `all`은 전체 메시지를 검사하며 `latest_turn`은 이미 답변한 기록과 system/developer 지시를 제외합니다.
 
