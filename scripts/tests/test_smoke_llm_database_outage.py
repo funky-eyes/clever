@@ -1,10 +1,15 @@
 """Two-replica outage orchestration without invoking Docker, JVMs or live databases."""
 
 from contextlib import contextmanager, nullcontext
+from concurrent.futures import Future
 import importlib.util
+import io
+import json
 import os
 from pathlib import Path
 import sys
+import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, call, patch
@@ -54,6 +59,104 @@ def listing(*names):
 
 class Warmed(Exception):
     """Stop the test at the first Docker operation, before any database is touched."""
+
+
+class HeldRequestDiagnosticsTest(unittest.TestCase):
+    def setUp(self):
+        self.clock = Clock()
+        self.clock.now = 0
+        self.arrived = Mock()
+        self.arrived.is_set.return_value = False
+        self.arrived.wait.side_effect = self.clock.sleep
+        self.upstream = SimpleNamespace(arrived=self.arrived)
+        self.future = Future()
+        self.processes = [Mock(**{"poll.return_value": None}), Mock(**{"poll.return_value": 17})]
+        self.replicas = [("a", "private-session-a", self.processes[0]),
+                         ("b", "private-session-b", self.processes[1])]
+        self.stderr = io.StringIO()
+
+    def diagnose(self, roots):
+        with patch.object(smoke, "time", self.clock), patch.object(sys, "stderr", self.stderr):
+            with self.assertRaisesRegex(AssertionError, "provider did not receive the held request") as raised:
+                smoke.wait_for_held_request("mysql", self.upstream, self.future, roots, self.replicas)
+        self.assertNotIn("private-secret", str(raised.exception))
+        report = json.loads(self.stderr.getvalue())
+        self.assertEqual(report["engine"], "mysql")
+        self.assertEqual([item["running"] for item in report["replicas"]], [True, False])
+        self.assertNotIn("private-session", self.stderr.getvalue())
+        return report
+
+    def test_arrived_request_does_not_consume_its_pending_result(self):
+        arrived = threading.Event()
+        arrived.set()
+        self.upstream.arrived = arrived
+        with patch.object(self.future, "result", wraps=self.future.result) as result:
+            smoke.wait_for_held_request("mysql", self.upstream, self.future, [], self.replicas)
+        result.assert_not_called()
+        self.assertFalse(self.future.done())
+
+    def test_early_api_rejection_is_reported_without_waiting_or_leaking_its_body(self):
+        for status, code in ((401, "invalid_api_key"), (409, "policy_changed"), (503, "service_unavailable")):
+            with self.subTest(status=status):
+                self.setUp()
+                error = failure(status, {"error": {"code": code, "message": "private-secret"}},
+                                {"authorization": "Bearer private-secret"})
+                self.future.set_exception(error)
+                report = self.diagnose([Path("missing-a"), Path("missing-b")])
+                self.assertEqual(report["request"]["state"], "failed")
+                self.assertEqual(report["request"]["status"], status)
+                self.assertEqual(report["request"]["code"], code)
+                self.assertNotIn("private-secret", self.stderr.getvalue())
+                self.arrived.wait.assert_not_called()
+
+    def test_unrecognized_error_code_cannot_inject_diagnostic_text(self):
+        for code in ("private-secret", {"private-secret": True}, ["private-secret"]):
+            with self.subTest(code=code):
+                self.setUp()
+                self.future.set_exception(failure(503, {"error": {"code": code, "message": "private-secret"}}))
+                report = self.diagnose([Path("missing-a"), Path("missing-b")])
+                self.assertEqual(report["request"]["status"], 503)
+                self.assertEqual(report["request"]["code"], "unrecognized")
+                self.assertNotIn("private-secret", self.stderr.getvalue())
+
+    def test_connection_failure_reports_only_its_exception_type(self):
+        self.future.set_exception(TimeoutError("private-secret"))
+        report = self.diagnose([Path("missing-a"), Path("missing-b")])
+        self.assertEqual(report["request"], {"state": "failed", "exception": "TimeoutError"})
+        self.assertNotIn("private-secret", self.stderr.getvalue())
+        self.arrived.wait.assert_not_called()
+
+    def test_completed_request_without_provider_arrival_still_fails(self):
+        self.future.set_result(SimpleNamespace(private="private-secret"))
+        report = self.diagnose([Path("missing-a"), Path("missing-b")])
+        self.assertEqual(report["request"], {"state": "completed"})
+        self.assertNotIn("private-secret", self.stderr.getvalue())
+        self.arrived.wait.assert_not_called()
+
+    def test_pending_request_retains_the_original_ten_second_deadline(self):
+        report = self.diagnose([Path("missing-a"), Path("missing-b")])
+        self.assertEqual(report["request"], {"state": "pending"})
+        self.assertAlmostEqual(self.clock.now, 10)
+        self.assertFalse(self.future.done())
+        self.assertTrue(all(0 < item.args[0] <= 0.05 for item in self.arrived.wait.call_args_list))
+
+    def test_log_diagnostics_are_bounded_and_exclude_messages_and_credentials(self):
+        self.future.set_exception(TimeoutError("private-secret"))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            old = "2026-12-14 00:00:00 WARN [old] outside.tail.OldLogger - private-secret\n"
+            tail = ("2026-12-14 00:00:01 INFO [main] private.secret.Logger - private-secret\n"
+                    "2026-12-14 00:00:02 WARN [refresh] i.f.c.snapshot.BoundedSnapshot - private-secret\n"
+                    "java.sql.SQLTransientConnectionException: private-secret\n"
+                    "    at private.secret.Stack.run(Stack.java:1)\n")
+            (root / "server.log").write_text(old + "private-secret\n" * 1200 + tail)
+            report = self.diagnose([root, root / "missing"])
+        diagnostics = json.dumps(report["replicas"][0]["diagnostics"])
+        self.assertIn("BoundedSnapshot", diagnostics)
+        self.assertIn("SQLTransientConnectionException", diagnostics)
+        self.assertNotIn("OldLogger", diagnostics)
+        self.assertNotIn("private", self.stderr.getvalue())
+        self.assertEqual(report["replicas"][1]["diagnostics"], [])
 
 
 class BudgetPeerTest(unittest.TestCase):
@@ -162,6 +265,10 @@ class OutageWarmupTest(unittest.TestCase):
         self.peer = Mock()
         self.peer.models.list.return_value = listing("chat")
         self.peer.chat.completions.create.side_effect = self.infer
+        self.recovery_clients = [Mock(), Mock()]
+        for client in self.recovery_clients:
+            client.models.list.return_value = listing("chat")
+        self.recovery_created = False
         self.humans = [Mock(), Mock()]
         self.gateways = []
         self.closed = []
@@ -193,6 +300,8 @@ class OutageWarmupTest(unittest.TestCase):
         index = ("a/v1", "b/v1").index(base_url)
         if api_key == "bootstrap":
             return nullcontext((self.client, self.peer)[index])
+        if api_key == "recovery-bootstrap":
+            return nullcontext(self.recovery_clients[index])
         self.assertEqual(api_key, "human")
         return nullcontext(self.humans[index])
 
@@ -230,7 +339,7 @@ class OutageWarmupTest(unittest.TestCase):
                     self.assertFalse(root.exists())
                 self.upstream.shutdown.assert_called()
 
-    def run_outage(self, engine="postgresql", *, duplicate=False, stale=False):
+    def run_outage(self, engine="postgresql", *, duplicate=False, stale=False, held_error=None):
         self.docker.side_effect = None
         self.read.side_effect = [listing("chat"), conflict(), unauthorized()]
         self.peer.models.list.side_effect = [listing("chat"), failure(503, {}), unauthorized()]
@@ -239,6 +348,11 @@ class OutageWarmupTest(unittest.TestCase):
 
         def held(**kwargs):
             self.assertTrue(self.upstream.hold.is_set())
+            self.assertTrue(self.recovery_created, "Held request preceded recovery publication")
+            for client in self.recovery_clients:
+                self.assertTrue(client.models.list.called, "Held request preceded peer recovery discovery")
+            if held_error is not None:
+                raise held_error
             self.upstream.arrived.set()
             self.assertTrue(self.upstream.release.wait(5))
             self.upstream.calls.append("held")
@@ -265,6 +379,16 @@ class OutageWarmupTest(unittest.TestCase):
             self.assertEqual(data, {"version": 0, "daily_tokens": 5})
             return 200, {"version": 1, "daily_tokens": 5}
         if path == "/tokens":
+            if data["name"] == "outage-recovery-probe":
+                self.assertEqual(self.docker.call_count, 2)
+                self.assertEqual(len(self.reads), 4)
+                self.assertEqual((base, method), ("a", "POST"))
+                self.assertEqual(bearer, self.gateways[0][1]["CLEVER_MANAGEMENT_BOOTSTRAP_TOKEN"])
+                self.assertEqual(data, {"name": "outage-recovery-probe", "team_id": "team",
+                                        "permissions": ["llm.invoke"], "allowed_model_ids": ["model"]})
+                self.recovery_created = True
+                return 201, {"token": {"subject": "bootstrap", "id": "recovery-caller"},
+                             "access_token": "recovery-bootstrap"}
             return 201, {"token": {"subject": "bootstrap", "id": "caller"}, "access_token": "bootstrap"}
         if method == "DELETE":
             self.assertEqual((base, bearer, path), ("b", "session-b", "/tokens/caller"))
@@ -312,6 +436,101 @@ class OutageWarmupTest(unittest.TestCase):
         output.assert_any_call("postgresql: settled daily quota, peer HTTP 200, local HTTP 429")
         self.budget_probe.assert_called_once()
 
+    def test_recovery_is_observed_on_both_replicas_before_the_held_request(self):
+        with patch("builtins.print"):
+            self.run_outage()
+        self.assertTrue(self.recovery_created, "No recovery publication was created after settlement")
+        for client in self.recovery_clients:
+            client.models.list.assert_called_once()
+            client.chat.completions.create.assert_not_called()
+        deletions = [item for item in self.api.call_args_list if item.args[1] == "DELETE"]
+        self.assertEqual([item.args[2] for item in deletions], ["/tokens/caller"])
+        self.assertEqual(self.upstream.calls, ["chat"] * 6 + ["held", "quota", "quota"])
+
+    def test_recovery_discovery_retries_only_reads_until_both_publications_are_visible(self):
+        self.recovery_clients[0].models.list.side_effect = [
+            unauthorized(), conflict(), failure(503, {"detail": "Data-plane snapshot unavailable"}), listing("chat")]
+        self.recovery_clients[1].models.list.side_effect = [unauthorized(), listing("chat")]
+        with patch("builtins.print"):
+            self.run_outage()
+        self.assertEqual([client.models.list.call_count for client in self.recovery_clients], [4, 2])
+        for client in self.recovery_clients:
+            client.chat.completions.create.assert_not_called()
+            client.with_options.assert_not_called()
+        creations = [item for item in self.api.call_args_list if item.args[1:3] == ("POST", "/tokens")]
+        self.assertEqual(len(creations), 2, "Recovery publication must be created exactly once")
+        self.client.with_options.return_value.chat.completions.create.assert_called_once()
+        self.assertEqual(self.upstream.calls, ["chat"] * 6 + ["held", "quota", "quota"])
+        self.check_restart()
+
+    def assert_no_held_request_or_revocation(self):
+        self.client.with_options.assert_not_called()
+        self.assertFalse(any(item.args[1] == "DELETE" for item in self.api.call_args_list))
+        self.budget_probe.assert_not_called()
+        self.assertFalse(self.upstream.hold.is_set())
+        self.assertEqual(self.upstream.calls, ["chat"] * 6)
+        for client in self.recovery_clients:
+            client.chat.completions.create.assert_not_called()
+        self.check_restart()
+
+    def test_recovery_discovery_rejects_extra_grants_and_unrelated_errors_before_held_dispatch(self):
+        for index in (0, 1):
+            for result in (listing("chat", "hidden"), failure(429, {}),
+                           failure(409, {"error": {"code": "policy_changed", "retryable": True}})):
+                with self.subTest(replica=index, result=result):
+                    self.setUp()
+                    self.recovery_clients[index].models.list.side_effect = [result]
+                    with self.assertRaises((AssertionError, sdk.APIStatusError)):
+                        self.run_outage()
+                    self.assertTrue(self.recovery_created)
+                    self.recovery_clients[index].models.list.assert_called_once()
+                    self.assert_no_held_request_or_revocation()
+
+    def test_recovery_discovery_deadline_bounds_reads_and_preserves_cleanup(self):
+        self.recovery_clients[1].models.list.side_effect = unauthorized()
+        with self.assertRaisesRegex(TimeoutError, "Bootstrap caller snapshot did not become ready"):
+            self.run_outage()
+        self.recovery_clients[0].models.list.assert_called_once()
+        probes = self.recovery_clients[1].models.list.call_args_list
+        self.assertLessEqual(len(probes), 151)
+        self.assertTrue(all(0 < item.kwargs["timeout"] <= 5 for item in probes))
+        self.assertLess(probes[-1].kwargs["timeout"], probes[0].kwargs["timeout"])
+        self.assert_no_held_request_or_revocation()
+
+    def test_recovery_discovery_cannot_dispatch_upstream(self):
+        def unexpected_dispatch(**options):
+            self.upstream.calls.append("unexpected")
+            return listing("chat")
+
+        self.recovery_clients[0].models.list.side_effect = unexpected_dispatch
+        with self.assertRaisesRegex(AssertionError, "Model discovery dispatched upstream"):
+            self.run_outage()
+        self.client.with_options.assert_not_called()
+        self.assertFalse(any(item.args[1] == "DELETE" for item in self.api.call_args_list))
+        self.assertEqual(self.upstream.calls, ["chat"] * 6 + ["unexpected"])
+        self.check_restart()
+
+    def test_recovery_publication_failure_is_not_replayed_or_used_for_inference(self):
+        manage = self.manage
+        for status, subject in ((503, "bootstrap"), (201, "human")):
+            with self.subTest(status=status, subject=subject):
+                self.setUp()
+
+                def rejected_publication(base, method, path, data=None, bearer=None, **options):
+                    result = manage(base, method, path, data, bearer, **options)
+                    if path == "/tokens" and data["name"] == "outage-recovery-probe":
+                        return status, {"token": {"subject": subject}, "access_token": "recovery-bootstrap"}
+                    return result
+
+                self.api.side_effect = rejected_publication
+                with self.assertRaises(AssertionError):
+                    self.run_outage()
+                creations = [item for item in self.api.call_args_list if item.args[1:3] == ("POST", "/tokens")]
+                self.assertEqual(len(creations), 2)
+                for client in self.recovery_clients:
+                    client.models.list.assert_not_called()
+                self.assert_no_held_request_or_revocation()
+
     def test_mysql_peer_may_observe_daily_limit_without_dispatch(self):
         self.probe_results = [200, 429, 429]
         with patch("builtins.print") as output:
@@ -322,6 +541,29 @@ class OutageWarmupTest(unittest.TestCase):
         self.assertEqual(self.upstream.calls.count("quota"), 1)
         self.assertEqual(self.quota_calls, ["a", "b", "a"])
         output.assert_any_call("mysql: settled daily quota, peer HTTP 429, local HTTP 429")
+
+    def test_held_request_rejection_keeps_single_dispatch_and_releases_cleanup(self):
+        held_client = self.client.with_options.return_value
+
+        def prepare_held_client(**options):
+            self.upstream.arrived.wait = Mock(return_value=False)
+            return held_client
+
+        self.client.with_options.side_effect = prepare_held_client
+        output = io.StringIO()
+        with patch.object(sys, "stderr", output):
+            with self.assertRaisesRegex(AssertionError, "provider did not receive the held request"):
+                self.run_outage("mysql", held_error=conflict())
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["request"]["state"], "failed")
+        self.assertEqual((report["request"]["status"], report["request"]["code"]), (409, "policy_changed"))
+        self.client.with_options.return_value.chat.completions.create.assert_called_once()
+        self.assertFalse(any(item.args[1] == "DELETE" for item in self.api.call_args_list))
+        self.assertTrue(self.upstream.release.is_set())
+        self.assertFalse(self.upstream.hold.is_set())
+        self.assertEqual(self.upstream.calls, ["chat"] * 6)
+        self.check_restart()
+        self.budget_probe.assert_not_called()
 
     def test_same_day_peer_acceptance_must_still_exhaust_its_local_limit(self):
         self.probe_results = [200, 200, 429, 200]
