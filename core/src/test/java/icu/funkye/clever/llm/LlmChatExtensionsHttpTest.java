@@ -516,6 +516,19 @@ class LlmChatExtensionsHttpTest {
         assertThat(json(deniedTool).at("/error/code").asText()).isEqualTo("guardrail_blocked");
         assertThat(deniedTool.body()).doesNotContain("sensitive", "tool_calls");
         assertThat(fixture.chatCalls).hasValue(chatCalls + 1);
+
+        var deniedHistory = gateway.post(
+                CHAT,
+                caller,
+                """
+                {"model":"chat","messages":[{"role":"user","content":"hello"},
+                 {"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function",
+                  "function":{"name":"lookup","arguments":"{\\\"q\\\":\\\"sensitive\\\"}"}}]},
+                 {"role":"tool","tool_call_id":"call_1","content":"done"}]}
+                """);
+        assertThat(deniedHistory.statusCode()).as(deniedHistory.body()).isEqualTo(422);
+        assertThat(json(deniedHistory).at("/error/code").asText()).isEqualTo("guardrail_blocked");
+        assertThat(fixture.chatCalls).hasValue(chatCalls + 1);
     }
 
     @Test

@@ -144,7 +144,7 @@ class OpenAiMultiChoiceStreamTest {
             var bindings = LlmGuardrailBindings.parse(
                     """
                 {"definitions":[{"id":"guard","local":{"mode":"enforce",
-                    "rules":[{"direction":"output","action":"block","literal":"blocked"}]}}],
+                    "rules":[{"direction":"both","action":"block","literal":"blocked"}]}}],
                  "bindings":[{"guardrail_id":"guard","scope":"model","scope_id":"%s"}]}
                 """
                             .formatted(guarded.id()));
@@ -181,6 +181,27 @@ class OpenAiMultiChoiceStreamTest {
                     assertThat(JSON.readTree(response.body()).at("/error/param").textValue())
                             .isEqualTo("n");
                 }
+                assertThat(calls).hasValue(0);
+
+                reply.set(
+                        """
+                        {"object":"chat.completion","id":"safe","created":1,"model":"private",
+                         "choices":[{"index":0,"finish_reason":"stop",
+                          "message":{"role":"assistant","content":"safe"}}]}
+                        """);
+                var blockedHistory = gateway.post(
+                        PATH,
+                        bearer,
+                        """
+                        {"model":"guarded","messages":[{"role":"user","content":"hello"},
+                         {"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function",
+                          "function":{"name":"lookup","arguments":"{\\\"q\\\":\\\"blocked\\\"}"}}]},
+                         {"role":"tool","tool_call_id":"call_1","content":"done"}]}
+                        """);
+                assertThat(blockedHistory.statusCode())
+                        .as(blockedHistory.body())
+                        .isEqualTo(422);
+                assertThat(blockedHistory.body()).contains("guardrail_blocked").doesNotContain("tool_calls");
                 assertThat(calls).hasValue(0);
 
                 String toolRequest =
