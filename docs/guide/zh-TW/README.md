@@ -424,6 +424,8 @@ Anthropic SDK 可將 Clever 呼叫權杖用作 API Key，使用已授權的 Chat
 
 在**模型別名 → 聊天策略**中設定本機 Chat 護欄，也可為符合條件的文字請求啟用精確回應快取。快取 TTL 可設定為 1–604,800 秒；設定超過 3,600 秒前須升級所有副本。回退舊版本前，須將相關 TTL 降至 3,600 秒或以下，並確認所有副本已觀察到更新。 [聊天策略](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
+Chat 輸出護欄會分別檢查每個回傳工具呼叫的參數，包括跨串流片段的參數。執行模式下，結構化參數符合遮罩規則時會阻止回應，而非修改參數。此輸出檢查不涵蓋輸入歷史中的工具參數。 設定外部或語義輸出檢查時，工具參數可能傳送至選定的檢查或向量服務。
+
 維運人員可以為 MCP 閘道、虛擬伺服器、透傳路由和其他支援的推論協定綁定護欄。 [協定和路由綁定](../../llm-registry.md#protocol-and-route-guardrail-bindings)
 
 本機輸入規則可檢查全部訊息（預設）或僅檢查最新一輪。每條規則可繼承規則集設定或單獨覆寫。Presidio 可透過 `external_guardrails.input_messages` 單獨設定輸入範圍，預設也是 `all`。選擇 `latest_turn` 後，該項檢查會略過已回答的歷史訊息和 system/developer 指令。Presidio 只會收到所選範圍內的輸入文字。輸出檢查仍涵蓋完整回答。啟用逐規則覆寫或變更 Presidio 輸入範圍前，請先升級所有服務副本。
