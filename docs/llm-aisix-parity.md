@@ -10,6 +10,8 @@ The [Chat cache source matrix](llm-aisix-cache-matrix.md) records separately the
 
 At the pinned AISIX baseline, its [legacy Chat function-call fixture](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/tests/e2e/src/cases/param-handling-by-target-contract-e2e.test.ts) expects legacy request fields and both buffered and interleaved SSE `function_call` output. Clever's [request allowlists and buffered response parser](../core/src/main/java/icu/funkye/clever/llm/OpenAiChatJson.java) and [stream parser](../core/src/main/java/icu/funkye/clever/llm/OpenAiStreamChunks.java) reject these shapes. This is a **confirmed source-level difference**, tracked by [#455](https://github.com/funky-eyes/clever/issues/455); translated-provider coverage and live interoperability remain unverified.
 
+At Clever baseline `bcb2122`, Chat output guardrails omit `tool_calls[*].function.arguments`. Component tests reproduced an enforcing rule allowing matching arguments in both buffered JSON and fragmented SSE. This **confirmed behavioral gap** is tracked by [#456](https://github.com/funky-eyes/clever/issues/456); input-history arguments and live provider behavior still need separate verification. AISIX's pinned [held-content scanner](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/held_content.rs) includes tool argument paths.
+
 ## API families and provider behavior
 
 | AISIX family | Clever contract | Remaining compatibility work |
