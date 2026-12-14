@@ -12,6 +12,8 @@ At the pinned AISIX baseline, its [legacy Chat function-call fixture](https://gi
 
 At Clever baseline `bcb2122`, Chat output guardrails omit `tool_calls[*].function.arguments`. Component tests reproduced an enforcing rule allowing matching arguments in both buffered JSON and fragmented SSE. This **confirmed behavioral gap** is tracked by [#456](https://github.com/funky-eyes/clever/issues/456); input-history arguments and live provider behavior still need separate verification. AISIX's pinned [held-content scanner](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/held_content.rs) includes tool argument paths.
 
+For input history, the AISIX [text collector](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-guardrails/src/lib.rs#L123-L195) includes serialized tool calls, while Clever's [input inspection](https://github.com/funky-eyes/clever/blob/bcb21223252bb61894829b50373e66f6c217c8e1/core/src/main/java/icu/funkye/clever/llm/LlmChatGuardrails.java#L370-L445) selects content and reasoning. This is a **confirmed source-level difference**, tracked by [#458](https://github.com/funky-eyes/clever/issues/458); gateway reproduction is pending.
+
 ## API families and provider behavior
 
 | AISIX family | Clever contract | Remaining compatibility work |
