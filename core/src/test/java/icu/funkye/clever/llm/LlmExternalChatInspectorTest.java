@@ -324,6 +324,54 @@ class LlmExternalChatInspectorTest {
     }
 
     @Test
+    void externalInputInspectionBlocksRatherThanRedactingToolArguments() throws Exception {
+        try (var fixture = new Fixture((exchange, request) ->
+                respond(exchange, 200, request.path("text").stringValue().contains("secret") ? DETECTED : "[]"))) {
+            var body = prompt("clean");
+            var messages = body.withArray("messages");
+            messages.addObject()
+                    .put("role", "assistant")
+                    .putNull("content")
+                    .putArray("tool_calls")
+                    .addObject()
+                    .put("id", "call-private-id")
+                    .put("type", "function")
+                    .putObject("function")
+                    .put("name", "lookup")
+                    .put("arguments", "AAsecretZZ");
+            messages.addObject()
+                    .put("role", "tool")
+                    .put("tool_call_id", "call-private-id")
+                    .put("content", "ok");
+            var before = body.deepCopy();
+            assertFailure(
+                    () -> fixture.engine.inspectInput(
+                            null, fixture.config(INPUT, ENFORCE, REDACT), null, body, deadline(), ABORT),
+                    422,
+                    "guardrail_blocked");
+            assertThat(body).isEqualTo(before);
+            assertThat(fixture.requests)
+                    .extracting(call -> call.body().path("text").asText())
+                    .contains("lookup", "AAsecretZZ")
+                    .doesNotContain("call-private-id");
+
+            fixture.requests.clear();
+            var latest = LlmExternalChatInspector.Config.parse(
+                    fixture.config(INPUT, ENFORCE, REDACT).toJson().put("input_messages", "latest_turn"));
+            assertThat(fixture.engine.inspectInput(null, latest, null, body, deadline(), ABORT))
+                    .isFalse();
+            assertThat(fixture.requests)
+                    .extracting(call -> call.body().path("text").asText())
+                    .containsExactly("ok");
+            messages.remove(2);
+            assertFailure(
+                    () -> fixture.engine.inspectInput(null, latest, null, body, deadline(), ABORT),
+                    422,
+                    "guardrail_blocked");
+        }
+    }
+
+    @Test
     void latestTurnSendsOnlySelectedTextAndRedactsOnlyItsOriginalSlots() throws Exception {
         try (var fixture = new Fixture((exchange, request) ->
                 respond(exchange, 200, request.path("text").stringValue().contains("secret") ? DETECTED : "[]"))) {
