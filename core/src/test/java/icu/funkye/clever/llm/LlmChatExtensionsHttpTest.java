@@ -129,22 +129,6 @@ class LlmChatExtensionsHttpTest {
                                     guardrails)
                             .register(router);
                     try (var gateway = new NettyHttp1TestServer(router)) {
-                        fixture.flagged.set("{\"q\":\"sensitive\"}");
-                        var deniedTool = gateway.post(
-                                CHAT,
-                                caller,
-                                """
-                                {"model":"chat","messages":[{"role":"user","content":"tool-output"}],
-                                 "tools":[{"type":"function","function":{"name":"lookup"}}]}
-                                """);
-                        assertThat(deniedTool.statusCode())
-                                .as(deniedTool.body())
-                                .isEqualTo(422);
-                        assertThat(json(deniedTool).at("/error/code").asText()).isEqualTo("guardrail_blocked");
-                        assertThat(deniedTool.body()).doesNotContain("sensitive", "tool_calls");
-                        assertThat(fixture.chatCalls).hasValue(1);
-                        fixture.flagged.set(null);
-                        fixture.chatCalls.set(0);
                         exercise(gateway, fixture, registry, vectorProvider, usage, caller, other, chatOnly);
                     }
                 }
@@ -499,6 +483,19 @@ class LlmChatExtensionsHttpTest {
         assertThat(noStore.headers().firstValue("x-clever-cache")).isEmpty();
         assertThat(answer(gateway.post(CHAT, caller, unrelated))).isEqualTo("answer-" + ++chatCalls);
         assertThat(fixture.chatCalls).hasValue(chatCalls);
+
+        fixture.flagged.set("{\"q\":\"sensitive\"}");
+        var deniedTool = gateway.post(
+                CHAT,
+                caller,
+                """
+                {"model":"chat","messages":[{"role":"user","content":"tool-output"}],
+                 "tools":[{"type":"function","function":{"name":"lookup"}}]}
+                """);
+        assertThat(deniedTool.statusCode()).as(deniedTool.body()).isEqualTo(422);
+        assertThat(json(deniedTool).at("/error/code").asText()).isEqualTo("guardrail_blocked");
+        assertThat(deniedTool.body()).doesNotContain("sensitive", "tool_calls");
+        assertThat(fixture.chatCalls).hasValue(chatCalls + 1);
     }
 
     @Test
