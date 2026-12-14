@@ -40,6 +40,8 @@ public final class LlmChatGuardrails {
     private static final byte[] DATA = "data: ".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] HEARTBEAT = ": keep-alive\n\n".getBytes(StandardCharsets.US_ASCII);
     private static final String AUDIO_TRANSCRIPT = "audio.transcript";
+    private static final String TOOL_ARGUMENTS = "tool.arguments.";
+    private static final int MAX_TOOL_CALLS = 128;
     private static final List<String> OUTPUT_FIELDS =
             List.of("content", "refusal", "reasoning_content", AUDIO_TRANSCRIPT);
     private static final System.Logger LOGGER = System.getLogger(LlmChatGuardrails.class.getName());
@@ -882,7 +884,29 @@ public final class LlmChatGuardrails {
             if (source != null)
                 addField(fields, Fragments.single(source, outputName(field)), nonRedactable(field, structuredOutput));
         }
+        toolArguments(owner, false, (key, source) -> addField(fields, Fragments.single(source, "arguments"), true));
         return fields;
+    }
+
+    /** Keep each tool's structured arguments separate, including across streaming deltas. */
+    private static void toolArguments(
+            ObjectNode owner, boolean streaming, java.util.function.BiConsumer<String, ObjectNode> consumer) {
+        var calls = owner.path("tool_calls");
+        if (OpenAiTools.absent(calls)) return;
+        if (!calls.isArray() || calls.size() > MAX_TOOL_CALLS) throw new InspectionException();
+        int position = 0;
+        for (var call : calls) {
+            if (!call.isObject()) throw new InspectionException();
+            var index = call.path("index");
+            if (streaming && (!OpenAiChatJson.whole(index) || index.longValue() >= MAX_TOOL_CALLS))
+                throw new InspectionException();
+            String key = TOOL_ARGUMENTS + (streaming ? index.intValue() : position);
+            position++;
+            var function = call.path("function");
+            if (function.isMissingNode() && streaming) continue;
+            if (!(function instanceof ObjectNode object)) throw new InspectionException();
+            consumer.accept(key, object);
+        }
     }
 
     private static ObjectNode outputOwner(ObjectNode owner, String field) {
@@ -1013,6 +1037,13 @@ public final class LlmChatGuardrails {
                             if (capture != null && !capture.append(field, piece) && seen.add(Outcome.ERROR))
                                 emit(Direction.OUTPUT, Mode.MONITOR, Outcome.ERROR);
                         }
+                        toolArguments(frame.delta(), true, (field, source) -> {
+                            var piece = text(source, "arguments");
+                            if (piece == null || piece.isEmpty()) return;
+                            if (!literalRules.isEmpty()) monitorLiterals(literalRules, seen, tails, keep, field, piece);
+                            if (capture != null && !capture.append(field, piece) && seen.add(Outcome.ERROR))
+                                emit(Direction.OUTPUT, Mode.MONITOR, Outcome.ERROR);
+                        });
                         if (capture != null) capture.terminal |= frame.terminal();
                     }
                     if (capture != null && frame.done() && downstream.isOpen()) {
@@ -1054,11 +1085,16 @@ public final class LlmChatGuardrails {
             EnumSet<Outcome> seen) {
         if (!capture.valid) return;
         if (!capture.terminal) throw new InspectionException();
-        var texts = OUTPUT_FIELDS.stream()
+        var texts = new ArrayList<>(OUTPUT_FIELDS.stream()
                 .map(capture.fields::get)
                 .filter(Objects::nonNull)
                 .map(StringBuilder::toString)
-                .toList();
+                .toList());
+        for (var entry : capture.fields.entrySet()) {
+            if (!entry.getKey().startsWith(TOOL_ARGUMENTS)) continue;
+            if (texts.size() == LlmExternalChatInspector.MAX_TEXT_FIELDS) throw new InspectionException();
+            texts.add(entry.getValue().toString());
+        }
         if (texts.isEmpty()) return;
         var evaluation = new Evaluation(Mode.MONITOR, regexRules);
         for (String value : texts) evaluation.inspect(value, false);
@@ -1426,6 +1462,8 @@ public final class LlmChatGuardrails {
                 var fragments = fields.get(field);
                 if (fragments != null) addField(result, fragments, nonRedactable(field, structuredOutput));
             }
+            for (var entry : fields.entrySet())
+                if (entry.getKey().startsWith(TOOL_ARGUMENTS)) addField(result, entry.getValue(), true);
             return result;
         }
 
@@ -1442,6 +1480,8 @@ public final class LlmChatGuardrails {
                 if (source != null)
                     fields.computeIfAbsent(field, key -> new Fragments()).add(source, outputName(field));
             }
+            toolArguments(delta, true, (key, source) -> fields.computeIfAbsent(key, ignored -> new Fragments())
+                    .add(source, "arguments"));
         }
 
         List<byte[]> encode() {

@@ -424,6 +424,8 @@ Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat
 
 在**模型别名 → 聊天策略**中配置本地 Chat 护栏，也可以为符合条件的文本请求启用精确响应缓存。缓存 TTL 可设置为 1–604,800 秒；设置超过 3,600 秒前须升级全部副本。回退旧版本前，须将相关 TTL 降至 3,600 秒或以下，并确认所有副本已观察到更新。 [聊天策略](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
+Chat 输出护栏会分别检查每个返回工具调用的参数，包括跨流式片段的参数。执行模式下，结构化参数命中脱敏规则时会阻止响应，而不是修改参数。此输出检查不覆盖输入历史中的工具参数。 配置外部或语义输出检查时，工具参数可能发送到选定的检查或向量服务。
+
 运维人员可以为 MCP 网关、虚拟服务器、透传路由和其他受支持的推理协议绑定护栏。 [协议和路由绑定](../../llm-registry.md#protocol-and-route-guardrail-bindings)
 
 本地输入规则可检查全部消息（默认）或仅检查最新一轮。每条规则可继承规则集的设置或单独覆盖。Presidio 可通过 `external_guardrails.input_messages` 单独设置输入范围，默认也是 `all`。选择 `latest_turn` 后，对应的检查会跳过已回答的历史消息和 system/developer 指令。Presidio 只接收所选范围内的输入文本。输出检查仍覆盖完整回答。启用逐规则覆盖或更改 Presidio 输入范围前，请先升级所有服务副本。

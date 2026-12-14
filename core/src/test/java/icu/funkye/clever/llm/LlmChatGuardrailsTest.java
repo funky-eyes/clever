@@ -28,6 +28,212 @@ class LlmChatGuardrailsTest {
     private final LlmChatGuardrails guardrails = new LlmChatGuardrails(events::add);
 
     @Test
+    void blocksToolCallArgumentsInBufferedOutput() {
+        var provider = GatewayResponse.json(
+                200,
+                """
+                {"object":"chat.completion","choices":[{"message":{"role":"assistant","content":null,
+                  "tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"secret"}}]},
+                  "finish_reason":"tool_calls"}]}
+                """);
+        assertThatThrownBy(() -> guardrails.inspectOutput(policy(ENFORCE, OUTPUT, BLOCK, "secret"), provider))
+                .isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> {
+                    assertThat(failure.code).isEqualTo("guardrail_blocked");
+                    assertThat(failure).hasMessageNotContaining("secret");
+                });
+    }
+
+    @Test
+    void blocksFragmentedToolArgumentsBeforeStreamDelivery() throws Exception {
+        var output = new Sink();
+        var provider = stream(sink -> {
+            sink.write(toolChunk(0, "sec", false));
+            sink.write(toolChunk(0, "ret", true));
+            sink.write(OpenAiStreamChunks.DONE);
+        });
+        guardrails.inspectOutput(policy(ENFORCE, OUTPUT, BLOCK, "secret"), provider).response().stream()
+                .produce(output);
+        assertThat(output.frames)
+                .singleElement()
+                .asString()
+                .contains("guardrail_blocked")
+                .doesNotContain("tool_calls", "sec", "ret", "[DONE]");
+    }
+
+    @Test
+    void blocksMultilingualToolArgumentsSplitAcrossFrames() throws Exception {
+        var output = new Sink();
+        var provider = stream(sink -> {
+            sink.write(toolChunk(0, "私", false));
+            sink.write(toolChunk(0, "密", true));
+            sink.write(OpenAiStreamChunks.DONE);
+        });
+        guardrails.inspectOutput(policy(ENFORCE, OUTPUT, BLOCK, "私密"), provider).response().stream()
+                .produce(output);
+        assertThat(output.frames)
+                .singleElement()
+                .asString()
+                .contains("guardrail_blocked")
+                .doesNotContain("tool_calls");
+    }
+
+    @Test
+    void handlesStructuredArgumentsAndSeparateToolCalls() throws Exception {
+        var body = OpenAiChatJson.JSON.createObjectNode().put("object", "chat.completion");
+        var message = body.putArray("choices").addObject().putObject("message");
+        var calls = message.putArray("tool_calls");
+        calls.addObject().putObject("function").put("arguments", "sec");
+        calls.addObject().putObject("function").put("arguments", "ret");
+        var safe = GatewayResponse.json(200, body.toString());
+        assertThat(guardrails
+                        .inspectOutput(policy(ENFORCE, OUTPUT, BLOCK, "secret"), safe)
+                        .response())
+                .isSameAs(safe);
+        calls.addObject().putObject("function").put("arguments", "{\"value\":\"secret\"}");
+        var sensitive = GatewayResponse.json(200, body.toString());
+        assertThatThrownBy(() -> guardrails.inspectOutput(policy(ENFORCE, OUTPUT, REDACT, "secret"), sensitive))
+                .isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> assertThat(failure.code)
+                        .isEqualTo("guardrail_blocked"));
+        var monitor = guardrails.inspectOutput(policy(MONITOR, OUTPUT, REDACT, "secret"), sensitive);
+        assertThat(monitor.response()).isSameAs(sensitive);
+        assertThat(events).contains(event(OUTPUT, MONITOR, LlmChatGuardrails.Outcome.REDACT));
+
+        var output = new Sink();
+        var stream = stream(sink -> {
+            sink.write(toolChunk(0, "sec", false));
+            sink.write(toolChunk(1, "ret", true));
+            sink.write(OpenAiStreamChunks.DONE);
+        });
+        guardrails.inspectOutput(policy(ENFORCE, OUTPUT, BLOCK, "secret"), stream).response().stream()
+                .produce(output);
+        assertThat(output.frames).hasSize(3);
+        assertThat(String.join("", output.frames)).doesNotContain("guardrail_blocked");
+    }
+
+    @Test
+    void monitorDetectsFragmentedToolArgumentsWithoutHoldingOutput() throws Exception {
+        var output = new Sink();
+        var stream = stream(sink -> {
+            sink.write(toolChunk(0, "sec", false));
+            assertThat(output.frames).hasSize(1);
+            sink.write(toolChunk(0, "ret", true));
+            sink.write(OpenAiStreamChunks.DONE);
+        });
+        guardrails.inspectOutput(policy(MONITOR, OUTPUT, BLOCK, "secret"), stream).response().stream()
+                .produce(output);
+        assertThat(output.frames).hasSize(3);
+        assertThat(events).containsExactly(event(OUTPUT, MONITOR, LlmChatGuardrails.Outcome.BLOCK));
+    }
+
+    @Test
+    void monitorAppliesRegexToCompleteIndividualToolArguments() throws Exception {
+        var output = new Sink();
+        var stream = stream(sink -> {
+            sink.write(toolChunk(0, "sec", false));
+            sink.write(toolChunk(0, "ret", true));
+            sink.write(OpenAiStreamChunks.DONE);
+        });
+        guardrails.inspectOutput(regex("monitor", "output", "block", "sec.et?"), stream).response().stream()
+                .produce(output);
+        assertThat(output.frames).hasSize(3);
+        assertThat(events).containsExactly(event(OUTPUT, MONITOR, LlmChatGuardrails.Outcome.BLOCK));
+    }
+
+    @Test
+    void monitorReportsToolCaptureOverflowWhilePreservingStream() throws Exception {
+        var output = new Sink();
+        var stream = stream(sink -> {
+            sink.write(toolChunk(0, "a".repeat(LlmExternalChatInspector.MAX_TEXT_UNITS + 1), false));
+            sink.write(toolChunk(0, "end", true));
+            sink.write(OpenAiStreamChunks.DONE);
+        });
+        guardrails.inspectOutput(regex("monitor", "output", "block", "secret"), stream).response().stream()
+                .produce(output);
+        assertThat(output.frames).hasSize(3);
+        assertThat(events).containsExactly(event(OUTPUT, MONITOR, LlmChatGuardrails.Outcome.ERROR));
+    }
+
+    @Test
+    void monitorReportsTooManyDistinctCapturedToolArguments() throws Exception {
+        var output = new Sink();
+        var stream = stream(sink -> {
+            for (int index = 0; index < 17; index++) sink.write(toolChunk(index, "safe", false));
+            sink.write(chunk("content", "done", true));
+            sink.write(OpenAiStreamChunks.DONE);
+        });
+        guardrails.inspectOutput(regex("monitor", "output", "block", "secret"), stream).response().stream()
+                .produce(output);
+        assertThat(output.frames).hasSize(19);
+        assertThat(events).containsExactly(event(OUTPUT, MONITOR, LlmChatGuardrails.Outcome.ERROR));
+    }
+
+    @Test
+    void rejectsInvalidStreamToolShapesAndPermitsIdentityOnlyDeltas() throws Exception {
+        var identity = toolChunk(0, "initial", false);
+        var parsed = OpenAiChatJson.object(java.util.Arrays.copyOfRange(identity, 6, identity.length - 2));
+        var call = (tools.jackson.databind.node.ObjectNode) parsed.at("/choices/0/delta/tool_calls/0");
+        call.remove("function");
+        var validOutput = new Sink();
+        guardrails
+                .inspectOutput(policy(ENFORCE, OUTPUT, BLOCK, "secret"), stream(sink -> {
+                    sink.write(OpenAiStreamChunks.frame(OpenAiChatJson.JSON.writeValueAsBytes(parsed)));
+                    sink.write(chunk("content", "safe", true));
+                    sink.write(OpenAiStreamChunks.DONE);
+                }))
+                .response()
+                .stream()
+                .produce(validOutput);
+        assertThat(validOutput.frames).hasSize(3);
+        for (int invalid : List.of(-1, 128)) {
+            var output = new Sink();
+            guardrails
+                    .inspectOutput(policy(ENFORCE, OUTPUT, BLOCK, "secret"), stream(sink -> {
+                        sink.write(toolChunk(invalid, "safe", false));
+                        sink.write(chunk("content", "safe", true));
+                        sink.write(OpenAiStreamChunks.DONE);
+                    }))
+                    .response()
+                    .stream()
+                    .produce(output);
+            assertThat(output.frames).singleElement().asString().contains("guardrail_unavailable");
+        }
+        call.remove("index");
+        var missingIndex = new Sink();
+        guardrails
+                .inspectOutput(policy(ENFORCE, OUTPUT, BLOCK, "secret"), stream(sink -> {
+                    sink.write(OpenAiStreamChunks.frame(OpenAiChatJson.JSON.writeValueAsBytes(parsed)));
+                    sink.write(OpenAiStreamChunks.DONE);
+                }))
+                .response()
+                .stream()
+                .produce(missingIndex);
+        assertThat(missingIndex.frames).singleElement().asString().contains("guardrail_unavailable");
+    }
+
+    @Test
+    void rejectsMalformedOrExcessiveToolFieldsWhenEnforcing() {
+        for (String calls : List.of("true", "[1]", "[{\"function\":true}]", "[{\"function\":{\"arguments\":2}}]")) {
+            var provider = GatewayResponse.json(
+                    200, "{\"object\":\"chat.completion\",\"choices\":[{\"message\":{\"tool_calls\":" + calls + "}}]}");
+            assertThatThrownBy(() -> guardrails.inspectOutput(policy(ENFORCE, OUTPUT, BLOCK, "secret"), provider))
+                    .isInstanceOfSatisfying(OpenAiApi.Failure.class, error -> assertThat(error.code)
+                            .isEqualTo("guardrail_unavailable"));
+        }
+        var body = OpenAiChatJson.JSON.createObjectNode().put("object", "chat.completion");
+        var calls = body.putArray("choices").addObject().putObject("message").putArray("tool_calls");
+        for (int i = 0; i < 17; i++) calls.addObject().putObject("function").put("arguments", "valid");
+        assertThatThrownBy(() -> guardrails.inspectOutput(
+                        policy(ENFORCE, OUTPUT, BLOCK, "secret"), GatewayResponse.json(200, body.toString())))
+                .isInstanceOfSatisfying(
+                        OpenAiApi.Failure.class, error -> assertThat(error.code).isEqualTo("guardrail_unavailable"));
+        for (int i = 17; i < 129; i++) calls.addObject().putObject("function").put("arguments", "valid");
+        assertThatThrownBy(() -> guardrails.inspectOutput(
+                        policy(ENFORCE, OUTPUT, BLOCK, "secret"), GatewayResponse.json(200, body.toString())))
+                .isInstanceOfSatisfying(
+                        OpenAiApi.Failure.class, error -> assertThat(error.code).isEqualTo("guardrail_unavailable"));
+    }
+
+    @Test
     void validatesStrictBoundedPolicyAndRoundTripsMultilingualLiterals() {
         var policy = LlmChatGuardrails.Policy.parse(
                 OpenAiChatJson.JSON.readTree(
@@ -392,6 +598,20 @@ class LlmChatGuardrailsTest {
         if (terminal) choice.put("finish_reason", "stop");
         else choice.putNull("finish_reason");
         choice.putObject("delta").put(field, text);
+        return OpenAiStreamChunks.frame(OpenAiChatJson.JSON.writeValueAsBytes(root));
+    }
+
+    private static byte[] toolChunk(int index, String arguments, boolean terminal) {
+        var root = OpenAiChatJson.JSON.createObjectNode().put("object", "chat.completion.chunk");
+        var choice = root.putArray("choices").addObject().put("index", 0);
+        if (terminal) choice.put("finish_reason", "tool_calls");
+        else choice.putNull("finish_reason");
+        choice.putObject("delta")
+                .putArray("tool_calls")
+                .addObject()
+                .put("index", index)
+                .putObject("function")
+                .put("arguments", arguments);
         return OpenAiStreamChunks.frame(OpenAiChatJson.JSON.writeValueAsBytes(root));
     }
 
