@@ -183,6 +183,49 @@ class OpenAiMultiChoiceStreamTest {
                 }
                 assertThat(calls).hasValue(0);
 
+                String toolRequest =
+                        """
+                        {"model":"guarded","stream":%s,"messages":[{"role":"user","content":"lookup"}],
+                         "tools":[{"type":"function","function":{"name":"lookup"}}]}
+                        """;
+                var completion = JSON.createObjectNode()
+                        .put("id", "vendor-id")
+                        .put("object", "chat.completion")
+                        .put("created", 1)
+                        .put("model", "private");
+                var message = completion
+                        .putArray("choices")
+                        .addObject()
+                        .put("index", 0)
+                        .put("finish_reason", "tool_calls")
+                        .putObject("message")
+                        .put("role", "assistant")
+                        .putNull("content");
+                message.putArray("tool_calls")
+                        .addObject()
+                        .put("id", "call_1")
+                        .put("type", "function")
+                        .putObject("function")
+                        .put("name", "lookup")
+                        .put("arguments", "{\"q\":\"blocked\"}");
+                reply.set(completion.toString());
+                var blockedTool = gateway.post(PATH, bearer, toolRequest.formatted(false));
+                assertThat(blockedTool.statusCode()).as(blockedTool.body()).isEqualTo(422);
+                assertThat(blockedTool.body()).contains("guardrail_blocked").doesNotContain("tool_calls", "\\\"q\\\"");
+                assertThat(calls).hasValue(1);
+
+                var startTool = choice(0, null, null);
+                addCall(startTool, "call_1", "{\"q\":\"blo");
+                var finishTool = choice(0, "tool_calls", null);
+                continueCall(finishTool, "cked\"}");
+                reply.set(sse(chunk(startTool), chunk(finishTool)) + "data: [DONE]\n\n");
+                var blockedStream = gateway.post(PATH, bearer, toolRequest.formatted(true));
+                assertThat(blockedStream.body())
+                        .contains("guardrail_blocked")
+                        .doesNotContain("tool_calls", "[DONE]", "\\\"q\\\"");
+                assertThat(calls).hasValue(2);
+                calls.set(0);
+
                 for (int n = 2; n <= 4; n++) {
                     var data = chunk();
                     var finishes = chunk();

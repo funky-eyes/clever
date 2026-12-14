@@ -129,6 +129,22 @@ class LlmChatExtensionsHttpTest {
                                     guardrails)
                             .register(router);
                     try (var gateway = new NettyHttp1TestServer(router)) {
+                        fixture.flagged.set("{\"q\":\"sensitive\"}");
+                        var deniedTool = gateway.post(
+                                CHAT,
+                                caller,
+                                """
+                                {"model":"chat","messages":[{"role":"user","content":"tool-output"}],
+                                 "tools":[{"type":"function","function":{"name":"lookup"}}]}
+                                """);
+                        assertThat(deniedTool.statusCode())
+                                .as(deniedTool.body())
+                                .isEqualTo(422);
+                        assertThat(json(deniedTool).at("/error/code").asText()).isEqualTo("guardrail_blocked");
+                        assertThat(deniedTool.body()).doesNotContain("sensitive", "tool_calls");
+                        assertThat(fixture.chatCalls).hasValue(1);
+                        fixture.flagged.set(null);
+                        fixture.chatCalls.set(0);
                         exercise(gateway, fixture, registry, vectorProvider, usage, caller, other, chatOnly);
                     }
                 }
@@ -824,6 +840,19 @@ class LlmChatExtensionsHttpTest {
                         .putObject("message")
                         .put("role", "assistant")
                         .put("content", "answer-" + count);
+                if ("tool-output".equals(text)) {
+                    var choice = (ObjectNode) output.path("choices").get(0);
+                    choice.put("finish_reason", "tool_calls");
+                    var message = (ObjectNode) choice.path("message");
+                    message.putNull("content");
+                    message.putArray("tool_calls")
+                            .addObject()
+                            .put("id", "call_1")
+                            .put("type", "function")
+                            .putObject("function")
+                            .put("name", "lookup")
+                            .put("arguments", "{\"q\":\"sensitive\"}");
+                }
                 output.putObject("usage")
                         .put("prompt_tokens", 2)
                         .put("completion_tokens", 1)
