@@ -422,7 +422,7 @@ Chat 오디오 출력 기능을 선택하고 `modalities=["text","audio"]`를 �
 
 **Spend & budgets**에서 팀, 호출자, 공급자별 UTC 일일 예산이나 IANA 시간대를 기준으로 한 달력 주간, 월간 또는 분기 예산을 설정할 수 있습니다. 호출자와 공급자 예산은 경고 또는 차단을 선택할 수 있으며 임계값 알림은 콘솔과 운영 웹훅에서 확인할 수 있습니다. [범위별 지출 예산](../../llm-registry.md#caller-and-provider-spend-budgets)
 
-**모델 별칭 → Chat policy**에서 로컬 Chat 가드레일을 설정하고 지원되는 텍스트 요청에 완전 일치 응답 캐시를 활성화할 수 있습니다. [Chat 정책](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
+**모델 별칭 → Chat policy**에서 로컬 Chat 가드레일을 설정하고 지원되는 텍스트 요청에 완전 일치 응답 캐시를 활성화할 수 있습니다. 캐시 TTL은 1–604,800초이며 3,600초를 초과하는 값을 설정하기 전에 모든 복제본을 업그레이드해야 합니다. 이전 버전으로 되돌리기 전에 해당 TTL을 3,600초 이하로 낮추고 모든 복제본이 변경을 확인했는지 확인하세요. [Chat 정책](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
 운영자는 MCP 게이트웨이, 가상 서버, 패스스루 경로와 지원되는 추론 프로토콜에 가드레일을 연결할 수 있습니다. [프로토콜 및 경로 설정](../../llm-registry.md#protocol-and-route-guardrail-bindings)
 

@@ -266,6 +266,21 @@ class LlmSemanticChatCacheTest {
     }
 
     @Test
+    void sevenDaySemanticEntriesExpireWithoutRenewal() {
+        var ticker = new AtomicLong(0);
+        var semantic = new LlmSemanticChatCache(ticker::get);
+        var query = query(request("a prompt"));
+        var key = new Key("seven-day entry");
+        semantic.put(query, vector(1, 0), key, 604800);
+        ticker.addAndGet(TimeUnit.SECONDS.toNanos(604799));
+        assertThat(semantic.find(query, vector(1, 0), 1)).isEqualTo(key);
+        ticker.addAndGet(TimeUnit.SECONDS.toNanos(1));
+        assertThat(semantic.find(query, vector(1, 0), 1)).isNull();
+        semantic.put(query, vector(1, 0), key, 604801);
+        assertThat(semantic.find(query, vector(1, 0), 1)).isNull();
+    }
+
+    @Test
     void rejectsInvalidAndStaleVectorsAndDoesNotRenewTtlOnHit() {
         var ticker = new AtomicLong(Long.MAX_VALUE - TimeUnit.SECONDS.toNanos(3));
         var semantic = new LlmSemanticChatCache(ticker::get);

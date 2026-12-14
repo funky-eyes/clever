@@ -422,7 +422,7 @@ For Chat audio output, select the audio-output capability and request `modalitie
 
 Under **Spend & budgets**, set warning or blocking budgets for a team caller or provider. Choose a UTC day or a calendar week, month or quarter in an IANA timezone. Optional thresholds are visible in the Console and can be delivered to an operator webhook. [Scoped spend budgets](../../llm-registry.md#caller-and-provider-spend-budgets)
 
-Open **Model aliases → Chat policy** to configure local Chat guardrails and opt into exact response caching for supported text requests. [Chat policy](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
+Open **Model aliases → Chat policy** to configure local Chat guardrails and opt into exact response caching for supported text requests. The cache TTL can be 1–604,800 seconds; upgrade every replica before setting more than 3,600 seconds. Before rolling back, lower affected TTLs to 3,600 or less and confirm every replica has observed the update. [Chat policy](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
 Operators can attach guardrails to MCP Gateways, Virtual Servers, passthrough routes and other supported inference protocols. [Protocol and route bindings](../../llm-registry.md#protocol-and-route-guardrail-bindings)
 

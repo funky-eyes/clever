@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import static icu.funkye.clever.llm.LlmRegistry.RoutingStrategy.FAILOVER;
 import static icu.funkye.clever.llm.LlmRegistry.RoutingStrategy.LEAST_BUSY;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class LlmExactChatCacheTest {
     private static final String REQUEST =
@@ -30,6 +31,24 @@ class LlmExactChatCacheTest {
             """;
     private static final LlmRegistry.Route PRIMARY = route("team", "primary", 1, 2, 0, FAILOVER);
     private static final LlmRegistry.Route BACKUP = route("team", "backup", 1, 3, 1, FAILOVER);
+
+    @Test
+    void supportsSevenDayCacheTtlAndExpiresAtTheBoundary() {
+        assertThat(new LlmRegistry.ChatPolicy(0, null, 3601).cacheTtlSeconds()).isEqualTo(3601);
+        assertThat(new LlmRegistry.ChatPolicy(0, null, 604800).cacheTtlSeconds())
+                .isEqualTo(604800);
+        assertThatThrownBy(() -> new LlmRegistry.ChatPolicy(0, null, 604801))
+                .isInstanceOf(IllegalArgumentException.class);
+        var now = new AtomicLong(0);
+        var cache = new LlmExactChatCache(2, 8192, now::get);
+        var key = key(REQUEST);
+        assertThat(cache.put(key, GatewayResponse.json(200, RESPONSE), 604800)).isTrue();
+        now.addAndGet(TimeUnit.SECONDS.toNanos(604799));
+        assertThat(cache.get(key)).isNotNull();
+        now.addAndGet(TimeUnit.SECONDS.toNanos(1));
+        assertThat(cache.get(key)).isNull();
+        assertThat(cache.put(key, GatewayResponse.json(200, RESPONSE), 604801)).isFalse();
+    }
 
     @Test
     void canonicalKeyRetainsOrderedContentAndOutputOptions() {
@@ -178,7 +197,7 @@ class LlmExactChatCacheTest {
         var cacheWithSizeLimit = new LlmExactChatCache();
         cacheWithSizeLimit.put(first, GatewayResponse.json(200, RESPONSE.replace("こんにちは", "x".repeat(256 * 1024))), 60);
         assertThat(cacheWithSizeLimit.get(first)).isNull();
-        cacheWithSizeLimit.put(first, response, 3601);
+        cacheWithSizeLimit.put(first, response, 604801);
         assertThat(cacheWithSizeLimit.get(first)).isNull();
     }
 
