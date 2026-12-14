@@ -430,7 +430,7 @@ Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat
 
 规则支持忽略大小写的关键词和有界正则。运维可在部署、模型、团队及调用方范围复用策略，并为 Chat Completions 配置基于语义示例的允许和拒绝检查。 [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)
 
-同一编辑器也可以连接 Presidio Analyzer，并通过获授权的向量嵌入别名启用语义缓存。 [外部检查](../../llm-registry.md#external-content-safety-with-presidio) · [语义缓存](../../llm-registry.md#semantic-chat-response-caching)
+同一编辑器也可以连接 Presidio Analyzer，并通过获授权的向量嵌入别名启用语义缓存。包含对话历史默认关闭；开启后，符合条件的历史文本（包括 system 和 developer 指令）会发送给向量供应商。开启前须升级所有副本，回退旧版本前须关闭该选项。 [外部检查](../../llm-registry.md#external-content-safety-with-presidio) · [语义缓存](../../llm-registry.md#semantic-chat-response-caching)
 
 升级所有服务副本后，启用**外部护栏**并选择 **OpenAI Moderation**。输入独立的 OpenAI 密钥，将超时设为 50–2,000 毫秒。切换检查服务不会沿用密钥。保存前请核对 `external_guardrails.input_messages`。该选项会将所选范围内的输入文本发送到 `https://api.openai.com/v1/moderations`，使用 `omni-moderation-latest` 审核，监测模式也会发送。默认检查全部消息（`all`），选择 `latest_turn` 可跳过已回答的历史消息和 system/developer 指令。
 

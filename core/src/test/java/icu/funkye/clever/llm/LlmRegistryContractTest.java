@@ -948,6 +948,9 @@ public class LlmRegistryContractTest {
         var semantic = change.putObject("semantic_cache")
                 .put("embedding_model_id", embeddingId)
                 .put("threshold", .98);
+        semantic.putNull("include_history");
+        call(router, "PUT", item, session, change.toString(), 400);
+        semantic.put("include_history", true);
         call(router, "PUT", item.replace(team, other), session, change.toString(), 403);
         semantic.put("embedding_model_id", foreignModel);
         call(router, "PUT", item, session, change.toString(), 400);
@@ -981,6 +984,8 @@ public class LlmRegistryContractTest {
         assertThat(saved.at("/external_guardrails/credential").isMissingNode()).isTrue();
         assertThat(saved.toString()).doesNotContain(secret);
         assertThat(saved.path("semantic_cache")).isEqualTo(semantic);
+        assertThat(store.chatPolicy(team, modelId).semanticCache().includeHistory())
+                .isTrue();
         assertThat(call(router, "GET", item, session, "", 200)).isEqualTo(saved);
         assertThat(store.chatPolicy(team, modelId).inspectorCredential()).isEqualTo(secret);
         assertThat(store.chatPolicy(team, modelId).toString()).doesNotContain(secret);

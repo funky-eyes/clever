@@ -430,7 +430,7 @@ Chat で音声を出力するには、音声出力用の機能を選択して `m
 
 ルールには大文字・小文字を区別しないキーワードと実行量に上限のある正規表現を設定できます。運用者はデプロイ、モデル、チーム、呼び出し元の各スコープでポリシーを再利用し、Chat Completions に意味ベースの許可・拒否検査を設定できます。 [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)
 
-同じ画面で Presidio Analyzer を接続し、認可された Embeddings エイリアスでセマンティックキャッシュを有効にできます。 [外部検査](../../llm-registry.md#external-content-safety-with-presidio) · [セマンティックキャッシュ](../../llm-registry.md#semantic-chat-response-caching)
+同じ画面で Presidio Analyzer を接続し、認可された Embeddings エイリアスでセマンティックキャッシュを有効にできます。会話履歴の対象化は既定で無効です。有効にすると、system と developer の指示を含む対象履歴が Embeddings プロバイダーに送信されます。有効化前に全レプリカを更新し、旧バージョンへのロールバック前に無効化してください。 [外部検査](../../llm-registry.md#external-content-safety-with-presidio) · [セマンティックキャッシュ](../../llm-registry.md#semantic-chat-response-caching)
 
 すべてのレプリカを更新してから **External guardrails** を有効にし、**OpenAI Moderation** を選択します。専用の OpenAI キーを入力し、タイムアウトを 50～2,000 ミリ秒に設定します。サービスを切り替えるとキーは引き継がれません。保存前に `external_guardrails.input_messages` を確認してください。監視モードでも、選択範囲の入力テキストが `https://api.openai.com/v1/moderations` に送信され、`omni-moderation-latest` で検査されます。既定の `all` は全メッセージを対象とし、`latest_turn` は回答済みの履歴と system/developer 指示を除外します。
 
