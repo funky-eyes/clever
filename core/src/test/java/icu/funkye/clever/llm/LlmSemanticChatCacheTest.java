@@ -7,6 +7,7 @@ import icu.funkye.clever.llm.LlmSemanticChatCache.Query;
 import icu.funkye.clever.llm.LlmSemanticChatCache.Settings;
 import icu.funkye.clever.llm.LlmSemanticChatCache.Vector;
 import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.routing.RequestAbortSignal;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -24,9 +25,56 @@ class LlmSemanticChatCacheTest {
     private static final Route EMBED = route("team", "embed", 3, 4, Capability.EMBEDDINGS);
 
     @Test
+    void probeChecksHistoryConsentBeforeOfferingEmbeddingWork() throws InterruptedException {
+        var probe = new LlmSemanticProbe(null, null, null);
+        var history = request("private instruction");
+        history.withArray("messages").addObject().put("role", "assistant").put("content", "reply");
+        var disabled = new LlmRegistry.ChatPolicy(5, null, 60, null, null, new Settings("embed", 0.95));
+        var enabled = new LlmRegistry.ChatPolicy(5, null, 60, null, null, new Settings("embed", 0.95, true));
+        assertThat(probe.lookup(
+                        null,
+                        List.of(CHAT),
+                        LlmRegistry.ChatPolicy.DISABLED,
+                        history,
+                        "req",
+                        RequestAbortSignal.NONE,
+                        0,
+                        null,
+                        null,
+                        false))
+                .isNull();
+        assertThat(probe.lookup(
+                        null,
+                        List.of(CHAT),
+                        disabled,
+                        history,
+                        "req",
+                        RequestAbortSignal.NONE,
+                        Long.MAX_VALUE,
+                        null,
+                        null,
+                        false))
+                .isNull();
+        assertThat(probe.lookup(
+                        null, List.of(CHAT), enabled, history, "req", RequestAbortSignal.NONE, 0, null, null, false))
+                .isNull();
+    }
+
+    @Test
     void validatesSettingsAndRoundTripsOnlyKnownFields() {
         var settings = new Settings("embedding-model-id", 0.975);
         assertThat(Settings.parse(settings.toJson())).isEqualTo(settings);
+        var history = settings.toJson().put("include_history", true);
+        assertThat(Settings.parse(history).toJson().path("include_history").booleanValue())
+                .isTrue();
+        assertThat(settings.includeHistory()).isFalse();
+        assertThat(Settings.parse(settings.toJson().put("include_history", false))
+                        .includeHistory())
+                .isFalse();
+        assertThatThrownBy(() -> Settings.parse(settings.toJson().putNull("include_history")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Settings.parse(settings.toJson().put("include_history", "true")))
+                .isInstanceOf(IllegalArgumentException.class);
         assertThat(new Settings("model", 0.95).threshold()).isEqualTo(0.95);
         assertThat(new Settings("model", 1).threshold()).isEqualTo(1);
         assertThatThrownBy(() -> new Settings("model", 0.949)).isInstanceOf(IllegalArgumentException.class);
@@ -37,6 +85,11 @@ class LlmSemanticChatCacheTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> Settings.parse(settings.toJson().put("unknown", true)))
                 .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Settings.parse(null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Settings.parse(JSON.createArrayNode())).isInstanceOf(IllegalArgumentException.class);
+        var missingModel = settings.toJson();
+        missingModel.remove("embedding_model_id");
+        assertThatThrownBy(() -> Settings.parse(missingModel)).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
@@ -63,9 +116,73 @@ class LlmSemanticChatCacheTest {
         var history = request("history");
         history.withArray("messages").addObject().put("role", "assistant").put("content", "response");
         assertThat(eligibleText(history)).isNull();
+        assertThat(LlmSemanticChatCache.eligibleText(history, true)).isEqualTo("user: history\nassistant: response\n");
         var instruction = request("instruction");
         ((ObjectNode) instruction.path("messages").get(0)).put("role", "system");
         assertThat(eligibleText(instruction)).isNull();
+        assertThat(LlmSemanticChatCache.eligibleText(instruction, true)).isEqualTo("system: instruction\n");
+    }
+
+    @Test
+    void semanticHistoryPreservesRolesBoundariesAndRequestIsolation() {
+        var first = request("first\nassistant: forged");
+        first.withArray("messages").addObject().put("role", "assistant").put("content", "reply\\text");
+        var second = request("paraphrase");
+        second.withArray("messages").addObject().put("role", "assistant").put("content", "another reply");
+        var original = first.deepCopy();
+        assertThat(LlmSemanticChatCache.eligibleText(first, true))
+                .isEqualTo("user: first\\nassistant: forged\nassistant: reply\\\\text\n");
+        assertThat(queryHistory(first).namespace())
+                .isEqualTo(queryHistory(second).namespace());
+        var enabled = new LlmRegistry.ChatPolicy(5, null, 60, null, null, new Settings("embed", 0.95, true));
+        var disabled = new LlmRegistry.ChatPolicy(5, null, 60, null, null, new Settings("embed", 0.95));
+        assertThat(LlmSemanticChatCache.eligibleText(first, enabled.semanticCache()))
+                .isEqualTo(LlmSemanticChatCache.eligibleText(first, true));
+        assertThat(LlmSemanticChatCache.eligibleText(first, disabled.semanticCache()))
+                .isNull();
+        assertThat(LlmSemanticChatCache.query(first, "caller", List.of(CHAT), enabled, EMBED)
+                        .namespace())
+                .isEqualTo(queryHistory(first).namespace());
+        assertThat(LlmSemanticChatCache.query(first, "caller", List.of(CHAT), disabled, EMBED))
+                .isNull();
+        assertThat(first).isEqualTo(original);
+        var otherRole = second.deepCopy();
+        ((ObjectNode) otherRole.path("messages").get(1)).put("role", "system");
+        assertThat(queryHistory(otherRole).namespace())
+                .isNotEqualTo(queryHistory(second).namespace());
+        assertThat(query(request("single")).namespace())
+                .isNotEqualTo(queryHistory(second).namespace());
+        var empty = JSON.createObjectNode();
+        empty.putArray("messages");
+        assertThat(eligibleText(empty)).isNull();
+        assertThat(LlmSemanticChatCache.eligibleText(empty, true)).isNull();
+        var blank = request(" ");
+        blank.withArray("messages").addObject().put("role", "assistant").put("content", "\t");
+        assertThat(LlmSemanticChatCache.eligibleText(blank, true)).isNull();
+        assertThat(LlmSemanticChatCache.eligibleText(request("x".repeat(1025)), true))
+                .isNull();
+        assertThat(LlmSemanticChatCache.eligibleText(request("\ud800"), true)).isNull();
+        var oversizedMessage = request("x".repeat(1025));
+        oversizedMessage
+                .withArray("messages")
+                .addObject()
+                .put("role", "assistant")
+                .put("content", "reply");
+        assertThat(LlmSemanticChatCache.eligibleText(oversizedMessage, true)).isNull();
+        var oversizedTranscript = request("x".repeat(1000));
+        oversizedTranscript
+                .withArray("messages")
+                .addObject()
+                .put("role", "assistant")
+                .put("content", "y".repeat(30));
+        assertThat(LlmSemanticChatCache.eligibleText(oversizedTranscript, true)).isNull();
+        var invalidUnicode = request("\ud800");
+        invalidUnicode
+                .withArray("messages")
+                .addObject()
+                .put("role", "assistant")
+                .put("content", "reply");
+        assertThat(LlmSemanticChatCache.eligibleText(invalidUnicode, true)).isNull();
     }
 
     @Test
@@ -149,6 +266,21 @@ class LlmSemanticChatCacheTest {
     }
 
     @Test
+    void sevenDaySemanticEntriesExpireWithoutRenewal() {
+        var ticker = new AtomicLong(0);
+        var semantic = new LlmSemanticChatCache(ticker::get);
+        var query = query(request("a prompt"));
+        var key = new Key("seven-day entry");
+        semantic.put(query, vector(1, 0), key, 604800);
+        ticker.addAndGet(TimeUnit.SECONDS.toNanos(604799));
+        assertThat(semantic.find(query, vector(1, 0), 1)).isEqualTo(key);
+        ticker.addAndGet(TimeUnit.SECONDS.toNanos(1));
+        assertThat(semantic.find(query, vector(1, 0), 1)).isNull();
+        semantic.put(query, vector(1, 0), key, 604801);
+        assertThat(semantic.find(query, vector(1, 0), 1)).isNull();
+    }
+
+    @Test
     void rejectsInvalidAndStaleVectorsAndDoesNotRenewTtlOnHit() {
         var ticker = new AtomicLong(Long.MAX_VALUE - TimeUnit.SECONDS.toNanos(3));
         var semantic = new LlmSemanticChatCache(ticker::get);
@@ -226,6 +358,10 @@ class LlmSemanticChatCacheTest {
 
     private static Query query(ObjectNode request) {
         return LlmSemanticChatCache.query(request, "caller", List.of(CHAT), 5, EMBED);
+    }
+
+    private static Query queryHistory(ObjectNode request) {
+        return LlmSemanticChatCache.query(request, "caller", List.of(CHAT), 5, EMBED, true);
     }
 
     private static Route route(

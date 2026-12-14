@@ -11,7 +11,7 @@ import type { LlmApi, Model, Provider } from '../llm-data';
 
 const MAX_RULES = 32;
 const MAX_LITERAL_LENGTH = 256;
-const MAX_TTL_SECONDS = 3600;
+const MAX_TTL_SECONDS = 604800;
 const modes = { monitor: 'llmGuardrailMonitor', enforce: 'llmGuardrailEnforce' } as const;
 const directions = { input: 'llmGuardrailInput', output: 'llmGuardrailOutput', both: 'llmGuardrailBoth' } as const;
 const actions = { block: 'llmGuardrailBlock', redact: 'llmGuardrailRedact' } as const;
@@ -34,7 +34,7 @@ const routingFailures = { default: 'llmChatRoutingUseDefault', error: 'llmChatRo
 const validId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,36}$/.test(value);
 
 type Headroom = { api_base: string; timeout_ms: number; fail_open: boolean; ccr_retrieval?: boolean };
-type Semantic = { embedding_model_id: string; threshold: number };
+type Semantic = { embedding_model_id: string; threshold: number; include_history?: boolean };
 type SemanticRouting = {
   default_provider_id: string;
   failure_mode: keyof typeof routingFailures;
@@ -134,6 +134,7 @@ function policyView(raw: unknown, invalid: string): Policy {
   const semantic = value.semantic_cache;
   if (semantic != null && (typeof semantic.embedding_model_id !== 'string' || !semantic.embedding_model_id
     || !Number.isFinite(semantic.threshold) || semantic.threshold < minThreshold || semantic.threshold > 1
+    || (semantic.include_history !== undefined && typeof semantic.include_history !== 'boolean')
     || value.cache_ttl_seconds === 0)) throw new Error(invalid);
   const routing = value.semantic_routing;
   const ensemble = value.ensemble;
@@ -565,6 +566,10 @@ export function LlmChatPolicy({
         <Form.Item name={['semantic', 'threshold']} label={t('llmSemanticCacheThreshold')}
           rules={[{ required: true, type: 'number', min: minThreshold, max: 1 }]}>
           <InputNumber min={minThreshold} max={1} step={0.005} precision={3} />
+        </Form.Item>
+        <Form.Item name={['semantic', 'include_history']} label={t('llmSemanticCacheHistory')}
+          extra={t('llmSemanticCacheHistoryHelp')} valuePropName="checked">
+          <Switch />
         </Form.Item>
       </>}
       <Form.Item name="routingMode" hidden={headroomOnly} label={t('llmChatRoutingMode')}

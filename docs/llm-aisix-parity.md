@@ -4,6 +4,16 @@ This audit compares Clever main [2c4d64b](https://github.com/funky-eyes/clever/c
 
 The [follow-up issues](https://github.com/funky-eyes/clever/issues/354) compare [Clever 2b6a758](https://github.com/funky-eyes/clever/tree/2b6a75800306bdbb1317025bcce0aed317504568) with [AISIX OSS 3061a56](https://github.com/api7/aisix/tree/3061a56f4bd1bdd81d026d8065b777a2e18deec3) for [streaming transcription](llm-audio-upload.md), [routing and conditional quotas](llm-replica-contract.md) and [object storage](llm-registry.md#object-storage-usage-export). Local fixtures exercise simulated providers. Live cloud permissions and provider behavior still need separate verification.
 
+The [custom guardrail extension inventory](llm-aisix-custom-guardrail.md) compares the pinned OSS script capability with Clever's existing HTTP plugin and inspection interfaces. It is a bounded part of the ongoing [full OSS inventory](https://github.com/funky-eyes/clever/issues/443), not evidence of complete parity.
+
+The [Chat cache source matrix](llm-aisix-cache-matrix.md) records separately the baseline differences, open fixes, and unverified runtime behavior.
+
+At the pinned AISIX baseline, its [legacy Chat function-call fixture](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/tests/e2e/src/cases/param-handling-by-target-contract-e2e.test.ts) expects legacy request fields and both buffered and interleaved SSE `function_call` output. Clever's [request allowlists and buffered response parser](../core/src/main/java/icu/funkye/clever/llm/OpenAiChatJson.java) and [stream parser](../core/src/main/java/icu/funkye/clever/llm/OpenAiStreamChunks.java) reject these shapes. This is a **confirmed source-level difference**, tracked by [#455](https://github.com/funky-eyes/clever/issues/455); translated-provider coverage and live interoperability remain unverified.
+
+At Clever baseline `bcb2122`, Chat output guardrails omit `tool_calls[*].function.arguments`. Component tests reproduced an enforcing rule allowing matching arguments in both buffered JSON and fragmented SSE. This **confirmed behavioral gap** is tracked by [#456](https://github.com/funky-eyes/clever/issues/456); input-history arguments are tracked separately below; live provider behavior remains unverified. AISIX's pinned [held-content scanner](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/held_content.rs) includes tool argument paths.
+
+For input history, the AISIX [text collector](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-guardrails/src/lib.rs#L123-L195) includes serialized tool calls, while Clever's [input inspection](https://github.com/funky-eyes/clever/blob/bcb21223252bb61894829b50373e66f6c217c8e1/core/src/main/java/icu/funkye/clever/llm/LlmChatGuardrails.java#L370-L445) selects content and reasoning. A real Netty gateway with a synthetic provider returned 200 and dispatched where an enforcing rule was expected to block; this **confirmed behavioral difference** is tracked by [#458](https://github.com/funky-eyes/clever/issues/458). The AISIX test was inspected, not run.
+
 ## API families and provider behavior
 
 | AISIX family | Clever contract | Remaining compatibility work |

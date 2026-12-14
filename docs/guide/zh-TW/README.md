@@ -422,7 +422,7 @@ Anthropic SDK 可將 Clever 呼叫權杖用作 API Key，使用已授權的 Chat
 
 在**支出與預算**中為團隊、呼叫端或供應商選擇 UTC 日預算，或依 IANA 時區計算的曆季預算。呼叫端與供應商預算支援警告或封鎖，臨界值通知可在主控台查看，也可傳送到維運設定的 webhook。 [按範圍設定支出預算](../../llm-registry.md#caller-and-provider-spend-budgets)
 
-在**模型別名 → 聊天策略**中設定本機 Chat 護欄，也可為符合條件的文字請求啟用精確回應快取。 [聊天策略](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
+在**模型別名 → 聊天策略**中設定本機 Chat 護欄，也可為符合條件的文字請求啟用精確回應快取。快取 TTL 可設定為 1–604,800 秒；設定超過 3,600 秒前須升級所有副本。回退舊版本前，須將相關 TTL 降至 3,600 秒或以下，並確認所有副本已觀察到更新。 [聊天策略](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
 Chat 輸出護欄會分別檢查每個回傳工具呼叫的參數，包括跨串流片段的參數。執行模式下，結構化參數符合遮罩規則時會阻止回應，而非修改參數。此輸出檢查不涵蓋輸入歷史中的工具參數。 設定外部或語義輸出檢查時，工具參數可能傳送至選定的檢查或向量服務。
 
@@ -432,7 +432,7 @@ Chat 輸出護欄會分別檢查每個回傳工具呼叫的參數，包括跨串
 
 規則支援忽略大小寫的關鍵詞及有界正規表示式。維運可按部署、模型、團隊及呼叫端重複使用策略，並為 Chat Completions 設定以語意範例判斷的允許與拒絕檢查。 [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)
 
-同一編輯器也可連接 Presidio Analyzer，並透過獲授權的向量嵌入別名啟用語意快取。 [外部檢查](../../llm-registry.md#external-content-safety-with-presidio) · [語意快取](../../llm-registry.md#semantic-chat-response-caching)
+同一編輯器也可連接 Presidio Analyzer，並透過獲授權的向量嵌入別名啟用語意快取。包含對話歷史預設關閉；啟用後，符合條件的歷史文字（包括 system 和 developer 指令）會傳送給向量供應商。啟用前須升級所有副本，回退舊版本前須關閉此選項。 [外部檢查](../../llm-registry.md#external-content-safety-with-presidio) · [語意快取](../../llm-registry.md#semantic-chat-response-caching)
 
 升級所有服務副本後，啟用**外部護欄**並選擇 **OpenAI Moderation**。輸入獨立的 OpenAI 金鑰，將逾時設為 50–2,000 毫秒。切換檢查服務不會沿用金鑰。儲存前請確認 `external_guardrails.input_messages`。此選項會將所選範圍內的輸入文字傳送到 `https://api.openai.com/v1/moderations`，使用 `omni-moderation-latest` 審核，監測模式也會傳送。預設檢查全部訊息（`all`），選擇 `latest_turn` 可略過已回答的歷史訊息和 system/developer 指令。
 

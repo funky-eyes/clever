@@ -422,7 +422,7 @@ For Chat audio output, select the audio-output capability and request `modalitie
 
 Under **Spend & budgets**, set warning or blocking budgets for a team caller or provider. Choose a UTC day or a calendar week, month or quarter in an IANA timezone. Optional thresholds are visible in the Console and can be delivered to an operator webhook. [Scoped spend budgets](../../llm-registry.md#caller-and-provider-spend-budgets)
 
-Open **Model aliases → Chat policy** to configure local Chat guardrails and opt into exact response caching for supported text requests. [Chat policy](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
+Open **Model aliases → Chat policy** to configure local Chat guardrails and opt into exact response caching for supported text requests. The cache TTL can be 1–604,800 seconds; upgrade every replica before setting more than 3,600 seconds. Before rolling back, lower affected TTLs to 3,600 or less and confirm every replica has observed the update. [Chat policy](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
 Chat output guardrails inspect each returned tool call’s arguments separately, including across streaming fragments. An enforcing redaction match blocks structured arguments instead of rewriting them. Input-history tool arguments are not covered by this output check. Configured external or semantic output inspection may send those arguments to the selected inspection or embedding service.
 
@@ -432,7 +432,7 @@ Local input rules can inspect all messages (default) or only the latest turn. Ea
 
 Rules support case-insensitive keywords and bounded regular expressions. Operators can reuse policies across deployment, model, team and caller scopes and configure semantic allow/deny screening for Chat Completions. [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)
 
-The same editor can connect a Presidio Analyzer and enable semantic reuse through an authorized Embeddings alias. [External inspection](../../llm-registry.md#external-content-safety-with-presidio) · [Semantic caching](../../llm-registry.md#semantic-chat-response-caching)
+The same editor can connect a Presidio Analyzer and enable semantic reuse through an authorized Embeddings alias. Including conversation history is off by default; enabling it sends eligible history, including system and developer instructions, to the embedding provider. Upgrade all replicas before enabling it and disable it before rolling back. [External inspection](../../llm-registry.md#external-content-safety-with-presidio) · [Semantic caching](../../llm-registry.md#semantic-chat-response-caching)
 
 After upgrading every serving replica, enable **External guardrails** and select **OpenAI Moderation**. Enter a separate OpenAI key and set a timeout of 50–2,000 ms. Switching services never carries over a key. Review `external_guardrails.input_messages` before saving. This option sends the selected input text to `https://api.openai.com/v1/moderations` using `omni-moderation-latest`, even in monitor mode. The default `all` covers every message. Select `latest_turn` to omit answered history and system/developer instructions.
 

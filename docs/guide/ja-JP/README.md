@@ -422,7 +422,7 @@ Chat で音声を出力するには、音声出力用の機能を選択して `m
 
 **Spend & budgets** では、チーム、呼び出し元、プロバイダーごとに UTC 日次予算、または IANA タイムゾーンに基づく暦週、暦月、暦四半期の予算を設定できます。呼び出し元とプロバイダーの予算は警告またはブロックを選択でき、しきい値の通知をコンソールと運用用 webhook で受け取れます。 [スコープ別予算](../../llm-registry.md#caller-and-provider-spend-budgets)
 
-**モデルエイリアス → Chat policy** でローカルの Chat ガードレールを設定し、対象となるテキストリクエストの完全一致レスポンスキャッシュを有効にできます。 [Chat ポリシー](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
+**モデルエイリアス → Chat policy** でローカルの Chat ガードレールを設定し、対象となるテキストリクエストの完全一致レスポンスキャッシュを有効にできます。キャッシュ TTL は 1～604,800 秒です。3,600 秒を超える値を設定する前に全レプリカを更新してください。旧バージョンに戻す前に、対象 TTL を 3,600 秒以下に下げ、全レプリカが更新を確認したことを確認してください。 [Chat ポリシー](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
 Chat の出力ガードレールは、ストリームの断片を含め、返された各ツール呼び出しの引数を個別に検査します。強制モードで構造化引数がマスク規則に一致した場合、引数を書き換えず応答をブロックします。この出力検査は入力履歴のツール引数には適用されません。 外部またはセマンティック出力検査を設定すると、引数が選択した検査サービスまたは埋め込みサービスに送信される場合があります。
 
@@ -432,7 +432,7 @@ Chat の出力ガードレールは、ストリームの断片を含め、返さ
 
 ルールには大文字・小文字を区別しないキーワードと実行量に上限のある正規表現を設定できます。運用者はデプロイ、モデル、チーム、呼び出し元の各スコープでポリシーを再利用し、Chat Completions に意味ベースの許可・拒否検査を設定できます。 [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)
 
-同じ画面で Presidio Analyzer を接続し、認可された Embeddings エイリアスでセマンティックキャッシュを有効にできます。 [外部検査](../../llm-registry.md#external-content-safety-with-presidio) · [セマンティックキャッシュ](../../llm-registry.md#semantic-chat-response-caching)
+同じ画面で Presidio Analyzer を接続し、認可された Embeddings エイリアスでセマンティックキャッシュを有効にできます。会話履歴の対象化は既定で無効です。有効にすると、system と developer の指示を含む対象履歴が Embeddings プロバイダーに送信されます。有効化前に全レプリカを更新し、旧バージョンへのロールバック前に無効化してください。 [外部検査](../../llm-registry.md#external-content-safety-with-presidio) · [セマンティックキャッシュ](../../llm-registry.md#semantic-chat-response-caching)
 
 すべてのレプリカを更新してから **External guardrails** を有効にし、**OpenAI Moderation** を選択します。専用の OpenAI キーを入力し、タイムアウトを 50～2,000 ミリ秒に設定します。サービスを切り替えるとキーは引き継がれません。保存前に `external_guardrails.input_messages` を確認してください。監視モードでも、選択範囲の入力テキストが `https://api.openai.com/v1/moderations` に送信され、`omni-moderation-latest` で検査されます。既定の `all` は全メッセージを対象とし、`latest_turn` は回答済みの履歴と system/developer 指示を除外します。
 
