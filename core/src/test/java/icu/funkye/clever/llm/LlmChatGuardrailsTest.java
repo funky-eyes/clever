@@ -28,6 +28,130 @@ class LlmChatGuardrailsTest {
     private final LlmChatGuardrails guardrails = new LlmChatGuardrails(events::add);
 
     @Test
+    void blocksSensitiveToolArgumentsInInputHistory() {
+        var body = OpenAiChatJson.request(
+                """
+                {"model":"chat","messages":[{"role":"user","content":"hello"},
+                 {"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function",
+                   "function":{"name":"lookup","arguments":"{\\\"q\\\":\\\"secret\\\"}"}}]},
+                 {"role":"tool","tool_call_id":"call_1","content":"done"}]}
+                """
+                        .getBytes(StandardCharsets.UTF_8));
+        assertThatThrownBy(() -> guardrails.inspectInput(policy(ENFORCE, INPUT, BLOCK, "secret"), body))
+                .isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> assertThat(failure.code)
+                        .isEqualTo("guardrail_blocked"));
+    }
+
+    @Test
+    void inputWindowsPreserveToolIdentityAndBlockStructuredRedaction() {
+        var body = toolHistory("lookup", "{\"q\":\"secret\"}");
+        var original = body.deepCopy();
+        assertThatThrownBy(() -> guardrails.inspectInput(policy(ENFORCE, INPUT, REDACT, "secret"), body))
+                .isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> assertThat(failure.code)
+                        .isEqualTo("guardrail_blocked"));
+        assertThat(body).isEqualTo(original);
+        assertThat(guardrails.inspectInput(policy(MONITOR, INPUT, REDACT, "secret"), body))
+                .isTrue();
+        assertThat(body).isEqualTo(original);
+
+        var latest = LlmChatGuardrails.Policy.parse(
+                OpenAiChatJson.JSON.readTree(
+                        """
+                {"mode":"enforce","input_messages":"latest_turn","rules":[
+                 {"direction":"input","action":"block","literal":"secret"}]}
+                """));
+        assertThat(guardrails.inspectInput(latest, body)).isFalse();
+        body.withArray("messages").remove(2);
+        assertThatThrownBy(() -> guardrails.inspectInput(latest, body))
+                .isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> assertThat(failure.code)
+                        .isEqualTo("guardrail_blocked"));
+
+        var name = toolHistory("secret", "{}");
+        assertThatThrownBy(() -> guardrails.inspectInput(policy(ENFORCE, INPUT, BLOCK, "secret"), name))
+                .isInstanceOf(OpenAiApi.Failure.class);
+        var multilingual = toolHistory("lookup", "{\"q\":\"私密\"}");
+        assertThatThrownBy(() -> guardrails.inspectInput(policy(ENFORCE, INPUT, BLOCK, "私密"), multilingual))
+                .isInstanceOf(OpenAiApi.Failure.class);
+        var identifiers = toolHistory("lookup", "{}");
+        ((tools.jackson.databind.node.ObjectNode) identifiers.at("/messages/1/tool_calls/0")).put("id", "secret");
+        ((tools.jackson.databind.node.ObjectNode) identifiers.at("/messages/2")).put("tool_call_id", "secret");
+        assertThat(guardrails.inspectInput(policy(ENFORCE, INPUT, BLOCK, "secret"), identifiers))
+                .isFalse();
+    }
+
+    @Test
+    void joinedInputRedactionCannotRewriteStructuredToolFields() {
+        var body = toolHistory("lookup", "{}");
+        var original = body.deepCopy();
+        var policy = LlmChatGuardrails.Policy.parse(
+                OpenAiChatJson.JSON.readTree(
+                        """
+                {"mode":"enforce","rules":[{"direction":"input","action":"redact",
+                  "literal":"hello\\nlookup","join_messages":true}]}
+                """));
+        assertThatThrownBy(() -> guardrails.inspectInput(policy, body))
+                .isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> assertThat(failure.code)
+                        .isEqualTo("guardrail_blocked"));
+        assertThat(body).isEqualTo(original);
+    }
+
+    @Test
+    void semanticInputTextsRespectHistoryWindowAndSeparateToolFields() {
+        var body = toolHistory("lookup", "{\"q\":\"secret\"}");
+        assertThat(LlmChatGuardrails.inputTexts(body, LlmChatGuardrails.InputMessages.ALL))
+                .containsExactly("hello", "lookup", "{\"q\":\"secret\"}", "done");
+        assertThat(LlmChatGuardrails.inputTexts(body, LlmChatGuardrails.InputMessages.LATEST_TURN))
+                .containsExactly("done");
+        var assistant = (tools.jackson.databind.node.ObjectNode) body.at("/messages/1");
+        var calls = assistant.withArray("tool_calls");
+        for (int index = 1; index < LlmSemanticGuardrail.MAX_TEXTS; index++)
+            calls.addObject().putObject("function").put("name", "lookup").put("arguments", "{}");
+        assertThatThrownBy(() -> LlmChatGuardrails.inputTexts(body, LlmChatGuardrails.InputMessages.ALL))
+                .isInstanceOf(RuntimeException.class);
+    }
+
+    @Test
+    void joinedLatestTurnDoesNotInspectEarlierToolCalls() {
+        var body = toolHistory("lookup", "{\"q\":\"secret\"}");
+        var policy = LlmChatGuardrails.Policy.parse(
+                OpenAiChatJson.JSON.readTree(
+                        """
+                {"mode":"enforce","input_messages":"latest_turn","rules":[
+                  {"direction":"input","action":"block","literal":"secret","join_messages":true}]}
+                """));
+        assertThat(guardrails.inspectInput(policy, body)).isFalse();
+        body.withArray("messages").remove(2);
+        assertThatThrownBy(() -> guardrails.inspectInput(policy, body)).isInstanceOf(OpenAiApi.Failure.class);
+    }
+
+    @Test
+    void joinedAllChecksLastAssistantAndStillRedactsOrdinaryContent() {
+        var body = toolHistory("lookup", "{}");
+        body.withArray("messages").remove(2);
+        var policy = LlmChatGuardrails.Policy.parse(
+                OpenAiChatJson.JSON.readTree(
+                        """
+                {"mode":"enforce","rules":[
+                  {"direction":"input","action":"redact","literal":"hello","join_messages":true}]}
+                """));
+        assertThat(guardrails.inspectInput(policy, body)).isTrue();
+        assertThat(body.at("/messages/0/content").asText()).isEqualTo("[REDACTED]");
+        assertThat(body.at("/messages/1/tool_calls/0/function/name").asText()).isEqualTo("lookup");
+        assertThat(body.at("/messages/1/tool_calls/0/function/arguments").asText())
+                .isEqualTo("{}");
+
+        var blocked = toolHistory("secret", "{}");
+        blocked.withArray("messages").remove(2);
+        var blockPolicy = LlmChatGuardrails.Policy.parse(
+                OpenAiChatJson.JSON.readTree(
+                        """
+                {"mode":"enforce","rules":[
+                  {"direction":"input","action":"block","literal":"secret","join_messages":true}]}
+                """));
+        assertThatThrownBy(() -> guardrails.inspectInput(blockPolicy, blocked)).isInstanceOf(OpenAiApi.Failure.class);
+    }
+
+    @Test
     void blocksToolCallArgumentsInBufferedOutput() {
         var provider = GatewayResponse.json(
                 200,
@@ -586,6 +710,24 @@ class LlmChatGuardrailsTest {
         var body = OpenAiChatJson.JSON.createObjectNode().put("model", "chat");
         body.putArray("messages").addObject().put("role", "user").put("content", text);
         return body;
+    }
+
+    private static tools.jackson.databind.node.ObjectNode toolHistory(String name, String arguments) {
+        var body = OpenAiChatJson.JSON.createObjectNode().put("model", "chat");
+        var messages = body.putArray("messages");
+        messages.addObject().put("role", "user").put("content", "hello");
+        messages.addObject()
+                .put("role", "assistant")
+                .putNull("content")
+                .putArray("tool_calls")
+                .addObject()
+                .put("id", "call_1")
+                .put("type", "function")
+                .putObject("function")
+                .put("name", name)
+                .put("arguments", arguments);
+        messages.addObject().put("role", "tool").put("tool_call_id", "call_1").put("content", "done");
+        return OpenAiChatJson.request(OpenAiChatJson.JSON.writeValueAsBytes(body));
     }
 
     private static GatewayResponse stream(GatewayBodyStream producer) {

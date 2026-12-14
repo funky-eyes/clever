@@ -464,6 +464,20 @@ class LlmChatPolicyHttpTest {
                     assertThat(chatHits).hasValue(2);
                     deny.set("deny example");
 
+                    var blockedToolHistory = gateway.post(
+                            CHAT,
+                            bearer,
+                            """
+                            {"model":"chat","messages":[{"role":"user","content":"clean"},
+                             {"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function",
+                              "function":{"name":"lookup","arguments":"deny example"}}]},
+                             {"role":"tool","tool_call_id":"call_1","content":"done"}]}
+                            """);
+                    assertThat(json(blockedToolHistory, 422).at("/error/code").asText())
+                            .isEqualTo("guardrail_blocked");
+                    assertThat(embeddingText.get().toString()).contains("deny example");
+                    assertThat(chatHits).hasValue(2);
+
                     assertThat(json(gateway.post(CHAT, bearer, prompt("ambiguous example")), 422)
                                     .at("/error/code")
                                     .asText())

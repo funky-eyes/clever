@@ -404,6 +404,7 @@ public final class LlmChatGuardrails {
                 if (selected.rules.isEmpty()) continue;
                 selected.inspect(messageContent(message), false);
                 selected.inspect(Fragments.single(message, "reasoning_content"), false);
+                inputToolFields(message, field -> selected.inspect(field, true));
                 if (selected.blocked) return verdict(Direction.INPUT, mode, selected);
             }
         } catch (InspectionException e) {
@@ -440,6 +441,13 @@ public final class LlmChatGuardrails {
             fields.add(reasoning);
             if (!joinedAll.isEmpty()) wholeText.add(content);
             if (inTurn && !joinedLatest.isEmpty()) turnText.add(content);
+            inputToolFields(message, fragments -> {
+                var field = new PendingMask(fragments, evaluation, true);
+                fields.add(field);
+                if (!joinedAll.isEmpty()) wholeText.add(field);
+                if (inTurn && !joinedLatest.isEmpty()) turnText.add(field);
+            });
+            if (evaluation.blocked) return verdict(Direction.INPUT, mode, evaluation);
         }
         wholeText.inspect(whole);
         if (whole.blocked) return verdict(Direction.INPUT, mode, whole);
@@ -453,12 +461,18 @@ public final class LlmChatGuardrails {
     private static final class PendingMask {
         private final Fragments fragments;
         private final String original;
+        private final boolean structured;
         private final BitSet mask = new BitSet();
 
         private PendingMask(Fragments fragments, Evaluation evaluation) {
+            this(fragments, evaluation, false);
+        }
+
+        private PendingMask(Fragments fragments, Evaluation evaluation, boolean structured) {
             this.fragments = fragments;
+            this.structured = structured;
             original = fragments.text.toString();
-            var matches = evaluation.inspect(original, false);
+            var matches = evaluation.inspect(original, structured);
             if (matches != null) mask.or(matches);
         }
 
@@ -487,6 +501,11 @@ public final class LlmChatGuardrails {
             if (matches == null || matches.isEmpty()) return;
             for (var message : messages) {
                 var field = message.field();
+                int first = matches.nextSetBit(message.start());
+                if (field.structured && first >= 0 && first < message.start() + field.original.length()) {
+                    evaluation.blocked = true;
+                    return;
+                }
                 field.mask.or(matches.get(message.start(), message.start() + field.original.length()));
             }
         }
@@ -561,6 +580,7 @@ public final class LlmChatGuardrails {
                 if (latest && instruction(message)) continue;
                 addField(fields, messageContent(message), false);
                 addField(fields, Fragments.single(message, "reasoning_content"), false);
+                inputToolFields(message, field -> addField(fields, field, true));
             }
             var match = inspectExternal(Direction.INPUT, external, fields);
             return localMatch || match != Match.NONE;
@@ -569,7 +589,7 @@ public final class LlmChatGuardrails {
         }
     }
 
-    private static List<String> inputTexts(ObjectNode body, InputMessages window) {
+    static List<String> inputTexts(ObjectNode body, InputMessages window) {
         var messages = messages(body);
         boolean latest = window == InputMessages.LATEST_TURN;
         int first = latest ? latestTurn(messages) : 0;
@@ -578,7 +598,11 @@ public final class LlmChatGuardrails {
         for (int i = first; i < messages.size(); i++) {
             if (!(messages.get(i) instanceof ObjectNode message)) throw new InspectionException();
             if (latest && instruction(message)) continue;
-            for (var field : List.of(messageContent(message), Fragments.single(message, "reasoning_content"))) {
+            var fields = new ArrayList<Fragments>();
+            fields.add(messageContent(message));
+            fields.add(Fragments.single(message, "reasoning_content"));
+            inputToolFields(message, fields::add);
+            for (var field : fields) {
                 if (field.text.isEmpty()) continue;
                 if (field.text.length() > remaining || texts.size() == LlmSemanticGuardrail.MAX_TEXTS)
                     throw new InspectionException();
@@ -593,6 +617,14 @@ public final class LlmChatGuardrails {
     private static boolean instruction(ObjectNode message) {
         return OpenAiChatJson.textEquals(message.path("role"), "system")
                 || OpenAiChatJson.textEquals(message.path("role"), "developer");
+    }
+
+    /** Tool IDs are correlation tokens, not user text, and must remain unchanged. */
+    private static void inputToolFields(ObjectNode message, Consumer<Fragments> consumer) {
+        toolArguments(message, false, (key, function) -> {
+            consumer.accept(Fragments.single(function, "name"));
+            consumer.accept(Fragments.single(function, "arguments"));
+        });
     }
 
     private static Fragments messageContent(ObjectNode message) {
