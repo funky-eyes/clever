@@ -274,7 +274,7 @@ public class LlmRegistryContractTest {
                         providerId,
                         modelId,
                         m.path("name").asText());
-                exerciseChatPolicy(router, writer, replica, team, other, token, viewerToken, modelId);
+                exerciseChatPolicy(router, netty, writer, replica, team, other, token, viewerToken, modelId);
                 call(router, "POST", models, token, modelBody, 409);
                 // A store client also cannot bind a model to a different team's credential.
                 assertThatThrownBy(() -> writer.createModel(new LlmRegistry.Model(
@@ -801,6 +801,7 @@ public class LlmRegistryContractTest {
 
     private static void exerciseChatPolicy(
             Router router,
+            NettyHttp1TestServer netty,
             LlmRegistry writer,
             LlmRegistry reader,
             String team,
@@ -840,7 +841,7 @@ public class LlmRegistryContractTest {
         assertThat(call(router, "PUT", item, session, change.replace("ref-[0-9]{2}", "(?=private-pattern)"), 400)
                         .toString())
                 .doesNotContain("private-pattern");
-        call(router, "PUT", item, session, change.replace("30", "3601"), 400);
+        call(router, "PUT", item, session, change.replace("30", "604801"), 400);
         call(router, "PUT", item, session, change.replace("30", "0.5"), 400);
         call(
                 router,
@@ -853,9 +854,11 @@ public class LlmRegistryContractTest {
         String sharedPolicy = change.replace("\"version\":0", "\"version\":0,\"cache_backend\":\"shared\"");
         call(router, "PUT", item, session, sharedPolicy.replace("\"shared\"", "\"other\""), 400);
         call(router, "PUT", item, session, sharedPolicy.replace("\"shared\"", "null"), 400);
-        var saved = call(router, "PUT", item, policyManager, sharedPolicy, 200);
+        var response = netty.put(item, policyManager, sharedPolicy.replace("30", "604800"));
+        assertThat(response.statusCode()).isEqualTo(200);
+        var saved = JSON.readTree(response.body());
         assertThat(saved.path("version").asLong()).isEqualTo(1);
-        assertThat(saved.path("cache_ttl_seconds").asInt()).isEqualTo(30);
+        assertThat(saved.path("cache_ttl_seconds").asInt()).isEqualTo(604800);
         assertThat(saved.path("cache_backend").asText()).isEqualTo("shared");
         assertThat(saved.at("/guardrails/rules/0/literal").asText()).isEqualTo("私密内容");
         assertThat(saved.at("/guardrails/rules/0/input_messages").asText()).isEqualTo("all");
@@ -864,6 +867,7 @@ public class LlmRegistryContractTest {
         assertThat(saved.at("/guardrails/rules/1/regex").asText()).isEqualTo("ref-[0-9]{2}");
         assertThat(saved.at("/guardrails/input_messages").asText()).isEqualTo("latest_turn");
         var shared = reader.chatPolicy(team, modelId);
+        assertThat(shared.cacheTtlSeconds()).isEqualTo(604800);
         assertThat(shared.guardrails()).isEqualTo(LlmChatGuardrails.Policy.parse(saved.path("guardrails")));
         assertThat(shared.cacheBackend()).isEqualTo(LlmRegistry.CacheBackend.SHARED);
         call(router, "PUT", item, session, sharedPolicy, 409);

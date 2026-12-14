@@ -40,9 +40,12 @@ class LlmJdbcChatCacheTest {
                     200,
                     "{\"object\":\"list\",\"data\":[{\"object\":\"embedding\",\"index\":0,\"embedding\":[1,0]}]}"));
             var semantic = new LlmSemanticProbe.Result(query, vector);
-            assertThat(left.put(FIRST, "reply".getBytes(), 60, semantic)).isTrue();
+            long beforeWrite = System.currentTimeMillis();
+            assertThat(left.put(FIRST, "reply".getBytes(), 604800, semantic)).isTrue();
             var exact = right.read(FIRST, 256);
             assertThat(exact.value()).isEqualTo("reply".getBytes());
+            assertThat(exact.expiresAt())
+                    .isBetween(beforeWrite + 604800000L - 1000, System.currentTimeMillis() + 604800000L + 1000);
             assertThat(right.read(FIRST, 2)).isNull();
             var match = right.find(query, vector, 0.99);
             assertThat(match.key()).isEqualTo(FIRST);
