@@ -430,7 +430,7 @@ Local input rules can inspect all messages (default) or only the latest turn. Ea
 
 Rules support case-insensitive keywords and bounded regular expressions. Operators can reuse policies across deployment, model, team and caller scopes and configure semantic allow/deny screening for Chat Completions. [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)
 
-The same editor can connect a Presidio Analyzer and enable semantic reuse through an authorized Embeddings alias. [External inspection](../../llm-registry.md#external-content-safety-with-presidio) · [Semantic caching](../../llm-registry.md#semantic-chat-response-caching)
+The same editor can connect a Presidio Analyzer and enable semantic reuse through an authorized Embeddings alias. Including conversation history is off by default; enabling it sends eligible history, including system and developer instructions, to the embedding provider. Upgrade all replicas before enabling it and disable it before rolling back. [External inspection](../../llm-registry.md#external-content-safety-with-presidio) · [Semantic caching](../../llm-registry.md#semantic-chat-response-caching)
 
 After upgrading every serving replica, enable **External guardrails** and select **OpenAI Moderation**. Enter a separate OpenAI key and set a timeout of 50–2,000 ms. Switching services never carries over a key. Review `external_guardrails.input_messages` before saving. This option sends the selected input text to `https://api.openai.com/v1/moderations` using `omni-moderation-latest`, even in monitor mode. The default `all` covers every message. Select `latest_turn` to omit answered history and system/developer instructions.
 
