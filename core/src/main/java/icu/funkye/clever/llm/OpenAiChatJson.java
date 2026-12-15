@@ -94,6 +94,8 @@ final class OpenAiChatJson {
     static ObjectNode request(byte[] bytes) {
         ObjectNode body = requestObject(bytes);
         if (body == null) throw Failure.invalid(null, "Expected a single UTF-8 JSON object.");
+        if (body.path("functions").isNull()) body.remove("functions");
+        if (body.path("function_call").isNull()) body.remove("function_call");
         if (!FIELDS.containsAll(body.propertyNames())) throw Failure.invalid(null, "Unsupported chat request field.");
         JsonNode model = body.path("model");
         if (!model.isTextual()
@@ -103,6 +105,9 @@ final class OpenAiChatJson {
         if (!messages.isArray() || messages.isEmpty())
             throw Failure.invalid("messages", "Expected a nonempty messages array.");
         for (JsonNode message : messages) {
+            if (message instanceof ObjectNode object
+                    && textEquals(object.path("role"), "assistant")
+                    && object.path("function_call").isNull()) object.remove("function_call");
             if (!message.isObject() || !validMessage(message))
                 throw Failure.invalid("messages", "Invalid message content, assistant tool call or tool result.");
         }
