@@ -200,17 +200,17 @@ public final class LlmSemanticChatCache {
 
     static String eligibleText(ObjectNode body, boolean includeHistory) {
         var messages = body.path("messages");
-        if (!messages.isArray() || messages.isEmpty() || !LlmExactChatCache.eligible(body)) return null;
+        if (!messages.isArray() || messages.isEmpty() || !LlmExactChatCache.eligible(body, includeHistory)) return null;
         if (messages.size() == 1 && textEquals(messages.get(0).path("role"), "user")) {
-            String prompt = messages.get(0).path("content").textValue();
-            return validText(prompt) ? prompt : null;
+            String prompt = textContent(messages.get(0).path("content"));
+            return prompt != null && validText(prompt) ? prompt : null;
         }
         if (!includeHistory) return null;
         var transcript = new StringBuilder();
         boolean hasText = false;
         for (var message : messages) {
-            String content = message.path("content").textValue();
-            if (content.length() > MAX_TEXT_LENGTH) return null;
+            String content = textContent(message.path("content"));
+            if (content == null || content.length() > MAX_TEXT_LENGTH) return null;
             hasText |= !content.isBlank();
             transcript
                     .append(message.path("role").textValue())
@@ -221,6 +221,17 @@ public final class LlmSemanticChatCache {
         }
         String prompt = transcript.toString();
         return hasText && validText(prompt) ? prompt : null;
+    }
+
+    private static String textContent(JsonNode content) {
+        if (content.isTextual()) return content.textValue();
+        var text = new StringBuilder();
+        for (var part : content) {
+            String value = part.path("text").textValue();
+            if (value.length() > MAX_TEXT_LENGTH - text.length()) return null;
+            text.append(value);
+        }
+        return text.toString();
     }
 
     private static boolean validText(String prompt) {

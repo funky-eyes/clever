@@ -89,7 +89,25 @@ final class LlmExactChatCache {
     }
 
     static Key key(ObjectNode request, String credentialId, List<LlmRegistry.Route> routes, long policyRevision) {
-        if (credentialId == null || !eligible(request) || routes.isEmpty()) return null;
+        return key(request, credentialId, routes, policyRevision, false);
+    }
+
+    static Key key(
+            ObjectNode request, String credentialId, List<LlmRegistry.Route> routes, LlmRegistry.ChatPolicy policy) {
+        var semantic = policy.semanticCache();
+        boolean textBlocks = semantic != null
+                && semantic.includeHistory()
+                && LlmSemanticChatCache.eligibleText(request, true) != null;
+        return key(request, credentialId, routes, policy.version(), textBlocks);
+    }
+
+    private static Key key(
+            ObjectNode request,
+            String credentialId,
+            List<LlmRegistry.Route> routes,
+            long policyRevision,
+            boolean textBlocks) {
+        if (credentialId == null || !eligible(request, textBlocks) || routes.isEmpty()) return null;
         var first = routes.getFirst();
         var fingerprint = JSON.createArrayNode()
                 .add(first.teamId())
@@ -126,6 +144,10 @@ final class LlmExactChatCache {
     }
 
     static boolean eligible(ObjectNode request) {
+        return eligible(request, false);
+    }
+
+    static boolean eligible(ObjectNode request, boolean textBlocks) {
         if (!REQUEST_FIELDS.containsAll(request.propertyNames())
                 || request.path("stream").asBoolean(false)) return false;
         var format = request.get("response_format");
@@ -135,7 +157,8 @@ final class LlmExactChatCache {
             if (!role.isTextual()
                     || !ROLES.contains(role.textValue())
                     || !MESSAGE_FIELDS.containsAll(message.propertyNames())
-                    || !message.path("content").isTextual()) return false;
+                    || !(message.path("content").isTextual()
+                            || textBlocks && OpenAiChatContent.valid(message.path("content"), false))) return false;
         }
         return true;
     }
