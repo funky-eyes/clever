@@ -711,7 +711,7 @@ public final class OpenAiApi {
                         && (protocolGuard == null || !protocolGuard.active())
                         && request.headerValues(LlmTargetSelection.SESSION_HEADER)
                                 .isEmpty()
-                ? LlmExactChatCache.key(body, caller.cacheIdentity(), routes, chatPolicy.version())
+                ? LlmExactChatCache.key(body, caller.cacheIdentity(), routes, chatPolicy)
                 : null;
         var cacheRoutes = routes;
         routes = trace.filter(
@@ -1985,7 +1985,7 @@ public final class OpenAiApi {
         var eligible = current.stream()
                 .filter(current.getFirst().routingTags().selection(requestedTags))
                 .toList();
-        var currentKey = LlmExactChatCache.key(body, caller.cacheIdentity(), eligible, policy.version());
+        var currentKey = LlmExactChatCache.key(body, caller.cacheIdentity(), eligible, policy);
         if (!requestKey.equals(currentKey)) throw new LlmCallerAccess.Denied();
         requireCurrentChatPolicy(caller, route, policy);
         if (abort.isAborted()) throw new IOException("Request aborted");
