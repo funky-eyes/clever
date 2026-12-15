@@ -21,6 +21,62 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class LlmSemanticChatCacheTest {
+    @Test
+    void optsIntoSemanticTextBlocksWithoutAcceptingOtherContent() {
+        var body = request("original");
+        var message = (ObjectNode) body.path("messages").get(0);
+        var parts = message.putArray("content");
+        parts.addObject().put("type", "text").put("text", "hello ");
+        parts.addObject().put("type", "text").put("text", "world");
+        assertThat(eligibleText(body)).isNull();
+        assertThat(eligibleText(body, true)).isEqualTo("hello world");
+
+        var history = body.deepCopy();
+        history.withArray("messages").addObject().put("role", "assistant").put("content", "answer");
+        assertThat(eligibleText(history, true)).isEqualTo("user: hello world\nassistant: answer\n");
+        parts.addObject().put("type", "image_url").putObject("image_url").put("url", "https://example.test/a.png");
+        assertThat(eligibleText(body, true)).isNull();
+    }
+
+    @Test
+    void textBlocksRespectValidationBoundsAndPolicyScopedKeys() {
+        var body = request("original");
+        var message = (ObjectNode) body.path("messages").get(0);
+        var parts = message.putArray("content");
+        parts.addObject().put("type", "text").put("text", "a".repeat(1024));
+        var enabled = new LlmRegistry.ChatPolicy(5, null, 60, null, null, new Settings("embed", 0.95, true));
+        var disabled = new LlmRegistry.ChatPolicy(5, null, 60, null, null, new Settings("embed", 0.95));
+        assertThat(LlmExactChatCache.eligible(request("ordinary text"))).isTrue();
+        assertThat(eligibleText(body, true)).hasSize(1024);
+        assertThat(LlmExactChatCache.key(body, "caller", List.of(CHAT), disabled))
+                .isNull();
+        assertThat(LlmExactChatCache.key(body, "caller", List.of(CHAT), 5)).isNull();
+        var key = LlmExactChatCache.key(body, "caller", List.of(CHAT), enabled);
+        assertThat(key).isNotNull();
+        assertThat(LlmExactChatCache.key(body, null, List.of(CHAT), enabled)).isNull();
+        assertThat(LlmExactChatCache.key(body, "other", List.of(CHAT), enabled)).isNotEqualTo(key);
+        assertThat(LlmExactChatCache.key(body, "caller", List.of(CHAT), LlmRegistry.ChatPolicy.DISABLED))
+                .isNull();
+        parts.addObject().put("type", "text").put("text", "b");
+        assertThat(eligibleText(body, true)).isNull();
+        assertThat(LlmExactChatCache.key(body, "caller", List.of(CHAT), enabled))
+                .isNull();
+
+        parts.removeAll();
+        assertThat(eligibleText(body, true)).isNull();
+        var part = parts.addObject().put("type", "text").put("text", " ");
+        assertThat(eligibleText(body, true)).isNull();
+        part.put("text", "\ud800");
+        assertThat(eligibleText(body, true)).isNull();
+        part.put("text", "valid").put("unknown", true);
+        assertThat(eligibleText(body, true)).isNull();
+        part.remove("unknown");
+        part.putNull("text");
+        assertThat(eligibleText(body, true)).isNull();
+        parts.removeAll().add("not an object");
+        assertThat(eligibleText(body, true)).isNull();
+    }
+
     private static final Route CHAT = route("team", "chat", 1, 2, Capability.CHAT);
     private static final Route EMBED = route("team", "embed", 3, 4, Capability.EMBEDDINGS);
 
