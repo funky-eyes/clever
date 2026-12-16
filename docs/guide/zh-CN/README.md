@@ -426,6 +426,8 @@ Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat
 
 在**模型别名 → 聊天策略**中配置本地 Chat 护栏，也可以为符合条件的文本请求启用精确响应缓存。缓存 TTL 可设置为 1–604,800 秒；设置超过 3,600 秒前须升级全部副本。回退旧版本前，须将相关 TTL 降至 3,600 秒或以下，并确认所有副本已观察到更新。 [聊天策略](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
+如需向调用方展示 Chat 缓存诊断信息，在各副本启动时设置 `CLEVER_LLM_CACHE_DEBUG_HEADERS=true`，默认关闭。命中时返回 `x-clever-cache-layer`，仅语义命中返回 `x-clever-cache-similarity`。即使未写入缓存，新生成的响应也可能带有 `x-clever-cache: miss`。
+
 Chat 输出护栏会分别检查每个返回工具调用的参数，包括跨流式片段的参数。执行模式下，结构化参数命中脱敏规则时会阻止响应，而不是修改参数。输入护栏也会检查所选历史中的函数名和参数，不检查工具调用 ID。结构化字段命中执行模式的脱敏规则时会阻止请求。外部或语义输入检查可能把这些值发送到配置的服务。 配置外部或语义输出检查时，工具参数可能发送到选定的检查或向量服务。
 
 运维人员可以为 MCP 网关、虚拟服务器、透传路由和其他受支持的推理协议绑定护栏。 [协议和路由绑定](../../llm-registry.md#protocol-and-route-guardrail-bindings)

@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpServer;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.audit.AuditTrailService;
+import icu.funkye.clever.audit.SecurityAuditService;
 import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.LocalJwtService;
@@ -776,8 +777,89 @@ class LlmChatExtensionsHttpTest {
                 assertThat(answer(peerExact)).isEqualTo(answer(firstBlock));
                 assertThat(answer(peerSemantic)).isEqualTo(answer(firstBlock));
                 assertThat(provider.chatCalls).hasValue(12);
+                assertThat(peerSemantic.headers().firstValue("x-clever-cache-layer"))
+                        .isEmpty();
+                assertThat(peerSemantic.headers().firstValue("x-clever-cache-similarity"))
+                        .isEmpty();
+            }
+            var access = new LlmCallerAccess(auth, registry, targets);
+            for (var cache : new LlmJdbcChatCache[] {null, secondCache}) {
+                var freshCaller = token(registry, owner.id(), team, Set.of(chat.id(), vector.id()));
+                try (var debug = withCache(access, adapter, cache, LlmCacheHeaders.configured("true"))) {
+                    verifyCacheHeaders(debug, provider, freshCaller);
+                    if (cache != null) {
+                        secondCacheDb.unavailable = true;
+                        try {
+                            var outage = debug.post(CHAT, freshCaller, prompt("clear question"));
+                            assertThat(outage.statusCode()).isEqualTo(200);
+                            assertThat(outage.headers().allValues("x-clever-cache"))
+                                    .containsExactly("miss");
+                            assertThat(outage.headers().allValues("x-clever-cache-layer"))
+                                    .isEmpty();
+                            assertThat(outage.headers().allValues("x-clever-cache-similarity"))
+                                    .isEmpty();
+                        } finally {
+                            secondCacheDb.unavailable = false;
+                        }
+                    }
+                }
             }
         }
+    }
+
+    private static void verifyCacheHeaders(NettyHttp1TestServer gateway, Provider provider, String caller)
+            throws Exception {
+        var cold = prompt("clear question");
+        int before = provider.chatCalls.get();
+        for (int i = 0; i < 2; i++) {
+            var readOnly = gateway.post(CHAT, caller, cold, Map.of("Cache-Control", List.of("no-store")));
+            assertThat(readOnly.statusCode()).as(readOnly.body()).isEqualTo(200);
+            assertThat(readOnly.headers().allValues("x-clever-cache")).containsExactly("miss");
+            assertThat(readOnly.headers().allValues("x-clever-cache-layer")).isEmpty();
+            assertThat(readOnly.headers().allValues("x-clever-cache-similarity"))
+                    .isEmpty();
+        }
+        var initial = gateway.post(CHAT, caller, cold);
+        assertThat(initial.headers().allValues("x-clever-cache")).containsExactly("miss");
+        var exact = gateway.post(CHAT, caller, cold);
+        assertThat(answer(exact)).isEqualTo(answer(initial));
+        assertThat(exact.headers().allValues("x-clever-cache")).containsExactly("hit");
+        assertThat(exact.headers().allValues("x-clever-cache-layer")).containsExactly("exact");
+        assertThat(exact.headers().allValues("x-clever-cache-similarity")).isEmpty();
+
+        var other = prompt("similar question");
+        var similar = gateway.post(CHAT, caller, other, Map.of("Cache-Control", List.of("no-store")));
+        assertThat(answer(similar)).isEqualTo(answer(initial));
+        assertThat(similar.headers().allValues("x-clever-cache")).containsExactly("semantic-hit");
+        assertThat(similar.headers().allValues("x-clever-cache-layer")).containsExactly("semantic");
+        assertThat(similar.headers().allValues("x-clever-cache-similarity")).containsExactly("0.9988");
+        var replay = gateway.post(CHAT, caller, cold);
+        assertThat(replay.headers().allValues("x-clever-cache-layer")).containsExactly("exact");
+        assertThat(replay.headers().allValues("x-clever-cache-similarity")).isEmpty();
+        assertThat(provider.chatCalls).hasValue(before + 3);
+
+        var bypass = gateway.post(CHAT, caller, other, Map.of("Cache-Control", List.of("no-cache, no-store")));
+        assertThat(bypass.headers().allValues("x-clever-cache")).containsExactly("bypass");
+        assertThat(bypass.headers().allValues("x-clever-cache-layer")).isEmpty();
+        assertThat(bypass.headers().allValues("x-clever-cache-similarity")).isEmpty();
+        var unauthorized = gateway.post(CHAT, null, other);
+        assertThat(unauthorized.statusCode()).isEqualTo(401);
+        assertThat(unauthorized.headers().allValues("x-clever-cache")).isEmpty();
+        assertThat(unauthorized.headers().allValues("x-clever-cache-similarity"))
+                .isEmpty();
+        assertThat(provider.chatCalls).hasValue(before + 4);
+
+        var tools =
+                """
+                {"model":"chat","messages":[{"role":"user","content":"clear question"}],
+                 "tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}]}
+                """;
+        var ineligible = gateway.post(CHAT, caller, tools);
+        assertThat(ineligible.statusCode()).isEqualTo(200);
+        assertThat(ineligible.headers().allValues("x-clever-cache")).isEmpty();
+        assertThat(ineligible.headers().allValues("x-clever-cache-layer")).isEmpty();
+        assertThat(ineligible.headers().allValues("x-clever-cache-similarity")).isEmpty();
+        assertThat(provider.chatCalls).hasValue(before + 5);
     }
 
     private static void expireSharedReply(HikariDataSource db, LlmExactChatCache.Key key) throws SQLException {
@@ -810,8 +892,25 @@ class LlmChatExtensionsHttpTest {
 
     private static NettyHttp1TestServer withCache(
             LlmCallerAccess access, OpenAiChatAdapter adapter, LlmJdbcChatCache cache) throws Exception {
+        return withCache(access, adapter, cache, LlmCacheHeaders.configured(null));
+    }
+
+    private static NettyHttp1TestServer withCache(
+            LlmCallerAccess access, OpenAiChatAdapter adapter, LlmJdbcChatCache cache, LlmCacheHeaders headers)
+            throws Exception {
         var router = new Router();
-        new OpenAiApi(access, adapter, LIMIT, LIMIT, null, TelemetryTracer.disabled(), new LlmChatGuardrails(), cache)
+        new OpenAiApi(
+                        access,
+                        adapter,
+                        LIMIT,
+                        LIMIT,
+                        null,
+                        TelemetryTracer.disabled(),
+                        new LlmChatGuardrails(),
+                        cache,
+                        null,
+                        SecurityAuditService.disabled(),
+                        headers)
                 .register(router);
         return new NettyHttp1TestServer(router);
     }

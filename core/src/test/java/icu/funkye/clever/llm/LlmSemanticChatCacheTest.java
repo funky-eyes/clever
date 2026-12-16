@@ -305,9 +305,10 @@ class LlmSemanticChatCacheTest {
         semantic.put(query(primary), vector(1, 0), primaryKey, 60);
         semantic.put(query(request("another prompt")), vector(0.96, 0.28), otherKey, 60);
         var paraphrase = query(request("different wording for same prompt"));
-        var match = semantic.find(paraphrase, vector(0.99, 0.03), 0.95);
-        assertThat(match).isEqualTo(primaryKey);
-        var response = OpenAiChatJson.object(exact.get(match).body());
+        var match = semantic.find(paraphrase, vector(33, 1), 0.95);
+        assertThat(match.key()).isEqualTo(primaryKey);
+        assertThat(match.similarity()).isCloseTo(33 / Math.hypot(33, 1), org.assertj.core.data.Offset.offset(1e-12));
+        var response = OpenAiChatJson.object(exact.get(match.key()).body());
         assertThat(response.path("id").textValue()).startsWith("chatcmpl-").isNotEqualTo("upstream");
         assertThat(response.path("choices")
                         .get(0)
@@ -316,7 +317,7 @@ class LlmSemanticChatCacheTest {
                         .textValue())
                 .isEqualTo("a reusable answer");
         assertThat(semantic.find(paraphrase, vector(0, 1), 0.95)).isNull();
-        assertThat(semantic.find(paraphrase, vector(1, 0), 1)).isEqualTo(primaryKey);
+        assertThat(semantic.find(paraphrase, vector(1, 0), 1).key()).isEqualTo(primaryKey);
         semantic.remove(primaryKey);
         assertThat(semantic.find(paraphrase, vector(1, 0), 1)).isNull();
     }
@@ -329,7 +330,7 @@ class LlmSemanticChatCacheTest {
         var key = new Key("seven-day entry");
         semantic.put(query, vector(1, 0), key, 604800);
         ticker.addAndGet(TimeUnit.SECONDS.toNanos(604799));
-        assertThat(semantic.find(query, vector(1, 0), 1)).isEqualTo(key);
+        assertThat(semantic.find(query, vector(1, 0), 1).key()).isEqualTo(key);
         ticker.addAndGet(TimeUnit.SECONDS.toNanos(1));
         assertThat(semantic.find(query, vector(1, 0), 1)).isNull();
         semantic.put(query, vector(1, 0), key, 604801);
@@ -347,7 +348,7 @@ class LlmSemanticChatCacheTest {
         var normalized = vector(0.5, -0.25);
         semantic.put(query, normalized, key, 4);
         ticker.addAndGet(TimeUnit.SECONDS.toNanos(2));
-        assertThat(semantic.find(query, vector(2, -1), 1)).isEqualTo(key);
+        assertThat(semantic.find(query, vector(2, -1), 1).key()).isEqualTo(key);
         ticker.addAndGet(TimeUnit.SECONDS.toNanos(2));
         assertThat(semantic.find(query, normalized, 1)).isNull();
         semantic.put(query, normalized, key, 60);
@@ -378,10 +379,10 @@ class LlmSemanticChatCacheTest {
         cache.put(query, vector(1, 0), touched, 60);
         cache.put(query, vector(0, 1), evicted, 60);
         for (int i = 2; i < 32; i++) cache.put(query, vector(-1, 0), new Key("partition-" + i), 60);
-        assertThat(cache.find(query, vector(1, 0), 1)).isEqualTo(touched);
+        assertThat(cache.find(query, vector(1, 0), 1).key()).isEqualTo(touched);
         cache.put(query, vector(-1, 0), new Key("partition-32"), 60);
         assertThat(cache.find(query, vector(0, 1), 1)).isNull();
-        assertThat(cache.find(query, vector(1, 0), 1)).isEqualTo(touched);
+        assertThat(cache.find(query, vector(1, 0), 1).key()).isEqualTo(touched);
 
         cache = new LlmSemanticChatCache();
         var vector = vector(1, 0);
@@ -392,7 +393,7 @@ class LlmSemanticChatCacheTest {
         }
         assertThat(cache.find(query, vector, 1)).isNull();
         var last = LlmSemanticChatCache.query(request("text"), "caller-255", List.of(CHAT), 5, EMBED);
-        assertThat(cache.find(last, vector, 1)).isEqualTo(new Key("cache-255"));
+        assertThat(cache.find(last, vector, 1).key()).isEqualTo(new Key("cache-255"));
     }
 
     private static Vector vector(double... dimensions) {

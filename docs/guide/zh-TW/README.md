@@ -426,6 +426,8 @@ Anthropic SDK 可將 Clever 呼叫權杖用作 API Key，使用已授權的 Chat
 
 在**模型別名 → 聊天策略**中設定本機 Chat 護欄，也可為符合條件的文字請求啟用精確回應快取。快取 TTL 可設定為 1–604,800 秒；設定超過 3,600 秒前須升級所有副本。回退舊版本前，須將相關 TTL 降至 3,600 秒或以下，並確認所有副本已觀察到更新。 [聊天策略](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
+如需向呼叫端顯示 Chat 快取診斷資訊，請在各副本啟動時設定 `CLEVER_LLM_CACHE_DEBUG_HEADERS=true`，預設關閉。命中時傳回 `x-clever-cache-layer`，僅語意命中會傳回 `x-clever-cache-similarity`。即使未寫入快取，新產生的回應也可能帶有 `x-clever-cache: miss`。
+
 Chat 輸出護欄會分別檢查每個回傳工具呼叫的參數，包括跨串流片段的參數。執行模式下，結構化參數符合遮罩規則時會阻止回應，而非修改參數。輸入護欄也會檢查所選歷史中的函式名稱與參數，不檢查工具呼叫 ID。結構化欄位符合執行模式的遮罩規則時會阻止請求。外部或語義輸入檢查可能將這些值傳送至設定的服務。 設定外部或語義輸出檢查時，工具參數可能傳送至選定的檢查或向量服務。
 
 維運人員可以為 MCP 閘道、虛擬伺服器、透傳路由和其他支援的推論協定綁定護欄。 [協定和路由綁定](../../llm-registry.md#protocol-and-route-guardrail-bindings)

@@ -277,7 +277,9 @@ public final class LlmSemanticChatCache {
         return new Vector(coordinates);
     }
 
-    synchronized LlmExactChatCache.Key find(Query query, Vector vector, double threshold) {
+    record Match(LlmExactChatCache.Key key, double similarity) {}
+
+    synchronized Match find(Query query, Vector vector, double threshold) {
         if (query == null || vector == null || !validThreshold(threshold)) return null;
         LlmExactChatCache.Key best = null;
         double bestScore = threshold;
@@ -297,8 +299,9 @@ public final class LlmSemanticChatCache {
                 }
             }
         }
-        if (best != null) entries.get(best);
-        return best;
+        if (best == null) return null;
+        entries.get(best);
+        return new Match(best, bestScore);
     }
 
     synchronized void put(Query query, Vector vector, LlmExactChatCache.Key key, int ttlSeconds) {
