@@ -19,6 +19,178 @@ class LlmLocalBudgetAdmissionTest {
             new LlmRegistry.Model("model", "team", "chat", "provider", "native", true, 0);
 
     @Test
+    void administrativeTagsResolvePerKeyAcrossTheAuthenticatedPath() {
+        var assignment = new LlmBudgetTags.Assignment(1, Map.of("region", "east", "tier", "basic"));
+        var bindings = Map.of(
+                new LlmBudgetTags.Key("team", "member/alice"),
+                assignment,
+                new LlmBudgetTags.Key("team", "team/team"),
+                new LlmBudgetTags.Assignment(2, Map.of("tier", "team", "zone", "us")),
+                new LlmBudgetTags.Key("team", "caller/token"),
+                new LlmBudgetTags.Assignment(2, Map.of("zone", "eu")),
+                new LlmBudgetTags.Key("foreign", "caller/token"),
+                assignment,
+                new LlmBudgetTags.Key("team", "model/model"),
+                assignment,
+                new LlmBudgetTags.Key("team", "target/model:provider"),
+                new LlmBudgetTags.Assignment(1, Map.of("region", "west")));
+        var tags = LlmBudgetTags.resolve(bindings, "token", member("alice")).budgetTags();
+        assertThat(tags.caller())
+                .containsExactlyInAnyOrderEntriesOf(Map.of("region", "east", "tier", "team", "zone", "eu"));
+        assertThat(tags.matches(Map.of("tier", "team"), Map.of("tier", "basic", "region", "west")))
+                .isTrue();
+        assertThat(tags.matches(Map.of(), Map.of("region", "east"))).isTrue();
+        assertThat(tags.matches(Map.of(), Map.of("region", "East"))).isFalse();
+        assertThat(tags.matches(Map.of("missing", "x"), Map.of())).isFalse();
+        assertThat(LlmBudgetTags.resolve(bindings, "unassigned", MODEL)
+                        .budgetTags()
+                        .caller())
+                .containsExactlyInAnyOrderEntriesOf(Map.of("tier", "team", "zone", "us"));
+    }
+
+    private static LlmRegistry.Model member(String id) {
+        return new LlmRegistry.Model(
+                "model",
+                "team",
+                "chat",
+                "provider",
+                "native",
+                true,
+                0,
+                LlmRegistry.Capability.CHAT,
+                null,
+                null,
+                Map.of(),
+                null,
+                Map.of(),
+                id);
+    }
+
+    @Test
+    void modelWideTagDenialCannotBeMistakenForATargetDenial() {
+        assertThatThrownBy(() -> new LlmSpendStore.ConditionalSelectors(
+                        new LlmQuotaPolicy.Match(null, null, null), Map.of(), null, Map.of(), null))
+                .isInstanceOf(IllegalArgumentException.class);
+        var values = Map.of("pool", "east");
+        var selectors = new LlmSpendStore.ConditionalSelectors(
+                new LlmQuotaPolicy.Match(null, null, null), Map.of(), null, Map.of(), null, Map.of(), values);
+        var terms = new LlmSpendStore.ConditionalTerms(USD, BigDecimal.ZERO, LlmSpendStore.Period.DAY, "UTC");
+        var policy = new LlmSpendStore.ConditionalBudget("model-rule", 1, selectors, terms);
+        var totals = new LlmSpendStore.Totals(USD, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO);
+        var state = new LlmSpendStore.ConditionalBudgetState(policy, 0, 86400000, totals);
+        var snapshot = new JdbcLlmBudgetSnapshot(Map.of(), Map.of(), Map.of("team", List.of(state)));
+        var admission = new LlmLocalBudgetAdmission();
+        var alias = MODEL.withBudgetTags(new LlmBudgetTags(Map.of(), values, Map.of("pool", "west")));
+        var target = MODEL.withBudgetTags(new LlmBudgetTags(Map.of(), Map.of(), values));
+        assertThat(admission.excluded(snapshot, "token", target, null, 1)).isTrue();
+        assertThat(admission.excluded(snapshot, "token", alias, null, 1)).isFalse();
+        assertThatThrownBy(() -> admission.begin(
+                        snapshot,
+                        new LlmUsageStore.Key("a", 1),
+                        "token",
+                        alias,
+                        null,
+                        LlmRoutingSignal.Kind.CHAT,
+                        1,
+                        1000))
+                .isInstanceOfSatisfying(LlmSpendStore.Exceeded.class, e -> assertThat(e.targetOnly())
+                        .isFalse());
+    }
+
+    @Test
+    void previewTracksTargetHoldsAndNeverConsumesThem() {
+        var key = new JdbcLlmBudgetSnapshot.ScopedKey(
+                "team", LlmSpendStore.Scope.PROVIDER, StableKeyHash.sha256("provider"));
+        var zero = new LlmSpendStore.Totals(USD, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO);
+        var policy = new LlmSpendStore.ScopedBudget(1, USD, BigDecimal.ONE, LlmSpendStore.Enforcement.BLOCK, List.of());
+        var snapshot = new JdbcLlmBudgetSnapshot(
+                Map.of(), Map.of(key, new LlmSpendStore.ScopedBudgetState(policy, 0, 86400000, zero)), Map.of());
+        var admission = new LlmLocalBudgetAdmission();
+        var price = new LlmSpendStore.Pricing(1, PRICE);
+        assertThat(admission.excluded(snapshot, "token", MODEL, null, 1)).isFalse();
+        var foreign = new LlmSpendStore.Pricing(
+                1,
+                new LlmSpendStore.Price(
+                        LlmSpendStore.Currency.EUR, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE));
+        assertThat(admission.excluded(snapshot, "token", MODEL, foreign, 1)).isFalse();
+        assertThat(admission.excluded(snapshot, "token", MODEL, price, 1)).isFalse();
+        var held = reserve(admission, snapshot, "one", 2);
+        assertThat(admission.excluded(snapshot, "token", MODEL, price, 3)).isTrue();
+        assertThat(admission.excluded(snapshot, "token", MODEL, price, 86400000))
+                .isFalse();
+        assertThat(admission.excluded(snapshot, "token", MODEL, price, 4)).isTrue();
+        admission.cancel(held);
+        assertThat(admission.excluded(snapshot, "token", MODEL, price, 5)).isFalse();
+    }
+
+    @Test
+    void memberBalancesUseTheVerifiedMemberAndTheAdmissionWindow() throws Exception {
+        var key = new JdbcLlmBudgetSnapshot.ScopedKey("team", LlmSpendStore.Scope.MEMBER, StableKeyHash.sha256("team"));
+        var zero = new LlmSpendStore.Totals(USD, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO);
+        var policy = new LlmSpendStore.ScopedBudget(1, USD, BigDecimal.ONE, LlmSpendStore.Enforcement.BLOCK, List.of());
+        var snapshot = new JdbcLlmBudgetSnapshot(
+                Map.of(), Map.of(key, new LlmSpendStore.ScopedBudgetState(policy, 0, 86400000, zero)), Map.of());
+        var admission = new LlmLocalBudgetAdmission();
+        var price = new LlmSpendStore.Pricing(1, PRICE);
+        var start = new java.util.concurrent.CountDownLatch(1);
+        try (var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var requests = java.util.stream.IntStream.range(0, 8)
+                    .mapToObj(i -> pool.submit(() -> {
+                        start.await();
+                        try {
+                            return admission.begin(
+                                    snapshot,
+                                    new LlmUsageStore.Key("req" + i, 1),
+                                    "token" + i,
+                                    member("alice"),
+                                    price,
+                                    LlmRoutingSignal.Kind.CHAT,
+                                    1,
+                                    1000);
+                        } catch (LlmSpendStore.Exceeded denied) {
+                            assertThat(denied.targetOnly()).isFalse();
+                            return false;
+                        }
+                    }))
+                    .toList();
+            start.countDown();
+            int admitted = 0;
+            for (var request : requests) if (request.get(5, java.util.concurrent.TimeUnit.SECONDS)) admitted++;
+            assertThat(admitted).isOne();
+        }
+        assertThat(admission.begin(
+                        snapshot,
+                        new LlmUsageStore.Key("b", 1),
+                        "other",
+                        member("bob"),
+                        price,
+                        LlmRoutingSignal.Kind.CHAT,
+                        2,
+                        1000))
+                .isTrue();
+        assertThat(admission.begin(
+                        snapshot,
+                        new LlmUsageStore.Key("c", 1),
+                        "service",
+                        MODEL,
+                        null,
+                        LlmRoutingSignal.Kind.CHAT,
+                        2,
+                        1000))
+                .isTrue();
+        assertThat(admission.begin(
+                        snapshot,
+                        new LlmUsageStore.Key("d", 1),
+                        "new",
+                        member("alice"),
+                        price,
+                        LlmRoutingSignal.Kind.CHAT,
+                        86400000,
+                        1000))
+                .isTrue();
+    }
+
+    @Test
     void onlyTargetSelectorsAllowAnotherCandidate() {
         var shared = new LlmQuotaPolicy.Match("caller", "model", null);
         var target = new LlmQuotaPolicy.Match("caller", "model", "provider");

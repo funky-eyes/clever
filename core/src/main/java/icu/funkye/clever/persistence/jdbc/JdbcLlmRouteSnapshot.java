@@ -273,6 +273,20 @@ public final class JdbcLlmRouteSnapshot {
             LlmCallerStore.Recheck guard,
             LlmRegistry.Dispatch<T> transport)
             throws Exception {
+        var prepared = prepare(tokenId, selected, account, memberId);
+        var endpoint = targets.validate(selected.baseUrl());
+        guard.run();
+        return transport.send(prepared.model(), prepared.adapter(), endpoint, prepared.secret());
+    }
+
+    /** Same grant, credential selection and provider tags as dispatch, without exposing credentials. */
+    public LlmRegistry.Model budgetModel(
+            String tokenId, LlmRegistry.Route selected, LlmProviderAccountStore.Selection account, String memberId) {
+        return prepare(tokenId, selected, account, memberId).model();
+    }
+
+    private JdbcLlmRegistry.CapturedRoute prepare(
+            String tokenId, LlmRegistry.Route selected, LlmProviderAccountStore.Selection account, String memberId) {
         var key = new Key(tokenId, selected.teamId(), selected.registrationAlias());
         var selectedRoutes = resolve(tokenId, selected.teamId(), selected.alias());
         int index = -1;
@@ -324,9 +338,7 @@ public final class JdbcLlmRouteSnapshot {
                 old.requestParameters());
         if (!LlmRegistry.supportsModel(saved.adapter(), model.capability(), model.providerModel()))
             throw new LlmRegistry.Conflict();
-        var endpoint = targets.validate(selected.baseUrl());
-        guard.run();
-        return transport.send(model, saved.adapter(), endpoint, secret);
+        return new JdbcLlmRegistry.CapturedRoute(model, saved.adapter(), secret);
     }
 
     JdbcLlmProviderAccountStore.AccountState accounts(String providerId) {

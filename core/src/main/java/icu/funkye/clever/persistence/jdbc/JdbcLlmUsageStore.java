@@ -1,5 +1,6 @@
 package icu.funkye.clever.persistence.jdbc;
 
+import icu.funkye.clever.llm.LlmBudgetTags;
 import icu.funkye.clever.llm.LlmQuotaPolicy;
 import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
@@ -113,7 +114,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
               NOT EXISTS (SELECT 1 FROM clever_llm_team_budget WHERE team_id=? AND daily_limit IS NOT NULL)
               AND NOT EXISTS (SELECT 1 FROM clever_llm_scoped_budget
                   WHERE team_id=? AND daily_limit IS NOT NULL AND enforcement='BLOCK'
-                    AND ((scope_kind='CALLER' AND target_key=?) OR (scope_kind='PROVIDER' AND target_key=?)))
+                    AND ((scope_kind='CALLER' AND target_key=?) OR (scope_kind='PROVIDER' AND target_key=?) OR scope_kind='MEMBER'))
               AND NOT EXISTS (SELECT 1 FROM clever_llm_conditional_budget
                   WHERE team_id=? AND spend_limit IS NOT NULL AND provider_tags IS NULL AND account_tags IS NULL
                     AND (caller_id IS NULL OR caller_id=?) AND (model_id IS NULL OR model_id=?)
@@ -482,6 +483,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                         && pricing != null
                         && pricing.price() != null
                         && (attempt == null || attempt.kind() != LlmRoutingSignal.Kind.PASSTHROUGH)) {
+                    recordBudgetTags(c, key, model.budgetTags());
                     JdbcLlmSpendStore.recordDeferredQuote(c, key, model, started, leaseMillis, pricing);
                 }
                 c.commit();
@@ -594,6 +596,12 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             }
             return s.executeUpdate() == 1;
         }
+    }
+
+    static void recordBudgetTags(Connection c, Key key, LlmBudgetTags tags) throws SQLException {
+        recordTags(c, key, "clever_llm_usage_caller_tag", tags.caller());
+        recordTags(c, key, "clever_llm_usage_model_tag", tags.model());
+        recordTags(c, key, "clever_llm_usage_target_tag", tags.target());
     }
 
     private static void recordTags(Connection c, Key key, String table, Map<String, String> tags) throws SQLException {

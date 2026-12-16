@@ -24,8 +24,12 @@ public final class LlmResourceTags {
     private LlmResourceTags() {}
 
     public static Map<String, String> immutable(Map<String, String> tags) {
-        if (tags == null || tags.size() > MAX_TAGS)
-            throw new IllegalArgumentException("Expected at most 32 resource tags");
+        return immutable(tags, MAX_TAGS);
+    }
+
+    static Map<String, String> immutable(Map<String, String> tags, int max) {
+        if (tags == null || tags.size() > max)
+            throw new IllegalArgumentException("Expected at most " + max + " resource tags");
         if (tags.isEmpty()) return Map.of();
         var result = new TreeMap<String, String>();
         tags.forEach((key, value) -> {

@@ -894,6 +894,7 @@ class LlmUsageContractTest {
             exerciseConditionalBudgets(db, writer, reader, threads);
             exerciseProviderTagBudgets(db, replica, writer, reader);
             exerciseAccountAndMemberBudgets(db, replica, writer, reader);
+            exercisePerMemberBudgets(db, writer, reader);
             exerciseRoutingSignals(db, replica, writer, reader, counts);
             exerciseAccountAttribution(db, writer, reader, counts);
             exerciseIdentityUsage(db, writer, reader, team);
@@ -2250,6 +2251,101 @@ class LlmUsageContractTest {
                 assertThat(rows.next()).isTrue();
                 assertThat(rows.getInt(1)).isEqualTo(4);
             }
+        }
+    }
+
+    private static void exercisePerMemberBudgets(HikariDataSource db, LlmUsageStore writer, LlmUsageStore reader)
+            throws Exception {
+        var identities = new JdbcIdentityStore(db);
+        var owner = identities.createUser("owner-" + UUID.randomUUID(), null, null, "hash", false, List.of());
+        var scope = LlmSpendStore.Scope.MEMBER;
+        var catalog = new JdbcLlmRegistry(db, SecretCipher.fromBase64(Optional.empty()));
+        var usd = LlmSpendStore.Currency.USD;
+        var provider = UUID.randomUUID().toString();
+        catalog.createProvider(
+                new LlmRegistry.Provider(
+                        provider,
+                        LlmRegistry.PLATFORM,
+                        provider,
+                        "https://example.invalid/v1",
+                        "openai",
+                        true,
+                        false,
+                        0),
+                null);
+        var budget = new LlmSpendStore.ScopedBudget(0, usd, BigDecimal.ONE, LlmSpendStore.Enforcement.BLOCK, List.of());
+        for (int i = 0; i < 2; i++) {
+            String team = identities
+                    .createTeam("member-" + UUID.randomUUID(), "", owner.id(), List.of())
+                    .id();
+            var model = new LlmRegistry.Model(
+                    UUID.randomUUID().toString(),
+                    team,
+                    "alias",
+                    provider,
+                    "priced",
+                    true,
+                    1,
+                    LlmRegistry.Capability.CHAT,
+                    null,
+                    null,
+                    Map.of(),
+                    null,
+                    Map.of(),
+                    owner.id());
+            var state = writer.spend().replaceScopedBudget(team, scope, team, budget);
+            assertThat(state.totals().charged()).isZero();
+            if (i == 0) {
+                // The unpriced, unmetered fast path must not create a usage row.
+                assertThatThrownBy(() -> reader.begin(budgetAttempt(), "token", model, false, 0))
+                        .isInstanceOf(LlmSpendStore.PriceRequired.class);
+                assertThat(reader.aggregate(team, null, null).attempts()).isZero();
+                writer.spend()
+                        .replacePricing(
+                                provider,
+                                "priced",
+                                0,
+                                new LlmSpendStore.Price(
+                                        usd, new BigDecimal("1000000"), null, BigDecimal.ZERO, BigDecimal.ONE));
+            }
+            var start = new CountDownLatch(1);
+            try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+                var first = pool.submit(() -> raceMember(writer, start, model, "first"));
+                var second = pool.submit(() -> raceMember(reader, start, model, "second"));
+                start.countDown();
+                var a = first.get(15, TimeUnit.SECONDS);
+                var b = second.get(15, TimeUnit.SECONDS);
+                assertThat(a == null).isNotEqualTo(b == null);
+                assertThat(reader.spend()
+                                .scopedBudget(team, scope, team)
+                                .totals()
+                                .held())
+                        .isEqualByComparingTo("1");
+                assertThat(writer.finish(a == null ? b : a, SUCCESS, new LlmUsageStore.Counts(1, 0, null, 1), 10, null))
+                        .isTrue();
+            }
+            assertSpendDenial(reader, "third", model, "team member", LlmSpendStore.Period.DAY, state.resetsAtMs());
+            var service = new LlmRegistry.Model(model.id(), team, "alias", provider, "priced", true, 1);
+            var key = budgetAttempt();
+            assertThat(reader.begin(key, "service", service, false, 0)).isTrue();
+            assertThat(writer.finish(key, SUCCESS, new LlmUsageStore.Counts(2, 0, null, 2), 10, null))
+                    .isTrue();
+            assertThat(reader.spend().scopedBudget(team, scope, team).totals().estimated())
+                    .isEqualByComparingTo("1");
+            assertThat(reader.aggregate(team, null, null).attempts()).isEqualTo(2);
+        }
+    }
+
+    private static LlmUsageStore.Key raceMember(
+            LlmUsageStore store, CountDownLatch start, LlmRegistry.Model model, String caller) throws Exception {
+        var key = budgetAttempt();
+        start.await();
+        try {
+            assertThat(store.begin(key, caller, model, false, 0)).isTrue();
+            return key;
+        } catch (LlmSpendStore.Exceeded denied) {
+            assertThat(denied.targetOnly()).isFalse();
+            return null;
         }
     }
 

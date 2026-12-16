@@ -37,15 +37,15 @@ final class LlmLocalBudgetAdmission {
                     && reservation.started() < reset;
         }
 
-        BigDecimal charged(Entry entry) {
+        BigDecimal charged(Entry entry, boolean preview) {
             if (entry.baselineStart() != start) return estimated.add(uncertain).add(reserved);
             var baseline = entry.baseline();
             // Only settled estimates are monotonic. Pending database holds (even expired ones)
             // can still be refunded. A local in-flight hold has not entered the write queue yet.
             // Until the first durable write begins, queued charges are still local reservations.
-            estimated = estimated.max(baseline.estimated());
-            return estimated
-                    .add(uncertain.max(baseline.uncertain()))
+            var settled = estimated.max(baseline.estimated());
+            if (!preview) estimated = settled;
+            return settled.add(uncertain.max(baseline.uncertain()))
                     .max(baseline.charged())
                     .add(reserved);
         }
@@ -60,11 +60,8 @@ final class LlmLocalBudgetAdmission {
             long baselineStart,
             LlmSpendStore.Totals baseline,
             LlmSpendStore.Scope scope,
-            LlmSpendStore.ConditionalSelectors selectors) {
-        boolean targetOnly() {
-            return selectors == null ? scope == LlmSpendStore.Scope.PROVIDER : selectors.targetOnly();
-        }
-    }
+            boolean conditional,
+            boolean targetOnly) {}
 
     private record Reservation(
             List<Key> keys, long started, long expires, LlmSpendStore.Price price, LlmRoutingSignal.Kind kind) {}
@@ -87,6 +84,34 @@ final class LlmLocalBudgetAdmission {
 
     LlmLocalBudgetAdmission(LlmBillingHealth health) {
         this.health = health;
+    }
+
+    // Ordering is advisory only. Read the published totals and any more recent local holds.
+    // Never create a counter, change a baseline or acquire a reservation while ranking candidates.
+    synchronized boolean excluded(
+            JdbcLlmBudgetSnapshot snapshot,
+            String caller,
+            LlmRegistry.Model model,
+            LlmSpendStore.Pricing pricing,
+            long now) {
+        var price = pricing == null ? null : pricing.price();
+        for (var entry : entries(snapshot, caller, model)) {
+            if (entry.limit().signum() == 0) return entry.targetOnly();
+            if (price == null || price.currency() != entry.currency()) return false;
+            var window = entry.period().window(now, entry.timezone());
+            var current = states.get(entry.key());
+            if (current == null || current.start != window.startsAtMs() || current.currency != entry.currency())
+                current = new State(window.startsAtMs(), window.resetsAtMs(), entry.currency());
+            if (overLimit(entry, current.charged(entry, true), price)) return entry.targetOnly();
+        }
+        return false;
+    }
+
+    private static boolean overLimit(Entry entry, BigDecimal charged, LlmSpendStore.Price price) {
+        boolean teamUtc =
+                entry.scope() == null && !entry.conditional() && entry.period().isUtcDay(entry.timezone());
+        return (!teamUtc && charged.compareTo(entry.limit()) >= 0)
+                || charged.add(price.hold()).compareTo(entry.limit()) > 0;
     }
 
     synchronized boolean begin(
@@ -118,12 +143,7 @@ final class LlmLocalBudgetAdmission {
             var window = entry.period().window(now, entry.timezone());
             if (entry.limit().signum() == 0) throw exceeded(entry, window, now);
             if (price == null || price.currency() != entry.currency()) throw priceRequired(entry);
-            var charged = state(entry, window).charged(entry);
-            boolean teamUtc = entry.scope() == null
-                    && entry.selectors() == null
-                    && entry.period().isUtcDay(entry.timezone());
-            if ((!teamUtc && charged.compareTo(entry.limit()) >= 0)
-                    || charged.add(price.hold()).compareTo(entry.limit()) > 0) throw exceeded(entry, window, now);
+            if (overLimit(entry, state(entry, window).charged(entry, false), price)) throw exceeded(entry, window, now);
             selected.add(entry.key());
         }
         health.requireVerified();
@@ -241,13 +261,25 @@ final class LlmLocalBudgetAdmission {
                     team.startsAtMs(),
                     team.totals(),
                     null,
-                    null));
+                    false,
+                    false));
         }
         if (!snapshot.scoped().isEmpty()) {
             for (var scope : LlmSpendStore.Scope.values()) {
-                String target = scope == LlmSpendStore.Scope.CALLER ? caller : model.providerId();
+                String target =
+                        switch (scope) {
+                            case CALLER -> caller;
+                            case PROVIDER -> model.providerId();
+                            case MEMBER -> model.selectedMemberId();
+                        };
+                if (target == null) continue;
                 String hash = StableKeyHash.sha256(target);
-                var scoped = snapshot.scoped().get(new JdbcLlmBudgetSnapshot.ScopedKey(model.teamId(), scope, hash));
+                var key = new JdbcLlmBudgetSnapshot.ScopedKey(model.teamId(), scope, hash);
+                var policy = scope == LlmSpendStore.Scope.MEMBER
+                        ? new JdbcLlmBudgetSnapshot.ScopedKey(
+                                model.teamId(), scope, StableKeyHash.sha256(model.teamId()))
+                        : key;
+                var scoped = snapshot.scoped().get(policy);
                 if (scoped == null || scoped.budget().enforcement() != LlmSpendStore.Enforcement.BLOCK) continue;
                 var b = scoped.budget();
                 result.add(new Entry(
@@ -257,9 +289,10 @@ final class LlmLocalBudgetAdmission {
                         b.period(),
                         b.timezone(),
                         scoped.startsAtMs(),
-                        scoped.totals(),
+                        snapshot.members().getOrDefault(key, scoped.totals()),
                         scope,
-                        null));
+                        false,
+                        scope == LlmSpendStore.Scope.PROVIDER));
             }
         }
         for (var state : snapshot.conditional().getOrDefault(model.teamId(), List.of())) {
@@ -275,7 +308,8 @@ final class LlmLocalBudgetAdmission {
                     state.startsAtMs(),
                     state.totals(),
                     null,
-                    b.selectors()));
+                    true,
+                    b.selectors().targetOnly(model)));
         }
         // A target denial may advance routing only after all request-wide checks pass.
         result.sort(Comparator.comparing(Entry::targetOnly));
@@ -284,13 +318,13 @@ final class LlmLocalBudgetAdmission {
 
     private static LlmSpendStore.Exceeded exceeded(Entry entry, LlmSpendStore.Window window, long now) {
         long wait = (window.resetsAtMs() - now + 999) / 1000;
-        return entry.selectors() != null
-                ? LlmSpendStore.Exceeded.conditional(wait, entry.period(), window.resetsAtMs(), entry.selectors())
+        return entry.conditional()
+                ? LlmSpendStore.Exceeded.conditional(wait, entry.period(), window.resetsAtMs(), entry.targetOnly())
                 : new LlmSpendStore.Exceeded(wait, entry.scope(), entry.period(), window.resetsAtMs());
     }
 
     private static LlmSpendStore.PriceRequired priceRequired(Entry entry) {
-        return entry.selectors() != null
+        return entry.conditional()
                 ? LlmSpendStore.PriceRequired.conditional()
                 : entry.scope() == null
                         ? new LlmSpendStore.PriceRequired()

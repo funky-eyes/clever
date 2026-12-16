@@ -422,6 +422,8 @@ Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat
 
 在**支出与预算**中为团队、调用方或供应商选择 UTC 日预算，或按 IANA 时区计算的自然周、自然月或自然季度预算。调用方和供应商预算支持告警或拦截，阈值告警可在控制台查看，也可发送到运维配置的 webhook。 [按范围配置支出预算](../../llm-registry.md#caller-and-provider-spend-budgets)
 
+选择**每位团队成员**，同一成员的令牌共享其个人限额。支出显示全体成员的合计。通过[预算标签 API](../../llm-registry.md#budget-tag-assignments) 设置调用方和模型标签，再在控制台添加匹配条件。
+
 对于 Chat 别名，若供应商或指定凭据的预算耗尽，网关会跳过该目标，不占用回退次数。团队或调用方预算耗尽会阻止整个请求。所有目标都超出预算时，Clever 返回 HTTP 429 `budget_exceeded`。
 
 在**模型别名 → 聊天策略**中配置本地 Chat 护栏，也可以为符合条件的文本请求启用精确响应缓存。缓存 TTL 可设置为 1–604,800 秒；设置超过 3,600 秒前须升级全部副本。回退旧版本前，须将相关 TTL 降至 3,600 秒或以下，并确认所有副本已观察到更新。 [聊天策略](../../llm-registry.md#chat-guardrails-and-exact-response-caching)

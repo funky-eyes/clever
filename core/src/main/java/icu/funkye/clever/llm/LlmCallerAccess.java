@@ -348,6 +348,23 @@ public final class LlmCallerAccess {
                                 route.providerId(), StableKeyHash.sha256(route.providerModel())));
     }
 
+    boolean budgetExcluded(Caller caller, LlmRegistry.Route route, LlmProviderAccountStore.Selection account, long now)
+            throws AuthenticationException {
+        var snapshot = caller.snapshot();
+        String owner = caller.localTokenOwner();
+        String member = owner != null && snapshot.authentication().activeMember(owner, route.teamId()) ? owner : null;
+        var model = snapshot.routes().budgetModel(caller.credentialId(), route, account, member);
+        return asyncUsage.budgetExcluded(
+                snapshot.budgets(), caller.credentialId(), model, snapshotPricing(caller, route), now);
+    }
+
+    boolean hasTargetBudgets(Caller caller) throws AuthenticationException {
+        var budgets = snapshotBudgets(caller);
+        return asyncUsage != null
+                && budgets != null
+                && (!budgets.scoped().isEmpty() || !budgets.conditional().isEmpty());
+    }
+
     Map<String, LlmRoutingSignal> routingSignals(
             Caller caller, List<LlmRegistry.Route> routes, LlmRoutingSignal.Kind kind, boolean streaming)
             throws SQLException, AuthenticationException {

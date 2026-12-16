@@ -29,6 +29,7 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
     private final ConcurrentHashMap<Key, LlmAccountingAttempt> started = new ConcurrentHashMap<>();
     private final LlmLocalRoutingSignals observations = new LlmLocalRoutingSignals();
     private final LlmAccountingStrategy accounting;
+    private final LlmLocalBudgetAdmission ordering;
     private final boolean bestEffort;
     private final LongSupplier quotaClock;
 
@@ -130,6 +131,8 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
         this.durable = durable;
         this.queue = queue;
         this.accounting = accounting;
+        this.ordering =
+                accounting instanceof LlmLocalAccounting local ? local.budgets() : new LlmLocalBudgetAdmission();
         this.journal = journal;
         this.bestEffort = journal == null && accounting.permitsUntracked();
         this.publisher = publisher;
@@ -169,6 +172,16 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
                 key, credential, model, streaming, start, leaseMillis, countOnly, route, account);
         if (started.putIfAbsent(key, attempt) != null) return Admission.DUPLICATE;
         return admit(attempt, route);
+    }
+
+    boolean budgetExcluded(
+            icu.funkye.clever.persistence.jdbc.JdbcLlmBudgetSnapshot snapshot,
+            String credential,
+            LlmRegistry.Model model,
+            LlmSpendStore.Pricing pricing,
+            long now) {
+        return ordering.excluded(
+                snapshot, credential, LlmBudgetTags.resolve(snapshot.tags(), credential, model), pricing, now);
     }
 
     private Admission admit(LlmAccountingAttempt attempt, LlmRoutingSignal.Attempt route) {

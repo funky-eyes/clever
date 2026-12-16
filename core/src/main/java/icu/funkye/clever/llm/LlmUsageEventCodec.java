@@ -13,6 +13,7 @@ import java.util.*;
  * Callers must authenticate ciphertext before decoding. Never log the plaintext projection.
  */
 final class LlmUsageEventCodec {
+    private static final int V2 = 0x434c5502;
     private static final int V1 = 0x434c5501;
     private static final int MAX_BYTES =
             256 * 1024 - 12 - 16; // Encrypted record includes the nonce and authentication tag.
@@ -22,7 +23,9 @@ final class LlmUsageEventCodec {
     static byte[] encode(LlmUsageEvent.AttemptCompleted e) throws IOException {
         var bytes = new ByteArrayOutputStream(512);
         try (var out = new DataOutputStream(bytes)) {
-            out.writeInt(V1);
+            var tags = e.model().budgetTags();
+            boolean tagged = !tags.equals(LlmBudgetTags.EMPTY);
+            out.writeInt(tagged ? V2 : V1);
             out.writeUTF(e.key().requestId());
             out.writeInt(e.key().attempt());
             out.writeUTF(e.credentialId());
@@ -40,6 +43,11 @@ final class LlmUsageEventCodec {
             text(out, m.selectedAccountId());
             tags(out, m.selectedAccountTags());
             text(out, m.selectedMemberId());
+            if (tagged) {
+                tags(out, tags.caller());
+                tags(out, tags.model());
+                tags(out, tags.target());
+            }
             out.writeBoolean(e.streaming());
             out.writeLong(e.startedMillis());
             out.writeLong(e.leaseMillis());
@@ -98,7 +106,8 @@ final class LlmUsageEventCodec {
     static LlmUsageEvent.AttemptCompleted decode(byte[] bytes) throws IOException {
         if (bytes.length > MAX_BYTES) throw invalid();
         try (var in = new DataInputStream(new ByteArrayInputStream(bytes))) {
-            if (in.readInt() != V1) throw invalid();
+            int format = in.readInt();
+            if (format != V1 && format != V2) throw invalid();
             var key = new LlmUsageStore.Key(in.readUTF(), in.readInt());
             String caller = in.readUTF();
             var model = new LlmRegistry.Model(
@@ -116,6 +125,9 @@ final class LlmUsageEventCodec {
                     text(in),
                     tags(in),
                     text(in));
+            if (format == V2)
+                model = model.withBudgetTags(
+                        new LlmBudgetTags(tags(in, LlmBudgetTags.MAX_EFFECTIVE), tags(in), tags(in)));
             boolean stream = in.readBoolean();
             long started = in.readLong(), lease = in.readLong();
             boolean count = in.readBoolean();
@@ -218,8 +230,12 @@ final class LlmUsageEventCodec {
     }
 
     private static Map<String, String> tags(DataInputStream in) throws IOException {
+        return tags(in, 32);
+    }
+
+    private static Map<String, String> tags(DataInputStream in, int max) throws IOException {
         var tags = new HashMap<String, String>();
-        for (int n = size(in, 32); n > 0; n--) if (tags.put(in.readUTF(), in.readUTF()) != null) throw invalid();
+        for (int n = size(in, max); n > 0; n--) if (tags.put(in.readUTF(), in.readUTF()) != null) throw invalid();
         return tags;
     }
 

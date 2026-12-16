@@ -1,5 +1,6 @@
 package icu.funkye.clever.persistence.jdbc;
 
+import icu.funkye.clever.llm.LlmBudgetTags;
 import icu.funkye.clever.llm.LlmSpendStore;
 import icu.funkye.clever.persistence.StableKeyHash;
 
@@ -15,10 +16,21 @@ import java.util.Map;
 public record JdbcLlmBudgetSnapshot(
         Map<String, LlmSpendStore.BudgetState> teams,
         Map<ScopedKey, LlmSpendStore.ScopedBudgetState> scoped,
-        Map<String, List<LlmSpendStore.ConditionalBudgetState>> conditional) {
+        Map<String, List<LlmSpendStore.ConditionalBudgetState>> conditional,
+        Map<ScopedKey, LlmSpendStore.Totals> members,
+        Map<LlmBudgetTags.Key, LlmBudgetTags.Assignment> tags) {
+    public JdbcLlmBudgetSnapshot(
+            Map<String, LlmSpendStore.BudgetState> teams,
+            Map<ScopedKey, LlmSpendStore.ScopedBudgetState> scoped,
+            Map<String, List<LlmSpendStore.ConditionalBudgetState>> conditional) {
+        this(teams, scoped, conditional, Map.of(), Map.of());
+    }
+
     public record ScopedKey(String team, LlmSpendStore.Scope scope, String targetHash) {}
 
     public JdbcLlmBudgetSnapshot {
+        members = Map.copyOf(members);
+        tags = Map.copyOf(tags);
         teams = Map.copyOf(teams);
         scoped = Map.copyOf(scoped);
         var copy = new HashMap<String, List<LlmSpendStore.ConditionalBudgetState>>();
@@ -28,6 +40,7 @@ public record JdbcLlmBudgetSnapshot(
 
     boolean sameConfiguration(JdbcLlmBudgetSnapshot other) {
         if (other == null
+                || !tags.equals(other.tags)
                 || !teams.keySet().equals(other.teams.keySet())
                 || !scoped.keySet().equals(other.scoped.keySet())
                 || !conditional.keySet().equals(other.conditional.keySet())) return false;
@@ -90,8 +103,9 @@ public record JdbcLlmBudgetSnapshot(
             }
         }
         var scoped = new HashMap<ScopedKey, LlmSpendStore.ScopedBudgetState>();
+        var members = new HashMap<ScopedKey, LlmSpendStore.Totals>();
         for (var entry : groups.entrySet()) {
-            loadScopedTotals(c, entry.getKey(), entry.getValue(), scoped, now);
+            loadScopedTotals(c, entry.getKey(), entry.getValue(), scoped, members, now);
         }
         var conditional = new HashMap<String, List<LlmSpendStore.ConditionalBudgetState>>();
         try (var s = c.prepareStatement(
@@ -105,7 +119,7 @@ public record JdbcLlmBudgetSnapshot(
                 conditional.put(team, states);
             }
         }
-        return new JdbcLlmBudgetSnapshot(teams, scoped, conditional);
+        return new JdbcLlmBudgetSnapshot(teams, scoped, conditional, members, JdbcLlmBudgetTags.snapshot(c));
     }
 
     // One aggregation per window, retaining only targets with a configured budget.
@@ -114,11 +128,12 @@ public record JdbcLlmBudgetSnapshot(
             AggregateKey key,
             Map<ScopedKey, LlmSpendStore.ScopedBudget> remaining,
             Map<ScopedKey, LlmSpendStore.ScopedBudgetState> scoped,
+            Map<ScopedKey, LlmSpendStore.Totals> members,
             long now)
             throws SQLException {
         var window = key.window();
         var currency = key.currency();
-        String subject = key.scope() == LlmSpendStore.Scope.CALLER ? "u.caller_id" : "u.provider_id";
+        String subject = JdbcLlmSpendStore.subjectColumn(key.scope());
         if ("MySQL".equals(c.getMetaData().getDatabaseProductName())) subject = "CAST(" + subject + " AS BINARY)";
         String sql = JdbcLlmSpendStore.SUMS + " AND s.currency=? AND s.admitted_ms>=? AND s.admitted_ms<?"
                 + " GROUP BY s.currency," + subject;
@@ -128,11 +143,17 @@ public record JdbcLlmBudgetSnapshot(
                         c, sql, now, now, key.team(), currency.name(), window.startsAtMs(), window.resetsAtMs());
                 var rows = statement.executeQuery()) {
             while (rows.next()) {
-                var target = new ScopedKey(key.team(), key.scope(), StableKeyHash.sha256(rows.getString(2)));
-                var budget = remaining.remove(target);
-                if (budget == null) continue;
+                String id = rows.getString(2);
+                if (id == null) continue;
+                var target = new ScopedKey(key.team(), key.scope(), StableKeyHash.sha256(id));
                 var total = new LlmSpendStore.Totals(
                         currency, rows.getBigDecimal(3), rows.getBigDecimal(4), rows.getBigDecimal(5));
+                if (key.scope() == LlmSpendStore.Scope.MEMBER) {
+                    members.put(target, total);
+                    continue;
+                }
+                var budget = remaining.remove(target);
+                if (budget == null) continue;
                 scoped.put(
                         target,
                         new LlmSpendStore.ScopedBudgetState(budget, window.startsAtMs(), window.resetsAtMs(), total));

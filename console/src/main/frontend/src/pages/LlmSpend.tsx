@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Alert, AutoComplete, Button, Descriptions, Form, Input, Select, Space, Spin, Switch, Table, Typography } from 'antd';
 import { ApiHttpError } from '../api-error';
 import type { MessageKey } from '../i18n';
@@ -14,7 +14,7 @@ import { LlmConditionalBudgets } from './LlmConditionalBudgets';
 type Props = { api: LlmApi; t: (key: MessageKey) => string; root: string; manage: boolean };
 type AccessRefresh = (reason?: string) => void;
 type BudgetSubject = { scope: BudgetScope; id: string };
-const scopeLabel = { caller: 'llmBudgetCaller', provider: 'llmProvider' } as const;
+const scopeLabel = { team_member: 'llmPerMember', caller: 'llmBudgetCaller', provider: 'llmProvider' } as const;
 const periodLabel = {
   day: 'llmBudgetDay', week: 'llmBudgetWeek', month: 'llmBudgetMonth', quarter: 'llmBudgetQuarter',
 } as const;
@@ -140,7 +140,7 @@ function BudgetEditor(props: Props & { subject?: BudgetSubject; refreshAccess?: 
   const utcDay = period === 'day' && timezone === 'UTC';
   const limitValue = Form.useWatch('limit', form);
   const hardStop = !utcDay && isZeroBudgetLimit(limitValue);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (record) {
       const scoped = scope ? record as ScopedBudget : undefined;
       form.setFieldsValue({
@@ -155,6 +155,7 @@ function BudgetEditor(props: Props & { subject?: BudgetSubject; refreshAccess?: 
     {!subject && <Typography.Title level={5}>{t('llmTeamBudget')}</Typography.Title>}
     {error && <Alert type="error" title={error} showIcon />}
     {record && <>
+      {scope === 'team_member' && <Alert type="info" title={t('llmPerMemberTotals')} showIcon />}
       <Amounts value={record} t={t} />
       <Descriptions size="small" column={{ xs: 1, sm: 3 }} items={[
         { key: 'remaining', label: t('llmBudgetRemaining'), children: record.remaining ?? '—' },
@@ -163,8 +164,8 @@ function BudgetEditor(props: Props & { subject?: BudgetSubject; refreshAccess?: 
       ]}/>
     </>}
     <Form name={scope ? 'llmScopedBudget' : 'llmTeamBudget'} form={form} layout="vertical"
-      disabled={!record || !manage || saving} onFinish={value => {
-        if (!record || !manage) return;
+      disabled={!record || !manage || saving || enabled === undefined} onFinish={value => {
+        if (!record || !manage || value.enabled === undefined || (value.enabled && value.limit === undefined)) return;
         const limit = value.enabled ? value.limit : null;
         void save({
           version: record.version, currency: value.currency, limit, period: value.period,
@@ -205,7 +206,7 @@ function BudgetEditor(props: Props & { subject?: BudgetSubject; refreshAccess?: 
           ]}>
           <Input inputMode="decimal" maxLength={16} />
         </Form.Item>}
-        {scope && enabled && <>
+        {scope && scope !== 'team_member' && enabled && <>
           <Form.Item name="enforcement" label={t('llmBudgetEnforcement')} rules={[{ required: true }]}>
             <Select style={{ minWidth: 150 }} options={[
               { value: 'block', label: t('llmBudgetBlock') }, { value: 'warn', label: t('llmBudgetWarn') },
@@ -228,7 +229,7 @@ function BudgetEditor(props: Props & { subject?: BudgetSubject; refreshAccess?: 
   </Space>;
 }
 
-function ScopedBudgets(props: Props & { providers: Provider[]; refreshAccess: AccessRefresh }) {
+function ScopedBudgets(props: Props & { team: string; providers: Provider[]; refreshAccess: AccessRefresh }) {
   const { t, providers } = props;
   const [scope, setScope] = useState<BudgetScope>('provider');
   const [id, setId] = useState('');
@@ -239,18 +240,21 @@ function ScopedBudgets(props: Props & { providers: Provider[]; refreshAccess: Ac
       <Select<BudgetScope> value={scope} aria-label={t('llmBudgetScope')} style={{ minWidth: 150 }}
         options={[
           { value: 'provider', label: t('llmProvider') }, { value: 'caller', label: t('llmBudgetCaller') },
+          { value: 'team_member', label: t('llmPerMember') },
         ]} onChange={value => { setScope(value); setId(''); setCaller(''); }} />
       {scope === 'provider' ? (
         <Select aria-label={t('llmBudgetProvider')} placeholder={t('llmProvider')} style={{ minWidth: 200 }}
           showSearch={{ optionFilterProp: 'label' }} value={id || undefined}
           options={providers.map(item => ({ value: item.id, label: item.name }))} onChange={setId} />
-      ) : (
+      ) : scope === 'caller' && (
         <Input.Search aria-label={t('llmCallerId')} placeholder={t('llmCallerId')} value={caller}
           maxLength={64} enterButton={t('llmLoad')} onSearch={value => setId(value.trim())}
           onChange={event => { setCaller(event.target.value); setId(''); }} />
       )}
     </Space>
-    {id && <BudgetEditor {...props} key={scope + '/' + id} subject={{ scope, id }} />}
+    {scope === 'team_member'
+      ? <BudgetEditor {...props} key={scope + '/' + props.team} subject={{ scope, id: props.team }} />
+      : id && <BudgetEditor {...props} key={scope + '/' + id} subject={{ scope, id }} />}
   </Space>;
 }
 
@@ -327,7 +331,7 @@ export function LlmSpendPanel(props: Props & { team: string | null; models: Mode
   return <Space orientation="vertical" size="large" style={{ width: '100%' }}>
     {team !== null && <>
       <BudgetEditor api={props.api} t={t} root={root} manage={props.manage} />
-      <ScopedBudgets {...props} />
+      <ScopedBudgets {...props} team={team} />
       <LlmConditionalBudgets api={props.api} t={t} path={root + 'conditional-budgets'} manage={props.manage}
         models={props.models} providers={providers} refreshAccess={props.refreshAccess} />
       <BudgetAlerts {...props} />

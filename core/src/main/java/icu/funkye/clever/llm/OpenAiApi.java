@@ -935,6 +935,14 @@ public final class OpenAiApi {
                         costRanked && kind != LlmRoutingSignal.Kind.EMBEDDINGS && kind != LlmRoutingSignal.Kind.RERANK
                                 ? outputTokens(body)
                                 : 0;
+                if (tokenPriced
+                        && routes.size() > 1
+                        && responseFiles == null
+                        && (strategy == LlmRegistry.RoutingStrategy.ROUND_ROBIN
+                                || strategy == LlmRegistry.RoutingStrategy.CONSISTENT_HASH)
+                        && callers.hasTargetBudgets(caller)) {
+                    routes = withinBudget(caller, routes, trace);
+                }
                 var eligible = routes;
                 routes = targetSelection.order(
                         eligible,
@@ -2126,6 +2134,22 @@ public final class OpenAiApi {
             if (message.has("reasoning_content")) return "messages";
         }
         return null;
+    }
+
+    private List<LlmRegistry.Route> withinBudget(
+            LlmCallerAccess.Caller caller, List<LlmRegistry.Route> routes, LlmRequestExplanation trace)
+            throws Exception {
+        long now = System.currentTimeMillis();
+        var blocked = new java.util.HashSet<String>();
+        for (var route : routes) {
+            var plan = callers.providerAccounts(caller, route);
+            var account = selectAccount(plan, null, null);
+            if (account == null && !plan.choices().isEmpty()) continue;
+            if (callers.budgetExcluded(caller, route, account, now)) blocked.add(route.providerId());
+        }
+        // Let authoritative admission decide an all-denied result, including any newly released holds.
+        if (blocked.isEmpty() || blocked.size() == routes.size()) return routes;
+        return trace.filter(routes, route -> !blocked.contains(route.providerId()), "budget_exceeded");
     }
 
     private static LlmProviderAccountStore.Selection selectAccount(

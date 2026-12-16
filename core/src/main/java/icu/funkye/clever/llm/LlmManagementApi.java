@@ -406,7 +406,7 @@ public final class LlmManagementApi {
             return json(200, budgetView(spend.replaceBudget(team(r), budget)));
         }));
         for (var scope : LlmSpendStore.Scope.values()) {
-            String path = BASE + "budgets/" + scope.name().toLowerCase(Locale.ROOT) + "/{id}";
+            String path = BASE + "budgets/" + scope.wireName() + "/{id}";
             router.get(path, secure("llm_budget", AuditAction.READ, r -> {
                 String subject = budgetSubject(r, scope);
                 return json(200, scopedBudgetView(scope, subject, spend.scopedBudget(team(r), scope, subject)));
@@ -424,6 +424,10 @@ public final class LlmManagementApi {
                         "enforcement",
                         "thresholds_pct");
                 var budget = scopedBudget(input);
+                if (scope == LlmSpendStore.Scope.MEMBER
+                        && (budget.enforcement() != LlmSpendStore.Enforcement.BLOCK
+                                || !budget.thresholds().isEmpty()))
+                    throw new BadInput("Per-member budgets require block enforcement without alerts");
                 if (input.has("daily_limit")) {
                     var current = spend.scopedBudget(team(r), scope, subject).budget();
                     requireLegacyDayVersion(budget.version(), current.version(), current.period(), current.timezone());
@@ -434,12 +438,46 @@ public final class LlmManagementApi {
             }));
         }
         registerConditionalBudgets(router, spend);
+        String tagPath = BASE + "budget-tags/{kind}/{id}";
+        router.get(
+                tagPath,
+                secure("llm_budget", AuditAction.READ, r -> json(200, budgetTagsView(spend.budgetTags(tagKey(r))))));
+        router.put(tagPath, secure("llm_budget", AuditAction.UPDATE, r -> {
+            var input = body(r, "version", "tags");
+            var key = tagKey(r);
+            try {
+                var assignment =
+                        new LlmBudgetTags.Assignment(version(input, false), LlmResourceTags.read(input.path("tags")));
+                return json(200, budgetTagsView(spend.replaceBudgetTags(key, assignment)));
+            } catch (IllegalArgumentException invalid) {
+                throw new BadInput("Invalid budget tags");
+            }
+        }));
         router.get(BASE + "budget-alerts", secure("llm_budget_alert", AuditAction.READ, r -> {
             var result = JSON.createObjectNode();
             var items = result.putArray("items");
             for (var alert : spend.alerts(team(r), budgetAlertLimit(r))) items.add(budgetAlertView(alert));
             return json(200, result);
         }));
+    }
+
+    private static ObjectNode budgetTagsView(LlmBudgetTags.Assignment row) {
+        var result = JSON.createObjectNode().put("version", row.version());
+        row.tags().forEach(result.putObject("tags")::put);
+        return result;
+    }
+
+    private static LlmBudgetTags.Key tagKey(GatewayRequest r) {
+        String kind = r.pathParam("kind");
+        String subject = id(r);
+        if (!Set.of("team", "caller", "member", "model", "target").contains(kind)
+                || !subject.matches(
+                        switch (kind) {
+                            case "caller" -> "[A-Za-z0-9_-]{1,64}";
+                            case "target" -> "[A-Za-z0-9_-]{1,36}:[A-Za-z0-9_-]{1,36}";
+                            default -> "[A-Za-z0-9_-]{1,36}";
+                        })) throw new BadInput("Invalid budget tag subject");
+        return new LlmBudgetTags.Key(team(r), kind + "/" + subject);
     }
 
     private void registerConditionalBudgets(Router router, LlmSpendStore spend) {
@@ -491,12 +529,19 @@ public final class LlmManagementApi {
             throw new BadInput("Expected at least one conditional spend selector");
         var providerTags = new TreeMap<String, String>();
         var accountTags = new TreeMap<String, String>();
+        var callerTags = new TreeMap<String, String>();
+        var modelTags = new TreeMap<String, String>();
         for (var entry : object.properties()) {
             String key = entry.getKey();
             if (Set.of("caller_id", "model_id", "provider_id", "provider_account_id", "member_id")
                     .contains(key)) continue;
             if (!entry.getValue().isTextual()) throw new BadInput("Invalid conditional spend selector");
-            if (key.startsWith(LlmResourceTags.PROVIDER_CONDITION_PREFIX))
+            if (key.startsWith("tag:"))
+                callerTags.put(key.substring("tag:".length()), entry.getValue().textValue());
+            else if (key.startsWith("model_tag:"))
+                modelTags.put(
+                        key.substring("model_tag:".length()), entry.getValue().textValue());
+            else if (key.startsWith(LlmResourceTags.PROVIDER_CONDITION_PREFIX))
                 providerTags.put(
                         key.substring(LlmResourceTags.PROVIDER_CONDITION_PREFIX.length()),
                         entry.getValue().textValue());
@@ -514,7 +559,13 @@ public final class LlmManagementApi {
         LlmSpendStore.ConditionalSelectors match;
         try {
             match = new LlmSpendStore.ConditionalSelectors(
-                    new LlmQuotaPolicy.Match(caller, model, provider), providerTags, account, accountTags, member);
+                    new LlmQuotaPolicy.Match(caller, model, provider),
+                    providerTags,
+                    account,
+                    accountTags,
+                    member,
+                    callerTags,
+                    modelTags);
         } catch (IllegalArgumentException e) {
             throw new BadInput(e.getMessage());
         }
@@ -551,6 +602,8 @@ public final class LlmManagementApi {
         result.remove("daily_limit");
         var match = result.putObject("match");
         var selectors = budget.selectors();
+        selectors.callerTags().forEach((key, value) -> match.put("tag:" + key, value));
+        selectors.modelTags().forEach((key, value) -> match.put("model_tag:" + key, value));
         var ids = selectors.ids();
         if (ids.callerId() != null) match.put("caller_id", ids.callerId());
         if (ids.modelId() != null) match.put("model_id", ids.modelId());
@@ -568,6 +621,7 @@ public final class LlmManagementApi {
 
     private String budgetSubject(GatewayRequest request, LlmSpendStore.Scope scope) throws SQLException {
         String subject = id(request);
+        if (scope == LlmSpendStore.Scope.MEMBER && !team(request).equals(subject)) throw new NoSuchElementException();
         int max = scope == LlmSpendStore.Scope.PROVIDER ? 36 : 64;
         if (subject == null || subject.length() > max || !subject.matches("[A-Za-z0-9_-]+"))
             throw new BadInput("Invalid budget subject ID");
@@ -769,9 +823,12 @@ public final class LlmManagementApi {
                         state.startsAtMs(),
                         state.resetsAtMs(),
                         state.totals())
-                .put("scope", scope.name().toLowerCase(Locale.ROOT))
+                .put("scope", scope.wireName())
                 .put("subject_id", subject)
                 .put("enforcement", budget.enforcement().name().toLowerCase(Locale.ROOT));
+        if (scope == LlmSpendStore.Scope.MEMBER) {
+            result.put("totals_scope", "all_members").putNull("remaining").putNull("overrun");
+        }
         var thresholds = result.putArray("thresholds_pct");
         budget.thresholds().forEach(thresholds::add);
         return result;

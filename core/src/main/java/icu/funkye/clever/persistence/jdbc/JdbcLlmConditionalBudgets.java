@@ -1,5 +1,6 @@
 package icu.funkye.clever.persistence.jdbc;
 
+import icu.funkye.clever.llm.LlmBudgetTags;
 import icu.funkye.clever.llm.LlmQuotaPolicy;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmResourceTags;
@@ -36,7 +37,7 @@ final class JdbcLlmConditionalBudgets {
     private static final String SELECT =
             """
             SELECT id,version,caller_id,model_id,provider_id,currency,spend_limit,budget_period,budget_timezone,
-              provider_tags,account_id,account_tags,member_id
+              provider_tags,account_id,account_tags,member_id,caller_tags,model_tags
             FROM clever_llm_conditional_budget WHERE team_id=?
             """;
     private final DataSource db;
@@ -78,8 +79,8 @@ final class JdbcLlmConditionalBudgets {
                     """
                     INSERT INTO clever_llm_conditional_budget
                       (team_id,id,version,caller_id,model_id,provider_id,currency,spend_limit,budget_period,budget_timezone,
-                       provider_tags,account_id,account_tags,member_id)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                       provider_tags,account_id,account_tags,member_id,caller_tags,model_tags)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     """,
                     team,
                     policy.id(),
@@ -94,7 +95,9 @@ final class JdbcLlmConditionalBudgets {
                     LlmResourceTags.toStorage(selectors.providerTags()),
                     selectors.accountId(),
                     LlmResourceTags.toStorage(selectors.accountTags()),
-                    selectors.memberId())) {
+                    selectors.memberId(),
+                    LlmResourceTags.toStorage(selectors.callerTags()),
+                    LlmResourceTags.toStorage(selectors.modelTags()))) {
                 s.executeUpdate();
             }
             return state(c, team, policy, JdbcLlmQuotaStore.now(c));
@@ -146,6 +149,25 @@ final class JdbcLlmConditionalBudgets {
         });
     }
 
+    LlmBudgetTags.Assignment assignment(LlmBudgetTags.Key key, LlmBudgetTags.Assignment requested) throws SQLException {
+        return write(key.team(), c -> {
+            JdbcLlmBudgetTags.verify(c, key);
+            var current = JdbcLlmBudgetTags.read(c, key);
+            if (requested == null) return current;
+            if (requested.version() != current.version() || current.version() == Long.MAX_VALUE)
+                throw new LlmRegistry.Conflict();
+            var next = new LlmBudgetTags.Assignment(current.version() + 1, requested.tags());
+            String sql = current.version() == 0
+                    ? "INSERT INTO clever_llm_budget_tags(version,tags,team_id,subject_key) VALUES (?,?,?,?)"
+                    : "UPDATE clever_llm_budget_tags SET version=?,tags=? WHERE team_id=? AND subject_key=?";
+            try (var statement = statement(
+                    c, sql, next.version(), LlmResourceTags.toStorage(next.tags()), key.team(), key.subject())) {
+                statement.executeUpdate();
+            }
+            return next;
+        });
+    }
+
     private <T> T write(String team, Mutation<T> operation) throws SQLException {
         requireTeam(team);
         try (var c = db.getConnection()) {
@@ -187,23 +209,21 @@ final class JdbcLlmConditionalBudgets {
                 .toList();
     }
 
-    static void checkLimit(Connection c, String team, ConditionalBudget budget, Price price, long now)
+    static void checkLimit(
+            Connection c, String team, ConditionalBudget budget, Price price, long now, boolean targetOnly)
             throws SQLException {
         var terms = budget.terms();
         var window = terms.period().window(now, terms.timezone());
-        if (terms.limit().signum() == 0) throw exceeded(budget, window, now);
+        if (terms.limit().signum() == 0) throw exceeded(budget, window, now, targetOnly);
         if (price == null || price.currency() != terms.currency()) throw PriceRequired.conditional();
         var used = charged(c, team, budget, terms.currency(), window, now).charged();
         if (used.compareTo(terms.limit()) >= 0 || used.add(price.hold()).compareTo(terms.limit()) > 0)
-            throw exceeded(budget, window, now);
+            throw exceeded(budget, window, now, targetOnly);
     }
 
-    private static Exceeded exceeded(ConditionalBudget budget, Window window, long now) {
+    private static Exceeded exceeded(ConditionalBudget budget, Window window, long now, boolean targetOnly) {
         return Exceeded.conditional(
-                (window.resetsAtMs() - now + 999) / 1000,
-                budget.terms().period(),
-                window.resetsAtMs(),
-                budget.selectors());
+                (window.resetsAtMs() - now + 999) / 1000, budget.terms().period(), window.resetsAtMs(), targetOnly);
     }
 
     private static ConditionalBudget get(Connection c, String team, String id) throws SQLException {
@@ -232,7 +252,9 @@ final class JdbcLlmConditionalBudgets {
                         LlmResourceTags.fromStorage(row.getString(10)),
                         row.getString(11),
                         LlmResourceTags.fromStorage(row.getString(12)),
-                        row.getString(13)),
+                        row.getString(13),
+                        LlmResourceTags.fromStorage(row.getString(14)),
+                        LlmResourceTags.fromStorage(row.getString(15))),
                 new ConditionalTerms(
                         Currency.valueOf(row.getString(6)),
                         row.getBigDecimal(7),
@@ -267,6 +289,14 @@ final class JdbcLlmConditionalBudgets {
         equality(sql, args, "u.member_id", selectors.memberId(), mysql);
         tags(sql, args, "clever_llm_usage_provider_tag", selectors.providerTags(), mysql);
         tags(sql, args, "clever_llm_usage_account_tag", selectors.accountTags(), mysql);
+        tags(sql, args, "clever_llm_usage_caller_tag", selectors.callerTags(), mysql);
+        for (var tag : selectors.modelTags().entrySet()) {
+            sql.append(" AND (");
+            tagExists(sql, args, "clever_llm_usage_model_tag", tag, mysql);
+            sql.append(" OR ");
+            tagExists(sql, args, "clever_llm_usage_target_tag", tag, mysql);
+            sql.append(')');
+        }
         sql.append(" GROUP BY s.currency");
         try (var s = statement(c, sql.toString(), args.toArray());
                 var row = s.executeQuery()) {
@@ -279,13 +309,19 @@ final class JdbcLlmConditionalBudgets {
     private static void tags(
             StringBuilder sql, List<Object> args, String table, Map<String, String> tags, boolean mysql) {
         for (var tag : tags.entrySet()) {
-            sql.append(" AND EXISTS (SELECT 1 FROM ")
-                    .append(table)
-                    .append(" t" + " WHERE t.request_id=u.request_id AND t.attempt_no=u.attempt_no AND t.tag_key=?");
-            args.add(tag.getKey());
-            equality(sql, args, "t.tag_value", tag.getValue(), mysql);
-            sql.append(')');
+            sql.append(" AND ");
+            tagExists(sql, args, table, tag, mysql);
         }
+    }
+
+    private static void tagExists(
+            StringBuilder sql, List<Object> args, String table, Map.Entry<String, String> tag, boolean mysql) {
+        sql.append("EXISTS (SELECT 1 FROM ")
+                .append(table)
+                .append(" t" + " WHERE t.request_id=u.request_id AND t.attempt_no=u.attempt_no AND t.tag_key=?");
+        args.add(tag.getKey());
+        equality(sql, args, "t.tag_value", tag.getValue(), mysql);
+        sql.append(')');
     }
 
     private static void equality(StringBuilder sql, List<Object> args, String column, String value, boolean mysql) {
