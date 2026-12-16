@@ -5260,6 +5260,13 @@ class ApplicationRoutesSnapshotTest {
                                     originalPlugins.appBridgeCleanup(),
                                     originalPlugins.appBridgeSessionService());
                         }
+                        // Both composite loaders commit before BoundedSnapshot publishes. Hold the first
+                        // Tool commit in one H2 case to exercise the gap after both JDBC commits.
+                        int beforeRefresh = driver.refreshCommits.get();
+                        driver.toolCommits = new CountDownLatch(2);
+                        Gate firstToolCommit =
+                                httpPlugin && allSettings && flags == 0 && dialect.equals("h2") ? new Gate() : null;
+                        driver.afterToolCommit.set(firstToolCommit);
                         var router = ApplicationRoutes.create(
                                         core,
                                         identity,
@@ -5271,8 +5278,29 @@ class ApplicationRoutesSnapshotTest {
                         var pipelineToClose = testPipeline;
                         try (pipelineToClose;
                                 var netty = new NettyHttp1TestServer(router)) {
-                            int beforeRefresh = driver.refreshCommits.get();
-                            awaitRefreshes(driver, beforeRefresh + 2);
+                            if (firstToolCommit != null) {
+                                try {
+                                    assertThat(firstToolCommit.reached.await(5, TimeUnit.SECONDS))
+                                            .isTrue();
+                                    awaitRefreshes(driver, beforeRefresh + 2);
+                                    var cold = post(netty, "/mcp", bearer, "tools/list", id);
+                                    assertThat(cold.statusCode())
+                                            .as(cold.body())
+                                            .isEqualTo(503);
+                                    assertThat(cold.body())
+                                            .isEqualTo("{\"detail\":\"Data-plane snapshot unavailable\"}");
+                                    assertThat(preHttpCalls).hasValue(0);
+                                    assertThat(postHttpCalls).hasValue(0);
+                                    assertThat(calls).hasValue(0);
+                                } finally {
+                                    firstToolCommit.resume.countDown();
+                                }
+                            }
+                            // The same fixed-delay Tool scheduler cannot start its second load until
+                            // the first refresh returns. Never retry the measured list or Tool call.
+                            assertThat(driver.toolCommits.await(8, TimeUnit.SECONDS))
+                                    .as("second Tool snapshot commit, flags=%s", flags)
+                                    .isTrue();
                             if (oidc) {
                                 var gate = new Gate();
                                 jwksGate.set(gate);
@@ -8218,6 +8246,8 @@ class ApplicationRoutesSnapshotTest {
         final AtomicInteger borrows = new AtomicInteger();
         final AtomicInteger auditExecutions = new AtomicInteger();
         final AtomicInteger refreshCommits = new AtomicInteger();
+        volatile CountDownLatch toolCommits = new CountDownLatch(0);
+        final AtomicReference<Gate> afterToolCommit = new AtomicReference<>();
         // A second load cannot commit until the previous refresh has published.
         // Classify each scheduler by its query because both threads share a name.
         final java.util.Set<Thread> listRefreshThreads = java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -8343,6 +8373,15 @@ class ApplicationRoutesSnapshotTest {
                                                             .equals(
                                                                     "icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotLoader"))) {
                                 refreshCommits.incrementAndGet();
+                                if (!listRefreshThreads.contains(Thread.currentThread())) {
+                                    toolCommits.countDown();
+                                    var gate = afterToolCommit.getAndSet(null);
+                                    if (gate != null) {
+                                        gate.reached.countDown();
+                                        if (!gate.resume.await(10, TimeUnit.SECONDS))
+                                            throw new SQLException("Tool commit gate timeout");
+                                    }
+                                }
                             }
                             if (value instanceof PreparedStatement statement)
                                 return wrap(PreparedStatement.class, statement);
