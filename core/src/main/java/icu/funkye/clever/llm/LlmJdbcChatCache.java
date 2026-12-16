@@ -23,7 +23,7 @@ public final class LlmJdbcChatCache implements LlmSharedChatCache {
     private static final String INSERT =
             "INSERT INTO " + TABLE + " (slot,digest,generation,expires_at,reply,partition_digest,embedding) VALUES ";
 
-    record Match(LlmExactChatCache.Key key, String generation) {}
+    record Match(LlmExactChatCache.Key key, String generation, double similarity) {}
 
     record Snapshot(byte[] value, String generation, long expiresAt) {}
 
@@ -141,7 +141,7 @@ public final class LlmJdbcChatCache implements LlmSharedChatCache {
                 while (rows.next()) {
                     double score = vector.sharedSimilarity(rows.getBytes(3));
                     if (score >= threshold && (best == null || score > bestScore)) {
-                        best = new Match(new LlmExactChatCache.Key(rows.getString(1)), rows.getString(2));
+                        best = new Match(new LlmExactChatCache.Key(rows.getString(1)), rows.getString(2), score);
                         bestScore = score;
                     }
                 }

@@ -5,6 +5,7 @@ import icu.funkye.clever.audit.SecurityAuditService.Operation;
 import icu.funkye.clever.audit.SecurityAuditService.Outcome;
 import icu.funkye.clever.auth.AuthenticationException;
 import icu.funkye.clever.auth.AuthenticationStoreUnavailableException;
+import icu.funkye.clever.config.RuntimeSettings;
 import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
@@ -39,6 +40,7 @@ public final class OpenAiApi {
     private final ApacheRemoteMediaClient remoteMedia;
     private final LlmHeadroom headroom;
     private final LlmExactChatCache chatCache;
+    private final LlmCacheHeaders cacheHeaders;
     private final LlmSemanticChatCache semanticCache = new LlmSemanticChatCache();
     private final LlmJdbcChatCache sharedCache;
     private final LlmSemanticProbe semanticProbe;
@@ -152,6 +154,33 @@ public final class OpenAiApi {
             LlmJdbcChatCache sharedCache,
             ApacheRemoteMediaClient remoteMedia,
             SecurityAuditService securityAudit) {
+        this(
+                callers,
+                adapter,
+                maxRequestBytes,
+                maxUploadBytes,
+                secretCipher,
+                telemetry,
+                guardrails,
+                sharedCache,
+                remoteMedia,
+                securityAudit,
+                LlmCacheHeaders.configured(RuntimeSettings.getenv(LlmCacheHeaders.SETTING)));
+    }
+
+    OpenAiApi(
+            LlmCallerAccess callers,
+            OpenAiChatAdapter adapter,
+            int maxRequestBytes,
+            int maxUploadBytes,
+            SecretCipher secretCipher,
+            TelemetryTracer telemetry,
+            LlmChatGuardrails guardrails,
+            LlmJdbcChatCache sharedCache,
+            ApacheRemoteMediaClient remoteMedia,
+            SecurityAuditService securityAudit,
+            LlmCacheHeaders cacheHeaders) {
+        this.cacheHeaders = cacheHeaders;
         this.securityAudit = java.util.Objects.requireNonNull(securityAudit);
         this.chatCache = new LlmExactChatCache(sharedCache);
         this.remoteMedia = remoteMedia;
@@ -801,7 +830,7 @@ public final class OpenAiApi {
                     requestedTags,
                     cacheKey,
                     cached,
-                    "hit",
+                    null,
                     deadline,
                     abort,
                     guardRevision,
@@ -827,12 +856,13 @@ public final class OpenAiApi {
                 : null;
         var embedding = semanticAttempt == null ? null : semanticAttempt.result();
         if (embedding != null && cacheControl.read()) {
-            var similarKey = sharedSemantic == null
+            var localMatch = sharedSemantic == null
                     ? semanticCache.find(
                             embedding.query(),
                             embedding.vector(),
                             chatPolicy.semanticCache().threshold())
                     : null;
+            var similarKey = localMatch == null ? null : localMatch.key();
             var sharedMatch = semanticAttempt.sharedMatch();
             if (similarKey != null || sharedMatch != null) {
                 var local = similarKey == null ? null : chatCache.read(similarKey);
@@ -848,7 +878,7 @@ public final class OpenAiApi {
                             requestedTags,
                             cacheKey,
                             candidate,
-                            "semantic-hit",
+                            localMatch != null ? localMatch.similarity() : sharedMatch.similarity(),
                             deadline,
                             abort,
                             guardRevision,
@@ -1575,9 +1605,9 @@ public final class OpenAiApi {
                     else if (!cacheControl.read()) semanticCache.remove(cacheKey);
                 }
                 var result = inspected.response();
-                if (cacheKey != null && !cacheControl.read()) result = chatCacheStatus(result, "bypass");
-                else if (cachedReply && cacheBackend == LlmRegistry.CacheBackend.SHARED)
-                    result = chatCacheStatus(result, "miss");
+                if (cacheKey != null)
+                    result = cacheHeaders.fresh(
+                            result, cacheControl, cachedReply && cacheBackend == LlmRegistry.CacheBackend.SHARED);
                 return protocolOutput(protocolGuard, anthropic, projectGemini(gemini, result));
             } catch (Exception e) {
                 response.abortStream();
@@ -1987,7 +2017,7 @@ public final class OpenAiApi {
             List<String> requestedTags,
             LlmExactChatCache.Key requestKey,
             GatewayResponse cached,
-            String hit,
+            Double similarity,
             long deadline,
             RequestAbortSignal abort,
             LlmExternalChatInspector.BeforeDispatch guardRevision,
@@ -2015,7 +2045,7 @@ public final class OpenAiApi {
         if (!inspected.reusable()) return null;
         if (policy.externalGuardrails() != null || guardScope.active()) guardRevision.run();
         if (abort.isAborted()) throw new IOException("Request aborted");
-        return chatCacheStatus(inspected.response(), hit);
+        return cacheHeaders.hit(inspected.response(), similarity);
     }
 
     private static List<String> requestRoutingTags(GatewayRequest request) {
@@ -2024,12 +2054,6 @@ public final class OpenAiApi {
         } catch (IllegalArgumentException invalid) {
             throw Failure.invalid(null, invalid.getMessage());
         }
-    }
-
-    private static GatewayResponse chatCacheStatus(GatewayResponse response, String status) {
-        var headers = new HashMap<>(response.headers());
-        headers.put("x-clever-cache", status);
-        return response.withHeaders(headers);
     }
 
     private void recheckChatPolicy(

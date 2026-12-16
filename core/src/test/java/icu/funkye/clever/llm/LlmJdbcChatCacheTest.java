@@ -49,6 +49,7 @@ class LlmJdbcChatCacheTest {
             assertThat(right.read(FIRST, 2)).isNull();
             var match = right.find(query, vector, 0.99);
             assertThat(match.key()).isEqualTo(FIRST);
+            assertThat(match.similarity()).isEqualTo(1.0);
             var matched = right.read(match, 256);
             right.promote(match, SECOND, matched);
             assertThat(left.put(FIRST, "new".getBytes(), 60, null)).isTrue();
@@ -78,7 +79,7 @@ class LlmJdbcChatCacheTest {
         assertThat(postgres.put(FIRST, "reply".getBytes(), 60, new LlmSemanticProbe.Result(query, vector)))
                 .isFalse();
         assertThat(postgres.find(query, vector, 0.99)).isNull();
-        var match = new LlmJdbcChatCache.Match(FIRST, "generation");
+        var match = new LlmJdbcChatCache.Match(FIRST, "generation", 1);
         assertThat(postgres.read(match, 256)).isNull();
         postgres.promote(match, SECOND, new LlmJdbcChatCache.Snapshot("reply".getBytes(), "generation", 100));
     }
