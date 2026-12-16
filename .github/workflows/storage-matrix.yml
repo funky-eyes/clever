@@ -125,7 +125,7 @@ jobs:
           docker exec "${{ job.services.postgres.id }}" createdb -U clever clever_console_acceptance
           trap 'docker exec "${{ job.services.postgres.id }}" dropdb -U clever clever_console_acceptance' EXIT
           npm install --prefix "$PLAYWRIGHT_BROWSERS_PATH" --no-save --ignore-scripts playwright@1.57.0
-          node "$CLEVER_PLAYWRIGHT_MODULE/cli.js" install --with-deps chromium
+          bash scripts/install-playwright-ubuntu.sh
           "$CLEVER_SMOKE_PYTHON" -m pip install --disable-pip-version-check 'openai==2.14.0'
           jars=(core/target/clever-core-*.jar)
           [[ ${#jars[@]} -eq 1 ]]
