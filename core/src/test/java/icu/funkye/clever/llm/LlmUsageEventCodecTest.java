@@ -61,6 +61,23 @@ class LlmUsageEventCodecTest {
     }
 
     @Test
+    void authenticatedJournalPreservesEffectiveTagsWithoutReevaluatingNewPolicy() throws Exception {
+        var event = sample(true);
+        var tags = new TreeMap<String, String>();
+        for (int i = 0; i < 96; i++) tags.put("key" + i, "value");
+        var tagged =
+                event.model().withBudgetTags(new LlmBudgetTags(tags, Map.of("region", "东"), Map.of("region", "西")));
+        var attempt = new LlmAccountingAttempt(
+                event.key(), event.credentialId(), tagged, false, 100, 5000, false, event.route(), event.accountId());
+        var completed = attempt.event(event.outcome(), event.counts(), null, 1, null, false, false);
+        var bytes = LlmUsageEventCodec.encode(completed);
+        assertThat(LlmUsageEventCodec.decode(bytes)).isEqualTo(completed);
+        tags.put("overflow", "extra");
+        assertThatThrownBy(() -> new LlmBudgetTags(tags, Map.of(), Map.of()))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void replayContainsTheOriginalAccountingInputs() throws Exception {
         for (boolean full : List.of(true, false)) {
             var value = sample(full);

@@ -237,9 +237,39 @@ Thresholds are optional. Configure up to 20 different whole percentages from 1 t
 
 Configure the same `CLEVER_LLM_BUDGET_WEBHOOK_URL` on every replica to deliver events to an operator-controlled HTTPS endpoint. For a loopback fixture, an explicitly allowlisted loopback host may use HTTP. Set `CLEVER_LLM_BUDGET_WEBHOOK_BEARER` if the receiver requires a bearer credential. The callback is a JSON POST with the event ID, team and scope IDs, threshold, period and monetary amounts. Treat the event ID in `Idempotency-Key` as the deduplication key at the receiver. HTTP 2xx completes delivery. Other outcomes retry five times after the initial attempt, with delays of 1, 2, 4, 8 and 16 seconds and additional poll time. An expired delivery lease allows another replica to resume. If a receiver accepts an event before the gateway can acknowledge it in the database, the receiver may see the same event again. [AISIX budget alerts](https://docs.api7.ai/ai-gateway/traffic-controls/budget-alerts)
 
+### Per-member spend budgets
+
+Choose **Per team member** under **Spend & budgets**, or use `GET` and `PUT /teams/{team}/llm/budgets/team_member/{team}`. The last ID must equal the managing team. Use the version returned by GET. This example gives each member a monthly USD 25 cap.
+
+```json
+{"version":0,"currency":"USD","period":"month","timezone":"Asia/Shanghai","limit":"25","enforcement":"block","thresholds_pct":[]}
+```
+
+Each enabled, verified owner of a team-bound local API token has a balance in that team. Two tokens owned by one member draw on the same limit. The same person in another team has a separate balance. Callers without a verified local membership skip only this scope. Authentication, grants and other matching budgets still apply. A conditional `member_id` rule can impose a tighter limit. Use zero to block or a versioned update with `limit: null` to disable. This scope supports blocking only and no alerts. Estimated, held and uncertain spend are totals across attributed members (`totals_scope=all_members`). Remaining and overrun are null because balances are individual.
+
+### Budget tag assignments
+
+Use `GET` and `PUT /teams/{team}/llm/budget-tags/{kind}/{id}` with team-scoped read and manage permissions respectively. Assign tags via the management API, then select conditions in the console. Use non-secret labels only. This body replaces all tags on one resource. Use the current version and an empty tags object to clear them. Stale edits return HTTP 409.
+
+```json
+{"version":0,"tags":{"region":"west","pool":"interactive"}}
+```
+
+| Kind | ID | Resolution |
+| --- | --- | --- |
+| `member` | Local member ID | First layer for `tag:<key>` |
+| `team` | Same team ID | Overrides member values per key |
+| `caller` | Team-bound API token ID | Overrides both preceding layers per key |
+| `model` | Team model ID | Alias values for `model_tag:<key>` |
+| `target` | `{modelId}:{providerId}` | Primary or fallback target values for `model_tag:<key>` |
+
+Tag keys and values follow the provider tag rules below. Each model condition can match the alias or the selected target, even if both define the key. Missing values fail equality. Request headers cannot set budget tags. There is no JWT tag-claim mapping or nested model-group inheritance. Bindings follow stable team and subject IDs. Clear them before removing a subject if a future grant to the same ID should start without those labels.
+
+LLM migration 48 adds one assignment table, two nullable conditional selector columns and three attempt-tag tables. Upgrade all writers and readers before enabling these features. Older gateways cannot enforce these policies or replay tagged V2 journal records. The new reader also accepts V1. Local balances include published spend and local reservations, subject to refresh lag and the existing delivery health policy. Use database accounting for transactional reservations across replicas.
+
 ### Conditional spend budgets
 
-Open **Spend & budgets** and select **Add conditional budget** to cap spend for a subset of a team's requests. The same policies are available at `/teams/{team}/llm/conditional-budgets`. List up to 32 policies with `GET` or create one with `POST`. Each policy combines the team with one or more exact selectors in `match`. Use `caller_id` for a managed LLM caller token, `model_id` for a team-visible alias, `provider_id` for a provider, `provider_account_id` for a configured platform credential account, and `member_id` for a user in the team. Use `provider_key_tag:<key>` for provider registration tags and `provider_account_tag:<key>` for credential account tags. All supplied selectors must match. Provider and account conditions follow the credential selected for each attempt, including fallback attempts. Member attribution follows the verified owner of a team-bound Clever API token across that member’s tokens in the team. Shared OIDC caller mappings and platform-only credentials have no member attribution.
+Open **Spend & budgets** and select **Add conditional budget** to cap spend for a subset of a team's requests. The same policies are available at `/teams/{team}/llm/conditional-budgets`. List up to 32 policies with `GET` or create one with `POST`. Each policy combines the team with one or more exact selectors in `match`. Use `caller_id` for a managed LLM caller token, `model_id` for a team-visible alias, `provider_id` for a provider, `provider_account_id` for a configured platform credential account, and `member_id` for a user in the team. Use `provider_key_tag:<key>` for provider registration tags and `provider_account_tag:<key>` for credential account tags. Use `tag:<key>` and `model_tag:<key>` for [budget tag assignments](#budget-tag-assignments). All supplied selectors must match. Provider and account conditions follow the credential selected for each attempt, including fallback attempts. Member attribution follows the verified owner of a team-bound Clever API token across that member’s tokens in the team. Shared OIDC caller mappings and platform-only credentials have no member attribution.
 
 ```json
 {
@@ -253,9 +283,9 @@ Open **Spend & budgets** and select **Add conditional budget** to cap spend for 
 
 Use **Providers → Edit → Add provider tag**, or include a `tags` object in a versioned provider management request. A PUT without `tags` keeps the configured map. An explicit empty object clears it. Keys use lowercase ASCII letters, digits and underscores, start with a letter, and have at most 63 characters. Each registration accepts up to 32 tags with nonempty, case-sensitive string values of at most 128 Unicode characters. Values must have no control characters or surrounding whitespace. Provider tags are non-secret metadata and are visible to authorized teams with a grant for the provider.
 
-Each attempt stores the tags from the provider registration and credential account that supplied its credential. Spend uses that recorded snapshot and the member identity for the pending hold and later settlement. Tag edits affect fresh dispatches and preserve earlier attribution. Older attempts contribute only to the selectors for which attribution was recorded.
+Priced attempts retain effective caller tags, alias and selected target tags, and provider and credential account tags at admission. Spend uses that recorded snapshot and the member identity for the pending hold and later settlement. Tag edits affect fresh dispatches and preserve earlier attribution. Older attempts contribute only to the selectors for which attribution was recorded.
 
-For a Chat alias with multiple targets, a blocking provider budget or a conditional budget with a provider, credential account or corresponding tag selector can exclude a single candidate. Clever checks the selected credential and moves to the next authorized target in routing order. It does not switch credentials within a provider to escape a cap. If the first target is excluded, the next eligible one can serve the request even with `max_fallbacks=0`. Excluded candidates consume no attempt, fallback slot, quota or spend hold. A real upstream failure still follows the configured retry policy.
+For a Chat alias with multiple targets, a blocking provider budget or a conditional budget with a provider, credential account or corresponding tag selector can exclude a single candidate. In the snapshot path, weighted round robin and consistent hashing preview the published balances and applicable local holds before ordering. A model tag supplied only by the target can exclude that candidate. A match on the alias alone is shared. If all appear excluded, normal admission determines the actual denial. The preview acquires no reservations. Each candidate still faces admission with its selected credential. New holds and refunds can change availability after the preview. Ordered failover, metric-based ordering, requests tied to uploaded files and legacy JDBC routing retain per-attempt checks. It does not switch credentials within a provider to escape a cap. If the first target is excluded, the next eligible one can serve the request even with `max_fallbacks=0`. Excluded candidates consume no attempt, fallback slot, quota or spend hold. A real upstream failure still follows the configured retry policy.
 
 Team and caller caps and conditional budgets that match only the caller, member or alias apply across targets. If one of these blocks admission, or every target is over budget, the gateway returns HTTP 429 `budget_exceeded` with the reporting rule’s reset headers. Missing required prices and unverifiable admission stop dispatch. A request bound to a prior response cannot switch targets. A stream that has started stays on its original upstream.
 

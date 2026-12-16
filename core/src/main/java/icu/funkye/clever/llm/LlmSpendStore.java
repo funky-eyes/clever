@@ -175,7 +175,12 @@ public interface LlmSpendStore {
 
     enum Scope {
         CALLER,
-        PROVIDER
+        PROVIDER,
+        MEMBER;
+
+        String wireName() {
+            return this == MEMBER ? "team_member" : name().toLowerCase(java.util.Locale.ROOT);
+        }
     }
 
     enum Enforcement {
@@ -239,8 +244,21 @@ public interface LlmSpendStore {
             Map<String, String> providerTags,
             String accountId,
             Map<String, String> accountTags,
-            String memberId) {
+            String memberId,
+            Map<String, String> callerTags,
+            Map<String, String> modelTags) {
+        public ConditionalSelectors(
+                LlmQuotaPolicy.Match ids,
+                Map<String, String> providerTags,
+                String accountId,
+                Map<String, String> accountTags,
+                String memberId) {
+            this(ids, providerTags, accountId, accountTags, memberId, Map.of(), Map.of());
+        }
+
         public ConditionalSelectors {
+            callerTags = LlmResourceTags.immutable(callerTags);
+            modelTags = LlmResourceTags.immutable(modelTags);
             Objects.requireNonNull(ids);
             providerTags = LlmResourceTags.immutable(providerTags);
             accountTags = LlmResourceTags.immutable(accountTags);
@@ -253,7 +271,9 @@ public interface LlmSpendStore {
                     && providerTags.isEmpty()
                     && accountId == null
                     && accountTags.isEmpty()
-                    && memberId == null)
+                    && memberId == null
+                    && callerTags.isEmpty()
+                    && modelTags.isEmpty())
                 throw new IllegalArgumentException("A conditional budget requires at least one additional selector");
         }
 
@@ -262,8 +282,14 @@ public interface LlmSpendStore {
             return ids.providerId() != null || !providerTags.isEmpty() || accountId != null || !accountTags.isEmpty();
         }
 
+        // A model selector satisfied by the alias alone applies to every target.
+        public boolean targetOnly(LlmRegistry.Model selected) {
+            return targetOnly() || !selected.budgetTags().model().entrySet().containsAll(modelTags.entrySet());
+        }
+
         public boolean matches(String caller, LlmRegistry.Model model) {
             return ids.includes(caller, model)
+                    && model.budgetTags().matches(callerTags, modelTags)
                     && (accountId == null || accountId.equals(model.selectedAccountId()))
                     && (memberId == null || memberId.equals(model.selectedMemberId()))
                     && model.selectedProviderTags().entrySet().containsAll(providerTags.entrySet())
@@ -355,6 +381,15 @@ public interface LlmSpendStore {
         }
     }
 
+    default LlmBudgetTags.Assignment budgetTags(LlmBudgetTags.Key key) throws SQLException {
+        throw new UnsupportedOperationException();
+    }
+
+    default LlmBudgetTags.Assignment replaceBudgetTags(LlmBudgetTags.Key key, LlmBudgetTags.Assignment requested)
+            throws SQLException {
+        throw new UnsupportedOperationException();
+    }
+
     Pricing pricing(String provider, String model) throws SQLException;
 
     Pricing replacePricing(String provider, String model, long version, Price price) throws SQLException;
@@ -383,8 +418,12 @@ public interface LlmSpendStore {
 
     default ConditionalBudgetState createConditionalBudget(
             String team, ConditionalSelectors selectors, ConditionalTerms terms) throws SQLException {
-        if (selectors.accountId() != null || !selectors.accountTags().isEmpty() || selectors.memberId() != null)
-            throw new UnsupportedOperationException("Credential account and member spend selectors are unavailable");
+        if (!selectors.callerTags().isEmpty()
+                || !selectors.modelTags().isEmpty()
+                || selectors.accountId() != null
+                || !selectors.accountTags().isEmpty()
+                || selectors.memberId() != null)
+            throw new UnsupportedOperationException("Extended conditional spend selectors are unavailable");
         return createConditionalBudget(team, selectors.ids(), selectors.providerTags(), terms);
     }
 
@@ -426,8 +465,11 @@ public interface LlmSpendStore {
 
         public static Exceeded conditional(
                 long retryAfter, Period period, long resetsAtMs, ConditionalSelectors selectors) {
-            return new Exceeded(
-                    retryAfter, period, resetsAtMs, "conditional", selectors != null && selectors.targetOnly());
+            return conditional(retryAfter, period, resetsAtMs, selectors != null && selectors.targetOnly());
+        }
+
+        public static Exceeded conditional(long retryAfter, Period period, long resetsAtMs, boolean targetOnly) {
+            return new Exceeded(retryAfter, period, resetsAtMs, "conditional", targetOnly);
         }
 
         private Exceeded(long retryAfter, Period period, long resetsAtMs, String description, boolean targetOnly) {
@@ -483,6 +525,7 @@ public interface LlmSpendStore {
         return switch (scope) {
             case CALLER -> "caller";
             case PROVIDER -> "provider";
+            case MEMBER -> "team member";
             case null -> "team";
         };
     }

@@ -4,8 +4,8 @@ import { ApiHttpError } from '../api-error';
 import type { MessageKey } from '../i18n';
 import type { LlmApi, Model, Provider } from '../llm-data';
 import {
-  accountTagConditionPrefix, budgetPeriods, conditionalBudgetSelectors, configuredAmount, currencies, maxConditionalBudgets,
-  providerTagConditionPrefix, providerTagRows, readConditionalBudgets, resourceTagsFromRows, tagConditionRows, validBudgetTimezone,
+  callerTagConditionPrefix, modelTagConditionPrefix, accountTagConditionPrefix, budgetPeriods, conditionalBudgetSelectors, configuredAmount, currencies, maxConditionalBudgets,
+  providerTagConditionPrefix, readConditionalBudgets, resourceTagsFromRows, tagConditionRows, validBudgetTimezone,
   validConditionalBudgetMatch, type BudgetPeriod, type ConditionalBudget, type ConditionalBudgetMatch,
   type ConditionalBudgetSelector, type Currency, type ResourceTagRow,
 } from '../llm-spend-data';
@@ -16,8 +16,14 @@ type Props = {
   api: LlmApi; t: (key: MessageKey) => string; path: string; manage: boolean;
   models: Model[]; providers: Provider[]; refreshAccess: (reason?: string) => void;
 };
-type Fields = { match: ConditionalBudgetMatch; tagRows: ResourceTagRow[]; accountTagRows: ResourceTagRow[]; enabled: boolean; limit?: string; period: BudgetPeriod; timezone: string; currency: Currency };
-const initial: Fields = { match: {}, tagRows: [], accountTagRows: [], enabled: true, period: 'day', timezone: 'UTC', currency: 'USD' };
+type Fields = { match: ConditionalBudgetMatch; tagRows: ResourceTagRow[]; accountTagRows: ResourceTagRow[]; callerTags: ResourceTagRow[]; modelTags: ResourceTagRow[]; enabled: boolean; limit?: string; period: BudgetPeriod; timezone: string; currency: Currency };
+const initial: Fields = { match: {}, tagRows: [], accountTagRows: [], callerTags: [], modelTags: [], enabled: true, period: 'day', timezone: 'UTC', currency: 'USD' };
+const conditions = [
+  ['tagRows', providerTagConditionPrefix, 'llmProviderResourceTag', 'llmResourceTagAdd'],
+  ['accountTagRows', accountTagConditionPrefix, 'llmAccountResourceTag', 'llmAccountResourceTagAdd'],
+  ['callerTags', callerTagConditionPrefix, 'llmCallerTag', 'llmCallerTagAdd'],
+  ['modelTags', modelTagConditionPrefix, 'llmModelTag', 'llmModelTagAdd'],
+] as const;
 const periods = { day: 'llmBudgetDay', week: 'llmBudgetWeek', month: 'llmBudgetMonth', quarter: 'llmBudgetQuarter' } as const;
 const selectors = { caller_id: 'llmCallerId', model_id: 'llmModel', provider_id: 'llmProvider',
   provider_account_id: 'llmAccountId', member_id: 'llmBudgetMember' } as const;
@@ -68,8 +74,8 @@ export function LlmConditionalBudgets({ api, t, path, manage, models, providers,
     setError(undefined);
     form.resetFields();
     form.setFieldsValue(row ? {
-      ...row, tagRows: providerTagRows(row.match),
-      accountTagRows: tagConditionRows(row.match, accountTagConditionPrefix), enabled: row.limit !== null, limit: row.limit ?? undefined,
+      ...row, ...Object.fromEntries(conditions.map(([field, prefix]) => [field, tagConditionRows(row.match, prefix)])),
+      enabled: row.limit !== null, limit: row.limit ?? undefined,
     } : initial);
     setEditing(row);
   }
@@ -88,10 +94,9 @@ export function LlmConditionalBudgets({ api, t, path, manage, models, providers,
           if (typeof value === 'string' && value.trim()) match[key] = value.trim();
         }
         try {
-          for (const [key, value] of Object.entries(resourceTagsFromRows(values.tagRows ?? [])))
-            match[providerTagConditionPrefix + key] = value;
-          for (const [key, value] of Object.entries(resourceTagsFromRows(values.accountTagRows ?? [])))
-            match[accountTagConditionPrefix + key] = value;
+          for (const [field, prefix] of conditions)
+            for (const [key, value] of Object.entries(resourceTagsFromRows(values[field] ?? [])))
+              match[prefix + key] = value;
         } catch {
           setError('llmResourceTagsInvalid');
           return;
@@ -152,12 +157,9 @@ export function LlmConditionalBudgets({ api, t, path, manage, models, providers,
       columns={[
         { title: t('llmQuotaPolicyMatch'), render: (_, row) => <Space orientation="vertical" size={0}>
           {fields.map(key => row.match[key] && <span key={key}>{t(selectors[key])} {label(key, row.match[key])}</span>)}
-          {providerTagRows(row.match).map(({ key, value }) => (
-            <span key={'provider-' + key}>{t('llmProviderResourceTag')} {key} = {value}</span>
-          ))}
-          {tagConditionRows(row.match, accountTagConditionPrefix).map(({ key, value }) => (
-            <span key={'account-' + key}>{t('llmAccountResourceTag')} {key} = {value}</span>
-          ))}
+          {conditions.map(([, prefix, title]) => tagConditionRows(row.match, prefix).map(({ key, value }) => (
+            <span key={prefix + key}>{t(title)} {key} = {value}</span>
+          )))}
         </Space> },
         { title: t('llmBudgetPeriod'), render: (_, row) => <>{t(periods[row.period])} · {row.timezone}</> },
         { title: t('llmConditionalBudgetLimit'), render: (_, row) => row.limit === null ? t('llmOff') : row.limit + ' ' + row.currency },
@@ -185,8 +187,10 @@ export function LlmConditionalBudgets({ api, t, path, manage, models, providers,
                 && (String(option.label).toLowerCase().includes(query.toLowerCase()) || option.value.includes(query))} />
           </Form.Item>;
         })}
-        <LlmResourceTagFields name="tagRows" t={t} readOnly={Boolean(editing)} />
-        <LlmResourceTagFields name="accountTagRows" t={t} readOnly={Boolean(editing)} addLabel="llmAccountResourceTagAdd" />
+        {conditions.map(([field, , title, addLabel]) => <div key={field}>
+          <strong>{t(title)}</strong>
+          <LlmResourceTagFields name={field} t={t} readOnly={Boolean(editing)} addLabel={addLabel} />
+        </div>)}
         <Form.Item name="enabled" label={t('llmEnabled')} valuePropName="checked"><Switch /></Form.Item>
         <Space wrap align="start">
           <Form.Item name="period" label={t('llmBudgetPeriod')} rules={[{ required: true }]}>

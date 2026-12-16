@@ -45,7 +45,9 @@ final class LlmAccountingAttempt {
             String account) {
         this.key = key;
         this.credential = credential;
-        this.model = model;
+        this.model = route == null || route.budgets() == null
+                ? model
+                : LlmBudgetTags.resolve(route.budgets().tags(), credential, model);
         this.streaming = streaming;
         this.started = started;
         this.leaseMillis = leaseMillis;

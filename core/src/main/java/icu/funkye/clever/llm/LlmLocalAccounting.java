@@ -40,6 +40,10 @@ final class LlmLocalAccounting extends LlmAccountingStrategy {
                 };
     }
 
+    LlmLocalBudgetAdmission budgets() {
+        return budgets;
+    }
+
     LlmUsageEventPublisher publisher() {
         return publisher;
     }

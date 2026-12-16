@@ -7,10 +7,10 @@ export type Budget = Totals & {
   version: number; period: BudgetPeriod; timezone: string; limit: string | null; daily_limit: string | null;
   remaining: string | null; overrun: string | null; period_start_ms?: number; resets_at_ms: number;
 };
-export type BudgetScope = 'caller' | 'provider';
+export type BudgetScope = 'caller' | 'provider' | 'team_member';
 export type Enforcement = 'block' | 'warn';
 export type ScopedBudget = Budget & {
-  scope: BudgetScope; subject_id: string; period_start_ms: number; enforcement: Enforcement; thresholds_pct: number[];
+  scope: BudgetScope; subject_id: string; totals_scope?: 'all_members'; period_start_ms: number; enforcement: Enforcement; thresholds_pct: number[];
 };
 export type BudgetAlert = {
   id: string; scope: BudgetScope; subject_id: string; threshold_pct: number; currency: Currency;
@@ -59,6 +59,8 @@ export function readScopedBudget(raw: unknown, scope: BudgetScope, subjectId: st
     || (budget.enforcement !== 'block' && budget.enforcement !== 'warn')
     || !Array.isArray(budget.thresholds_pct) || budget.thresholds_pct.length > 20
     || !budget.thresholds_pct.every((value, index, list) => threshold(value) && (!index || value > list[index - 1]))
+    || (scope === 'team_member' && (budget.enforcement !== 'block' || budget.thresholds_pct.length !== 0
+      || budget.remaining !== null || budget.overrun !== null || budget.totals_scope !== 'all_members'))
     || (budget.limit === null && budget.thresholds_pct.length > 0)
     || (isZeroBudgetLimit(budget.limit) && (budget.enforcement !== 'block' || budget.thresholds_pct.length > 0)))
     throw new Error('invalid_llm_scoped_budget');
@@ -112,10 +114,14 @@ export const conditionalBudgetSelectors = { caller_id: 64, model_id: 36, provide
 export type ConditionalBudgetSelector = keyof typeof conditionalBudgetSelectors;
 export const providerTagConditionPrefix = 'provider_key_tag:';
 export const accountTagConditionPrefix = 'provider_account_tag:';
+export const callerTagConditionPrefix = 'tag:';
+export const modelTagConditionPrefix = 'model_tag:';
+const tagPrefixes = [providerTagConditionPrefix, accountTagConditionPrefix, callerTagConditionPrefix, modelTagConditionPrefix] as const;
+type TagPrefix = typeof tagPrefixes[number];
 export const maxResourceTags = 32;
 export const resourceTagKey = /^[a-z][a-z0-9_]{0,62}$/;
 export type ResourceTagRow = { key: string; value: string };
-export type ConditionalBudgetMatch = Partial<Record<ConditionalBudgetSelector | `${typeof providerTagConditionPrefix | typeof accountTagConditionPrefix}${string}`, string>>;
+export type ConditionalBudgetMatch = Partial<Record<ConditionalBudgetSelector | `${TagPrefix}${string}`, string>>;
 
 export function validResourceTagValue(value: unknown): value is string {
   if (typeof value !== 'string' || value.length === 0 || !value.isWellFormed()) return false;
@@ -133,7 +139,7 @@ export function resourceTagsFromRows(rows: ResourceTagRow[]) {
 }
 
 export function tagConditionRows(
-  match: ConditionalBudgetMatch, prefix: typeof providerTagConditionPrefix | typeof accountTagConditionPrefix,
+  match: ConditionalBudgetMatch, prefix: TagPrefix,
 ): ResourceTagRow[] {
   return Object.entries(match).filter(([key]) => key.startsWith(prefix))
     .map(([key, value]) => ({ key: key.slice(prefix.length), value: value! }));
@@ -149,11 +155,10 @@ export type ConditionalBudget = Omit<Budget, 'daily_limit' | 'period_start_ms'> 
 export function validConditionalBudgetMatch(raw: unknown): raw is ConditionalBudgetMatch {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
   const entries = Object.entries(raw);
-  const prefixes = [providerTagConditionPrefix, accountTagConditionPrefix];
   return entries.length > 0
-    && prefixes.every(prefix => entries.filter(([key]) => key.startsWith(prefix)).length <= maxResourceTags)
+    && tagPrefixes.every(prefix => entries.filter(([key]) => key.startsWith(prefix)).length <= maxResourceTags)
     && entries.every(([key, value]) => {
-    const prefix = prefixes.find(prefix => key.startsWith(prefix));
+    const prefix = tagPrefixes.find(prefix => key.startsWith(prefix));
     if (prefix) return resourceTagKey.test(key.slice(prefix.length)) && validResourceTagValue(value);
     return Object.hasOwn(conditionalBudgetSelectors, key)
       && typeof value === 'string' && value.length <= conditionalBudgetSelectors[key as ConditionalBudgetSelector]

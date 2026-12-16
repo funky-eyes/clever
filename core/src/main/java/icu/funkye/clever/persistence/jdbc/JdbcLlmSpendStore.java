@@ -1,5 +1,6 @@
 package icu.funkye.clever.persistence.jdbc;
 
+import icu.funkye.clever.llm.LlmBudgetTags;
 import icu.funkye.clever.llm.LlmQuotaPolicy;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmSpendStore;
@@ -190,6 +191,10 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
     public ScopedBudgetState replaceScopedBudget(String team, Scope scope, String subject, ScopedBudget requested)
             throws SQLException {
         validateTarget(team, scope, subject);
+        if (scope == Scope.MEMBER
+                && (requested.enforcement() != Enforcement.BLOCK
+                        || !requested.thresholds().isEmpty()))
+            throw new IllegalArgumentException("Invalid member enforcement");
         try (var c = db.getConnection()) {
             JdbcLlmQuotaStore.transaction(c);
             try {
@@ -203,7 +208,15 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                     var window = union(
                             old.period().window(now, old.timezone()),
                             requested.period().window(now, requested.timezone()));
-                    if (scopedPeriod(c, team, scope, subject, old.currency(), now, window, false)
+                    if (scopedPeriod(
+                                            c,
+                                            team,
+                                            scope,
+                                            scope == Scope.MEMBER ? null : subject,
+                                            old.currency(),
+                                            now,
+                                            window,
+                                            false)
                                     .charged()
                                     .signum()
                             > 0) throw new LlmRegistry.Conflict();
@@ -253,6 +266,17 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                 throw e;
             }
         }
+    }
+
+    @Override
+    public LlmBudgetTags.Assignment budgetTags(LlmBudgetTags.Key key) throws SQLException {
+        return conditional.assignment(key, null);
+    }
+
+    @Override
+    public LlmBudgetTags.Assignment replaceBudgetTags(LlmBudgetTags.Key key, LlmBudgetTags.Assignment requested)
+            throws SQLException {
+        return conditional.assignment(key, requested);
     }
 
     @Override
@@ -313,6 +337,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                 || scope == null
                 || subject == null
                 || subject.isBlank()
+                || scope == Scope.MEMBER && !team.equals(subject)
                 || subject.length() > (scope == Scope.CALLER ? 64 : 36)
                 || subject.chars().anyMatch(Character::isISOControl))
             throw new IllegalArgumentException("Invalid budget scope or target");
@@ -387,7 +412,8 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         var budget = budget(c, team);
         if (budget.limit() != null && budget.limit().signum() == 0)
             throw zeroLimitExceeded(c, null, budget.period(), budget.timezone());
-        var matches = matching(c, team, caller, model.providerId());
+        var matches = matching(c, team, caller, model.providerId(), model.selectedMemberId());
+        model = JdbcLlmBudgetTags.resolve(c, caller, model);
         var conditionalMatches = JdbcLlmConditionalBudgets.matching(c, caller, model);
         long now = JdbcLlmQuotaStore.now(c);
         var pricing = pricing(c, model.providerId(), StableKeyHash.sha256(model.providerModel()), false);
@@ -405,9 +431,10 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                 throw exhausted(null, budget.period(), window, now);
         }
         // Check shared limits before any refusal that could advance the route.
-        checkLimits(c, team, matches, conditionalMatches, price, now, false);
-        checkLimits(c, team, matches, conditionalMatches, price, now, true);
+        checkLimits(c, team, model, matches, conditionalMatches, price, now, false);
+        checkLimits(c, team, model, matches, conditionalMatches, price, now, true);
         if (price == null) return;
+        JdbcLlmUsageStore.recordBudgetTags(c, key, model.budgetTags());
         try (var s = statement(
                 c,
                 """
@@ -435,6 +462,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
     private static void checkLimits(
             Connection c,
             String team,
+            LlmRegistry.Model model,
             List<ScopedMatch> matches,
             List<ConditionalBudget> conditionalMatches,
             Price price,
@@ -454,8 +482,8 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                 throw exhausted(match.scope(), scoped.period(), window, now);
         }
         for (var policy : conditionalMatches) {
-            if (policy.selectors().targetOnly() == targetOnly)
-                JdbcLlmConditionalBudgets.checkLimit(c, team, policy, price, now);
+            if (policy.selectors().targetOnly(model) == targetOnly)
+                JdbcLlmConditionalBudgets.checkLimit(c, team, policy, price, now, targetOnly);
         }
     }
 
@@ -555,7 +583,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         }
         if (!"refunded".equals(state)) {
             long now = JdbcLlmQuotaStore.now(c);
-            for (var match : matching(c, team, caller, provider)) {
+            for (var match : matching(c, team, caller, provider, null)) {
                 if (match.budget().currency() == price.currency())
                     recordThresholds(c, team, match, admittedMillis, now);
             }
@@ -645,18 +673,31 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
 
     private record ScopedMatch(Scope scope, String subject, ScopedBudget budget) {}
 
-    private static List<ScopedMatch> matching(Connection c, String team, String caller, String provider)
+    private static List<ScopedMatch> matching(Connection c, String team, String caller, String provider, String member)
             throws SQLException {
         if (LlmRegistry.PLATFORM.equals(team)) return List.of();
         String sql = SCOPED_BUDGET + " AND daily_limit IS NOT NULL"
-                + " AND ((scope_kind='CALLER' AND target_key=?) OR (scope_kind='PROVIDER' AND target_key=?))"
+                + " AND ((scope_kind='CALLER' AND target_key=?) OR (scope_kind='PROVIDER' AND target_key=?) OR (scope_kind='MEMBER' AND target_key=?))"
                 + " ORDER BY scope_kind";
-        try (var s = statement(c, sql, team, StableKeyHash.sha256(caller), StableKeyHash.sha256(provider));
+        try (var s = statement(
+                        c,
+                        sql,
+                        team,
+                        StableKeyHash.sha256(caller),
+                        StableKeyHash.sha256(provider),
+                        member == null ? null : StableKeyHash.sha256(team));
                 var rows = s.executeQuery()) {
             var result = new ArrayList<ScopedMatch>(2);
             while (rows.next()) {
                 Scope scope = Scope.valueOf(rows.getString(1));
-                result.add(new ScopedMatch(scope, scope == Scope.CALLER ? caller : provider, scoped(rows)));
+                result.add(new ScopedMatch(
+                        scope,
+                        switch (scope) {
+                            case CALLER -> caller;
+                            case PROVIDER -> provider;
+                            case MEMBER -> member;
+                        },
+                        scoped(rows)));
             }
             return result;
         }
@@ -665,8 +706,17 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
     private static ScopedBudgetState scopedState(
             Connection c, String team, Scope scope, String subject, ScopedBudget budget, long now) throws SQLException {
         var window = budget.period().window(now, budget.timezone());
-        var usage = scopedPeriod(c, team, scope, subject, budget.currency(), now, window, false);
+        var usage = scopedPeriod(
+                c, team, scope, scope == Scope.MEMBER ? null : subject, budget.currency(), now, window, false);
         return new ScopedBudgetState(budget, window.startsAtMs(), window.resetsAtMs(), usage);
+    }
+
+    static String subjectColumn(Scope scope) {
+        return switch (scope) {
+            case MEMBER -> "u.member_id";
+            case CALLER -> "u.caller_id";
+            case PROVIDER -> "u.provider_id";
+        };
     }
 
     private static Totals scopedPeriod(
@@ -680,15 +730,18 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             boolean completedOnly)
             throws SQLException {
         // MySQL's default string collation may otherwise attribute a differently cased caller or provider ID.
-        String column = scope == Scope.CALLER ? "u.caller_id" : "u.provider_id";
+        String column = subjectColumn(scope);
         String exact = c.getMetaData().getDatabaseProductName().equals("MySQL")
                 ? "CAST(" + column + " AS BINARY)=CAST(? AS BINARY)"
                 : column + "=?";
+        var args = new ArrayList<Object>(
+                List.of(now, now, team, currency.name(), window.startsAtMs(), window.resetsAtMs()));
+        if (subject == null) exact = "u.member_id IS NOT NULL";
+        else args.add(subject);
         String sql = SUMS + " AND s.currency=? AND s.admitted_ms>=? AND s.admitted_ms<? AND " + exact
                 + (completedOnly ? " AND s.quote_state IN ('estimated','uncertain')" : "")
                 + " GROUP BY s.currency";
-        try (var s = statement(
-                        c, sql, now, now, team, currency.name(), window.startsAtMs(), window.resetsAtMs(), subject);
+        try (var s = statement(c, sql, args.toArray());
                 var row = s.executeQuery()) {
             return row.next() ? totals(row) : new Totals(currency, ZERO, ZERO, ZERO);
         }

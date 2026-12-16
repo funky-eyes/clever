@@ -9,6 +9,11 @@ test('scoped budget settings retain exact monetary values and require the expect
     uncertain: '0', daily_limit: '10', version: 2, remaining: '8.999999999999', overrun: '0',
     period_start_ms: 0, resets_at_ms: 86400000, enforcement: 'warn', thresholds_pct: [80, 100],
   };
+  const perMember = { ...value, scope: 'team_member', totals_scope: 'all_members', enforcement: 'block',
+    remaining: null, overrun: null, thresholds_pct: [] };
+  assert.equal(readScopedBudget(perMember, 'team_member', 'c').limit, '10');
+  for (const invalid of [{ enforcement: 'warn' }, { thresholds_pct: [80] }, { remaining: '8' }, { totals_scope: 'team' }])
+    assert.throws(() => readScopedBudget({ ...perMember, ...invalid }, 'team_member', 'c'));
   assert.equal(readScopedBudget(value, 'caller', 'c').estimated, '0.000000000001');
   assert.deepEqual(readBudget(value), { ...value, period: 'day', timezone: 'UTC', limit: '10' });
   assert.throws(() => readScopedBudget(value, 'provider', 'c'));
@@ -103,6 +108,10 @@ test('conditional budgets keep exact AND selector IDs and support a disabled or 
     remaining: '0', overrun: '1', period_start_ms: 0, resets_at_ms: 86400000,
   };
   assert.deepEqual(readConditionalBudgets({ items: [policy] }), [policy]);
+  const tagged = { ...policy, match: { 'tag:region': 'cn', 'model_tag:region': 'CN' } };
+  assert.deepEqual(readConditionalBudgets({ items: [tagged] }), [tagged]);
+  assert.equal(validConditionalBudgetMatch({ 'tag:': 'cn' }), false);
+  assert.equal(validConditionalBudgetMatch({ 'model_tag:region': 1 }), false);
   const disabled = { ...policy, limit: null, remaining: null, overrun: null };
   assert.deepEqual(readConditionalBudgets({ items: [disabled] }), [disabled]);
   assert.throws(() => readConditionalBudgets({ items: [policy, policy] }));

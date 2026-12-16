@@ -2,6 +2,7 @@ package icu.funkye.clever.persistence.jdbc;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.llm.LlmBudgetTags;
 import icu.funkye.clever.llm.LlmQuotaPolicy;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmSpendStore;
@@ -15,12 +16,103 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JdbcLlmBudgetSnapshotTest {
+    @Test
+    void peerMemberChargesAreDataButTagEditsChangePolicy() throws Exception {
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        try (var db = new HikariDataSource(config)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var identities = new JdbcIdentityStore(db);
+            var team = identities.createTeam("team", "", null, List.of()).id();
+            var registry = new JdbcLlmRegistry(db, SecretCipher.fromBase64(Optional.empty()));
+            registry.createProvider(
+                    new LlmRegistry.Provider(
+                            "provider", team, "provider", "https://example.invalid/v1", "openai", true, false, 0),
+                    null);
+            var usage = new JdbcLlmUsageStore(db);
+            var spend = usage.spend();
+            var scope = LlmSpendStore.Scope.MEMBER;
+            var usd = LlmSpendStore.Currency.USD;
+            spend.replacePricing(
+                    "provider",
+                    "native",
+                    0,
+                    new LlmSpendStore.Price(usd, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE));
+            var policy =
+                    new LlmSpendStore.ScopedBudget(0, usd, BigDecimal.ONE, LlmSpendStore.Enforcement.BLOCK, List.of());
+            assertThatThrownBy(() -> spend.replaceScopedBudget(team, scope, "other", policy))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> spend.replaceScopedBudget(
+                            team,
+                            scope,
+                            team,
+                            new LlmSpendStore.ScopedBudget(
+                                    0, usd, BigDecimal.ONE, LlmSpendStore.Enforcement.WARN, List.of())))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> spend.replaceScopedBudget(
+                            team,
+                            scope,
+                            team,
+                            new LlmSpendStore.ScopedBudget(
+                                    0, usd, BigDecimal.ONE, LlmSpendStore.Enforcement.BLOCK, List.of(80))))
+                    .isInstanceOf(IllegalArgumentException.class);
+            spend.replaceScopedBudget(team, scope, team, policy);
+            try (var c = db.getConnection()) {
+                var initial = JdbcLlmBudgetSnapshot.load(c);
+                for (String member : List.of("alice", "Alice", "")) {
+                    var model = new LlmRegistry.Model(
+                            "model",
+                            team,
+                            "chat",
+                            "provider",
+                            "native",
+                            true,
+                            0,
+                            LlmRegistry.Capability.CHAT,
+                            null,
+                            null,
+                            Map.of(),
+                            null,
+                            Map.of(),
+                            member.isEmpty() ? null : member);
+                    var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+                    assertThat(usage.begin(key, "token", model, false, 0)).isTrue();
+                    assertThat(usage.finish(
+                                    key,
+                                    LlmStreamOutcome.SUCCESS,
+                                    new LlmUsageStore.Counts(1_000_000, 0, null, 1_000_000),
+                                    10,
+                                    null))
+                            .isTrue();
+                }
+                var loaded = JdbcLlmBudgetSnapshot.load(c);
+                assertThat(loaded.sameConfiguration(initial)).isTrue();
+                assertThat(loaded.members()).hasSize(2);
+                for (String member : List.of("alice", "Alice")) {
+                    var key = new JdbcLlmBudgetSnapshot.ScopedKey(team, scope, StableKeyHash.sha256(member));
+                    assertThat(loaded.members().get(key).estimated()).isEqualByComparingTo("1");
+                }
+                assertThat(loaded.scoped().values().iterator().next().totals().charged())
+                        .isZero();
+                var key = new LlmBudgetTags.Key(team, "team/" + team);
+                spend.replaceBudgetTags(key, new LlmBudgetTags.Assignment(0, Map.of("region", "east")));
+                assertThat(loaded.sameConfiguration(JdbcLlmBudgetSnapshot.load(c)))
+                        .isFalse();
+                assertThatThrownBy(() -> spend.budgetTags(new LlmBudgetTags.Key(team, "unknown/id")))
+                        .isInstanceOf(java.util.NoSuchElementException.class);
+            }
+        }
+    }
+
     @Test
     void loadsTeamScopedAndConditionalChargedBaselinesWithoutChangingConfiguration() throws Exception {
         var config = new HikariConfig();

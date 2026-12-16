@@ -169,8 +169,71 @@ public interface LlmRegistry {
             String selectedMemberId,
             LlmModelNetworks networks,
             LlmPassthroughMatch passthroughMatch,
-            LlmProviderParameters requestParameters) {
+            LlmProviderParameters requestParameters,
+            LlmBudgetTags budgetTags) {
+        public Model(
+                String id,
+                String teamId,
+                String name,
+                String providerId,
+                String providerModel,
+                boolean enabled,
+                long version,
+                Capability capability,
+                String catalogModelId,
+                AnthropicPromptCache anthropicPromptCache,
+                Map<String, String> selectedProviderTags,
+                String selectedAccountId,
+                Map<String, String> selectedAccountTags,
+                String selectedMemberId,
+                LlmModelNetworks networks,
+                LlmPassthroughMatch passthroughMatch,
+                LlmProviderParameters requestParameters) {
+            this(
+                    id,
+                    teamId,
+                    name,
+                    providerId,
+                    providerModel,
+                    enabled,
+                    version,
+                    capability,
+                    catalogModelId,
+                    anthropicPromptCache,
+                    selectedProviderTags,
+                    selectedAccountId,
+                    selectedAccountTags,
+                    selectedMemberId,
+                    networks,
+                    passthroughMatch,
+                    requestParameters,
+                    LlmBudgetTags.EMPTY);
+        }
+
+        public Model withBudgetTags(LlmBudgetTags tags) {
+            return new Model(
+                    id,
+                    teamId,
+                    name,
+                    providerId,
+                    providerModel,
+                    enabled,
+                    version,
+                    capability,
+                    catalogModelId,
+                    anthropicPromptCache,
+                    selectedProviderTags,
+                    selectedAccountId,
+                    selectedAccountTags,
+                    selectedMemberId,
+                    networks,
+                    passthroughMatch,
+                    requestParameters,
+                    tags);
+        }
+
         public Model {
+            java.util.Objects.requireNonNull(budgetTags);
             java.util.Objects.requireNonNull(networks);
             java.util.Objects.requireNonNull(requestParameters);
             selectedProviderTags = LlmResourceTags.immutable(selectedProviderTags);

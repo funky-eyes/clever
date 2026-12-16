@@ -237,7 +237,35 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                         47,
                         "LLM consistent hash inputs and per-target retries",
                         connection -> JdbcSchemaMigrator.ensureColumn(
-                                connection, "clever_llm_model", "routing_options", "TEXT")));
+                                connection, "clever_llm_model", "routing_options", "TEXT")),
+                new JdbcMigration(48, "LLM conditional caller and model budget tags", LlmJdbcModule::budgetTags));
+    }
+
+    private static void budgetTags(Connection c) throws SQLException {
+        JdbcSchemaMigrator.ensureColumn(c, "clever_llm_conditional_budget", "caller_tags", "TEXT");
+        JdbcSchemaMigrator.ensureColumn(c, "clever_llm_conditional_budget", "model_tags", "TEXT");
+        try (var sql = c.createStatement()) {
+            sql.execute(
+                    """
+                CREATE TABLE IF NOT EXISTS clever_llm_budget_tags (
+                  team_id VARCHAR(36) NOT NULL, subject_key VARCHAR(88) NOT NULL, version BIGINT NOT NULL, tags TEXT,
+                  PRIMARY KEY(team_id,subject_key), FOREIGN KEY(team_id) REFERENCES clever_team(id) ON DELETE CASCADE
+                )
+                """);
+            for (String kind : List.of("caller", "model", "target")) {
+                sql.execute(
+                        """
+                    CREATE TABLE IF NOT EXISTS clever_llm_usage_%s_tag (
+                      request_id VARCHAR(36) NOT NULL, attempt_no INTEGER NOT NULL,
+                      tag_key VARCHAR(63) NOT NULL, tag_value VARCHAR(256) NOT NULL,
+                      PRIMARY KEY (request_id,attempt_no,tag_key),
+                      FOREIGN KEY (request_id,attempt_no)
+                        REFERENCES clever_llm_usage(request_id,attempt_no) ON DELETE CASCADE
+                    )
+                    """
+                                .formatted(kind));
+            }
+        }
     }
 
     private static boolean supportsSharedChatCache(String dialect) {
