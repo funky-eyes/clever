@@ -234,6 +234,7 @@ class LlmSpendRoutingHttpTest {
                             gateway,
                             admin,
                             bearer,
+                            access,
                             token.jti(),
                             database,
                             team,
@@ -375,6 +376,7 @@ class LlmSpendRoutingHttpTest {
             NettyHttp1TestServer gateway,
             String admin,
             String bearer,
+            LlmCallerAccess access,
             String credential,
             boolean database,
             String team,
@@ -439,6 +441,41 @@ class LlmSpendRoutingHttpTest {
             assertDenial(denied(), LlmSpendStore.Period.QUARTER);
             spend.deleteConditionalBudget(
                     team, shared.budget().id(), shared.budget().version());
+            assertThat(hits).isEmpty();
+            // A cooling-down candidate leaves the candidate list before the loop. Order the policy first and
+            // observe failures on that version's target, so the health state is not reset by a later change.
+            // A route carries a health target only when the policy configures one.
+            var healthPolicy = new LlmHealthPolicy(1, 10_000);
+            registry.replaceFallbacks(
+                    team,
+                    model.id(),
+                    new LlmRegistry.Fallbacks(
+                            4,
+                            targets,
+                            LlmRegistry.RoutingStrategy.FAILOVER,
+                            1,
+                            new LlmRetryPolicy(1, 0, 0, Set.of(429), 0),
+                            healthPolicy));
+            refresh.apply();
+            var health = access.localHealthForManagement();
+            var listed = new icu.funkye.clever.routing.GatewayRequest(
+                    "GET", "/v1/models", null, Map.of("authorization", List.of("Bearer " + bearer)), new byte[0], null);
+            var primaryRoute = access.candidates(access.verify(listed), "chat").getFirst();
+            for (int i = 0; i < primaryRoute.health().target().policy().failureThreshold(); i++)
+                health.observe(health.acquire(primaryRoute.health().target(), 1_000), LlmHealthStore.Outcome.FAILURE);
+            // Every remaining candidate is refused by its own budget, so the first remaining rule in
+            // configured order is reported: backup (week), not the cooling primary (day) or the last (month).
+            assertDenial(denied(), LlmSpendStore.Period.WEEK);
+            assertThat(hits).isEmpty();
+            // Every remaining candidate cooling down is an upstream outage, not a budget denial.
+            for (var route : access.candidates(access.verify(listed), "chat")) {
+                if (route.providerId().equals(primary)) continue;
+                for (int i = 0; i < route.health().target().policy().failureThreshold(); i++)
+                    health.observe(health.acquire(route.health().target(), 1_000), LlmHealthStore.Outcome.FAILURE);
+            }
+            var outage = gateway.post(CHAT, bearer, BODY);
+            assertThat(outage.statusCode()).as(outage.body()).isEqualTo(503);
+            assertThat(outage.body()).contains("upstream_unavailable").doesNotContain("budget_exceeded");
             assertThat(hits).isEmpty();
         }
 
