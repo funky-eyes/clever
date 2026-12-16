@@ -187,22 +187,23 @@ final class JdbcLlmConditionalBudgets {
                 .toList();
     }
 
-    static Exceeded exceeded(ConditionalTerms terms, long now) {
-        return exceeded(terms.period(), terms.period().window(now, terms.timezone()), now);
-    }
-
     static void checkLimit(Connection c, String team, ConditionalBudget budget, Price price, long now)
             throws SQLException {
         var terms = budget.terms();
-        if (price == null || price.currency() != terms.currency()) throw PriceRequired.conditional();
         var window = terms.period().window(now, terms.timezone());
+        if (terms.limit().signum() == 0) throw exceeded(budget, window, now);
+        if (price == null || price.currency() != terms.currency()) throw PriceRequired.conditional();
         var used = charged(c, team, budget, terms.currency(), window, now).charged();
         if (used.compareTo(terms.limit()) >= 0 || used.add(price.hold()).compareTo(terms.limit()) > 0)
-            throw exceeded(terms.period(), window, now);
+            throw exceeded(budget, window, now);
     }
 
-    private static Exceeded exceeded(Period period, Window window, long now) {
-        return Exceeded.conditional((window.resetsAtMs() - now + 999) / 1000, period, window.resetsAtMs());
+    private static Exceeded exceeded(ConditionalBudget budget, Window window, long now) {
+        return Exceeded.conditional(
+                (window.resetsAtMs() - now + 999) / 1000,
+                budget.terms().period(),
+                window.resetsAtMs(),
+                budget.selectors());
     }
 
     private static ConditionalBudget get(Connection c, String team, String id) throws SQLException {

@@ -435,6 +435,123 @@ class LlmConditionalQuotaHttpTest {
     }
 
     @Test
+    @Timeout(30)
+    void concurrentGatewaySkipsHeldProviderBetweenTwoRealAttempts() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var primaryHits = new AtomicInteger();
+        var busyHits = new AtomicInteger();
+        var lastHits = new AtomicInteger();
+        var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext("/busy" + CHAT, exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                busyHits.incrementAndGet();
+                exchange.sendResponseHeaders(429, -1);
+            }
+        });
+        upstream.createContext("/primary" + CHAT, exchange -> {
+            entered.countDown();
+            try {
+                if (!release.await(8, TimeUnit.SECONDS)) throw new IOException("Hold was never released");
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IOException(interrupted);
+            }
+            complete(exchange, primaryHits);
+        });
+        upstream.createContext("/last" + CHAT, exchange -> complete(exchange, lastHits));
+        upstream.setExecutor(Thread::startVirtualThread);
+        upstream.start();
+        var cfg = new HikariConfig();
+        cfg.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        cfg.setUsername("sa");
+        try (var db = new HikariDataSource(cfg);
+                var replica = new HikariDataSource(cfg);
+                var transport = new ApacheLlmTransport(4, TIMEOUT);
+                var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var identities = new JdbcIdentityStore(db);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("owner", null, null, "hash", false, List.of());
+            var team = identities.createTeam("team", "", owner.id(), List.of()).id();
+            var registry = new JdbcLlmRegistry(db, CIPHER);
+            var endpoint = "http://127.0.0.1:" + upstream.getAddress().getPort();
+            var primary = provider(registry, team, "primary", endpoint);
+            var busy = provider(registry, team, "busy", endpoint);
+            var last = provider(registry, team, "last", endpoint);
+            var held = new LlmRegistry.Model(id(), team, "held", primary.id(), "native", true, 0);
+            var chat = new LlmRegistry.Model(id(), team, "chat", busy.id(), "native", true, 0);
+            registry.createModel(held);
+            registry.createModel(chat);
+            registry.replaceFallbacks(
+                    team,
+                    chat.id(),
+                    new LlmRegistry.Fallbacks(
+                            0,
+                            List.of(
+                                    new LlmRegistry.Target(primary.id(), "native"),
+                                    new LlmRegistry.Target(last.id(), "native")),
+                            LlmRegistry.RoutingStrategy.FAILOVER,
+                            1,
+                            new LlmRetryPolicy(1, 0, 0, Set.of(429), 0)));
+            var quotas = new JdbcLlmQuotaStore(db);
+            var token = caller(registry, quotas, owner.id(), held, null);
+            var other = caller(registry, quotas, owner.id(), chat, new LlmQuotaStore.Limits(null, 1L, null, null));
+            var usage = new JdbcLlmUsageStore(db);
+            var peer = new JdbcLlmUsageStore(replica);
+            var usd = LlmSpendStore.Currency.USD;
+            usage.spend()
+                    .replacePricing(
+                            primary.id(),
+                            "native",
+                            0,
+                            new LlmSpendStore.Price(usd, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE));
+            var scope = LlmSpendStore.Scope.PROVIDER;
+            usage.spend()
+                    .replaceScopedBudget(
+                            team,
+                            scope,
+                            primary.id(),
+                            new LlmSpendStore.ScopedBudget(
+                                    0, usd, BigDecimal.ONE, LlmSpendStore.Enforcement.BLOCK, List.of()));
+            try (var a = adapter(transport, usage);
+                    var b = adapter(transport, peer);
+                    var first = gateway(db, usage, a);
+                    var second = gateway(replica, peer, b)) {
+                var request = workers.submit(() -> first.post(CHAT, token, PROMPT.replace("chat", "held")));
+                try {
+                    assertThat(entered.await(3, TimeUnit.SECONDS)).isTrue();
+                    var answer = second.post(CHAT, other, PROMPT);
+                    json(answer, 200);
+                    assertThat(peer.spend()
+                                    .scopedBudget(team, scope, primary.id())
+                                    .totals()
+                                    .held())
+                            .isEqualByComparingTo(BigDecimal.ONE);
+                    assertThat(peer.diagnostics(team, header(answer, "x-clever-request-id")))
+                            .extracting(LlmUsageStore.Attempt::providerId)
+                            .containsExactly(busy.id(), last.id());
+                } finally {
+                    release.countDown();
+                }
+                json(request.get(5, TimeUnit.SECONDS), 200);
+                assertThat(primaryHits).hasValue(1);
+                assertThat(busyHits).hasValue(1);
+                assertThat(lastHits).hasValue(1);
+                assertThat(usage.aggregate(team, null, null).attempts()).isEqualTo(3);
+                assertThat(peer.spend()
+                                .scopedBudget(team, scope, primary.id())
+                                .totals()
+                                .held())
+                        .isZero();
+            }
+        } finally {
+            upstream.stop(0);
+        }
+    }
+
+    @Test
     void delayedChatUsesTheLastRequestAndFurtherRetriesNeverReachUpstream() throws Exception {
         var hits = new AtomicInteger();
         var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);

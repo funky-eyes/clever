@@ -19,6 +19,53 @@ class LlmLocalBudgetAdmissionTest {
             new LlmRegistry.Model("model", "team", "chat", "provider", "native", true, 0);
 
     @Test
+    void onlyTargetSelectorsAllowAnotherCandidate() {
+        var shared = new LlmQuotaPolicy.Match("caller", "model", null);
+        var target = new LlmQuotaPolicy.Match("caller", "model", "provider");
+        var tags = Map.of("region", "east");
+        Map<String, String> none = Map.of();
+        for (var selector : List.of(
+                new LlmSpendStore.ConditionalSelectors(target, none, null, none, null),
+                new LlmSpendStore.ConditionalSelectors(shared, tags, null, none, null),
+                new LlmSpendStore.ConditionalSelectors(shared, none, "key", none, null),
+                new LlmSpendStore.ConditionalSelectors(shared, none, null, tags, "member"))) {
+            assertThat(LlmSpendStore.Exceeded.conditional(1, LlmSpendStore.Period.DAY, 1000, selector)
+                            .targetOnly())
+                    .isTrue();
+        }
+        var member = new LlmSpendStore.ConditionalSelectors(shared, none, null, none, "member");
+        assertThat(LlmSpendStore.Exceeded.conditional(1, LlmSpendStore.Period.DAY, 1000, member)
+                        .targetOnly())
+                .isFalse();
+        assertThat(LlmSpendStore.Exceeded.conditional(1, LlmSpendStore.Period.DAY, 1000)
+                        .targetOnly())
+                .isFalse();
+        assertThat(new LlmSpendStore.Exceeded(1).targetOnly()).isFalse();
+        assertThat(new LlmSpendStore.Exceeded(1, LlmSpendStore.Scope.CALLER).targetOnly())
+                .isFalse();
+        assertThat(new LlmSpendStore.Exceeded(1, LlmSpendStore.Scope.PROVIDER).targetOnly())
+                .isTrue();
+    }
+
+    @Test
+    void sharedDenialWinsOverAnEarlierTargetRule() {
+        var target = new LlmQuotaPolicy.Match(null, null, "provider");
+        var shared = new LlmQuotaPolicy.Match("caller", "model", null);
+        var snapshot = new JdbcLlmBudgetSnapshot(
+                Map.of(), Map.of(), Map.of("team", List.of(blocked("first", target), blocked("second", shared))));
+        assertThatThrownBy(() -> reserve(new LlmLocalBudgetAdmission(), snapshot, "request", 1_000))
+                .isInstanceOfSatisfying(LlmSpendStore.Exceeded.class, denied -> assertThat(denied.targetOnly())
+                        .isFalse());
+    }
+
+    private static LlmSpendStore.ConditionalBudgetState blocked(String id, LlmQuotaPolicy.Match match) {
+        var terms = new LlmSpendStore.ConditionalTerms(USD, BigDecimal.ZERO, LlmSpendStore.Period.DAY, "UTC");
+        var totals = new LlmSpendStore.Totals(USD, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO);
+        return new LlmSpendStore.ConditionalBudgetState(
+                new LlmSpendStore.ConditionalBudget(id, 1, match, Map.of(), terms), 0, 86_400_000, totals);
+    }
+
+    @Test
     void retainsHoldsWhenCalendarPeriodIsExtended() {
         // Monday 1970-01-05 is both a daily and a weekly start.
         long monday = 4 * 86_400_000L;

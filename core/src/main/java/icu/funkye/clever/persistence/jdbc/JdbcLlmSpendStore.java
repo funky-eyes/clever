@@ -388,17 +388,8 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         if (budget.limit() != null && budget.limit().signum() == 0)
             throw zeroLimitExceeded(c, null, budget.period(), budget.timezone());
         var matches = matching(c, team, caller, model.providerId());
-        for (var match : matches) {
-            var scoped = match.budget();
-            if (scoped.limit().signum() == 0)
-                throw zeroLimitExceeded(c, match.scope(), scoped.period(), scoped.timezone());
-        }
-
         var conditionalMatches = JdbcLlmConditionalBudgets.matching(c, caller, model);
         long now = JdbcLlmQuotaStore.now(c);
-        for (var policy : conditionalMatches) {
-            if (policy.terms().limit().signum() == 0) throw JdbcLlmConditionalBudgets.exceeded(policy.terms(), now);
-        }
         var pricing = pricing(c, model.providerId(), StableKeyHash.sha256(model.providerModel()), false);
         var price = pricing.price();
         if (model.capability() == LlmRegistry.Capability.FUN_ASR && price != null && price.audioPerSecond() == null)
@@ -413,18 +404,9 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                     || charged.add(price.hold()).compareTo(budget.limit()) > 0)
                 throw exhausted(null, budget.period(), window, now);
         }
-        for (var match : matches) {
-            var scoped = match.budget();
-            if (scoped.enforcement() != Enforcement.BLOCK) continue;
-            var window = scoped.period().window(now, scoped.timezone());
-            if (price == null || price.currency() != scoped.currency()) throw new PriceRequired(match.scope());
-            var charged = scopedPeriod(c, team, match.scope(), match.subject(), scoped.currency(), now, window, false)
-                    .charged();
-            if (charged.compareTo(scoped.limit()) >= 0
-                    || charged.add(price.hold()).compareTo(scoped.limit()) > 0)
-                throw exhausted(match.scope(), scoped.period(), window, now);
-        }
-        for (var policy : conditionalMatches) JdbcLlmConditionalBudgets.checkLimit(c, team, policy, price, now);
+        // Check shared limits before any refusal that could advance the route.
+        checkLimits(c, team, matches, conditionalMatches, price, now, false);
+        checkLimits(c, team, matches, conditionalMatches, price, now, true);
         if (price == null) return;
         try (var s = statement(
                 c,
@@ -447,6 +429,33 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                 now,
                 Math.addExact(now, leaseMillis))) {
             s.executeUpdate();
+        }
+    }
+
+    private static void checkLimits(
+            Connection c,
+            String team,
+            List<ScopedMatch> matches,
+            List<ConditionalBudget> conditionalMatches,
+            Price price,
+            long now,
+            boolean targetOnly)
+            throws SQLException {
+        for (var match : matches) {
+            var scoped = match.budget();
+            if ((match.scope() == Scope.PROVIDER) != targetOnly || scoped.enforcement() != Enforcement.BLOCK) continue;
+            var window = scoped.period().window(now, scoped.timezone());
+            if (scoped.limit().signum() == 0) throw exhausted(match.scope(), scoped.period(), window, now);
+            if (price == null || price.currency() != scoped.currency()) throw new PriceRequired(match.scope());
+            var charged = scopedPeriod(c, team, match.scope(), match.subject(), scoped.currency(), now, window, false)
+                    .charged();
+            if (charged.compareTo(scoped.limit()) >= 0
+                    || charged.add(price.hold()).compareTo(scoped.limit()) > 0)
+                throw exhausted(match.scope(), scoped.period(), window, now);
+        }
+        for (var policy : conditionalMatches) {
+            if (policy.selectors().targetOnly() == targetOnly)
+                JdbcLlmConditionalBudgets.checkLimit(c, team, policy, price, now);
         }
     }
 
