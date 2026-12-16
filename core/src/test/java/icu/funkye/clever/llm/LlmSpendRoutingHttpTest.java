@@ -75,7 +75,8 @@ class LlmSpendRoutingHttpTest {
         MEMBERS,
         TAGS,
         WEIGHTS,
-        UNVERIFIED
+        UNVERIFIED,
+        ALL_EXCLUDED
     }
 
     @Test
@@ -92,8 +93,15 @@ class LlmSpendRoutingHttpTest {
 
     @Test
     @Timeout(30)
-    void unverifiedDeliveryNeverDispatchesBudgetedTraffic() throws Exception {
-        exercise(h2(), false, Scenario.UNVERIFIED);
+    void unverifiedDeliveryRefusesOnlyWithoutTransactionalReservations() throws Exception {
+        // Both accounting strategies, so a mode that ignores the local watchdog cannot pass by accident.
+        for (boolean database : List.of(false, true)) exercise(h2(), database, Scenario.UNVERIFIED);
+    }
+
+    @Test
+    @Timeout(30)
+    void allExcludedTargetsReportTheFirstConfiguredDenial() throws Exception {
+        for (boolean database : List.of(false, true)) exercise(h2(), database, Scenario.ALL_EXCLUDED);
     }
 
     @Test
@@ -169,7 +177,10 @@ class LlmSpendRoutingHttpTest {
             var bearer = jwt.issueApiToken(token);
             var durable = (JdbcLlmUsageStore) stores.require(LlmUsageStore.class);
             var spend = durable.spend();
-            var cap = scenario == Scenario.TAGS || scenario == Scenario.MEMBERS || scenario == Scenario.UNVERIFIED
+            var cap = scenario == Scenario.TAGS
+                            || scenario == Scenario.MEMBERS
+                            || scenario == Scenario.UNVERIFIED
+                            || scenario == Scenario.ALL_EXCLUDED
                     ? null
                     : spend.createConditionalBudget(
                             team, new LlmQuotaPolicy.Match(token.jti(), model.id(), primary), ZERO);
@@ -223,6 +234,8 @@ class LlmSpendRoutingHttpTest {
                             gateway,
                             admin,
                             bearer,
+                            token.jti(),
+                            database,
                             team,
                             model,
                             primary,
@@ -243,6 +256,8 @@ class LlmSpendRoutingHttpTest {
                         probe.tags(token.jti(), owner.id());
                     } else if (scenario == Scenario.UNVERIFIED) {
                         probe.unverifiedDelivery(registry, targets);
+                    } else if (scenario == Scenario.ALL_EXCLUDED) {
+                        probe.allExcluded(registry, targets);
                     } else {
                         // A target cap cannot turn a missing price on a team budget into a retry.
                         var price = new LlmSpendStore.Price(USD, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE);
@@ -306,10 +321,19 @@ class LlmSpendRoutingHttpTest {
                     }
                 }
             }
+            if (scenario == Scenario.ALL_EXCLUDED) {
+                // Checked after the queue closed: every refusal preceded admission.
+                assertThat(durable.aggregate(team, null, null).attempts()).isZero();
+                for (var state : spend.conditionalBudgets(team)) {
+                    assertThat(state.totals().charged()).isZero();
+                    assertThat(state.totals().held()).isZero();
+                }
+                return;
+            }
             if (scenario == Scenario.UNVERIFIED) {
-                // Checked after the queue closed: each refusal happened before admission, so only the served
-                // attempt was recorded and no budget keeps a hold.
-                assertThat(durable.aggregate(team, null, null).attempts()).isOne();
+                // Checked after the queue closed. Local accounting refused every attempt before admission;
+                // database accounting admitted and recorded each one. No budget keeps a hold.
+                assertThat(durable.aggregate(team, null, null).attempts()).isEqualTo(database ? 3 : 1);
                 assertThat(spend.conditionalBudgets(team))
                         .allSatisfy(state -> assertThat(state.totals().held()).isZero());
                 return;
@@ -351,6 +375,8 @@ class LlmSpendRoutingHttpTest {
             NettyHttp1TestServer gateway,
             String admin,
             String bearer,
+            String credential,
+            boolean database,
             String team,
             LlmRegistry.Model model,
             String primary,
@@ -361,10 +387,61 @@ class LlmSpendRoutingHttpTest {
             Change refresh,
             LlmBillingHealth billing,
             AtomicLong billingClock) {
+        private Denial denied() throws Exception {
+            long before = System.currentTimeMillis();
+            var response = gateway.post(CHAT, bearer, BODY);
+            return new Denial(response, before, System.currentTimeMillis());
+        }
+
         /**
-         * Closed-mode delivery with a positive target budget on every target. Admission always has a matching,
-         * unexhausted budget that cannot be verified, so no target may serve the request.
+         * Every candidate is refused by its own target budget before any upstream attempt. The answer is the
+         * first refusal in configured order, whichever target the weighted order starts from, and a shared
+         * budget still reports first.
          */
+        void allExcluded(LlmRegistry registry, List<LlmRegistry.Target> targets) throws Exception {
+            var price = new LlmSpendStore.Price(USD, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE);
+            // Route order is primary, backup, last. The listing order follows the random policy ID.
+            var periods = List.of(DAY, LlmSpendStore.Period.WEEK, LlmSpendStore.Period.MONTH);
+            var providers = List.of(primary, backup, last);
+            for (int i = 0; i < providers.size(); i++) {
+                spend.replacePricing(providers.get(i), "native", 0, price);
+                spend.createConditionalBudget(
+                        team,
+                        new LlmQuotaPolicy.Match(null, null, providers.get(i)),
+                        new LlmSpendStore.ConditionalTerms(USD, BigDecimal.ZERO, periods.get(i), "UTC"));
+            }
+            refresh.apply();
+            assertThat(spend.conditionalBudgets(team)).hasSize(3);
+            long version = 1;
+            for (var strategy : List.of(
+                    LlmRegistry.RoutingStrategy.FAILOVER,
+                    LlmRegistry.RoutingStrategy.ROUND_ROBIN,
+                    LlmRegistry.RoutingStrategy.CONSISTENT_HASH)) {
+                registry.replaceFallbacks(team, model.id(), routing(version++, strategy, targets));
+                refresh.apply();
+                // One gateway and one policy per strategy: the answer must not follow the weighted cursor.
+                for (int request = 0; request < 3; request++) {
+                    // Consistent hashing needs a valid session header; without one it falls back to round robin.
+                    var headers = strategy == LlmRegistry.RoutingStrategy.CONSISTENT_HASH
+                            ? Map.of("X-Clever-Session-ID", List.of("one-session"))
+                            : Map.<String, List<String>>of();
+                    long before = System.currentTimeMillis();
+                    var response = gateway.post(CHAT, bearer, BODY, headers);
+                    assertDenial(new Denial(response, before, System.currentTimeMillis()), DAY);
+                }
+            }
+            // A shared budget applies to every target and reports before any target rule.
+            var shared = spend.createConditionalBudget(
+                    team,
+                    new LlmQuotaPolicy.Match(credential, null, null),
+                    new LlmSpendStore.ConditionalTerms(USD, BigDecimal.ZERO, LlmSpendStore.Period.QUARTER, "UTC"));
+            refresh.apply();
+            assertDenial(denied(), LlmSpendStore.Period.QUARTER);
+            spend.deleteConditionalBudget(
+                    team, shared.budget().id(), shared.budget().version());
+            assertThat(hits).isEmpty();
+        }
+
         void unverifiedDelivery(LlmRegistry registry, List<LlmRegistry.Target> targets) throws Exception {
             var price = new LlmSpendStore.Price(USD, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE);
             for (String provider : List.of(primary, backup, last)) {
@@ -376,23 +453,33 @@ class LlmSpendRoutingHttpTest {
             billing.failed();
             billingClock.addAndGet(1000);
             // The fixture starts on failover, where each attempt faces authoritative admission.
-            var failover = gateway.post(CHAT, bearer, BODY);
-            assertThat(failover.statusCode()).as(failover.body()).isEqualTo(503);
-            assertThat(failover.body()).contains("budget_unverified").doesNotContain("budget_exceeded");
-            assertThat(failover.headers().firstValue("cache-control")).contains("no-store");
+            var first = gateway.post(CHAT, bearer, BODY);
             // Weighted round robin adds the snapshot preview before ordering.
             registry.replaceFallbacks(team, model.id(), routing(1, LlmRegistry.RoutingStrategy.ROUND_ROBIN, targets));
             refresh.apply();
-            var weighted = gateway.post(CHAT, bearer, BODY);
-            assertThat(weighted.statusCode()).as(weighted.body()).isEqualTo(503);
-            assertThat(weighted.body()).contains("budget_unverified").doesNotContain("budget_exceeded");
-            assertThat(weighted.headers().firstValue("cache-control")).contains("no-store");
-            assertThat(hits).isEmpty();
-            // One recovery and one served request: the admission that needed verification now passes.
-            billing.delivered();
-            var served = gateway.post(CHAT, bearer, BODY);
-            assertThat(served.statusCode()).as(served.body()).isEqualTo(200);
-            assertThat(hits).hasSize(1).containsAnyOf(primary, backup, last);
+            var second = gateway.post(CHAT, bearer, BODY);
+            if (database) {
+                // Synchronous reservation does not consult the local delivery watchdog.
+                for (var response : List.of(first, second)) {
+                    assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+                }
+                assertThat(hits).hasSize(2);
+                billing.delivered();
+                assertThat(gateway.post(CHAT, bearer, BODY).statusCode()).isEqualTo(200);
+                assertThat(hits).hasSize(3);
+            } else {
+                for (var response : List.of(first, second)) {
+                    assertThat(response.statusCode()).as(response.body()).isEqualTo(503);
+                    assertThat(response.body()).contains("budget_unverified").doesNotContain("budget_exceeded");
+                    assertThat(response.headers().firstValue("cache-control")).contains("no-store");
+                }
+                assertThat(hits).isEmpty();
+                // One recovery and one served request: the admission that needed verification now passes.
+                billing.delivered();
+                var served = gateway.post(CHAT, bearer, BODY);
+                assertThat(served.statusCode()).as(served.body()).isEqualTo(200);
+                assertThat(hits).hasSize(1).containsAnyOf(primary, backup, last);
+            }
         }
 
         void weights(LlmRegistry registry, List<LlmRegistry.Target> targets) throws Exception {
@@ -579,6 +666,35 @@ class LlmSpendRoutingHttpTest {
                     .isEqualTo(200);
             assertThat(gateway.get(key, admin).body()).contains("\"version\":2");
         }
+    }
+
+    private record Denial(HttpResponse<String> response, long before, long after) {}
+
+    /**
+     * The denial names one rule's period and reset time, and refuses before any upstream attempt. The window
+     * is bracketed by the time before and after the request, so a period boundary crossed mid-request is fine.
+     */
+    private static void assertDenial(Denial denial, LlmSpendStore.Period period) {
+        var response = denial.response();
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(429);
+        assertThat(response.body()).contains("budget_exceeded");
+        assertThat(response.headers().firstValue("x-clever-budget-period"))
+                .as("budget period")
+                .contains(period.wireName());
+        long resets = response.headers()
+                .firstValueAsLong("x-clever-budget-resets-at-ms")
+                .orElseThrow();
+        long retryAfter = response.headers().firstValueAsLong("retry-after").orElseThrow();
+        // A period boundary crossed during the request moves the reset to the next window.
+        assertThat(resets)
+                .isIn(
+                        period.window(denial.before(), "UTC").resetsAtMs(),
+                        period.window(denial.after(), "UTC").resetsAtMs());
+        // Admission rounds the remaining seconds up between the times before and after the request.
+        assertThat(retryAfter)
+                .isBetween(
+                        Math.max(1, (resets - denial.after() + 999) / 1000),
+                        Math.max(1, (resets - denial.before() + 999) / 1000));
     }
 
     private static void assertDenied(HttpResponse<String> response, String... ids) {

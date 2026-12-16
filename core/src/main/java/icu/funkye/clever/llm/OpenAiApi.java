@@ -974,6 +974,7 @@ public final class OpenAiApi {
         String retryAccountId = null;
         boolean accountFallback = false;
         Exception retryFailure = null;
+        LlmTargetBudgetDenials targetDenials = null;
         while (index < routes.size()) {
             var route = routes.get(index);
             boolean last = index + 1 == routes.size();
@@ -1494,12 +1495,19 @@ public final class OpenAiApi {
                 continue;
             } catch (LlmSpendStore.Exceeded e) {
                 trace.skip(route, "budget_exceeded");
+                var reported = e;
+                // Allocated only once a target budget refuses a candidate.
+                if (e.targetOnly()) {
+                    if (targetDenials == null) targetDenials = new LlmTargetBudgetDenials();
+                    // Every candidate refused by its own target budget keeps the first configured refusal.
+                    reported = targetDenials.report(route.priority(), e, last, binding != null, attempt, routes.size());
+                }
                 if (!e.targetOnly()
                         || binding != null
                         || last
                         || retryFailure != null && fallbacksTried >= policy.maxFallbacks()) {
                     trace.skipRemaining(routes, index + 1, "budget_exceeded");
-                    throw e;
+                    throw reported;
                 }
                 // Admission refused before dispatch. The first eligible target is still the primary.
                 if (attempt == 1 && index == primaryIndex) primaryIndex++;
