@@ -28,6 +28,18 @@ Two [llama.cpp b13360](https://github.com/ggml-org/llama.cpp/releases/tag/b13360
 
 Both gateways returned HTTP 200 for all six calls. “What is the capital city of France? Answer with one word.” missed, then hit exactly. Changing “with” to “in” produced a semantic hit followed by an exact hit on repetition. The first prompt under another key missed, as did a question about yellow fruit under the first key. The semantic scores differed (Clever 0.9893, AISIX 0.9909). This run covers local OpenAI-compatible inference only. It leaves hosted providers, long histories, threshold-edge decisions and shared vector stores unverified.
 
+### Single-user role formatting
+
+[AISIX formats each message](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-cache/src/key.rs#L173-L207) with a role prefix, escaped content and a final line feed. Clever preserves plain text for a single user message by default. A loopback recorder captured the synthetic embedding inputs for the six calls above. At a threshold of 0.99 the difference affected the third request.
+
+| Configuration | Example embedding input (JSON string) | Result for the paraphrase at 0.99 |
+| --- | --- | --- |
+| Clever default single-user format | `"What is the capital city of France? Answer with one word."` | Miss. The 0.95 run reported 0.9893. |
+| AISIX OSS | `"user: What is the capital city of France? Answer with one word.\n"` | Semantic hit, 0.9909 |
+| Clever with [`include_user_role=true`](llm-registry.md#exact-chat-response-cache) and history disabled | `"user: What is the capital city of France? Answer with one word.\n"` | Semantic hit, 0.9909 |
+
+With the option enabled, both gateways sent the same four embedding inputs and made the same six cache decisions. The two exact hits needed no embedding. This experiment used one pair of local models and short English prompts. Clever still scopes reuse by caller and policy generation and bounds the formatted text.
+
 ### Controlled response shapes
 
 A separate loopback provider returned fixed response shapes with a call counter. Each row used a distinct prompt submitted twice by one caller with exact caching enabled. Counts are provider requests across both calls.

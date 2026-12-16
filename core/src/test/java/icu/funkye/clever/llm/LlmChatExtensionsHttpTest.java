@@ -781,6 +781,24 @@ class LlmChatExtensionsHttpTest {
                         .isEmpty();
                 assertThat(peerSemantic.headers().firstValue("x-clever-cache-similarity"))
                         .isEmpty();
+                assertThat(provider.embeddingInput.get()).isEqualTo("shared paraphrase");
+                var roleSettings = LlmSemanticChatCache.Settings.parse(
+                        historySettings.toJson().put("include_user_role", true));
+                var version = registry.chatPolicy(team, chat.id()).version();
+                registry.replaceChatPolicy(
+                        team, chat.id(), new LlmRegistry.ChatPolicy(version, null, 60, null, null, roleSettings));
+                var changed = b.post(CHAT, other, textBlocks);
+                assertThat(changed.headers().firstValue("x-clever-cache")).contains("miss");
+                assertThat(provider.embeddingInput.get()).isEqualTo("user: shared question\n");
+                var near = a.post(CHAT, other, prompt("shared paraphrase"));
+                assertThat(near.headers().firstValue("x-clever-cache")).contains("semantic-hit");
+                assertThat(provider.embeddingInput.get()).isEqualTo("user: shared paraphrase\n");
+                assertThat(answer(near)).isEqualTo(answer(changed)).isNotEqualTo(answer(firstBlock));
+                assertThat(provider.chatCalls).hasValue(13);
+                registry.replaceChatPolicy(
+                        team,
+                        chat.id(),
+                        new LlmRegistry.ChatPolicy(version + 1, null, 60, null, null, historySettings));
             }
             var access = new LlmCallerAccess(auth, registry, targets);
             for (var cache : new LlmJdbcChatCache[] {null, secondCache}) {
@@ -983,6 +1001,7 @@ class LlmChatExtensionsHttpTest {
     private static final class Provider implements AutoCloseable {
         private final AtomicInteger chatCalls = new AtomicInteger();
         private final AtomicInteger embeddingCalls = new AtomicInteger();
+        private final AtomicReference<String> embeddingInput = new AtomicReference<>();
         private final AtomicInteger inspectionCount = new AtomicInteger();
         private final AtomicInteger moderationCalls = new AtomicInteger();
         private final AtomicInteger moderationStatus = new AtomicInteger(200);
@@ -1060,6 +1079,7 @@ class LlmChatExtensionsHttpTest {
         void embed(HttpExchange exchange) throws IOException {
             try (exchange) {
                 String text = read(exchange).path("input").textValue();
+                embeddingInput.set(text);
                 embeddingCalls.incrementAndGet();
                 if ("slow embedding".equals(text)) {
                     probeEntered.countDown();

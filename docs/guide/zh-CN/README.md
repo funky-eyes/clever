@@ -438,6 +438,8 @@ Chat 输出护栏会分别检查每个返回工具调用的参数，包括跨流
 
 同一编辑器也可以连接 Presidio Analyzer，并通过获授权的向量嵌入别名启用语义缓存。包含对话历史默认关闭；开启后，符合条件的历史文本（包括 system 和 developer 指令）会发送给向量供应商。开启前须升级所有副本，回退旧版本前须关闭该选项。 [外部检查](../../llm-registry.md#external-content-safety-with-presidio) · [语义缓存](../../llm-registry.md#semantic-chat-response-caching)
 
+在**聊天策略**中开启**为单条用户消息添加角色标记**，可在向量化时为单条提示词加上用户角色和末尾换行。该选项（`semantic_cache.include_user_role`）默认关闭，对话历史仍由独立开关控制。开启前须升级全部副本，开启后请重新校准相似度阈值，回退旧版本前须关闭该选项。
+
 升级所有服务副本后，启用**外部护栏**并选择 **OpenAI Moderation**。输入独立的 OpenAI 密钥，将超时设为 50–2,000 毫秒。切换检查服务不会沿用密钥。保存前请核对 `external_guardrails.input_messages`。该选项会将所选范围内的输入文本发送到 `https://api.openai.com/v1/moderations`，使用 `omni-moderation-latest` 审核，监测模式也会发送。默认检查全部消息（`all`），选择 `latest_turn` 可跳过已回答的历史消息和 system/developer 指令。
 
 **监测**模式记录命中后放行。**执行**模式在推理前拦截命中的输入（HTTP 422）。远程审核失败时，执行模式默认返回 HTTP 503。仅在允许此类故障期间继续请求时开启 `fail_open`。[OpenAI Moderation 设置](../../llm-registry.md#openai-moderation-for-input-text)

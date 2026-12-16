@@ -34,7 +34,7 @@ const routingFailures = { default: 'llmChatRoutingUseDefault', error: 'llmChatRo
 const validId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,36}$/.test(value);
 
 type Headroom = { api_base: string; timeout_ms: number; fail_open: boolean; ccr_retrieval?: boolean };
-type Semantic = { embedding_model_id: string; threshold: number; include_history?: boolean };
+type Semantic = { embedding_model_id: string; threshold: number; include_history?: boolean; include_user_role?: boolean };
 type SemanticRouting = {
   default_provider_id: string;
   failure_mode: keyof typeof routingFailures;
@@ -135,6 +135,7 @@ function policyView(raw: unknown, invalid: string): Policy {
   if (semantic != null && (typeof semantic.embedding_model_id !== 'string' || !semantic.embedding_model_id
     || !Number.isFinite(semantic.threshold) || semantic.threshold < minThreshold || semantic.threshold > 1
     || (semantic.include_history !== undefined && typeof semantic.include_history !== 'boolean')
+    || (semantic.include_user_role !== undefined && typeof semantic.include_user_role !== 'boolean')
     || value.cache_ttl_seconds === 0)) throw new Error(invalid);
   const routing = value.semantic_routing;
   const ensemble = value.ensemble;
@@ -566,6 +567,10 @@ export function LlmChatPolicy({
         <Form.Item name={['semantic', 'threshold']} label={t('llmSemanticCacheThreshold')}
           rules={[{ required: true, type: 'number', min: minThreshold, max: 1 }]}>
           <InputNumber min={minThreshold} max={1} step={0.005} precision={3} />
+        </Form.Item>
+        <Form.Item name={['semantic', 'include_user_role']} label={t('llmSemanticCacheUserRole')}
+          extra={t('llmSemanticCacheUserRoleHelp')} valuePropName="checked">
+          <Switch />
         </Form.Item>
         <Form.Item name={['semantic', 'include_history']} label={t('llmSemanticCacheHistory')}
           extra={t('llmSemanticCacheHistoryHelp')} valuePropName="checked">

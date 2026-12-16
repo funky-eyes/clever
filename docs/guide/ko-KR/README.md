@@ -438,6 +438,8 @@ Chat 출력 가드레일은 스트리밍 조각을 포함하여 반환된 각 �
 
 같은 편집기에서 Presidio Analyzer를 연결하고 권한이 있는 Embeddings 별칭으로 시맨틱 캐시를 활성화할 수 있습니다. 대화 기록 포함은 기본적으로 꺼져 있으며 켜면 system 및 developer 지시를 포함한 대상 기록이 임베딩 공급자에게 전송됩니다. 활성화 전에 모든 복제본을 업그레이드하고 이전 버전으로 되돌리기 전에 옵션을 끄세요. [외부 검사](../../llm-registry.md#external-content-safety-with-presidio) · [시맨틱 캐시](../../llm-registry.md#semantic-chat-response-caching)
 
+Chat 정책에서 `semantic_cache.include_user_role`을 켜면 단일 사용자 메시지를 임베딩할 때 앞에 사용자 역할을, 끝에 줄바꿈을 추가합니다. 기본값은 꺼짐이며 대화 기록은 별도로 설정합니다. 모든 복제본을 업그레이드한 후 켜고 유사도 임곗값을 다시 조정하세요. 이전 버전으로 돌아가기 전에 끄세요.
+
 모든 서비스 복제본을 업데이트한 다음 **External guardrails** 를 켜고 **OpenAI Moderation** 을 선택하세요. 별도의 OpenAI 키를 입력하고 시간 제한을 50~2,000ms로 설정합니다. 서비스를 변경하면 키를 재사용하지 않습니다. 저장하기 전에 `external_guardrails.input_messages`를 확인하세요. 모니터링 모드에서도 선택한 범위의 입력 텍스트를 `https://api.openai.com/v1/moderations`로 보내 `omni-moderation-latest`로 검사합니다. 기본값 `all`은 전체 메시지를 검사하며 `latest_turn`은 이미 답변한 기록과 system/developer 지시를 제외합니다.
 
 **Monitor** 모드는 탐지 결과를 기록하고 요청을 계속 처리합니다. **Enforce** 모드는 탐지된 입력을 추론 전에 차단합니다(HTTP 422). 원격 검사 실패 시 Enforce 모드는 기본적으로 HTTP 503을 반환합니다. 이 경우에도 처리를 계속해도 될 때만 `fail_open`을 켜세요. [OpenAI Moderation 설정](../../llm-registry.md#openai-moderation-for-input-text)

@@ -438,6 +438,8 @@ Chat の出力ガードレールは、ストリームの断片を含め、返さ
 
 同じ画面で Presidio Analyzer を接続し、認可された Embeddings エイリアスでセマンティックキャッシュを有効にできます。会話履歴の対象化は既定で無効です。有効にすると、system と developer の指示を含む対象履歴が Embeddings プロバイダーに送信されます。有効化前に全レプリカを更新し、旧バージョンへのロールバック前に無効化してください。 [外部検査](../../llm-registry.md#external-content-safety-with-presidio) · [セマンティックキャッシュ](../../llm-registry.md#semantic-chat-response-caching)
 
+Chat ポリシーで `semantic_cache.include_user_role` を有効にすると、単一のユーザーメッセージをベクトル化するときに、先頭にロール、末尾に改行が付きます。既定では無効で、会話履歴は個別に設定します。全レプリカの更新後に有効にし、類似度のしきい値を再調整してください。旧バージョンに戻す前に無効にしてください。
+
 すべてのレプリカを更新してから **External guardrails** を有効にし、**OpenAI Moderation** を選択します。専用の OpenAI キーを入力し、タイムアウトを 50～2,000 ミリ秒に設定します。サービスを切り替えるとキーは引き継がれません。保存前に `external_guardrails.input_messages` を確認してください。監視モードでも、選択範囲の入力テキストが `https://api.openai.com/v1/moderations` に送信され、`omni-moderation-latest` で検査されます。既定の `all` は全メッセージを対象とし、`latest_turn` は回答済みの履歴と system/developer 指示を除外します。
 
 **Monitor** は検出結果を記録して処理を続けます。**Enforce** は検出された入力を推論前にブロックします（HTTP 422）。リモート検査に失敗すると、Enforce は既定で HTTP 503 を返します。この場合に処理を続けてもよいときだけ `fail_open` を有効にします。[OpenAI Moderation の設定](../../llm-registry.md#openai-moderation-for-input-text)
