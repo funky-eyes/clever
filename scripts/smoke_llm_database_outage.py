@@ -7,11 +7,14 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer
+import json
 import os
 from pathlib import Path
+import re
 import secrets
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -48,8 +51,51 @@ def assert_policy_changed(error):
     }
 
 
-def wait_for_chat(client, upstream):
-    """Observe the final bootstrap token and grant before the single warm inference."""
+def recent_server_diagnostics(root):
+    """Keep bounded log signatures, excluding messages, SQL and credentials."""
+    try:
+        with (root / "server.log").open("rb") as log:
+            log.seek(0, os.SEEK_END)
+            log.seek(max(0, log.tell() - 8192))
+            tail = log.read(8192).decode("utf-8", errors="replace")
+    except OSError:
+        return []
+    warnings = re.findall(r"\b(WARN|ERROR)\s+\[[^\r\n]*\]\s+([\w.$]+) -", tail)
+    exceptions = re.findall(r"^(?:Caused by: )?([\w.$]+(?:Exception|Error))(?::|$)", tail, re.MULTILINE)
+    return sorted(set([f"{level} {logger}" for level, logger in warnings] + exceptions))
+
+
+def wait_for_held_request(engine, upstream, inflight, roots, replicas):
+    """Observe dispatch or an early failure without replaying the inference."""
+    deadline = time.monotonic() + 10
+    while not upstream.arrived.is_set():
+        remaining = deadline - time.monotonic()
+        if inflight.done() or remaining <= 0:
+            break
+        upstream.arrived.wait(min(0.05, remaining))
+    if upstream.arrived.is_set():
+        return
+    request = {"state": "pending"}
+    if inflight.done():
+        try:
+            inflight.result()
+        except APIStatusError as error:
+            codes = {"invalid_api_key", "policy_changed", "service_unavailable", "quota_exceeded", "budget_exceeded"}
+            request = {"state": "failed", "status": error.status_code,
+                       "code": error.code if isinstance(error.code, str) and error.code in codes else "unrecognized"}
+        except Exception as error:
+            request = {"state": "failed", "exception": type(error).__name__}
+        else:
+            request = {"state": "completed"}
+    report = {"engine": engine, "request": request, "provider_calls": len(getattr(upstream, "calls", [])),
+              "replicas": [{"running": process.poll() is None, "diagnostics": recent_server_diagnostics(root)}
+                           for root, (_, _, process) in zip(roots, replicas, strict=True)]}
+    print(json.dumps(report), file=sys.stderr, flush=True)
+    raise AssertionError(f"{engine}: provider did not receive the held request")
+
+
+def wait_for_chat(client, upstream, *, expected_calls=0):
+    """Observe the caller and its exact grant without dispatching inference."""
     deadline = time.monotonic() + 15
     while True:
         remaining = deadline - time.monotonic()
@@ -73,7 +119,7 @@ def wait_for_chat(client, upstream):
             assert [model.id for model in models.data] == ["chat"], "Unexpected bootstrap model grants"
             return
         finally:
-            assert not upstream.calls, "Model discovery dispatched upstream"
+            assert len(upstream.calls) == expected_calls, "Model discovery dispatched upstream"
         time.sleep(0.1)
 
 
@@ -323,6 +369,20 @@ def verify(jar, engine, container):
 
         wait_for_settlements(team, pending)
 
+        # Management reads do not establish that either LLM snapshot has recovered.
+        # A token committed after recovery cannot be present in an outage snapshot.
+        # Observe it on both replicas before starting the independent revocation race.
+        status, recovery = api(base, "POST", "/tokens", {
+            "name": "outage-recovery-probe", "team_id": team, "permissions": ["llm.invoke"],
+            "allowed_model_ids": human_token["token"]["allowed_model_ids"],
+        }, bearer=settings["CLEVER_MANAGEMENT_BOOTSTRAP_TOKEN"])
+        assert status == 201 and recovery["token"]["subject"] == "bootstrap"
+        assert recovery["access_token"] != token["access_token"]
+        before = len(upstream.calls)
+        for client in clients_for(recovery["access_token"], 5):
+            wait_for_chat(client, upstream, expected_calls=before)
+        assert len(upstream.calls) == before, f"{engine}: recovery discovery dispatched upstream"
+
         # Force revocation after the provider has received a request but before its reply.
         # Once revocation is observed, an already-sent request is either rejected as 401
         # or reported as a non-retryable unknown outcome if its HTTP policy changed.
@@ -332,7 +392,7 @@ def verify(jar, engine, container):
         with ThreadPoolExecutor(max_workers=1) as executor:
             inflight = executor.submit(clients[0].with_options(timeout=25).chat.completions.create, **args)
             try:
-                assert upstream.arrived.wait(10), f"{engine}: provider did not receive the held request"
+                wait_for_held_request(engine, upstream, inflight, roots, replicas)
                 status, _ = api(peer_base, "DELETE", "/tokens/" + token["token"]["id"], bearer=peer_session)
                 assert status == 204
                 wait_for_revocation(clients, upstream)
