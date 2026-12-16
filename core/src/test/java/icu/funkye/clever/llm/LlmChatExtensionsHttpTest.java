@@ -137,6 +137,20 @@ class LlmChatExtensionsHttpTest {
                         assertThat(gateway.post(CHAT, caller, history).statusCode())
                                 .isEqualTo(200);
                         assertThat(fixture.embeddingCalls).hasValue(0);
+                        String blocks =
+                                """
+                                {"model":"chat","messages":[{"role":"user","content":"earlier"},
+                                 {"role":"assistant","content":"answer"},
+                                 {"role":"user","content":[{"type":"text","text":"block "},
+                                  {"type":"text","text":"question"}]}]}
+                                """;
+                        int beforeDefault = fixture.chatCalls.get();
+                        assertThat(gateway.post(CHAT, caller, blocks).headers().firstValue("x-clever-cache"))
+                                .isEmpty();
+                        assertThat(gateway.post(CHAT, caller, blocks).headers().firstValue("x-clever-cache"))
+                                .isEmpty();
+                        assertThat(fixture.chatCalls).hasValue(beforeDefault + 2);
+                        assertThat(fixture.embeddingCalls).hasValue(0);
                         var current = registry.chatPolicy(team, chat.id());
                         var enabled = LlmSemanticChatCache.Settings.parse(
                                 semantic.toJson().put("include_history", true));
@@ -146,6 +160,37 @@ class LlmChatExtensionsHttpTest {
                                 new LlmRegistry.ChatPolicy(
                                         current.version(), null, 60, external, AUTHORIZATION.substring(7), enabled));
                         fixture.chatCalls.set(0);
+                        fixture.embeddingCalls.set(0);
+                        var firstBlock = gateway.post(CHAT, caller, blocks);
+                        assertThat(firstBlock.statusCode())
+                                .as(firstBlock.body())
+                                .isEqualTo(200);
+                        assertThat(fixture.chatCalls).hasValue(1);
+                        assertThat(fixture.embeddingCalls).hasValue(1);
+                        var exactBlock = gateway.post(CHAT, caller, blocks);
+                        assertThat(exactBlock.headers().firstValue("x-clever-cache"))
+                                .contains("hit");
+                        assertThat(fixture.embeddingCalls).hasValue(1);
+                        var similarBlock = gateway.post(CHAT, caller, blocks.replace("question", "similar"));
+                        assertThat(similarBlock.headers().firstValue("x-clever-cache"))
+                                .contains("semantic-hit");
+                        assertThat(fixture.chatCalls).hasValue(1);
+                        assertThat(gateway.post(CHAT, other, blocks.replace("question", "similar"))
+                                        .headers()
+                                        .firstValue("x-clever-cache"))
+                                .isEmpty();
+                        assertThat(fixture.chatCalls).hasValue(2);
+                        fixture.flagged.set("block blocked-text");
+                        int embedsBeforeBlock = fixture.embeddingCalls.get();
+                        var blockedBlock = gateway.post(CHAT, caller, blocks.replace("question", "blocked-text"));
+                        assertThat(blockedBlock.statusCode())
+                                .as(blockedBlock.body())
+                                .isEqualTo(422);
+                        assertThat(fixture.embeddingCalls).hasValue(embedsBeforeBlock);
+                        assertThat(fixture.chatCalls).hasValue(2);
+                        fixture.flagged.set(null);
+                        fixture.chatCalls.set(0);
+                        fixture.embeddingCalls.set(0);
                         exercise(gateway, fixture, registry, vectorProvider, usage, caller, other, chatOnly);
                     }
                 }
@@ -709,6 +754,28 @@ class LlmChatExtensionsHttpTest {
                 assertThat(provider.embeddingCalls).hasValue(embeddings);
                 assertThat(firstCacheDb.requests.get() + secondCacheDb.requests.get())
                         .isEqualTo(cacheReads);
+
+                var currentPolicy = registry.chatPolicy(team, chat.id());
+                var historySettings = new LlmSemanticChatCache.Settings(vector.id(), 0.98, true);
+                registry.replaceChatPolicy(
+                        team,
+                        chat.id(),
+                        new LlmRegistry.ChatPolicy(currentPolicy.version(), null, 60, null, null, historySettings));
+                String textBlocks =
+                        """
+                        {"model":"chat","messages":[{"role":"user","content":[
+                        {"type":"text","text":"shared "},{"type":"text","text":"question"}]}]}
+                        """;
+                var firstBlock = a.post(CHAT, other, textBlocks);
+                assertThat(firstBlock.statusCode()).as(firstBlock.body()).isEqualTo(200);
+                assertThat(firstBlock.headers().firstValue("x-clever-cache")).contains("miss");
+                var peerExact = b.post(CHAT, other, textBlocks);
+                assertThat(peerExact.headers().firstValue("x-clever-cache")).contains("hit");
+                var peerSemantic = b.post(CHAT, other, textBlocks.replace("question", "paraphrase"));
+                assertThat(peerSemantic.headers().firstValue("x-clever-cache")).contains("semantic-hit");
+                assertThat(answer(peerExact)).isEqualTo(answer(firstBlock));
+                assertThat(answer(peerSemantic)).isEqualTo(answer(firstBlock));
+                assertThat(provider.chatCalls).hasValue(12);
             }
         }
     }
