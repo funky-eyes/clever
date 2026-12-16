@@ -378,6 +378,52 @@ class OpenAiMultiChoiceStreamTest {
                 assertThat(usage.spend().totals(team, null, plain.id(), plain.providerId()))
                         .singleElement()
                         .satisfies(totals -> assertThat(totals.estimated()).isEqualByComparingTo("0.0012"));
+
+                reply.set(
+                        """
+                        {"object":"chat.completion","id":"legacy-null","created":1,"model":"private",
+                         "choices":[{"index":0,"finish_reason":"stop",
+                          "message":{"role":"assistant","content":"safe"}}]}
+                        """);
+                String nullLegacy =
+                        """
+                        {"model":"guarded","functions":null,"function_call":null,
+                         "messages":[{"role":"user","content":"%s"},
+                          {"role":"assistant","content":"hello","function_call":null,"tool_calls":null}]}
+                        """;
+                int beforeLegacy = calls.get();
+                var acceptedNull = gateway.post(PATH, bearer, nullLegacy.formatted("hello"));
+                assertThat(acceptedNull.statusCode()).as(acceptedNull.body()).isEqualTo(200);
+                assertThat(calls).hasValue(beforeLegacy + 1);
+                assertThat(seen.get().has("functions")).isFalse();
+                assertThat(seen.get().has("function_call")).isFalse();
+                assertThat(seen.get().at("/messages/1/function_call").isMissingNode())
+                        .isTrue();
+                var deniedNull = gateway.post(PATH, bearer, nullLegacy.formatted("blocked"));
+                assertThat(deniedNull.statusCode()).as(deniedNull.body()).isEqualTo(422);
+                assertThat(calls).hasValue(beforeLegacy + 1);
+                var deniedLegacy = gateway.post(
+                        PATH, bearer, nullLegacy.formatted("hello").replace("\"functions\":null", "\"functions\":[]"));
+                assertThat(deniedLegacy.statusCode()).as(deniedLegacy.body()).isEqualTo(400);
+                assertThat(calls).hasValue(beforeLegacy + 1);
+
+                reply.set(
+                        """
+                        {"type":"message","id":"msg_1","role":"assistant","model":"private",
+                         "stop_reason":"end_turn","content":[{"type":"text","text":"safe"}],
+                         "usage":{"input_tokens":5,"output_tokens":2}}
+                        """);
+                var translatedNull = gateway.post(
+                        PATH, bearer, nullLegacy.formatted("hello").replace("\"guarded\"", "\"translated\""));
+                assertThat(translatedNull.statusCode())
+                        .as(translatedNull.body())
+                        .isEqualTo(200);
+                assertThat(calls).hasValue(beforeLegacy + 2);
+                assertThat(seen.get().has("functions")).isFalse();
+                assertThat(seen.get().has("function_call")).isFalse();
+                assertThat(seen.get().has("tools")).isFalse();
+                assertThat(seen.get().at("/messages/1/content/0/text").textValue())
+                        .isEqualTo("hello");
             }
         } finally {
             upstream.stop(0);
