@@ -1456,8 +1456,21 @@ public final class OpenAiApi {
                 continue;
             } catch (LlmSpendStore.Exceeded e) {
                 trace.skip(route, "budget_exceeded");
-                trace.skipRemaining(routes, index + 1, "budget_exceeded");
-                throw e;
+                if (!e.targetOnly()
+                        || binding != null
+                        || last
+                        || retryFailure != null && fallbacksTried >= policy.maxFallbacks()) {
+                    trace.skipRemaining(routes, index + 1, "budget_exceeded");
+                    throw e;
+                }
+                // Admission refused before dispatch. The first eligible target is still the primary.
+                if (attempt == 1 && index == primaryIndex) primaryIndex++;
+                index++;
+                repeats = 0;
+                retryAccountId = null;
+                accountFallback = false;
+                accountRefreshes = 0;
+                continue;
             } catch (IOException | Failure e) {
                 if (binding != null || (stored && !refundableRejection(e)) || !policy.permits(e)) {
                     trace.skipRemaining(routes, index + 1, "retry_not_permitted");

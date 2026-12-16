@@ -257,6 +257,11 @@ public interface LlmSpendStore {
                 throw new IllegalArgumentException("A conditional budget requires at least one additional selector");
         }
 
+        // All selectors are conjunctive. Only these dimensions vary across the alias's targets.
+        public boolean targetOnly() {
+            return ids.providerId() != null || !providerTags.isEmpty() || accountId != null || !accountTags.isEmpty();
+        }
+
         public boolean matches(String caller, LlmRegistry.Model model) {
             return ids.includes(caller, model)
                     && (accountId == null || accountId.equals(model.selectedAccountId()))
@@ -399,6 +404,7 @@ public interface LlmSpendStore {
 
     final class Exceeded extends RuntimeException {
         private final long retryAfter;
+        private final boolean targetOnly;
         private final Period period;
         private final long resetsAtMs;
 
@@ -411,18 +417,29 @@ public interface LlmSpendStore {
         }
 
         public Exceeded(long retryAfter, Scope scope, Period period, long resetsAtMs) {
-            this(retryAfter, period, resetsAtMs, budgetScope(scope));
+            this(retryAfter, period, resetsAtMs, budgetScope(scope), scope == Scope.PROVIDER);
         }
 
         public static Exceeded conditional(long retryAfter, Period period, long resetsAtMs) {
-            return new Exceeded(retryAfter, period, resetsAtMs, "conditional");
+            return conditional(retryAfter, period, resetsAtMs, null);
         }
 
-        private Exceeded(long retryAfter, Period period, long resetsAtMs, String description) {
+        public static Exceeded conditional(
+                long retryAfter, Period period, long resetsAtMs, ConditionalSelectors selectors) {
+            return new Exceeded(
+                    retryAfter, period, resetsAtMs, "conditional", selectors != null && selectors.targetOnly());
+        }
+
+        private Exceeded(long retryAfter, Period period, long resetsAtMs, String description, boolean targetOnly) {
             super("The " + description + " LLM spend budget is exhausted.");
             this.retryAfter = retryAfter;
+            this.targetOnly = targetOnly;
             this.period = period;
             this.resetsAtMs = resetsAtMs;
+        }
+
+        public boolean targetOnly() {
+            return targetOnly;
         }
 
         public long retryAfter() {

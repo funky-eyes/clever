@@ -422,6 +422,8 @@ For Chat audio output, select the audio-output capability and request `modalitie
 
 Under **Spend & budgets**, set warning or blocking budgets for a team caller or provider. Choose a UTC day or a calendar week, month or quarter in an IANA timezone. Optional thresholds are visible in the Console and can be delivered to an operator webhook. [Scoped spend budgets](../../llm-registry.md#caller-and-provider-spend-budgets)
 
+For a Chat alias, an exhausted provider or credential-specific budget skips that target without using a fallback slot. A team or caller cap stops the request. If all targets are over budget, Clever returns HTTP 429 `budget_exceeded`.
+
 Open **Model aliases → Chat policy** to configure local Chat guardrails and opt into exact response caching for supported text requests. The cache TTL can be 1–604,800 seconds; upgrade every replica before setting more than 3,600 seconds. Before rolling back, lower affected TTLs to 3,600 or less and confirm every replica has observed the update. [Chat policy](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
 
 Chat output guardrails inspect each returned tool call’s arguments separately, including across streaming fragments. An enforcing redaction match blocks structured arguments instead of rewriting them. Input guardrails also inspect function names and arguments in the selected history; tool-call IDs remain unchanged. An enforcing redaction match on those structured fields blocks the request. External or semantic input checks may send them to the configured services. Configured external or semantic output inspection may send those arguments to the selected inspection or embedding service.

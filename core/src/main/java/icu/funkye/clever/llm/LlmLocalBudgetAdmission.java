@@ -5,6 +5,7 @@ import icu.funkye.clever.persistence.jdbc.JdbcLlmBudgetSnapshot;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -59,7 +60,11 @@ final class LlmLocalBudgetAdmission {
             long baselineStart,
             LlmSpendStore.Totals baseline,
             LlmSpendStore.Scope scope,
-            boolean conditional) {}
+            LlmSpendStore.ConditionalSelectors selectors) {
+        boolean targetOnly() {
+            return selectors == null ? scope == LlmSpendStore.Scope.PROVIDER : selectors.targetOnly();
+        }
+    }
 
     private record Reservation(
             List<Key> keys, long started, long expires, LlmSpendStore.Price price, LlmRoutingSignal.Kind kind) {}
@@ -115,7 +120,7 @@ final class LlmLocalBudgetAdmission {
             if (price == null || price.currency() != entry.currency()) throw priceRequired(entry);
             var charged = state(entry, window).charged(entry);
             boolean teamUtc = entry.scope() == null
-                    && !entry.conditional()
+                    && entry.selectors() == null
                     && entry.period().isUtcDay(entry.timezone());
             if ((!teamUtc && charged.compareTo(entry.limit()) >= 0)
                     || charged.add(price.hold()).compareTo(entry.limit()) > 0) throw exceeded(entry, window, now);
@@ -236,7 +241,7 @@ final class LlmLocalBudgetAdmission {
                     team.startsAtMs(),
                     team.totals(),
                     null,
-                    false));
+                    null));
         }
         if (!snapshot.scoped().isEmpty()) {
             for (var scope : LlmSpendStore.Scope.values()) {
@@ -254,7 +259,7 @@ final class LlmLocalBudgetAdmission {
                         scoped.startsAtMs(),
                         scoped.totals(),
                         scope,
-                        false));
+                        null));
             }
         }
         for (var state : snapshot.conditional().getOrDefault(model.teamId(), List.of())) {
@@ -270,20 +275,22 @@ final class LlmLocalBudgetAdmission {
                     state.startsAtMs(),
                     state.totals(),
                     null,
-                    true));
+                    b.selectors()));
         }
+        // A target denial may advance routing only after all request-wide checks pass.
+        result.sort(Comparator.comparing(Entry::targetOnly));
         return result;
     }
 
     private static LlmSpendStore.Exceeded exceeded(Entry entry, LlmSpendStore.Window window, long now) {
         long wait = (window.resetsAtMs() - now + 999) / 1000;
-        return entry.conditional()
-                ? LlmSpendStore.Exceeded.conditional(wait, entry.period(), window.resetsAtMs())
+        return entry.selectors() != null
+                ? LlmSpendStore.Exceeded.conditional(wait, entry.period(), window.resetsAtMs(), entry.selectors())
                 : new LlmSpendStore.Exceeded(wait, entry.scope(), entry.period(), window.resetsAtMs());
     }
 
     private static LlmSpendStore.PriceRequired priceRequired(Entry entry) {
-        return entry.conditional()
+        return entry.selectors() != null
                 ? LlmSpendStore.PriceRequired.conditional()
                 : entry.scope() == null
                         ? new LlmSpendStore.PriceRequired()
