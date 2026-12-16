@@ -25,6 +25,7 @@ class LlmCooldownHttpCrossDatabaseTest {
         var config = LlmHttpPluginCrossDatabaseTest.config(
                 url, System.getenv(prefix + "USER"), System.getenv(prefix + "PASSWORD"), dialect);
         LlmCooldownHttpSnapshotTest.verify(config);
+        LlmCooldownHttpSnapshotTest.verifyBudgetAfterAccountSkip(config);
         for (boolean database : new boolean[] {false, true}) {
             ApacheRemoteMediaClientTest.verifyAccountRefresh(config, database);
             LlmSpendRoutingHttpTest.verify(config, database);

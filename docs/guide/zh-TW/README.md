@@ -422,7 +422,7 @@ Anthropic SDK 可將 Clever 呼叫權杖用作 API Key，使用已授權的 Chat
 
 在**支出與預算**中為團隊、呼叫端或供應商選擇 UTC 日預算，或依 IANA 時區計算的曆季預算。呼叫端與供應商預算支援警告或封鎖，臨界值通知可在主控台查看，也可傳送到維運設定的 webhook。 [按範圍設定支出預算](../../llm-registry.md#caller-and-provider-spend-budgets)
 
-選擇每位團隊成員的獨立預算，同一成員的權杖共用其額度。支出顯示所有成員的合計。請透過[預算標籤 API](../../llm-registry.md#budget-tag-assignments) 設定呼叫端和模型標籤，再於主控台新增條件。
+選擇每位團隊成員的獨立預算，同一成員的權杖共用其額度。支出顯示所有成員的合計。請透過[預算標籤 API](../../llm-registry.md#budget-tag-assignments) 設定呼叫端和模型標籤，再於主控台新增條件。 如果 Chat 別名的每個目標都在任何上游嘗試之前被各自的目標預算拒絕，回應會回報設定順序中第一個目標的規則。
 
 對於 Chat 別名，若供應商或指定憑證的預算用盡，閘道會略過該目標，不計入回退次數。團隊或呼叫端的預算用盡會阻擋整個請求。所有目標都超出預算時，Clever 會傳回 HTTP 429 `budget_exceeded`。
 

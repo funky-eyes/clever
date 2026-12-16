@@ -17,7 +17,9 @@ import icu.funkye.clever.upstream.ApacheLlmTransport;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 
+import java.math.BigDecimal;
 import java.net.InetSocketAddress;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.sql.DriverManager;
 import java.time.Duration;
@@ -27,10 +29,17 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class LlmCooldownHttpSnapshotTest {
+    @Test
+    void budgetRefusalAfterAnAccountCooldownSkipReportsTheLastCandidatesOwnRule() throws Exception {
+        String url = "jdbc:h2:mem:llm-account-skip-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        verifyBudgetAfterAccountSkip(LlmSnapshotCallerTest.config(url));
+    }
+
     @Test
     void cooldownPublicationDuringFailoverKeepsInFlightHooksAndFreshAccountSelection() throws Exception {
         String url = "jdbc:h2:mem:llm-cooldown-http-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
@@ -354,5 +363,171 @@ class LlmCooldownHttpSnapshotTest {
                 connection.commit();
             }
         }
+    }
+    /**
+     * A candidate skipped inside the inference loop because all of its accounts are cooling down is not a
+     * budget refusal. The primary's accounts are limited, and the other two candidates are refused by their own
+     * budgets. The last candidate's own rule is reported; the first skipped or refused rule must not replace it.
+     */
+    static void verifyBudgetAfterAccountSkip(CleverConfig config) throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 18);
+        String pooled = "skip-provider-" + suffix;
+        String modelId = "skip-model-" + suffix;
+        String modelAlias = "skip-chat-" + suffix;
+        String backup = "skip-backup-" + suffix;
+        String last = "skip-last-" + suffix;
+        var hits = Collections.synchronizedList(new ArrayList<String>());
+        var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext("/v1/chat/completions", exchange -> {
+            try (exchange) {
+                hits.add(exchange.getRequestHeaders().getFirst("Authorization"));
+                exchange.getRequestBody().readAllBytes();
+                byte[] body = ("{\"id\":\"ok\",\"object\":\"chat.completion\",\"created\":1,"
+                                + "\"model\":\"upstream\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\","
+                                + "\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":2,"
+                                + "\"completion_tokens\":1,\"total_tokens\":3}}")
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        upstream.start();
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        var jwt = new LocalJwtService(Optional.of("test-only-llm-cooldown-signing-key"));
+        try (var backend = new JdbcStorageBackend(config, cipher)) {
+            var stores = backend.stores();
+            var identities = stores.require(IdentityStore.class);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("owner-" + suffix, null, null, "hash", true, List.of());
+            var team = identities
+                    .createTeam("team-" + suffix, "", owner.id(), List.of())
+                    .id();
+            var registry = stores.require(LlmRegistry.class);
+            String origin = "http://127.0.0.1:" + upstream.getAddress().getPort() + "/v1";
+            registry.createProvider(
+                    new LlmRegistry.Provider(pooled, LlmRegistry.PLATFORM, pooled, origin, "openai", true, true, 0),
+                    "primary-secret");
+            registry.createProvider(
+                    new LlmRegistry.Provider(backup, LlmRegistry.PLATFORM, backup, origin, "openai", true, true, 0),
+                    "backup-secret");
+            registry.createProvider(
+                    new LlmRegistry.Provider(last, LlmRegistry.PLATFORM, last, origin, "openai", true, true, 0),
+                    "last-secret");
+            var model = new LlmRegistry.Model(modelId, LlmRegistry.PLATFORM, modelAlias, pooled, "upstream", true, 0);
+            registry.createModel(model);
+            registry.grantModel(model.id(), team);
+            var granted = registry.models(team, "", 10).getFirst();
+            registry.replaceFallbacks(
+                    LlmRegistry.PLATFORM,
+                    model.id(),
+                    new LlmRegistry.Fallbacks(
+                            0,
+                            List.of(
+                                    new LlmRegistry.Target(backup, "upstream"),
+                                    new LlmRegistry.Target(last, "upstream")),
+                            LlmRegistry.RoutingStrategy.FAILOVER,
+                            1,
+                            LlmRetryPolicy.DEFAULT,
+                            new LlmHealthPolicy(1, 10_000)));
+            stores.require(LlmProviderAccountStore.class)
+                    .replaceSecondary(pooled, 0, 0, true, true, "secondary-secret");
+            long now = Instant.now().getEpochSecond();
+            var token = new ApiTokenRecord(
+                    "caller-" + suffix,
+                    "bootstrap",
+                    "caller-" + suffix,
+                    Set.of("llm.invoke"),
+                    Set.of(team),
+                    true,
+                    now,
+                    now + 3600,
+                    null);
+            stores.require(LlmCallerStore.class).issue(token, Set.of(granted.id()));
+            var durable = (JdbcLlmUsageStore) stores.require(LlmUsageStore.class);
+            var spend = durable.spend();
+            var usd = LlmSpendStore.Currency.USD;
+            var price = new LlmSpendStore.Price(usd, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE);
+            // Configured order: primary (day), backup (week), last (month). Every target budget is exhausted.
+            var periods = List.of(LlmSpendStore.Period.DAY, LlmSpendStore.Period.WEEK, LlmSpendStore.Period.MONTH);
+            var providers = List.of(pooled, backup, last);
+            for (int i = 0; i < providers.size(); i++) {
+                spend.replacePricing(providers.get(i), "upstream", 0, price);
+                spend.createConditionalBudget(
+                        team,
+                        new LlmQuotaPolicy.Match(null, null, providers.get(i)),
+                        new LlmSpendStore.ConditionalTerms(usd, BigDecimal.ZERO, periods.get(i), "UTC"));
+            }
+            // A refreshed reference replaces the timed snapshot: no scheduler, sleep or identity comparison.
+            var loader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
+            var snapshot = new AtomicReference<>(loader.load());
+            try (var queue = new LlmUsageWriteQueue(PlatformRuntimeMetrics.disabled());
+                    var prices = new LlmPriceSnapshot(durable);
+                    var usage = new LlmAsyncUsageStore(durable, queue, prices);
+                    var transport = new ApacheLlmTransport(4, Duration.ofSeconds(5));
+                    var adapter = new OpenAiChatAdapter(
+                            transport, Duration.ofSeconds(5), 65536, 65536, PlatformRuntimeMetrics.disabled(), usage)) {
+                var auth = new AuthService(
+                        LlmDataPlaneJdbcIsolationTest.bootstrapConfig(),
+                        jwt,
+                        stores.require(ApiTokenStore.class),
+                        identities,
+                        new SessionTokenService(stores.require(SessionTokenStore.class)));
+                var callers = LlmCallerAccess.fromSystemWithSnapshot(
+                        auth,
+                        stores.require(LlmCallerStore.class),
+                        new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
+                        LlmOidcCallers.disabled(),
+                        registry,
+                        stores.require(LlmProviderAccountStore.class),
+                        snapshot::get,
+                        usage);
+                var router = new Router();
+                new OpenAiApi(callers, adapter, 65536).register(router);
+                try (var gateway = new NettyHttp1TestServer(router)) {
+                    String bearer = jwt.issueApiToken(token);
+                    String chat = "{\"model\":\"" + modelAlias
+                            + "\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}";
+                    // Before any cooldown every candidate is budget-refused, so the primary's rule is reported.
+                    assertBudgetReset(gateway.post("/v1/chat/completions", bearer, chat), LlmSpendStore.Period.DAY);
+                    var route = snapshot.get()
+                            .routes()
+                            .resolve(token.jti(), team, modelAlias)
+                            .getFirst();
+                    var plan = snapshot.get().routes().accountPlan(route);
+                    assertThat(plan.pooled()).isTrue();
+                    assertThat(plan.choices()).hasSize(2);
+                    // Both accounts of the primary. The cooldown outlives the test, so it cannot lapse midway.
+                    for (var selection : plan.choices())
+                        stores.require(LlmProviderAccountStore.class)
+                                .limited(route, selection, 300_000, "rate_limited");
+                    snapshot.set(loader.load());
+                    for (var selection :
+                            snapshot.get().routes().accountPlan(route).choices())
+                        assertThat(selection.cooldownRemainingMillis()).isPositive();
+                    // The primary is skipped inside the loop, which is not a budget refusal: two refusals of
+                    // three examined candidates keep the last candidate's own rule, not the first one's.
+                    assertBudgetReset(gateway.post("/v1/chat/completions", bearer, chat), LlmSpendStore.Period.MONTH);
+                    assertThat(hits).isEmpty();
+                }
+            }
+            assertThat(durable.aggregate(team, null, null).attempts()).isZero();
+        } finally {
+            upstream.stop(0);
+        }
+    }
+
+    private static void assertBudgetReset(HttpResponse<String> response, LlmSpendStore.Period period) {
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(429);
+        assertThat(response.body()).contains("budget_exceeded");
+        assertThat(response.headers().firstValue("x-clever-budget-period"))
+                .as("budget period")
+                .contains(period.wireName());
+        assertThat(response.headers()
+                        .firstValueAsLong("x-clever-budget-resets-at-ms")
+                        .orElseThrow())
+                .isPositive();
+        assertThat(response.headers().firstValueAsLong("retry-after").orElseThrow())
+                .isPositive();
     }
 }
