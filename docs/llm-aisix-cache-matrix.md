@@ -1,6 +1,6 @@
 # AISIX OSS Chat cache comparison
 
-This is one bounded part of [#443](https://github.com/funky-eyes/clever/issues/443), not a complete LLM parity assessment. AISIX refers to OSS commit [`3061a56`](https://github.com/api7/aisix/tree/3061a56f4bd1bdd81d026d8065b777a2e18deec3); Clever refers to main commit [`bcb2122`](https://github.com/funky-eyes/clever/tree/bcb21223252bb61894829b50373e66f6c217c8e1). Later changes and open PRs are identified separately. These are source comparisons, not live interoperability results. [#447](https://github.com/funky-eyes/clever/issues/447) tracks remaining cache differences.
+This is one bounded part of [#443](https://github.com/funky-eyes/clever/issues/443), not a complete LLM parity assessment. AISIX refers to OSS commit [`3061a56`](https://github.com/api7/aisix/tree/3061a56f4bd1bdd81d026d8065b777a2e18deec3); Clever refers to main commit [`bcb2122`](https://github.com/funky-eyes/clever/tree/bcb21223252bb61894829b50373e66f6c217c8e1). Later changes and open PRs are identified separately. The baseline table compares source. The final section records separate HTTP experiments. [#447](https://github.com/funky-eyes/clever/issues/447) tracks remaining cache differences.
 
 | Capability | AISIX OSS baseline | Clever baseline | Status / evidence |
 | --- | --- | --- | --- |
@@ -14,6 +14,29 @@ This is one bounded part of [#443](https://github.com/funky-eyes/clever/issues/4
 | Chat diagnostics (follow-up to the baseline) | [Hit metadata](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/chat.rs#L3089-L3103) and [fresh responses](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/chat.rs#L3755-L3777) use optional `x-aisix-cache*` headers. | [Opt-in diagnostics](llm-registry.md#exact-chat-response-cache) include the layer, four-decimal semantic score, eligible misses including cold `no-store`, and bypasses. | Clever retains its `x-clever-cache*` names and distinct `semantic-hit` status. The default still exposes legacy status headers. [HTTP tests](../core/src/test/java/icu/funkye/clever/llm/LlmChatExtensionsHttpTest.java) use a controlled embedding upstream. |
 | Shared backend | Memory or Redis selected by policy; unavailable configured Redis does not silently fall back to local memory. | Memory or JDBC shared cache backed by PostgreSQL/MySQL, plus automatic selection. | **Different implementations:** equivalent multi-replica expiry, failure, purge and recovery behavior remains to be demonstrated, including real Redis and database outages. [AISIX selection](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/chat.rs#L2730-L2754); [Clever replica contract](llm-replica-contract.md). |
 
-Release evidence still needed includes direct comparison of management defaults and response/cache headers, non-text and tool response eligibility, cache eviction, purge races, guardrail ordering, metrics, error and outage behavior, and real provider embedding interoperability. A matching row above is scoped to the stated property, not a claim that the complete feature is equivalent.
+Release evidence still needed includes management defaults, remaining header differences, non-text eligibility and safe tool replay, cache eviction, purge races, guardrail ordering, metrics, error and outage behavior, and hosted embedding interoperability. A matching row above is scoped to the stated property, not a claim that the complete feature is equivalent.
 
 After the baseline, enabling `semantic_cache.include_history` also permits nonempty arrays of text-only Chat content blocks in the existing bounded semantic cache path. Text blocks are concatenated for embedding; other media and malformed blocks remain ineligible. Exact cache lookup and its pre-replay authorization recheck use the same policy and caller-scoped key. This opt-in does not change the default cache eligibility, and it does not establish equal candidate scopes, length limits or live embedding interoperability with AISIX.
+
+## Local HTTP comparison after the baseline
+
+Both gateways used an in-memory cache with debug headers enabled. The reference was AISIX OSS `3061a56` with isolated etcd. Clever used its Netty route with H2, the default caller partition and `include_history=true`. Disposable probes used the [Clever HTTP fixture](../core/src/test/java/icu/funkye/clever/llm/LlmChatExtensionsHttpTest.java) and [AISIX semantic fixture](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/tests/e2e/src/cases/cache-semantic-e2e.test.ts).
+
+### Local model inference
+
+Two [llama.cpp b13360](https://github.com/ggml-org/llama.cpp/releases/tag/b13360) processes served [Qwen2.5 0.5B Instruct](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/tree/9217f5db79a29953eb74d5343926648285ec7e67) and [Nomic Embed Text v1.5](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/tree/0188c9bf409793f810680a5a431e7b899c46104c) on loopback. Both used Q4_K_M weights. The embedding server used mean pooling with 768 dimensions. The gateways used a cosine threshold of 0.95, the minimum allowed by [Clever](../core/src/main/java/icu/funkye/clever/llm/LlmSemanticChatCache.java). The [AISIX schema](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/schemas/resources/cache_policy.schema.json#L87-L93) permits lower values.
+
+Both gateways returned HTTP 200 for all six calls. “What is the capital city of France? Answer with one word.” missed, then hit exactly. Changing “with” to “in” produced a semantic hit followed by an exact hit on repetition. The first prompt under another key missed, as did a question about yellow fruit under the first key. The semantic scores differed (Clever 0.9893, AISIX 0.9909). This run covers local OpenAI-compatible inference only. It leaves hosted providers, long histories, threshold-edge decisions and shared vector stores unverified.
+
+### Controlled response shapes
+
+A separate loopback provider returned fixed response shapes with a call counter. Each row used a distinct prompt submitted twice by one caller with exact caching enabled. Counts are provider requests across both calls.
+
+| Request and response | Clever | AISIX |
+| --- | --- | --- |
+| Single nonempty assistant reply with `stop` | 1, then an exact hit | 1, then an exact hit |
+| Declared function and matching tool call | 2, both 200 without cache status | 1, then an exact hit |
+| Refusal with null content, empty text, or a `length` finish | 2 per shape, both 200 with misses | 1 per shape, then an exact hit |
+| `n=2` with two choices | 0, both 400 because Chat policy actions are active | 1, then an exact hit |
+
+An undeclared tool call or two choices returned for the default single-choice request yielded two upstream calls and two 502s in Clever. AISIX returned a 200 followed by an exact hit in each case. These results distinguish request validation, provider response validation and [cache write eligibility](../core/src/main/java/icu/funkye/clever/llm/LlmExactChatCache.java). Replaying tool IDs or incomplete outputs needs a separate safety decision.
