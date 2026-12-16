@@ -408,7 +408,7 @@ Anthropic SDK は Clever の呼び出しトークンを API キーに使い、�
 
 DashScope Fun-ASR モデルには音声 1 秒あたりの単価を設定します。Clever は切断前に報告された分も含め、プロバイダーが報告した音声の長さに基づいて WebSocket タスクごとに精算します。[モデル料金](../../llm-registry.md#spend-estimates-and-team-budgets)
 
-`/v1/chat/completions` で `tools` に関数を定義し、応答の `tool_calls` を読み取ります。アプリケーションで引数を検証して実行し、`tool_call_id` を含む `tool` メッセージで結果を返します。[関数呼び出しの形式](../../llm-registry.md#function-tools)
+`/v1/chat/completions` で `tools` に関数を定義し、応答の `tool_calls` を読み取ります。アプリケーションで引数を検証して実行し、`tool_call_id` を含む `tool` メッセージで結果を返します。[関数呼び出しの形式](../../llm-registry.md#function-tools) トップレベルの `functions: null` / `function_call: null` と assistant 履歴の `function_call: null` は未指定として扱います。null 以外の旧式関数呼び出しは未対応です。
 
 JSON 出力には、`response_format` に対応する OpenAI 互換モデルを `/v1/chat/completions` で指定します。JSON モードには `json_object`、構造化出力には `json_schema` を使用します。SSE でも同じ指定を使えます。[構造化出力](../../llm-registry.md#structured-output)
 

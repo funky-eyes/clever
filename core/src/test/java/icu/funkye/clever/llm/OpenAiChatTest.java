@@ -79,6 +79,54 @@ class OpenAiChatTest {
     }
 
     @Test
+    void treatsOnlyNullLegacyFunctionFieldsAsAbsent() {
+        var body = OpenAiChatJson.request(
+                bytes(
+                        """
+                {"model":"chat","functions":null,"function_call":null,
+                 "messages":[{"role":"user","content":"hi"},
+                  {"role":"assistant","content":"hello","function_call":null,"tool_calls":null}]}
+                """));
+        assertThat(body.has("functions")).isFalse();
+        assertThat(body.has("function_call")).isFalse();
+        assertThat(body.at("/messages/1/function_call").isMissingNode()).isTrue();
+        assertThat(body.at("/messages/1/content").textValue()).isEqualTo("hello");
+        for (String field : List.of("functions", "function_call")) {
+            var single = OpenAiChatJson.request(bytes(REQUEST.trim().replaceFirst("\\{", "{\"" + field + "\":null,")));
+            assertThat(single.has(field)).isFalse();
+        }
+        var modern = OpenAiChatJson.request(
+                bytes(
+                        """
+                {"model":"chat","messages":[{"role":"assistant","content":null,"function_call":null,
+                 "tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}}]},
+                 {"role":"tool","tool_call_id":"call_1","content":"done"}]}
+                """));
+        assertThat(modern.at("/messages/0/tool_calls/0/function/name").textValue())
+                .isEqualTo("lookup");
+        assertThat(modern.at("/messages/0/function_call").isMissingNode()).isTrue();
+        for (String field : List.of(
+                "\"functions\":[]",
+                "\"functions\":{}",
+                "\"function_call\":\"auto\"",
+                "\"function_call\":false",
+                "\"function_call\":{}")) {
+            badRequest(REQUEST.trim().replaceFirst("\\{", "{" + field + ","));
+        }
+        badRequest(
+                """
+                {"model":"chat","messages":[{"role":"assistant","content":"hello",
+                 "function_call":{"name":"lookup","arguments":"{}"}}]}
+                """);
+        badRequest(
+                """
+                {"model":"chat","messages":[{"role":"user","content":"hello","function_call":null}]}
+                """);
+        badRequest("{\"model\":\"chat\",\"messages\":[null]}");
+        badRequest("{\"model\":\"chat\",\"functions\":null,\"functions\":null,\"messages\":[]}");
+    }
+
+    @Test
     void metersSeparateReasoningOnlyWhenConfirmedByTheUpstreamTotal() {
         var reply = OpenAiChatJson.object(bytes(REPLY));
         var usage = reply.withObjectProperty("usage")
