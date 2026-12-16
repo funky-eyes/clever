@@ -951,6 +951,9 @@ public class LlmRegistryContractTest {
         semantic.putNull("include_history");
         call(router, "PUT", item, session, change.toString(), 400);
         semantic.put("include_history", true);
+        semantic.putNull("include_user_role");
+        call(router, "PUT", item, session, change.toString(), 400);
+        semantic.put("include_user_role", true);
         call(router, "PUT", item.replace(team, other), session, change.toString(), 403);
         semantic.put("embedding_model_id", foreignModel);
         call(router, "PUT", item, session, change.toString(), 400);

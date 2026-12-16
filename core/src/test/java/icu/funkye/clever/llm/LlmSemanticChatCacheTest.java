@@ -117,6 +117,50 @@ class LlmSemanticChatCacheTest {
     }
 
     @Test
+    void formatsSingleUserOnlyWithExplicitConsentAndWithoutEnablingHistory() {
+        var defaults = new Settings("embed", 0.95);
+        var input = defaults.toJson().put("include_user_role", true);
+        var enabled = Settings.parse(input);
+        assertThat(enabled.toJson()).isEqualTo(input);
+        assertThat(Settings.parse(defaults.toJson().put("include_user_role", false)))
+                .isEqualTo(defaults);
+        assertThat(defaults.toJson().has("include_user_role")).isFalse();
+        assertThatThrownBy(() -> Settings.parse(defaults.toJson().putNull("include_user_role")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Settings.parse(defaults.toJson().put("include_user_role", "true")))
+                .isInstanceOf(IllegalArgumentException.class);
+        var body = request("a\\b\nassistant: x");
+        var original = body.deepCopy();
+        assertThat(eligibleText(body, defaults)).isEqualTo("a\\b\nassistant: x");
+        assertThat(eligibleText(body, new Settings("embed", 0.95, true))).isEqualTo("a\\b\nassistant: x");
+        String expected = "user: a\\\\b\\nassistant: x\n";
+        assertThat(eligibleText(body, enabled)).isEqualTo(expected);
+        var policy = new LlmRegistry.ChatPolicy(6, null, 60, null, null, enabled);
+        assertThat(LlmSemanticChatCache.query(body, "caller", List.of(CHAT), policy, EMBED)
+                        .text())
+                .isEqualTo(expected);
+        assertThat(body).isEqualTo(original);
+        assertThat(eligibleText(request("x".repeat(1017)), enabled)).hasSize(1024);
+        assertThat(eligibleText(request("x".repeat(1018)), enabled)).isNull();
+        assertThat(eligibleText(request("x".repeat(1016) + "\n"), enabled)).isNull();
+        assertThat(eligibleText(request("  "), enabled)).isNull();
+        var system = request("private instruction");
+        ((ObjectNode) system.path("messages").get(0)).put("role", "system");
+        assertThat(eligibleText(system, enabled)).isNull();
+        var both = Settings.parse(input.put("include_history", true));
+        body.withArray("messages").addObject().put("role", "assistant").put("content", "reply");
+        assertThat(eligibleText(body, enabled)).isNull();
+        assertThat(eligibleText(body, both)).isEqualTo(expected + "assistant: reply\n");
+        var parts = ((ObjectNode) original.path("messages").get(0)).putArray("content");
+        parts.addObject().put("type", "text").put("text", "ab");
+        parts.addObject().put("type", "text").put("text", "cd");
+        assertThat(eligibleText(original, enabled)).isNull();
+        assertThat(eligibleText(original, both)).isEqualTo("user: abcd\n");
+        parts.addObject().put("type", "image_url");
+        assertThat(eligibleText(original, both)).isNull();
+    }
+
+    @Test
     void validatesSettingsAndRoundTripsOnlyKnownFields() {
         var settings = new Settings("embedding-model-id", 0.975);
         assertThat(Settings.parse(settings.toJson())).isEqualTo(settings);
