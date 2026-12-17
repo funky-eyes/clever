@@ -753,15 +753,7 @@ class LlmLocalBillingAccuracyTest {
                 .as("a request costing one more than the remaining allowance (%s) must be refused", over)
                 .isInstanceOf(LlmSpendStore.Exceeded.class);
         var fitting = new LlmUsageStore.Key(label + "-fits", 1);
-        assertThat(admission.begin(
-                        budget,
-                        fitting,
-                        "c",
-                        MODEL,
-                        pricing(fits),
-                        LlmRoutingSignal.Kind.CHAT,
-                        now,
-                        10_000))
+        assertThat(admission.begin(budget, fitting, "c", MODEL, pricing(fits), LlmRoutingSignal.Kind.CHAT, now, 10_000))
                 .as("a request costing exactly the remaining allowance (%s) must be admitted", fits)
                 .isTrue();
         // Release the probe so the balance returns to the tested boundary for any further assertion.
