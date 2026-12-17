@@ -96,9 +96,12 @@ public final class LlmCallerAccess {
             java.util.function.Supplier<JdbcLlmCompositeSnapshotLoader.Snapshot> snapshots,
             LlmAsyncUsageStore asyncUsage) {
         var access = new LlmCallerAccess(
-                auth, store, targets, oidcCallers, registry, providerAccounts, LlmClientIp.fromSystem(), () -> snapshots
-                        .get()
-                        .authentication());
+                auth, store, targets, oidcCallers, registry, providerAccounts, LlmClientIp.fromSystem(), () -> {
+                    // A missing snapshot fails closed like an expired one instead of dereferencing null.
+                    var snapshot = snapshots.get();
+                    if (snapshot == null) throw new BoundedSnapshot.SnapshotUnavailableException();
+                    return snapshot.authentication();
+                });
         access.llmSnapshots = snapshots;
         access.asyncUsage = asyncUsage;
         return access;
@@ -171,6 +174,15 @@ public final class LlmCallerAccess {
                 httpPolicy,
                 verified.attribution());
         caller.current();
+        // Record the verified subject's identity for this request, once, so a later change confined to OTHER
+        // subjects does not fence it. A change to this subject, its tokens or anything else still does. The
+        // identity is built only when there is a router-level binding to record it in; without one, or for a
+        // subject the snapshot cannot vouch for, nothing is bound and the ordinary generation check applies.
+        String subject = caller.localTokenOwner();
+        if (httpPolicy != null && subject != null && snapshot != null) {
+            var identity = snapshot.subjectIdentity(subject);
+            if (identity != null) httpPolicy.bindCaller(identity);
+        }
         LlmRequestExplanation.authenticated(caller);
         return caller;
     }
@@ -205,12 +217,46 @@ public final class LlmCallerAccess {
         }
 
         ApiTokenRecord current() throws AuthenticationException {
-            // Surface an observed revocation before rejecting a changed policy generation.
+            // Surface an observed revocation before judging a changed policy generation. This reads the newest
+            // snapshot once; every check below is made against that same read.
             var current = identity.current();
-            if (httpPolicy != null) httpPolicy.requireCurrent();
-            if (snapshot != null && !snapshot.samePolicyGeneration(snapshots.get()))
+            if (snapshot == null) {
+                // No LLM snapshot for this request: the router-level generation keeps its original check.
+                if (httpPolicy != null) httpPolicy.requireCurrent();
+                return current;
+            }
+            var latest = snapshots.get();
+            // A request that started with a snapshot needs one now; its absence is not an exemption.
+            if (latest == null) throw new BoundedSnapshot.SnapshotUnavailableException();
+            if (snapshot.samePolicyGeneration(latest)) {
+                if (httpPolicy != null) httpPolicy.requireCurrent();
+                return current;
+            }
+            // The generation changed: continue only on the caller's bound identity, never by comparing
+            // snapshot content. An unbound caller is refused.
+            if (!latest.carriesSubjectIdentity(subjectIdentity()))
                 throw new BoundedSnapshot.SnapshotUnavailableException();
             return current;
+        }
+
+        /**
+         * The newest snapshot, when this request may continue on it. The caller has been authenticated by now.
+         * An unchanged generation passes at once. A changed one is accepted only when the authenticated caller
+         * still carries the identity it had in the snapshot the request started with, which excludes every change
+         * to that caller, its tokens and anything not confined to other subjects' own user records. Null means
+         * the request must not continue.
+         */
+        JdbcLlmCompositeSnapshotLoader.Snapshot latestSnapshot() {
+            var latest = snapshot == null ? null : snapshots.get();
+            if (snapshot == null || latest == null || snapshot.samePolicyGeneration(latest)) return latest;
+            // Continue on the bound identity only, never by comparing snapshot content.
+            return latest.carriesSubjectIdentity(subjectIdentity()) ? latest : null;
+        }
+
+        /** The identity of the verified subject in the snapshot this request started with. */
+        private Object subjectIdentity() {
+            String subject = localTokenOwner();
+            return subject == null ? null : snapshot.subjectIdentity(subject);
         }
     }
 
@@ -427,9 +473,8 @@ public final class LlmCallerAccess {
     LlmProviderAccountStore.Plan providerAccounts(Caller caller, LlmRegistry.Route route)
             throws SQLException, AuthenticationException {
         caller.current();
-        var currentSnapshot =
-                caller.snapshot() == null ? null : caller.snapshots().get();
-        if (caller.snapshot() != null && !caller.snapshot().samePolicyGeneration(currentSnapshot))
+        var currentSnapshot = caller.latestSnapshot();
+        if (caller.snapshot() != null && currentSnapshot == null)
             throw new BoundedSnapshot.SnapshotUnavailableException();
         var plan = currentSnapshot != null
                 ? currentSnapshot.routes().accountPlan(route)
@@ -452,9 +497,8 @@ public final class LlmCallerAccess {
         };
         if (caller.snapshot() != null) {
             caller.current();
-            var latest = caller.snapshots().get();
-            if (!caller.snapshot().samePolicyGeneration(latest))
-                throw new BoundedSnapshot.SnapshotUnavailableException();
+            var latest = caller.latestSnapshot();
+            if (latest == null) throw new BoundedSnapshot.SnapshotUnavailableException();
             return latest.dispatch(
                     id,
                     route,

@@ -274,6 +274,46 @@ public final class JdbcAuthenticationSnapshotLoader {
                     && (workloads == null ? other.workloads == null : workloads.sameData(other.workloads));
         }
 
+        /**
+         * Whether everything except user records is unchanged: every token, every existing session, workload and
+         * OIDC state. User records are excluded because they are per subject; anything else can alter what any
+         * subject may do. A newly issued session is not a change, as in {@link #sameDataExceptAddedSessions}.
+         */
+        boolean sameDataExceptUsers(Snapshot next) {
+            if (next == null
+                    || !tokens.equals(next.tokens)
+                    || !(oidc == null ? next.oidc == null : oidc.sameData(next.oidc))
+                    || !(workloads == null ? next.workloads == null : workloads.sameData(next.workloads))
+                    || next.sessions.size() < sessions.size()) return false;
+            for (var session : sessions.entrySet())
+                if (!session.getValue().equals(next.sessions.get(session.getKey()))) return false;
+            return true;
+        }
+
+        /** Whether every user record is unchanged. One comparison of the frozen maps. */
+        boolean sameUsers(Snapshot next) {
+            return next != null && users.equals(next.users);
+        }
+
+        /** Whether {@code subject} is an enabled user of this snapshot. Only such a subject can be vouched for. */
+        boolean hasEnabledUser(String subject) {
+            User user = subject == null ? null : users.get(subject);
+            return user != null && user.enabled();
+        }
+
+        /**
+         * User ids whose own record differs between this snapshot and {@code next}. A subject's authority derives
+         * only from its own record (see {@link #principal}), so a change confined to OTHER subjects cannot alter
+         * what this subject may do. Evaluated at publication, never on the request path.
+         */
+        java.util.Set<String> changedUsers(Snapshot next) {
+            java.util.Set<String> changed = new java.util.HashSet<>();
+            for (var entry : users.entrySet())
+                if (!entry.getValue().equals(next.users.get(entry.getKey()))) changed.add(entry.getKey());
+            for (String id : next.users.keySet()) if (!users.containsKey(id)) changed.add(id);
+            return changed;
+        }
+
         /** A newly issued session cannot change the authority of an existing LLM request. */
         boolean sameDataExceptAddedSessions(Snapshot next) {
             if (next == null

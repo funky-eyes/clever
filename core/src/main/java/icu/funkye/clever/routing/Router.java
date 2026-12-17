@@ -52,15 +52,43 @@ public final class Router {
                 McpHttpSnapshot snapshot,
                 McpMessageKind classification,
                 java.util.concurrent.atomic.AtomicBoolean actionStarted) {
-            this(snapshot, classification, actionStarted, new java.util.concurrent.atomic.AtomicReference<>());
+            this(snapshot, classification, actionStarted, new java.util.concurrent.atomic.AtomicReference<String>());
+        }
+    }
+
+    /**
+     * The identity an authenticated handler verified for the current request, recorded at most once. Instances are
+     * created by the LLM configuration only, so requests that never authenticate a caller allocate nothing. The
+     * holder is private and final, so nothing outside this class can reach it to replace or clear it.
+     */
+    public static final class CallerBinding {
+        private final java.util.concurrent.atomic.AtomicReference<Object> identity =
+                new java.util.concurrent.atomic.AtomicReference<>();
+
+        /** Records {@code identity}; the first recording counts and any later call is ignored. */
+        public void bind(Object identity) {
+            this.identity.compareAndSet(null, Objects.requireNonNull(identity));
+        }
+
+        private Object identity() {
+            return identity.get();
         }
     }
 
     /** A selected domain and generation, checked against that same domain throughout dispatch. */
     public record McpHttpSnapshot(
-            Object generation, Supplier<?> current, PluginRuntimeStore.Snapshot enabledRejectedHooks) {
+            Object generation,
+            Supplier<?> current,
+            PluginRuntimeStore.Snapshot enabledRejectedHooks,
+            CallerBinding callerBinding,
+            java.util.function.Predicate<Object> carriesIdentity) {
         public McpHttpSnapshot(Object generation, Supplier<?> current) {
-            this(generation, current, null);
+            this(generation, current, null, null, null);
+        }
+
+        public McpHttpSnapshot(
+                Object generation, Supplier<?> current, PluginRuntimeStore.Snapshot enabledRejectedHooks) {
+            this(generation, current, enabledRejectedHooks, null, null);
         }
 
         public McpHttpSnapshot {
@@ -68,8 +96,25 @@ public final class Router {
             Objects.requireNonNull(current);
         }
 
+        /**
+         * The generation must be current. When the handler has recorded an authenticated caller for this request,
+         * a changed generation is accepted only if the newest publication still carries that caller's identity;
+         * otherwise the generation alone decides, as it does for every other request.
+         */
         public void requireCurrent() {
-            if (current.get() != generation) throw new SnapshotUnavailableException();
+            if (current.get() == generation) return;
+            CallerBinding binding = callerBinding;
+            if (binding == null || carriesIdentity == null || !carriesIdentity.test(binding.identity()))
+                throw new SnapshotUnavailableException();
+        }
+
+        /**
+         * Records the identity of the subject the handler just authenticated. Called only by the authenticated LLM
+         * path with a value it derived itself, never from request input. Does nothing when this request carries no
+         * binding, which is the case for every non-LLM request.
+         */
+        public void bindCaller(Object identity) {
+            if (callerBinding != null) callerBinding.bind(identity);
         }
     }
 
