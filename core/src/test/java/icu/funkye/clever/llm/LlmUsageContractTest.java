@@ -888,6 +888,7 @@ class LlmUsageContractTest {
             exerciseRouteExplanation(db, writer, reader, team, recent.requestId());
             exerciseEstimates(db, writer, reader, team);
             exerciseSpending(db, writer, reader, threads, team, counts);
+            exerciseAsyncDatabaseAccountingStrategy(db, replica);
             exerciseAudioSpend(db, writer, reader);
             exerciseScopedBudgets(db, writer, reader, threads);
             exerciseQuarterlyBudgets(db, writer, reader);
@@ -1159,6 +1160,124 @@ class LlmUsageContractTest {
         assertThat(reader.spend().totals(team, null, model.id(), provider))
                 .singleElement()
                 .satisfies(totals -> assertThat(totals.estimated()).isEqualByComparingTo("0.000400"));
+    }
+
+    /**
+     * The gateway selects {@code LlmAsyncUsageStore.database(...)} (the transactional database accounting
+     * strategy returned by {@link LlmAsyncUsageStore#fromSystem}) when {@code CLEVER_LLM_ACCOUNTING_MODE=database}.
+     * This exercises that strategy end to end on the real engine: admission persists the durable hold before
+     * settlement, two replicas over one database enforce a single shared budget, and the ledger and budget
+     * reconcile exactly to the admitted traffic.
+     */
+    private static void exerciseAsyncDatabaseAccountingStrategy(HikariDataSource db, HikariDataSource replica)
+            throws Exception {
+        String team = new JdbcIdentityStore(db)
+                .createTeam("async-db-" + UUID.randomUUID(), "", null, List.of())
+                .id();
+        String provider = UUID.randomUUID().toString();
+        var registry = new JdbcLlmRegistry(db, SecretCipher.fromBase64(Optional.empty()));
+        registry.createProvider(
+                new LlmRegistry.Provider(
+                        provider, team, "async-db", "https://example.invalid/v1", "openai", true, false, 0),
+                null);
+        var model = new LlmRegistry.Model(UUID.randomUUID().toString(), team, "chat", provider, "wire", true, 0);
+        registry.createModel(model);
+        var spend = new JdbcLlmUsageStore(db).spend();
+        spend.replacePricing(
+                provider,
+                "wire",
+                0,
+                new LlmSpendStore.Price(
+                        LlmSpendStore.Currency.USD, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE));
+        spend.replaceBudget(team, new LlmSpendStore.Budget(0, LlmSpendStore.Currency.USD, BigDecimal.valueOf(6)));
+        var left = new JdbcLlmUsageStore(db);
+        var right = new JdbcLlmUsageStore(replica);
+        var metrics = PlatformRuntimeMetrics.disabled();
+        int attempts = 16;
+        var admitted = new AtomicInteger();
+        var budgetDenials = new AtomicInteger();
+        var holdsAtAdmission = new AtomicInteger();
+        var unexpected = java.util.Collections.synchronizedList(new ArrayList<String>());
+        var admittedKeys = java.util.Collections.synchronizedList(new ArrayList<LlmUsageStore.Key>());
+        try (var queueA = new LlmUsageWriteQueue(metrics);
+                var queueB = new LlmUsageWriteQueue(metrics);
+                var pricesA = new LlmPriceSnapshot(left);
+                var pricesB = new LlmPriceSnapshot(right);
+                var storeA = LlmAsyncUsageStore.database(left, queueA, pricesA);
+                var storeB = LlmAsyncUsageStore.database(right, queueB, pricesB);
+                var pool = Executors.newFixedThreadPool(attempts)) {
+            var start = new CountDownLatch(1);
+            var futures = new ArrayList<java.util.concurrent.Future<?>>();
+            for (int i = 0; i < attempts; i++) {
+                var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+                var store = i % 2 == 0 ? storeA : storeB;
+                futures.add(pool.submit(() -> {
+                    start.await();
+                    try {
+                        if (store.begin(key, "caller", model, false, System.currentTimeMillis(), 60_000)) {
+                            admitted.incrementAndGet();
+                            admittedKeys.add(key);
+                            // Database accounting reserves the durable spend quote inside admission.
+                            try (var c = replica.getConnection();
+                                    var s = c.prepareStatement(
+                                            "SELECT COUNT(*) FROM clever_llm_spend WHERE request_id=? AND quote_state='pending'")) {
+                                s.setString(1, key.requestId());
+                                try (var r = s.executeQuery()) {
+                                    r.next();
+                                    if (r.getInt(1) == 1) holdsAtAdmission.incrementAndGet();
+                                }
+                            }
+                        } else {
+                            // A freshly generated key cannot be a duplicate, so any false is not a budget denial.
+                            unexpected.add("begin-false");
+                        }
+                    } catch (LlmSpendStore.Exceeded denied) {
+                        budgetDenials.incrementAndGet();
+                    } catch (Exception failure) {
+                        unexpected.add(failure.getClass().getSimpleName() + ":" + failure.getMessage());
+                    }
+                    return null;
+                }));
+            }
+            start.countDown();
+            for (var f : futures) f.get(60, TimeUnit.SECONDS);
+            pool.shutdown();
+            // Every outcome is classified: admit or LlmSpendStore.Exceeded, nothing else.
+            assertThat(unexpected)
+                    .as("outcomes other than admitted or LlmSpendStore.Exceeded")
+                    .isEmpty();
+            assertThat(admitted.get()).isEqualTo(6);
+            assertThat(budgetDenials.get()).isEqualTo(10);
+            assertThat(admitted.get() + budgetDenials.get()).isEqualTo(attempts);
+            // Every admission held a durable, pending quote at admission time.
+            assertThat(holdsAtAdmission.get()).isEqualTo(6);
+            // Database accounting settles synchronously; settle each admitted attempt via one replica.
+            for (var key : admittedKeys) {
+                assertThat(storeA.finish(key, SUCCESS, new LlmUsageStore.Counts(3, 2, null, 5), 10, null))
+                        .isTrue();
+            }
+        }
+        // Ledger reconciliation read back directly; settlement is already committed, no drain needed.
+        var ledger = new JdbcLlmUsageStore(db).aggregate(team, null, null);
+        assertThat(ledger.requests()).isEqualTo(6);
+        assertThat(ledger.attempts()).isEqualTo(6);
+        assertThat(ledger.succeeded()).isEqualTo(6);
+        assertThat(ledger.pending()).isZero();
+        assertThat(ledger.total()).isEqualByComparingTo("30");
+        var totals = spend.budget(team).totals();
+        assertThat(totals.estimated()).isEqualByComparingTo("0.00003");
+        assertThat(totals.held()).isZero();
+        assertThat(totals.uncertain()).isZero();
+        try (var c = db.getConnection();
+                var s = c.prepareStatement(
+                        "SELECT COUNT(*),COALESCE(SUM(estimated_amount),0) FROM clever_llm_spend WHERE team_id=? AND quote_state='estimated'")) {
+            s.setString(1, team);
+            try (var r = s.executeQuery()) {
+                assertThat(r.next()).isTrue();
+                assertThat(r.getInt(1)).isEqualTo(6);
+                assertThat(r.getBigDecimal(2)).isEqualByComparingTo("0.00003");
+            }
+        }
     }
 
     private static void exerciseAudioSpend(HikariDataSource db, LlmUsageStore writer, LlmUsageStore reader)
