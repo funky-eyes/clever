@@ -116,6 +116,75 @@ class JdbcAuthenticationSnapshotLoaderTest {
         }
     }
 
+    @Test
+    void userRecordComparisonStillFencesOidcAndWorkloadAuthority() throws Exception {
+        // Issue #436: the comparison that lets a subject keep its identity across OTHER subjects' user-record
+        // changes must still treat any change to tokens, sessions, workload or OIDC state as a change.
+        var ds = policyDatabase();
+        var owner = new JdbcIdentityStore(ds).createUser("owner", null, null, "hash", false, List.of());
+        var loader = new JdbcAuthenticationSnapshotLoader(ds, () -> 101);
+        var oidcLoader = new JdbcAuthenticationSnapshotLoader(ds, () -> 101, true);
+        var withoutOidc = loader.load();
+        var withOidc = oidcLoader.load();
+        assertThat(withoutOidc.sameDataExceptUsers(withOidc)).isFalse();
+        assertThat(withOidc.sameDataExceptUsers(withoutOidc)).isFalse();
+        assertThat(withOidc.sameDataExceptUsers(oidcLoader.load())).isTrue();
+
+        try (var c = ds.getConnection();
+                var s = c.prepareStatement(
+                        "INSERT INTO clever_external_identity (identity_hash,issuer,subject,user_id,created_at) VALUES (?,?,?,?,?)")) {
+            String issuer = "https://issuer.example";
+            String subject = "external-owner";
+            s.setString(1, StableKeyHash.composite(issuer, subject));
+            s.setString(2, issuer);
+            s.setString(3, subject);
+            s.setString(4, owner.id());
+            s.setLong(5, 100);
+            assertThat(s.executeUpdate()).isOne();
+        }
+        assertThat(withOidc.sameDataExceptUsers(oidcLoader.load()))
+                .as("a new OIDC mapping")
+                .isFalse();
+
+        try (var c = ds.getConnection()) {
+            var withWorkloads = withoutOidc.withWorkloads(JdbcWorkloadAuthenticationSnapshot.load(c, 101));
+            assertThat(withoutOidc.sameDataExceptUsers(withWorkloads)).isFalse();
+            assertThat(withWorkloads.sameDataExceptUsers(withoutOidc)).isFalse();
+            assertThat(withWorkloads.sameDataExceptUsers(
+                            withoutOidc.withWorkloads(JdbcWorkloadAuthenticationSnapshot.load(c, 101))))
+                    .isTrue();
+
+            new JdbcWorkloadStore(ds)
+                    .create(new WorkloadRecord(
+                            "agent",
+                            WorkloadKind.AGENT,
+                            "Worker",
+                            Set.of("tools.read"),
+                            Set.of(),
+                            true,
+                            owner.id(),
+                            100,
+                            100,
+                            0));
+            assertThat(withWorkloads.sameDataExceptUsers(
+                            withoutOidc.withWorkloads(JdbcWorkloadAuthenticationSnapshot.load(c, 101))))
+                    .as("a new workload")
+                    .isFalse();
+        }
+
+        // Its own purpose: a change confined to user records is not a change of anything else.
+        var identities = new JdbcIdentityStore(ds);
+        assertThat(loader.load().sameDataExceptUsers(loader.load()))
+                .as("no change between two loads")
+                .isTrue();
+        var before = loader.load();
+        var newcomer = identities.createUser("newcomer", null, null, "hash", false, List.of());
+        assertThat(before.sameDataExceptUsers(loader.load()))
+                .as("only a user record changed")
+                .isTrue();
+        assertThat(before.changedUsers(loader.load())).containsExactly(newcomer.id());
+    }
+
     private static JdbcDataSource policyDatabase() throws Exception {
         var ds = new JdbcDataSource();
         ds.setURL("jdbc:h2:mem:policy_" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
