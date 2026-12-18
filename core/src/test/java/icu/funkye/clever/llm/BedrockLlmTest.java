@@ -569,6 +569,243 @@ class BedrockLlmTest {
         }
     }
 
+    @Test
+    void exposesSignedLegacyBedrockFunctionsThroughThePublicChatRoute() throws Exception {
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        var wire = new ConcurrentLinkedQueue<ConverseCall>();
+        byte[] stream = converseToolUseStream();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/fixture/model/", exchange -> {
+            try (exchange) {
+                var headers = exchange.getRequestHeaders();
+                wire.add(new ConverseCall(
+                        exchange.getRequestURI().getRawPath(),
+                        headers.getFirst("Authorization"),
+                        headers.getFirst("x-amz-security-token"),
+                        headers.getFirst("Accept"),
+                        JSON.readTree(exchange.getRequestBody().readAllBytes())));
+                boolean streaming = exchange.getRequestURI().getRawPath().endsWith("/converse-stream");
+                byte[] body = streaming
+                        ? stream
+                        : bytes(
+                                """
+                            {"output":{"message":{"role":"assistant","content":[{"toolUse":{
+                              "toolUseId":"upstream-tool-use","name":"weather","input":{"city":"Paris"}}}]}},
+                             "stopReason":"tool_use","usage":{"inputTokens":10,"outputTokens":5,"totalTokens":15}}
+                            """);
+                exchange.getResponseHeaders()
+                        .set("Content-Type", streaming ? BedrockEventStream.CONTENT_TYPE : "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        try (var db = new HikariDataSource(config);
+                var http = new ApacheLlmTransport(2, BUDGET)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var identities = new JdbcIdentityStore(db);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("bedrock-legacy-owner", null, null, "hash", false, List.of());
+            var team = identities
+                    .createTeam("bedrock-legacy", "", owner.id(), List.of())
+                    .id();
+            var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+            var registry = new JdbcLlmRegistry(db, cipher);
+            var cloud = new LlmRegistry.Provider(
+                    UUID.randomUUID().toString(),
+                    team,
+                    "bedrock",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/fixture",
+                    "bedrock",
+                    true,
+                    true,
+                    0);
+            registry.createProvider(cloud, CREDENTIAL);
+            var model = new LlmRegistry.Model(
+                    UUID.randomUUID().toString(),
+                    team,
+                    "bedrock-chat",
+                    cloud.id(),
+                    "global." + MODEL,
+                    true,
+                    0,
+                    LlmRegistry.Capability.CHAT);
+            registry.createModel(model);
+            var jwt = new LocalJwtService(Optional.of("bedrock-legacy-test-signing-key-32"));
+            var auth = new AuthService(
+                    CleverConfig.fromSystem(),
+                    jwt,
+                    new JdbcApiTokenStore(db),
+                    identities,
+                    new SessionTokenService(new JdbcSessionTokenStore(db)));
+            long now = Instant.now().getEpochSecond();
+            var token = new ApiTokenRecord(
+                    UUID.randomUUID().toString(),
+                    owner.id(),
+                    "bedrock-legacy-caller",
+                    Set.of("llm.invoke"),
+                    Set.of(team),
+                    false,
+                    now,
+                    now + 3600,
+                    null);
+            registry.issue(token, Set.of(model.id()));
+            var usage = new JdbcLlmUsageStore(db);
+            var router = new Router();
+            try (var adapter =
+                    new OpenAiChatAdapter(http, BUDGET, 65536, 65536, PlatformRuntimeMetrics.disabled(), usage)) {
+                var targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+                new OpenAiApi(new LlmCallerAccess(auth, registry, targets), adapter, 65536).register(router);
+                String bearer = jwt.issueApiToken(token);
+                String completions = "/v1/chat/completions";
+                String legacy =
+                        """
+                        {"model":"bedrock-chat","stream":%b,"function_call":"auto",
+                         "functions":[{"name":"weather","parameters":{"type":"object","properties":{"city":{"type":"string"}}}}],
+                         "messages":[{"role":"user","content":"Weather in Paris?"},
+                           {"role":"assistant","content":null,"function_call":{"name":"weather","arguments":"{\\"city\\":\\"Lyon\\"}"}},
+                           {"role":"function","name":"weather","content":"sunny"},
+                           {"role":"user","content":"And in Paris now?"}]%s}
+                        """;
+                try (var gateway = new NettyHttp1TestServer(router)) {
+                    var malformed = gateway.post(
+                            completions,
+                            bearer,
+                            """
+                            {"model":"bedrock-chat","functions":[{"name":"weather"}],"function_call":"auto",
+                             "messages":[{"role":"user","content":"Weather?"},
+                               {"role":"assistant","content":null,"function_call":{"name":"weather","arguments":"{broken"}},
+                               {"role":"function","name":"weather","content":"sunny"},
+                               {"role":"user","content":"And now?"}]}
+                            """);
+                    assertEquals(400, malformed.statusCode(), malformed.body());
+                    assertTrue(wire.isEmpty());
+
+                    var buffered = gateway.post(completions, bearer, legacy.formatted(false, ""));
+                    assertEquals(200, buffered.statusCode(), buffered.body());
+                    var reply = JSON.readTree(buffered.body());
+                    assertEquals("bedrock-chat", reply.path("model").textValue());
+                    assertEquals(
+                            "function_call",
+                            reply.at("/choices/0/finish_reason").textValue());
+                    assertEquals(
+                            "weather",
+                            reply.at("/choices/0/message/function_call/name").textValue());
+                    assertEquals(
+                            "Paris",
+                            JSON.readTree(reply.at("/choices/0/message/function_call/arguments")
+                                            .asText())
+                                    .path("city")
+                                    .asText());
+                    assertFalse(reply.at("/choices/0/message").has("tool_calls"));
+                    assertFalse(reply.at("/choices/0/message/function_call").has("id"));
+                    assertFalse(buffered.body().contains("upstream-tool-use"));
+                    assertEquals(15, reply.at("/usage/total_tokens").intValue());
+                    var bufferedId =
+                            buffered.headers().firstValue("x-clever-request-id").orElseThrow();
+                    var bufferedUsage = usage.diagnostics(team, bufferedId);
+                    assertEquals(1, bufferedUsage.size());
+                    assertEquals(15L, bufferedUsage.getFirst().totalTokens());
+                    assertConverseCall(wire.remove(), "/converse", "application/json");
+
+                    var streamed = gateway.post(
+                            completions,
+                            bearer,
+                            legacy.formatted(true, ",\"stream_options\":{\"include_usage\":true}"));
+                    assertEquals(200, streamed.statusCode(), streamed.body());
+                    assertTrue(streamed.body().endsWith("data: [DONE]\n\n"), streamed.body());
+                    var arguments = new StringBuilder();
+                    var names = new ArrayList<String>();
+                    var usageChunks = new ArrayList<JsonNode>();
+                    var finishes = new ArrayList<JsonNode>();
+                    for (String line : streamed.body().split("\n")) {
+                        if (!line.startsWith("data: ") || line.equals("data: [DONE]")) continue;
+                        var chunk = JSON.readTree(line.substring("data: ".length()));
+                        assertFalse(chunk.at("/choices/0/delta").has("tool_calls"), streamed.body());
+                        assertFalse(chunk.toString().contains("upstream-tool-use"), streamed.body());
+                        if (chunk.path("usage").isObject()) usageChunks.add(chunk.path("usage"));
+                        for (var choice : chunk.path("choices")) {
+                            if (choice.path("finish_reason").isTextual()) finishes.add(choice);
+                            var call = choice.at("/delta/function_call");
+                            if (call.path("name").isTextual())
+                                names.add(call.path("name").asText());
+                            if (call.path("arguments").isTextual())
+                                arguments.append(call.path("arguments").asText());
+                        }
+                    }
+                    assertEquals(List.of("weather"), names, streamed.body());
+                    assertEquals("{\"city\":\"Paris\"}", arguments.toString(), streamed.body());
+                    assertEquals(1, finishes.size(), streamed.body());
+                    assertEquals(
+                            "function_call",
+                            finishes.getFirst().path("finish_reason").asText());
+                    assertTrue(finishes.getFirst().at("/delta/function_call").isObject(), streamed.body());
+                    assertEquals(1, usageChunks.size(), streamed.body());
+                    assertEquals(15, usageChunks.getFirst().path("total_tokens").intValue());
+                    var streamedId =
+                            streamed.headers().firstValue("x-clever-request-id").orElseThrow();
+                    var streamedUsage = usage.diagnostics(team, streamedId);
+                    assertEquals(1, streamedUsage.size());
+                    assertEquals(15L, streamedUsage.getFirst().totalTokens());
+                    assertConverseCall(wire.remove(), "/converse-stream", BedrockEventStream.CONTENT_TYPE);
+                    assertTrue(wire.isEmpty());
+                }
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private record ConverseCall(String path, String authorization, String session, String accept, JsonNode body) {}
+
+    private static void assertConverseCall(ConverseCall call, String suffix, String accept) {
+        assertEquals("/fixture/model/global.anthropic.claude-3-haiku-20240307-v1%3A0" + suffix, call.path());
+        var authorization = call.authorization();
+        assertTrue(
+                authorization.startsWith("AWS4-HMAC-SHA256 Credential=" + ACCESS + "/"),
+                "unexpected Authorization scheme");
+        assertTrue(authorization.contains("/us-east-1/bedrock/aws4_request"), "unexpected Authorization scope");
+        assertFalse(call.authorization().contains(SECRET));
+        assertEquals(SESSION, call.session());
+        assertEquals(accept, call.accept());
+        var body = call.body();
+        assertEquals("weather", body.at("/toolConfig/tools/0/toolSpec/name").asText());
+        assertTrue(body.at("/toolConfig/toolChoice/auto").isObject());
+        assertEquals("Weather in Paris?", body.at("/messages/0/content/0/text").asText());
+        var earlier = body.at("/messages/1/content/0/toolUse");
+        assertEquals("weather", earlier.path("name").asText());
+        assertEquals("Lyon", earlier.at("/input/city").asText());
+        var result = body.at("/messages/2/content/0/toolResult");
+        assertEquals(
+                earlier.path("toolUseId").asText(), result.path("toolUseId").asText());
+        assertEquals("sunny", result.at("/content/0/text").asText());
+        assertEquals("And in Paris now?", body.at("/messages/2/content/1/text").asText());
+        assertFalse(body.path("messages").has(3));
+        assertFalse(body.has("function_call"));
+        assertFalse(body.has("functions"));
+    }
+
+    private static byte[] converseToolUseStream() throws Exception {
+        var result = new ByteArrayOutputStream();
+        for (byte[] frame : List.of(
+                event("messageStart", "{\"role\":\"assistant\"}"),
+                event(
+                        "contentBlockStart",
+                        "{\"contentBlockIndex\":0,\"start\":{\"toolUse\":{\"toolUseId\":\"upstream-tool-use\",\"name\":\"weather\"}}}"),
+                event(
+                        "contentBlockDelta",
+                        "{\"contentBlockIndex\":0,\"delta\":{\"toolUse\":{\"input\":\"{\\\"city\\\":\\\"Par\"}}}"),
+                event("contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"toolUse\":{\"input\":\"is\\\"}\"}}}"),
+                event("contentBlockStop", "{\"contentBlockIndex\":0}"),
+                event("messageStop", "{\"stopReason\":\"tool_use\"}"),
+                event("metadata", "{\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"totalTokens\":15}}"))) {
+            result.write(frame);
+        }
+        return result.toByteArray();
+    }
+
     private record ClaudeCall(
             String path, String authorization, String session, String accept, String anthropicVersion, JsonNode body) {}
 
@@ -687,6 +924,163 @@ class BedrockLlmTest {
         var partial = provider.stream(MODEL, 4096);
         assertNull(partial.next(ByteBuffer.wrap(frames.getFirst(), 0, 10)));
         assertThrows(Failure.class, () -> partial.end(output::add));
+    }
+
+    private static final String LEGACY_AMOUNT = "0.123456789012345678901";
+
+    private static final String LEGACY_USE =
+            "{\"toolUse\":{\"toolUseId\":\"abc\",\"name\":\"weather\",\"input\":{\"amount\":" + LEGACY_AMOUNT + "}}}";
+    private static final String LEGACY_ARGS = "{\"amount\":" + LEGACY_AMOUNT + "}";
+
+    private static byte[] converse(String content, String stop) {
+        return bytes("{\"output\":{\"message\":{\"role\":\"assistant\",\"content\":[" + content
+                + "]}},\"stopReason\":\"" + stop + "\"}");
+    }
+
+    private static void assertNoCall(ArrayList<ObjectNode> output) {
+        for (ObjectNode chunk : output) {
+            assertFalse(chunk.at("/choices/0/delta").has("function_call"), chunk.toString());
+            assertFalse(chunk.at("/choices/0/delta").has("tool_calls"), chunk.toString());
+            assertNotEquals(
+                    "function_call", chunk.at("/choices/0/finish_reason").asText(""));
+        }
+    }
+
+    @Test
+    void bufferedLegacyCallKeepsExactArgumentText() {
+        var reply = BedrockConverse.response(converse(LEGACY_USE, "tool_use"), true);
+        var message = reply.at("/choices/0/message");
+        assertEquals("function_call", reply.at("/choices/0/finish_reason").asText());
+        assertEquals("weather", message.at("/function_call/name").asText());
+        assertEquals(LEGACY_ARGS, message.at("/function_call/arguments").asText());
+        assertFalse(message.has("tool_calls"));
+    }
+
+    @Test
+    void bufferedLegacyTextWithoutToolUseEndsWithStop() {
+        var reply = BedrockConverse.response(converse("{\"text\":\"hello\"}", "end_turn"), true);
+        assertEquals("stop", reply.at("/choices/0/finish_reason").asText());
+        assertEquals("hello", reply.at("/choices/0/message/content").asText());
+        assertFalse(reply.at("/choices/0/message").has("function_call"));
+        assertFalse(reply.at("/choices/0/message").has("tool_calls"));
+    }
+
+    @Test
+    void bufferedLegacyRejectsDuplicateCallsWrongStopsAndToolUseWithoutCall() {
+        String second = "{\"toolUse\":{\"toolUseId\":\"abc-2\",\"name\":\"weather\",\"input\":{}}}";
+        for (byte[] body : List.of(
+                converse(LEGACY_USE + "," + LEGACY_USE, "tool_use"),
+                converse(LEGACY_USE + "," + second, "tool_use"),
+                converse(LEGACY_USE, "end_turn"),
+                converse(LEGACY_USE, "max_tokens"),
+                converse("{\"text\":\"hello\"}", "tool_use"),
+                bytes(new String(converse("{\"text\":\"hello\"}", "end_turn"), StandardCharsets.UTF_8) + " {}"))) {
+            assertThrows(Failure.class, () -> BedrockConverse.response(body, true));
+        }
+    }
+
+    private static byte[] damaged(byte[] frame) {
+        var copy = frame.clone();
+        copy[copy.length - 1] ^= 1;
+        return copy;
+    }
+
+    /** messageStart, toolUse block start, its input and block stop. */
+    private static List<byte[]> legacyCallFrames() throws Exception {
+        return List.of(
+                event("messageStart", "{\"role\":\"assistant\"}"),
+                event(
+                        "contentBlockStart",
+                        "{\"contentBlockIndex\":0,\"start\":{\"toolUse\":"
+                                + "{\"toolUseId\":\"abc\",\"name\":\"weather\"}}}"),
+                event("contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"toolUse\":{\"input\":\"{}\"}}}"),
+                event("contentBlockStop", "{\"contentBlockIndex\":0}"));
+    }
+
+    private static void feedAll(BedrockConverse.Stream stream, List<byte[]> frames, ArrayList<ObjectNode> output) {
+        for (byte[] frame : frames) feedInSmallParts(stream, frame, output);
+    }
+
+    @Test
+    void legacyStreamEmitsOneCallOnlyOnEnd() throws Exception {
+        var output = new ArrayList<ObjectNode>();
+        var stream = new BedrockConverse.Stream(MODEL, 4096, true);
+        feedAll(stream, legacyCallFrames(), output);
+        // An ordinary text block after the call must not inherit or repeat the pending call.
+        feedAll(
+                stream,
+                List.of(
+                        event("contentBlockStart", "{\"contentBlockIndex\":1,\"start\":{}}"),
+                        event("contentBlockDelta", "{\"contentBlockIndex\":1,\"delta\":{\"text\":\"hello\"}}"),
+                        event("contentBlockStop", "{\"contentBlockIndex\":1}"),
+                        event("messageStop", "{\"stopReason\":\"tool_use\"}")),
+                output);
+        assertNoCall(output);
+        stream.end(output::add);
+        var calls = new ArrayList<JsonNode>();
+        var finishes = new ArrayList<String>();
+        for (ObjectNode chunk : output) {
+            var delta = chunk.at("/choices/0/delta");
+            if (delta.has("function_call")) calls.add(delta.path("function_call"));
+            if (chunk.at("/choices/0/finish_reason").isTextual())
+                finishes.add(chunk.at("/choices/0/finish_reason").asText());
+        }
+        assertEquals(1, calls.size(), output.toString());
+        assertEquals("weather", calls.getFirst().path("name").asText());
+        assertEquals("{}", calls.getFirst().path("arguments").asText());
+        assertEquals(List.of("function_call"), finishes, output.toString());
+    }
+
+    @Test
+    void legacyStreamRejectsInvalidFramesWithoutEmittingTheCall() throws Exception {
+        byte[] stop = event("messageStop", "{\"stopReason\":\"tool_use\"}");
+        List<byte[]> tails = List.of(
+                event("messageStop", "{\"stopReason\":\"end_turn\"}"),
+                event(
+                        "contentBlockStart",
+                        "{\"contentBlockIndex\":1,\"start\":{\"toolUse\":"
+                                + "{\"toolUseId\":\"abc\",\"name\":\"weather\"}}}"),
+                event("contentBlockStop", "{\"contentBlockIndex\":0}"),
+                damaged(stop),
+                java.util.Arrays.copyOf(stop, stop.length - 20));
+        for (byte[] tail : tails) {
+            var output = new ArrayList<ObjectNode>();
+            var stream = new BedrockConverse.Stream(MODEL, 4096, true);
+            feedAll(stream, legacyCallFrames(), output);
+            assertNoCall(output);
+            // Wrong stop; duplicate call; EOF without messageStop; CRC-corrupt and truncated final frame.
+            assertThrows(Failure.class, () -> {
+                feedInSmallParts(stream, tail, output);
+                stream.end(output::add);
+            });
+            assertNoCall(output);
+        }
+        // Real EOF directly after the pending call has no messageStop at all.
+        var output = new ArrayList<ObjectNode>();
+        var stream = new BedrockConverse.Stream(MODEL, 4096, true);
+        feedAll(stream, legacyCallFrames(), output);
+        assertNoCall(output);
+        assertThrows(Failure.class, () -> stream.end(output::add));
+        assertNoCall(output);
+    }
+
+    @Test
+    void legacyStreamRejectsMalformedMetadataAfterTheCallWithoutEmittingIt() throws Exception {
+        byte[] metadata = event("metadata", "{}");
+        for (byte[] tail : List.of(damaged(metadata), java.util.Arrays.copyOf(metadata, metadata.length - 20))) {
+            for (boolean withStop : List.of(true, false)) {
+                var output = new ArrayList<ObjectNode>();
+                var stream = new BedrockConverse.Stream(MODEL, 4096, true);
+                feedAll(stream, legacyCallFrames(), output);
+                if (withStop) feedAll(stream, List.of(event("messageStop", "{\"stopReason\":\"tool_use\"}")), output);
+                assertNoCall(output);
+                assertThrows(Failure.class, () -> {
+                    feedInSmallParts(stream, tail, output);
+                    stream.end(output::add);
+                });
+                assertNoCall(output);
+            }
+        }
     }
 
     private static void feedInSmallParts(NativeLlmProvider.Stream stream, byte[] frame, ArrayList<ObjectNode> output) {

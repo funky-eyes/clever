@@ -27,11 +27,24 @@ interface NativeLlmProvider {
             LlmCallerStore.Recheck recheck)
             throws Exception;
 
-    ObjectNode chatResponse(byte[] body);
+    default ObjectNode chatResponse(byte[] body) {
+        return chatResponse(body, false);
+    }
+
+    /**
+     * Translates a buffered native response body. {@code legacy} is set when the request declared legacy Chat
+     * {@code functions} / {@code function_call} so providers that translate them natively can decode the reply.
+     */
+    ObjectNode chatResponse(byte[] body, boolean legacy);
 
     ObjectNode embeddingsResponse(byte[] body, OpenAiEmbeddings.Request input, String nativeModel);
 
-    Stream stream(String nativeModel, int frameLimit);
+    default Stream stream(String nativeModel, int frameLimit) {
+        return stream(nativeModel, frameLimit, false);
+    }
+
+    /** Streams a native response; {@code legacy} mirrors {@link #chatResponse(byte[], boolean)}. */
+    Stream stream(String nativeModel, int frameLimit, boolean legacy);
 
     String streamContentType();
 

@@ -5,6 +5,7 @@ import icu.funkye.clever.routing.JsonContentType;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
@@ -25,6 +26,7 @@ import static icu.funkye.clever.llm.OpenAiChatJson.whole;
 final class LlmExactChatCache {
     static final int MAX_TTL_SECONDS = LlmRegistry.ChatPolicy.MAX_CACHE_TTL_SECONDS;
     static final String TEXT_BLOCKS_SETTING = "CLEVER_LLM_CACHE_EXACT_TEXT_BLOCKS";
+    static final String JSON_OBJECT_SETTING = "CLEVER_LLM_CACHE_EXACT_JSON_OBJECT";
     private static final int MAX_ENTRIES = 512;
     private static final int MAX_BYTES = 16 * 1024 * 1024;
     private static final int MAX_ENTRY_BYTES = 256 * 1024;
@@ -46,7 +48,11 @@ final class LlmExactChatCache {
     private static final Set<String> RESPONSE_FIELDS = Set.of("id", "object", "created", "model", "choices", "usage");
     private static final Set<String> CHOICE_FIELDS = Set.of("index", "finish_reason", "message");
 
-    record Key(String digest) {}
+    record Key(String digest, boolean jsonObject) {
+        Key(String digest) {
+            this(digest, false);
+        }
+    }
 
     record Hit(GatewayResponse response, Entry entry) {}
 
@@ -104,19 +110,40 @@ final class LlmExactChatCache {
             List<LlmRegistry.Route> routes,
             LlmRegistry.ChatPolicy policy,
             boolean exactTextBlocks) {
+        return key(request, credentialId, routes, policy, exactTextBlocks, false);
+    }
+
+    static Key key(
+            ObjectNode request,
+            String credentialId,
+            List<LlmRegistry.Route> routes,
+            LlmRegistry.ChatPolicy policy,
+            boolean exactTextBlocks,
+            boolean exactJsonObject) {
         var semantic = policy.semanticCache();
         boolean textBlocks = (exactTextBlocks || semantic != null && semantic.includeHistory())
                 && LlmSemanticChatCache.eligibleText(request, true) != null;
-        return key(request, credentialId, routes, policy.version(), textBlocks, policy.cacheScope());
+        boolean json = exactJsonObject && jsonObjectFormat(request);
+        // Array content never reaches the JSON-object path, so text blocks and JSON objects stay disjoint keys.
+        return key(request, credentialId, routes, policy.version(), textBlocks && !json, policy.cacheScope(), json);
     }
 
     static boolean exactTextBlocks(String raw) {
+        return setting(raw, TEXT_BLOCKS_SETTING);
+    }
+
+    static boolean exactJsonObject(String raw) {
+        return setting(raw, JSON_OBJECT_SETTING);
+    }
+
+    /** Null or blank input is false; anything other than true or false is rejected. */
+    private static boolean setting(String raw, String name) {
         if (raw == null) return false;
         String value = raw.strip();
         if (value.isEmpty()) return false;
         if (value.equalsIgnoreCase("true")) return true;
         if (value.equalsIgnoreCase("false")) return false;
-        throw new IllegalArgumentException(TEXT_BLOCKS_SETTING + " must be true or false");
+        throw new IllegalArgumentException(name + " must be true or false");
     }
 
     static Key key(
@@ -126,7 +153,18 @@ final class LlmExactChatCache {
             long policyRevision,
             boolean textBlocks,
             LlmRegistry.CacheScope scope) {
-        if (credentialId == null || !eligible(request, textBlocks) || routes.isEmpty()) return null;
+        return key(request, credentialId, routes, policyRevision, textBlocks, scope, false);
+    }
+
+    private static Key key(
+            ObjectNode request,
+            String credentialId,
+            List<LlmRegistry.Route> routes,
+            long policyRevision,
+            boolean textBlocks,
+            LlmRegistry.CacheScope scope,
+            boolean json) {
+        if (credentialId == null || !eligible(request, textBlocks, json) || routes.isEmpty()) return null;
         var first = routes.getFirst();
         var fingerprint = JSON.createArrayNode().add(first.teamId()).add(first.modelId());
         // Team-scoped reuse deliberately omits the caller credential from the namespace; an object marker occupying
@@ -159,7 +197,7 @@ final class LlmExactChatCache {
         }
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(JSON.writeValueAsBytes(fingerprint));
-            return new Key(HexFormat.of().formatHex(digest));
+            return new Key(HexFormat.of().formatHex(digest), json);
         } catch (NoSuchAlgorithmException unavailable) {
             throw new IllegalStateException(unavailable);
         }
@@ -170,10 +208,14 @@ final class LlmExactChatCache {
     }
 
     static boolean eligible(ObjectNode request, boolean textBlocks) {
+        return eligible(request, textBlocks, false);
+    }
+
+    private static boolean eligible(ObjectNode request, boolean textBlocks, boolean jsonObject) {
         if (!REQUEST_FIELDS.containsAll(request.propertyNames())
                 || request.path("stream").asBoolean(false)) return false;
         var format = request.get("response_format");
-        if (format != null && !textEquals(format.path("type"), "text")) return false;
+        if (!jsonObject && format != null && !textEquals(format.path("type"), "text")) return false;
         for (var message : request.path("messages")) {
             var role = message.path("role");
             if (!role.isTextual()
@@ -183,6 +225,22 @@ final class LlmExactChatCache {
                             || textBlocks && OpenAiChatContent.valid(message.path("content"), false))) return false;
         }
         return true;
+    }
+
+    private static boolean jsonObjectFormat(ObjectNode request) {
+        var format = request.get("response_format");
+        return format != null && format.size() == 1 && textEquals(format.path("type"), "json_object");
+    }
+
+    /**
+     * The assistant content must be exactly one complete strict JSON object. The content is parsed from its UTF-8
+     * bytes without repairing malformed text; unpaired surrogates cannot be encoded losslessly and are declined.
+     */
+    private static boolean jsonObjectContent(ObjectNode parsed) {
+        String text =
+                parsed.path("choices").path(0).path("message").path("content").textValue();
+        return StandardCharsets.UTF_8.newEncoder().canEncode(text)
+                && OpenAiChatJson.requestObject(text.getBytes(StandardCharsets.UTF_8)) != null;
     }
 
     private static JsonNode canonical(JsonNode node) {
@@ -208,13 +266,14 @@ final class LlmExactChatCache {
         if (backend == LlmRegistry.CacheBackend.MEMORY) return get(key);
         if (key == null || shared == null) return null;
         var snapshot = shared.read(key, MAX_ENTRY_BYTES);
-        return snapshot == null ? null : sharedReplay(snapshot.value());
+        return snapshot == null ? null : sharedReplay(snapshot.value(), key.jsonObject());
     }
 
     SharedHit readShared(LlmJdbcChatCache.Match match) {
         var snapshot = shared.read(match, MAX_ENTRY_BYTES);
         if (snapshot == null) return null;
-        var response = sharedReplay(snapshot.value());
+        // Semantic matches never carry a JSON-object key; exact shared keys are replayed through get(Key, backend).
+        var response = sharedReplay(snapshot.value(), false);
         return response == null ? null : new SharedHit(response, snapshot);
     }
 
@@ -222,18 +281,21 @@ final class LlmExactChatCache {
         shared.promote(matched, requested, served.entry());
     }
 
-    private static GatewayResponse sharedReplay(byte[] value) {
+    private static GatewayResponse sharedReplay(byte[] value, boolean jsonObject) {
         if (value == null) return null;
         var body = replay(value);
-        return body != null && reusable(body) ? OpenAiApi.json(200, body) : null;
+        return body != null && reusable(body, jsonObject) ? OpenAiApi.json(200, body) : null;
     }
 
     Hit read(Key key) {
         if (key == null) return null;
         var entry = lookup(key);
         if (entry == null) return null;
+        // Memory entries are immutable, but the stored payload is rechecked on every replay.
         var body = replay(entry.replay());
-        return body == null ? null : new Hit(OpenAiApi.json(200, body), entry);
+        return body == null || key.jsonObject() && !reusable(body, true)
+                ? null
+                : new Hit(OpenAiApi.json(200, body), entry);
     }
 
     private static ObjectNode replay(byte[] entry) {
@@ -276,7 +338,7 @@ final class LlmExactChatCache {
         byte[] body = response.body();
         if (body.length > MAX_ENTRY_BYTES || body.length > maxBytes) return false;
         var replay = OpenAiChatJson.object(body);
-        if (replay == null || !reusable(replay)) return false;
+        if (replay == null || !reusable(replay, key.jsonObject())) return false;
         replay.remove(List.of("id", "created"));
         byte[] encoded = JSON.writeValueAsBytes(replay);
         if (maxEntries < 1 || encoded.length > maxBytes) return false;
@@ -292,6 +354,10 @@ final class LlmExactChatCache {
         while (entries.size() > maxEntries || bytes > maxBytes) {
             bytes -= entries.pollFirstEntry().getValue().replay().length;
         }
+    }
+
+    private static boolean reusable(ObjectNode parsed, boolean jsonObject) {
+        return reusable(parsed) && (!jsonObject || jsonObjectContent(parsed));
     }
 
     private static boolean reusable(ObjectNode parsed) {

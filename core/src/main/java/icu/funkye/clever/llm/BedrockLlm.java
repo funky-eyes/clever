@@ -421,8 +421,8 @@ final class BedrockLlm implements NativeLlmProvider {
     }
 
     @Override
-    public ObjectNode chatResponse(byte[] body) {
-        return BedrockConverse.response(body);
+    public ObjectNode chatResponse(byte[] body, boolean legacy) {
+        return BedrockConverse.response(body, legacy);
     }
 
     private static ObjectNode embeddingRequest(OpenAiEmbeddings.Request input, String model) {
@@ -507,8 +507,8 @@ final class BedrockLlm implements NativeLlmProvider {
     }
 
     @Override
-    public NativeLlmProvider.Stream stream(String nativeModel, int frameLimit) {
-        return new BedrockConverse.Stream(nativeModel, frameLimit);
+    public NativeLlmProvider.Stream stream(String nativeModel, int frameLimit, boolean legacy) {
+        return new BedrockConverse.Stream(nativeModel, frameLimit, legacy);
     }
 
     @Override

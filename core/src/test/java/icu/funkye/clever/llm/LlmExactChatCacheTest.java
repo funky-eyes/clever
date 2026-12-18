@@ -167,6 +167,150 @@ class LlmExactChatCacheTest {
         assertThat(otherCallerKey.digest()).isNotEqualTo(originalKey.digest());
     }
 
+    @Test
+    void exactJsonObjectRequestsCacheWhenTheOptionIsOn() {
+        var policy = new LlmRegistry.ChatPolicy(1, null, 60);
+        String plain =
+                "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}],\"max_tokens\":100}";
+        String jsonText =
+                plain.replace("\"max_tokens\":100", "\"max_tokens\":100,\"response_format\":{\"type\":\"text\"}");
+        String jsonObject = plain.replace(
+                "\"max_tokens\":100", "\"max_tokens\":100,\"response_format\":{\"type\":\"json_object\"}");
+        String jsonSchema = plain.replace(
+                "\"max_tokens\":100",
+                "\"max_tokens\":100,\"response_format\":{\"type\":\"json_schema\","
+                        + "\"json_schema\":{\"name\":\"answer\",\"schema\":{\"type\":\"object\"}}}");
+
+        // json_object stays denied unless the json_object option itself is on.
+        assertThat(key(jsonObject, "caller-a", policy)).isNull();
+        assertThat(LlmExactChatCache.key(
+                        request(jsonObject), "caller-a", List.of(PRIMARY, BACKUP), policy, true, false))
+                .isNull();
+
+        var jsonObjectKey = jsonObjectKey(jsonObject, "caller-a", policy);
+        assertThat(jsonObjectKey).isNotNull();
+        assertThat(jsonObjectKey.digest()).matches("[0-9a-f]{64}");
+        var otherCaller = jsonObjectKey(jsonObject, "caller-b", policy);
+        assertThat(otherCaller).isNotNull();
+        assertThat(otherCaller.digest()).isNotEqualTo(jsonObjectKey.digest());
+        assertThat(jsonObjectKey.digest())
+                .isNotEqualTo(jsonObjectKey(plain, "caller-a", policy).digest());
+        assertThat(jsonObjectKey.digest())
+                .isNotEqualTo(jsonObjectKey(jsonText, "caller-a", policy).digest());
+
+        assertThat(jsonObjectKey(jsonSchema, "caller-a", policy)).isNull();
+        assertThat(jsonObjectKey(
+                        jsonObject.replace("\"max_tokens\":100", "\"max_tokens\":100,\"stream\":true"),
+                        "caller-a",
+                        policy))
+                .isNull();
+        String jsonTextBlocks = blocks("A", "B")
+                .replace("\"max_tokens\":100", "\"max_tokens\":100,\"response_format\":{\"type\":\"json_object\"}");
+        assertThat(LlmExactChatCache.key(
+                        request(jsonTextBlocks), "caller-a", List.of(PRIMARY, BACKUP), policy, true, true))
+                .isNull();
+        assertThat(jsonObjectKey(jsonTextBlocks, "caller-a", policy)).isNull();
+    }
+
+    @Test
+    void exactJsonObjectSettingIsOffByDefaultAndAcceptsOnlyTrueOrFalse() {
+        assertThat(LlmExactChatCache.exactJsonObject(null)).isFalse();
+        assertThat(LlmExactChatCache.exactJsonObject("")).isFalse();
+        assertThat(LlmExactChatCache.exactJsonObject("   ")).isFalse();
+        assertThat(LlmExactChatCache.exactJsonObject("true")).isTrue();
+        assertThat(LlmExactChatCache.exactJsonObject("TRUE")).isTrue();
+        assertThat(LlmExactChatCache.exactJsonObject("True")).isTrue();
+        assertThat(LlmExactChatCache.exactJsonObject(" true ")).isTrue();
+        assertThat(LlmExactChatCache.exactJsonObject("false")).isFalse();
+        assertThat(LlmExactChatCache.exactJsonObject("FALSE")).isFalse();
+        assertThat(LlmExactChatCache.exactJsonObject("  false  ")).isFalse();
+        for (String invalid : new String[] {"yes", "1", "on", "true false", "maybe", "null"}) {
+            assertThatThrownBy(() -> LlmExactChatCache.exactJsonObject(invalid))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageNotContaining(invalid);
+        }
+    }
+
+    @Test
+    void jsonObjectKeyReplaysOnlyASingleJsonObjectWithExactDecimals() {
+        var policy = new LlmRegistry.ChatPolicy(1, null, 60);
+        var cache = new LlmExactChatCache();
+        String jsonObject = "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}],"
+                + "\"max_tokens\":100,\"response_format\":{\"type\":\"json_object\"}}";
+        var key = jsonObjectKey(jsonObject, "caller-a", policy);
+        assertThat(key).isNotNull();
+
+        String exact = "{\"answer\":123456789012345678901.2500,\"nested\":{\"list\":[1,2,{\"ok\":true}]},"
+                + "\"text\":\"日本語 \\\"quoted\\\" \\\\ tab\\t\"}";
+        cache.put(key, completion(exact), 60);
+        var hit = cache.get(key);
+        assertThat(hit).isNotNull();
+        var content = OpenAiChatJson.object(hit.body())
+                .path("choices")
+                .path(0)
+                .path("message")
+                .path("content");
+        assertThat(content.textValue()).isEqualTo(exact);
+        assertThat(OpenAiChatJson.requestObject(content.textValue().getBytes(StandardCharsets.UTF_8))
+                        .path("answer")
+                        .decimalValue())
+                .isEqualByComparingTo("123456789012345678901.2500");
+
+        // Each invalid input gets a fresh empty cache so a rejected entry can never be masked by,
+        // or confused with, a previously stored one.
+        for (String invalid : new String[] {
+            "[{\"a\":1}]",
+            "[]",
+            "1",
+            "\"text\"",
+            "true",
+            "null",
+            "{\"a\":1,\"a\":2}",
+            "{\"a\":1} {\"b\":2}",
+            "{\"a\":1} trailing",
+            "{\"a\":1}x",
+            "{}{}",
+            "not json",
+            "",
+            "   "
+        }) {
+            var rejected = new LlmExactChatCache();
+            assertThat(rejected.put(key, completion(invalid), 60))
+                    .as("put <%s>", invalid)
+                    .isFalse();
+            assertThat(rejected.get(key)).as("get <%s>", invalid).isNull();
+        }
+
+        // A raw JSON escape (a single backslash followed by uD800) inside the quoted "content"
+        // string; the outer response stays valid UTF-8, so only that escape must be rejected.
+        String invalidBody =
+                new String(completion("{\"k\":\"MARK\"}").body(), StandardCharsets.UTF_8).replace("MARK", "\\uD800");
+        var rejected = new LlmExactChatCache();
+        assertThat(rejected.put(key, GatewayResponse.json(200, invalidBody), 60))
+                .as("put <unpaired>")
+                .isFalse();
+        assertThat(rejected.get(key)).as("get <unpaired>").isNull();
+        var survivor = cache.get(key);
+        assertThat(survivor).isNotNull();
+        assertThat(OpenAiChatJson.object(survivor.body())
+                        .path("choices")
+                        .path(0)
+                        .path("message")
+                        .path("content")
+                        .textValue())
+                .isEqualTo(exact);
+    }
+
+    private static GatewayResponse completion(String content) {
+        var response = (ObjectNode) request(RESPONSE);
+        ((ObjectNode) response.path("choices").path(0).path("message")).put("content", content);
+        return GatewayResponse.json(200, response.toString());
+    }
+
+    private static LlmExactChatCache.Key jsonObjectKey(String json, String identity, LlmRegistry.ChatPolicy policy) {
+        return LlmExactChatCache.key(request(json), identity, List.of(PRIMARY, BACKUP), policy, false, true);
+    }
+
     private static LlmExactChatCache.Key key(String json, String identity, LlmRegistry.ChatPolicy policy) {
         return LlmExactChatCache.key(request(json), identity, List.of(PRIMARY, BACKUP), policy);
     }

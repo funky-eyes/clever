@@ -91,11 +91,6 @@ final class VertexLlm implements NativeLlmProvider {
         return model != null && GEMINI.matcher(model).matches();
     }
 
-    /** Legacy output translation is selected only for a Vertex request that declared legacy Chat functions. */
-    static boolean legacyFunctions(NativeLlmProvider provider, OpenAiTools.Selection tools) {
-        return provider instanceof VertexLlm && tools.legacy();
-    }
-
     static boolean supportsAnthropic(AnthropicMessages.Request input, String model) {
         return claudeModel(model) && !AnthropicMessages.hasRemoteImage(input);
     }
@@ -224,8 +219,8 @@ final class VertexLlm implements NativeLlmProvider {
     }
 
     @Override
-    public ObjectNode chatResponse(byte[] body) {
-        return VertexGeminiWire.response(body);
+    public ObjectNode chatResponse(byte[] body, boolean legacy) {
+        return VertexGeminiWire.response(body, legacy);
     }
 
     @Override
@@ -260,8 +255,8 @@ final class VertexLlm implements NativeLlmProvider {
     }
 
     @Override
-    public NativeLlmProvider.Stream stream(String nativeModel, int frameLimit) {
-        return new VertexGeminiWire.Events(nativeModel, frameLimit);
+    public NativeLlmProvider.Stream stream(String nativeModel, int frameLimit, boolean legacy) {
+        return new VertexGeminiWire.Events(nativeModel, frameLimit, legacy);
     }
 
     @Override
