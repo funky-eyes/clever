@@ -1,0 +1,266 @@
+package icu.funkye.clever.llm;
+
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/** Vertex translates legacy Chat functions for native calls; translation must not mutate the caller's body. */
+class VertexLegacyFunctionTest {
+    private static final String PRECISION = "0.123456789012345678901";
+
+    @Test
+    void translatesLegacyFunctionsWithoutAnyHistoryOnlyWhenEnabled() {
+        var chat = request(
+                """
+                {"model":"alias","messages":[{"role":"user","content":"weather?"}],
+                 "functions":[{"name":"lookup","parameters":{"type":"object"}}]}
+                """);
+        assertThatThrownBy(() -> VertexGeminiWire.request(chat, false, false)).isInstanceOf(OpenAiApi.Failure.class);
+        var vertex = VertexGeminiWire.request(chat, true, false);
+        assertThat(vertex.at("/tools/0/functionDeclarations/0/name").asText()).isEqualTo("lookup");
+        assertThat(vertex.at("/contents/0/role").asText()).isEqualTo("user");
+        assertThat(vertex.at("/contents/0/parts/0/text").asText()).isEqualTo("weather?");
+    }
+
+    @Test
+    void rejectsLegacyStrictFunctionInsteadOfSilentlyDowngrading() {
+        var chat = request(
+                """
+                {"model":"alias","messages":[{"role":"user","content":"weather?"}],
+                 "functions":[{"name":"lookup","strict":true,"parameters":{"type":"object"}}]}
+                """);
+        assertRejected(chat);
+        // Modern strict tools are equally unsupported.
+        var modern = request(
+                """
+                {"model":"alias","messages":[{"role":"user","content":"weather?"}],
+                 "tools":[{"type":"function","function":{"name":"lookup","strict":true,"parameters":{"type":"object"}}}]}
+                """);
+        assertThatThrownBy(() -> VertexGeminiWire.request(modern, true, false)).isInstanceOf(OpenAiApi.Failure.class);
+    }
+
+    @Test
+    void convertsSuccessiveLegacyCallsInOrderWithoutMutatingTheInput() {
+        String arguments = "{\"ratio\":" + PRECISION + "}";
+        var chat = request(
+                """
+                {"model":"alias","messages":[
+                  {"role":"system","content":"rule"},
+                  {"role":"user","content":"first"},
+                  {"role":"assistant","function_call":{"name":"lookup","arguments":%s}},
+                  {"role":"function","name":"lookup","content":"one"},
+                  {"role":"assistant","content":"interim"},
+                  {"role":"assistant","function_call":{"name":"lookup","arguments":"{}"}},
+                  {"role":"function","name":"lookup","content":"two"},
+                  {"role":"user","content":"next"}],
+                 "functions":[{"name":"lookup","parameters":{"type":"object"}}]}
+                """
+                        .formatted(OpenAiChatJson.JSON.writeValueAsString(arguments)));
+        String before = chat.toString();
+        assertThatThrownBy(() -> VertexGeminiWire.request(chat, false, false)).isInstanceOf(OpenAiApi.Failure.class);
+        var vertex = VertexGeminiWire.request(chat, true, false);
+        assertThat(vertex.at("/contents/0/parts/0/text").asText()).isEqualTo("first");
+        assertThat(vertex.at("/contents/1/role").asText()).isEqualTo("model");
+        assertThat(vertex.at("/contents/1/parts/0/functionCall/name").asText()).isEqualTo("lookup");
+        assertThat(vertex.at("/contents/1/parts/0/functionCall/args/ratio").asText())
+                .isEqualTo(PRECISION);
+        assertThat(vertex.at("/contents/2/parts/0/functionResponse/name").asText())
+                .isEqualTo("lookup");
+        assertThat(vertex.at("/contents/2/parts/0/functionResponse/response/output")
+                        .asText())
+                .isEqualTo("one");
+        assertThat(vertex.at("/contents/3/parts/0/text").asText()).isEqualTo("interim");
+        assertThat(vertex.at("/contents/4/parts/0/functionCall/args").size()).isZero();
+        assertThat(vertex.at("/contents/5/parts/0/functionResponse/response/output")
+                        .asText())
+                .isEqualTo("two");
+        assertThat(vertex.at("/contents/6/parts/0/text").asText()).isEqualTo("next");
+        // System history is omitted, so contents index only the user/assistant/function turns.
+        assertThat(vertex.at("/contents/2/role").asText()).isEqualTo("user");
+        assertThat(vertex.at("/contents/3/role").asText()).isEqualTo("model");
+        assertThat(vertex.at("/contents/4/role").asText()).isEqualTo("model");
+        assertThat(vertex.at("/contents/5/role").asText()).isEqualTo("user");
+        assertThat(vertex.at("/contents/6/role").asText()).isEqualTo("user");
+        assertThat(vertex.path("contents").size()).isEqualTo(7);
+        assertThat(vertex.at("/tools/0/functionDeclarations/0/parametersJsonSchema/type")
+                        .asText())
+                .isEqualTo("object");
+        assertThat(chat.toString()).isEqualTo(before);
+        assertThat(chat.path("messages").size()).isEqualTo(8);
+        assertThat(chat.at("/messages/2/function_call/arguments").asText()).isEqualTo(arguments);
+    }
+
+    @Test
+    void keepsRejectingModernToolsWithParallelToolCallsDisabled() {
+        var chat = request(
+                """
+                {"model":"alias","messages":[{"role":"user","content":"weather?"}],
+                 "tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}],
+                 "parallel_tool_calls":false}
+                """);
+        assertThatThrownBy(() -> VertexGeminiWire.request(chat, true, false)).isInstanceOf(OpenAiApi.Failure.class);
+    }
+
+    @Test
+    void mapsNamedAndScalarToolChoicesToVertexModes() {
+        var named = request(
+                """
+                {"model":"alias","messages":[{"role":"user","content":"weather?"}],
+                 "functions":[{"name":"lookup","parameters":{"type":"object"}}],
+                 "function_call":{"name":"lookup"}}
+                """);
+        var any = VertexGeminiWire.request(named, true, false);
+        assertThat(any.at("/toolConfig/functionCallingConfig/mode").asText()).isEqualTo("ANY");
+        assertThat(any.at("/toolConfig/functionCallingConfig/allowedFunctionNames/0")
+                        .asText())
+                .isEqualTo("lookup");
+        var none = request(
+                """
+                {"model":"alias","messages":[{"role":"user","content":"weather?"}],
+                 "functions":[{"name":"lookup","parameters":{"type":"object"}}],
+                 "function_call":"none"}
+                """);
+        assertThat(VertexGeminiWire.request(none, true, false)
+                        .at("/toolConfig/functionCallingConfig/mode")
+                        .asText())
+                .isEqualTo("NONE");
+        var auto = request(
+                """
+                {"model":"alias","messages":[{"role":"user","content":"weather?"}],
+                 "functions":[{"name":"lookup","parameters":{"type":"object"}}],
+                 "function_call":"auto"}
+                """);
+        assertThat(VertexGeminiWire.request(auto, true, false)
+                        .at("/toolConfig/functionCallingConfig/mode")
+                        .asText())
+                .isEqualTo("AUTO");
+    }
+
+    @Test
+    void decodesPlainTextAndPreciseFunctionCallsButRejectsAmbiguousFinishes() {
+        var text = VertexGeminiWire.response(candidate("hello", "STOP"), true);
+        assertThat(text.at("/choices/0/finish_reason").asText()).isEqualTo("stop");
+        assertThat(text.at("/choices/0/message/content").asText()).isEqualTo("hello");
+        assertThat(text.at("/choices/0/message/tool_calls").isMissingNode()).isTrue();
+        assertThat(text.at("/choices/0/message/function_call").isMissingNode()).isTrue();
+        var call = VertexGeminiWire.response(
+                candidate(
+                        null,
+                        "STOP",
+                        "{\"functionCall\":{\"name\":\"lookup\",\"args\":{\"ratio\":" + PRECISION + "}}}"),
+                true);
+        assertThat(call.at("/choices/0/finish_reason").asText()).isEqualTo("function_call");
+        assertThat(call.at("/choices/0/message/content").isNull()).isTrue();
+        assertThat(call.at("/choices/0/message/function_call/name").asText()).isEqualTo("lookup");
+        assertThat(call.at("/choices/0/message/function_call/arguments").asText())
+                .isEqualTo("{\"ratio\":" + PRECISION + "}");
+        assertThat(call.at("/choices/0/message/tool_calls").isMissingNode()).isTrue();
+        var dup = "{\"functionCall\":{\"name\":\"lookup\",\"args\":{}}}";
+        assertRejectedResponse(candidate(null, "STOP", dup, dup));
+        assertRejectedResponse(candidate(null, "MAX_TOKENS", dup));
+        assertRejectedResponse(candidate(null, "SAFETY", dup));
+    }
+
+    @Test
+    void streamsFunctionCallsOnlyWhenCompleteAndStopped() {
+        var call = "{\"functionCall\":{\"name\":\"lookup\",\"args\":{}}}";
+        var events = new VertexGeminiWire.Events("alias", 4096, true);
+        var first = candidate(null, null, call);
+        var stopped = candidate(null, "STOP", call);
+        // A partial, unfinished event is accepted and withheld; a second call in the same stream is refused.
+        events.accept(first, ignored -> {});
+        assertThatThrownBy(() -> events.accept(stopped, ignored -> {})).isInstanceOf(OpenAiApi.Failure.class);
+        var stalled = new VertexGeminiWire.Events("alias", 4096, true);
+        stalled.accept(first, ignored -> {});
+        assertThatThrownBy(() -> stalled.end(ignored -> {})).isInstanceOf(OpenAiApi.Failure.class);
+        var truncated = new VertexGeminiWire.Events("alias", 4096, true);
+        truncated.accept(first, ignored -> {});
+        assertThatThrownBy(() -> truncated.accept(candidate(null, "MAX_TOKENS"), ignored -> {}))
+                .isInstanceOf(OpenAiApi.Failure.class);
+    }
+
+    @Test
+    void reportsSafetyBlocksAndWithheldCallsAsTerminalFailures() {
+        var call = "{\"functionCall\":{\"name\":\"lookup\",\"args\":{}}}";
+        var safety = "{\"promptFeedback\":{\"blockReason\":\"SAFETY\"}}".getBytes(StandardCharsets.UTF_8);
+        var blocked = new VertexGeminiWire.Events("alias", 4096, true);
+        var chunks = new ArrayList<ObjectNode>();
+        blocked.accept(safety, chunks::add);
+        blocked.end(chunks::add);
+        assertThat(chunks.get(chunks.size() - 1).at("/choices/0/finish_reason").asText())
+                .isEqualTo("content_filter");
+        for (var chunk : chunks)
+            assertThat(chunk.at("/choices/0/delta/function_call").isMissingNode())
+                    .isTrue();
+
+        var unfinished = new VertexGeminiWire.Events("alias", 4096, true);
+        var withheld = new ArrayList<ObjectNode>();
+        unfinished.accept(candidate(null, null, call), withheld::add);
+        assertThatThrownBy(() -> unfinished.accept(safety, withheld::add)).isInstanceOf(OpenAiApi.Failure.class);
+        assertThat(withheld).isEmpty();
+
+        var duplicated = new VertexGeminiWire.Events("alias", 4096, true);
+        var emitted = new ArrayList<ObjectNode>();
+        assertThatThrownBy(() -> duplicated.accept(candidate(null, "STOP", call, call), emitted::add))
+                .isInstanceOf(OpenAiApi.Failure.class);
+        assertThat(emitted).isEmpty();
+    }
+
+    @Test
+    void preservesPreciseLegacyArgumentsThroughACompactTextAndCallEvent() {
+        var call = "{\"functionCall\":{\"name\":\"lookup\",\"args\":{\"ratio\":" + PRECISION + "}}}";
+        var events = new VertexGeminiWire.Events("alias", 4096, true);
+        var chunks = new ArrayList<ObjectNode>();
+        events.accept(candidate("thinking", "STOP", call), chunks::add);
+        assertThat(chunks).isNotEmpty();
+        for (var chunk : chunks)
+            assertThat(chunk.at("/choices/0/delta/function_call").isMissingNode())
+                    .as("no function_call is visible before end()")
+                    .isTrue();
+        events.end(chunks::add);
+        var terminal = chunks.get(chunks.size() - 1);
+        assertThat(terminal.at("/choices/0/finish_reason").asText()).isEqualTo("function_call");
+        assertThat(terminal.at("/choices/0/delta/function_call/name").asText()).isEqualTo("lookup");
+        assertThat(terminal.at("/choices/0/delta/function_call/arguments").asText())
+                .isEqualTo("{\"ratio\":" + PRECISION + "}");
+        assertThat(terminal.at("/choices/0/delta/tool_calls").isMissingNode()).isTrue();
+    }
+
+    @Test
+    void supportsLegacyFunctionsOnlyForGeminiTargets() {
+        assertThat(VertexLlm.supportsLegacyFunctions("gemini-2.0-flash")).isTrue();
+        assertThat(VertexLlm.supportsLegacyFunctions("gemini-2.5-pro")).isTrue();
+        assertThat(VertexLlm.supportsLegacyFunctions("gemini-3.5-flash")).isFalse();
+        assertThat(VertexLlm.supportsLegacyFunctions("claude-sonnet-4")).isFalse();
+        assertThat(VertexLlm.supportsLegacyFunctions(null)).isFalse();
+    }
+
+    private static byte[] candidate(String text, String finish, String... extra) {
+        var parts = new StringBuilder();
+        if (text != null) parts.append(String.format("{\"text\":\"%s\"}", text));
+        for (var p : extra) parts.append(parts.isEmpty() ? "" : ",").append(p);
+        return String.format(
+                        "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[%s]}%s}]}",
+                        parts, finish == null ? "" : ",\"finishReason\":\"" + finish + "\"")
+                .getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static void assertRejectedResponse(byte[] body) {
+        assertThatThrownBy(() -> VertexGeminiWire.response(body, true)).isInstanceOf(OpenAiApi.Failure.class);
+    }
+
+    private static void assertRejected(ObjectNode chat) {
+        for (boolean structured : new boolean[] {false, true})
+            assertThatThrownBy(() -> VertexGeminiWire.request(chat, true, structured))
+                    .isInstanceOf(OpenAiApi.Failure.class);
+    }
+
+    private static ObjectNode request(String json) {
+        return OpenAiChatJson.request(json.getBytes(StandardCharsets.UTF_8));
+    }
+}

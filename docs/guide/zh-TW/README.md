@@ -408,7 +408,7 @@ Anthropic SDK 可將 Clever 呼叫權杖用作 API Key，使用已授權的 Chat
 
 為 DashScope Fun-ASR 模型設定每秒音訊單價。Clever 依供應商回報的時長結算每個 WebSocket 任務，包含中斷前已回報的部分用量。[模型計價](../../llm-registry.md#spend-estimates-and-team-budgets)
 
-在 `/v1/chat/completions` 中以 `tools` 宣告函式，從回傳的 `tool_calls` 取得呼叫。應用程式驗證參數後執行，並使用包含 `tool_call_id` 的 `tool` 訊息提交結果。[函式呼叫格式](../../llm-registry.md#function-tools) 頂層 `functions: null`、`function_call: null` 與 assistant 歷史中的 `function_call: null` 會視為未提供。只有 OpenAI 相容目標和專用 Anthropic 轉接器支援部分舊版 `functions` 和 `function_call` 格式，其中專用 Anthropic 轉接器僅支援單一 choice。Vertex、Bedrock 等其他轉換轉接器不支援舊版格式。
+在 `/v1/chat/completions` 中以 `tools` 宣告函式，從回傳的 `tool_calls` 取得呼叫。應用程式驗證參數後執行，並使用包含 `tool_call_id` 的 `tool` 訊息提交結果。[函式呼叫格式](../../llm-registry.md#function-tools) 頂層 `functions: null`、`function_call: null` 與 assistant 歷史中的 `function_call: null` 會視為未提供。只有 OpenAI 相容目標、專用 Anthropic 轉接器，以及具備現代函式呼叫能力的 Vertex AI Gemini 2.0 和 2.5 模型支援部分舊版 `functions` 和 `function_call` 格式，其中專用 Anthropic 轉接器和 Vertex Gemini 路徑僅支援單一 choice。Vertex Claude、Vertex Gemini 3.x、Bedrock 等其他轉換轉接器不支援舊版格式。
 
 需要 JSON 輸出時，在 `/v1/chat/completions` 中選擇支援 `response_format` 的 OpenAI 相容模型，使用 `json_object` 啟用 JSON 模式，或用 `json_schema` 指定輸出結構。SSE 使用相同參數。[結構化輸出](../../llm-registry.md#structured-output)
 
@@ -430,7 +430,7 @@ Anthropic SDK 可將 Clever 呼叫權杖用作 API Key，使用已授權的 Chat
 
 Chat 快取預設僅作用於呼叫端。只有經過授權、可在同一團隊使用該別名的可信呼叫端，才應透過管理 API 將 `cache_scope` 設為 `team`，因為語意重用可能在不同提示下也暴露隊友的回應。PUT 時省略該欄位會保留現有作用域，設為 `caller` 即可還原。
 
-如需向呼叫端顯示 Chat 快取診斷資訊，請在各副本啟動時設定 `CLEVER_LLM_CACHE_DEBUG_HEADERS=true`，預設關閉。命中時傳回 `x-clever-cache-layer`，僅語意命中會傳回 `x-clever-cache-similarity`。即使未寫入快取，新產生的回應也可能帶有 `x-clever-cache: miss`。
+如需向呼叫端顯示 Chat 快取診斷資訊，請在各副本啟動時設定 `CLEVER_LLM_CACHE_DEBUG_HEADERS=true`，預設關閉。命中時傳回 `x-clever-cache-layer`，僅語意命中會傳回 `x-clever-cache-similarity`。即使未寫入快取，新產生的回應也可能帶有 `x-clever-cache: miss`。如需將符合條件的有序純文字內容區塊陣列納入 TTL 為正值的 Chat 別名的精確快取，請在每個副本啟動時設定 `CLEVER_LLM_CACHE_EXACT_TEXT_BLOCKS=true`，預設關閉。該選項不需要語意快取，不會啟用嵌入呼叫，也不會改變現有的 include_history 行為。
 
 Chat 輸出護欄會分別檢查每個回傳工具呼叫的參數，包括跨串流片段的參數。執行模式下，結構化參數符合遮罩規則時會阻止回應，而非修改參數。輸入護欄也會檢查所選歷史中的函式名稱與參數，不檢查工具呼叫 ID。結構化欄位符合執行模式的遮罩規則時會阻止請求。外部或語義輸入檢查可能將這些值傳送至設定的服務。工具呼叫的參數是一段以字串承載的 JSON 文件，因此還會在解析 JSON 字串跳脫後再檢查一次，以 Unicode 跳脫隱藏在參數中的詞同樣會被發現。只有參數會這樣檢查；函式名稱、訊息內容和其他欄位都依原文檢查。解析後的文字只用於比對：符合的參數會被拒絕，不會被改寫。設定外部或語義檢查時，每個欄位仍作為一條文字傳送；含有跳脫的參數以解析後的文字代替原文傳送，因此傳送的文字數量和總長度不會增加。監控模式下，串流回應逐影格檢查並原樣交付：關鍵詞規則既比對原文，也比對解析後的文字，且結果與提供方如何分影格無關；正則規則對完整的參數同時比對原文和解析後的文字。 設定外部或語義輸出檢查時，工具參數可能傳送至選定的檢查或向量服務。
 

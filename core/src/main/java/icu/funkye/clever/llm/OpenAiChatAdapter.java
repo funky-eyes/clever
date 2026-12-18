@@ -1323,8 +1323,11 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 finishEmbedding(result, usage);
                 return response;
             }
-            var result = OpenAiChatJson.response(
-                    provider.chatResponse(upstream.body()), model.name(), OpenAiTools.selection(body));
+            var tools = OpenAiTools.selection(body);
+            var wire = VertexLlm.legacyFunctions(provider, tools)
+                    ? VertexGeminiWire.response(upstream.body(), true)
+                    : provider.chatResponse(upstream.body());
+            var result = OpenAiChatJson.response(wire, model.name(), tools);
             if (responses != null) return bridgeResponse(responses, body, model, result, usage, false, false);
             var response = OpenAiApi.json(200, result);
             if (response.body().length > maxResponseBytes) throw Failure.provider();

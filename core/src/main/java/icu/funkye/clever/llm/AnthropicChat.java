@@ -27,7 +27,7 @@ final class AnthropicChat {
         // A legacy functions/function_call body is translated on a copy into modern tools so the caller's history
         // (and the OpenAI fallback) is never mutated. The translated copy is then projected as usual.
         boolean legacy = input.hasNonNull("functions");
-        if (legacy) input = legacyRequest(input.deepCopy());
+        if (legacy) input = OpenAiTools.legacyRequest(input.deepCopy(), true);
         for (String key : new String[] {"presence_penalty", "frequency_penalty"})
             if (input.path(key).asDouble(0) != 0) throw Failure.invalid(key, "Anthropic does not accept this penalty.");
         if (input.path("temperature").asDouble(0) > 1)
@@ -126,35 +126,6 @@ final class AnthropicChat {
             throw Failure.invalid("messages", "Expected dialogue with all requested tool results.");
         tools(input, result);
         return result;
-    }
-
-    private static ObjectNode legacyRequest(ObjectNode copy) {
-        var tools = copy.putArray("tools");
-        for (var function : copy.remove("functions"))
-            tools.addObject().put("type", "function").set("function", function);
-        copy.put("parallel_tool_calls", false);
-        var choice = copy.remove("function_call");
-        if (choice != null) {
-            if (choice.isObject())
-                copy.putObject("tool_choice").put("type", "function").set("function", choice);
-            else copy.set("tool_choice", choice);
-        }
-        int index = 0;
-        for (var node : copy.path("messages")) {
-            var message = (ObjectNode) node;
-            var call = message.remove("function_call");
-            if (call != null) {
-                message.putArray("tool_calls")
-                        .addObject()
-                        .put("id", "call_legacy_" + (++index))
-                        .put("type", "function")
-                        .set("function", call);
-            } else if (textEquals(message.path("role"), "function")) {
-                message.remove("name");
-                message.put("role", "tool").put("tool_call_id", "call_legacy_" + index);
-            }
-        }
-        return copy;
     }
 
     private static boolean supportsPositionalSystem(URI target, String model) {

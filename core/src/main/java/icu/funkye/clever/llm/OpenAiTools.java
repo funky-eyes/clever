@@ -1,6 +1,7 @@
 package icu.funkye.clever.llm;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.BitSet;
@@ -85,6 +86,44 @@ final class OpenAiTools {
             if (!definition(function, names))
                 throw Failure.invalid("functions", "Invalid or duplicate function definition.");
         if (!absent(body.path("function_call"))) legacyChoice(body.path("function_call"), names);
+    }
+
+    /**
+     * Translate a deprecated {@code functions} / {@code function_call} body into modern {@code tools} on the supplied
+     * copy. The caller passes a {@link tools.jackson.databind.node.ObjectNode#deepCopy()} of its input, so the caller's
+     * body and any OpenAI fallback are never mutated. Legacy history is rewritten pairwise: an assistant
+     * {@code function_call} becomes {@code tool_calls} and the following {@code role:"function"} result becomes a
+     * {@code role:"tool"} message sharing the synthesized {@code call_legacy_N} ID. When {@code singleCall} is set the
+     * copy opts into {@code parallel_tool_calls:false} so the provider enforces the single-call legacy contract;
+     * providers that cannot enforce it must pass {@code false} and reject extra calls on the response path instead.
+     */
+    static ObjectNode legacyRequest(ObjectNode copy, boolean singleCall) {
+        var tools = copy.putArray("tools");
+        for (var function : copy.remove("functions"))
+            tools.addObject().put("type", "function").set("function", function);
+        if (singleCall) copy.put("parallel_tool_calls", false);
+        var choice = copy.remove("function_call");
+        if (choice != null) {
+            if (choice.isObject())
+                copy.putObject("tool_choice").put("type", "function").set("function", choice);
+            else copy.set("tool_choice", choice);
+        }
+        int index = 0;
+        for (var node : copy.path("messages")) {
+            var message = (ObjectNode) node;
+            var call = message.remove("function_call");
+            if (call != null) {
+                message.putArray("tool_calls")
+                        .addObject()
+                        .put("id", "call_legacy_" + (++index))
+                        .put("type", "function")
+                        .set("function", call);
+            } else if (textEquals(message.path("role"), "function")) {
+                message.remove("name");
+                message.put("role", "tool").put("tool_call_id", "call_legacy_" + index);
+            }
+        }
+        return copy;
     }
 
     /** Shared {@code {name, description, parameters, strict}} definition check for modern tools and legacy functions. */

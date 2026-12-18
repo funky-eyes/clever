@@ -86,6 +86,16 @@ final class VertexLlm implements NativeLlmProvider {
         return model != null && model.length() <= 128 && CLAUDE.matcher(model).matches();
     }
 
+    /** Legacy Chat functions (`functions` / `function_call`) are translated only for Gemini 2.x models. */
+    static boolean supportsLegacyFunctions(String model) {
+        return model != null && GEMINI.matcher(model).matches();
+    }
+
+    /** Legacy output translation is selected only for a Vertex request that declared legacy Chat functions. */
+    static boolean legacyFunctions(NativeLlmProvider provider, OpenAiTools.Selection tools) {
+        return provider instanceof VertexLlm && tools.legacy();
+    }
+
     static boolean supportsAnthropic(AnthropicMessages.Request input, String model) {
         return claudeModel(model) && !AnthropicMessages.hasRemoteImage(input);
     }
@@ -189,7 +199,7 @@ final class VertexLlm implements NativeLlmProvider {
         if (!supportsModel(capability, model) || claudeModel(model))
             throw Failure.invalid("model", "Unsupported Vertex publisher model for this route.");
         return embeddings == null
-                ? VertexGeminiWire.request(chat, !CURRENT_GEMINI.contains(model), structuredToolResults)
+                ? VertexGeminiWire.request(chat, supportsLegacyFunctions(model), structuredToolResults)
                 : embeddingRequest(embeddings, model);
     }
 
