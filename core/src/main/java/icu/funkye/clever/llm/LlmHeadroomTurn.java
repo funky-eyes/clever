@@ -21,6 +21,8 @@ record LlmHeadroomTurn(String id, Wire wire, Set<String> hashes) {
     private static final int MAX_CALLS = 16;
 
     static boolean eligible(ObjectNode body, Wire wire) {
+        // Injected retrieval uses modern tools; never mix it with legacy functions.
+        if (wire == Wire.CHAT && body.hasNonNull("functions")) return false;
         var tools = body.path("tools");
         var choice = body.path("tool_choice");
         if (body.path("stream").asBoolean(false)

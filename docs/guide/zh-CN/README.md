@@ -408,7 +408,7 @@ Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat
 
 为 DashScope Fun-ASR 模型设置每秒音频单价。Clever 按供应商报告的时长结算每个 WebSocket 任务，包括断开前已报告的部分用量。[模型计价](../../llm-registry.md#spend-estimates-and-team-budgets)
 
-在 `/v1/chat/completions` 中通过 `tools` 声明函数，从返回的 `tool_calls` 读取调用。应用校验参数后自行执行，并用携带 `tool_call_id` 的 `tool` 消息提交结果。[函数调用格式](../../llm-registry.md#function-tools) 顶层 `functions: null`、`function_call: null` 和 assistant 历史中的 `function_call: null` 会按未提供处理；非空的旧版函数调用仍不受支持。
+在 `/v1/chat/completions` 中通过 `tools` 声明函数，从返回的 `tool_calls` 读取调用。应用校验参数后自行执行，并用携带 `tool_call_id` 的 `tool` 消息提交结果。[函数调用格式](../../llm-registry.md#function-tools) 顶层 `functions: null`、`function_call: null` 和 assistant 历史中的 `function_call: null` 会按未提供处理。只有 OpenAI 兼容目标支持部分旧版 `functions` 和 `function_call` 格式。需要转换请求协议的路由不支持这种格式。
 
 需要 JSON 输出时，在 `/v1/chat/completions` 中选择支持 `response_format` 的 OpenAI 兼容模型，使用 `json_object` 启用 JSON 模式，或用 `json_schema` 指定输出结构。SSE 使用相同参数。[结构化输出](../../llm-registry.md#structured-output)
 
@@ -427,6 +427,8 @@ Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat
 对于 Chat 别名，若供应商或指定凭据的预算耗尽，网关会跳过该目标，不占用回退次数。团队或调用方预算耗尽会阻止整个请求。所有目标都超出预算时，Clever 返回 HTTP 429 `budget_exceeded`。
 
 在**模型别名 → 聊天策略**中配置本地 Chat 护栏，也可以为符合条件的文本请求启用精确响应缓存。缓存 TTL 可设置为 1–604,800 秒；设置超过 3,600 秒前须升级全部副本。回退旧版本前，须将相关 TTL 降至 3,600 秒或以下，并确认所有副本已观察到更新。 [聊天策略](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
+
+Chat 缓存默认仅作用于调用方。只有经过授权、可在同一团队使用该别名的可信调用方，才应通过管理 API 将 `cache_scope` 设为 `team`，因为语义复用可能在不同提示下也暴露队友的响应。PUT 时省略该字段会保留现有作用域，设为 `caller` 即可恢复。
 
 如需向调用方展示 Chat 缓存诊断信息，在各副本启动时设置 `CLEVER_LLM_CACHE_DEBUG_HEADERS=true`，默认关闭。命中时返回 `x-clever-cache-layer`，仅语义命中返回 `x-clever-cache-similarity`。即使未写入缓存，新生成的响应也可能带有 `x-clever-cache: miss`。
 

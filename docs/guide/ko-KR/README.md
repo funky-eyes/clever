@@ -408,7 +408,7 @@ Anthropic SDK는 Clever 호출 토큰을 API 키로 사용하고 허용된 Chat 
 
 DashScope Fun-ASR 모델은 오디오 초당 요금을 설정합니다. Clever는 연결이 끊어지기 전에 보고된 사용량을 포함해 공급자가 보고한 오디오 길이로 WebSocket 작업마다 비용을 정산합니다. [모델 요금](../../llm-registry.md#spend-estimates-and-team-budgets)
 
-`/v1/chat/completions`에서 `tools`로 함수를 정의하고 응답의 `tool_calls`를 읽습니다. 애플리케이션에서 인수를 검증한 후 실행하고, `tool_call_id`를 포함하는 `tool` 메시지로 결과를 보냅니다. [함수 호출 형식](../../llm-registry.md#function-tools) 최상위 `functions: null` / `function_call: null`과 assistant 기록의 `function_call: null`은 생략된 것으로 처리합니다. null이 아닌 이전 함수 호출은 아직 지원하지 않습니다.
+`/v1/chat/completions`에서 `tools`로 함수를 정의하고 응답의 `tool_calls`를 읽습니다. 애플리케이션에서 인수를 검증한 후 실행하고, `tool_call_id`를 포함하는 `tool` 메시지로 결과를 보냅니다. [함수 호출 형식](../../llm-registry.md#function-tools) 최상위 `functions: null` / `function_call: null`과 assistant 기록의 `function_call: null`은 생략된 것으로 처리합니다. 이 이전 형식은 OpenAI 호환 대상에서만 동작하며 요청을 다른 공급자 프로토콜로 변환하는 경로에서는 동작하지 않습니다.
 
 JSON 출력이 필요하면 `/v1/chat/completions`에서 `response_format`을 지원하는 OpenAI 호환 모델을 선택합니다. JSON 모드는 `json_object`로, 구조화된 출력은 `json_schema`로 요청합니다. SSE에도 같은 옵션을 사용합니다. [구조화된 출력](../../llm-registry.md#structured-output)
 
@@ -427,6 +427,8 @@ Chat 오디오 출력 기능을 선택하고 `modalities=["text","audio"]`를 �
 Chat 별칭에서 공급자 또는 특정 자격 증명의 예산이 소진되면 게이트웨이는 대체 시도 횟수를 차감하지 않고 해당 대상을 건너뜁니다. 팀이나 호출자의 예산이 소진되면 요청을 중단합니다. 모든 대상의 예산이 소진되면 HTTP 429 `budget_exceeded`를 반환합니다.
 
 **모델 별칭 → Chat policy**에서 로컬 Chat 가드레일을 설정하고 지원되는 텍스트 요청에 완전 일치 응답 캐시를 활성화할 수 있습니다. 캐시 TTL은 1–604,800초이며 3,600초를 초과하는 값을 설정하기 전에 모든 복제본을 업그레이드해야 합니다. 이전 버전으로 되돌리기 전에 해당 TTL을 3,600초 이하로 낮추고 모든 복제본이 변경을 확인했는지 확인하세요. [Chat 정책](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
+
+Chat 캐시는 기본적으로 호출자에게만 적용됩니다. 같은 팀에서 이 별칭을 사용할 권한이 있는 신뢰할 수 있는 호출자에 한해 관리 API로 `cache_scope`를 `team`으로 설정하세요. 의미 기반 재사용은 다른 프롬프트에서도 팀원의 응답을 노출할 수 있습니다. PUT에서 생략하면 현재 범위가 유지되며 `caller`로 설정하면 되돌립니다.
 
 호출자에게 Chat 캐시 진단 정보를 제공하려면 각 복제본을 시작할 때 `CLEVER_LLM_CACHE_DEBUG_HEADERS=true`를 설정하세요. 기본값은 비활성입니다. 캐시 적중 시 `x-clever-cache-layer`를 반환하며 의미 기반 적중 시에만 `x-clever-cache-similarity`도 반환합니다. 캐시에 저장하지 못한 새 응답에도 `x-clever-cache: miss`가 표시될 수 있습니다.
 

@@ -851,15 +851,18 @@ public class LlmRegistryContractTest {
                 change.replace("\"literal\":", "\"literal\":\"duplicate\",\"literal\":"),
                 400);
         assertThat(reader.chatPolicy(team, modelId)).isEqualTo(LlmRegistry.ChatPolicy.DISABLED);
-        String sharedPolicy = change.replace("\"version\":0", "\"version\":0,\"cache_backend\":\"shared\"");
+        String sharedPolicy =
+                change.replace("\"version\":0", "\"version\":0,\"cache_backend\":\"shared\",\"cache_scope\":\"team\"");
         call(router, "PUT", item, session, sharedPolicy.replace("\"shared\"", "\"other\""), 400);
         call(router, "PUT", item, session, sharedPolicy.replace("\"shared\"", "null"), 400);
+        call(router, "PUT", item, session, sharedPolicy.replace("\"team\"", "\"tenant\""), 400);
         var response = netty.put(item, policyManager, sharedPolicy.replace("30", "604800"));
         assertThat(response.statusCode()).isEqualTo(200);
         var saved = JSON.readTree(response.body());
         assertThat(saved.path("version").asLong()).isEqualTo(1);
         assertThat(saved.path("cache_ttl_seconds").asInt()).isEqualTo(604800);
         assertThat(saved.path("cache_backend").asText()).isEqualTo("shared");
+        assertThat(saved.path("cache_scope").asText()).isEqualTo("team");
         assertThat(saved.at("/guardrails/rules/0/literal").asText()).isEqualTo("私密内容");
         assertThat(saved.at("/guardrails/rules/0/input_messages").asText()).isEqualTo("all");
         assertThat(saved.at("/guardrails/rules/0/case_sensitive").booleanValue())
@@ -870,12 +873,15 @@ public class LlmRegistryContractTest {
         assertThat(shared.cacheTtlSeconds()).isEqualTo(604800);
         assertThat(shared.guardrails()).isEqualTo(LlmChatGuardrails.Policy.parse(saved.path("guardrails")));
         assertThat(shared.cacheBackend()).isEqualTo(LlmRegistry.CacheBackend.SHARED);
+        assertThat(shared.cacheScope()).isEqualTo(LlmRegistry.CacheScope.TEAM);
         call(router, "PUT", item, session, sharedPolicy, 409);
         assertThat(call(router, "GET", item, session, "", 200)).isEqualTo(saved);
         var retained =
                 call(router, "PUT", item, session, "{\"version\":1,\"guardrails\":null,\"cache_ttl_seconds\":0}", 200);
         assertThat(retained.path("cache_backend").asText()).isEqualTo("shared");
+        assertThat(retained.path("cache_scope").asText()).isEqualTo("team");
         assertThat(reader.chatPolicy(team, modelId).cacheBackend()).isEqualTo(LlmRegistry.CacheBackend.SHARED);
+        assertThat(reader.chatPolicy(team, modelId).cacheScope()).isEqualTo(LlmRegistry.CacheScope.TEAM);
 
         var start = new CyclicBarrier(2);
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {

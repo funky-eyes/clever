@@ -42,6 +42,8 @@ final class OpenAiChatJson {
             "tools",
             "tool_choice",
             "parallel_tool_calls",
+            "functions",
+            "function_call",
             "response_format",
             "reasoning_effort",
             "logprobs",
@@ -57,8 +59,11 @@ final class OpenAiChatJson {
     private static final int MAX_RESPONSE_FORMAT_BYTES = 64 * 1024;
     private static final Set<String> MESSAGE_FIELDS = Set.of("role", "content");
     private static final Set<String> ASSISTANT_FIELDS = Set.of("role", "content", "tool_calls", "reasoning_content");
+    private static final Set<String> LEGACY_ASSISTANT_FIELDS =
+            Set.of("role", "content", "function_call", "reasoning_content");
     private static final Set<String> TOOL_RESULT_FIELDS = Set.of("role", "content", "tool_call_id");
-    static final Set<String> FINISH = Set.of("stop", "length", "content_filter", "tool_calls");
+    private static final Set<String> FUNCTION_RESULT_FIELDS = Set.of("role", "content", "name");
+    static final Set<String> FINISH = Set.of("stop", "length", "content_filter", "tool_calls", "function_call");
 
     private OpenAiChatJson() {}
 
@@ -104,13 +109,32 @@ final class OpenAiChatJson {
         JsonNode messages = body.path("messages");
         if (!messages.isArray() || messages.isEmpty())
             throw Failure.invalid("messages", "Expected a nonempty messages array.");
+        OpenAiTools.validateLegacy(body);
+        var legacy = OpenAiTools.legacyHistory(body);
+        String pendingFunction = null;
         for (JsonNode message : messages) {
             if (message instanceof ObjectNode object
                     && textEquals(object.path("role"), "assistant")
                     && object.path("function_call").isNull()) object.remove("function_call");
-            if (!message.isObject() || !validMessage(message))
+            if (!message.isObject() || !validMessage(message, legacy))
                 throw Failure.invalid("messages", "Invalid message content, assistant tool call or tool result.");
+            if (legacy == null) continue;
+            var role = message.path("role").textValue();
+            if (pendingFunction != null) {
+                if (!"function".equals(role)
+                        || !pendingFunction.equals(message.path("name").textValue()))
+                    throw Failure.invalid("messages", "A function result must follow its assistant function_call.");
+                pendingFunction = null;
+            } else if ("function".equals(role)) {
+                throw Failure.invalid("messages", "A function result must follow its assistant function_call.");
+            }
+            if ("tool".equals(role) || !OpenAiTools.absent(message.path("tool_calls")))
+                throw Failure.invalid("messages", "Legacy function calling cannot be mixed with tool history.");
+            if ("assistant".equals(role) && !OpenAiTools.absent(message.path("function_call")))
+                pendingFunction = message.path("function_call").path("name").textValue();
         }
+        if (pendingFunction != null)
+            throw Failure.invalid("messages", "An assistant function_call requires a matching function result.");
         var effort = body.path("reasoning_effort");
         if (effort.isNull() || textEquals(effort, "")) body.remove("reasoning_effort");
         else if (!effort.isMissingNode() && (!effort.isTextual() || !REASONING_EFFORTS.contains(effort.textValue())))
@@ -182,7 +206,7 @@ final class OpenAiChatJson {
         }
     }
 
-    private static boolean validMessage(JsonNode message) {
+    private static boolean validMessage(JsonNode message, OpenAiTools.Selection legacy) {
         var role = message.path("role");
         var content = message.path("content");
         if (!role.isTextual()) return false;
@@ -195,9 +219,20 @@ final class OpenAiChatJson {
                 TOOL_RESULT_FIELDS.containsAll(message.propertyNames())
                         && OpenAiChatContent.valid(content, false)
                         && OpenAiTools.id(message.path("tool_call_id"));
+            case "function" ->
+                legacy != null
+                        && FUNCTION_RESULT_FIELDS.containsAll(message.propertyNames())
+                        && content.isTextual()
+                        && legacyMessageName(message, legacy);
             case "assistant" -> {
                 var calls = message.path("tool_calls");
+                var functionCall = message.path("function_call");
                 var reasoning = message.path("reasoning_content");
+                if (legacy != null && !OpenAiTools.absent(functionCall))
+                    yield LEGACY_ASSISTANT_FIELDS.containsAll(message.propertyNames())
+                            && (reasoning.isMissingNode() || reasoning.isTextual())
+                            && (OpenAiTools.absent(content) || OpenAiChatContent.valid(content, false))
+                            && OpenAiTools.legacyCalls(functionCall, legacy);
                 yield ASSISTANT_FIELDS.containsAll(message.propertyNames())
                         && (reasoning.isMissingNode() || reasoning.isTextual())
                         && (OpenAiTools.absent(calls)
@@ -208,6 +243,11 @@ final class OpenAiChatJson {
             }
             default -> false;
         };
+    }
+
+    private static boolean legacyMessageName(JsonNode message, OpenAiTools.Selection legacy) {
+        var name = message.path("name");
+        return name.isTextual() && legacy.names().contains(name.textValue());
     }
 
     static void validateStop(JsonNode value) {
@@ -307,10 +347,31 @@ final class OpenAiChatJson {
         var finish = choice.path("finish_reason");
         if (!finish.isTextual() || !FINISH.contains(finish.textValue()) || !textEquals(msg.path("role"), "assistant"))
             throw Failure.provider();
-        if (msg.has("function_call")) throw Failure.provider();
+        var functionCall = msg.path("function_call");
+        if (!OpenAiTools.absent(functionCall)) {
+            if (tools == null
+                    || !tools.legacy()
+                    || !textEquals(finish, "function_call")
+                    || !OpenAiTools.absent(msg.path("tool_calls"))
+                    || !OpenAiTools.legacyCalls(functionCall, tools)) throw Failure.provider();
+            var content = msg.path("content");
+            var reasoning = reasoningText(msg);
+            if (!OpenAiTools.absent(content) && !content.isTextual()) throw Failure.provider();
+            var item = JSON.createObjectNode().put("index", index).put("finish_reason", "function_call");
+            if (logprobs) OpenAiChatLogprobs.copy(choice, item);
+            var message = item.putObject("message").put("role", "assistant");
+            if (OpenAiTools.absent(content)) message.putNull("content");
+            else message.set("content", content);
+            message.set("function_call", functionCall);
+            if (reasoning != null) message.set("reasoning_content", reasoning);
+            var refusal = msg.path("refusal");
+            if (refusal.isTextual()) message.set("refusal", refusal);
+            return item;
+        }
+        if ("function_call".equals(finish.textValue())) throw Failure.provider();
         var calls = msg.path("tool_calls");
         boolean hasCalls = !OpenAiTools.absent(calls);
-        if (hasCalls && !OpenAiTools.calls(calls, tools)
+        if (hasCalls && (!OpenAiTools.calls(calls, tools) || tools != null && tools.legacy())
                 || "tool_calls".equals(finish.textValue()) && !hasCalls
                 || "stop".equals(finish.textValue()) && hasCalls) throw Failure.provider();
         JsonNode content = msg.path("content");
@@ -408,7 +469,8 @@ final class OpenAiChatJson {
         return nonemptyText(msg.path("content"))
                 || nonemptyText(msg.path("refusal"))
                 || nonemptyText(msg.path("audio").path("data"))
-                || msg.has("tool_calls");
+                || msg.has("tool_calls")
+                || !OpenAiTools.absent(msg.path("function_call"));
     }
 
     static JsonNode reasoningText(JsonNode source) {

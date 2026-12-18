@@ -408,7 +408,7 @@ For token totals by user, OIDC issuer or mapping rule, configure `CLEVER_LLM_USA
 
 For a DashScope Fun-ASR model, set the audio rate per second. Clever uses the provider-reported duration to settle each WebSocket task, including partial usage reported before a disconnect. [Model pricing](../../llm-registry.md#spend-estimates-and-team-budgets)
 
-For function calling on `/v1/chat/completions`, declare `tools` and read the returned `tool_calls`. Validate arguments in the application before executing. Send the results as `tool` messages with their `tool_call_id`. [Function tool format](../../llm-registry.md#function-tools) Null top-level `functions` / `function_call` and assistant-history `function_call: null` are treated as absent; non-null legacy function calling remains unsupported.
+For function calling on `/v1/chat/completions`, declare `tools` and read the returned `tool_calls`. Validate arguments in the application before executing. Send the results as `tool` messages with their `tool_call_id`. [Function tool format](../../llm-registry.md#function-tools) Null top-level `functions` / `function_call` and assistant-history `function_call: null` are treated as absent. Only OpenAI-compatible targets accept the legacy subset. Routes that convert the request to another provider protocol reject legacy calls.
 
 For JSON output on `/v1/chat/completions`, choose an OpenAI-compatible model that supports `response_format`. Use `json_object` for JSON mode or `json_schema` for structured output. The same option works with SSE. [Structured output](../../llm-registry.md#structured-output)
 
@@ -427,6 +427,8 @@ Choose **Per team member** to share one limit across each verified member’s to
 For a Chat alias, an exhausted provider or credential-specific budget skips that target without using a fallback slot. A team or caller cap stops the request. If all targets are over budget, Clever returns HTTP 429 `budget_exceeded`.
 
 Open **Model aliases → Chat policy** to configure local Chat guardrails and opt into exact response caching for supported text requests. The cache TTL can be 1–604,800 seconds; upgrade every replica before setting more than 3,600 seconds. Before rolling back, lower affected TTLs to 3,600 or less and confirm every replica has observed the update. [Chat policy](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
+
+Chat caching applies to the caller only by default. Set `cache_scope` to `team` through the management API only for trusted callers authorized for this alias in the same team, because semantic reuse can reveal a teammate's response even for different prompts. Omitting it on PUT preserves the current scope, and setting it to `caller` reverts.
 
 To expose Chat cache diagnostics to callers, set `CLEVER_LLM_CACHE_DEBUG_HEADERS=true` on each replica at startup (off by default). Hits include `x-clever-cache-layer`. Only semantic hits include `x-clever-cache-similarity`. A fresh response can carry `x-clever-cache: miss` even if the gateway could not store it.
 

@@ -13,8 +13,14 @@ final class OpenAiChatAudio {
     private static final Set<String> OPTIONS = Set.of("voice", "format");
     private static final Set<String> FORMATS = Set.of("wav", "aac", "mp3", "flac", "opus", "pcm16");
     private static final Set<String> FIELDS = Set.of("id", "data", "transcript", "expires_at");
-    private static final Set<String> INCOMPATIBLE =
-            Set.of("tools", "tool_choice", "parallel_tool_calls", "response_format", "reasoning_effort");
+    private static final Set<String> INCOMPATIBLE = Set.of(
+            "tools",
+            "functions",
+            "function_call",
+            "tool_choice",
+            "parallel_tool_calls",
+            "response_format",
+            "reasoning_effort");
     private static final int MAX_TRANSCRIPT = 65_536;
     private static final int MAX_IDENTIFIER = 128;
 

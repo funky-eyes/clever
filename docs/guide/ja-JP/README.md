@@ -408,7 +408,7 @@ Anthropic SDK は Clever の呼び出しトークンを API キーに使い、�
 
 DashScope Fun-ASR モデルには音声 1 秒あたりの単価を設定します。Clever は切断前に報告された分も含め、プロバイダーが報告した音声の長さに基づいて WebSocket タスクごとに精算します。[モデル料金](../../llm-registry.md#spend-estimates-and-team-budgets)
 
-`/v1/chat/completions` で `tools` に関数を定義し、応答の `tool_calls` を読み取ります。アプリケーションで引数を検証して実行し、`tool_call_id` を含む `tool` メッセージで結果を返します。[関数呼び出しの形式](../../llm-registry.md#function-tools) トップレベルの `functions: null` / `function_call: null` と assistant 履歴の `function_call: null` は未指定として扱います。null 以外の旧式関数呼び出しは未対応です。
+`/v1/chat/completions` で `tools` に関数を定義し、応答の `tool_calls` を読み取ります。アプリケーションで引数を検証して実行し、`tool_call_id` を含む `tool` メッセージで結果を返します。[関数呼び出しの形式](../../llm-registry.md#function-tools) トップレベルの `functions: null` / `function_call: null` と assistant 履歴の `function_call: null` は未指定として扱います。この旧式形式は OpenAI 互換ターゲットでのみ動作し、リクエストを別のプロバイダープロトコルに変換するルートでは動作しません。
 
 JSON 出力には、`response_format` に対応する OpenAI 互換モデルを `/v1/chat/completions` で指定します。JSON モードには `json_object`、構造化出力には `json_schema` を使用します。SSE でも同じ指定を使えます。[構造化出力](../../llm-registry.md#structured-output)
 
@@ -427,6 +427,8 @@ Chat で音声を出力するには、音声出力用の機能を選択して `m
 Chat エイリアスでは、プロバイダーや特定の認証情報の予算を使い切ると、フォールバック回数を消費せずにその宛先をスキップします。チームまたは呼び出し元の予算を使い切るとリクエストを停止します。すべての宛先で予算を超えた場合は HTTP 429 `budget_exceeded` を返します。
 
 **モデルエイリアス → Chat policy** でローカルの Chat ガードレールを設定し、対象となるテキストリクエストの完全一致レスポンスキャッシュを有効にできます。キャッシュ TTL は 1～604,800 秒です。3,600 秒を超える値を設定する前に全レプリカを更新してください。旧バージョンに戻す前に、対象 TTL を 3,600 秒以下に下げ、全レプリカが更新を確認したことを確認してください。 [Chat ポリシー](../../llm-registry.md#chat-guardrails-and-exact-response-caching)
+
+Chat キャッシュは既定では呼び出し元のみに適用されます。同一チームでこのエイリアスの利用を許可された信頼できる呼び出し元に限り、管理 API で `cache_scope` を `team` に設定してください。セマンティックな再利用では、異なるプロンプトでもチームメイトの応答が明らかになる可能性があります。PUT で省略すると現在のスコープが保持され、`caller` に設定すると元に戻ります。
 
 呼び出し元に Chat キャッシュの診断情報を公開するには、各レプリカの起動時に `CLEVER_LLM_CACHE_DEBUG_HEADERS=true` を設定します。既定では無効です。ヒット時には `x-clever-cache-layer` が返り、セマンティックヒット時のみ `x-clever-cache-similarity` も返ります。キャッシュに保存されなかった新しい応答にも `x-clever-cache: miss` が付く場合があります。
 

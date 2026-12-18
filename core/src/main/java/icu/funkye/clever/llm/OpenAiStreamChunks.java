@@ -184,7 +184,18 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
 
     private void projectChoice(JsonNode choice, ObjectNode item, Choice state) {
         var delta = choice.path("delta");
-        if (!delta.isObject() || delta.has("function_call")) throw OpenAiApi.Failure.provider();
+        if (!delta.isObject()) throw OpenAiApi.Failure.provider();
+        var legacy = delta.path("function_call");
+        var hasLegacy = !OpenAiTools.absent(legacy);
+        if (hasLegacy) {
+            if (!tools.legacy()) throw OpenAiApi.Failure.provider();
+            if (!OpenAiTools.absent(delta.path("tool_calls"))) throw OpenAiApi.Failure.provider();
+            if (state.toolCalls != null) throw OpenAiApi.Failure.provider();
+            if (state.legacy == null) state.legacy = new OpenAiTools.LegacyStream(tools);
+            state.legacy.accept(legacy);
+        } else if (!OpenAiTools.absent(delta.path("tool_calls"))) {
+            if (tools.legacy() || state.legacy != null) throw OpenAiApi.Failure.provider();
+        }
         if (logprobs) OpenAiChatLogprobs.copy(choice, item);
         var target = item.putObject("delta");
         var role = delta.get("role");
@@ -215,10 +226,15 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
         if (!finish.isTextual() || !OpenAiChatJson.FINISH.contains(finish.textValue()))
             throw OpenAiApi.Failure.provider();
         if ("tool_calls".equals(finish.textValue()) && (state.toolCalls == null || !state.toolCalls.complete())
-                || "stop".equals(finish.textValue()) && state.toolCalls != null) throw OpenAiApi.Failure.provider();
+                || "stop".equals(finish.textValue()) && (state.toolCalls != null || state.legacy != null))
+            throw OpenAiApi.Failure.provider();
+        // A legacy call is emitted only as one validated object on function_call finish; never a partial fragment.
+        if ("function_call".equals(finish.textValue()) != (state.legacy != null)) throw OpenAiApi.Failure.provider();
+        if (state.legacy != null) target.set("function_call", state.legacy.complete());
         if (audio != null) audio.finish(finish);
         item.set("finish_reason", finish);
         state.toolCalls = null;
+        state.legacy = null;
         state.finished = true;
         unfinished--;
     }
@@ -226,6 +242,7 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
     private static final class Choice {
         private boolean finished;
         private OpenAiTools.Stream toolCalls;
+        private OpenAiTools.LegacyStream legacy;
     }
 
     private static final List<String> DELTA_TEXT = List.of("content", "refusal");

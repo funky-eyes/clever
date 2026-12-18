@@ -1016,20 +1016,27 @@ public final class LlmChatGuardrails {
     private static void toolArguments(
             ObjectNode owner, boolean streaming, java.util.function.BiConsumer<String, ObjectNode> consumer) {
         var calls = owner.path("tool_calls");
-        if (OpenAiTools.absent(calls)) return;
-        if (!calls.isArray() || calls.size() > MAX_TOOL_CALLS) throw new InspectionException();
-        int position = 0;
-        for (var call : calls) {
-            if (!call.isObject()) throw new InspectionException();
-            var index = call.path("index");
-            if (streaming && (!OpenAiChatJson.whole(index) || index.longValue() >= MAX_TOOL_CALLS))
-                throw new InspectionException();
-            String key = TOOL_ARGUMENTS + (streaming ? index.intValue() : position);
-            position++;
-            var function = call.path("function");
-            if (function.isMissingNode() && streaming) continue;
-            if (!(function instanceof ObjectNode object)) throw new InspectionException();
-            consumer.accept(key, object);
+        if (!OpenAiTools.absent(calls)) {
+            if (!calls.isArray() || calls.size() > MAX_TOOL_CALLS) throw new InspectionException();
+            int position = 0;
+            for (var call : calls) {
+                if (!call.isObject()) throw new InspectionException();
+                var index = call.path("index");
+                if (streaming && (!OpenAiChatJson.whole(index) || index.longValue() >= MAX_TOOL_CALLS))
+                    throw new InspectionException();
+                String key = TOOL_ARGUMENTS + (streaming ? index.intValue() : position);
+                position++;
+                var function = call.path("function");
+                if (function.isMissingNode() && streaming) continue;
+                if (!(function instanceof ObjectNode object)) throw new InspectionException();
+                consumer.accept(key, object);
+            }
+        }
+        // A legacy function_call is a single {name, arguments} object on the message or delta.
+        var legacy = owner.path("function_call");
+        if (!OpenAiTools.absent(legacy)) {
+            if (!(legacy instanceof ObjectNode object)) throw new InspectionException();
+            consumer.accept(TOOL_ARGUMENTS + "legacy", object);
         }
     }
 
