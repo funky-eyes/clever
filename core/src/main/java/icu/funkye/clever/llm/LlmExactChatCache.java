@@ -89,7 +89,7 @@ final class LlmExactChatCache {
     }
 
     static Key key(ObjectNode request, String credentialId, List<LlmRegistry.Route> routes, long policyRevision) {
-        return key(request, credentialId, routes, policyRevision, false);
+        return key(request, credentialId, routes, policyRevision, false, LlmRegistry.CacheScope.CALLER);
     }
 
     static Key key(
@@ -98,23 +98,27 @@ final class LlmExactChatCache {
         boolean textBlocks = semantic != null
                 && semantic.includeHistory()
                 && LlmSemanticChatCache.eligibleText(request, true) != null;
-        return key(request, credentialId, routes, policy.version(), textBlocks);
+        return key(request, credentialId, routes, policy.version(), textBlocks, policy.cacheScope());
     }
 
-    private static Key key(
+    static Key key(
             ObjectNode request,
             String credentialId,
             List<LlmRegistry.Route> routes,
             long policyRevision,
-            boolean textBlocks) {
+            boolean textBlocks,
+            LlmRegistry.CacheScope scope) {
         if (credentialId == null || !eligible(request, textBlocks) || routes.isEmpty()) return null;
         var first = routes.getFirst();
-        var fingerprint = JSON.createArrayNode()
-                .add(first.teamId())
-                .add(first.modelId())
-                .add(credentialId)
-                .add(policyRevision)
-                .add(canonical(request));
+        var fingerprint = JSON.createArrayNode().add(first.teamId()).add(first.modelId());
+        // Team-scoped reuse deliberately omits the caller credential from the namespace; an object marker occupying
+        // the credential slot keeps team keys disjoint from every caller-scoped fingerprint, whose slot is textual.
+        if (scope == LlmRegistry.CacheScope.TEAM) {
+            fingerprint.add(JSON.createObjectNode().put("cache_scope", "team"));
+        } else {
+            fingerprint.add(credentialId);
+        }
+        fingerprint.add(policyRevision).add(canonical(request));
         var configuredTargets = fingerprint.addArray();
         for (var route : routes) {
             if (route.strategy() != LlmRegistry.RoutingStrategy.FAILOVER) return null;

@@ -703,6 +703,16 @@ class OpenAiRerankContractTest {
                 new InetSocketAddress("127.0.0.1", 0),
                 match.pathParams());
         assertThat(match.handler().handle(invalid).status()).isEqualTo(400);
+        var teamScope = new GatewayRequest(
+                "PUT",
+                path,
+                null,
+                headers,
+                policy.replace("\"cache_ttl_seconds\":0,", "\"cache_ttl_seconds\":0,\"cache_scope\":\"team\",")
+                        .getBytes(StandardCharsets.UTF_8),
+                new InetSocketAddress("127.0.0.1", 0),
+                match.pathParams());
+        assertThat(match.handler().handle(teamScope).status()).isEqualTo(400);
         var update = new GatewayRequest(
                 "PUT",
                 path,

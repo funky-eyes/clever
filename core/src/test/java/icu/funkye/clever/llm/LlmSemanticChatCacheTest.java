@@ -301,6 +301,31 @@ class LlmSemanticChatCacheTest {
         assertThat(LlmSemanticChatCache.query(similar, "caller", List.of(CHAT), 6, EMBED)
                         .namespace())
                 .isNotEqualTo(expected);
+        var callerPolicy = new LlmRegistry.ChatPolicy(5, null, 60, null, null, new Settings("embed", 0.95, true));
+        var teamPolicy = new LlmRegistry.ChatPolicy(
+                5,
+                null,
+                60,
+                null,
+                null,
+                new Settings("embed", 0.95, true),
+                null,
+                null,
+                null,
+                LlmRegistry.CacheBackend.AUTO,
+                LlmRegistry.CacheScope.TEAM);
+        var callerNamespace = LlmSemanticChatCache.query(similar, "caller", List.of(CHAT), callerPolicy, EMBED)
+                .namespace();
+        var otherCallerNamespace = LlmSemanticChatCache.query(
+                        similar, "other caller", List.of(CHAT), callerPolicy, EMBED)
+                .namespace();
+        assertThat(otherCallerNamespace).isNotEqualTo(callerNamespace);
+        var teamNamespace = LlmSemanticChatCache.query(similar, "caller", List.of(CHAT), teamPolicy, EMBED)
+                .namespace();
+        var otherTeamNamespace = LlmSemanticChatCache.query(similar, "other caller", List.of(CHAT), teamPolicy, EMBED)
+                .namespace();
+        assertThat(otherTeamNamespace).isEqualTo(teamNamespace);
+        assertThat(teamNamespace).isNotEqualTo(callerNamespace);
         assertThat(LlmSemanticChatCache.query(similar, "caller", List.of(CHAT), 5, CHAT))
                 .isNull();
         assertThat(LlmSemanticChatCache.query(

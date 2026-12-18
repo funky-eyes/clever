@@ -251,6 +251,10 @@ class LlmChatExtensionsHttpTest {
                 try (var gateway = new NettyHttp1TestServer(router)) {
                     String path = "/teams/" + team + "/llm/models/" + model.id() + "/chat-policy";
                     URI policy = gateway.get(path, manager).uri();
+                    assertThat(json(gateway.get(path, manager))
+                                    .path("cache_scope")
+                                    .asText())
+                            .isEqualTo("caller");
                     var configBody = JSON.createObjectNode()
                             .put("version", 0)
                             .putNull("guardrails")
@@ -383,6 +387,73 @@ class LlmChatExtensionsHttpTest {
                     assertThat(stale.statusCode()).isEqualTo(409);
                     assertThat(json(stale).at("/error/code").asText()).isEqualTo("chat_policy_changed");
                     assertThat(fixture.chatCalls.get()).isEqualTo(4);
+
+                    var scoped = JSON.createObjectNode()
+                            .put(
+                                    "version",
+                                    registry.chatPolicy(team, model.id()).version())
+                            .putNull("guardrails")
+                            .put("cache_ttl_seconds", 0)
+                            .put("cache_scope", "team");
+                    var scopedReply = putPolicy(admin, policy, manager, scoped);
+                    assertThat(scopedReply.statusCode()).isEqualTo(200);
+                    assertThat(json(scopedReply).path("cache_scope").asText()).isEqualTo("team");
+                    assertThat(registry.chatPolicy(team, model.id()).cacheScope())
+                            .isEqualTo(LlmRegistry.CacheScope.TEAM);
+                    assertThat(json(gateway.get(path, manager))
+                                    .path("cache_scope")
+                                    .asText())
+                            .isEqualTo("team");
+                    var malformedScope = scoped.deepCopy()
+                            .put(
+                                    "version",
+                                    registry.chatPolicy(team, model.id()).version())
+                            .put("cache_scope", "tenant");
+                    assertThat(putPolicy(admin, policy, manager, malformedScope).statusCode())
+                            .isEqualTo(400);
+                    assertThat(registry.chatPolicy(team, model.id()).cacheScope())
+                            .isEqualTo(LlmRegistry.CacheScope.TEAM);
+                    var nullScope = scoped.deepCopy()
+                            .put(
+                                    "version",
+                                    registry.chatPolicy(team, model.id()).version())
+                            .putNull("cache_scope");
+                    assertThat(putPolicy(admin, policy, manager, nullScope).statusCode())
+                            .isEqualTo(400);
+                    assertThat(registry.chatPolicy(team, model.id()).cacheScope())
+                            .isEqualTo(LlmRegistry.CacheScope.TEAM);
+                    var booleanScope = scoped.deepCopy()
+                            .put(
+                                    "version",
+                                    registry.chatPolicy(team, model.id()).version())
+                            .put("cache_scope", true);
+                    assertThat(putPolicy(admin, policy, manager, booleanScope).statusCode())
+                            .isEqualTo(400);
+                    assertThat(registry.chatPolicy(team, model.id()).cacheScope())
+                            .isEqualTo(LlmRegistry.CacheScope.TEAM);
+                    var staleScope = scoped.deepCopy()
+                            .put(
+                                    "version",
+                                    registry.chatPolicy(team, model.id()).version() - 1)
+                            .put("cache_scope", "caller");
+                    assertThat(putPolicy(admin, policy, manager, staleScope).statusCode())
+                            .isEqualTo(409);
+                    assertThat(registry.chatPolicy(team, model.id()).cacheScope())
+                            .isEqualTo(LlmRegistry.CacheScope.TEAM);
+                    scoped.put("version", registry.chatPolicy(team, model.id()).version())
+                            .remove("cache_scope");
+                    var retained = putPolicy(admin, policy, manager, scoped);
+                    assertThat(retained.statusCode()).isEqualTo(200);
+                    assertThat(json(retained).path("cache_scope").asText()).isEqualTo("team");
+                    assertThat(registry.chatPolicy(team, model.id()).cacheScope())
+                            .isEqualTo(LlmRegistry.CacheScope.TEAM);
+                    scoped.put("version", registry.chatPolicy(team, model.id()).version())
+                            .put("cache_scope", "caller");
+                    var reset = putPolicy(admin, policy, manager, scoped);
+                    assertThat(reset.statusCode()).isEqualTo(200);
+                    assertThat(json(reset).path("cache_scope").asText()).isEqualTo("caller");
+                    assertThat(registry.chatPolicy(team, model.id()).cacheScope())
+                            .isEqualTo(LlmRegistry.CacheScope.CALLER);
                 }
             }
         }
@@ -795,10 +866,122 @@ class LlmChatExtensionsHttpTest {
                 assertThat(provider.embeddingInput.get()).isEqualTo("user: shared paraphrase\n");
                 assertThat(answer(near)).isEqualTo(answer(changed)).isNotEqualTo(answer(firstBlock));
                 assertThat(provider.chatCalls).hasValue(13);
+
+                // Opt-in team sharing: with SHARED backend and TEAM scope a warm reply written by one caller is reused
+                // by every caller on the same team, but only because the policy explicitly asked for it.
                 registry.replaceChatPolicy(
                         team,
                         chat.id(),
-                        new LlmRegistry.ChatPolicy(version + 1, null, 60, null, null, historySettings));
+                        new LlmRegistry.ChatPolicy(
+                                version + 1,
+                                null,
+                                60,
+                                null,
+                                null,
+                                historySettings,
+                                null,
+                                null,
+                                null,
+                                LlmRegistry.CacheBackend.SHARED,
+                                LlmRegistry.CacheScope.TEAM));
+                var fresh = token(registry, owner.id(), team, Set.of(chat.id(), vector.id()));
+                String sharedQuestion = prompt("shared question");
+                var teamWarm = a.post(CHAT, other, sharedQuestion);
+                assertThat(answer(teamWarm)).isEqualTo("answer-14");
+                assertThat(teamWarm.headers().firstValue("x-clever-cache")).contains("miss");
+                assertThat(provider.chatCalls).hasValue(14);
+                var teamExact = b.post(CHAT, fresh, sharedQuestion);
+                assertThat(answer(teamExact)).isEqualTo("answer-14");
+                assertThat(teamExact.headers().firstValue("x-clever-cache")).contains("hit");
+                assertThat(provider.chatCalls).hasValue(14);
+                var teamSemantic = b.post(CHAT, fresh, prompt("shared paraphrase"));
+                assertThat(answer(teamSemantic)).isEqualTo("answer-14");
+                assertThat(teamSemantic.headers().firstValue("x-clever-cache")).contains("semantic-hit");
+                assertThat(provider.chatCalls).hasValue(14);
+                // A semantic hit may be promoted so a repeat resolves without another dispatch. JDBC
+                // promotion is best effort (occupied slot, timeout, H2 lacking IF), so accept an exact
+                // or a residual semantic hit, but never an extra provider call or a different answer.
+                var promoted = b.post(CHAT, fresh, prompt("shared paraphrase"));
+                assertThat(answer(promoted)).isEqualTo("answer-14");
+                assertThat(promoted.headers().firstValue("x-clever-cache"))
+                        .hasValueSatisfying(value -> assertThat(value).isIn("semantic-hit", "hit"));
+                assertThat(provider.chatCalls).hasValue(14);
+
+                // A warm shared reply cannot bypass revocation of the fresh credential.
+                var freshClaims = JWT.verify(fresh);
+                int teamReads = firstCacheDb.requests.get() + secondCacheDb.requests.get();
+                assertThat(new JdbcApiTokenStore(db)
+                                .revoke(
+                                        freshClaims.jti(),
+                                        owner.id(),
+                                        false,
+                                        Instant.now().getEpochSecond()))
+                        .isTrue();
+                assertThat(b.post(CHAT, fresh, sharedQuestion).statusCode()).isEqualTo(401);
+                assertThat(provider.chatCalls).hasValue(14);
+                assertThat(firstCacheDb.requests.get() + secondCacheDb.requests.get())
+                        .isEqualTo(teamReads);
+
+                // Restoring the caller-scoped policy means the team reply is no longer reused.
+                registry.replaceChatPolicy(
+                        team,
+                        chat.id(),
+                        new LlmRegistry.ChatPolicy(
+                                registry.chatPolicy(team, chat.id()).version(), null, 60, null, null, historySettings));
+                var afterRestore = a.post(CHAT, other, sharedQuestion);
+                assertThat(answer(afterRestore)).isEqualTo("answer-15");
+                assertThat(afterRestore.headers().firstValue("x-clever-cache")).contains("miss");
+
+                // Strict team promotion on the in-process MEMORY backend is deterministic: the first
+                // caller misses, a same-team peer gets a semantic hit on different text, and the
+                // original caller then resolves the same paraphrase as an exact hit, all with the
+                // single warm dispatch and an identical answer.
+                registry.replaceChatPolicy(
+                        team,
+                        chat.id(),
+                        new LlmRegistry.ChatPolicy(
+                                registry.chatPolicy(team, chat.id()).version(),
+                                null,
+                                60,
+                                null,
+                                null,
+                                historySettings,
+                                null,
+                                null,
+                                null,
+                                LlmRegistry.CacheBackend.MEMORY,
+                                LlmRegistry.CacheScope.TEAM));
+                var peer = token(registry, owner.id(), team, Set.of(chat.id(), vector.id()));
+                try (var local = withCache(
+                        new LlmCallerAccess(auth, registry, targets),
+                        adapter,
+                        null,
+                        LlmCacheHeaders.configured("true"))) {
+                    int memoryBefore = provider.chatCalls.get();
+                    String memoryQuestion = prompt("memory question");
+                    var memoryWarm = local.post(CHAT, other, memoryQuestion);
+                    assertThat(answer(memoryWarm)).isEqualTo("answer-16");
+                    assertThat(memoryWarm.headers().firstValue("x-clever-cache"))
+                            .contains("miss");
+                    assertThat(provider.chatCalls).hasValue(memoryBefore + 1);
+                    var memorySemantic = local.post(CHAT, peer, prompt("memory paraphrase"));
+                    assertThat(answer(memorySemantic)).isEqualTo("answer-16");
+                    assertThat(memorySemantic.headers().firstValue("x-clever-cache"))
+                            .contains("semantic-hit");
+                    assertThat(provider.embeddingInput.get()).isEqualTo("memory paraphrase");
+                    assertThat(provider.chatCalls).hasValue(memoryBefore + 1);
+                    var memoryExact = local.post(CHAT, other, prompt("memory paraphrase"));
+                    assertThat(answer(memoryExact)).isEqualTo("answer-16");
+                    assertThat(memoryExact.headers().firstValue("x-clever-cache"))
+                            .contains("hit");
+                    assertThat(provider.chatCalls).hasValue(memoryBefore + 1);
+                }
+                // Restore the caller-scoped policy for the subsequent checks.
+                registry.replaceChatPolicy(
+                        team,
+                        chat.id(),
+                        new LlmRegistry.ChatPolicy(
+                                registry.chatPolicy(team, chat.id()).version(), null, 60, null, null, historySettings));
             }
             var access = new LlmCallerAccess(auth, registry, targets);
             for (var cache : new LlmJdbcChatCache[] {null, secondCache}) {

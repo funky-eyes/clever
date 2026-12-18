@@ -535,6 +535,33 @@ public interface LlmRegistry {
         }
     }
 
+    /**
+     * Chat response cache reuse scope. {@link #CALLER} keeps the historical per-caller isolation; {@link #TEAM}
+     * opts into reuse across every caller that shares the owning team, and must remain an explicit choice.
+     */
+    enum CacheScope {
+        CALLER("caller"),
+        TEAM("team");
+
+        private final String wireName;
+
+        CacheScope(String wireName) {
+            this.wireName = wireName;
+        }
+
+        public String wireName() {
+            return wireName;
+        }
+
+        public static CacheScope fromWireName(String value) {
+            return switch (value) {
+                case "caller" -> CALLER;
+                case "team" -> TEAM;
+                default -> throw new IllegalArgumentException("Unsupported Chat cache scope");
+            };
+        }
+    }
+
     record ChatPolicy(
             long version,
             LlmChatGuardrails.Policy guardrails,
@@ -545,7 +572,8 @@ public interface LlmRegistry {
             LlmSemanticRouting.Settings semanticRouting,
             LlmChatEnsemble.Settings ensemble,
             LlmHeadroom.Policy headroom,
-            CacheBackend cacheBackend) {
+            CacheBackend cacheBackend,
+            CacheScope cacheScope) {
         public static final int MAX_CACHE_TTL_SECONDS = 604_800;
         public static final ChatPolicy DISABLED = new ChatPolicy(0, null, 0);
 
@@ -615,8 +643,34 @@ public interface LlmRegistry {
                     CacheBackend.AUTO);
         }
 
+        public ChatPolicy(
+                long version,
+                LlmChatGuardrails.Policy guardrails,
+                int cacheTtlSeconds,
+                LlmExternalChatInspector.Config externalGuardrails,
+                String inspectorCredential,
+                LlmSemanticChatCache.Settings semanticCache,
+                LlmSemanticRouting.Settings semanticRouting,
+                LlmChatEnsemble.Settings ensemble,
+                LlmHeadroom.Policy headroom,
+                CacheBackend cacheBackend) {
+            this(
+                    version,
+                    guardrails,
+                    cacheTtlSeconds,
+                    externalGuardrails,
+                    inspectorCredential,
+                    semanticCache,
+                    semanticRouting,
+                    ensemble,
+                    headroom,
+                    cacheBackend,
+                    CacheScope.CALLER);
+        }
+
         public ChatPolicy {
             java.util.Objects.requireNonNull(cacheBackend);
+            java.util.Objects.requireNonNull(cacheScope);
             if (version < 0
                     || cacheTtlSeconds < 0
                     || cacheTtlSeconds > MAX_CACHE_TTL_SECONDS

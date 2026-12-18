@@ -171,7 +171,8 @@ public final class LlmSemanticChatCache {
                 chatRoutes,
                 policy.version(),
                 embeddingRoute,
-                eligibleText(body, policy.semanticCache()));
+                eligibleText(body, policy.semanticCache()),
+                policy.cacheScope());
     }
 
     static Query query(
@@ -182,7 +183,13 @@ public final class LlmSemanticChatCache {
             LlmRegistry.Route embeddingRoute,
             boolean includeHistory) {
         return query(
-                body, cacheIdentity, chatRoutes, policyVersion, embeddingRoute, eligibleText(body, includeHistory));
+                body,
+                cacheIdentity,
+                chatRoutes,
+                policyVersion,
+                embeddingRoute,
+                eligibleText(body, includeHistory),
+                LlmRegistry.CacheScope.CALLER);
     }
 
     private static Query query(
@@ -191,7 +198,8 @@ public final class LlmSemanticChatCache {
             List<LlmRegistry.Route> chatRoutes,
             long policyVersion,
             LlmRegistry.Route embeddingRoute,
-            String prompt) {
+            String prompt,
+            LlmRegistry.CacheScope scope) {
         if (embeddingRoute == null
                 || chatRoutes.isEmpty()
                 || embeddingRoute.capability() != LlmRegistry.Capability.EMBEDDINGS
@@ -201,7 +209,7 @@ public final class LlmSemanticChatCache {
         var shape = body.deepCopy();
         // Keep the message roles and boundaries in the namespace while comparing their text semantically.
         for (var message : shape.path("messages")) ((ObjectNode) message).put("content", "");
-        var fingerprint = LlmExactChatCache.key(shape, cacheIdentity, chatRoutes, policyVersion);
+        var fingerprint = LlmExactChatCache.key(shape, cacheIdentity, chatRoutes, policyVersion, false, scope);
         if (fingerprint == null) return null;
         var namespace = new Namespace(
                 fingerprint,

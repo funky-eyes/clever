@@ -238,7 +238,15 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                         "LLM consistent hash inputs and per-target retries",
                         connection -> JdbcSchemaMigrator.ensureColumn(
                                 connection, "clever_llm_model", "routing_options", "TEXT")),
-                new JdbcMigration(48, "LLM conditional caller and model budget tags", LlmJdbcModule::budgetTags));
+                new JdbcMigration(48, "LLM conditional caller and model budget tags", LlmJdbcModule::budgetTags),
+                new JdbcMigration(
+                        49,
+                        "LLM Chat cache reuse scope",
+                        connection -> JdbcSchemaMigrator.ensureColumn(
+                                connection,
+                                "clever_llm_model",
+                                "chat_cache_scope",
+                                "VARCHAR(12) NOT NULL DEFAULT 'caller'")));
     }
 
     private static void budgetTags(Connection c) throws SQLException {

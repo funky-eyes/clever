@@ -97,6 +97,54 @@ class LlmExactChatCacheTest {
     }
 
     @Test
+    void teamScopeSharesOnlyWithinTeamAndStaysDisjointFromCallerScope() {
+        var semantic = new LlmSemanticChatCache.Settings("embed", 0.95);
+        var caller = new LlmRegistry.ChatPolicy(9, null, 60, null, null, semantic);
+        var team = new LlmRegistry.ChatPolicy(
+                9,
+                null,
+                60,
+                null,
+                null,
+                semantic,
+                null,
+                null,
+                null,
+                LlmRegistry.CacheBackend.AUTO,
+                LlmRegistry.CacheScope.TEAM);
+        assertThat(key(REQUEST, "caller-a", caller)).isNotEqualTo(key(REQUEST, "caller-b", caller));
+        assertThat(key(REQUEST, "caller-a", team)).isEqualTo(key(REQUEST, "caller-b", team));
+        assertThat(key(REQUEST, "caller-a", team)).isNotEqualTo(key(REQUEST, "caller-a", caller));
+        assertThat(key(REQUEST, "caller-a", team).digest()).matches("[0-9a-f]{64}");
+        assertThat(key(REQUEST, null, team)).isNull();
+        assertThat(key(REQUEST, "{\"cache_scope\":\"team\"}", team)).isEqualTo(key(REQUEST, "caller-a", team));
+        assertThat(key(REQUEST, "{\"cache_scope\":\"team\"}", team))
+                .isNotEqualTo(key(REQUEST, "{\"cache_scope\":\"team\"}", caller));
+        var otherTeam = route("other-team", "primary", 1, 2, 0, FAILOVER);
+        assertThat(LlmExactChatCache.key(request(REQUEST), "caller-a", List.of(otherTeam), team))
+                .isNotEqualTo(LlmExactChatCache.key(request(REQUEST), "caller-a", List.of(PRIMARY), team));
+        var teamRevision = new LlmRegistry.ChatPolicy(
+                10,
+                null,
+                60,
+                null,
+                null,
+                semantic,
+                null,
+                null,
+                null,
+                LlmRegistry.CacheBackend.AUTO,
+                LlmRegistry.CacheScope.TEAM);
+        assertThat(key(REQUEST, "caller-a", teamRevision)).isNotEqualTo(key(REQUEST, "caller-a", team));
+        assertThatThrownBy(() -> LlmRegistry.CacheScope.fromWireName("tenant"))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private static LlmExactChatCache.Key key(String json, String identity, LlmRegistry.ChatPolicy policy) {
+        return LlmExactChatCache.key(request(json), identity, List.of(PRIMARY, BACKUP), policy);
+    }
+
+    @Test
     void unsupportedRequestShapesBypassCache() {
         assertThat(key(REQUEST.replace("\"max_tokens\":100", "\"stream\":true")))
                 .isNull();

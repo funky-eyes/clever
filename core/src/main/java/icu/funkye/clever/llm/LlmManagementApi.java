@@ -1140,6 +1140,7 @@ public final class LlmManagementApi {
                 "guardrails",
                 "cache_ttl_seconds",
                 "cache_backend",
+                "cache_scope",
                 "external_guardrails",
                 "semantic_cache",
                 "semantic_routing",
@@ -1148,8 +1149,10 @@ public final class LlmManagementApi {
         var guardrails = input.get("guardrails");
         var ttl = input.path("cache_ttl_seconds");
         var backend = input.get("cache_backend");
+        var scope = input.get("cache_scope");
         if (backend != null && !backend.isTextual())
             throw new BadInput("Expected auto, memory or shared for cache_backend");
+        if (scope != null && !scope.isTextual()) throw new BadInput("Expected caller or team for cache_scope");
         if (guardrails == null || !ttl.isIntegralNumber() || !ttl.canConvertToInt())
             throw new BadInput("Expected guardrails and an integer cache TTL");
         String team = model.teamId();
@@ -1179,10 +1182,14 @@ public final class LlmManagementApi {
                     headroomPolicy(input.get("headroom"), current.headroom()),
                     backend == null
                             ? current.cacheBackend()
-                            : LlmRegistry.CacheBackend.fromWireName(backend.textValue()));
+                            : LlmRegistry.CacheBackend.fromWireName(backend.textValue()),
+                    scope == null ? current.cacheScope() : LlmRegistry.CacheScope.fromWireName(scope.textValue()));
         } catch (IllegalArgumentException invalid) {
             throw new BadInput("Invalid Chat policy");
         }
+        if (policy.cacheScope() == LlmRegistry.CacheScope.TEAM
+                && (model.capability() == LlmRegistry.Capability.RERANK || responsesPolicy(model.capability())))
+            throw new BadInput("Only caller cache scope is supported for this model alias");
         if (responsesPolicy(model.capability())
                 && (policy.guardrails() != null
                         || policy.externalGuardrails() != null
@@ -1355,7 +1362,8 @@ public final class LlmManagementApi {
         var value = JSON.createObjectNode()
                 .put("version", policy.version())
                 .put("cache_ttl_seconds", policy.cacheTtlSeconds())
-                .put("cache_backend", policy.cacheBackend().wireName());
+                .put("cache_backend", policy.cacheBackend().wireName())
+                .put("cache_scope", policy.cacheScope().wireName());
         if (policy.headroom() != null)
             value.set(
                     "headroom",
