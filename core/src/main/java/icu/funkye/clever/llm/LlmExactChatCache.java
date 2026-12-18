@@ -24,6 +24,7 @@ import static icu.funkye.clever.llm.OpenAiChatJson.whole;
 /** Reuse of complete, normalized text completions. Authorization and inspection belong to the caller. */
 final class LlmExactChatCache {
     static final int MAX_TTL_SECONDS = LlmRegistry.ChatPolicy.MAX_CACHE_TTL_SECONDS;
+    static final String TEXT_BLOCKS_SETTING = "CLEVER_LLM_CACHE_EXACT_TEXT_BLOCKS";
     private static final int MAX_ENTRIES = 512;
     private static final int MAX_BYTES = 16 * 1024 * 1024;
     private static final int MAX_ENTRY_BYTES = 256 * 1024;
@@ -94,11 +95,28 @@ final class LlmExactChatCache {
 
     static Key key(
             ObjectNode request, String credentialId, List<LlmRegistry.Route> routes, LlmRegistry.ChatPolicy policy) {
+        return key(request, credentialId, routes, policy, false);
+    }
+
+    static Key key(
+            ObjectNode request,
+            String credentialId,
+            List<LlmRegistry.Route> routes,
+            LlmRegistry.ChatPolicy policy,
+            boolean exactTextBlocks) {
         var semantic = policy.semanticCache();
-        boolean textBlocks = semantic != null
-                && semantic.includeHistory()
+        boolean textBlocks = (exactTextBlocks || semantic != null && semantic.includeHistory())
                 && LlmSemanticChatCache.eligibleText(request, true) != null;
         return key(request, credentialId, routes, policy.version(), textBlocks, policy.cacheScope());
+    }
+
+    static boolean exactTextBlocks(String raw) {
+        if (raw == null) return false;
+        String value = raw.strip();
+        if (value.isEmpty()) return false;
+        if (value.equalsIgnoreCase("true")) return true;
+        if (value.equalsIgnoreCase("false")) return false;
+        throw new IllegalArgumentException(TEXT_BLOCKS_SETTING + " must be true or false");
     }
 
     static Key key(

@@ -547,6 +547,206 @@ class VertexLlmTest {
         }
     }
 
+    @Test
+    void servesLegacyFunctionCallsThroughRealChatCompletions() throws Exception {
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        try (var fixture = new Fixture();
+                var db = new HikariDataSource(config);
+                var http = new ApacheLlmTransport(2, BUDGET)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var identities = new JdbcIdentityStore(db);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("vertex-tools-owner", null, null, "hash", false, List.of());
+            var team = identities
+                    .createTeam("vertex-tools", "", owner.id(), List.of())
+                    .id();
+            var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+            var registry = new JdbcLlmRegistry(db, cipher);
+            var provider = new LlmRegistry.Provider(
+                    UUID.randomUUID().toString(), team, "vertex", fixture.base().toString(), "vertex", true, true, 0);
+            registry.createProvider(provider, fixture.secret("native-tools-key"));
+            var model = new LlmRegistry.Model(
+                    UUID.randomUUID().toString(), team, "tools", provider.id(), TOOL_MODEL, true, 0, CHAT);
+            registry.createModel(model);
+            var jwt = new LocalJwtService(Optional.of("vertex-tools-test-signing-key-32"));
+            var auth = new AuthService(
+                    CleverConfig.fromSystem(),
+                    jwt,
+                    new JdbcApiTokenStore(db),
+                    identities,
+                    new SessionTokenService(new JdbcSessionTokenStore(db)));
+            long now = Instant.now().getEpochSecond();
+            var token = new ApiTokenRecord(
+                    UUID.randomUUID().toString(),
+                    owner.id(),
+                    "vertex-tools-caller",
+                    Set.of("llm.invoke"),
+                    Set.of(team),
+                    false,
+                    now,
+                    now + 3600,
+                    null);
+            registry.issue(token, Set.of(model.id()));
+            var usage = new JdbcLlmUsageStore(db);
+            var targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            var router = new Router();
+            try (var adapter = new OpenAiChatAdapter(
+                            http, BUDGET, 65536, 65536, PlatformRuntimeMetrics.disabled(), usage);
+                    var gateway = new NettyHttp1TestServer(router)) {
+                new OpenAiApi(new LlmCallerAccess(auth, registry, targets), adapter, 65536).register(router);
+                String bearer = jwt.issueApiToken(token);
+                String completions = "/v1/chat/completions";
+                String declaration =
+                        """
+                        {"name":"lookup","description":"Find a record",
+                         "parameters":{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"]}}
+                        """;
+                String history =
+                        """
+                        {"role":"assistant","content":null,"function_call":{"name":"lookup","arguments":"{\\"id\\":1}"}},
+                         {"role":"function","name":"lookup","content":"record 1"}
+                        """;
+                String valid =
+                        """
+                        {"model":"tools","stream":%b,"messages":[
+                          {"role":"user","content":"look up record 3"},%s],
+                         "functions":[%s],"function_call":"auto"}
+                        """
+                                .formatted(false, history, declaration);
+                String mismatch =
+                        """
+                        {"model":"tools","stream":false,"messages":[
+                          {"role":"user","content":"look up record 3"},
+                          {"role":"assistant","content":null,"function_call":{"name":"lookup","arguments":"{\\"id\\":1}"}},
+                          {"role":"function","name":"other","content":"record 1"}],
+                         "functions":[%s],"function_call":"auto"}
+                        """
+                                .formatted(declaration);
+
+                var invalid = gateway.post(completions, bearer, mismatch);
+                assertThat(invalid.statusCode()).as(invalid.body()).isEqualTo(400);
+                assertThat(fixture.calls).isEmpty();
+                assertThat(json(invalid.body()).path("error").has("message")).isTrue();
+
+                String strictLegacy = valid.replace(
+                        "\"description\":\"Find a record\"", "\"description\":\"Find a record\",\"strict\":true");
+                var strictRejected = gateway.post(completions, bearer, strictLegacy);
+                assertThat(strictRejected.statusCode())
+                        .as(strictRejected.body())
+                        .isEqualTo(400);
+                assertThat(fixture.calls).isEmpty();
+
+                var buffered = gateway.post(completions, bearer, valid);
+                assertThat(buffered.statusCode()).as(buffered.body()).isEqualTo(200);
+                var reply = json(buffered.body());
+                assertThat(reply.path("model").textValue()).isEqualTo("tools");
+                assertThat(reply.at("/choices/0/finish_reason").textValue()).isEqualTo("function_call");
+                var call = reply.at("/choices/0/message/function_call");
+                assertThat(call.path("name").textValue()).isEqualTo("lookup");
+                assertThat(json(call.path("arguments").textValue()).path("id").intValue())
+                        .isEqualTo(3);
+                assertThat(reply.at("/choices/0/message").has("tool_calls")).isFalse();
+                assertThat(reply.at("/choices/0/message/content").isNull()).isTrue();
+                assertToolRequest(fixture.lastCall(), false);
+                var requestId =
+                        buffered.headers().firstValue("x-clever-request-id").orElseThrow();
+                assertThat(usage.diagnostics(team, requestId)).hasSize(1);
+                assertThat(usage.diagnostics(team, requestId).getFirst().totalTokens())
+                        .isEqualTo(5L);
+
+                String streaming =
+                        """
+                        {"model":"tools","stream":true,"stream_options":{"include_usage":true},"messages":[
+                          {"role":"user","content":"look up record 3"},%s],
+                         "functions":[%s],"function_call":"auto"}
+                        """
+                                .formatted(history, declaration);
+                var streamed = gateway.post(completions, bearer, streaming);
+                assertThat(streamed.statusCode()).as(streamed.body()).isEqualTo(200);
+                var events = new java.util.ArrayList<ObjectNode>();
+                for (String line : streamed.body().split("\\R")) {
+                    if (line.startsWith("data:") && !line.contains("[DONE]")) {
+                        events.add(json(line.substring("data:".length()).trim()));
+                    }
+                }
+                assertThat(events).isNotEmpty();
+                assertThat(events.stream()
+                                .flatMap(event -> java.util.stream.StreamSupport.stream(
+                                        event.path("choices").spliterator(), false)))
+                        .anySatisfy(choice -> {
+                            assertThat(choice.path("finish_reason").textValue()).isEqualTo("function_call");
+                            assertThat(choice.at("/delta/function_call/name").textValue())
+                                    .isEqualTo("lookup");
+                            assertThat(json(choice.at("/delta/function_call/arguments")
+                                                    .textValue())
+                                            .path("id")
+                                            .intValue())
+                                    .isEqualTo(3);
+                            assertThat(choice.path("delta").has("tool_calls")).isFalse();
+                        });
+                assertThat(streamed.body()).contains("data: [DONE]").doesNotContain("\"content\":\"你好\"");
+                assertThat(events.stream()
+                                .filter(event -> event.path("usage").isObject())
+                                .map(event ->
+                                        event.path("usage").path("total_tokens").intValue()))
+                        .containsExactly(5);
+                var streamedRequestId =
+                        streamed.headers().firstValue("x-clever-request-id").orElseThrow();
+                assertThat(usage.diagnostics(team, streamedRequestId)).hasSize(1);
+                assertThat(usage.diagnostics(team, streamedRequestId).getFirst().totalTokens())
+                        .isEqualTo(5L);
+                assertToolRequest(fixture.lastCall(), true);
+                assertThat(fixture.calls.stream()
+                                .filter(sent -> !"/token".equals(sent.path()))
+                                .map(Call::path))
+                        .containsExactly(
+                                MODEL_PATH + TOOL_MODEL + ":generateContent",
+                                MODEL_PATH + TOOL_MODEL + ":streamGenerateContent?alt=sse");
+
+                String undeclared = valid.replace("lookup", "notDeclaredByModel");
+                var undeclaredReply = gateway.post(completions, bearer, undeclared);
+                assertThat(undeclaredReply.statusCode())
+                        .as(undeclaredReply.body())
+                        .isEqualTo(502);
+                assertThat(undeclaredReply.body()).doesNotContain("lookup").doesNotContain("{\"id\":3}");
+            }
+        }
+    }
+
+    private static void assertToolRequest(Call call, boolean stream) {
+        assertThat(call.path())
+                .contains(TOOL_MODEL)
+                .endsWith(stream ? ":streamGenerateContent?alt=sse" : ":generateContent");
+        assertThat(call.authorization()).startsWith("Bearer fixture-token-");
+        assertThat(call.beta()).isNull();
+        var wire = json(call.body());
+        assertThat(wire.has("anthropic_version")).isFalse();
+        var declarations = wire.at("/tools/0/functionDeclarations");
+        assertThat(declarations.isArray()).isTrue();
+        assertThat(declarations.size()).isEqualTo(1);
+        assertThat(declarations.at("/0/name").textValue()).isEqualTo("lookup");
+        assertThat(declarations.at("/0/parametersJsonSchema/properties/id/type").textValue())
+                .isEqualTo("integer");
+        var contents = wire.path("contents");
+        assertThat(contents.isArray()).isTrue();
+        assertThat(contents.size()).isEqualTo(3);
+        assertThat(contents.at("/0/role").textValue()).isEqualTo("user");
+        assertThat(contents.at("/0/parts/0/text").textValue()).isEqualTo("look up record 3");
+        assertThat(contents.at("/1/role").textValue()).isEqualTo("model");
+        assertThat(contents.at("/1/parts/0/functionCall/name").textValue()).isEqualTo("lookup");
+        assertThat(contents.at("/1/parts/0/functionCall/args/id").intValue()).isEqualTo(1);
+        assertThat(contents.at("/2/role").textValue()).isEqualTo("user");
+        var response = contents.at("/2/parts/0/functionResponse");
+        assertThat(response.path("name").textValue()).isEqualTo("lookup");
+        assertThat(contents.at("/2/parts/0/functionResponse/response/output").textValue())
+                .isEqualTo("record 1");
+        assertThat(wire.has("stream")).isFalse();
+        assertThat(wire.has("stream_options")).isFalse();
+        assertThat(wire.path("generationConfig").has("streamOptions")).isFalse();
+    }
+
     private static void assertClaudeRequest(Call call, boolean stream) {
         assertThat(call.path())
                 .endsWith(ANTHROPIC_PATH + CLAUDE_MODEL + (stream ? ":streamRawPredict" : ":rawPredict"));
@@ -724,6 +924,16 @@ class VertexLlmTest {
                             """
                             {"predictions":[{"embeddings":{"statistics":{"truncated":false,"token_count":2},"values":[1,2]}}]}
                             """);
+                } else if (target.contains(TOOL_MODEL) && target.endsWith(":streamGenerateContent?alt=sse")) {
+                    reply(
+                            exchange,
+                            "text/event-stream",
+                            """
+                            data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"lookup","args":{"id":3}}}]}}]}
+
+                            data: {"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}
+
+                            """);
                 } else if (target.endsWith(":streamGenerateContent?alt=sse")) {
                     reply(
                             exchange,
@@ -739,7 +949,7 @@ class VertexLlmTest {
                             exchange,
                             "application/json",
                             """
-                            {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"lookup","args":{"id":3}}}]},"finishReason":"STOP"}]}
+                            {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"lookup","args":{"id":3}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}
                             """);
                 } else {
                     reply(

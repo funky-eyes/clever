@@ -41,6 +41,7 @@ public final class OpenAiApi {
     private final LlmHeadroom headroom;
     private final LlmExactChatCache chatCache;
     private final LlmCacheHeaders cacheHeaders;
+    private final boolean exactTextBlocks;
     private final LlmSemanticChatCache semanticCache = new LlmSemanticChatCache();
     private final LlmJdbcChatCache sharedCache;
     private final LlmSemanticProbe semanticProbe;
@@ -165,7 +166,8 @@ public final class OpenAiApi {
                 sharedCache,
                 remoteMedia,
                 securityAudit,
-                LlmCacheHeaders.configured(RuntimeSettings.getenv(LlmCacheHeaders.SETTING)));
+                LlmCacheHeaders.configured(RuntimeSettings.getenv(LlmCacheHeaders.SETTING)),
+                LlmExactChatCache.exactTextBlocks(RuntimeSettings.getenv(LlmExactChatCache.TEXT_BLOCKS_SETTING)));
     }
 
     OpenAiApi(
@@ -179,8 +181,10 @@ public final class OpenAiApi {
             LlmJdbcChatCache sharedCache,
             ApacheRemoteMediaClient remoteMedia,
             SecurityAuditService securityAudit,
-            LlmCacheHeaders cacheHeaders) {
+            LlmCacheHeaders cacheHeaders,
+            boolean exactTextBlocks) {
         this.cacheHeaders = cacheHeaders;
+        this.exactTextBlocks = exactTextBlocks;
         this.securityAudit = java.util.Objects.requireNonNull(securityAudit);
         this.chatCache = new LlmExactChatCache(sharedCache);
         this.remoteMedia = remoteMedia;
@@ -618,19 +622,23 @@ public final class OpenAiApi {
                 throw Failure.invalid("n", "No OpenAI-compatible Chat target supports multiple choices.");
             }
         }
-        // Legacy functions/function_call are honored only by an OpenAI-wire upstream or the Anthropic adapter, which
-        // translates them into native tools; any other translated provider would silently drop them, so fail closed
-        // before dispatch rather than forward a request that cannot be honored.
+        // Legacy functions/function_call are honored only by an OpenAI-wire upstream, the Anthropic adapter or the
+        // Vertex Gemini 2.x adapter, which translate them into native tools; any other translated provider would
+        // silently drop them, so fail closed before dispatch rather than forward a request that cannot be honored.
         boolean legacyChat = plainChat && (body.has("functions") || body.has("function_call"));
         if (legacyChat) {
             routes = trace.filter(
                     routes,
-                    route -> LlmRegistry.openAiChatWire(route.adapter()) || "anthropic".equals(route.adapter()),
+                    route -> LlmRegistry.openAiChatWire(route.adapter())
+                            || "anthropic".equals(route.adapter())
+                            || ("vertex".equals(route.adapter())
+                                    && VertexLlm.supportsLegacyFunctions(route.providerModel())),
                     "protocol_incompatible");
             if (routes.isEmpty()) {
                 caller.current();
                 throw Failure.invalid(
-                        "functions", "Legacy function calling requires an OpenAI or Anthropic Chat target.");
+                        "functions",
+                        "Legacy function calling requires an OpenAI, Anthropic or Gemini 2.x Vertex Chat target.");
             }
         }
         boolean audioInput = plainChat && OpenAiChatContent.hasAudio(body.path("messages"));
@@ -755,7 +763,7 @@ public final class OpenAiApi {
                         && (protocolGuard == null || !protocolGuard.active())
                         && request.headerValues(LlmTargetSelection.SESSION_HEADER)
                                 .isEmpty()
-                ? LlmExactChatCache.key(body, caller.cacheIdentity(), routes, chatPolicy)
+                ? LlmExactChatCache.key(body, caller.cacheIdentity(), routes, chatPolicy, exactTextBlocks)
                 : null;
         var cacheRoutes = routes;
         routes = trace.filter(
@@ -2059,7 +2067,7 @@ public final class OpenAiApi {
         var eligible = current.stream()
                 .filter(current.getFirst().routingTags().selection(requestedTags))
                 .toList();
-        var currentKey = LlmExactChatCache.key(body, caller.cacheIdentity(), eligible, policy);
+        var currentKey = LlmExactChatCache.key(body, caller.cacheIdentity(), eligible, policy, exactTextBlocks);
         if (!requestKey.equals(currentKey)) throw new LlmCallerAccess.Denied();
         requireCurrentChatPolicy(caller, route, policy);
         if (abort.isAborted()) throw new IOException("Request aborted");

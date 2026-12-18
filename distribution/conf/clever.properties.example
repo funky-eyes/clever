@@ -493,6 +493,8 @@ clever.snapshot.outage.max.age.ms=3600000
 # === LLM source address and response cache ===
 # Expose Chat cache misses, hit layers and semantic similarity to callers. Default false. Environment: CLEVER_LLM_CACHE_DEBUG_HEADERS.
 # clever.llm.cache.debug.headers=
+# Opt in to bounded text-only block arrays for exact Chat caching with a positive TTL. Default false. Environment: CLEVER_LLM_CACHE_EXACT_TEXT_BLOCKS.
+# clever.llm.cache.exact.text.blocks=
 # Explicitly trusted LLM proxy addresses and CIDRs, comma separated. Unset by default. Environment: CLEVER_LLM_TRUSTED_PROXY_CIDRS.
 # clever.llm.trusted.proxy.cidrs=
 # Walk trusted X-Forwarded-For hops recursively. Default false selects the rightmost forwarded address. Environment: CLEVER_LLM_FORWARDED_FOR_RECURSIVE.

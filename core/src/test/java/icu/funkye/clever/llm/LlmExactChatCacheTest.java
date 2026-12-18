@@ -140,8 +140,111 @@ class LlmExactChatCacheTest {
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
+    @Test
+    void textBlockPartitioningProducesDistinctCacheKeys() {
+        var policy = new LlmRegistry.ChatPolicy(1, null, 60);
+        String original = blocks("A", "B");
+        String reversed = blocks("B", "A");
+        String singleBlock = blocks("AB");
+        String stringContent =
+                "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"user\",\"content\":\"AB\"}],\"max_tokens\":100}";
+
+        var originalKey = exactKey(original, "caller-a", policy);
+        assertThat(originalKey).isNotNull();
+        assertThat(originalKey.digest()).matches("[0-9a-f]{64}");
+
+        var reversedKey = exactKey(reversed, "caller-a", policy);
+        var singleBlockKey = exactKey(singleBlock, "caller-a", policy);
+        var stringContentKey = exactKey(stringContent, "caller-a", policy);
+        var otherCallerKey = exactKey(original, "caller-b", policy);
+        assertThat(reversedKey).isNotNull();
+        assertThat(singleBlockKey).isNotNull();
+        assertThat(stringContentKey).isNotNull();
+        assertThat(otherCallerKey).isNotNull();
+        assertThat(reversedKey.digest()).isNotEqualTo(originalKey.digest());
+        assertThat(singleBlockKey.digest()).isNotEqualTo(originalKey.digest());
+        assertThat(stringContentKey.digest()).isNotEqualTo(originalKey.digest());
+        assertThat(otherCallerKey.digest()).isNotEqualTo(originalKey.digest());
+    }
+
     private static LlmExactChatCache.Key key(String json, String identity, LlmRegistry.ChatPolicy policy) {
         return LlmExactChatCache.key(request(json), identity, List.of(PRIMARY, BACKUP), policy);
+    }
+
+    private static LlmExactChatCache.Key exactKey(String json, String identity, LlmRegistry.ChatPolicy policy) {
+        return LlmExactChatCache.key(request(json), identity, List.of(PRIMARY, BACKUP), policy, true);
+    }
+
+    private static String blocks(String... texts) {
+        var parts = new StringBuilder();
+        for (String text : texts) {
+            if (!parts.isEmpty()) parts.append(',');
+            parts.append("{\"type\":\"text\",\"text\":\"").append(text).append("\"}");
+        }
+        return "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"user\",\"content\":[" + parts
+                + "]}],\"max_tokens\":100}";
+    }
+
+    @Test
+    void textBlocksBypassExactCacheByDefault() {
+        var policy = new LlmRegistry.ChatPolicy(1, null, 60);
+        assertThat(key(blocks("A", "B"), "caller-a", policy)).isNull();
+        assertThat(key(blocks("B", "A"), "caller-a", policy)).isNull();
+        assertThat(key(blocks("AB"), "caller-a", policy)).isNull();
+    }
+
+    @Test
+    void whitespaceInsideATextBlockMattersWhenTheOptionIsOn() {
+        var policy = new LlmRegistry.ChatPolicy(1, null, 60);
+        var plain = exactKey(blocks("hello world"), "caller-a", policy);
+        var spaced = exactKey(blocks("hello  world"), "caller-a", policy);
+        var padded = exactKey(blocks(" hello world "), "caller-a", policy);
+        assertThat(plain).isNotNull();
+        assertThat(spaced).isNotNull();
+        assertThat(padded).isNotNull();
+        assertThat(spaced.digest()).isNotEqualTo(plain.digest());
+        assertThat(padded.digest()).isNotEqualTo(plain.digest());
+        assertThat(padded.digest()).isNotEqualTo(spaced.digest());
+    }
+
+    @Test
+    void blankTextBlocksAndMediaAreNotCachedWhenTheOptionIsOn() {
+        var policy = new LlmRegistry.ChatPolicy(1, null, 60);
+        assertThat(exactKey(blocks(""), "caller-a", policy)).isNull();
+        assertThat(exactKey(blocks("   "), "caller-a", policy)).isNull();
+        // The joined text is what must be nonblank, so an empty block beside text is still eligible.
+        var withEmptyBlock = exactKey(blocks("A", ""), "caller-a", policy);
+        assertThat(withEmptyBlock).isNotNull();
+        assertThat(withEmptyBlock.digest())
+                .isNotEqualTo(exactKey(blocks("A"), "caller-a", policy).digest());
+        assertThat(exactKey(blocks("a".repeat(1024)), "caller-a", policy)).isNotNull();
+        assertThat(exactKey(blocks("a".repeat(1025)), "caller-a", policy)).isNull();
+        String media = "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"user\",\"content\":["
+                + "{\"type\":\"text\",\"text\":\"A\"},"
+                + "{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://example.invalid/a.png\"}}]}],"
+                + "\"max_tokens\":100}";
+        assertThat(exactKey(media, "caller-a", policy)).isNull();
+        assertThat(key(media, "caller-a", policy)).isNull();
+    }
+
+    @Test
+    void exactTextBlocksSettingIsOffByDefaultAndAcceptsOnlyTrueOrFalse() {
+        assertThat(LlmExactChatCache.exactTextBlocks(null)).isFalse();
+        assertThat(LlmExactChatCache.exactTextBlocks("")).isFalse();
+        assertThat(LlmExactChatCache.exactTextBlocks("   ")).isFalse();
+        assertThat(LlmExactChatCache.exactTextBlocks("true")).isTrue();
+        assertThat(LlmExactChatCache.exactTextBlocks("TRUE")).isTrue();
+        assertThat(LlmExactChatCache.exactTextBlocks("True")).isTrue();
+        assertThat(LlmExactChatCache.exactTextBlocks(" true ")).isTrue();
+        assertThat(LlmExactChatCache.exactTextBlocks("false")).isFalse();
+        assertThat(LlmExactChatCache.exactTextBlocks("FALSE")).isFalse();
+        assertThat(LlmExactChatCache.exactTextBlocks("  false  ")).isFalse();
+        for (String invalid : new String[] {"yes", "1", "on", "true false", "maybe"}) {
+            assertThatThrownBy(() -> LlmExactChatCache.exactTextBlocks(invalid))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("CLEVER_LLM_CACHE_EXACT_TEXT_BLOCKS must be true or false")
+                    .hasMessageNotContaining(invalid);
+        }
     }
 
     @Test

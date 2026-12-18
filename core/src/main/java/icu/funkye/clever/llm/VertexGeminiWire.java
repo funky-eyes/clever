@@ -38,6 +38,9 @@ final class VertexGeminiWire {
 
     static ObjectNode request(ObjectNode input, boolean functions, boolean structuredToolResults) {
         if (input == null) throw Failure.invalid("messages", "Expected a Vertex Chat request.");
+        // Translate deprecated functions/function_call on a copy before any modern validation, so the caller's body
+        // and the OpenAI fallback are never mutated and legacy history flows through the same tool projection.
+        if (input.hasNonNull("functions")) input = OpenAiTools.legacyRequest(input.deepCopy(), false);
         for (var field : Set.of("audio", "reasoning_effort", "response_format")) {
             if (input.has(field)) throw Failure.invalid(field, "Unsupported Vertex Chat option.");
         }
@@ -252,7 +255,12 @@ final class VertexGeminiWire {
     }
 
     static ObjectNode response(byte[] body) {
-        var root = read(body);
+        return response(body, false);
+    }
+
+    static ObjectNode response(byte[] body, boolean legacy) {
+        // Legacy callers keep fractional argument precision by parsing with the request reader.
+        var root = read(body, legacy);
         var candidate = candidate(root);
         var parts = new Parts();
         String finish;
@@ -263,6 +271,12 @@ final class VertexGeminiWire {
             parts.read(candidate);
             finish = finish(candidate.path("finishReason"), !parts.calls.isEmpty());
             if (finish == null) throw Failure.provider();
+        }
+        // Legacy output has a single call per turn, emitted only as message.function_call with finish_reason
+        // function_call. Validate the single-call contract and rewrite the finish before building the result.
+        if (legacy && !parts.calls.isEmpty()) {
+            if (parts.calls.size() != 1 || !"tool_calls".equals(finish)) throw Failure.provider();
+            finish = "function_call";
         }
         String model = root.path("modelVersion").asText("");
         // The gateway replaces this marker with the authenticated alias.
@@ -279,14 +293,17 @@ final class VertexGeminiWire {
         } else {
             message.put("content", parts.text.toString());
         }
-        if (!"content_filter".equals(finish) && !parts.calls.isEmpty()) message.set("tool_calls", parts.calls);
+        if (!"content_filter".equals(finish) && !parts.calls.isEmpty()) {
+            if (legacy) message.set("function_call", parts.calls.get(0).path("function"));
+            else message.set("tool_calls", parts.calls);
+        }
         var usage = usage(root);
         if (usage != null) result.set("usage", usage);
         return result;
     }
 
-    private static ObjectNode read(byte[] data) {
-        var root = OpenAiChatJson.object(data);
+    private static ObjectNode read(byte[] data, boolean legacy) {
+        var root = legacy ? OpenAiChatJson.requestObject(data) : OpenAiChatJson.object(data);
         if (root == null || root.has("error")) throw Failure.provider();
         return root;
     }
@@ -416,14 +433,21 @@ final class VertexGeminiWire {
         private final String id = completionId();
         private final long created = Instant.now().getEpochSecond();
         private final String model;
+        private final boolean legacy;
         private int calls;
         private boolean visible;
         private String terminal;
         private ObjectNode counts;
+        private JsonNode pending;
 
         Events(String model, int frameLimit) {
+            this(model, frameLimit, false);
+        }
+
+        Events(String model, int frameLimit, boolean legacy) {
             this.decoder = new OpenAiSseDecoder(frameLimit);
             this.model = model;
+            this.legacy = legacy;
         }
 
         @Override
@@ -433,13 +457,13 @@ final class VertexGeminiWire {
 
         @Override
         public void accept(byte[] event, Consumer<ObjectNode> emit) {
-            var root = read(event);
+            var root = read(event, legacy);
             var usage = usage(root);
             if (usage != null) counts = usage;
             var candidate = candidate(root);
             if (candidate == null) {
                 if (promptBlocked(root)) {
-                    if (terminal != null || visible) throw Failure.provider();
+                    if (terminal != null || visible || pending != null) throw Failure.provider();
                     terminal = "content_filter";
                 } else if (!root.has("usageMetadata")) {
                     throw Failure.provider();
@@ -449,13 +473,19 @@ final class VertexGeminiWire {
             if (terminal != null) throw Failure.provider();
             var parts = new Parts();
             parts.read(candidate);
-            terminal = finish(candidate.path("finishReason"), calls > 0 || !parts.calls.isEmpty());
+            // Legacy output stores the one complete native call, emitted only on the terminal frame.
+            if (legacy && !parts.calls.isEmpty()) {
+                if (parts.calls.size() != 1 || pending != null) throw Failure.provider();
+                pending = parts.calls.get(0).path("function");
+            }
+            terminal = finish(candidate.path("finishReason"), calls > 0 || pending != null || !parts.calls.isEmpty());
+            if (pending != null && terminal != null && !"tool_calls".equals(terminal)) throw Failure.provider();
             if ("content_filter".equals(terminal)) return;
-            if (!parts.text.isEmpty() || !parts.calls.isEmpty()) {
+            if (!parts.text.isEmpty() || !legacy && !parts.calls.isEmpty()) {
                 var delta = JSON.createObjectNode();
                 if (!visible) delta.put("role", "assistant");
                 if (!parts.text.isEmpty()) delta.put("content", parts.text.toString());
-                if (!parts.calls.isEmpty()) {
+                if (!legacy && !parts.calls.isEmpty()) {
                     if (parts.calls.size() > MAX_FUNCTIONS - calls) throw Failure.provider();
                     for (var call : parts.calls) ((ObjectNode) call).put("index", calls++);
                     delta.set("tool_calls", parts.calls);
@@ -470,7 +500,13 @@ final class VertexGeminiWire {
             if (decoder.hasIncompleteEvent() || terminal == null) throw Failure.provider();
             var delta = JSON.createObjectNode();
             if (!visible) delta.put("role", "assistant");
-            emit.accept(choice(delta, terminal));
+            String reason = terminal;
+            if (pending != null) {
+                // The withheld call is emitted only as one validated object on the terminal frame.
+                delta.set("function_call", pending);
+                reason = "function_call";
+            }
+            emit.accept(choice(delta, reason));
             if (counts != null) {
                 var result = envelope(id, created, model, "chat.completion.chunk");
                 result.putArray("choices");

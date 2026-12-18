@@ -1035,6 +1035,70 @@ class LlmChatExtensionsHttpTest {
                     }
                 }
             }
+            registry.replaceChatPolicy(
+                    team,
+                    chat.id(),
+                    new LlmRegistry.ChatPolicy(
+                            registry.chatPolicy(team, chat.id()).version(), null, 60));
+            for (var cache : new LlmJdbcChatCache[] {null, secondCache}) {
+                var freshToken = token(registry, owner.id(), team, Set.of(chat.id()));
+                try (var exactGateway = withCache(access, adapter, cache, LlmCacheHeaders.configured("true"), true)) {
+                    var requestString = "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\","
+                            + "\"content\":[{\"type\":\"text\",\"text\":\"first\"},"
+                            + "{\"type\":\"text\",\"text\":\"second\"}]}]}";
+                    int chatCallsBefore = provider.chatCalls.get();
+                    int embeddingCallsBefore = provider.embeddingCalls.get();
+
+                    var miss = exactGateway.post(CHAT, freshToken, requestString);
+                    assertThat(miss.statusCode()).isEqualTo(200);
+                    assertThat(miss.headers().allValues("x-clever-cache")).containsExactly("miss");
+                    var hit = exactGateway.post(CHAT, freshToken, requestString);
+                    assertThat(hit.statusCode()).isEqualTo(200);
+                    assertThat(hit.headers().allValues("x-clever-cache")).containsExactly("hit");
+                    assertThat(answer(hit)).isEqualTo(answer(miss));
+                    assertThat(provider.chatCalls.get() - chatCallsBefore).isEqualTo(1);
+                    assertThat(provider.embeddingCalls.get() - embeddingCallsBefore)
+                            .isZero();
+
+                    var reversedRequest = "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\","
+                            + "\"content\":[{\"type\":\"text\",\"text\":\"second\"},"
+                            + "{\"type\":\"text\",\"text\":\"first\"}]}]}";
+                    int chatCallsAfterHit = provider.chatCalls.get();
+                    var reversedMiss = exactGateway.post(CHAT, freshToken, reversedRequest);
+                    assertThat(reversedMiss.statusCode()).isEqualTo(200);
+                    assertThat(reversedMiss.headers().allValues("x-clever-cache"))
+                            .containsExactly("miss");
+                    assertThat(provider.chatCalls.get() - chatCallsAfterHit).isEqualTo(1);
+
+                    int chatCallsAfterReversed = provider.chatCalls.get();
+                    var literalMiss = exactGateway.post(CHAT, freshToken, prompt("firstsecond"));
+                    assertThat(literalMiss.statusCode()).isEqualTo(200);
+                    assertThat(literalMiss.headers().allValues("x-clever-cache"))
+                            .containsExactly("miss");
+                    assertThat(provider.chatCalls.get() - chatCallsAfterReversed)
+                            .isEqualTo(1);
+                }
+            }
+            for (var cache : new LlmJdbcChatCache[] {null, secondCache}) {
+                var controlToken = token(registry, owner.id(), team, Set.of(chat.id()));
+                try (var control = withCache(access, adapter, cache, LlmCacheHeaders.configured("true"))) {
+                    var requestString = "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\","
+                            + "\"content\":[{\"type\":\"text\",\"text\":\"first\"},"
+                            + "{\"type\":\"text\",\"text\":\"second\"}]}]}";
+                    int chatCallsBefore = provider.chatCalls.get();
+                    int embeddingCallsBefore = provider.embeddingCalls.get();
+
+                    var first = control.post(CHAT, controlToken, requestString);
+                    assertThat(first.statusCode()).isEqualTo(200);
+                    assertThat(first.headers().allValues("x-clever-cache")).isEmpty();
+                    var second = control.post(CHAT, controlToken, requestString);
+                    assertThat(second.statusCode()).isEqualTo(200);
+                    assertThat(second.headers().allValues("x-clever-cache")).isEmpty();
+                    assertThat(provider.chatCalls.get() - chatCallsBefore).isEqualTo(2);
+                    assertThat(provider.embeddingCalls.get() - embeddingCallsBefore)
+                            .isZero();
+                }
+            }
         }
     }
 
@@ -1224,11 +1288,21 @@ class LlmChatExtensionsHttpTest {
 
     private static NettyHttp1TestServer withCache(
             LlmCallerAccess access, OpenAiChatAdapter adapter, LlmJdbcChatCache cache) throws Exception {
-        return withCache(access, adapter, cache, LlmCacheHeaders.configured(null));
+        return withCache(access, adapter, cache, LlmCacheHeaders.configured(null), false);
     }
 
     private static NettyHttp1TestServer withCache(
             LlmCallerAccess access, OpenAiChatAdapter adapter, LlmJdbcChatCache cache, LlmCacheHeaders headers)
+            throws Exception {
+        return withCache(access, adapter, cache, headers, false);
+    }
+
+    private static NettyHttp1TestServer withCache(
+            LlmCallerAccess access,
+            OpenAiChatAdapter adapter,
+            LlmJdbcChatCache cache,
+            LlmCacheHeaders headers,
+            boolean exactTextBlocks)
             throws Exception {
         var router = new Router();
         new OpenAiApi(
@@ -1242,7 +1316,8 @@ class LlmChatExtensionsHttpTest {
                         cache,
                         null,
                         SecurityAuditService.disabled(),
-                        headers)
+                        headers,
+                        exactTextBlocks)
                 .register(router);
         return new NettyHttp1TestServer(router);
     }
