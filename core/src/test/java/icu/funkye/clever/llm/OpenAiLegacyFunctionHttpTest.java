@@ -23,6 +23,7 @@ import icu.funkye.clever.server.NettyHttp1TestServer;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.net.InetSocketAddress;
@@ -50,7 +51,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * ({@code functions} / {@code function_call}). Exercises request forwarding, buffered and
  * streamed replies, independent interleaved choices, retry settlement, guardrail coverage of
  * JSON-escaped keywords hidden in legacy function arguments (input history and generated output),
- * unsupported translated providers and truncated streams without replay.
+ * translated provider streams and truncated streams without replay.
  */
 class OpenAiLegacyFunctionHttpTest {
     private static final String PATH = "/v1/chat/completions";
@@ -232,7 +233,7 @@ class OpenAiLegacyFunctionHttpTest {
     }
 
     @Test
-    void rejectsMalformedContradictoryAndTranslatedLegacyRequestsWithoutDispatch() throws Exception {
+    void rejectsMalformedContradictoryAndMultiChoiceAnthropicLegacyRequestsWithoutDispatch() throws Exception {
         try (var f = fixture()) {
             f.reply().set(bufferedReply("lookup", "{\"q\":\"x\"}"));
 
@@ -250,11 +251,36 @@ class OpenAiLegacyFunctionHttpTest {
                     .as(contradictoryResponse.body())
                     .isEqualTo(400);
 
-            var translatedResponse = f.server().post(PATH, f.bearer(), legacyRequest("translated", false));
+            var translatedResponse = f.server().post(PATH, f.bearer(), legacyRequest("translated", false, 2, "{}"));
             assertThat(translatedResponse.statusCode())
                     .as(translatedResponse.body())
                     .isEqualTo(400);
+            assertThat(JSON.readTree(translatedResponse.body())
+                            .at("/error/param")
+                            .textValue())
+                    .isEqualTo("n");
 
+            var vertexResponse = f.server().post(PATH, f.bearer(), legacyRequest("vertex", false));
+            assertThat(vertexResponse.statusCode()).as(vertexResponse.body()).isEqualTo(400);
+            assertThat(JSON.readTree(vertexResponse.body()).at("/error/param").textValue())
+                    .isEqualTo("functions");
+
+            assertThat(f.calls()).hasValue(0);
+        }
+    }
+
+    @Test
+    void rejectsMixedLegacyAndModernToolRequestWithoutDispatch() throws Exception {
+        try (var f = fixture()) {
+            f.reply().set(bufferedReply("lookup", "{\"q\":\"x\"}"));
+            var mixed = (ObjectNode) JSON.readTree(legacyRequest("translated", false));
+            mixed.putArray("tools")
+                    .addObject()
+                    .put("type", "function")
+                    .putObject("function")
+                    .put("name", "lookup");
+            var response = f.server().post(PATH, f.bearer(), mixed.toString());
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(400);
             assertThat(f.calls()).hasValue(0);
         }
     }
@@ -284,6 +310,357 @@ class OpenAiLegacyFunctionHttpTest {
             assertThat(attempt.outcome()).isEqualTo("UPSTREAM_ERROR");
             assertThat(f.calls()).hasValue(1);
         }
+    }
+
+    @Test
+    void doesNotReplayPartialOrMultipleNativeAnthropicToolsAndSettlesUsageOnce() throws Exception {
+        try (var f = fixture()) {
+            f.reply()
+                    .set(sse(
+                            anthropicMessageStart(),
+                            anthropicBlockStart("lookup"),
+                            anthropicInputDelta("{\"q\":\"half")));
+
+            var response = f.server().post(PATH, f.bearer(), legacyRequest("translated", true));
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+            assertThat(response.body())
+                    .contains("upstream_error")
+                    .doesNotContain("lookup", "half", "arguments", "[DONE]", "tool_calls", "function_call");
+            assertThat(f.calls()).hasValue(1);
+
+            var attempt = settled(
+                    f.usage(),
+                    f.team(),
+                    response.headers().firstValue("x-clever-request-id").orElseThrow());
+            assertThat(attempt.outcome()).isEqualTo("UPSTREAM_ERROR");
+            assertThat(f.calls()).hasValue(1);
+
+            f.reply()
+                    .set(sse(
+                            anthropicMessageStart(),
+                            anthropicBlockStart("lookup"),
+                            anthropicInputDelta("{\"q\":\"Rome\"}"),
+                            anthropicBlockStop(),
+                            anthropicBlockStart(1, "toolu2", "lookup"),
+                            anthropicInputDelta(1, "{\"q\":\"y\"}"),
+                            anthropicBlockStop(1),
+                            anthropicMessageDelta(),
+                            anthropicMessageStop()));
+            var second = f.server().post(PATH, f.bearer(), legacyRequest("translated", true));
+            assertThat(second.statusCode()).as(second.body()).isEqualTo(200);
+            assertThat(second.body())
+                    .contains("upstream_error")
+                    .doesNotContain("Rome", "toolu2", "lookup", "arguments", "[DONE]", "tool_calls", "function_call");
+            assertThat(f.calls()).hasValue(2);
+        }
+    }
+
+    @Test
+    void translatesLegacyFunctionsToNativeAnthropicAndBackForBufferedAndStreamedCalls() throws Exception {
+        try (var f = fixture()) {
+            f.reply().set(anthropicToolReply("lookup", "{\"q\":\"Rome\"}"));
+
+            var bufferedRequest = (ObjectNode) JSON.readTree(legacyRequest("native", false));
+            var bufferedMessages = (ArrayNode) bufferedRequest.get("messages");
+            bufferedMessages
+                    .addObject()
+                    .put("role", "assistant")
+                    .putNull("content")
+                    .putObject("function_call")
+                    .put("name", "lookup")
+                    .put("arguments", "{\"q\":\"rain\"}");
+            bufferedMessages
+                    .addObject()
+                    .put("role", "function")
+                    .put("name", "lookup")
+                    .put("content", "rainy");
+            var buffered = f.server().post(PATH, f.bearer(), bufferedRequest.toString());
+            assertThat(buffered.statusCode()).as(buffered.body()).isEqualTo(200);
+            assertThat(f.calls()).hasValue(1);
+
+            var forwarded = f.seen().get();
+            assertThat(forwarded.has("functions")).isFalse();
+            assertThat(forwarded.has("function_call")).isFalse();
+            assertThat(forwarded.path("tool_choice").path("type").textValue()).isEqualTo("auto");
+            assertThat(forwarded.path("tools").size()).isEqualTo(1);
+            assertThat(forwarded.path("tools").get(0).path("name").textValue()).isEqualTo("lookup");
+            assertThat(forwarded
+                            .path("tools")
+                            .get(0)
+                            .path("input_schema")
+                            .path("type")
+                            .textValue())
+                    .isEqualTo("object");
+
+            assertThat(forwarded.at("/messages/1/role").textValue()).isEqualTo("assistant");
+            assertThat(forwarded.at("/messages/1/content/0/type").textValue()).isEqualTo("tool_use");
+            assertThat(forwarded.at("/messages/1/content/0/name").textValue()).isEqualTo("lookup");
+            assertThat(forwarded.at("/messages/1/content/0/input/q").textValue())
+                    .isEqualTo("x");
+            var toolUseId = forwarded.at("/messages/1/content/0/id").textValue();
+            assertThat(toolUseId).isNotBlank();
+            var secondToolUseId = forwarded.at("/messages/3/content/0/id").textValue();
+            assertThat(secondToolUseId).isNotBlank().isNotEqualTo(toolUseId);
+            assertThat(forwarded.at("/messages/3/content/0/input/q").textValue())
+                    .isEqualTo("rain");
+            assertThat(forwarded.at("/messages/4/content/0/tool_use_id").textValue())
+                    .isEqualTo(secondToolUseId);
+            assertThat(forwarded.at("/messages/4/content/0/content/0/text").textValue())
+                    .isEqualTo("rainy");
+            assertThat(forwarded.at("/messages/2/role").textValue()).isEqualTo("user");
+            assertThat(forwarded.at("/messages/2/content/0/type").textValue()).isEqualTo("tool_result");
+            assertThat(forwarded.at("/messages/2/content/0/tool_use_id").textValue())
+                    .isEqualTo(toolUseId);
+            assertThat(forwarded.at("/messages/2/content/0/content/0/text").textValue())
+                    .isEqualTo("sunny");
+            assertThat(forwarded.at("/tool_choice/disable_parallel_tool_use").booleanValue())
+                    .isTrue();
+
+            var reply = JSON.readTree(buffered.body());
+            assertThat(reply.at("/choices/0/finish_reason").textValue()).isEqualTo("function_call");
+            assertThat(reply.at("/choices/0/message/function_call/name").textValue())
+                    .isEqualTo("lookup");
+            assertThat(reply.at("/choices/0/message/function_call/arguments").textValue())
+                    .isEqualTo("{\"q\":\"Rome\"}");
+            assertThat(reply.at("/choices/0/message").has("tool_calls")).isFalse();
+            var bufferedAttempt = settled(
+                    f.usage(),
+                    f.team(),
+                    buffered.headers().firstValue("x-clever-request-id").orElseThrow());
+            assertThat(bufferedAttempt.outcome()).isEqualTo("SUCCESS");
+            assertThat(bufferedAttempt.outputTokens()).isEqualTo(12L);
+
+            f.reply()
+                    .set(sse(
+                            anthropicMessageStart(),
+                            anthropicBlockStart("lookup"),
+                            anthropicInputDelta("{\"q\":\""),
+                            anthropicInputDelta("Rome\"}"),
+                            anthropicBlockStop(),
+                            anthropicMessageDelta(),
+                            anthropicMessageStop()));
+            var streamed = f.server().post(PATH, f.bearer(), legacyRequest("native", true));
+            assertThat(streamed.statusCode()).as(streamed.body()).isEqualTo(200);
+            assertThat(f.calls()).hasValue(2);
+            assertThat(streamed.body())
+                    .contains("data: [DONE]", "lookup", "function_call")
+                    .doesNotContain("tool_calls", "error");
+            assertThat(streamedFunctions(streamed.body()))
+                    .containsEntry(0, new StreamedChoice("lookup", "{\"q\":\"Rome\"}", "function_call"));
+            var streamAttempt = settled(
+                    f.usage(),
+                    f.team(),
+                    streamed.headers().firstValue("x-clever-request-id").orElseThrow());
+            assertThat(streamAttempt.outcome()).isEqualTo("SUCCESS");
+            assertThat(streamAttempt.outputTokens()).isEqualTo(12L);
+            assertThat(streamAttempt.usageState()).isEqualTo("provider_reported");
+
+            var namedRequest = (ObjectNode) JSON.readTree(legacyRequest("native", true));
+            namedRequest.putObject("function_call").put("name", "lookup");
+            var namedStream = f.server().post(PATH, f.bearer(), namedRequest.toString());
+            assertThat(namedStream.statusCode()).as(namedStream.body()).isEqualTo(200);
+            assertThat(f.calls()).hasValue(3);
+            assertThat(f.seen().get().at("/tool_choice/type").textValue()).isEqualTo("tool");
+            assertThat(f.seen().get().at("/tool_choice/name").textValue()).isEqualTo("lookup");
+            assertThat(f.seen()
+                            .get()
+                            .at("/tool_choice/disable_parallel_tool_use")
+                            .booleanValue())
+                    .isTrue();
+        }
+    }
+
+    @Test
+    void passesThroughOrdinaryPlainAnthropicText() throws Exception {
+        try (var f = fixture()) {
+            f.reply().set(anthropicTextReply("hello"));
+            var response = f.server().post(PATH, f.bearer(), plainRequest("native", false));
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+            assertThat(response.body()).contains("hello");
+            assertThat(f.seen().get().has("functions")).isFalse();
+            assertThat(f.seen().get().has("tool_choice")).isFalse();
+            assertThat(f.calls()).hasValue(1);
+
+            var replay = (ObjectNode) JSON.readTree(plainRequest("native", false));
+            replay.putNull("functions").putNull("function_call");
+            var replayMessages = (ArrayNode) replay.get("messages");
+            replayMessages
+                    .addObject()
+                    .put("role", "assistant")
+                    .put("content", "hello")
+                    .putNull("function_call")
+                    .putNull("tool_calls");
+            replayMessages.addObject().put("role", "user").put("content", "again");
+            var replayed = f.server().post(PATH, f.bearer(), replay.toString());
+            assertThat(replayed.statusCode()).as(replayed.body()).isEqualTo(200);
+            assertThat(f.seen().get().has("tools")).isFalse();
+            assertThat(f.seen().get().at("/messages/1/content/0/text").textValue())
+                    .isEqualTo("hello");
+            assertThat(f.calls()).hasValue(2);
+        }
+    }
+
+    @Test
+    void rejectsUndeclaredAndMultipleNativeAnthropicToolUseReplies() throws Exception {
+        try (var f = fixture()) {
+            f.reply().set(anthropicToolReply("ghost", "{\"q\":\"x\"}"));
+            var undeclared = f.server().post(PATH, f.bearer(), legacyRequest("native", false));
+            assertThat(undeclared.statusCode()).as(undeclared.body()).isEqualTo(502);
+            assertThat(undeclared.body()).doesNotContain("ghost");
+            assertThat(f.calls()).hasValue(1);
+
+            f.reply().set(anthropicMultiToolReply());
+            var multiple = f.server().post(PATH, f.bearer(), legacyRequest("native", false));
+            assertThat(multiple.statusCode()).as(multiple.body()).isEqualTo(502);
+            assertThat(multiple.body()).doesNotContain("toolu1", "toolu2", "lookup");
+            assertThat(f.calls()).hasValue(2);
+        }
+    }
+
+    @Test
+    void doesNotReplayTruncatedGuardedAnthropicStream() throws Exception {
+        try (var f = fixture()) {
+            f.reply().set(sse(anthropicMessageStart()));
+            var response = f.server().post(PATH, f.bearer(), legacyRequest("native", true));
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+            assertThat(response.body())
+                    .contains("guardrail_unavailable")
+                    .doesNotContain("[DONE]", "function_call", "arguments", "lookup");
+            assertThat(f.calls()).hasValue(1);
+            var attempt = settled(
+                    f.usage(),
+                    f.team(),
+                    response.headers().firstValue("x-clever-request-id").orElseThrow());
+            assertThat(attempt.outcome()).isEqualTo("UPSTREAM_ERROR");
+        }
+    }
+
+    @Test
+    void rejectsEscapedKeywordHiddenInNativeAnthropicHistoryWithoutDispatch() throws Exception {
+        try (var f = fixture()) {
+            f.reply().set(anthropicToolReply("lookup", "{\"q\":\"Rome\"}"));
+            var response =
+                    f.server().post(PATH, f.bearer(), legacyRequest("native", false, 1, "{\"q\":\"\\u0062locked\"}"));
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(422);
+            assertThat(response.body()).contains("guardrail_blocked").doesNotContain("\\u0062", "62locked", "lookup");
+            assertThat(f.calls()).hasValue(0);
+        }
+    }
+
+    @Test
+    void rejectsEscapedKeywordInBufferedNativeAnthropicOutput() throws Exception {
+        try (var f = fixture()) {
+            f.reply().set(anthropicToolReply("lookup", "{\"q\":\"\\u0062locked\"}"));
+            var response = f.server().post(PATH, f.bearer(), legacyRequest("native", false));
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(422);
+            assertThat(response.body())
+                    .contains("guardrail_blocked")
+                    .doesNotContain("\\u0062", "62locked", "arguments");
+            assertThat(f.calls()).hasValue(1);
+        }
+    }
+
+    @Test
+    void rejectsEscapedKeywordSplitAcrossNativeAnthropicInputJsonDelta() throws Exception {
+        try (var f = fixture()) {
+            f.reply()
+                    .set(sse(
+                            anthropicMessageStart(),
+                            anthropicBlockStart("lookup"),
+                            anthropicInputDelta("{\"q\":\"\\u00"),
+                            anthropicInputDelta("62locked\"}"),
+                            anthropicBlockStop(),
+                            anthropicMessageDelta(),
+                            anthropicMessageStop()));
+            var response = f.server().post(PATH, f.bearer(), legacyRequest("native", true));
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+            assertThat(response.body())
+                    .contains("guardrail_blocked")
+                    .doesNotContain("function_call", "arguments", "[DONE]", "\\u0062", "62locked");
+            assertThat(f.calls()).hasValue(1);
+        }
+    }
+
+    private static String anthropicToolReply(String name, String inputJson) {
+        return "{\"type\":\"message\",\"id\":\"msg1\",\"model\":\"claude\",\"role\":\"assistant\","
+                + "\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu1\",\"name\":\"" + name + "\",\"input\":"
+                + inputJson + "}],\"stop_reason\":\"tool_use\",\"usage\":{\"input_tokens\":5,\"output_tokens\":12}}";
+    }
+
+    private static String anthropicMultiToolReply() {
+        return "{\"type\":\"message\",\"id\":\"msg1\",\"model\":\"claude\",\"role\":\"assistant\","
+                + "\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu1\",\"name\":\"lookup\",\"input\":{\"q\":\"x\"}},"
+                + "{\"type\":\"tool_use\",\"id\":\"toolu2\",\"name\":\"lookup\",\"input\":{\"q\":\"y\"}}],"
+                + "\"stop_reason\":\"tool_use\",\"usage\":{\"input_tokens\":5,\"output_tokens\":12}}";
+    }
+
+    private static String anthropicTextReply(String text) {
+        return "{\"type\":\"message\",\"id\":\"msg2\",\"model\":\"claude\",\"role\":\"assistant\","
+                + "\"content\":[{\"type\":\"text\",\"text\":\"" + text + "\"}],"
+                + "\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}";
+    }
+
+    private static ObjectNode anthropicMessageStart() {
+        var event = JSON.createObjectNode().put("type", "message_start");
+        var message = event.putObject("message")
+                .put("id", "msg1")
+                .put("type", "message")
+                .put("role", "assistant")
+                .put("model", "claude");
+        message.putArray("content");
+        message.putObject("usage").put("input_tokens", 5).put("output_tokens", 0);
+        return event;
+    }
+
+    private static ObjectNode anthropicBlockStart(int index, String id, String name) {
+        var event = JSON.createObjectNode().put("type", "content_block_start").put("index", index);
+        event.putObject("content_block")
+                .put("type", "tool_use")
+                .put("id", id)
+                .put("name", name)
+                .putObject("input");
+        return event;
+    }
+
+    private static ObjectNode anthropicBlockStart(String name) {
+        return anthropicBlockStart(0, "toolu1", name);
+    }
+
+    private static ObjectNode anthropicInputDelta(String partialJson) {
+        return anthropicInputDelta(0, partialJson);
+    }
+
+    private static ObjectNode anthropicInputDelta(int index, String partialJson) {
+        var event = JSON.createObjectNode().put("type", "content_block_delta").put("index", index);
+        event.putObject("delta").put("type", "input_json_delta").put("partial_json", partialJson);
+        return event;
+    }
+
+    private static ObjectNode anthropicBlockStop() {
+        return anthropicBlockStop(0);
+    }
+
+    private static ObjectNode anthropicBlockStop(int index) {
+        return JSON.createObjectNode().put("type", "content_block_stop").put("index", index);
+    }
+
+    private static ObjectNode anthropicMessageDelta() {
+        var event = JSON.createObjectNode().put("type", "message_delta");
+        event.putObject("delta").put("stop_reason", "tool_use");
+        event.putObject("usage").put("output_tokens", 12);
+        return event;
+    }
+
+    private static ObjectNode anthropicMessageStop() {
+        return JSON.createObjectNode().put("type", "message_stop");
+    }
+
+    private static String plainRequest(String model, boolean stream) {
+        var body = JSON.createObjectNode();
+        body.put("model", model);
+        body.put("stream", stream);
+        body.putArray("messages").addObject().put("role", "user").put("content", "hi");
+        return body.toString();
     }
 
     private record StreamedChoice(String name, String arguments, String finish) {}
@@ -357,6 +734,9 @@ class OpenAiLegacyFunctionHttpTest {
         var plain = model(registry, team, "plain", "openai", origin);
         var guarded = model(registry, team, "guarded", "openai", origin);
         var translated = model(registry, team, "translated", "anthropic", origin);
+        var nativeAnthropic = model(registry, team, "native", "anthropic", origin);
+        var vertex =
+                model(registry, team, "vertex", "vertex", origin + "/projects/fixture-project/locations/us-central1");
         registry.replaceFallbacks(
                 team,
                 plain.id(),
@@ -370,9 +750,10 @@ class OpenAiLegacyFunctionHttpTest {
                 """
             {"definitions":[{"id":"guard","local":{"mode":"enforce",
                 "rules":[{"direction":"both","action":"block","literal":"blocked"}]}}],
-             "bindings":[{"guardrail_id":"guard","scope":"model","scope_id":"%s"}]}
+             "bindings":[{"guardrail_id":"guard","scope":"model","scope_id":"%s"},
+                         {"guardrail_id":"guard","scope":"model","scope_id":"%s"}]}
             """
-                        .formatted(guarded.id()));
+                        .formatted(guarded.id(), nativeAnthropic.id()));
         var jwt = new LocalJwtService(Optional.of("legacy-function-fixture-signing-key-longer-than-32"));
         var auth = new AuthService(
                 CleverConfig.fromSystem(),
@@ -383,7 +764,7 @@ class OpenAiLegacyFunctionHttpTest {
         long now = Instant.now().getEpochSecond();
         var token = new ApiTokenRecord(
                 id(), owner.id(), "legacy-function", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
-        registry.issue(token, Set.of(plain.id(), translated.id(), guarded.id()));
+        registry.issue(token, Set.of(plain.id(), translated.id(), guarded.id(), nativeAnthropic.id(), vertex.id()));
         var router = new Router();
         new OpenAiApi(
                         new LlmCallerAccess(auth, registry, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false)),
@@ -554,7 +935,14 @@ class OpenAiLegacyFunctionHttpTest {
             JdbcLlmRegistry registry, String team, String alias, String adapter, String origin) throws SQLException {
         var provider = new LlmRegistry.Provider(id(), team, alias, origin, adapter, true, true, 0);
         registry.createProvider(provider, "fixture-key");
-        var model = new LlmRegistry.Model(id(), team, alias, provider.id(), "gpt-fixture", true, 0);
+        var model = new LlmRegistry.Model(
+                id(),
+                team,
+                alias,
+                provider.id(),
+                "vertex".equals(adapter) ? "claude-sonnet-4-6@default" : "gpt-fixture",
+                true,
+                0);
         registry.createModel(model);
         return model;
     }

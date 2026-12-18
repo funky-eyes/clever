@@ -408,7 +408,7 @@ For token totals by user, OIDC issuer or mapping rule, configure `CLEVER_LLM_USA
 
 For a DashScope Fun-ASR model, set the audio rate per second. Clever uses the provider-reported duration to settle each WebSocket task, including partial usage reported before a disconnect. [Model pricing](../../llm-registry.md#spend-estimates-and-team-budgets)
 
-For function calling on `/v1/chat/completions`, declare `tools` and read the returned `tool_calls`. Validate arguments in the application before executing. Send the results as `tool` messages with their `tool_call_id`. [Function tool format](../../llm-registry.md#function-tools) Null top-level `functions` / `function_call` and assistant-history `function_call: null` are treated as absent. Only OpenAI-compatible targets accept the legacy subset. Routes that convert the request to another provider protocol reject legacy calls.
+For function calling on `/v1/chat/completions`, declare `tools` and read the returned `tool_calls`. Validate arguments in the application before executing. Send the results as `tool` messages with their `tool_call_id`. [Function tool format](../../llm-registry.md#function-tools) Null top-level `functions` / `function_call` and assistant-history `function_call: null` are treated as absent. Only OpenAI-compatible targets and the dedicated Anthropic adapter accept the legacy subset, and the dedicated Anthropic adapter accepts a single choice only. Vertex, Bedrock and other translated adapters reject legacy calls.
 
 For JSON output on `/v1/chat/completions`, choose an OpenAI-compatible model that supports `response_format`. Use `json_object` for JSON mode or `json_schema` for structured output. The same option works with SSE. [Structured output](../../llm-registry.md#structured-output)
 

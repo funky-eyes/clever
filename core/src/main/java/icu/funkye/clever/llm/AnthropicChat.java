@@ -24,6 +24,10 @@ final class AnthropicChat {
     private AnthropicChat() {}
 
     static ObjectNode request(ObjectNode input, String model, URI target) {
+        // A legacy functions/function_call body is translated on a copy into modern tools so the caller's history
+        // (and the OpenAI fallback) is never mutated. The translated copy is then projected as usual.
+        boolean legacy = input.hasNonNull("functions");
+        if (legacy) input = legacyRequest(input.deepCopy());
         for (String key : new String[] {"presence_penalty", "frequency_penalty"})
             if (input.path(key).asDouble(0) != 0) throw Failure.invalid(key, "Anthropic does not accept this penalty.");
         if (input.path("temperature").asDouble(0) > 1)
@@ -104,8 +108,8 @@ final class AnthropicChat {
                 if (pending == null) pending = new HashSet<>();
                 String id = call.path("id").textValue();
                 var function = call.path("function");
-                var arguments = OpenAiChatJson.object(
-                        function.path("arguments").textValue().getBytes(StandardCharsets.UTF_8));
+                var bytes = function.path("arguments").textValue().getBytes(StandardCharsets.UTF_8);
+                var arguments = legacy ? OpenAiChatJson.requestObject(bytes) : OpenAiChatJson.object(bytes);
                 if (arguments == null || !pending.add(id))
                     throw Failure.invalid(
                             "messages", "Anthropic tool calls require object arguments and distinct IDs.");
@@ -122,6 +126,35 @@ final class AnthropicChat {
             throw Failure.invalid("messages", "Expected dialogue with all requested tool results.");
         tools(input, result);
         return result;
+    }
+
+    private static ObjectNode legacyRequest(ObjectNode copy) {
+        var tools = copy.putArray("tools");
+        for (var function : copy.remove("functions"))
+            tools.addObject().put("type", "function").set("function", function);
+        copy.put("parallel_tool_calls", false);
+        var choice = copy.remove("function_call");
+        if (choice != null) {
+            if (choice.isObject())
+                copy.putObject("tool_choice").put("type", "function").set("function", choice);
+            else copy.set("tool_choice", choice);
+        }
+        int index = 0;
+        for (var node : copy.path("messages")) {
+            var message = (ObjectNode) node;
+            var call = message.remove("function_call");
+            if (call != null) {
+                message.putArray("tool_calls")
+                        .addObject()
+                        .put("id", "call_legacy_" + (++index))
+                        .put("type", "function")
+                        .set("function", call);
+            } else if (textEquals(message.path("role"), "function")) {
+                message.remove("name");
+                message.put("role", "tool").put("tool_call_id", "call_legacy_" + index);
+            }
+        }
+        return copy;
     }
 
     private static boolean supportsPositionalSystem(URI target, String model) {
@@ -192,17 +225,18 @@ final class AnthropicChat {
     }
 
     static ObjectNode response(byte[] bytes) {
-        var source = OpenAiChatJson.object(bytes);
+        return response(bytes, false);
+    }
+
+    static ObjectNode response(byte[] bytes, boolean legacy) {
+        // Legacy callers keep fractional argument precision by parsing with the request reader.
+        var source = legacy ? OpenAiChatJson.requestObject(bytes) : OpenAiChatJson.object(bytes);
         if (source == null
                 || !textEquals(source.path("type"), "message")
                 || !textEquals(source.path("role"), "assistant")
                 || !source.path("content").isArray()) throw Failure.provider();
         var result = responseHeader(source, "chat.completion", Instant.now().getEpochSecond());
-        var choice = result.putArray("choices")
-                .addObject()
-                .put("index", 0)
-                .put("finish_reason", stopReason(source.path("stop_reason")));
-        var message = choice.putObject("message").put("role", "assistant");
+        var message = JSON.createObjectNode().put("role", "assistant");
         StringBuilder text = null;
         ArrayNode calls = null;
         for (var block : source.path("content")) {
@@ -215,6 +249,19 @@ final class AnthropicChat {
                 addCall(calls, block).put("arguments", JSON.writeValueAsString(block.get("input")));
             } else throw Failure.provider();
         }
+        String finish = stopReason(source.path("stop_reason"));
+        if (legacy) {
+            if (calls != null) {
+                if (calls.size() != 1 || !textEquals(source.path("stop_reason"), "tool_use")) throw Failure.provider();
+                message.remove("tool_calls");
+                message.set("function_call", calls.get(0).path("function"));
+                finish = "function_call";
+            } else if (textEquals(source.path("stop_reason"), "tool_use")) {
+                throw Failure.provider();
+            }
+        }
+        var choice = result.putArray("choices").addObject().put("index", 0).put("finish_reason", finish);
+        choice.set("message", message);
         if (text == null) {
             if (calls == null && !textEquals(source.path("stop_reason"), "refusal")) message.put("content", "");
             else message.putNull("content");

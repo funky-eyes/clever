@@ -618,16 +618,19 @@ public final class OpenAiApi {
                 throw Failure.invalid("n", "No OpenAI-compatible Chat target supports multiple choices.");
             }
         }
-        // Legacy functions/function_call are only translated by an OpenAI-wire upstream: a translated provider would
-        // silently drop them, so fail closed before dispatch rather than forward a request that cannot be honored.
+        // Legacy functions/function_call are honored only by an OpenAI-wire upstream or the Anthropic adapter, which
+        // translates them into native tools; any other translated provider would silently drop them, so fail closed
+        // before dispatch rather than forward a request that cannot be honored.
         boolean legacyChat = plainChat && (body.has("functions") || body.has("function_call"));
         if (legacyChat) {
-            routes =
-                    trace.filter(routes, route -> LlmRegistry.openAiChatWire(route.adapter()), "protocol_incompatible");
+            routes = trace.filter(
+                    routes,
+                    route -> LlmRegistry.openAiChatWire(route.adapter()) || "anthropic".equals(route.adapter()),
+                    "protocol_incompatible");
             if (routes.isEmpty()) {
                 caller.current();
                 throw Failure.invalid(
-                        "functions", "Legacy function calling requires an OpenAI-compatible Chat target.");
+                        "functions", "Legacy function calling requires an OpenAI or Anthropic Chat target.");
             }
         }
         boolean audioInput = plainChat && OpenAiChatContent.hasAudio(body.path("messages"));

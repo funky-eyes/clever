@@ -894,6 +894,13 @@ class LlmChatExtensionsHttpTest {
                 assertThat(answer(teamExact)).isEqualTo("answer-14");
                 assertThat(teamExact.headers().firstValue("x-clever-cache")).contains("hit");
                 assertThat(provider.chatCalls).hasValue(14);
+                int embeddingsBeforeDenied = provider.embeddingCalls.get();
+                var denied = token(registry, owner.id(), team, Set.of(vector.id()));
+                var deniedResponse = b.post(CHAT, denied, sharedQuestion);
+                assertThat(deniedResponse.statusCode()).isEqualTo(403);
+                assertThat(deniedResponse.body()).doesNotContain("answer-14");
+                assertThat(provider.chatCalls).hasValue(14);
+                assertThat(provider.embeddingCalls).hasValue(embeddingsBeforeDenied);
                 var teamSemantic = b.post(CHAT, fresh, prompt("shared paraphrase"));
                 assertThat(answer(teamSemantic)).isEqualTo("answer-14");
                 assertThat(teamSemantic.headers().firstValue("x-clever-cache")).contains("semantic-hit");
@@ -976,6 +983,29 @@ class LlmChatExtensionsHttpTest {
                             .contains("hit");
                     assertThat(provider.chatCalls).hasValue(memoryBefore + 1);
                 }
+                // Purge management surface: fresh authenticated management gateway sharing these stores.
+                var sessions = new SessionTokenService(new JdbcSessionTokenStore(db));
+                long now = Instant.now().getEpochSecond();
+                String manager = sessions.issue(JWT, owner.id(), null, owner.version(), now, now + 3600)
+                        .token();
+                var managementRouter = new Router();
+                new LlmManagementApi(
+                                auth, registry, targets, new AuditTrailService(new JdbcAuditTrailStore(db), identities))
+                        .register(managementRouter, new JdbcLlmUsageStore(db), new JdbcLlmQuotaStore(db));
+                try (var management = new NettyHttp1TestServer(managementRouter)) {
+                    purgeScenario(
+                            registry,
+                            provider,
+                            a,
+                            b,
+                            management,
+                            team,
+                            chat.id(),
+                            other,
+                            peer,
+                            manager,
+                            historySettings);
+                }
                 // Restore the caller-scoped policy for the subsequent checks.
                 registry.replaceChatPolicy(
                         team,
@@ -1006,6 +1036,107 @@ class LlmChatExtensionsHttpTest {
                 }
             }
         }
+    }
+
+    private static void purgeScenario(
+            JdbcLlmRegistry registry,
+            Provider provider,
+            NettyHttp1TestServer a,
+            NettyHttp1TestServer b,
+            NettyHttp1TestServer management,
+            String team,
+            String chatId,
+            String other,
+            String peer,
+            String manager,
+            LlmSemanticChatCache.Settings historySettings)
+            throws Exception {
+        long base = registry.chatPolicy(team, chatId).version();
+        registry.replaceChatPolicy(
+                team,
+                chatId,
+                new LlmRegistry.ChatPolicy(
+                        base,
+                        null,
+                        60,
+                        null,
+                        null,
+                        historySettings,
+                        null,
+                        null,
+                        null,
+                        LlmRegistry.CacheBackend.SHARED,
+                        LlmRegistry.CacheScope.TEAM));
+        String purge = "/teams/" + team + "/llm/models/" + chatId + "/chat-policy/cache/purge";
+        String exact = prompt("purge exact"), paraphrase = prompt("purge paraphrase");
+        int calls = provider.chatCalls.get();
+        String warmText = answer(a.post(CHAT, other, exact));
+        assertThat(warmText).isEqualTo("answer-" + (calls + 1));
+        assertThat(provider.chatCalls).hasValue(++calls);
+        assertThat(answer(b.post(CHAT, peer, exact))).isEqualTo(warmText);
+        var semantic = b.post(CHAT, peer, paraphrase);
+        assertThat(semantic.headers().firstValue("x-clever-cache")).contains("semantic-hit");
+        assertThat(answer(semantic)).isEqualTo(warmText);
+        assertThat(provider.chatCalls).hasValue(calls);
+        var beforePurge = registry.chatPolicy(team, chatId);
+        long current = beforePurge.version();
+        var stale = management.post(
+                purge,
+                manager,
+                JSON.createObjectNode().put("version", current - 1).toString());
+        assertThat(stale.statusCode()).isEqualTo(409);
+        assertThat(registry.chatPolicy(team, chatId)).isEqualTo(beforePurge);
+        assertThat(answer(a.post(CHAT, other, exact))).isEqualTo(warmText);
+        assertThat(provider.chatCalls).hasValue(calls);
+        var purged = management.post(
+                purge, manager, JSON.createObjectNode().put("version", current).toString());
+        assertThat(purged.statusCode()).isEqualTo(200);
+        assertThat(json(purged).path("version").longValue()).isEqualTo(current + 1);
+        var afterPurge = registry.chatPolicy(team, chatId);
+        assertThat(afterPurge.version()).isEqualTo(current + 1);
+        assertThat(afterPurge)
+                .usingRecursiveComparison()
+                .ignoringFields("version")
+                .isEqualTo(beforePurge);
+        int probes = provider.embeddingCalls.get();
+        var fresh = b.post(CHAT, peer, prompt("purged paraphrase"), Map.of("Cache-Control", List.of("no-store")));
+        assertThat(provider.embeddingCalls).hasValue(probes + 1);
+        assertThat(provider.embeddingInput.get()).isEqualTo("purged paraphrase");
+        assertThat(answer(fresh)).isEqualTo("answer-" + (calls + 1));
+        assertThat(provider.chatCalls).hasValue(++calls);
+        var missed = a.post(CHAT, other, exact);
+        assertThat(missed.headers().firstValue("x-clever-cache")).contains("miss");
+        assertThat(answer(missed)).isEqualTo("answer-" + (calls + 1));
+        assertThat(provider.chatCalls).hasValue(++calls);
+        long raced = registry.chatPolicy(team, chatId).version();
+        var purgeReply = new java.util.concurrent.CompletableFuture<HttpResponse<String>>();
+        provider.pendingHook.set(() -> {
+            try {
+                purgeReply.complete(management.post(
+                        purge,
+                        manager,
+                        JSON.createObjectNode().put("version", raced).toString()));
+            } catch (Exception e) {
+                purgeReply.completeExceptionally(e);
+            }
+        });
+        String inflight = prompt("unrelated topic");
+        var rejected = a.post(CHAT, other, inflight);
+        assertThat(rejected.statusCode()).as(rejected.body()).isEqualTo(409);
+        assertThat(rejected.body()).contains("chat_policy_changed").doesNotContain("answer-" + (calls + 1));
+        assertThat(provider.chatCalls).hasValue(++calls);
+        var purgeDone = purgeReply.get(10, TimeUnit.SECONDS);
+        assertThat(purgeDone.statusCode()).isEqualTo(200);
+        assertThat(json(purgeDone).path("version").longValue()).isEqualTo(raced + 1);
+        var retried = a.post(CHAT, other, inflight);
+        assertThat(retried.headers().firstValue("x-clever-cache")).contains("miss");
+        String retriedText = answer(retried);
+        assertThat(retriedText).isEqualTo("answer-" + (calls + 1));
+        assertThat(provider.chatCalls).hasValue(++calls);
+        var peerHit = b.post(CHAT, peer, inflight);
+        assertThat(peerHit.headers().firstValue("x-clever-cache")).contains("hit");
+        assertThat(answer(peerHit)).isEqualTo(retriedText);
+        assertThat(provider.chatCalls).hasValue(calls);
     }
 
     private static void verifyCacheHeaders(NettyHttp1TestServer gateway, Provider provider, String caller)
@@ -1182,6 +1313,7 @@ class LlmChatExtensionsHttpTest {
     }
 
     private static final class Provider implements AutoCloseable {
+        private final AtomicReference<Runnable> pendingHook = new AtomicReference<>();
         private final AtomicInteger chatCalls = new AtomicInteger();
         private final AtomicInteger embeddingCalls = new AtomicInteger();
         private final AtomicReference<String> embeddingInput = new AtomicReference<>();
@@ -1226,6 +1358,8 @@ class LlmChatExtensionsHttpTest {
                     releaseProbe.countDown();
                 }
                 int count = chatCalls.incrementAndGet();
+                var hook = pendingHook.getAndSet(null);
+                if (hook != null) hook.run();
                 var output = JSON.createObjectNode()
                         .put("object", "chat.completion")
                         .put("id", "provider-" + count)

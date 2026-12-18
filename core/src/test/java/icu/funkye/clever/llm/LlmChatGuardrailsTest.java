@@ -570,6 +570,36 @@ class LlmChatGuardrailsTest {
     }
 
     @Test
+    void heldStreamAcknowledgesProviderErrorForSettlementButRejectsLaterWrites() throws Exception {
+        var output = new Sink();
+        var accepted = new AtomicInteger();
+        var aborts = new AtomicInteger();
+        var provider = GatewayResponse.stream(
+                200,
+                SSE_HEADERS,
+                sink -> {
+                    sink.write(chunk("content", "private draft", false));
+                    sink.write("data: {\"error\":{\"code\":\"upstream_error\",\"message\":\"private detail\"}}\n\n"
+                            .getBytes(StandardCharsets.US_ASCII));
+                    accepted.incrementAndGet();
+                    assertThatThrownBy(() -> sink.write(chunk("content", "late frame", true)))
+                            .isInstanceOf(RuntimeException.class);
+                    assertThatThrownBy(() -> sink.write(OpenAiStreamChunks.DONE))
+                            .isInstanceOf(RuntimeException.class);
+                },
+                aborts::incrementAndGet);
+        guardrails.inspectOutput(policy(ENFORCE, OUTPUT, BLOCK, "secret"), provider).response().stream()
+                .produce(output);
+        assertThat(accepted).hasValue(1);
+        assertThat(aborts).hasValue(1);
+        assertThat(output.frames)
+                .singleElement()
+                .asString()
+                .contains("guardrail_unavailable")
+                .doesNotContain("private draft", "private detail", "late frame", "upstream_error", "[DONE]");
+    }
+
+    @Test
     void boundRejectsAnExcessiveNumberOfUninspectedFrames() throws Exception {
         var output = new Sink();
         var longStream = stream(sink -> {

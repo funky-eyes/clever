@@ -52,3 +52,9 @@ A separate loopback provider returned fixed response shapes with a call counter.
 | `n=2` with two choices | 0, both 400 because Chat policy actions are active | 1, then an exact hit |
 
 An undeclared tool call or two choices returned for the default single-choice request yielded two upstream calls and two 502s in Clever. AISIX returned a 200 followed by an exact hit in each case. These results distinguish request validation, provider response validation and [cache write eligibility](../core/src/main/java/icu/funkye/clever/llm/LlmExactChatCache.java). Replaying tool IDs or incomplete outputs needs a separate safety decision.
+
+### Clever shared cache after the baseline
+
+The [two-gateway HTTP fixture](../core/src/test/java/icu/funkye/clever/llm/LlmChatExtensionsHttpTest.java) uses a JDBC cache and controlled Chat and embedding providers. With `cache_scope=team` and `cache_backend=shared`, authorized callers on the same team can reuse exact and semantic replies. A revoked token receives 401 and a token restricted to embeddings receives 403 even when a matching reply is warm.
+
+A stale purge version returns 409 and leaves the warm reply usable. A matching version advances the policy version, preserving the settings and invalidating both lookup paths. When the provider triggers a purge before sending its Chat reply, the gateway returns 409 with `chat_policy_changed`. A retry calls the provider and the peer gateway can reuse the fresh answer. This covers a specific ordering in one JVM. Independent process failures, physical deletion of old rows and equivalent behavior with AISIX Redis remain unverified.

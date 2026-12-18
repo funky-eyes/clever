@@ -1750,6 +1750,7 @@ public final class LlmChatGuardrails {
         private int bytes;
         private boolean terminal;
         private boolean done;
+        private boolean providerError;
 
         private HeldStream(GatewayStreamSink downstream) {
             this.downstream = downstream;
@@ -1757,11 +1758,15 @@ public final class LlmChatGuardrails {
 
         @Override
         public void write(byte[] chunk) {
-            if (chunk.length > MAX_HELD_BYTES - bytes || frames.size() == MAX_HELD_FRAMES || done)
+            if (chunk.length > MAX_HELD_BYTES - bytes || frames.size() == MAX_HELD_FRAMES || done || providerError)
                 throw new InspectionException();
             var frame = Frame.parse(chunk);
-            if (frame.error() || frame.done() && !terminal || frame.delta() != null && terminal)
-                throw new InspectionException();
+            if (frame.error()) {
+                // Let the producer settle the upstream failure. Without DONE the guardrail discards all held frames.
+                providerError = true;
+                return;
+            }
+            if (frame.done() && !terminal || frame.delta() != null && terminal) throw new InspectionException();
             if (frame.delta() != null) appendFields(frame.delta());
             frames.add(frame);
             bytes += chunk.length;
