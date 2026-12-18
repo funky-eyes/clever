@@ -404,7 +404,10 @@ public final class LlmChatGuardrails {
                 if (selected.rules.isEmpty()) continue;
                 selected.inspect(messageContent(message), false);
                 selected.inspect(Fragments.single(message, "reasoning_content"), false);
-                inputToolFields(message, field -> selected.inspect(field, true));
+                inputToolFields(message, (name, arguments) -> {
+                    selected.inspect(name, true);
+                    selected.inspectArguments(arguments);
+                });
                 if (selected.blocked) return verdict(Direction.INPUT, mode, selected);
             }
         } catch (InspectionException e) {
@@ -430,6 +433,9 @@ public final class LlmChatGuardrails {
         var fields = new ArrayList<PendingMask>();
         var wholeText = new JoinedInput();
         var turnText = new JoinedInput();
+        // The fields joined rules see, kept so that they can be joined once more with arguments resolved.
+        var wholeFields = new ArrayList<PendingMask>();
+        var turnFields = new ArrayList<PendingMask>();
         for (int i = 0; i < messages.size(); i++) {
             if (!(messages.get(i) instanceof ObjectNode message)) throw new InspectionException();
             boolean inTurn = i >= latest && !instruction(message);
@@ -439,13 +445,28 @@ public final class LlmChatGuardrails {
             if (evaluation.blocked) return verdict(Direction.INPUT, mode, evaluation);
             fields.add(content);
             fields.add(reasoning);
-            if (!joinedAll.isEmpty()) wholeText.add(content);
-            if (inTurn && !joinedLatest.isEmpty()) turnText.add(content);
-            inputToolFields(message, fragments -> {
-                var field = new PendingMask(fragments, evaluation, true);
-                fields.add(field);
-                if (!joinedAll.isEmpty()) wholeText.add(field);
-                if (inTurn && !joinedLatest.isEmpty()) turnText.add(field);
+            if (!joinedAll.isEmpty()) {
+                wholeText.add(content);
+                wholeFields.add(content);
+            }
+            if (inTurn && !joinedLatest.isEmpty()) {
+                turnText.add(content);
+                turnFields.add(content);
+            }
+            inputToolFields(message, (name, arguments) -> {
+                var nameField = new PendingMask(name, evaluation, true, false);
+                var argumentsField = new PendingMask(arguments, evaluation, true, true);
+                for (var field : List.of(nameField, argumentsField)) {
+                    fields.add(field);
+                    if (!joinedAll.isEmpty()) {
+                        wholeText.add(field);
+                        wholeFields.add(field);
+                    }
+                    if (inTurn && !joinedLatest.isEmpty()) {
+                        turnText.add(field);
+                        turnFields.add(field);
+                    }
+                }
             });
             if (evaluation.blocked) return verdict(Direction.INPUT, mode, evaluation);
         }
@@ -453,9 +474,43 @@ public final class LlmChatGuardrails {
         if (whole.blocked) return verdict(Direction.INPUT, mode, whole);
         turnText.inspect(turn);
         if (turn.blocked) return verdict(Direction.INPUT, mode, turn);
+        inspectResolvedJoined(wholeFields, whole);
+        if (whole.blocked) return verdict(Direction.INPUT, mode, whole);
+        inspectResolvedJoined(turnFields, turn);
+        if (turn.blocked) return verdict(Direction.INPUT, mode, turn);
         if (mode == Mode.ENFORCE) fields.forEach(PendingMask::apply);
         previous.redacted |= now.redacted || whole.redacted || turn.redacted;
         return verdict(Direction.INPUT, mode, previous);
+    }
+
+    /**
+     * Joins the same fields as {@link JoinedInput}, with each tool call's arguments replaced by the text with its
+     * JSON string escapes resolved, and matches the joined rules on it. A joined rule can therefore find a word
+     * that only exists once those escapes are resolved, including one formed across fields. Only a match inside
+     * resolved arguments matters here: the fields as they stand were already matched and masked, and a match
+     * inside arguments refuses the request because arguments are never rewritten.
+     */
+    private static void inspectResolvedJoined(List<PendingMask> fields, Evaluation evaluation) {
+        if (evaluation.blocked || fields.stream().noneMatch(PendingMask::resolved)) return;
+        var text = new StringBuilder();
+        var ranges = new ArrayList<int[]>();
+        for (var field : fields) {
+            String value = field.resolvedText();
+            if (value.isEmpty()) continue;
+            int delimiter = text.isEmpty() ? 0 : 1;
+            if (value.length() > MAX_JOINED_TEXT - text.length() - delimiter) throw new InspectionException();
+            if (delimiter != 0) text.append('\n');
+            ranges.add(new int[] {text.length(), text.length() + value.length(), field.resolved() ? 1 : 0});
+            text.append(value);
+        }
+        var matches = evaluation.inspect(text.toString(), false);
+        if (matches == null) return;
+        for (var range : ranges) {
+            if (range[2] == 1 && matches.nextSetBit(range[0]) >= 0 && matches.nextSetBit(range[0]) < range[1]) {
+                evaluation.blocked = true;
+                return;
+            }
+        }
     }
 
     private static final class PendingMask {
@@ -463,17 +518,33 @@ public final class LlmChatGuardrails {
         private final String original;
         private final boolean structured;
         private final BitSet mask = new BitSet();
+        /** For arguments whose escapes change the text: the arguments with the escapes resolved, else null. */
+        private final String resolved;
 
         private PendingMask(Fragments fragments, Evaluation evaluation) {
-            this(fragments, evaluation, false);
+            this(fragments, evaluation, false, false);
         }
 
-        private PendingMask(Fragments fragments, Evaluation evaluation, boolean structured) {
+        private PendingMask(Fragments fragments, Evaluation evaluation, boolean structured, boolean arguments) {
             this.fragments = fragments;
             this.structured = structured;
             original = fragments.text.toString();
+            resolved = arguments ? decodedJsonString(original) : original;
             var matches = evaluation.inspect(original, structured);
             if (matches != null) mask.or(matches);
+            // Tool arguments are a JSON document carried as one string, so a word in them can hide behind JSON
+            // string escapes. The resolved text is only used to refuse the request: its positions are never
+            // written back, because arguments are structured and must stay as they are.
+            if (resolved != original && !evaluation.blocked) evaluation.inspect(resolved, true);
+        }
+
+        boolean resolved() {
+            return resolved != original;
+        }
+
+        /** The arguments with their escapes resolved; the field as it stands for any other field. */
+        String resolvedText() {
+            return resolved;
         }
 
         void apply() {
@@ -578,9 +649,14 @@ public final class LlmChatGuardrails {
             for (int i = first; i < messages.size(); i++) {
                 if (!(messages.get(i) instanceof ObjectNode message)) throw new InspectionException();
                 if (latest && instruction(message)) continue;
-                addField(fields, messageContent(message), false);
-                addField(fields, Fragments.single(message, "reasoning_content"), false);
-                inputToolFields(message, field -> addField(fields, field, true));
+                addField(fields, messageContent(message), false, false);
+                addField(fields, Fragments.single(message, "reasoning_content"), false, false);
+                // Only the arguments are decoded, and only in the text handed to the inspector. A structured
+                // field that matches is refused in enforce mode and never rewritten in either mode.
+                inputToolFields(message, (name, arguments) -> {
+                    addField(fields, name, true, false);
+                    addField(fields, arguments, true, true);
+                });
             }
             var match = inspectExternal(Direction.INPUT, external, fields);
             return localMatch || match != Match.NONE;
@@ -598,16 +674,21 @@ public final class LlmChatGuardrails {
         for (int i = first; i < messages.size(); i++) {
             if (!(messages.get(i) instanceof ObjectNode message)) throw new InspectionException();
             if (latest && instruction(message)) continue;
-            var fields = new ArrayList<Fragments>();
-            fields.add(messageContent(message));
-            fields.add(Fragments.single(message, "reasoning_content"));
-            inputToolFields(message, fields::add);
-            for (var field : fields) {
-                if (field.text.isEmpty()) continue;
-                if (field.text.length() > remaining || texts.size() == LlmSemanticGuardrail.MAX_TEXTS)
+            // Tool arguments are handed over with their JSON string escapes resolved; everything else as it
+            // stands. The resolved text is never longer than the arguments as they stand, so nothing is added
+            // to what may be sent.
+            var fields = new ArrayList<String>();
+            fields.add(messageContent(message).text.toString());
+            fields.add(Fragments.single(message, "reasoning_content").text.toString());
+            inputToolFields(message, (name, arguments) -> {
+                fields.add(name.text.toString());
+                fields.add(decodedJsonString(arguments.text.toString()));
+            });
+            for (String text : fields) {
+                if (text.isEmpty()) continue;
+                if (text.length() > remaining || texts.size() == LlmSemanticGuardrail.MAX_TEXTS)
                     throw new InspectionException();
-                remaining -= field.text.length();
-                String text = field.text.toString();
+                remaining -= text.length();
                 if (!text.isBlank()) texts.add(text);
             }
         }
@@ -620,11 +701,13 @@ public final class LlmChatGuardrails {
     }
 
     /** Tool IDs are correlation tokens, not user text, and must remain unchanged. */
-    private static void inputToolFields(ObjectNode message, Consumer<Fragments> consumer) {
-        toolArguments(message, false, (key, function) -> {
-            consumer.accept(Fragments.single(function, "name"));
-            consumer.accept(Fragments.single(function, "arguments"));
-        });
+    private static void inputToolFields(
+            ObjectNode message, java.util.function.BiConsumer<Fragments, Fragments> consumer) {
+        toolArguments(
+                message,
+                false,
+                (key, function) ->
+                        consumer.accept(Fragments.single(function, "name"), Fragments.single(function, "arguments")));
     }
 
     private static Fragments messageContent(ObjectNode message) {
@@ -768,7 +851,10 @@ public final class LlmChatGuardrails {
     private Match inspectLocalOutput(Mode mode, List<Rule> rules, List<InspectedField> fields) {
         if (rules.isEmpty()) return Match.NONE;
         var evaluation = new Evaluation(mode, rules);
-        for (var field : fields) evaluation.inspect(field.fragments(), field.structured());
+        for (var field : fields) {
+            if (field.arguments()) evaluation.inspectArguments(field.fragments());
+            else evaluation.inspect(field.fragments(), field.structured());
+        }
         if (!verdict(Direction.OUTPUT, mode, evaluation)) return Match.NONE;
         return mode == Mode.ENFORCE ? Match.REDACTED : Match.OBSERVED;
     }
@@ -851,7 +937,7 @@ public final class LlmChatGuardrails {
 
     private boolean inspectSemanticOutput(SemanticInspection semantic, List<InspectedField> fields) {
         return inspectSemantic(Direction.OUTPUT, semantic, settings -> fields.stream()
-                .map(field -> field.fragments().text.toString())
+                .map(InspectedField::text)
                 .filter(text -> !text.isBlank())
                 .toList());
     }
@@ -864,10 +950,11 @@ public final class LlmChatGuardrails {
         try {
             int remaining = LlmExternalChatInspector.MAX_TEXT_UNITS;
             for (var field : fields) {
-                var text = field.fragments().text;
-                if (text.length() > remaining) throw new LlmExternalChatInspector.Unavailable();
-                remaining -= text.length();
-                texts.add(text.toString());
+                // The limit is counted on the text as it stands, which is never shorter than what is sent.
+                int length = field.fragments().text.length();
+                if (length > remaining) throw new LlmExternalChatInspector.Unavailable();
+                remaining -= length;
+                texts.add(field.text());
             }
             spans = externalSpans(external, texts);
         } catch (LlmExternalChatInspector.Unavailable e) {
@@ -914,9 +1001,14 @@ public final class LlmChatGuardrails {
         for (var field : OUTPUT_FIELDS) {
             var source = outputOwner(owner, field);
             if (source != null)
-                addField(fields, Fragments.single(source, outputName(field)), nonRedactable(field, structuredOutput));
+                addField(
+                        fields,
+                        Fragments.single(source, outputName(field)),
+                        nonRedactable(field, structuredOutput),
+                        false);
         }
-        toolArguments(owner, false, (key, source) -> addField(fields, Fragments.single(source, "arguments"), true));
+        toolArguments(
+                owner, false, (key, source) -> addField(fields, Fragments.single(source, "arguments"), true, true));
         return fields;
     }
 
@@ -958,10 +1050,11 @@ public final class LlmChatGuardrails {
         return AUDIO_TRANSCRIPT.equals(field) || structuredOutput && "content".equals(field);
     }
 
-    private static void addField(List<InspectedField> fields, Fragments fragments, boolean structured) {
+    private static void addField(
+            List<InspectedField> fields, Fragments fragments, boolean structured, boolean arguments) {
         if (fragments.text.isEmpty()) return;
         if (fields.size() == LlmExternalChatInspector.MAX_TEXT_FIELDS) throw new InspectionException();
-        fields.add(new InspectedField(fragments, structured));
+        fields.add(new InspectedField(fragments, structured, arguments));
     }
 
     private void enforceStream(
@@ -1051,6 +1144,10 @@ public final class LlmChatGuardrails {
                         : 2 * rule.literal().length() - 1)
                 .max()
                 .orElse(0);
+        // Tool arguments are matched once more with their JSON string escapes resolved. Between frames that
+        // keeps the end of the resolved text, as long as the start of a match needs, and at most one unfinished
+        // escape (see monitorResolvedLiterals). It is one small buffer per tool call.
+        var resolvedTails = new HashMap<String, ResolvedTail>();
         var capture = external == null && regexRules.isEmpty() && !semantic.active() ? null : new MonitoredText();
         boolean[] done = {false};
         response.stream().produce(new GatewayStreamSink() {
@@ -1072,7 +1169,10 @@ public final class LlmChatGuardrails {
                         toolArguments(frame.delta(), true, (field, source) -> {
                             var piece = text(source, "arguments");
                             if (piece == null || piece.isEmpty()) return;
-                            if (!literalRules.isEmpty()) monitorLiterals(literalRules, seen, tails, keep, field, piece);
+                            if (!literalRules.isEmpty()) {
+                                monitorLiterals(literalRules, seen, tails, keep, field, piece);
+                                monitorResolvedLiterals(literalRules, seen, resolvedTails, keep, field, piece);
+                            }
                             if (capture != null && !capture.append(field, piece) && seen.add(Outcome.ERROR))
                                 emit(Direction.OUTPUT, Mode.MONITOR, Outcome.ERROR);
                         });
@@ -1109,6 +1209,78 @@ public final class LlmChatGuardrails {
         tails.put(field, joined.substring(Math.max(0, joined.length() - keep)));
     }
 
+    /**
+     * Matches literal rules on tool arguments with their JSON string escapes resolved, for a stream that is not
+     * held. Each frame is resolved once, together with the start of an escape that an earlier frame left
+     * unfinished. What was resolved before is kept as resolved text and is never resolved again, so the result
+     * is the same as resolving the whole arguments once, whatever the frames. The kept text is bounded: the end
+     * of the resolved text, as long as needed for the start of a match, and at most one unfinished escape.
+     * A match is only recorded: the stream is delivered as it stands.
+     */
+    private void monitorResolvedLiterals(
+            List<Rule> rules,
+            EnumSet<Outcome> seen,
+            Map<String, ResolvedTail> tails,
+            int keep,
+            String field,
+            String text) {
+        var tail = tails.computeIfAbsent(field, ignored -> new ResolvedTail());
+        String window = tail.pending + text;
+        tail.pending = unfinished(window);
+        String resolved =
+                tail.decoded + decodedJsonString(window.substring(0, window.length() - tail.pending.length()));
+        tail.decoded = resolved.length() <= keep ? resolved : resolved.substring(resolved.length() - keep);
+        // The text is still kept, because plain text before a frame can complete a match that the escapes in
+        // the frame begin. The rules only run once a backslash has been seen: without one the resolved text is
+        // the text as written, which monitorLiterals has matched already.
+        if (!tail.started) {
+            if (window.indexOf((char) 92) < 0) return;
+            tail.started = true;
+        }
+        for (var rule : rules) {
+            if (rule.caseSensitive()
+                    ? resolved.contains(rule.literal())
+                    : foldedMatches(resolved, rule.literal(), null)) {
+                var outcome = rule.action() == Action.BLOCK ? Outcome.BLOCK : Outcome.REDACT;
+                if (seen.add(outcome)) emit(Direction.OUTPUT, Mode.MONITOR, outcome);
+            }
+        }
+    }
+
+    /**
+     * The end of {@code text} that cannot be resolved yet because the escape at its end may be incomplete. It
+     * starts at the last backslash that begins an escape, so the text before it ends between escapes and is
+     * never cut inside a run of backslashes. Nothing is pending when the text ends with an even number of
+     * backslashes, because they pair up, or when the escape is already whole.
+     */
+    private static String unfinished(String text) {
+        int last = text.lastIndexOf((char) 92);
+        if (last < 0) return "";
+        int run = 1;
+        while (last - run >= 0 && text.charAt(last - run) == (char) 92) run++;
+        // An even run pairs up and its last backslash is an escaped one; an odd run ends in one that begins an escape.
+        return run % 2 == 1 && partialEscape(text, last) ? text.substring(last) : "";
+    }
+
+    /** Whether the escape that begins at {@code start} may still be completed by text that follows. */
+    private static boolean partialEscape(String text, int start) {
+        int length = text.length() - start;
+        if (length == 1) return true;
+        if (text.charAt(start + 1) != 'u') return false;
+        for (int i = start + 2; i < text.length(); i++) if (hexDigit(text.charAt(i)) < 0) return false;
+        if (length < 6) return true;
+        if (!Character.isHighSurrogate((char) hex4(text, start + 2))) return false;
+        // A high surrogate is written as two escapes; the second may still be incomplete.
+        return length == 6 || text.charAt(start + 6) == (char) 92 && text.charAt(start + 7) == 'u' && length < 12;
+    }
+
+    /** What one tool call's arguments contributed to the resolved text: the part already resolved and the part pending. */
+    private static final class ResolvedTail {
+        private boolean started;
+        private String decoded = "";
+        private String pending = "";
+    }
+
     private void inspectMonitoredOutput(
             ExternalInspection external,
             SemanticInspection semantic,
@@ -1122,22 +1294,34 @@ public final class LlmChatGuardrails {
                 .filter(Objects::nonNull)
                 .map(StringBuilder::toString)
                 .toList());
+        // The arguments as they stand go into both lists. The semantic and external inspectors get the other
+        // list, where each tool call's arguments appear with their JSON string escapes resolved, which is never
+        // longer than the arguments as they stand.
+        var inspected = new ArrayList<>(texts);
+        var resolved = new ArrayList<String>();
         for (var entry : capture.fields.entrySet()) {
             if (!entry.getKey().startsWith(TOOL_ARGUMENTS)) continue;
             if (texts.size() == LlmExternalChatInspector.MAX_TEXT_FIELDS) throw new InspectionException();
-            texts.add(entry.getValue().toString());
+            String raw = entry.getValue().toString();
+            String value = decodedJsonString(raw);
+            texts.add(raw);
+            inspected.add(value);
+            if (value != raw) resolved.add(value);
         }
         if (texts.isEmpty()) return;
         var evaluation = new Evaluation(Mode.MONITOR, regexRules);
+        // A regular expression is matched on the arguments as written, as before, and on the resolved text,
+        // so it also finds a word hidden behind escapes.
         for (String value : texts) evaluation.inspect(value, false);
+        for (String value : resolved) evaluation.inspect(value, false);
         var outcome = evaluation.blocked ? Outcome.BLOCK : evaluation.redacted ? Outcome.REDACT : null;
         if (outcome != null && seen.add(outcome)) emit(Direction.OUTPUT, Mode.MONITOR, outcome);
-        inspectSemantic(Direction.OUTPUT, semantic, settings -> texts.stream()
+        inspectSemantic(Direction.OUTPUT, semantic, settings -> inspected.stream()
                 .filter(value -> !value.isBlank())
                 .toList());
         if (external == null) return;
         try {
-            if (externalSpans(external, texts).stream().anyMatch(mask -> !mask.isEmpty())) {
+            if (externalSpans(external, inspected).stream().anyMatch(mask -> !mask.isEmpty())) {
                 emit(
                         Direction.OUTPUT,
                         Mode.MONITOR,
@@ -1154,7 +1338,18 @@ public final class LlmChatGuardrails {
         REDACTED
     }
 
-    private record InspectedField(Fragments fragments, boolean structured) {}
+    /**
+     * One output field. {@code structured} means it cannot be rewritten, so a match refuses the response.
+     * {@code arguments} marks a tool call's arguments, the one field that is a JSON document carried as a
+     * string and can hide a word behind JSON string escapes.
+     */
+    private record InspectedField(Fragments fragments, boolean structured, boolean arguments) {
+        /** The text handed to semantic and external inspection: arguments with their escapes resolved. */
+        String text() {
+            String raw = fragments.text.toString();
+            return arguments ? decodedJsonString(raw) : raw;
+        }
+    }
 
     private record ExternalInspection(
             LlmExternalChatInspector.Config config,
@@ -1241,6 +1436,76 @@ public final class LlmChatGuardrails {
         return value.stringValue();
     }
 
+    /**
+     * The same text with JSON string escapes resolved, for inspection only. Tool arguments travel as a string
+     * whose content is itself JSON, so a word can be hidden there as {@code \\uXXXX} or an escaped quote. The
+     * result is never written back: it is used to detect a match, and a structured field that matches is refused
+     * rather than rewritten. The output is never longer than the input. An escape that is incomplete or invalid is
+     * kept as written, so malformed arguments are still scanned as their raw text.
+     */
+    static String decodedJsonString(String raw) {
+        int escape = raw.indexOf('\\');
+        if (escape < 0) return raw;
+        var decoded = new StringBuilder(raw.length());
+        decoded.append(raw, 0, escape);
+        for (int i = escape; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c != '\\' || i + 1 >= raw.length()) {
+                decoded.append(c);
+                continue;
+            }
+            char next = raw.charAt(++i);
+            switch (next) {
+                case '"' -> decoded.append('"');
+                case '\\' -> decoded.append('\\');
+                case '/' -> decoded.append('/');
+                case 'b' -> decoded.append('\b');
+                case 'f' -> decoded.append('\f');
+                case 'n' -> decoded.append('\n');
+                case 'r' -> decoded.append('\r');
+                case 't' -> decoded.append('\t');
+                case 'u' -> {
+                    int code = hex4(raw, i + 1);
+                    if (code < 0) {
+                        // Not four hex digits: keep the escape exactly as written.
+                        decoded.append('\\').append('u');
+                        continue;
+                    }
+                    i += 4;
+                    if (Character.isHighSurrogate((char) code) && raw.startsWith("\\u", i + 1)) {
+                        int low = hex4(raw, i + 3);
+                        if (low >= 0 && Character.isLowSurrogate((char) low)) {
+                            decoded.appendCodePoint(Character.toCodePoint((char) code, (char) low));
+                            i += 6;
+                            continue;
+                        }
+                    }
+                    decoded.append((char) code);
+                }
+                default -> decoded.append('\\').append(next);
+            }
+        }
+        return decoded.toString();
+    }
+
+    private static int hex4(String text, int from) {
+        if (from + 4 > text.length()) return -1;
+        int code = 0;
+        for (int i = from; i < from + 4; i++) {
+            int digit = hexDigit(text.charAt(i));
+            if (digit < 0) return -1;
+            code = code << 4 | digit;
+        }
+        return code;
+    }
+
+    /** The value of an ASCII hex digit, or -1 for any other character: JSON admits only these in an escape. */
+    private static int hexDigit(char c) {
+        return c >= '0' && c <= '9'
+                ? c - '0'
+                : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+    }
+
     private static String wire(Enum<?> value) {
         return value.name().toLowerCase(Locale.ROOT);
     }
@@ -1271,6 +1536,20 @@ public final class LlmChatGuardrails {
             String content = fragments.text.toString();
             var masks = inspect(content, structured);
             if (masks != null) fragments.mask(content, masks);
+        }
+
+        /**
+         * Tool arguments are a JSON document carried as one string, so a word in them can be hidden behind JSON
+         * string escapes. They are checked as they stand and, only when resolving the escapes changes the text,
+         * once more with the escapes resolved. The resolved text is only used to find a match: arguments are
+         * structured, so a match refuses the request and is never written back.
+         */
+        private void inspectArguments(Fragments fragments) {
+            inspect(fragments, true);
+            if (blocked || fragments.text.isEmpty()) return;
+            String raw = fragments.text.toString();
+            String resolved = decodedJsonString(raw);
+            if (resolved != raw) inspect(resolved, true);
         }
 
         private BitSet inspect(String content, boolean structured) {
@@ -1492,10 +1771,10 @@ public final class LlmChatGuardrails {
             var result = new ArrayList<InspectedField>(OUTPUT_FIELDS.size());
             for (var field : OUTPUT_FIELDS) {
                 var fragments = fields.get(field);
-                if (fragments != null) addField(result, fragments, nonRedactable(field, structuredOutput));
+                if (fragments != null) addField(result, fragments, nonRedactable(field, structuredOutput), false);
             }
             for (var entry : fields.entrySet())
-                if (entry.getKey().startsWith(TOOL_ARGUMENTS)) addField(result, entry.getValue(), true);
+                if (entry.getKey().startsWith(TOOL_ARGUMENTS)) addField(result, entry.getValue(), true, true);
             return result;
         }
 
