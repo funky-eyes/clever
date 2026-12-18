@@ -82,6 +82,11 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
         return true;
     }
 
+    /** Whether this completion projects onto the legacy single-call {@code function_call} wire shape. */
+    boolean legacy() {
+        return tools.legacy();
+    }
+
     byte[] project(ObjectNode src) {
         var result = transform(src);
         return result == null ? null : frame(OpenAiChatJson.JSON.writeValueAsBytes(result));

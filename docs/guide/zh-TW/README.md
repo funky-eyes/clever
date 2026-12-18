@@ -408,7 +408,7 @@ Anthropic SDK 可將 Clever 呼叫權杖用作 API Key，使用已授權的 Chat
 
 為 DashScope Fun-ASR 模型設定每秒音訊單價。Clever 依供應商回報的時長結算每個 WebSocket 任務，包含中斷前已回報的部分用量。[模型計價](../../llm-registry.md#spend-estimates-and-team-budgets)
 
-在 `/v1/chat/completions` 中以 `tools` 宣告函式，從回傳的 `tool_calls` 取得呼叫。應用程式驗證參數後執行，並使用包含 `tool_call_id` 的 `tool` 訊息提交結果。[函式呼叫格式](../../llm-registry.md#function-tools) 頂層 `functions: null`、`function_call: null` 與 assistant 歷史中的 `function_call: null` 會視為未提供。只有 OpenAI 相容目標支援部分舊版 `functions` 和 `function_call` 格式。需要轉換請求協議的路由不支援這種格式。
+在 `/v1/chat/completions` 中以 `tools` 宣告函式，從回傳的 `tool_calls` 取得呼叫。應用程式驗證參數後執行，並使用包含 `tool_call_id` 的 `tool` 訊息提交結果。[函式呼叫格式](../../llm-registry.md#function-tools) 頂層 `functions: null`、`function_call: null` 與 assistant 歷史中的 `function_call: null` 會視為未提供。只有 OpenAI 相容目標和專用 Anthropic 轉接器支援部分舊版 `functions` 和 `function_call` 格式，其中專用 Anthropic 轉接器僅支援單一 choice。Vertex、Bedrock 等其他轉換轉接器不支援舊版格式。
 
 需要 JSON 輸出時，在 `/v1/chat/completions` 中選擇支援 `response_format` 的 OpenAI 相容模型，使用 `json_object` 啟用 JSON 模式，或用 `json_schema` 指定輸出結構。SSE 使用相同參數。[結構化輸出](../../llm-registry.md#structured-output)
 

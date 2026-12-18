@@ -1558,7 +1558,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         var types = response.headers().allValues("content-type");
         if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
         return anthropic
-                ? OpenAiChatJson.response(AnthropicChat.response(response.body()), alias, tools)
+                ? OpenAiChatJson.response(AnthropicChat.response(response.body(), tools.legacy()), alias, tools)
                 : OpenAiChatJson.response(
                         OpenAiChatJson.object(response.body()), alias, tools, audioFormat, logprobs, expectedChoices);
     }

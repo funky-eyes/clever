@@ -16,6 +16,7 @@ final class AnthropicEvents {
     private volatile LlmUsageStore.Counts counts;
     private int index;
     private int toolIndex = -1;
+    private boolean legacyArguments;
     private String block;
     private boolean finished;
     private boolean donePending;
@@ -81,6 +82,13 @@ final class AnthropicEvents {
                 || !value.path("input").isObject()
                 || !value.path("input").isEmpty()) throw Failure.provider();
         block = "tool_use";
+        if (chunks.legacy()) {
+            if (!OpenAiTools.id(value.path("id"))) throw Failure.provider();
+            if (toolIndex >= 0) throw Failure.provider();
+            toolIndex = 0;
+            legacyArguments = false;
+            return emitLegacy("name", value.path("name").textValue());
+        }
         var delta = JSON.createObjectNode();
         var calls = delta.putArray("tool_calls");
         AnthropicChat.addCall(calls, value).put("arguments", "");
@@ -99,6 +107,13 @@ final class AnthropicEvents {
         if (!"tool_use".equals(block)
                 || !textEquals(value.path("type"), "input_json_delta")
                 || !value.path("partial_json").isTextual()) throw Failure.provider();
+        if (chunks.legacy()) {
+            String partial = value.path("partial_json").textValue();
+            // An explicit empty fragment is a no-op so the settled "{}" is still emitted at block_stop.
+            if (partial.isEmpty()) return null;
+            legacyArguments = true;
+            return emitLegacy("arguments", partial);
+        }
         var delta = JSON.createObjectNode();
         delta.putArray("tool_calls")
                 .addObject()
@@ -110,9 +125,19 @@ final class AnthropicEvents {
 
     private ObjectNode blockStop(JsonNode source) {
         verifyIndex(source, block != null && !finished);
+        boolean emptyArguments = "tool_use".equals(block) && chunks.legacy() && !legacyArguments;
         block = null;
         index++;
+        // A legacy empty {} tool that produced no argument deltas still emits a complete "{}" object.
+        if (emptyArguments) return emitLegacy("arguments", "{}");
         return null;
+    }
+
+    /** Emits the outer chunk delta wrapping a single legacy {@code function_call} field. */
+    private ObjectNode emitLegacy(String key, String value) {
+        var delta = JSON.createObjectNode();
+        delta.putObject("function_call").put(key, value);
+        return emit(delta, null);
     }
 
     private void verifyIndex(JsonNode source, boolean state) {
@@ -133,9 +158,10 @@ final class AnthropicEvents {
         // Validate the settled counts before publishing the final choice.
         var normalizedUsage = AnthropicChat.usage(usage);
         finished = true;
-        var chunk = emit(
-                JSON.createObjectNode(),
-                AnthropicChat.stopReason(source.path("delta").path("stop_reason")));
+        String reason = AnthropicChat.stopReason(source.path("delta").path("stop_reason"));
+        // A legacy tool_use stop maps onto the single function_call finish; a plain stop stays a normal stop.
+        if (chunks.legacy() && "tool_calls".equals(reason)) reason = "function_call";
+        var chunk = emit(JSON.createObjectNode(), reason);
         counts = OpenAiChatJson.reported(normalizedUsage);
         return chunk;
     }
