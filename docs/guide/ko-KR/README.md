@@ -408,7 +408,7 @@ Anthropic SDK는 Clever 호출 토큰을 API 키로 사용하고 허용된 Chat 
 
 DashScope Fun-ASR 모델은 오디오 초당 요금을 설정합니다. Clever는 연결이 끊어지기 전에 보고된 사용량을 포함해 공급자가 보고한 오디오 길이로 WebSocket 작업마다 비용을 정산합니다. [모델 요금](../../llm-registry.md#spend-estimates-and-team-budgets)
 
-`/v1/chat/completions`에서 `tools`로 함수를 정의하고 응답의 `tool_calls`를 읽습니다. 애플리케이션에서 인수를 검증한 후 실행하고, `tool_call_id`를 포함하는 `tool` 메시지로 결과를 보냅니다. [함수 호출 형식](../../llm-registry.md#function-tools) 최상위 `functions: null` / `function_call: null`과 assistant 기록의 `function_call: null`은 생략된 것으로 처리합니다. null이 아닌 이전 함수 호출은 아직 지원하지 않습니다.
+`/v1/chat/completions`에서 `tools`로 함수를 정의하고 응답의 `tool_calls`를 읽습니다. 애플리케이션에서 인수를 검증한 후 실행하고, `tool_call_id`를 포함하는 `tool` 메시지로 결과를 보냅니다. [함수 호출 형식](../../llm-registry.md#function-tools) 최상위 `functions: null` / `function_call: null`과 assistant 기록의 `function_call: null`은 생략된 것으로 처리합니다. 이 이전 형식은 OpenAI 호환 대상에서만 동작하며 요청을 다른 공급자 프로토콜로 변환하는 경로에서는 동작하지 않습니다.
 
 JSON 출력이 필요하면 `/v1/chat/completions`에서 `response_format`을 지원하는 OpenAI 호환 모델을 선택합니다. JSON 모드는 `json_object`로, 구조화된 출력은 `json_schema`로 요청합니다. SSE에도 같은 옵션을 사용합니다. [구조화된 출력](../../llm-registry.md#structured-output)
 

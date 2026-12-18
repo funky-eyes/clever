@@ -31,7 +31,7 @@ final class LlmUsageEstimator {
             }
             if (!prompt.add(3 * divisor) || !prompt.node(message, 0)) return null;
         }
-        for (String key : new String[] {"tools", "response_format"}) {
+        for (String key : new String[] {"tools", "response_format", "functions", "function_call"}) {
             var value = body.get(key);
             if (value != null && !prompt.node(value, 0)) return null;
         }
@@ -62,6 +62,13 @@ final class LlmUsageEstimator {
             var name = function.path("name");
             if (name.isTextual() && !name.textValue().isEmpty() && !output.add(divisor)) return;
             if (!output.text(name) || !output.text(function.path("arguments"))) return;
+        }
+        var legacy = message.path("function_call");
+        if (legacy.isObject()) {
+            if (!output.visit()) return;
+            var name = legacy.path("name");
+            if (name.isTextual() && !name.textValue().isEmpty() && !output.add(divisor)) return;
+            if (!output.text(name) || !output.text(legacy.path("arguments"))) return;
         }
     }
 

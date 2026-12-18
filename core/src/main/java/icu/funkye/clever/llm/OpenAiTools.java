@@ -2,6 +2,7 @@ package icu.funkye.clever.llm;
 
 import tools.jackson.databind.JsonNode;
 
+import java.nio.charset.StandardCharsets;
 import java.util.BitSet;
 import java.util.HashSet;
 import java.util.Set;
@@ -21,6 +22,8 @@ final class OpenAiTools {
     private static final Set<String> FUNCTION = Set.of("name", "arguments");
     private static final Set<String> CHOICES = Set.of("none", "auto", "required");
 
+    private static final int MAX_LEGACY_ARGUMENTS = 64 * 1024;
+
     private OpenAiTools() {}
 
     static void validateOptions(JsonNode body) {
@@ -31,16 +34,7 @@ final class OpenAiTools {
             names = HashSet.newHashSet(tools.size());
             for (var tool : tools) {
                 var function = tool.path("function");
-                if (!fields(tool, TOOL)
-                        || !type(tool)
-                        || !fields(function, DEFINITION)
-                        || !name(function.path("name"))
-                        || !optionalText(function.path("description"))
-                        || (!function.path("parameters").isMissingNode()
-                                && !function.get("parameters").isObject())
-                        || (!absent(function.path("strict"))
-                                && !function.get("strict").isBoolean())
-                        || !names.add(function.get("name").textValue()))
+                if (!fields(tool, TOOL) || !type(tool) || !definition(function, names))
                     throw Failure.invalid("tools", "Invalid or duplicate function tool.");
             }
         }
@@ -66,12 +60,105 @@ final class OpenAiTools {
                 && names.contains(name.textValue());
     }
 
-    record Selection(Set<String> names, int maxCalls) {
-        static final Selection NONE = new Selection(Set.of(), 0);
+    /**
+     * Validate the deprecated {@code functions} / {@code function_call} request fields. A non-null legacy declaration
+     * may not be mixed with a non-null modern {@code tools} / {@code tool_choice}, so a request is either legacy or
+     * modern and is never silently coerced between the two.
+     */
+    static void validateLegacy(JsonNode body) {
+        var functions = body.path("functions");
+        boolean hasFunctions = !absent(functions);
+        if (!hasFunctions) {
+            if (!absent(body.path("function_call")))
+                throw Failure.invalid("function_call", "function_call requires declared functions.");
+            return;
+        }
+        if (!absent(body.path("tools"))
+                || !absent(body.path("tool_choice"))
+                || !absent(body.path("parallel_tool_calls")))
+            throw Failure.invalid(
+                    "functions",
+                    "Legacy function calling cannot be combined with tools, tool_choice or parallel_tool_calls.");
+        if (!array(functions)) throw Failure.invalid("functions", "Expected one to 128 function definitions.");
+        Set<String> names = HashSet.newHashSet(functions.size());
+        for (var function : functions)
+            if (!definition(function, names))
+                throw Failure.invalid("functions", "Invalid or duplicate function definition.");
+        if (!absent(body.path("function_call"))) legacyChoice(body.path("function_call"), names);
+    }
+
+    /** Shared {@code {name, description, parameters, strict}} definition check for modern tools and legacy functions. */
+    private static boolean definition(JsonNode function, Set<String> names) {
+        if (!fields(function, DEFINITION)
+                || !name(function.path("name"))
+                || !optionalText(function.path("description"))
+                || (!function.path("parameters").isMissingNode()
+                        && !function.get("parameters").isObject())
+                || (!absent(function.path("strict")) && !function.get("strict").isBoolean())) return false;
+        return names.add(function.get("name").textValue());
+    }
+
+    private static void legacyChoice(JsonNode choice, Set<String> names) {
+        if (choice.isTextual()) {
+            if ("none".equals(choice.textValue()) || "auto".equals(choice.textValue())) return;
+            throw Failure.invalid("function_call", "Expected \"none\", \"auto\" or {\"name\": \"...\"}.");
+        }
+        var name = choice.path("name");
+        if (!fields(choice, Set.of("name")) || !name(name) || names.isEmpty() || !names.contains(name.textValue()))
+            throw Failure.invalid("function_call", "Expected a declared function name.");
+    }
+
+    /**
+     * A legacy assistant-history {@code function_call} is authorized against the function names a request declared, and
+     * must carry bounded textual arguments. Legacy output has a single call per turn.
+     */
+    static boolean legacyCalls(JsonNode call, Selection selection) {
+        if (!fields(call, FUNCTION)) return false;
+        var name = call.path("name");
+        var arguments = call.path("arguments");
+        if (!name(name) || (selection != null && !selection.names().contains(name.textValue()))) return false;
+        if (!arguments.isTextual()) return false;
+        return argumentsStrictJson(arguments.textValue());
+    }
+
+    /** Legacy arguments must be a bounded, complete, strict JSON object. */
+    static boolean argumentsStrictJson(String arguments) {
+        if (arguments.length() > MAX_LEGACY_ARGUMENTS) return false;
+        return OpenAiChatJson.object(arguments.getBytes(StandardCharsets.UTF_8)) != null;
+    }
+
+    /** {@link #selection} for a legacy request: the declared {@code functions} and their single-call output contract. */
+    static Selection legacySelection(JsonNode body) {
+        var functions = body.path("functions");
+        if (absent(functions)) return null;
+        var choice = body.path("function_call");
+        if (textEquals(choice, "none")) return new Selection(Set.of(), 0, true);
+        if (choice.isObject() && choice.has("name"))
+            return new Selection(Set.of(choice.path("name").textValue()), 1, true);
+        return legacyHistory(body);
+    }
+
+    /** History is authorized against every declared function name, regardless of the current output choice. */
+    static Selection legacyHistory(JsonNode body) {
+        var functions = body.path("functions");
+        if (absent(functions)) return null;
+        var names = HashSet.<String>newHashSet(functions.size());
+        for (var function : functions) names.add(function.path("name").textValue());
+        return new Selection(names, 1, true);
+    }
+
+    record Selection(Set<String> names, int maxCalls, boolean legacy) {
+        static final Selection NONE = new Selection(Set.of(), 0, false);
+
+        Selection(Set<String> names, int maxCalls) {
+            this(names, maxCalls, false);
+        }
     }
 
     /** Read only a previously validated body. Text requests reuse the empty selection. */
     static Selection selection(JsonNode body) {
+        var legacy = legacySelection(body);
+        if (legacy != null) return legacy;
         var tools = body.get("tools");
         return tools == null ? Selection.NONE : declaredSelection(body, tools);
     }
@@ -190,6 +277,55 @@ final class OpenAiTools {
 
         boolean complete() {
             return started != 0 && arguments.nextClearBit(0) == started;
+        }
+    }
+
+    /**
+     * Bounded per-choice state for one legacy {@code delta.function_call} fragment. The first fragment carries the name
+     * and every fragment contributes arguments, which are accumulated and held until a validated
+     * {@code function_call} finish emits the single complete object; fragments are never forwarded as they arrive.
+     * A legacy stream exposes a single call, so it is authorized against the request's declared function names before
+     * anything is emitted, and a name never changes once present.
+     */
+    static final class LegacyStream {
+        private final Selection selection;
+        private final StringBuilder buffer = new StringBuilder();
+        private String name;
+
+        LegacyStream(Selection selection) {
+            this.selection = selection;
+        }
+
+        void accept(JsonNode functionCall) {
+            if (!(functionCall instanceof tools.jackson.databind.node.ObjectNode node)
+                    || !FUNCTION.containsAll(node.propertyNames())) throw Failure.provider();
+            boolean hasName = node.has("name");
+            boolean hasArguments = node.has("arguments");
+            // An empty fragment and any post-start fragment without arguments are refused.
+            if (!hasName && !hasArguments) throw Failure.provider();
+            if (hasName) {
+                if (this.name != null
+                        || !name(node.path("name"))
+                        || !selection.names().contains(node.get("name").textValue())) throw Failure.provider();
+                this.name = node.get("name").textValue();
+            } else if (this.name == null) {
+                throw Failure.provider();
+            }
+            if (hasArguments) {
+                var arguments = node.get("arguments");
+                if (!arguments.isTextual()) throw Failure.provider();
+                if (buffer.length() + arguments.textValue().length() > MAX_LEGACY_ARGUMENTS) throw Failure.provider();
+                buffer.append(arguments.textValue());
+            }
+        }
+
+        /**
+         * A completed legacy call: the declared name and the exact buffered arguments, which must be one bounded
+         * strict JSON object. Returns nothing usable unless every fragment validated.
+         */
+        tools.jackson.databind.node.ObjectNode complete() {
+            if (name == null || !argumentsStrictJson(buffer.toString())) throw Failure.provider();
+            return OpenAiChatJson.JSON.createObjectNode().put("name", name).put("arguments", buffer.toString());
         }
     }
 }
