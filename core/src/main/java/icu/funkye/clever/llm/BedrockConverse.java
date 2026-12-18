@@ -34,6 +34,7 @@ final class BedrockConverse {
     }
 
     static ObjectNode request(ObjectNode body, boolean pdfs) {
+        if (body.hasNonNull("functions")) body = legacyRequest(body);
         if (body.has("audio") || body.has("modalities") || body.has("reasoning_effort"))
             throw Failure.invalid("model", "Unsupported Bedrock Chat option.");
         if (body.has("response_format")
@@ -97,6 +98,19 @@ final class BedrockConverse {
         inferenceConfig(body, result);
         tools(body, result);
         return result;
+    }
+
+    /**
+     * Converts deprecated Chat {@code functions} / {@code function_call} into modern {@code tools} on a copy before the
+     * Converse mapping runs. Converse cannot guarantee strict arguments, so a strict declaration is refused even when
+     * {@code function_call} is {@code "none"} and nothing would enforce it; the modern path handles the rest.
+     */
+    private static ObjectNode legacyRequest(ObjectNode body) {
+        for (var function : body.path("functions"))
+            if (function.path("strict").asBoolean(false))
+                throw Failure.invalid("tools", "Bedrock Converse cannot guarantee strict function arguments.");
+        // Synthesized call_legacy_N ids satisfy the Converse tool id rule.
+        return OpenAiTools.legacyRequest(body.deepCopy(), false);
     }
 
     private static ArrayNode messageBlocks(ArrayNode messages, String role) {
@@ -223,8 +237,14 @@ final class BedrockConverse {
         else if (textEquals(choice, "auto")) config.putObject("toolChoice").putObject("auto");
     }
 
-    static ObjectNode response(byte[] body) {
-        var src = OpenAiChatJson.object(body);
+    /**
+     * Translates a buffered Converse reply. Legacy Chat {@code functions} requests carry at most one call, surfaced as
+     * {@code message.function_call} with a {@code function_call} finish; a {@code tool_use} stop without a call, a
+     * second call, or a mismatched stop reason is refused rather than reshaped.
+     */
+    static ObjectNode response(byte[] body, boolean legacy) {
+        // Legacy exact decimals must survive translation; plain requests keep the lenient parser.
+        var src = legacy ? OpenAiChatJson.requestObject(body) : OpenAiChatJson.object(body);
         if (src == null) throw Failure.provider();
         var message = src.path("output").path("message");
         if (!textEquals(message.path("role"), "assistant")
@@ -244,12 +264,18 @@ final class BedrockConverse {
                 appendReasoning(reasoning, block.path("reasoningContent"));
             else throw Failure.provider();
         }
+        if (legacy && (!calls.isEmpty() || "tool_calls".equals(finish))) {
+            // Exactly one call with a native tool_use stop; plain replies keep their own stop reason.
+            if (calls.size() != 1 || !"tool_calls".equals(finish)) throw Failure.provider();
+            out.set("function_call", calls.get(0).path("function"));
+            choice.put("finish_reason", "function_call");
+        } else if (!calls.isEmpty()) out.set("tool_calls", calls);
+
         if (text.isEmpty()
                 && (!calls.isEmpty()
                         || "content_filter".equals(finish)
                         || !reasoning.isEmpty() && "length".equals(finish))) out.putNull("content");
         else out.put("content", text.toString());
-        if (!calls.isEmpty()) out.set("tool_calls", calls);
         if (!reasoning.isEmpty()) out.put("reasoning_content", reasoning.toString());
         addUsage(result, src.path("usage"));
         return result;
@@ -327,6 +353,7 @@ final class BedrockConverse {
         private final String model;
         private final String id = BedrockConverse.id();
         private final long created = Instant.now().getEpochSecond();
+        private final boolean legacy;
         private int nextBlock;
         private boolean blockOpen;
         private int toolIndex = -1;
@@ -335,9 +362,14 @@ final class BedrockConverse {
         private boolean started;
         private boolean stopped;
         private boolean metadata;
+        /** Legacy: the single pending call ({@code name}, then {@code arguments} at block stop), withheld until a valid end(). */
+        private ObjectNode pendingCall;
 
-        Stream(String model, int frameLimit) {
+        private ObjectNode heldUsage;
+
+        Stream(String model, int frameLimit, boolean legacy) {
             this.model = model;
+            this.legacy = legacy;
             wire = new BedrockEventStream(frameLimit);
         }
 
@@ -361,8 +393,12 @@ final class BedrockConverse {
                 case "contentBlockStop" -> stop(body);
                 case "messageStop" -> {
                     if (!started || stopped || blockOpen) throw Failure.provider();
+                    var finish = finishReason(body.path("stopReason"));
+                    // Legacy: a call must end in tool_use, and tool_use must have produced exactly one complete call.
+                    if (legacy && (pendingCall != null) != "tool_calls".equals(finish)) throw Failure.provider();
                     stopped = true;
-                    emit.accept(chunk(JSON.createObjectNode(), finishReason(body.path("stopReason"))));
+                    // A legacy pending call emits its finish in end() with the single function_call delta.
+                    if (pendingCall == null) emit.accept(chunk(JSON.createObjectNode(), finish));
                 }
                 case "metadata" -> {
                     if (!stopped || metadata) throw Failure.provider();
@@ -370,7 +406,10 @@ final class BedrockConverse {
                     var info = envelope("chat.completion.chunk", id, created, model);
                     info.putArray("choices");
                     addUsage(info, body.path("usage"));
-                    if (info.has("usage")) emit.accept(info);
+                    if (info.has("usage")) {
+                        if (pendingCall != null) heldUsage = info;
+                        else emit.accept(info);
+                    }
                 }
                 default -> throw Failure.provider();
             }
@@ -390,6 +429,12 @@ final class BedrockConverse {
                     || !tool.path("name").isTextual()) throw Failure.provider();
             toolArguments = new StringBuilder();
             toolIndex = tools++;
+            if (legacy) {
+                // Legacy exposes a single call; a second tool block, even after a complete one, is refused.
+                if (pendingCall != null) throw Failure.provider();
+                pendingCall = JSON.createObjectNode().set("name", tool.path("name"));
+                return;
+            }
             var delta = JSON.createObjectNode();
             delta.putArray("tool_calls")
                     .addObject()
@@ -413,6 +458,8 @@ final class BedrockConverse {
                         || toolArguments.length()
                                 > MAX_ARGUMENT_CHARS - arguments.textValue().length()) throw Failure.provider();
                 toolArguments.append(arguments.textValue());
+                // Legacy tool fragments are withheld entirely at the native layer.
+                if (legacy) return;
                 delta.putArray("tool_calls")
                         .addObject()
                         .put("index", toolIndex)
@@ -430,9 +477,11 @@ final class BedrockConverse {
 
         private void stop(ObjectNode body) {
             if (block(body) != nextBlock || !blockOpen) throw Failure.provider();
-            if (toolArguments != null
-                    && OpenAiChatJson.object(toolArguments.toString().getBytes(StandardCharsets.UTF_8)) == null)
-                throw Failure.provider();
+            if (toolArguments != null) {
+                String arguments = toolArguments.toString();
+                if (OpenAiChatJson.object(arguments.getBytes(StandardCharsets.UTF_8)) == null) throw Failure.provider();
+                if (legacy) pendingCall.put("arguments", arguments);
+            }
             toolIndex = -1;
             toolArguments = null;
             blockOpen = false;
@@ -457,6 +506,14 @@ final class BedrockConverse {
         @Override
         public void end(Consumer<ObjectNode> emit) {
             if (!wire.ended() || !stopped) throw Failure.provider();
+            if (pendingCall == null) return;
+            // Only after binary framing and the native terminal: one complete delta, then deferred usage.
+            var function = pendingCall;
+            pendingCall = null;
+            var delta = JSON.createObjectNode();
+            delta.set("function_call", function);
+            emit.accept(chunk(delta, "function_call"));
+            if (heldUsage != null) emit.accept(heldUsage);
         }
     }
 }

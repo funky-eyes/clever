@@ -127,10 +127,7 @@ final class OpenAiStreams implements AutoCloseable {
             throws IOException, InterruptedException {
         var chunks = new OpenAiStreamChunks(alias, includeUsage, usage, tools);
         var frames = new NativeFrames(
-                VertexLlm.legacyFunctions(provider, tools)
-                        ? new VertexGeminiWire.Events(nativeModel, eventLimit, true)
-                        : provider.stream(nativeModel, eventLimit),
-                provider.streamContentType());
+                provider.stream(nativeModel, eventLimit, tools.legacy()), provider.streamContentType());
         return dispatch(request, abort, deadline, new Attempt(chunks, null, usage, frames));
     }
 

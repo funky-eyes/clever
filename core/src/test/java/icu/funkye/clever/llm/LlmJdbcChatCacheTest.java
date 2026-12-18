@@ -191,6 +191,36 @@ class LlmJdbcChatCacheTest {
         }
     }
 
+    @Test
+    void corruptSharedReplayIsAMissButValidCompletionIsServed() throws Exception {
+        try (var db = database()) {
+            try (var c = db.getConnection();
+                    var s = c.createStatement()) {
+                s.execute("CREATE TABLE clever_llm_chat_cache (slot INTEGER PRIMARY KEY, digest VARCHAR(64),"
+                        + " generation VARCHAR(36), expires_at BIGINT, reply BLOB, partition_digest VARCHAR(64),"
+                        + " embedding BLOB)");
+            }
+            var jdbc = new LlmJdbcChatCache(db, true);
+            var key = new LlmExactChatCache.Key(FIRST.digest(), true);
+            var cache = new LlmExactChatCache(jdbc);
+            // Otherwise valid text completion without the public id/created fields the replay layer supplies.
+            var completion = "{\"object\":\"chat.completion\",\"model\":\"model-alias\",\"choices\":[{\"index\":0,"
+                    + "\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"hello\"}}]}";
+
+            assertThat(jdbc.put(key, completion.replace("hello", "[]").getBytes(), 60, null))
+                    .isTrue();
+            assertThat(cache.get(key, LlmRegistry.CacheBackend.SHARED)).isNull();
+
+            assertThat(jdbc.put(key, completion.replace("hello", "{} {}").getBytes(), 60, null))
+                    .isTrue();
+            assertThat(cache.get(key, LlmRegistry.CacheBackend.SHARED)).isNull();
+
+            assertThat(jdbc.put(key, completion.replace("hello", "{}").getBytes(), 60, null))
+                    .isTrue();
+            assertThat(cache.get(key, LlmRegistry.CacheBackend.SHARED)).isNotNull();
+        }
+    }
+
     private static HikariDataSource database() {
         var config = new HikariConfig();
         config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
