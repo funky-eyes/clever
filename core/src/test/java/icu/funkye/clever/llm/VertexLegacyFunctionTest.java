@@ -232,12 +232,59 @@ class VertexLegacyFunctionTest {
     }
 
     @Test
-    void supportsLegacyFunctionsOnlyForGeminiTargets() {
+    void supportsLegacyFunctionsForGemini2AndClaudeTargets() {
         assertThat(VertexLlm.supportsLegacyFunctions("gemini-2.0-flash")).isTrue();
         assertThat(VertexLlm.supportsLegacyFunctions("gemini-2.5-pro")).isTrue();
         assertThat(VertexLlm.supportsLegacyFunctions("gemini-3.5-flash")).isFalse();
-        assertThat(VertexLlm.supportsLegacyFunctions("claude-sonnet-4")).isFalse();
+        assertThat(VertexLlm.supportsLegacyFunctions("claude-sonnet-4")).isTrue();
+        assertThat(VertexLlm.supportsLegacyFunctions("claude-sonnet-4-6@default"))
+                .isTrue();
+        assertThat(VertexLlm.supportsLegacyFunctions("claude-sonnet-4@20250514"))
+                .isTrue();
+        assertThat(VertexLlm.supportsLegacyFunctions("claude-bad@../other")).isFalse();
         assertThat(VertexLlm.supportsLegacyFunctions(null)).isFalse();
+    }
+
+    @Test
+    void preflightsOnlySupportedClaudeLegacyCallsWithoutRewritingTheFallback() {
+        var vertex = new VertexLlm();
+        String model = "claude-sonnet-4-6@default";
+        var body = request(
+                """
+                {"model":"alias","messages":[{"role":"user","content":"weather?"}],
+                 "functions":[{"name":"lookup","parameters":{"type":"object"}}]}
+                """);
+        var original = body.deepCopy();
+        assertThat(vertex.supportsRequest(body, null, model)).isTrue();
+        assertThat(body).isEqualTo(original);
+        assertThat(vertex.supportsRequest(body, null, "claude-other@invalid")).isFalse();
+        assertThat(vertex.supportsRequest(body.deepCopy().put("n", 2), null, model))
+                .isFalse();
+        assertThat(vertex.supportsRequest(body.deepCopy().put("temperature", 1.1), null, model))
+                .isFalse();
+        assertThat(vertex.supportsRequest(body.deepCopy().put("n", 4294967297L), null, model))
+                .isFalse();
+        assertThat(vertex.supportsRequest(body.deepCopy().put("n", 1.5), null, model))
+                .isFalse();
+        assertThat(vertex.supportsRequest(body.deepCopy().put("n", 1), null, model))
+                .isTrue();
+        assertThat(vertex.supportsRequest(body.deepCopy().put("function_call", "none"), null, model))
+                .isTrue();
+        assertThat(vertex.supportsRequest(body.deepCopy().put("parallel_tool_calls", false), null, model))
+                .isFalse();
+        var strict = body.deepCopy();
+        ((ObjectNode) strict.at("/functions/0")).put("strict", true);
+        assertThat(vertex.supportsRequest(strict, null, model)).isFalse();
+        var remote = request(
+                """
+                {"model":"alias","messages":[{"role":"user","content":[{"type":"image_url",
+                   "image_url":{"url":"https://example.org/pic.png"}}]}],"functions":[{"name":"lookup"}]}
+                """);
+        assertThat(vertex.supportsRequest(remote, null, model)).isFalse();
+        body.remove("functions");
+        assertThat(vertex.supportsRequest(body, null, model)).isFalse();
+        body.putArray("tools").addObject().put("type", "function").set("function", original.at("/functions/0"));
+        assertThat(vertex.supportsRequest(body, null, model)).isFalse();
     }
 
     private static byte[] candidate(String text, String finish, String... extra) {

@@ -121,11 +121,12 @@ final class LlmExactChatCache {
             boolean exactTextBlocks,
             boolean exactJsonObject) {
         var semantic = policy.semanticCache();
-        boolean textBlocks = (exactTextBlocks || semantic != null && semantic.includeHistory())
-                && LlmSemanticChatCache.eligibleText(request, true) != null;
         boolean json = exactJsonObject && jsonObjectFormat(request);
-        // Array content never reaches the JSON-object path, so text blocks and JSON objects stay disjoint keys.
-        return key(request, credentialId, routes, policy.version(), textBlocks && !json, policy.cacheScope(), json);
+        // JSON-object requests reuse text blocks only on the explicit opt-in; include_history never grants it.
+        boolean textBlocks = (exactTextBlocks || !json && semantic != null && semantic.includeHistory())
+                && eligible(request, true, json)
+                && LlmSemanticChatCache.boundedText(request.path("messages"), true, false) != null;
+        return key(request, credentialId, routes, policy.version(), textBlocks, policy.cacheScope(), json);
     }
 
     static boolean exactTextBlocks(String raw) {

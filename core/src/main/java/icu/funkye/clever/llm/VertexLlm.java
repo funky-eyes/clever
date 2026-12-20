@@ -13,7 +13,7 @@ import java.util.regex.Pattern;
 import static icu.funkye.clever.llm.OpenAiApi.Failure;
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 
-/** Native Vertex endpoints for Google-publisher Gemini Chat and verified text embedding models. */
+/** Native Vertex endpoints for Google-publisher Gemini Chat, Anthropic-publisher Claude Chat and verified text embedding models. */
 final class VertexLlm implements NativeLlmProvider {
     static final String ADAPTER = "vertex";
     private static final Pattern BASE_PATH = Pattern.compile(
@@ -86,9 +86,31 @@ final class VertexLlm implements NativeLlmProvider {
         return model != null && model.length() <= 128 && CLAUDE.matcher(model).matches();
     }
 
-    /** Legacy Chat functions (`functions` / `function_call`) are translated only for Gemini 2.x models. */
+    /** Legacy Chat functions (`functions` / `function_call`) are translated for Gemini 2.x models and Claude models only. */
     static boolean supportsLegacyFunctions(String model) {
-        return model != null && GEMINI.matcher(model).matches();
+        return model != null && (GEMINI.matcher(model).matches() || claudeModel(model));
+    }
+
+    /**
+     * Vertex Claude takes legacy Chat functions only through the native Messages translation, so the original caller body
+     * is preflighted before any credentials are requested. Modern tools and every other Chat shape stay rejected.
+     */
+    private static AnthropicMessages.Request legacyClaude(ObjectNode chat, String model) {
+        if (!chat.hasNonNull("functions"))
+            throw Failure.invalid("model", "Unsupported Vertex publisher model for this route.");
+        var n = chat.get("n");
+        if (n != null && (!OpenAiChatJson.whole(n) || n.longValue() != 1))
+            throw Failure.invalid("n", "Vertex Claude legacy functions require a single choice.");
+        OpenAiTools.validateLegacy(chat);
+        for (var function : chat.path("functions"))
+            if (function.path("strict").asBoolean(false))
+                throw Failure.invalid("functions", "Vertex Claude does not accept strict legacy functions.");
+        boolean stream = chat.path("stream").asBoolean(false);
+        var request = new AnthropicMessages.Request(
+                AnthropicChat.request(chat, model, false), stream, Set.of(), AnthropicRequestOptions.STABLE);
+        if (!supportsAnthropic(request, model))
+            throw Failure.invalid("model", "The configured Vertex Claude model does not support this request.");
+        return request;
     }
 
     static boolean supportsAnthropic(AnthropicMessages.Request input, String model) {
@@ -149,7 +171,8 @@ final class VertexLlm implements NativeLlmProvider {
     @Override
     public boolean supportsRequest(ObjectNode chat, OpenAiEmbeddings.Request embeddings, String model) {
         try {
-            payload(chat, embeddings, model, false);
+            if (embeddings == null && claudeModel(model)) legacyClaude(chat, model);
+            else payload(chat, embeddings, model, false);
             return true;
         } catch (Failure unsupported) {
             return false;
@@ -168,6 +191,10 @@ final class VertexLlm implements NativeLlmProvider {
             RequestAbortSignal abort,
             LlmCallerStore.Recheck recheck)
             throws Exception {
+        if (claudeModel(model.providerModel()) && embeddings == null) {
+            var request = legacyClaude(chat, model.providerModel());
+            return prepareAnthropic(request, false, model, base, secret, http, deadline, abort, recheck);
+        }
         var body = payload(
                 chat, embeddings, model.providerModel(), model.capability() == LlmRegistry.Capability.GEMINI_GENERATE);
         validateBase(base);

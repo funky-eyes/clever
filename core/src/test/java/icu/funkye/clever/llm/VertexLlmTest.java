@@ -10,6 +10,7 @@ import icu.funkye.clever.auth.LocalJwtService;
 import icu.funkye.clever.auth.SessionTokenService;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
@@ -50,6 +51,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static icu.funkye.clever.llm.LlmRegistry.Capability.CHAT;
@@ -549,6 +551,20 @@ class VertexLlmTest {
 
     @Test
     void servesLegacyFunctionCallsThroughRealChatCompletions() throws Exception {
+        exerciseLegacyCalls(TOOL_MODEL, false);
+    }
+
+    @Test
+    void servesClaudeLegacyCallsThroughRealChatCompletions() throws Exception {
+        exerciseLegacyCalls(CLAUDE_MODEL, false);
+    }
+
+    @Test
+    void guardsClaudeLegacyFunctionArgumentsAndTruncatedStreams() throws Exception {
+        exerciseLegacyCalls(CLAUDE_MODEL, true);
+    }
+
+    private void exerciseLegacyCalls(String targetModel, boolean guarded) throws Exception {
         var config = new HikariConfig();
         config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
         config.setUsername("sa");
@@ -568,8 +584,19 @@ class VertexLlmTest {
                     UUID.randomUUID().toString(), team, "vertex", fixture.base().toString(), "vertex", true, true, 0);
             registry.createProvider(provider, fixture.secret("native-tools-key"));
             var model = new LlmRegistry.Model(
-                    UUID.randomUUID().toString(), team, "tools", provider.id(), TOOL_MODEL, true, 0, CHAT);
+                    UUID.randomUUID().toString(), team, "tools", provider.id(), targetModel, true, 0, CHAT);
             registry.createModel(model);
+            if (CLAUDE_MODEL.equals(targetModel)) {
+                registry.replaceFallbacks(
+                        team,
+                        model.id(),
+                        new LlmRegistry.Fallbacks(
+                                0,
+                                List.of(),
+                                LlmRegistry.RoutingStrategy.FAILOVER,
+                                1,
+                                new LlmRetryPolicy(0, 1, 0, Set.of(429), 0)));
+            }
             var jwt = new LocalJwtService(Optional.of("vertex-tools-test-signing-key-32"));
             var auth = new AuthService(
                     CleverConfig.fromSystem(),
@@ -595,7 +622,27 @@ class VertexLlmTest {
             try (var adapter = new OpenAiChatAdapter(
                             http, BUDGET, 65536, 65536, PlatformRuntimeMetrics.disabled(), usage);
                     var gateway = new NettyHttp1TestServer(router)) {
-                new OpenAiApi(new LlmCallerAccess(auth, registry, targets), adapter, 65536).register(router);
+                var access = new LlmCallerAccess(auth, registry, targets);
+                if (guarded) {
+                    var bindings = LlmGuardrailBindings.parse(
+                            """
+                            {"definitions":[{"id":"guard","local":{"mode":"enforce",
+                              "rules":[{"direction":"both","action":"block","literal":"blocked"}]}}],
+                             "bindings":[{"guardrail_id":"guard","scope":"model","scope_id":"%s"}]}
+                            """
+                                    .formatted(model.id()));
+                    new OpenAiApi(
+                                    access,
+                                    adapter,
+                                    65536,
+                                    65536,
+                                    cipher,
+                                    TelemetryTracer.disabled(),
+                                    new LlmChatGuardrails(null, bindings))
+                            .register(router);
+                } else {
+                    new OpenAiApi(access, adapter, 65536).register(router);
+                }
                 String bearer = jwt.issueApiToken(token);
                 String completions = "/v1/chat/completions";
                 String declaration =
@@ -637,6 +684,11 @@ class VertexLlmTest {
                         .as(strictRejected.body())
                         .isEqualTo(400);
                 assertThat(fixture.calls).isEmpty();
+
+                if (CLAUDE_MODEL.equals(targetModel)) {
+                    verifyLegacyClaude(fixture, gateway, bearer, usage, team, valid, guarded);
+                    return;
+                }
 
                 var buffered = gateway.post(completions, bearer, valid);
                 assertThat(buffered.statusCode()).as(buffered.body()).isEqualTo(200);
@@ -713,6 +765,185 @@ class VertexLlmTest {
                 assertThat(undeclaredReply.body()).doesNotContain("lookup").doesNotContain("{\"id\":3}");
             }
         }
+    }
+
+    private static void verifyLegacyClaude(
+            Fixture fixture,
+            NettyHttp1TestServer gateway,
+            String bearer,
+            JdbcLlmUsageStore usage,
+            String team,
+            String valid,
+            boolean guarded)
+            throws Exception {
+        String path = "/v1/chat/completions";
+        var remote = json(valid);
+        ((ObjectNode) remote.at("/messages/0"))
+                .putArray("content")
+                .addObject()
+                .put("type", "image_url")
+                .putObject("image_url")
+                .put("url", "https://example.org/pic.png");
+        for (String invalid : List.of(
+                remote.toString(),
+                json(valid).put("n", 2).toString(),
+                json(valid).put("temperature", 1.2).toString(),
+                json(valid).put("parallel_tool_calls", false).toString())) {
+            assertThat(gateway.post(path, bearer, invalid).statusCode()).isEqualTo(400);
+        }
+        if (guarded) {
+            var blockedHistory = json(valid);
+            ((ObjectNode) blockedHistory.at("/messages/1/function_call"))
+                    .put("arguments", "{\"id\":\"\\u0062locked\"}");
+            var refused = gateway.post(path, bearer, blockedHistory.toString());
+            assertThat(refused.statusCode()).as(refused.body()).isEqualTo(422);
+            assertThat(refused.body()).contains("guardrail_blocked").doesNotContain("62locked");
+        }
+        assertThat(fixture.calls).isEmpty();
+
+        fixture.claudeReply =
+                """
+                {"type":"message","id":"msg1","role":"assistant","model":"private-claude","stop_reason":"tool_use",
+                 "content":[{"type":"tool_use","id":"toolu_new","name":"lookup","input":{"id":3}}],
+                 "usage":{"input_tokens":10,"output_tokens":3}}
+                """;
+        var named = json(valid);
+        named.putObject("function_call").put("name", "lookup");
+        var response = gateway.post(path, bearer, named.toString());
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        var result = json(response.body());
+        assertThat(result.path("model").textValue()).isEqualTo("tools");
+        assertThat(result.at("/choices/0/finish_reason").textValue()).isEqualTo("function_call");
+        assertThat(result.at("/choices/0/message/function_call/name").textValue())
+                .isEqualTo("lookup");
+        assertThat(result.at("/choices/0/message/function_call/arguments").textValue())
+                .isEqualTo("{\"id\":3}");
+        assertThat(result.at("/choices/0/message").has("tool_calls")).isFalse();
+        assertLegacyClaudeWire(fixture.lastCall());
+        var attempts = usage.diagnostics(
+                team, response.headers().firstValue("x-clever-request-id").orElseThrow());
+        assertThat(attempts).hasSize(1);
+        assertThat(attempts.getFirst().totalTokens()).isEqualTo(13L);
+
+        if (!guarded) {
+            fixture.retryClaude.set(true);
+            var retried = gateway.post(path, bearer, valid);
+            assertThat(retried.statusCode()).as(retried.body()).isEqualTo(200);
+            assertThat(json(retried.body())
+                            .at("/choices/0/message/function_call/name")
+                            .textValue())
+                    .isEqualTo("lookup");
+            var retries = usage.diagnostics(
+                    team, retried.headers().firstValue("x-clever-request-id").orElseThrow());
+            assertThat(retries).hasSize(2);
+            assertThat(retries.stream().filter(a -> "SUCCESS".equals(a.outcome())))
+                    .hasSize(1);
+        }
+
+        fixture.claudeStream =
+                """
+                data: {"type":"message_start","message":{"type":"message","id":"msg1","role":"assistant","model":"private-claude","content":[],"usage":{"input_tokens":10,"output_tokens":0}}}
+
+                data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"new","name":"lookup","input":{}}}
+
+                data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"id\\":"}}
+
+                data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"3}"}}
+
+                data: {"type":"content_block_stop","index":0}
+
+                data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":3}}
+
+                data: {"type":"message_stop"}
+
+                """;
+        var stream = json(valid).put("stream", true);
+        stream.putObject("stream_options").put("include_usage", true);
+        var streamed = gateway.post(path, bearer, stream.toString());
+        assertThat(streamed.statusCode()).as(streamed.body()).isEqualTo(200);
+        assertThat(streamed.body())
+                .contains(
+                        "data: [DONE]",
+                        "\"finish_reason\":\"function_call\"",
+                        "\"arguments\":\"{\\\"id\\\":3}\"",
+                        "\"total_tokens\":13",
+                        "\"name\":\"lookup\"")
+                .doesNotContain("private-claude", "tool_calls", "input_json_delta", "\"error\"");
+        assertThat(fixture.lastCall().path())
+                .isEqualTo(BASE_PATH + ANTHROPIC_PATH + CLAUDE_MODEL + ":streamRawPredict");
+        var upstream = json(fixture.lastCall().body());
+        assertThat(upstream.path("stream").booleanValue()).isTrue();
+        assertThat(upstream.has("stream_options")).isFalse();
+        assertThat(upstream.at("/tool_choice/type").textValue()).isEqualTo("auto");
+        var streamUsage = usage.diagnostics(
+                team, streamed.headers().firstValue("x-clever-request-id").orElseThrow());
+        assertThat(streamUsage).hasSize(1);
+        assertThat(streamUsage.getFirst().totalTokens()).isEqualTo(13L);
+
+        var undeclared = gateway.post(path, bearer, valid.replace("lookup", "other"));
+        assertThat(undeclared.statusCode()).isEqualTo(502);
+        assertThat(undeclared.body()).doesNotContain("lookup", "private-claude");
+        var multiple = json(fixture.claudeReply);
+        multiple.withArray("content")
+                .addObject()
+                .put("type", "tool_use")
+                .put("name", "lookup")
+                .put("id", "second")
+                .putObject("input")
+                .put("id", 4);
+        String original = fixture.claudeReply;
+        fixture.claudeReply = multiple.toString();
+        var ambiguous = gateway.post(path, bearer, valid);
+        assertThat(ambiguous.statusCode()).as(ambiguous.body()).isEqualTo(502);
+        assertThat(ambiguous.body()).doesNotContain("lookup", "second");
+
+        String fullStream = fixture.claudeStream;
+        if (guarded) {
+            fixture.claudeReply = original.replace("\"id\":3", "\"id\":\"blocked\"");
+            var blocked = gateway.post(path, bearer, valid);
+            assertThat(blocked.statusCode()).as(blocked.body()).isEqualTo(422);
+            assertThat(blocked.body()).contains("guardrail_blocked").doesNotContain("arguments");
+            fixture.claudeStream = fullStream.replace("3}\"}}", "\\\"blocked\\\"}\"}}");
+            var blockedStream = gateway.post(path, bearer, stream.toString());
+            assertThat(blockedStream.statusCode()).isEqualTo(200);
+            assertThat(blockedStream.body()).contains("guardrail_blocked").doesNotContain("arguments", "[DONE]");
+        }
+        fixture.claudeStream = fullStream.substring(0, fullStream.indexOf("data: {\"type\":\"content_block_stop\""));
+        var truncated = gateway.post(path, bearer, stream.toString());
+        assertThat(truncated.statusCode()).isEqualTo(200);
+        assertThat(truncated.body())
+                .contains(guarded ? "guardrail_unavailable" : "upstream_error")
+                .doesNotContain("lookup", "arguments", "function_call", "[DONE]");
+        var failed = usage.diagnostics(
+                team, truncated.headers().firstValue("x-clever-request-id").orElseThrow());
+        assertThat(failed).hasSize(1);
+        assertThat(failed.getFirst().outcome()).isEqualTo("UPSTREAM_ERROR");
+        assertThat(fixture.calls.stream().filter(c -> !"/token".equals(c.path())))
+                .hasSize(7);
+    }
+
+    private static void assertLegacyClaudeWire(Call sent) {
+        assertThat(sent.path()).isEqualTo(BASE_PATH + ANTHROPIC_PATH + CLAUDE_MODEL + ":rawPredict");
+        assertThat(sent.authorization()).startsWith("Bearer fixture-token-");
+        assertThat(sent.beta()).isNull();
+        var body = json(sent.body());
+        assertThat(body.path("anthropic_version").textValue()).isEqualTo("vertex-2023-10-16");
+        assertThat(body.propertyNames()).doesNotContain("model", "functions", "function_call", "parallel_tool_calls");
+        assertThat(body.at("/tools/0/name").textValue()).isEqualTo("lookup");
+        assertThat(body.at("/tools/0/input_schema/properties/id/type").textValue())
+                .isEqualTo("integer");
+        assertThat(body.at("/tool_choice/type").textValue()).isEqualTo("tool");
+        assertThat(body.at("/tool_choice/name").textValue()).isEqualTo("lookup");
+        assertThat(body.at("/tool_choice/disable_parallel_tool_use").booleanValue())
+                .isTrue();
+        var call = body.at("/messages/1/content/0");
+        assertThat(call.path("type").textValue()).isEqualTo("tool_use");
+        assertThat(call.path("id").textValue()).isNotBlank();
+        assertThat(call.at("/input/id").intValue()).isEqualTo(1);
+        var toolResult = body.at("/messages/2/content/0");
+        assertThat(toolResult.path("type").textValue()).isEqualTo("tool_result");
+        assertThat(toolResult.path("tool_use_id")).isEqualTo(call.get("id"));
+        assertThat(toolResult.at("/content/0/text").textValue()).isEqualTo("record 1");
     }
 
     private static void assertToolRequest(Call call, boolean stream) {
@@ -863,6 +1094,9 @@ class VertexLlmTest {
         final ConcurrentLinkedQueue<Call> calls = new ConcurrentLinkedQueue<>();
         final CountDownLatch countEntered = new CountDownLatch(1);
         volatile CountDownLatch countBlock;
+        final AtomicBoolean retryClaude = new AtomicBoolean();
+        volatile String claudeReply = CLAUDE_REPLY;
+        volatile String claudeStream = CLAUDE_STREAM;
 
         Fixture() throws IOException {
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -914,9 +1148,13 @@ class VertexLlmTest {
                     }
                     reply(exchange, "application/json", "{\"input_tokens\":37}");
                 } else if (target.endsWith(":streamRawPredict")) {
-                    reply(exchange, "text/event-stream", CLAUDE_STREAM);
+                    reply(exchange, "text/event-stream", claudeStream);
                 } else if (target.endsWith(":rawPredict")) {
-                    reply(exchange, "application/json", CLAUDE_REPLY);
+                    if (retryClaude.getAndSet(false)) {
+                        exchange.sendResponseHeaders(429, -1);
+                        return;
+                    }
+                    reply(exchange, "application/json", claudeReply);
                 } else if (target.endsWith(":predict")) {
                     reply(
                             exchange,

@@ -627,9 +627,9 @@ public final class OpenAiApi {
             }
         }
         // Legacy functions/function_call are honored only by an OpenAI-wire upstream, the Anthropic adapter, the
-        // Vertex Gemini 2.x adapter or Bedrock Converse, which translate them into native tools; any other translated
-        // provider would silently drop them, so fail closed before dispatch rather than forward a request that cannot
-        // be honored. Request eligibility for Bedrock is confirmed by supportsNativeRequest below.
+        // Vertex Claude or Vertex Gemini 2.x adapter, or Bedrock Converse, which translate them into native tools; any
+        // other translated provider would silently drop them, so fail closed before dispatch rather than forward a
+        // request that cannot be honored. Request eligibility for Bedrock is confirmed by supportsNativeRequest below.
         boolean legacyChat = plainChat && (body.has("functions") || body.has("function_call"));
         if (legacyChat) {
             routes = trace.filter(
@@ -644,7 +644,7 @@ public final class OpenAiApi {
                 caller.current();
                 throw Failure.invalid(
                         "functions",
-                        "Legacy function calling requires an OpenAI, Anthropic, Gemini 2.x Vertex or Bedrock Chat target.");
+                        "Legacy function calling requires an OpenAI, Anthropic, Vertex Claude, Vertex Gemini 2.x or Bedrock Chat target.");
             }
         }
         boolean audioInput = plainChat && OpenAiChatContent.hasAudio(body.path("messages"));
