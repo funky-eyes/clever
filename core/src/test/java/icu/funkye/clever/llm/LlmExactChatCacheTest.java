@@ -305,8 +305,9 @@ class LlmExactChatCacheTest {
         var key = jsonObjectKey(jsonObject, "caller-a", policy);
         assertThat(key).isNotNull();
 
-        String exact = "{\"answer\":123456789012345678901.2500,\"nested\":{\"list\":[1,2,{\"ok\":true}]},"
-                + "\"text\":\"日本語 \\\"quoted\\\" \\\\ tab\\t\"}";
+        String exact =
+                "{\"emoji\":\"\\uD83D\\uDE03\",\"literal\":\"\\\\uD800\",\"answer\":123456789012345678901.2500,\"nested\":{\"list\":[1,2,{\"ok\":true}]},"
+                        + "\"text\":\"日本語 \\\"quoted\\\" \\\\ tab\\t\"}";
         cache.put(key, completion(exact), 60);
         var hit = cache.get(key);
         assertThat(hit).isNotNull();
@@ -335,6 +336,8 @@ class LlmExactChatCacheTest {
             "{\"a\":1} trailing",
             "{\"a\":1}x",
             "{}{}",
+            "{\"array\":[{\"key\":\"\\uD800\"}]}",
+            "{\"array\":[{\"\\uDC00\":1}]}",
             "not json",
             "",
             "   "

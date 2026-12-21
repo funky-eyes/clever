@@ -3,7 +3,6 @@ package icu.funkye.clever.llm;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.nio.charset.StandardCharsets;
 import java.util.BitSet;
 import java.util.HashSet;
 import java.util.Set;
@@ -160,10 +159,10 @@ final class OpenAiTools {
         return argumentsStrictJson(arguments.textValue());
     }
 
-    /** Legacy arguments must be a bounded, complete, strict JSON object. */
+    /** Legacy arguments must be a bounded, complete, strict JSON object with no lone surrogate at any depth. */
     static boolean argumentsStrictJson(String arguments) {
         if (arguments.length() > MAX_LEGACY_ARGUMENTS) return false;
-        return OpenAiChatJson.object(arguments.getBytes(StandardCharsets.UTF_8)) != null;
+        return OpenAiChatJson.losslessArguments(arguments);
     }
 
     /** {@link #selection} for a legacy request: the declared {@code functions} and their single-call output contract. */

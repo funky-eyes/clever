@@ -215,6 +215,14 @@ class LlmJdbcChatCacheTest {
                     .isTrue();
             assertThat(cache.get(key, LlmRegistry.CacheBackend.SHARED)).isNull();
 
+            // Both outer rows are valid UTF-8. Check unpaired escapes inside keys and values on replay.
+            for (String inner : java.util.List.of("{\"nested\":[{\"\\uDC00\":0}]}", "{\"nested\":[\"\\uD800\"]}")) {
+                var malformed = completion.replace("\"hello\"", OpenAiChatJson.JSON.writeValueAsString(inner));
+                assertThat(jdbc.put(key, malformed.getBytes(java.nio.charset.StandardCharsets.UTF_8), 60, null))
+                        .isTrue();
+                assertThat(cache.get(key, LlmRegistry.CacheBackend.SHARED)).isNull();
+            }
+
             assertThat(jdbc.put(key, completion.replace("hello", "{}").getBytes(), 60, null))
                     .isTrue();
             assertThat(cache.get(key, LlmRegistry.CacheBackend.SHARED)).isNotNull();

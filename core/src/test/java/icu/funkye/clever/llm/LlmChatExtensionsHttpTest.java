@@ -1192,6 +1192,18 @@ class LlmChatExtensionsHttpTest {
                     var jsonToken = token(registry, owner.id(), team, Set.of(chat.id(), vector.id()));
                     try (var jsonGateway = withCache(
                             access, adapter, cache, LlmCacheHeaders.configured("true"), blocksEnabled, true)) {
+                        if (!blocksEnabled) {
+                            var malformed = jsonPrompt.replace("json-answer", "json-surrogate");
+                            int before = provider.chatCalls.get();
+                            for (int i = 0; i < 2; i++) {
+                                var response = jsonGateway.post(CHAT, jsonToken, malformed);
+                                assertThat(response.statusCode()).isEqualTo(200);
+                                assertThat(answer(response)).isEqualTo("{\"q\":[\"\\uD800\"]}");
+                                assertThat(response.headers().allValues("x-clever-cache"))
+                                        .containsExactly("miss");
+                            }
+                            assertThat(provider.chatCalls.get() - before).isEqualTo(2);
+                        }
                         var invalidAssistant = jsonPrompt.replace("json-answer", "json-invalid");
                         int chatCallsBefore = provider.chatCalls.get();
 
@@ -1582,6 +1594,9 @@ class LlmChatExtensionsHttpTest {
                                         .textValue())) {
                     ((ObjectNode) output.path("choices").get(0).path("message"))
                             .put("content", "{\"call\":" + count + "}");
+                }
+                if ("json-surrogate".equals(text)) {
+                    ((ObjectNode) output.at("/choices/0/message")).put("content", "{\"q\":[\"\\uD800\"]}");
                 }
                 if ("tool-output".equals(text)) {
                     var choice = (ObjectNode) output.path("choices").get(0);

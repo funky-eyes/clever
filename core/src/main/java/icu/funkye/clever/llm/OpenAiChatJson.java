@@ -16,6 +16,7 @@ import java.io.Reader;
 import java.math.BigDecimal;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -94,6 +95,38 @@ final class OpenAiChatJson {
         } catch (JacksonException | IOException e) {
             return null;
         }
+    }
+
+    /** {@link #losslessJsonObject(String, ObjectReader)} for model-supplied tool arguments. */
+    static boolean losslessArguments(String text) {
+        return losslessJsonObject(text, READER);
+    }
+
+    /** {@link #losslessJsonObject(String, ObjectReader)} for assistant message content. */
+    static boolean losslessJsonContent(String text) {
+        return losslessJsonObject(text, REQUEST_READER);
+    }
+
+    /**
+     * True only when {@code text} is exactly one strict JSON object for {@code parser} and is losslessly UTF-8
+     * encodable, including every decoded string value and property name at any depth. Nothing is rewritten; a lone
+     * surrogate anywhere is declined instead of being replaced.
+     */
+    private static boolean losslessJsonObject(String text, ObjectReader parser) {
+        var encoder = StandardCharsets.UTF_8.newEncoder();
+        if (!encoder.canEncode(text)) return false;
+        var root = object(text.getBytes(StandardCharsets.UTF_8), parser);
+        if (root == null) return false;
+        var pending = new ArrayDeque<JsonNode>();
+        pending.push(root);
+        while (!pending.isEmpty()) {
+            var node = pending.pop();
+            if (node.isObject()) {
+                for (String name : node.propertyNames()) if (!encoder.canEncode(name)) return false;
+            } else if (node.isTextual() && !encoder.canEncode(node.textValue())) return false;
+            for (var child : node) pending.push(child);
+        }
+        return true;
     }
 
     static ObjectNode request(byte[] bytes) {

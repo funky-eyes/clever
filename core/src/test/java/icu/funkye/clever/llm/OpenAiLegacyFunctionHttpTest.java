@@ -221,6 +221,58 @@ class OpenAiLegacyFunctionHttpTest {
     }
 
     @Test
+    void rejectsUnpairedEscapesInFunctionHistoryBeforeDispatch() throws Exception {
+        try (var f = fixture()) {
+            f.reply().set(bufferedReply("lookup", "{}"));
+            var response = f.server().post(PATH, f.bearer(), legacyRequest("plain", false, 1, "{\"q\":[\"\\uD800\"]}"));
+            assertThat(response.statusCode()).isEqualTo(400);
+            assertThat(f.calls()).hasValue(0);
+        }
+    }
+
+    @Test
+    void rejectsUnpairedEscapesInBufferedFunctionArguments() throws Exception {
+        try (var f = fixture()) {
+            for (String arguments : List.of("{\"obj\":{\"bad\\uDC00\":1}}", "{\"obj\":[\"bad\\uD800\"]}")) {
+                f.reply().set(bufferedReply("lookup", arguments));
+                var response = f.server().post(PATH, f.bearer(), legacyRequest("plain", false));
+                assertThat(response.statusCode()).isEqualTo(502);
+                assertThat(response.body()).doesNotContain("lookup", "bad", "arguments");
+            }
+            assertThat(f.calls()).hasValue(2);
+        }
+    }
+
+    @Test
+    void validatesEscapedPairsOnlyAfterReassemblingLegacyArguments() throws Exception {
+        try (var f = fixture()) {
+            var start = chunk(fnChoice(0, null, "lookup", "{\"q\":\"\\uD83D"));
+            var finish = chunk(fnChoice(0, "function_call", null, null));
+            f.reply().set(sse(start, chunk(fnChoice(0, null, null, "\\uDE03\"}")), finish) + "data: [DONE]\n\n");
+            var ok = f.server().post(PATH, f.bearer(), legacyRequest("plain", true));
+            assertThat(streamedFunctions(ok.body()))
+                    .containsEntry(0, new StreamedChoice("lookup", "{\"q\":\"\\uD83D\\uDE03\"}", "function_call"));
+            f.reply()
+                    .set(sse(chunk(contentChoice(0, "partial")), start, chunk(fnChoice(0, null, null, "\"}")), finish)
+                            + "data: [DONE]\n\n");
+            var bad = f.server().post(PATH, f.bearer(), legacyRequest("plain", true));
+            assertThat(bad.statusCode()).isEqualTo(200);
+            assertThat(bad.body())
+                    .contains("partial", "upstream_error")
+                    .doesNotContain("arguments", "lookup", "[DONE]", "D83D");
+            assertThat(settled(
+                                    f.usage(),
+                                    f.team(),
+                                    bad.headers()
+                                            .firstValue("x-clever-request-id")
+                                            .orElseThrow())
+                            .outcome())
+                    .isEqualTo("UPSTREAM_ERROR");
+            assertThat(f.calls()).hasValue(2);
+        }
+    }
+
+    @Test
     void rejectsUndeclaredFunctionInBufferedReply() throws Exception {
         try (var f = fixture()) {
             f.reply().set(bufferedReply("ghost", "{\"q\":\"x\"}"));
