@@ -237,6 +237,23 @@ class OpenAiLegacyFunctionTest {
     }
 
     @Test
+    void validatesUnicodeInDecodedLegacyArgumentsWithoutRepairingOrDoubleDecoding() {
+        String high = "\\uD83D";
+        String low = "\\uDE03";
+        for (String invalid : List.of(
+                "{\"q\":\"" + (char) 0xd800 + "\"}",
+                "{\"q\":[{\"nested\":\"" + high + "\"}]}",
+                "{\"q\":[{\"" + low + "\":null}]}",
+                "{\"q\":\"" + low + high + "\"}")) {
+            assertThat(OpenAiTools.argumentsStrictJson(invalid)).isFalse();
+        }
+        for (String valid :
+                List.of("{\"" + high + low + "\":[\"中文😃\",null,1,true,{}]}", "{\"literal\":\"\\\\uD800\"}")) {
+            assertThat(OpenAiTools.argumentsStrictJson(valid)).isTrue();
+        }
+    }
+
+    @Test
     void acceptsLegacyRequestDeclarationsAndHistory() {
         var body = OpenAiChatJson.request(bytes(LEGACY_REQUEST));
         assertThat(body.path("functions").isArray()).isTrue();

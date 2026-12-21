@@ -5,7 +5,6 @@ import icu.funkye.clever.routing.JsonContentType;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
@@ -234,14 +233,12 @@ final class LlmExactChatCache {
     }
 
     /**
-     * The assistant content must be exactly one complete strict JSON object. The content is parsed from its UTF-8
-     * bytes without repairing malformed text; unpaired surrogates cannot be encoded losslessly and are declined.
+     * The assistant content must be exactly one complete strict JSON object. The content is validated without
+     * rewriting it; a lone surrogate in the raw text or in any decoded string or property name is declined.
      */
     private static boolean jsonObjectContent(ObjectNode parsed) {
-        String text =
-                parsed.path("choices").path(0).path("message").path("content").textValue();
-        return StandardCharsets.UTF_8.newEncoder().canEncode(text)
-                && OpenAiChatJson.requestObject(text.getBytes(StandardCharsets.UTF_8)) != null;
+        return OpenAiChatJson.losslessJsonContent(
+                parsed.path("choices").path(0).path("message").path("content").textValue());
     }
 
     private static JsonNode canonical(JsonNode node) {
