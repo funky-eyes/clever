@@ -167,6 +167,63 @@ class LlmExactChatCacheTest {
         assertThat(otherCallerKey.digest()).isNotEqualTo(originalKey.digest());
     }
 
+    private static LlmExactChatCache.Key optedInKey(ObjectNode body) {
+        return LlmExactChatCache.key(
+                OpenAiChatJson.request(OpenAiChatJson.JSON.writeValueAsBytes(body)),
+                "caller-a",
+                List.of(PRIMARY, BACKUP),
+                new LlmRegistry.ChatPolicy(1, null, 60),
+                true,
+                true);
+    }
+
+    private static void assertInvalidFormat(ObjectNode body) {
+        assertThatThrownBy(() -> OpenAiChatJson.request(OpenAiChatJson.JSON.writeValueAsBytes(body)))
+                .isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> {
+                    assertThat(failure.status).isEqualTo(400);
+                    assertThat(failure.param).isEqualTo("response_format");
+                });
+    }
+
+    @Test
+    void validStrictJsonSchemaIsNotCachedWhileJsonObjectIsCached() {
+        var strict = request(REQUEST);
+        var definition =
+                strict.putObject("response_format").put("type", "json_schema").putObject("json_schema");
+        definition.put("name", "answer").put("description", "A structured answer");
+        definition.putObject("schema").put("type", "object");
+        definition.put("strict", true);
+        assertThat(optedInKey(strict)).isNull();
+
+        var jsonObject = request(REQUEST);
+        jsonObject.putObject("response_format").put("type", "json_object");
+        assertThat(optedInKey(jsonObject)).isNotNull();
+    }
+
+    @Test
+    void malformedResponseFormatsFailRequestValidationBeforeAnyCacheKey() {
+        var nested = request(REQUEST);
+        nested.putObject("response_format").put("type", "json_object").putObject("json_schema");
+        var nonBooleanStrict = request(REQUEST);
+        nonBooleanStrict
+                .putObject("response_format")
+                .put("type", "json_schema")
+                .putObject("json_schema")
+                .put("name", "answer")
+                .put("strict", "true")
+                .putObject("schema")
+                .put("type", "object");
+        var oversized = request(REQUEST);
+        oversized
+                .putObject("response_format")
+                .put("type", "json_schema")
+                .putObject("json_schema")
+                .put("name", "answer")
+                .putObject("schema")
+                .put("description", "x".repeat(70 * 1024));
+        for (var body : List.of(nested, nonBooleanStrict, oversized)) assertInvalidFormat(body);
+    }
+
     @Test
     void exactJsonObjectRequestsCacheWhenTheOptionIsOn() {
         var policy = new LlmRegistry.ChatPolicy(1, null, 60);

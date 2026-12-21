@@ -24,6 +24,9 @@ record LlmCacheControl(boolean read, boolean write) {
                     quoted = !quoted;
                 }
             }
+            // Quoting never spans fields: an unterminated quote (also a dangling escape) could otherwise hide
+            // no-cache/no-store from the directive split, so the whole field fails closed.
+            if (quoted) return new LlmCacheControl(false, false);
         }
         return new LlmCacheControl(read, write);
     }

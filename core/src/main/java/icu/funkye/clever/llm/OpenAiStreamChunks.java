@@ -162,6 +162,9 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
             projectChoice(choice, output.addObject().put("index", position), states[position]);
         }
         if (hasUsage) {
+            // A legacy single-call completion settles on one terminal aggregate: a later usage-only frame is
+            // ambiguous and must not replace the counts already reported, even when usage is not forwarded.
+            if (legacy() && counts != null) throw OpenAiApi.Failure.provider();
             if (states.length > 1 && (unfinished != 0 || counts != null)) throw OpenAiApi.Failure.provider();
             OpenAiChatJson.copyUsage(usage, result, audio != null);
             if (unfinished == 0) {

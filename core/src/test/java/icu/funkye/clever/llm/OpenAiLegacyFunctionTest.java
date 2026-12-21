@@ -312,6 +312,38 @@ class OpenAiLegacyFunctionTest {
     }
 
     @Test
+    void legacyStreamAcceptsJustOneFinalUsageEvenWhenHidden() {
+        for (boolean include : List.of(true, false)) {
+            for (boolean attached : List.of(true, false)) {
+                var chunks = new OpenAiStreamChunks("x", include, null, selection("lookup"));
+                var call = delta();
+                call.putObject("function_call").put("name", "lookup").put("arguments", "{}");
+                var finish = chunk("c1", choice(0, "function_call", call));
+                var usage = JSON.createObjectNode()
+                        .put("prompt_tokens", 5)
+                        .put("completion_tokens", 7)
+                        .put("total_tokens", 12);
+                if (attached) finish.set("usage", usage);
+                else finish.putNull("usage");
+                chunks.transform(finish);
+                if (!attached) chunks.transform(chunk("c1").set("usage", usage));
+                assertThat(chunks.counts().total()).isEqualTo(12);
+                var duplicate = chunk("c1");
+                duplicate.set(
+                        "usage",
+                        attached
+                                ? usage
+                                : usage.deepCopy()
+                                        .put("prompt_tokens", 91)
+                                        .put("completion_tokens", 2)
+                                        .put("total_tokens", 93));
+                assertThatThrownBy(() -> chunks.transform(duplicate)).isInstanceOf(OpenAiApi.Failure.class);
+                assertThat(chunks.counts().total()).isEqualTo(12);
+            }
+        }
+    }
+
+    @Test
     void keepsInterleavedLegacyChoicesIndependent() {
         var chunks = new OpenAiStreamChunks(
                 "x", false, null, new OpenAiTools.Selection(Set.of("lookup"), 1, true), false, null, false, 2);
@@ -766,6 +798,71 @@ class OpenAiLegacyFunctionTest {
                  "function_call":"auto","parallel_tool_calls":true}
                 """;
         assertThatThrownBy(() -> OpenAiChatJson.request(bytes(parallel))).isInstanceOf(OpenAiApi.Failure.class);
+    }
+
+    private static ObjectNode usage(long in, long out) {
+        return JSON.createObjectNode()
+                .put("prompt_tokens", in)
+                .put("completion_tokens", out)
+                .put("total_tokens", in + out);
+    }
+
+    private static ObjectNode azureAnnotation(String finish, boolean filtered) {
+        var choice = JSON.createObjectNode().put("index", 0);
+        if (finish == null) choice.putNull("finish_reason");
+        else choice.put("finish_reason", finish);
+        choice.putObject("content_filter_offsets").put("offset", 0);
+        choice.putObject("content_filter_results").putObject("hate").put("filtered", filtered);
+        return choice;
+    }
+
+    @Test
+    void azureLegacyTextStreamSkipsAnnotationsAndSettlesUsageOnce() {
+        var chunks = new OpenAiStreamChunks("alias", true, null, selection("lookup"), true);
+        var first = chunks.transform(chunk("c1", choice(0, null, delta().put("content", "hello"))));
+        assertThat(first.at("/choices/0/delta/content").textValue()).isEqualTo("hello");
+        assertThat(first.at("/model").textValue()).isEqualTo("alias");
+        assertThat(chunks.counts()).isNull();
+
+        // A partial annotation carries neither a delta nor a finish, so nothing is emitted and nothing is settled.
+        assertThat(chunks.transform(chunk("c1", azureAnnotation(null, false)))).isNull();
+        assertThat(chunks.counts()).isNull();
+
+        // The annotation carries only choices, so the emitted frame must inherit the first frame's identity.
+        var annotation = JSON.createObjectNode();
+        annotation.putArray("choices").add(azureAnnotation("content_filter", false));
+        var filtered = chunks.transform(annotation);
+        assertThat(filtered.at("/id").textValue()).isEqualTo("c1");
+        assertThat(filtered.at("/model").textValue()).isEqualTo("alias");
+        assertThat(filtered.at("/created").intValue()).isEqualTo(1);
+        assertThat(filtered.at("/choices/0/index").intValue()).isZero();
+        assertThat(filtered.at("/choices/0/finish_reason").textValue()).isEqualTo("content_filter");
+        assertThat(filtered.at("/choices/0/delta").isObject()).isTrue();
+        assertThat(filtered.at("/choices/0/delta").isEmpty()).isTrue();
+        assertThat(filtered.at("/choices/0/delta/function_call").isMissingNode())
+                .isTrue();
+        assertThat(filtered.has("usage")).isFalse();
+        assertThat(chunks.counts()).isNull();
+
+        var settled = chunks.transform(chunk("c1").set("usage", usage(5, 7)));
+        assertThat(settled.at("/usage/total_tokens").intValue()).isEqualTo(12);
+        assertThat(chunks.counts().total()).isEqualTo(12);
+        assertThat(chunks.counts().input()).isEqualTo(5);
+        assertThat(chunks.counts().output()).isEqualTo(7);
+
+        // A second aggregate after the completed call is ambiguous and must not replace the settled counts.
+        assertThatThrownBy(() -> chunks.transform(chunk("c1").set("usage", usage(91, 2))))
+                .isInstanceOf(OpenAiApi.Failure.class);
+        assertThat(chunks.counts().total()).isEqualTo(12);
+    }
+
+    @Test
+    void azureLegacyTextStreamRejectsFilteredAnnotationWithoutFinish() {
+        var chunks = new OpenAiStreamChunks("alias", true, null, selection("lookup"), true);
+        chunks.transform(chunk("c1", choice(0, null, delta().put("content", "hello"))));
+        assertThatThrownBy(() -> chunks.transform(chunk("c1", azureAnnotation(null, true))))
+                .isInstanceOf(OpenAiApi.Failure.class);
+        assertThat(chunks.counts()).isNull();
     }
 
     @Test

@@ -595,6 +595,13 @@ class LlmChatExtensionsHttpTest {
         assertThat(answer(gateway.post(CHAT, caller, cached))).isEqualTo("answer-8");
         assertThat(fixture.chatCalls).hasValue(chatCalls);
 
+        var malformed = gateway.post(CHAT, caller, cached, Map.of("Cache-Control", List.of("ext=\"x, no-store")));
+        assertThat(malformed.headers().allValues("x-clever-cache")).containsExactly("bypass");
+        assertThat(answer(malformed)).isEqualTo("answer-" + ++chatCalls);
+        assertThat(answer(gateway.post(CHAT, caller, cached))).isEqualTo("answer-8");
+        assertThat(fixture.chatCalls).hasValue(chatCalls);
+        assertThat(fixture.embeddingCalls).hasValue(embeddingCalls);
+
         var refresh = gateway.post(CHAT, caller, cached, Map.of("Cache-Control", List.of("no-cache")));
         String refreshed = "answer-" + ++chatCalls;
         assertThat(answer(refresh)).isEqualTo(refreshed);
@@ -1109,6 +1116,26 @@ class LlmChatExtensionsHttpTest {
                             null,
                             null,
                             new LlmSemanticChatCache.Settings(vector.id(), 0.98, true)));
+            // Ambiguous request directives must not probe embeddings or touch the shared cache.
+            try (var isolated = withCache(access, adapter, secondCache, LlmCacheHeaders.configured("true"))) {
+                var credential = token(registry, owner.id(), team, Set.of(chat.id(), vector.id()));
+                int cacheRequests = secondCacheDb.requests.get();
+                int calls = provider.chatCalls.get();
+                int embeddings = provider.embeddingCalls.get();
+                for (int i = 0; i < 2; i++) {
+                    var bypassed = isolated.post(
+                            CHAT,
+                            credential,
+                            prompt("ambiguous control"),
+                            Map.of("Cache-Control", List.of("max-age=5", "ext=\"x, no-cache")));
+                    assertThat(bypassed.statusCode()).isEqualTo(200);
+                    assertThat(bypassed.headers().allValues("x-clever-cache")).containsExactly("bypass");
+                }
+                assertThat(provider.chatCalls.get() - calls).isEqualTo(2);
+                assertThat(provider.embeddingCalls).hasValue(embeddings);
+                assertThat(secondCacheDb.requests).hasValue(cacheRequests);
+            }
+
             String jsonObjectRequest = "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\","
                     + "\"content\":\"json-answer\"}],\"response_format\":{\"type\":\"json_object\"}}";
             // JSON-object responses stay outside exact reuse unless the operator opts in.
