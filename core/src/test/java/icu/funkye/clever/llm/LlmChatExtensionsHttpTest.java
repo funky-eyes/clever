@@ -1128,7 +1128,9 @@ class LlmChatExtensionsHttpTest {
                     assertThat(provider.chatCalls.get() - chatCallsBefore).isEqualTo(2);
                 }
             }
-            // Opt-in: the strict JSON-object answer is reused with a fresh response identity and no embeddings.
+            String jsonObjectBlocks =
+                    jsonObjectRequest.replace("\"json-answer\"", "[{\"type\":\"text\",\"text\":\"json-answer\"}]");
+            // Semantic history cannot substitute for the explicit block opt-in.
             for (var cache : new LlmJdbcChatCache[] {null, secondCache}) {
                 var jsonToken = token(registry, owner.id(), team, Set.of(chat.id(), vector.id()));
                 try (var jsonGateway =
@@ -1136,47 +1138,73 @@ class LlmChatExtensionsHttpTest {
                     int chatCallsBefore = provider.chatCalls.get();
                     int embeddingCallsBefore = provider.embeddingCalls.get();
 
-                    var miss = jsonGateway.post(CHAT, jsonToken, jsonObjectRequest);
-                    assertThat(miss.statusCode()).isEqualTo(200);
-                    assertThat(miss.headers().allValues("x-clever-cache")).containsExactly("miss");
-                    var missBody = json(miss);
-                    assertThat(answer(miss)).isEqualTo("{\"call\":" + (chatCallsBefore + 1) + "}");
-                    var hit = jsonGateway.post(CHAT, jsonToken, jsonObjectRequest);
-                    assertThat(hit.statusCode()).isEqualTo(200);
-                    assertThat(hit.headers().allValues("x-clever-cache")).containsExactly("hit");
-                    assertThat(hit.headers().allValues("x-clever-cache-layer")).containsExactly("exact");
-                    var hitBody = json(hit);
-                    assertThat(answer(hit)).isEqualTo(answer(miss));
-                    assertThat(hitBody.path("id").textValue())
-                            .isNotEqualTo(missBody.path("id").textValue());
-                    assertThat(provider.chatCalls.get() - chatCallsBefore).isEqualTo(1);
-                    var otherCaller = token(registry, owner.id(), team, Set.of(chat.id(), vector.id()));
-                    var otherMiss = jsonGateway.post(CHAT, otherCaller, jsonObjectRequest);
-                    assertThat(otherMiss.statusCode()).isEqualTo(200);
-                    assertThat(otherMiss.headers().allValues("x-clever-cache")).containsExactly("miss");
-                    assertThat(answer(otherMiss)).isEqualTo("{\"call\":" + (chatCallsBefore + 2) + "}");
+                    var first = jsonGateway.post(CHAT, jsonToken, jsonObjectBlocks);
+                    assertThat(first.statusCode()).isEqualTo(200);
+                    assertThat(first.headers().allValues("x-clever-cache")).isEmpty();
+                    var second = jsonGateway.post(CHAT, jsonToken, jsonObjectBlocks);
+                    assertThat(second.statusCode()).isEqualTo(200);
+                    assertThat(second.headers().allValues("x-clever-cache")).isEmpty();
+                    assertThat(answer(first)).isEqualTo("{\"call\":" + (chatCallsBefore + 1) + "}");
+                    assertThat(answer(second)).isEqualTo("{\"call\":" + (chatCallsBefore + 2) + "}");
                     assertThat(provider.chatCalls.get() - chatCallsBefore).isEqualTo(2);
                     assertThat(provider.embeddingCalls.get() - embeddingCallsBefore)
                             .isZero();
                 }
             }
-            // A malformed assistant response from the provider is never stored even with the opt-in.
-            for (var cache : new LlmJdbcChatCache[] {null, secondCache}) {
-                var jsonToken = token(registry, owner.id(), team, Set.of(chat.id(), vector.id()));
-                try (var jsonGateway =
-                        withCache(access, adapter, cache, LlmCacheHeaders.configured("true"), false, true)) {
-                    var invalidAssistant = jsonObjectRequest.replace("json-answer", "json-invalid");
-                    int chatCallsBefore = provider.chatCalls.get();
+            for (boolean blocksEnabled : new boolean[] {false, true}) {
+                String jsonPrompt = blocksEnabled ? jsonObjectBlocks : jsonObjectRequest;
+                // Opt-in: the strict JSON-object answer is reused with a fresh response identity and no embeddings.
+                for (var cache : new LlmJdbcChatCache[] {null, secondCache}) {
+                    var jsonToken = token(registry, owner.id(), team, Set.of(chat.id(), vector.id()));
+                    try (var jsonGateway = withCache(
+                            access, adapter, cache, LlmCacheHeaders.configured("true"), blocksEnabled, true)) {
+                        int chatCallsBefore = provider.chatCalls.get();
+                        int embeddingCallsBefore = provider.embeddingCalls.get();
 
-                    var first = jsonGateway.post(CHAT, jsonToken, invalidAssistant);
-                    assertThat(first.statusCode()).isEqualTo(200);
-                    assertThat(first.headers().allValues("x-clever-cache")).containsExactly("miss");
-                    var second = jsonGateway.post(CHAT, jsonToken, invalidAssistant);
-                    assertThat(second.statusCode()).isEqualTo(200);
-                    assertThat(second.headers().allValues("x-clever-cache")).containsExactly("miss");
-                    assertThat(answer(first)).startsWith("answer-");
-                    assertThat(answer(second)).startsWith("answer-");
-                    assertThat(provider.chatCalls.get() - chatCallsBefore).isEqualTo(2);
+                        var miss = jsonGateway.post(CHAT, jsonToken, jsonPrompt);
+                        assertThat(miss.statusCode()).isEqualTo(200);
+                        assertThat(miss.headers().allValues("x-clever-cache")).containsExactly("miss");
+                        var missBody = json(miss);
+                        assertThat(answer(miss)).isEqualTo("{\"call\":" + (chatCallsBefore + 1) + "}");
+                        var hit = jsonGateway.post(CHAT, jsonToken, jsonPrompt);
+                        assertThat(hit.statusCode()).isEqualTo(200);
+                        assertThat(hit.headers().allValues("x-clever-cache")).containsExactly("hit");
+                        assertThat(hit.headers().allValues("x-clever-cache-layer"))
+                                .containsExactly("exact");
+                        var hitBody = json(hit);
+                        assertThat(answer(hit)).isEqualTo(answer(miss));
+                        assertThat(hitBody.path("id").textValue())
+                                .isNotEqualTo(missBody.path("id").textValue());
+                        assertThat(provider.chatCalls.get() - chatCallsBefore).isEqualTo(1);
+                        var otherCaller = token(registry, owner.id(), team, Set.of(chat.id(), vector.id()));
+                        var otherMiss = jsonGateway.post(CHAT, otherCaller, jsonPrompt);
+                        assertThat(otherMiss.statusCode()).isEqualTo(200);
+                        assertThat(otherMiss.headers().allValues("x-clever-cache"))
+                                .containsExactly("miss");
+                        assertThat(answer(otherMiss)).isEqualTo("{\"call\":" + (chatCallsBefore + 2) + "}");
+                        assertThat(provider.chatCalls.get() - chatCallsBefore).isEqualTo(2);
+                        assertThat(provider.embeddingCalls.get() - embeddingCallsBefore)
+                                .isZero();
+                    }
+                }
+                // A malformed assistant response from the provider is never stored even with the opt-in.
+                for (var cache : new LlmJdbcChatCache[] {null, secondCache}) {
+                    var jsonToken = token(registry, owner.id(), team, Set.of(chat.id(), vector.id()));
+                    try (var jsonGateway = withCache(
+                            access, adapter, cache, LlmCacheHeaders.configured("true"), blocksEnabled, true)) {
+                        var invalidAssistant = jsonPrompt.replace("json-answer", "json-invalid");
+                        int chatCallsBefore = provider.chatCalls.get();
+
+                        var first = jsonGateway.post(CHAT, jsonToken, invalidAssistant);
+                        assertThat(first.statusCode()).isEqualTo(200);
+                        assertThat(first.headers().allValues("x-clever-cache")).containsExactly("miss");
+                        var second = jsonGateway.post(CHAT, jsonToken, invalidAssistant);
+                        assertThat(second.statusCode()).isEqualTo(200);
+                        assertThat(second.headers().allValues("x-clever-cache")).containsExactly("miss");
+                        assertThat(answer(first)).startsWith("answer-");
+                        assertThat(answer(second)).startsWith("answer-");
+                        assertThat(provider.chatCalls.get() - chatCallsBefore).isEqualTo(2);
+                    }
                 }
             }
         }
@@ -1539,7 +1567,15 @@ class LlmChatExtensionsHttpTest {
                         .putObject("message")
                         .put("role", "assistant")
                         .put("content", "answer-" + count);
-                if ("json-answer".equals(text)
+                var content = received.path("messages").get(0).path("content");
+                // The json-answer marker may also arrive as one bounded text block.
+                boolean jsonAnswer = "json-answer".equals(text)
+                        || (content.isArray()
+                                && content.size() == 1
+                                && "text".equals(content.get(0).path("type").textValue())
+                                && "json-answer"
+                                        .equals(content.get(0).path("text").textValue()));
+                if (jsonAnswer
                         && "json_object"
                                 .equals(received.path("response_format")
                                         .path("type")

@@ -24,6 +24,11 @@ final class AnthropicChat {
     private AnthropicChat() {}
 
     static ObjectNode request(ObjectNode input, String model, URI target) {
+        return request(input, model, supportsPositionalSystem(target, model));
+    }
+
+    /** {@link #request(ObjectNode, String, URI)} for a caller that cannot rely on positional system messages. */
+    static ObjectNode request(ObjectNode input, String model, boolean positionalSystem) {
         // A legacy functions/function_call body is translated on a copy into modern tools so the caller's history
         // (and the OpenAI fallback) is never mutated. The translated copy is then projected as usual.
         boolean legacy = input.hasNonNull("functions");
@@ -49,7 +54,6 @@ final class AnthropicChat {
         ArrayNode toolResults = null;
         ArrayNode reminderBlocks = null;
         HashSet<String> pending = null;
-        boolean positionalSystem = supportsPositionalSystem(target, model);
         var history = LlmInstructionHistory.chatMessages(input.path("messages"));
         for (int index = 0; index < history.size(); index++) {
             var message = history.get(index);

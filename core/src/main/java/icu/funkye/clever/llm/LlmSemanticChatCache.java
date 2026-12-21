@@ -236,8 +236,13 @@ public final class LlmSemanticChatCache {
     }
 
     private static String eligibleText(ObjectNode body, boolean includeHistory, boolean includeUserRole) {
-        var messages = body.path("messages");
-        if (!messages.isArray() || messages.isEmpty() || !LlmExactChatCache.eligible(body, includeHistory)) return null;
+        if (!LlmExactChatCache.eligible(body, includeHistory)) return null;
+        return boundedText(body.path("messages"), includeHistory, includeUserRole);
+    }
+
+    /** Call only after validating the message roles and text-only content. */
+    static String boundedText(JsonNode messages, boolean includeHistory, boolean includeUserRole) {
+        if (!messages.isArray() || messages.isEmpty()) return null;
         boolean singleUser = messages.size() == 1 && textEquals(messages.get(0).path("role"), "user");
         if (!singleUser && !includeHistory) return null;
         if (singleUser && !includeUserRole) {

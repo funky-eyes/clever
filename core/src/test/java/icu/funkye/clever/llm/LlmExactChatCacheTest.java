@@ -204,12 +204,77 @@ class LlmExactChatCacheTest {
                         "caller-a",
                         policy))
                 .isNull();
-        String jsonTextBlocks = blocks("A", "B")
-                .replace("\"max_tokens\":100", "\"max_tokens\":100,\"response_format\":{\"type\":\"json_object\"}");
-        assertThat(LlmExactChatCache.key(
-                        request(jsonTextBlocks), "caller-a", List.of(PRIMARY, BACKUP), policy, true, true))
+    }
+
+    @Test
+    void jsonObjectBlocksRequireBothExactOptionsAndKeepBlockBoundaries() {
+        var history = new LlmSemanticChatCache.Settings("embed", 0.95, true);
+        var policy = new LlmRegistry.ChatPolicy(1, null, 60, null, null, history);
+        var routes = List.of(PRIMARY, BACKUP);
+        var body = request(blocks("A", "B"));
+        body.putObject("response_format").put("type", "json_object");
+        assertThat(LlmExactChatCache.key(body, "caller-a", routes, policy, false, false))
                 .isNull();
-        assertThat(jsonObjectKey(jsonTextBlocks, "caller-a", policy)).isNull();
+        assertThat(LlmExactChatCache.key(body, "caller-a", routes, policy, false, true))
+                .isNull();
+        assertThat(LlmExactChatCache.key(body, "caller-a", routes, policy, true, false))
+                .isNull();
+        assertThat(LlmSemanticChatCache.eligibleText(body, history)).isNull();
+
+        var key = LlmExactChatCache.key(body, "caller-a", routes, policy, true, true);
+        assertThat(key).isNotNull();
+        assertThat(key.jsonObject()).isTrue();
+        assertThat(LlmExactChatCache.key(body, "caller-a", routes, policy, true, true))
+                .isEqualTo(key);
+        for (String candidate : List.of(blocks("AB"), blocks("B", "A"), blocks("x".repeat(1024)))) {
+            var other = request(candidate);
+            other.set("response_format", body.get("response_format"));
+            assertThat(LlmExactChatCache.key(other, "caller-a", routes, policy, true, true))
+                    .isNotNull()
+                    .isNotEqualTo(key);
+        }
+        for (String candidate :
+                List.of(blocks(" "), blocks("x".repeat(1025)), blocks("A").replace("\"text\":\"A\"", "\"text\":1"))) {
+            var invalid = request(candidate);
+            invalid.set("response_format", body.get("response_format"));
+            assertThat(LlmExactChatCache.key(invalid, "caller-a", routes, policy, true, true))
+                    .isNull();
+        }
+        String mediaBlocks = "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"user\",\"content\":["
+                + "{\"type\":\"text\",\"text\":\"A\"},"
+                + "{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://example.invalid/a.png\"}}]}],"
+                + "\"max_tokens\":100,\"response_format\":{\"type\":\"json_object\"}}";
+        assertThat(LlmExactChatCache.key(request(mediaBlocks), "caller-a", routes, policy, true, true))
+                .isNull();
+        assertThat(LlmExactChatCache.key(body, "caller-a", routes, new LlmRegistry.ChatPolicy(1, null, 60), true, true))
+                .isEqualTo(key);
+        var plain = body.deepCopy();
+        var user = (ObjectNode) plain.path("messages").get(0);
+        user.put("content", "AB");
+        var stringKey = LlmExactChatCache.key(plain, "caller-a", routes, policy, true, true);
+        assertThat(stringKey).isNotNull().isNotEqualTo(key);
+        assertThat(LlmExactChatCache.key(plain, "caller-a", routes, policy, false, true))
+                .isEqualTo(stringKey);
+        user.put("content", "a".repeat(1025));
+        assertThat(LlmExactChatCache.key(plain, "caller-a", routes, policy, true, true))
+                .isNotNull();
+
+        var transcript = body.deepCopy();
+        var assistant = transcript
+                .withArray("messages")
+                .addObject()
+                .put("role", "assistant")
+                .put("content", "ok");
+        assertThat(LlmExactChatCache.key(transcript, "caller-a", routes, policy, true, true))
+                .isNotNull()
+                .isNotEqualTo(key);
+        assistant.put("content", "a".repeat(1024));
+        assertThat(LlmExactChatCache.key(transcript, "caller-a", routes, policy, true, true))
+                .isNull();
+
+        body.withObject("/response_format").put("extra", true);
+        assertThat(LlmExactChatCache.key(body, "caller-a", routes, policy, true, true))
+                .isNull();
     }
 
     @Test

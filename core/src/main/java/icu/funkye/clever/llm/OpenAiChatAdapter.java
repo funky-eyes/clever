@@ -1267,7 +1267,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             OpenAiResponses.Request responses)
             throws Exception {
         boolean streaming = embeddings == null && body.path("stream").asBoolean(false);
-        if (!provider.supportsRequest(body, embeddings, model.providerModel()))
+        boolean vertexClaude = provider instanceof VertexLlm && VertexLlm.claudeModel(model.providerModel());
+        if ((vertexClaude && responses != null) || !provider.supportsRequest(body, embeddings, model.providerModel()))
             throw Failure.invalid("model", "The configured provider does not support this request.");
         remaining(deadline);
         var usage = begin(key, credential, model, streaming);
@@ -1297,6 +1298,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                         model.providerModel());
             boolean includeUsage =
                     body.path("stream_options").path("include_usage").asBoolean(false);
+            if (vertexClaude)
+                return streams.open(request, model.name(), includeUsage, abort, usage, deadline, tools, true, false);
             return streams.openNative(
                     request,
                     model.name(),
@@ -1324,7 +1327,9 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 return response;
             }
             var tools = OpenAiTools.selection(body);
-            var wire = provider.chatResponse(upstream.body(), tools.legacy());
+            var wire = vertexClaude
+                    ? AnthropicChat.response(upstream.body(), tools.legacy())
+                    : provider.chatResponse(upstream.body(), tools.legacy());
             var result = OpenAiChatJson.response(wire, model.name(), tools);
             if (responses != null) return bridgeResponse(responses, body, model, result, usage, false, false);
             var response = OpenAiApi.json(200, result);

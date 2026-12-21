@@ -940,7 +940,7 @@ class OpenAiLegacyFunctionHttpTest {
                 team,
                 alias,
                 provider.id(),
-                "vertex".equals(adapter) ? "claude-sonnet-4-6@default" : "gpt-fixture",
+                "vertex".equals(adapter) ? "gemini-3.5-flash" : "gpt-fixture",
                 true,
                 0);
         registry.createModel(model);

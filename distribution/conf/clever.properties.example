@@ -495,7 +495,7 @@ clever.snapshot.outage.max.age.ms=3600000
 # clever.llm.cache.debug.headers=
 # Opt in to bounded text-only block arrays for exact Chat caching with a positive TTL. Default false. Environment: CLEVER_LLM_CACHE_EXACT_TEXT_BLOCKS.
 # clever.llm.cache.exact.text.blocks=
-# Opt in to exact-only caching of plain-string json_object prompts with a positive TTL. Default false; stores only a valid stop object reply and never uses embeddings. Environment: CLEVER_LLM_CACHE_EXACT_JSON_OBJECT.
+# Cache json_object replies with a positive TTL (default false). Text block prompts also require clever.llm.cache.exact.text.blocks=true. Only valid stop object replies qualify for exact reuse without embeddings. Environment: CLEVER_LLM_CACHE_EXACT_JSON_OBJECT.
 # clever.llm.cache.exact.json.object=
 # Explicitly trusted LLM proxy addresses and CIDRs, comma separated. Unset by default. Environment: CLEVER_LLM_TRUSTED_PROXY_CIDRS.
 # clever.llm.trusted.proxy.cidrs=
