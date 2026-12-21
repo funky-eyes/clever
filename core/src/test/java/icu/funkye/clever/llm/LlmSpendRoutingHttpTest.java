@@ -601,6 +601,19 @@ class LlmSpendRoutingHttpTest {
             assertThat(gateway.post(CHAT, jwt.issueApiToken(other), BODY).statusCode())
                     .isEqualTo(200);
             assertThat(hits).containsExactly(primary, primary);
+            // The management route checks durable charges while local accounting writes asynchronously,
+            // so wait for the member spend to be durable before the currency change is refused.
+            long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+            var charged = spend.scopedBudget(team, LlmSpendStore.Scope.MEMBER, team)
+                    .totals()
+                    .charged();
+            while (charged.signum() == 0 && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+                charged = spend.scopedBudget(team, LlmSpendStore.Scope.MEMBER, team)
+                        .totals()
+                        .charged();
+            }
+            assertThat(charged).as("durable member spend").isPositive();
             var v1 = policy.replace("version\":0", "version\":1");
             assertThat(gateway.put(path, admin, v1.replace("USD", "CNY")).statusCode())
                     .isEqualTo(409);
