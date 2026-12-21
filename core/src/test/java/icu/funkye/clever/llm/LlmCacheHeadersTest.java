@@ -3,12 +3,28 @@ package icu.funkye.clever.llm;
 import icu.funkye.clever.routing.GatewayResponse;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class LlmCacheHeadersTest {
     private final GatewayResponse response = GatewayResponse.json(200, "{}");
     private final LlmCacheControl readOnly = new LlmCacheControl(true, false);
+
+    @Test
+    void ambiguousQuotedDirectivesBypassBothCacheLayers() {
+        for (var field : List.of("ext=\"x, no-store", "ext=\"x, no-cache", "ext=\"x\\", "ext=\"x\\\"", "ext=\"")) {
+            assertThat(LlmCacheControl.parse(List.of("max-age=1", field, "other=ok")))
+                    .as(field)
+                    .isEqualTo(new LlmCacheControl(false, false));
+        }
+        assertThat(LlmCacheControl.parse(List.of("ext=\"a\\\", no-store, no-cache\"")))
+                .isEqualTo(new LlmCacheControl(true, true));
+        assertThat(LlmCacheControl.parse(List.of("ext=\"a,b\", no-store"))).isEqualTo(readOnly);
+        assertThat(LlmCacheControl.parse(List.of("ext=\"a\\\\\"", "no-cache")))
+                .isEqualTo(new LlmCacheControl(false, true));
+    }
 
     @Test
     void preservesLegacyStatusesByDefault() {

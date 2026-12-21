@@ -221,6 +221,36 @@ class OpenAiLegacyFunctionHttpTest {
     }
 
     @Test
+    void duplicateFinalUsageFailsLegacyStreamWithoutReplay() throws Exception {
+        try (var f = fixture()) {
+            var call = chunk(fnChoice(0, null, "lookup", "{}"));
+            var finish = chunk(fnChoice(0, "function_call", null, null));
+            var first = chunk();
+            first.set("usage", usage(5, 7));
+            var conflicting = chunk();
+            conflicting.set("usage", usage(91, 2));
+            f.reply().set(sse(call, finish, first, conflicting) + "data: [DONE]\n\n");
+            var request = (ObjectNode) JSON.readTree(legacyRequest("plain", true));
+            request.putObject("stream_options").put("include_usage", true);
+            var reply = f.server().post(PATH, f.bearer(), request.toString());
+            assertThat(reply.statusCode()).isEqualTo(200);
+            assertThat(reply.body())
+                    .contains("\"total_tokens\":12", "upstream_error")
+                    .doesNotContain("\"total_tokens\":93", "[DONE]");
+            var attempt = settled(
+                    f.usage(),
+                    f.team(),
+                    reply.headers().firstValue("x-clever-request-id").orElseThrow());
+            assertThat(attempt.outcome()).isEqualTo("UPSTREAM_ERROR");
+            assertThat(attempt.usageState()).isEqualTo("incomplete");
+            assertThat(attempt.inputTokens()).isEqualTo(5L);
+            assertThat(attempt.outputTokens()).isEqualTo(7L);
+            assertThat(attempt.totalTokens()).isEqualTo(12L);
+            assertThat(f.calls()).hasValue(1);
+        }
+    }
+
+    @Test
     void rejectsUnpairedEscapesInFunctionHistoryBeforeDispatch() throws Exception {
         try (var f = fixture()) {
             f.reply().set(bufferedReply("lookup", "{}"));

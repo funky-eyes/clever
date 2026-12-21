@@ -312,6 +312,38 @@ class OpenAiLegacyFunctionTest {
     }
 
     @Test
+    void legacyStreamAcceptsJustOneFinalUsageEvenWhenHidden() {
+        for (boolean include : List.of(true, false)) {
+            for (boolean attached : List.of(true, false)) {
+                var chunks = new OpenAiStreamChunks("x", include, null, selection("lookup"));
+                var call = delta();
+                call.putObject("function_call").put("name", "lookup").put("arguments", "{}");
+                var finish = chunk("c1", choice(0, "function_call", call));
+                var usage = JSON.createObjectNode()
+                        .put("prompt_tokens", 5)
+                        .put("completion_tokens", 7)
+                        .put("total_tokens", 12);
+                if (attached) finish.set("usage", usage);
+                else finish.putNull("usage");
+                chunks.transform(finish);
+                if (!attached) chunks.transform(chunk("c1").set("usage", usage));
+                assertThat(chunks.counts().total()).isEqualTo(12);
+                var duplicate = chunk("c1");
+                duplicate.set(
+                        "usage",
+                        attached
+                                ? usage
+                                : usage.deepCopy()
+                                        .put("prompt_tokens", 91)
+                                        .put("completion_tokens", 2)
+                                        .put("total_tokens", 93));
+                assertThatThrownBy(() -> chunks.transform(duplicate)).isInstanceOf(OpenAiApi.Failure.class);
+                assertThat(chunks.counts().total()).isEqualTo(12);
+            }
+        }
+    }
+
+    @Test
     void keepsInterleavedLegacyChoicesIndependent() {
         var chunks = new OpenAiStreamChunks(
                 "x", false, null, new OpenAiTools.Selection(Set.of("lookup"), 1, true), false, null, false, 2);
