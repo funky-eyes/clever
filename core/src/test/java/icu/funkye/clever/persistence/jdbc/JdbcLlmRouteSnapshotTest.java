@@ -5,6 +5,8 @@ import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.llm.LlmHealthPolicy;
 import icu.funkye.clever.llm.LlmHealthStore;
+import icu.funkye.clever.llm.LlmModelNetworks;
+import icu.funkye.clever.llm.LlmPassthroughMatch;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
@@ -82,8 +84,8 @@ class JdbcLlmRouteSnapshotTest {
             assertThat(snapshot.exact("caller", team, "chat")).hasSize(1);
             var selected = snapshot.resolve("caller", team, "chat").getFirst();
             assertThat(selected.instructionPolicy()).isEqualTo(icu.funkye.clever.llm.LlmInstructionPolicy.PRESERVE);
-            assertThat(snapshot.resolve("caller", team, "chat-test").getFirst().instructionPolicy())
-                    .isEqualTo(icu.funkye.clever.llm.LlmInstructionPolicy.PRESERVE);
+            var expanded = snapshot.resolve("caller", team, "chat-test").getFirst();
+            assertThat(expanded.instructionPolicy()).isEqualTo(icu.funkye.clever.llm.LlmInstructionPolicy.PRESERVE);
             var targetPolicy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
             var dispatched = new java.util.concurrent.atomic.AtomicInteger();
             var forged = selected.withHealth(new LlmHealthStore.Candidate(
@@ -144,6 +146,8 @@ class JdbcLlmRouteSnapshotTest {
                     .containsExactly("chat");
             assertThat(snapshot.model("caller", team, "model").providerModel()).isEqualTo("upstream");
             assertThat(snapshot.model("other", team, "model")).isNull();
+            assertThat(snapshot.model("caller", team, "restricted")).isNull();
+            assertThat(snapshot.policy("caller", team, "chat-private")).isNull();
             assertThat(snapshot.resolve("caller", team, "chat-private")).isEmpty();
             assertThat(snapshot.resolve("caller", team, "chat-secret-value")).isEmpty();
             assertThat(snapshot.resolve("other", team, "chat-test")).isEmpty();
@@ -152,6 +156,13 @@ class JdbcLlmRouteSnapshotTest {
             try (var connection = db.getConnection()) {
                 policyChanged = JdbcLlmRouteSnapshot.load(connection, registry);
                 assertThat(snapshot.sameData(policyChanged)).isFalse();
+                assertThat(snapshot.policyForRoute(selected).cacheTtlSeconds()).isZero();
+                // Resolve both registrations independently of the snapshot map's iteration order.
+                var updated = policyChanged.policy("caller", team, "chat");
+                assertThat(updated.cacheTtlSeconds()).isEqualTo(60);
+                assertThat(policyChanged.policyForRoute(selected)).isEqualTo(updated);
+                assertThat(policyChanged.policyForRoute(expanded).cacheTtlSeconds())
+                        .isZero();
             }
             try (var connection = db.getConnection();
                     var update =
@@ -166,17 +177,71 @@ class JdbcLlmRouteSnapshotTest {
                         .isEqualTo(rotated.exact("caller", team, "chat"));
                 assertThat(policyChanged.sameData(rotated)).isFalse();
             }
+            assertOverlappingPassthroughMounts(db, registry, snapshot, team, provider.id());
             registry.updateProvider(
                     new LlmRegistry.Provider(
                             "provider", team, "provider", "http://127.0.0.1:1234/v1", "openai", false, true, 0),
                     false,
                     null);
             assertThat(snapshot.exact("caller", team, "chat")).hasSize(1);
+            assertThat(snapshot.policyForRoute(selected).cacheTtlSeconds()).isZero();
             try (var connection = db.getConnection()) {
-                assertThat(JdbcLlmRouteSnapshot.load(connection, registry).exact("caller", team, "chat"))
-                        .isEmpty();
+                var disabled = JdbcLlmRouteSnapshot.load(connection, registry);
+                assertThat(disabled.exact("caller", team, "chat")).isEmpty();
+                assertThat(disabled.model("caller", team, "model")).isNull();
+                assertThat(disabled.policy("caller", team, "chat")).isNull();
+                assertThatThrownBy(() -> disabled.policyForRoute(selected)).isInstanceOf(LlmRegistry.Conflict.class);
             }
         }
+    }
+
+    private static void assertOverlappingPassthroughMounts(
+            HikariDataSource db, JdbcLlmRegistry registry, JdbcLlmRouteSnapshot original, String team, String provider)
+            throws Exception {
+        // JDBC loads by ID. Put the broad mount between its children to exercise both orders.
+        registry.createModel(mount("a-reports", team, provider, "/native/reports"));
+        registry.createModel(mount("b-root", team, provider, "/native"));
+        registry.createModel(mount("c-charts", team, provider, "/native/charts"));
+        assertThat(original.passthroughMount(team, null, "/native")).isNull();
+        JdbcLlmRouteSnapshot current;
+        try (var connection = db.getConnection()) {
+            current = JdbcLlmRouteSnapshot.load(connection, registry);
+        }
+        for (var sample : java.util.Map.of(
+                        "/native/reports/summary",
+                        "a-reports",
+                        "/native/reports-old",
+                        "b-root",
+                        "/native/charts",
+                        "c-charts")
+                .entrySet()) {
+            var selected = current.passthroughMount(team, null, sample.getKey());
+            assertThat(selected.id()).isEqualTo(sample.getValue());
+            assertThat(registry.passthroughMount(team, null, sample.getKey())).contains(selected);
+            assertThat(current.exact("caller", team, selected.alias())).isEmpty();
+        }
+        assertThat(current.passthroughMount("other", null, "/native/reports")).isNull();
+        assertThat(current.passthroughMount(team, null, "/native-other")).isNull();
+    }
+
+    private static LlmRegistry.Model mount(String id, String team, String provider, String prefix) {
+        return new LlmRegistry.Model(
+                id,
+                team,
+                id,
+                provider,
+                "POST /native",
+                true,
+                0,
+                LlmRegistry.Capability.PASSTHROUGH,
+                null,
+                null,
+                java.util.Map.of(),
+                null,
+                java.util.Map.of(),
+                null,
+                LlmModelNetworks.NONE,
+                new LlmPassthroughMatch(prefix, List.of()));
     }
 
     @Test
