@@ -124,6 +124,55 @@ class AnthropicLegacyHistoryTest {
     }
 
     @Test
+    void roundTripsLegacyCallAndResultThroughBothValidators() {
+        String resultText = "sunny \uD83C\uDF19 caf\u00e9";
+        ObjectNode input = JSON.createObjectNode().put("model", "claude-3");
+        var messages = input.putArray("messages");
+        messages.addObject().put("role", "user").put("content", "hi");
+        ObjectNode assistant = messages.addObject().put("role", "assistant");
+        assistant.put("content", "checking");
+        assistant.set("function_call", legacyCall("lookup", "{\"city\":\"\u4eac\u90fd\",\"days\":3}"));
+        messages.addObject().put("role", "function").put("name", "lookup").put("content", resultText);
+        ObjectNode parameters = input.putArray("functions")
+                .addObject()
+                .put("name", "lookup")
+                .put("description", "Look up weather")
+                .putObject("parameters")
+                .put("type", "object");
+        parameters.putArray("required").add("city");
+        parameters.putObject("properties").putObject("city").put("type", "string");
+        input.putObject("function_call").put("name", "lookup");
+
+        ObjectNode nativeBody = parse(input);
+        ObjectNode modern =
+                OpenAiAnthropicBridge.request(AnthropicMessages.request(JSON.writeValueAsBytes(nativeBody)));
+
+        assertThat(modern).isNotNull();
+        JsonNode tool = modern.get("tools").get(0);
+        assertThat(tool.get("type").asText()).isEqualTo("function");
+        assertThat(tool.get("function").get("name").asText()).isEqualTo("lookup");
+        assertThat(tool.get("function").get("description").asText()).isEqualTo("Look up weather");
+        assertThat(tool.get("function").get("parameters")).isEqualTo(parameters);
+        assertThat(modern.get("tool_choice").get("type").asText()).isEqualTo("function");
+        assertThat(modern.get("tool_choice").get("function").get("name").asText())
+                .isEqualTo("lookup");
+        assertThat(modern.get("parallel_tool_calls").booleanValue()).isFalse();
+
+        JsonNode msgs = modern.get("messages");
+        assertThat(msgs.size()).isEqualTo(3);
+        JsonNode call = msgs.get(1).get("tool_calls").get(0);
+        String callId = call.get("id").asText();
+        assertThat(callId).isNotBlank();
+        assertThat(call.get("type").asText()).isEqualTo("function");
+        assertThat(call.get("function").get("name").asText()).isEqualTo("lookup");
+        assertThat(JSON.readTree(call.get("function").get("arguments").textValue()))
+                .isEqualTo(JSON.readTree("{\"city\":\"\u4eac\u90fd\",\"days\":3}"));
+        assertThat(msgs.get(2).get("role").asText()).isEqualTo("tool");
+        assertThat(msgs.get(2).get("tool_call_id").asText()).isEqualTo(callId);
+        assertThat(msgs.get(2).get("content").get(0).get("text").asText()).isEqualTo(resultText);
+    }
+
+    @Test
     void convertsBufferedNativeTextAndToolUse() {
         ObjectNode input = JSON.createObjectNode().put("model", "claude-3");
         input.putArray("messages").addObject().put("role", "user").put("content", "hi");

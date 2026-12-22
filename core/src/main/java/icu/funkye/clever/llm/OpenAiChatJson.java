@@ -256,6 +256,7 @@ final class OpenAiChatJson {
                 legacy != null
                         && FUNCTION_RESULT_FIELDS.containsAll(message.propertyNames())
                         && content.isTextual()
+                        && wellFormedUnicode(content.textValue())
                         && legacyMessageName(message, legacy);
             case "assistant" -> {
                 var calls = message.path("tool_calls");
@@ -281,6 +282,16 @@ final class OpenAiChatJson {
     private static boolean legacyMessageName(JsonNode message, OpenAiTools.Selection legacy) {
         var name = message.path("name");
         return name.isTextual() && legacy.names().contains(name.textValue());
+    }
+
+    /** A surrogate returned by codePointAt is unpaired. Valid pairs yield a supplementary code point. */
+    static boolean wellFormedUnicode(String text) {
+        for (int i = 0; i < text.length(); ) {
+            int point = text.codePointAt(i);
+            if (point >= Character.MIN_SURROGATE && point <= Character.MAX_SURROGATE) return false;
+            i += Character.charCount(point);
+        }
+        return true;
     }
 
     static void validateStop(JsonNode value) {

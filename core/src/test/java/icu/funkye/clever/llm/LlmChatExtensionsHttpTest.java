@@ -190,6 +190,22 @@ class LlmChatExtensionsHttpTest {
                         assertThat(fixture.embeddingCalls).hasValue(embedsBeforeBlock);
                         assertThat(fixture.chatCalls).hasValue(2);
                         fixture.flagged.set(null);
+                        int chatCallsBeforeSplit = fixture.chatCalls.get();
+                        int embeddingsBeforeSplit = fixture.embeddingCalls.get();
+                        var splitSurrogate = gateway.post(
+                                CHAT,
+                                caller,
+                                blocks.replace("block ", "a\\uD83D").replace("question", "\\uDE03b"));
+                        assertThat(splitSurrogate.statusCode())
+                                .as(splitSurrogate.body())
+                                .isEqualTo(200);
+                        assertThat(splitSurrogate.headers().allValues("x-clever-cache"))
+                                .as(splitSurrogate.body())
+                                .isEmpty();
+                        assertThat(fixture.chatCalls.get() - chatCallsBeforeSplit)
+                                .isEqualTo(1);
+                        assertThat(fixture.embeddingCalls.get() - embeddingsBeforeSplit)
+                                .isZero();
                         fixture.chatCalls.set(0);
                         fixture.embeddingCalls.set(0);
                         exercise(gateway, fixture, registry, vectorProvider, usage, caller, other, chatOnly);
@@ -1146,6 +1162,27 @@ class LlmChatExtensionsHttpTest {
                         assertThat(reply.body())
                                 .doesNotContain("private-refusal-marker")
                                 .doesNotContain("answer-");
+                    }
+
+                    // #447: split or unpaired request surrogate escapes never hit or fill the cache.
+                    int embeddingsBeforeSplits = provider.embeddingCalls.get();
+                    for (String split : List.of(
+                            prompt("MARK").replace("MARK", "x\\uD800"),
+                            requestString.replace("first", "a\\uD83D").replace("second", "\\uDE03b"))) {
+                        int chatCallsBeforeSplit = provider.chatCalls.get();
+                        for (int attempt = 0; attempt < 2; attempt++) {
+                            var splitReply = exactGateway.post(CHAT, freshToken, split);
+                            assertThat(splitReply.statusCode())
+                                    .as(splitReply.body())
+                                    .isEqualTo(200);
+                            assertThat(splitReply.headers().allValues("x-clever-cache"))
+                                    .as(splitReply.body())
+                                    .isEmpty();
+                        }
+                        assertThat(provider.chatCalls.get() - chatCallsBeforeSplit)
+                                .isEqualTo(2);
+                        assertThat(provider.embeddingCalls.get() - embeddingsBeforeSplits)
+                                .isZero();
                     }
                 }
             }

@@ -438,6 +438,43 @@ class LlmExactChatCacheTest {
         return GatewayResponse.json(200, response.toString());
     }
 
+    @Test
+    void validUnicodeDoesNotMakeAssistantReasoningCacheable() {
+        var history =
+                """
+                {"model":"gpt","messages":[
+                  {"role":"assistant","content":"晴れ 😃","reasoning_content":"private"},
+                  {"role":"user","content":"and tomorrow?"}]}
+                """;
+        assertThat(key(history)).isNull();
+    }
+
+    @Test
+    void isolatedSurrogateInAnyMessageBypassesExactCache() {
+        var policy = new LlmRegistry.ChatPolicy(1, null, 60);
+        assertThat(key(REQUEST.replace("hello", "\\uD800"), "caller-a", policy)).isNull();
+        assertThat(key(REQUEST.replace("brief", "\\uDC00"), "caller-a", policy)).isNull();
+    }
+
+    @Test
+    void ordinaryUnicodeEscapesKeepExactCacheKey() {
+        var policy = new LlmRegistry.ChatPolicy(1, null, 60);
+        assertThat(key(REQUEST.replace("hello", "\\uD83D\\uDE03 \\u00e9"), "caller-a", policy))
+                .isNotNull();
+        assertThat(key(REQUEST.replace("hello", "\\\\uD800"), "caller-a", policy))
+                .isNotNull();
+        assertThat(key(REQUEST.replace("hello", "こんにちは 世界"), "caller-a", policy))
+                .isNotNull();
+    }
+
+    @Test
+    void surrogatePairSplitAcrossTextBlocksBypassesExactCache() {
+        var policy = new LlmRegistry.ChatPolicy(1, null, 60);
+        assertThat(exactKey(blocks("a\\uD83D", "\\uDE03b"), "caller-a", policy)).isNull();
+        assertThat(exactKey(blocks("a\\uD83D\\uDE03b", "c"), "caller-a", policy))
+                .isNotNull();
+    }
+
     private static LlmExactChatCache.Key jsonObjectKey(String json, String identity, LlmRegistry.ChatPolicy policy) {
         return LlmExactChatCache.key(request(json), identity, List.of(PRIMARY, BACKUP), policy, false, true);
     }
