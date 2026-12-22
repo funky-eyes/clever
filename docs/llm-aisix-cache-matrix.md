@@ -28,6 +28,8 @@ Clever also checks the decoded keys and values inside a JSON-object reply. A lon
 
 Clever also checks decoded plain assistant text in a reply. An unpaired surrogate in that text prevents memory or JDBC cache writes and shared exact or semantic replay, yet the fresh upstream reply is still returned. Valid surrogate pairs and literal backslash-u text remain eligible. This is not a claim of AISIX parity and it introduces no storage migration. The JSON-object rule above is separate.
 
+An unpaired surrogate in any message’s decoded text bypasses exact and semantic caches, including the embedding probe. The Chat request can still go upstream. Clever checks each text block separately, so a high surrogate at the end of one block cannot pair with a low surrogate in the next. Valid pairs within one block and literal backslash-u text remain eligible.
+
 Clever rejects a buffered Chat reply if `message.refusal` has a value other than a string or null. Earlier versions could drop a malformed refusal and cache the remaining answer. Existing entries do not record the discarded field. To invalidate those answers before they expire, purge the affected alias’s cache.
 
 When a reply's final usage totals are inconsistent, the Chat caches decline the write and any shared replay of that reply. Fresh ordinary single-choice completions are still served.

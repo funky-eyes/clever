@@ -5,6 +5,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
@@ -1071,6 +1072,27 @@ class OpenAiLegacyFunctionTest {
                 assertThat(counts.input()).isEqualTo(5);
                 assertThat(counts.output()).isEqualTo(10);
             }
+        }
+    }
+
+    @Test
+    void rejectsIsolatedSurrogateEscapesInLegacyFunctionResultContent() {
+        // #455: a lone outer JSON escape decodes to an unpaired surrogate; result content is text, never JSON.
+        for (String invalid : List.of("\\uD800", "\\uDC00")) {
+            String bad = LEGACY_REQUEST.replace("sunny", invalid);
+            assertThatThrownBy(() -> OpenAiChatJson.request(bytes(bad)))
+                    .as(invalid)
+                    .isInstanceOf(OpenAiApi.Failure.class);
+        }
+        for (var valid : List.of(
+                Map.entry("\\uD83D\\uDE03", "\uD83D\uDE03"),
+                Map.entry("晴れ 😀", "晴れ 😀"),
+                Map.entry("", ""),
+                Map.entry("\\\\uD800", "\\uD800"))) {
+            var body = OpenAiChatJson.request(bytes(LEGACY_REQUEST.replace("sunny", valid.getKey())));
+            assertThat(body.at("/messages/2/content").textValue())
+                    .as(valid.getKey())
+                    .isEqualTo(valid.getValue());
         }
     }
 

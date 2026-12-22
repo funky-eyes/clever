@@ -77,6 +77,23 @@ class LlmSemanticChatCacheTest {
         assertThat(eligibleText(body, true)).isNull();
     }
 
+    @Test
+    void rejectsUnpairedSurrogatesSplitAcrossAdjacentTextBlocks() {
+        var body = request("original");
+        var message = (ObjectNode) body.path("messages").get(0);
+        var parts = message.putArray("content");
+        parts.addObject().put("type", "text").put("text", "hi " + (char) 0xD83D);
+        parts.addObject().put("type", "text").put("text", (char) 0xDE03 + " there");
+        assertThat(eligibleText(body, true)).isNull();
+
+        var enabled = new LlmRegistry.ChatPolicy(5, null, 60, null, null, new Settings("embed", 0.95, true));
+        assertThat(LlmExactChatCache.key(body, "caller", List.of(CHAT), enabled))
+                .isNull();
+
+        parts.removeAll().addObject().put("type", "text").put("text", "hi 😃 there");
+        assertThat(eligibleText(body, true)).isEqualTo("hi 😃 there");
+    }
+
     private static final Route CHAT = route("team", "chat", 1, 2, Capability.CHAT);
     private static final Route EMBED = route("team", "embed", 3, 4, Capability.EMBEDDINGS);
 

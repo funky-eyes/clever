@@ -221,9 +221,17 @@ final class LlmExactChatCache {
             var role = message.path("role");
             if (!role.isTextual()
                     || !ROLES.contains(role.textValue())
-                    || !MESSAGE_FIELDS.containsAll(message.propertyNames())
-                    || !(message.path("content").isTextual()
-                            || textBlocks && OpenAiChatContent.valid(message.path("content"), false))) return false;
+                    || !MESSAGE_FIELDS.containsAll(message.propertyNames())) return false;
+            var content = message.path("content");
+            if (content.isTextual()) {
+                if (!OpenAiChatJson.wellFormedUnicode(content.textValue())) return false;
+            } else {
+                if (!textBlocks || !OpenAiChatContent.valid(content, false)) return false;
+                // Joining blocks first could turn two lone surrogates into a valid pair.
+                for (var part : content) {
+                    if (!OpenAiChatJson.wellFormedUnicode(part.path("text").textValue())) return false;
+                }
+            }
         }
         return true;
     }

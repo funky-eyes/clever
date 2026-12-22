@@ -351,6 +351,35 @@ class OpenAiLegacyFunctionHttpTest {
     }
 
     @Test
+    void rejectsUnpairedEscapesInFunctionResultContentBeforeDispatch() throws Exception {
+        try (var f = fixture()) {
+            f.reply().set(bufferedReply("lookup", "{}"));
+            for (String model : List.of("plain", "native")) {
+                for (String escape : List.of("\\uD800", "\\uDC00")) {
+                    var response = f.server()
+                            .post(PATH, f.bearer(), legacyRequest(model, false).replace("sunny", escape));
+                    assertThat(response.statusCode()).as(response.body()).isEqualTo(400);
+                }
+            }
+            assertThat(f.calls()).hasValue(0);
+        }
+    }
+
+    @Test
+    void forwardsValidEscapedSurrogatePairInFunctionResultContent() throws Exception {
+        try (var f = fixture()) {
+            f.reply().set(bufferedReply("lookup", "{}"));
+            var emoji = new String(Character.toChars(0x1F603));
+            var response = f.server()
+                    .post(PATH, f.bearer(), legacyRequest("plain", false).replace("sunny", "\\uD83D\\uDE03"));
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+            assertThat(f.calls()).hasValue(1);
+            assertThat(f.seen().get().path("messages").get(2).path("content").textValue())
+                    .isEqualTo(emoji);
+        }
+    }
+
+    @Test
     void rejectsUnpairedEscapesInBufferedFunctionArguments() throws Exception {
         try (var f = fixture()) {
             for (String arguments : List.of("{\"obj\":{\"bad\\uDC00\":1}}", "{\"obj\":[\"bad\\uD800\"]}")) {
