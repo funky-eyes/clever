@@ -703,6 +703,53 @@ class LlmExactChatCacheTest {
         assertThat(cache.get(paraphrase)).isNull();
     }
 
+    @Test
+    void isolatesWarmValidatedRepliesByHealthPolicyAndTargetIdentity() {
+        var cache = new LlmExactChatCache();
+        var policy = new LlmHealthPolicy(3, 30_000);
+        var otherPolicy = new LlmHealthPolicy(5, 60_000);
+        var base = new LlmHealthStore.Target("model", 1, "primary", 2, policy);
+        var route = healthRoute(base);
+        var same = healthRoute(new LlmHealthStore.Target("model", 1, "primary", 2, policy));
+        var changedPolicy = healthRoute(new LlmHealthStore.Target("model", 1, "primary", 2, otherPolicy));
+        var changedTarget = healthRoute(new LlmHealthStore.Target("other-model", 1, "primary", 2, policy));
+
+        var key = LlmExactChatCache.key(request(REQUEST), "caller-a", List.of(route), 9);
+        var sameKey = LlmExactChatCache.key(request(REQUEST), "caller-a", List.of(same), 9);
+        var changedPolicyKey = LlmExactChatCache.key(request(REQUEST), "caller-a", List.of(changedPolicy), 9);
+        var changedTargetKey = LlmExactChatCache.key(request(REQUEST), "caller-a", List.of(changedTarget), 9);
+        assertThat(key).isNotNull();
+        assertThat(sameKey).isEqualTo(key);
+        assertThat(changedPolicyKey).isNotEqualTo(key);
+        assertThat(changedTargetKey).isNotEqualTo(key);
+
+        assertThat(cache.put(key, GatewayResponse.json(200, RESPONSE), 60)).isTrue();
+        assertThat(cache.get(key)).isNotNull();
+        assertThat(cache.get(sameKey)).isNotNull();
+        // A warm validated reply must never be served for another health policy or target identity.
+        assertThat(cache.get(changedPolicyKey)).isNull();
+        assertThat(cache.get(changedTargetKey)).isNull();
+    }
+
+    private static LlmRegistry.Route healthRoute(LlmHealthStore.Target target) {
+        return new LlmRegistry.Route(
+                "team",
+                "gpt",
+                "model",
+                1,
+                "primary",
+                2,
+                "https://example.invalid/v1",
+                0,
+                "openai",
+                FAILOVER,
+                1,
+                LlmRetryPolicy.DEFAULT,
+                new LlmHealthStore.Candidate(target, LlmHealthStore.Phase.HEALTHY),
+                "deployment",
+                LlmRegistry.Capability.CHAT);
+    }
+
     private static LlmExactChatCache.Key key(String json) {
         return LlmExactChatCache.key(
                 OpenAiChatJson.request(json.getBytes(StandardCharsets.UTF_8)), "caller-a", List.of(PRIMARY, BACKUP), 9);
