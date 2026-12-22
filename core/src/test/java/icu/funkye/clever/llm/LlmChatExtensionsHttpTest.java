@@ -595,12 +595,21 @@ class LlmChatExtensionsHttpTest {
         assertThat(answer(gateway.post(CHAT, caller, cached))).isEqualTo("answer-8");
         assertThat(fixture.chatCalls).hasValue(chatCalls);
 
-        var malformed = gateway.post(CHAT, caller, cached, Map.of("Cache-Control", List.of("ext=\"x, no-store")));
-        assertThat(malformed.headers().allValues("x-clever-cache")).containsExactly("bypass");
-        assertThat(answer(malformed)).isEqualTo("answer-" + ++chatCalls);
-        assertThat(answer(gateway.post(CHAT, caller, cached))).isEqualTo("answer-8");
-        assertThat(fixture.chatCalls).hasValue(chatCalls);
-        assertThat(fixture.embeddingCalls).hasValue(embeddingCalls);
+        for (String field : List.of(
+                "ext=\"x, no-store",
+                "No-StOrE=1",
+                "no-cache = \"field\"",
+                "ext=bad\"prefix, no-store, suffix\"",
+                "ext\"prefix, no-store, suffix\"=token")) {
+            var malformed = gateway.post(CHAT, caller, cached, Map.of("Cache-Control", List.of(field)));
+            assertThat(malformed.headers().allValues("x-clever-cache"))
+                    .as(field)
+                    .containsExactly("bypass");
+            assertThat(answer(malformed)).as(field).isEqualTo("answer-" + ++chatCalls);
+            assertThat(answer(gateway.post(CHAT, caller, cached))).as(field).isEqualTo("answer-8");
+            assertThat(fixture.chatCalls).hasValue(chatCalls);
+            assertThat(fixture.embeddingCalls).as(field).hasValue(embeddingCalls);
+        }
 
         var refresh = gateway.post(CHAT, caller, cached, Map.of("Cache-Control", List.of("no-cache")));
         String refreshed = "answer-" + ++chatCalls;
@@ -1145,20 +1154,24 @@ class LlmChatExtensionsHttpTest {
             try (var isolated = withCache(access, adapter, secondCache, LlmCacheHeaders.configured("true"))) {
                 var credential = token(registry, owner.id(), team, Set.of(chat.id(), vector.id()));
                 int cacheRequests = secondCacheDb.requests.get();
-                int calls = provider.chatCalls.get();
                 int embeddings = provider.embeddingCalls.get();
-                for (int i = 0; i < 2; i++) {
-                    var bypassed = isolated.post(
-                            CHAT,
-                            credential,
-                            prompt("ambiguous control"),
-                            Map.of("Cache-Control", List.of("max-age=5", "ext=\"x, no-cache")));
-                    assertThat(bypassed.statusCode()).isEqualTo(200);
-                    assertThat(bypassed.headers().allValues("x-clever-cache")).containsExactly("bypass");
+                for (var control : List.of(
+                        List.of("max-age=5", "ext=\"x, no-cache"),
+                        List.of("no-store=1"),
+                        List.of("No-Cache = \"field\""),
+                        List.of("ext=bad\"prefix, no-store, suffix\""))) {
+                    int calls = provider.chatCalls.get();
+                    for (int i = 0; i < 2; i++) {
+                        var bypassed = isolated.post(
+                                CHAT, credential, prompt("ambiguous control"), Map.of("Cache-Control", control));
+                        assertThat(bypassed.statusCode()).isEqualTo(200);
+                        assertThat(bypassed.headers().allValues("x-clever-cache"))
+                                .containsExactly("bypass");
+                    }
+                    assertThat(provider.chatCalls.get() - calls).isEqualTo(2);
+                    assertThat(provider.embeddingCalls).hasValue(embeddings);
+                    assertThat(secondCacheDb.requests).hasValue(cacheRequests);
                 }
-                assertThat(provider.chatCalls.get() - calls).isEqualTo(2);
-                assertThat(provider.embeddingCalls).hasValue(embeddings);
-                assertThat(secondCacheDb.requests).hasValue(cacheRequests);
             }
 
             String jsonObjectRequest = "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\","

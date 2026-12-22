@@ -251,6 +251,35 @@ class OpenAiLegacyFunctionHttpTest {
     }
 
     @Test
+    void rejectsPrematureUsageBeforeLegacyStreamFinishWithoutReplay() throws Exception {
+        try (var f = fixture()) {
+            var start = chunk(fnChoice(0, null, "lookup", "{\"q\":\""));
+            var continued = chunk(fnChoice(0, null, null, "x\"}"));
+            continued.set("usage", usage(91, 2));
+            var finish = chunk(fnChoice(0, "function_call", null, null));
+            var finalUsage = chunk();
+            finalUsage.set("usage", usage(5, 7));
+            f.reply().set(sse(start, continued, finish, finalUsage) + "data: [DONE]\n\n");
+            var request = (ObjectNode) JSON.readTree(legacyRequest("plain", true));
+            request.putObject("stream_options").put("include_usage", true);
+
+            var response = f.server().post(PATH, f.bearer(), request.toString());
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+            assertThat(response.body())
+                    .contains("upstream_error")
+                    .doesNotContain("lookup", "arguments", "total_tokens", "[DONE]");
+            assertThat(f.calls()).hasValue(1);
+
+            var attempt = settled(
+                    f.usage(),
+                    f.team(),
+                    response.headers().firstValue("x-clever-request-id").orElseThrow());
+            assertThat(attempt.outcome()).isEqualTo("UPSTREAM_ERROR");
+            assertThat(attempt.usageState()).isEqualTo("incomplete");
+        }
+    }
+
+    @Test
     void rejectsBufferedLegacyFunctionWithInconsistentUsageTotal() throws Exception {
         try (var f = fixture()) {
             var reply = (ObjectNode) JSON.readTree(bufferedReply("lookup", "{\"q\":\"x\"}"));
