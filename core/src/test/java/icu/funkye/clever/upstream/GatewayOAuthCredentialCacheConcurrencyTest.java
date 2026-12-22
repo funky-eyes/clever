@@ -160,6 +160,49 @@ class GatewayOAuthCredentialCacheConcurrencyTest {
         }
     }
 
+    @Test
+    @Timeout(30)
+    void interruptedJoinerFailsAloneAndDoesNotCancelOrPoisonTheSharedLoad() throws Exception {
+        var loads = new AtomicInteger();
+        var loadEntered = new java.util.concurrent.CountDownLatch(1);
+        var releaseLoad = new java.util.concurrent.CountDownLatch(1);
+        var published = new String("published");
+        var cache = new GatewayOAuthCredentialCache<String>(
+                (gateway, user) -> {
+                    loads.incrementAndGet();
+                    loadEntered.countDown();
+                    if (!releaseLoad.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("release timed out");
+                    return Optional.of(published);
+                },
+                Duration.ofMinutes(1),
+                64);
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var joinerThread = new AtomicReference<Thread>();
+            try {
+                Future<Optional<String>> leader = executor.submit(() -> cache.find("gateway", "user"));
+                assertThat(loadEntered.await(10, TimeUnit.SECONDS)).isTrue();
+                var joiner = executor.submit(() -> {
+                    joinerThread.set(Thread.currentThread());
+                    var failure = catchThrowable(() -> cache.find("gateway", "user"));
+                    assertThat(failure).isInstanceOf(InterruptedException.class);
+                    assertThat(Thread.currentThread().isInterrupted()).isTrue();
+                });
+                awaitParked(joinerThread, loads, 1, "reader joining the held credential load");
+                // Interrupt the reader itself so its assertions are still observable through get().
+                joinerThread.get().interrupt();
+                joiner.get(10, TimeUnit.SECONDS);
+                assertThat(leader.isDone()).isFalse();
+
+                releaseLoad.countDown();
+                assertThat(leader.get(10, TimeUnit.SECONDS).orElseThrow()).isSameAs(published);
+                assertThat(cache.find("gateway", "user").orElseThrow()).isSameAs(published);
+                assertThat(loads).hasValue(1);
+            } finally {
+                releaseLoad.countDown();
+            }
+        }
+    }
+
     /**
      * Waits, with a bounded deadline and no sleeps, until the given caller thread is parked
      * ({@link Thread.State#WAITING}) while exactly {@code expectedLoads} loader invocations have happened.

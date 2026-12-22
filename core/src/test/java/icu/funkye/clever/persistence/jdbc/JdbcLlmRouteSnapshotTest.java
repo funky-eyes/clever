@@ -5,6 +5,8 @@ import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.llm.LlmHealthPolicy;
 import icu.funkye.clever.llm.LlmHealthStore;
+import icu.funkye.clever.llm.LlmModelNetworks;
+import icu.funkye.clever.llm.LlmPassthroughMatch;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
@@ -175,6 +177,7 @@ class JdbcLlmRouteSnapshotTest {
                         .isEqualTo(rotated.exact("caller", team, "chat"));
                 assertThat(policyChanged.sameData(rotated)).isFalse();
             }
+            assertOverlappingPassthroughMounts(db, registry, snapshot, team, provider.id());
             registry.updateProvider(
                     new LlmRegistry.Provider(
                             "provider", team, "provider", "http://127.0.0.1:1234/v1", "openai", false, true, 0),
@@ -190,6 +193,55 @@ class JdbcLlmRouteSnapshotTest {
                 assertThatThrownBy(() -> disabled.policyForRoute(selected)).isInstanceOf(LlmRegistry.Conflict.class);
             }
         }
+    }
+
+    private static void assertOverlappingPassthroughMounts(
+            HikariDataSource db, JdbcLlmRegistry registry, JdbcLlmRouteSnapshot original, String team, String provider)
+            throws Exception {
+        // JDBC loads by ID. Put the broad mount between its children to exercise both orders.
+        registry.createModel(mount("a-reports", team, provider, "/native/reports"));
+        registry.createModel(mount("b-root", team, provider, "/native"));
+        registry.createModel(mount("c-charts", team, provider, "/native/charts"));
+        assertThat(original.passthroughMount(team, null, "/native")).isNull();
+        JdbcLlmRouteSnapshot current;
+        try (var connection = db.getConnection()) {
+            current = JdbcLlmRouteSnapshot.load(connection, registry);
+        }
+        for (var sample : java.util.Map.of(
+                        "/native/reports/summary",
+                        "a-reports",
+                        "/native/reports-old",
+                        "b-root",
+                        "/native/charts",
+                        "c-charts")
+                .entrySet()) {
+            var selected = current.passthroughMount(team, null, sample.getKey());
+            assertThat(selected.id()).isEqualTo(sample.getValue());
+            assertThat(registry.passthroughMount(team, null, sample.getKey())).contains(selected);
+            assertThat(current.exact("caller", team, selected.alias())).isEmpty();
+        }
+        assertThat(current.passthroughMount("other", null, "/native/reports")).isNull();
+        assertThat(current.passthroughMount(team, null, "/native-other")).isNull();
+    }
+
+    private static LlmRegistry.Model mount(String id, String team, String provider, String prefix) {
+        return new LlmRegistry.Model(
+                id,
+                team,
+                id,
+                provider,
+                "POST /native",
+                true,
+                0,
+                LlmRegistry.Capability.PASSTHROUGH,
+                null,
+                null,
+                java.util.Map.of(),
+                null,
+                java.util.Map.of(),
+                null,
+                LlmModelNetworks.NONE,
+                new LlmPassthroughMatch(prefix, List.of()));
     }
 
     @Test
