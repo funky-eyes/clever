@@ -27,6 +27,68 @@ class LlmCacheHeadersTest {
     }
 
     @Test
+    void equalsArgumentsOnNoStoreOrNoCacheBypassBothLayers() {
+        for (String field : List.of(
+                "no-store=1",
+                "no-cache=1",
+                "no-store=",
+                "NO-CACHE=1",
+                "no-cache=token",
+                "no-store =1",
+                "no-cache\t=1",
+                "no-store=\"a,b\"")) {
+            assertThat(LlmCacheControl.parse(List.of("max-age=1", field, "other=ok")))
+                    .as(field)
+                    .isEqualTo(new LlmCacheControl(false, false));
+        }
+        assertThat(LlmCacheControl.parse(List.of("no-cache=1", "no-store")))
+                .isEqualTo(new LlmCacheControl(false, false));
+    }
+
+    @Test
+    void malformedBalancedQuotesInUnquotedTokenBypassBothLayers() {
+        for (String field : List.of(
+                "ext=bad\"prefix, no-store, suffix\"",
+                "ext=bad\"prefix, no-cache, suffix\"",
+                "ext=foo=\"x,no-cache\"",
+                "\"no-store\"",
+                "ext=\"a, no-cache\"x",
+                "ext=\"a\" \"b\"",
+                "=\"a,no-cache\"",
+                "ext\"prefix, no-store, suffix\"=token")) {
+            assertThat(LlmCacheControl.parse(List.of("max-age=1", field, "other=ok")))
+                    .as(field)
+                    .isEqualTo(new LlmCacheControl(false, false));
+        }
+        assertThat(LlmCacheControl.parse(List.of("ext\t=\t\"a,\\\"b\\\",c\" ,\t no-store")))
+                .isEqualTo(readOnly);
+        assertThat(LlmCacheControl.parse(List.of(" ,\t ext\t=\t \"a,\\\"b\\\"\" ,\t,\t no-store ,\t")))
+                .isEqualTo(readOnly);
+        assertThat(LlmCacheControl.parse(List.of("ext=\"a,\\\"b\\\"\" ,\t no-cache")))
+                .isEqualTo(new LlmCacheControl(false, true));
+    }
+
+    @Test
+    void keepsValidUnknownDirectivesAndBareControlsWorking() {
+        assertThat(LlmCacheControl.parse(List.of("x-no-store", "max-age=1")))
+                .isEqualTo(new LlmCacheControl(true, true));
+        assertThat(LlmCacheControl.parse(List.of("ext = \"a,b=c\" , no-store")))
+                .isEqualTo(new LlmCacheControl(true, false));
+        assertThat(LlmCacheControl.parse(List.of("ext = \"a,b=c\" , no-cache")))
+                .isEqualTo(new LlmCacheControl(false, true));
+        assertThat(LlmCacheControl.parse(List.of("ext=\"a\\\\\", no-store")))
+                .isEqualTo(new LlmCacheControl(true, false));
+        assertThat(LlmCacheControl.parse(List.of("no-cache"))).isEqualTo(new LlmCacheControl(false, true));
+        assertThat(LlmCacheControl.parse(List.of("no-store"))).isEqualTo(new LlmCacheControl(true, false));
+        assertThat(LlmCacheControl.parse(List.of("max-age=1, no-store"))).isEqualTo(new LlmCacheControl(true, false));
+        assertThat(LlmCacheControl.parse(List.of("no-cache-extra=1"))).isEqualTo(new LlmCacheControl(true, true));
+        assertThat(LlmCacheControl.parse(List.of("ext=\"abc, no-store\"\t, no-cache")))
+                .isEqualTo(new LlmCacheControl(false, true));
+        assertThat(LlmCacheControl.parse(List.of("ext=\"a,no-cache=1,no-store\"")))
+                .isEqualTo(new LlmCacheControl(true, true));
+    }
+
+    @Test
     void preservesLegacyStatusesByDefault() {
         for (String setting : new String[] {null, "  ", " FALSE "}) {
             var headers = LlmCacheHeaders.configured(setting);

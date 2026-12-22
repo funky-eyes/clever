@@ -232,6 +232,87 @@ class VertexLegacyFunctionTest {
     }
 
     @Test
+    void rejectsMalformedLegacyCallsWithoutEmittingTheInvalidFrame() {
+        // Legacy streams store the whole native call, so each malformed shape is rejected within its frame before that
+        // frame emits text.
+        for (var call : new String[] {
+            "{\"functionCall\":{\"name\":\"lookup\",\"args\":[]}}",
+            "{\"functionCall\":{\"name\":\"lookup\",\"args\":\"{}\"}}",
+            "{\"functionCall\":{\"name\":\"lookup\",\"args\":null}}",
+            "{\"functionCall\":{\"name\":\"lookup\",\"args\":true}}",
+            "{\"functionCall\":{\"args\":{}}}",
+            "{\"functionCall\":{\"name\":\"\",\"args\":{}}}",
+            "{\"functionCall\":{\"name\":7,\"args\":{}}}",
+            "{\"thought\":true,\"functionCall\":{\"name\":\"lookup\",\"args\":{}}}",
+            "[{\"functionCall\":{\"name\":\"lookup\",\"args\":{}}}]"
+        }) {
+            assertRejectedResponse(candidate(null, "STOP", call));
+            var events = new VertexGeminiWire.Events("alias", 4096, true);
+            var chunks = new ArrayList<ObjectNode>();
+            // Leading text is accepted and withheld; the malformed call in the same frame is still refused.
+            assertThatThrownBy(() -> events.accept(candidate("partial", "STOP", call), chunks::add))
+                    .isInstanceOf(OpenAiApi.Failure.class);
+            assertThat(chunks).as(call).isEmpty();
+        }
+        // Ordinary text in an earlier frame is emitted once; the later malformed call adds no further frames.
+        var later = new VertexGeminiWire.Events("alias", 4096, true);
+        var emitted = new ArrayList<ObjectNode>();
+        later.accept(candidate("partial", null), emitted::add);
+        assertThat(emitted).hasSize(1);
+        assertThat(emitted.get(0).at("/choices/0/delta/content").asText()).isEqualTo("partial");
+        assertThatThrownBy(() -> later.accept(
+                        candidate(null, "STOP", "{\"functionCall\":{\"name\":\"lookup\",\"args\":[]}}"), emitted::add))
+                .isInstanceOf(OpenAiApi.Failure.class);
+        assertThat(emitted).hasSize(1);
+        // An empty envelope is neither a prompt block nor a candidate.
+        assertRejectedResponse("{}".getBytes(StandardCharsets.UTF_8));
+        var empty = new VertexGeminiWire.Events("alias", 4096, true);
+        assertThatThrownBy(() -> empty.accept("{}".getBytes(StandardCharsets.UTF_8), ignored -> {}))
+                .isInstanceOf(OpenAiApi.Failure.class);
+        assertThatThrownBy(() -> empty.end(ignored -> {})).isInstanceOf(OpenAiApi.Failure.class);
+    }
+
+    @Test
+    void mapsBufferedLegacyPromptSafetyBlockToContentFilterLikeTheStream() {
+        var safety = "{\"promptFeedback\":{\"blockReason\":\"SAFETY\"}}".getBytes(StandardCharsets.UTF_8);
+        var blocked = VertexGeminiWire.response(safety, true);
+        assertThat(blocked.at("/choices/0/finish_reason").asText()).isEqualTo("content_filter");
+        assertThat(blocked.at("/choices/0/message/content").isNull()).isTrue();
+        assertThat(blocked.at("/choices/0/message/function_call").isMissingNode())
+                .isTrue();
+        assertThat(blocked.at("/choices/0/message/tool_calls").isMissingNode()).isTrue();
+    }
+
+    @Test
+    void modernStreamEmitsToolCallsWhileLegacyEmitsOneWithheldFunctionCall() {
+        var call = "{\"functionCall\":{\"name\":\"lookup\",\"args\":{}}}";
+        var modern = new ArrayList<ObjectNode>();
+        var modernEvents = new VertexGeminiWire.Events("alias", 4096);
+        modernEvents.accept(candidate(null, "STOP", call), modern::add);
+        modernEvents.end(modern::add);
+        assertThat(modern.get(0).at("/choices/0/delta/tool_calls/0/type").asText())
+                .isEqualTo("function");
+        assertThat(modern.get(0)
+                        .at("/choices/0/delta/tool_calls/0/function/name")
+                        .asText())
+                .isEqualTo("lookup");
+        assertThat(modern.get(0).at("/choices/0/delta/function_call").isMissingNode())
+                .isTrue();
+        assertThat(modern.get(modern.size() - 1).at("/choices/0/finish_reason").asText())
+                .isEqualTo("tool_calls");
+
+        var legacy = new ArrayList<ObjectNode>();
+        var legacyEvents = new VertexGeminiWire.Events("alias", 4096, true);
+        legacyEvents.accept(candidate(null, "STOP", call), legacy::add);
+        assertThat(legacy).isEmpty();
+        legacyEvents.end(legacy::add);
+        var terminal = legacy.get(legacy.size() - 1);
+        assertThat(terminal.at("/choices/0/finish_reason").asText()).isEqualTo("function_call");
+        assertThat(terminal.at("/choices/0/delta/function_call/name").asText()).isEqualTo("lookup");
+        assertThat(terminal.at("/choices/0/delta/tool_calls").isMissingNode()).isTrue();
+    }
+
+    @Test
     void supportsLegacyFunctionsForGemini2AndClaudeTargets() {
         assertThat(VertexLlm.supportsLegacyFunctions("gemini-2.0-flash")).isTrue();
         assertThat(VertexLlm.supportsLegacyFunctions("gemini-2.5-pro")).isTrue();

@@ -974,6 +974,38 @@ class OpenAiLegacyFunctionTest {
     }
 
     @Test
+    void streamingLegacyRejectsUsageOnUnfinishedFunctionCallWithoutSettling() {
+        // #455: usage attached to a chunk whose function_call choice is not finished is premature.
+        for (boolean include : List.of(true, false)) {
+            var usage = usage(5, 7).put("total_tokens", 12);
+
+            var rejected = new OpenAiStreamChunks("x", include, null, selection("lookup"));
+            var unfinished = chunk("c1", choice(0, null, functionCallDelta("lookup", "{}")));
+            unfinished.set("usage", usage);
+            assertThatThrownBy(() -> rejected.transform(unfinished))
+                    .as("include %s", include)
+                    .isInstanceOf(OpenAiApi.Failure.class);
+            assertThat(rejected.counts()).as("include %s", include).isNull();
+
+            // Positive control: a null usage placeholder on an unfinished call is accepted.
+            var chunks = new OpenAiStreamChunks("x", include, null, selection("lookup"));
+            var placeholder = chunk("c1", choice(0, null, functionCallDelta("lookup", "{}")));
+            placeholder.putNull("usage");
+            assertThat(chunks.transform(placeholder)).isNotNull();
+            assertThat(chunks.counts()).isNull();
+            var finish = chunk("c1", choice(0, "function_call", delta()));
+            finish.putNull("usage");
+            assertThat(chunks.transform(finish)).isNotNull();
+            var later = chunk("c1");
+            later.set("usage", usage);
+            var frame = chunks.transform(later);
+            assertThat(frame != null && frame.hasNonNull("usage")).isEqualTo(include);
+            assertThat(chunks.counts()).isNotNull();
+            assertThat(chunks.counts().total()).isEqualTo(12);
+        }
+    }
+
+    @Test
     void streamingLegacyKeepsTotalsProvenBySeparateReasoning() {
         for (boolean include : List.of(true, false)) {
             for (boolean attached : List.of(true, false)) {

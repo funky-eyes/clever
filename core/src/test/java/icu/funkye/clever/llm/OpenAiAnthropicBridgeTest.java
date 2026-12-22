@@ -84,6 +84,37 @@ class OpenAiAnthropicBridgeTest {
     }
 
     @Test
+    void streamsSplitToolArgumentsOnlyAtDoneAndKeepsUnsettledUsageOnOpenChoice() {
+        var events = events(8192);
+        var first = chunkNode(tool("{\"query\":"), null);
+        first.putObject("usage")
+                .put("prompt_tokens", 3)
+                .put("completion_tokens", 0)
+                .put("total_tokens", 3);
+        assertThat(text(events.project(JSON.writeValueAsBytes(first)))).startsWith("event: message_start");
+        assertThat(events.pending()).isNull();
+        assertThat(events.counts()).isNull();
+        assertThat(events.terminal()).isNull();
+
+        // The continuation carries only index + function.arguments; the tool_use block is not emitted yet.
+        assertThat(events.project(chunk(continuation("\"value\"}"), "tool_calls")))
+                .isNull();
+        assertThat(events.pending()).isNull();
+        assertThat(events.terminal()).isNull();
+
+        var block = text(events.project(bytes("[DONE]")));
+        assertThat(block)
+                .startsWith("event: content_block_start")
+                .contains("\"type\":\"tool_use\"", "\"id\":\"call-1\"", "\"name\":\"lookup\"");
+        assertThat(text(events.pending())).contains("event: content_block_delta", "input_json_delta", "query");
+        assertThat(text(events.pending())).startsWith("event: content_block_stop");
+        assertThat(text(events.pending())).contains("event: message_delta", "\"stop_reason\":\"tool_use\"");
+        assertThat(text(events.pending())).startsWith("event: message_stop");
+        assertThat(events.terminal()).isEqualTo(SUCCESS);
+        assertThat(events.counts()).isNull();
+    }
+
+    @Test
     void rejectsPrematureDoneIncompleteToolJsonAndExcessiveAggregatedArguments() {
         var empty = events(8192);
         assertThatThrownBy(() -> empty.project(bytes("[DONE]"))).isInstanceOf(OpenAiApi.Failure.class);
@@ -129,7 +160,21 @@ class OpenAiAnthropicBridgeTest {
         return delta;
     }
 
+    private static ObjectNode continuation(String fragment) {
+        var delta = JSON.createObjectNode();
+        delta.putArray("tool_calls")
+                .addObject()
+                .put("index", 0)
+                .putObject("function")
+                .put("arguments", fragment);
+        return delta;
+    }
+
     private static byte[] chunk(JsonNode delta, String stop) {
+        return JSON.writeValueAsBytes(chunkNode(delta, stop));
+    }
+
+    private static ObjectNode chunkNode(JsonNode delta, String stop) {
         var chunk = JSON.createObjectNode()
                 .put("id", "chat-1")
                 .put("object", "chat.completion.chunk")
@@ -140,7 +185,7 @@ class OpenAiAnthropicBridgeTest {
                 .put("index", 0)
                 .put("finish_reason", stop)
                 .set("delta", delta);
-        return JSON.writeValueAsBytes(chunk);
+        return chunk;
     }
 
     private static String text(byte[] frame) {
