@@ -765,6 +765,48 @@ class OpenAiLegacyFunctionTest {
     }
 
     @Test
+    void bufferedLegacyRejectsNonStringRefusal() {
+        checkBufferedRefusal(
+                """
+                {"object":"chat.completion","id":"c1","created":1,"model":"m","choices":[
+                  {"index":0,"finish_reason":"function_call",
+                   "message":{"role":"assistant","content":null,
+                    "function_call":{"name":"lookup","arguments":"{}"}}}]}
+                """,
+                selection("lookup"));
+    }
+
+    @Test
+    void bufferedTextReplyRejectsNonStringRefusal() {
+        checkBufferedRefusal(
+                """
+                {"object":"chat.completion","id":"c1","created":1,"model":"m","choices":[
+                  {"index":0,"finish_reason":"stop",
+                   "message":{"role":"assistant","content":"hello"}}]}
+                """,
+                OpenAiTools.Selection.NONE);
+    }
+
+    private static void checkBufferedRefusal(String reply, OpenAiTools.Selection tools) {
+        var body = (ObjectNode) JSON.readTree(reply);
+        var message = (ObjectNode) body.at("/choices/0/message");
+        var baseline = OpenAiChatJson.response(body, "alias", tools);
+        message.putNull("refusal");
+        assertThat(OpenAiChatJson.response(body, "alias", tools)).isEqualTo(baseline);
+        message.put("refusal", "declined");
+        assertThat(OpenAiChatJson.response(body, "alias", tools)
+                        .at("/choices/0/message/refusal")
+                        .textValue())
+                .isEqualTo("declined");
+        for (String invalid : List.of("{}", "[]", "false", "5")) {
+            message.set("refusal", JSON.readTree(invalid));
+            assertThatThrownBy(() -> OpenAiChatJson.response(body, "alias", tools))
+                    .as("refusal %s", invalid)
+                    .isInstanceOf(OpenAiApi.Failure.class);
+        }
+    }
+
+    @Test
     void functionCallFinishWithoutPayloadIsRejectedForEverySelection() {
         // A plain message (no function_call, ordinary content) must never be accepted as a function_call finish.
         var noPayload =

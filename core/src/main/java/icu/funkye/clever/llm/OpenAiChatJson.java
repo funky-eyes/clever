@@ -382,6 +382,8 @@ final class OpenAiChatJson {
         if (!finish.isTextual() || !FINISH.contains(finish.textValue()) || !textEquals(msg.path("role"), "assistant"))
             throw Failure.provider();
         var functionCall = msg.path("function_call");
+        JsonNode refusal = msg.path("refusal");
+        if (!OpenAiTools.absent(refusal) && !refusal.isTextual()) throw Failure.provider();
         if (!OpenAiTools.absent(functionCall)) {
             if (tools == null
                     || !tools.legacy()
@@ -398,7 +400,6 @@ final class OpenAiChatJson {
             else message.set("content", content);
             message.set("function_call", functionCall);
             if (reasoning != null) message.set("reasoning_content", reasoning);
-            var refusal = msg.path("refusal");
             if (refusal.isTextual()) message.set("refusal", refusal);
             return item;
         }
@@ -409,7 +410,6 @@ final class OpenAiChatJson {
                 || "tool_calls".equals(finish.textValue()) && !hasCalls
                 || "stop".equals(finish.textValue()) && hasCalls) throw Failure.provider();
         JsonNode content = msg.path("content");
-        JsonNode refusal = msg.path("refusal");
         JsonNode reasoning = reasoningText(msg);
         var audio = audioFormat == null
                 ? null

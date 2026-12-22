@@ -294,6 +294,27 @@ class OpenAiLegacyFunctionHttpTest {
     }
 
     @Test
+    void rejectsBufferedLegacyFunctionReplyCarryingRefusalObject() throws Exception {
+        try (var f = fixture()) {
+            var reply = (ObjectNode) JSON.readTree(bufferedReply("lookup", "{\"q\":\"private-arguments-marker\"}"));
+            var message = (ObjectNode) reply.at("/choices/0/message");
+            message.putObject("refusal").put("reason", "private-refusal-marker");
+            f.reply().set(reply.toString());
+
+            var response = f.server().post(PATH, f.bearer(), legacyRequest("plain", false));
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(502);
+            assertThat(response.body())
+                    .doesNotContain(
+                            "private-refusal-marker",
+                            "private-arguments-marker",
+                            "lookup",
+                            "arguments",
+                            "function_call");
+            assertThat(f.calls()).hasValue(1);
+        }
+    }
+
+    @Test
     void rejectsStreamedLegacyFunctionWithInconsistentUsageTotalWithoutReplay() throws Exception {
         try (var f = fixture()) {
             var fragment = chunk(fnChoice(0, null, "lookup", "{}"));
