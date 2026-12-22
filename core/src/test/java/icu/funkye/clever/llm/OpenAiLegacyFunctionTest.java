@@ -880,6 +880,127 @@ class OpenAiLegacyFunctionTest {
     }
 
     @Test
+    void bufferedLegacyRejectsInconsistentReportedTotals() {
+        String template =
+                """
+                {"object":"chat.completion","id":"c1","created":1,"model":"m","choices":[
+                  {"index":0,"finish_reason":"function_call",
+                   "message":{"role":"assistant","content":null,
+                    "function_call":{"name":"lookup","arguments":"{}"}}}],
+                 "usage":{"prompt_tokens":5,"completion_tokens":7,"total_tokens":%d%s}}
+                """;
+        var sel = selection("lookup");
+        for (String details : List.of("", ",\"completion_tokens_details\":{\"reasoning_tokens\":2}")) {
+            for (int total : List.of(11, 13)) {
+                assertThatThrownBy(
+                                () -> OpenAiChatJson.response(bytes(template.formatted(total, details)), "alias", sel))
+                        .as("total " + total + details)
+                        .isInstanceOf(OpenAiApi.Failure.class);
+            }
+        }
+    }
+
+    @Test
+    void bufferedLegacyKeepsTotalsProvenBySeparateReasoning() {
+        String reply =
+                """
+                {"object":"chat.completion","id":"c1","created":1,"model":"m","choices":[
+                  {"index":0,"finish_reason":"function_call",
+                   "message":{"role":"assistant","content":null,
+                    "function_call":{"name":"lookup","arguments":"{}"}}}],
+                 "usage":{"prompt_tokens":5,"completion_tokens":7,"total_tokens":15,
+                    "completion_tokens_details":{"reasoning_tokens":3}}}
+                """;
+        var projected = OpenAiChatJson.response(bytes(reply), "alias", selection("lookup"));
+        var counts = OpenAiChatJson.reported(projected.get("usage"));
+        assertThat(counts.total()).isEqualTo(15);
+        assertThat(counts.input()).isEqualTo(5);
+        assertThat(counts.output()).isEqualTo(10);
+        assertThat(projected.at("/usage/completion_tokens").intValue()).isEqualTo(7);
+        assertThat(projected
+                        .at("/usage/completion_tokens_details/reasoning_tokens")
+                        .intValue())
+                .isEqualTo(3);
+    }
+
+    @Test
+    void bufferedNonLegacyTextReplyKeepsOriginalTotalForNullAndNoneSelection() {
+        // A nonlegacy control: ordinary text with a total above prompt+completion is not re-validated or rewritten.
+        String reply =
+                """
+                {"object":"chat.completion","id":"c1","created":1,"model":"m","choices":[
+                  {"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"hello"}}],
+                 "usage":{"prompt_tokens":5,"completion_tokens":7,"total_tokens":13}}
+                """;
+        for (OpenAiTools.Selection sel : new OpenAiTools.Selection[] {null, OpenAiTools.Selection.NONE}) {
+            var projected = OpenAiChatJson.response(bytes(reply), "alias", sel);
+            assertThat(projected.at("/choices/0/finish_reason").textValue()).isEqualTo("stop");
+            assertThat(projected.at("/choices/0/message/content").textValue()).isEqualTo("hello");
+            assertThat(projected.at("/usage/total_tokens").intValue())
+                    .as("selection %s", sel)
+                    .isEqualTo(13);
+            assertThat(projected.at("/usage/prompt_tokens").intValue()).isEqualTo(5);
+            assertThat(projected.at("/usage/completion_tokens").intValue()).isEqualTo(7);
+        }
+    }
+
+    @Test
+    void streamingLegacyRejectsInconsistentReportedTotalsWithoutSettling() {
+        for (boolean include : List.of(true, false)) {
+            for (boolean attached : List.of(true, false)) {
+                for (int total : List.of(11, 13)) {
+                    var chunks = new OpenAiStreamChunks("x", include, null, selection("lookup"));
+                    chunks.transform(chunk("c1", choice(0, null, functionCallDelta("lookup", "{}"))));
+                    var finish = chunk("c1", choice(0, "function_call", delta()));
+                    var usage = usage(5, 7).put("total_tokens", total);
+                    if (attached) finish.set("usage", usage);
+                    else finish.putNull("usage");
+                    if (attached) {
+                        assertThatThrownBy(() -> chunks.transform(finish))
+                                .as("total " + total)
+                                .isInstanceOf(OpenAiApi.Failure.class);
+                    } else {
+                        assertThat(chunks.transform(finish)).isNotNull();
+                        var later = chunk("c1");
+                        later.set("usage", usage);
+                        assertThatThrownBy(() -> chunks.transform(later))
+                                .as("total " + total)
+                                .isInstanceOf(OpenAiApi.Failure.class);
+                    }
+                    assertThat(chunks.counts()).as("total " + total).isNull();
+                }
+            }
+        }
+    }
+
+    @Test
+    void streamingLegacyKeepsTotalsProvenBySeparateReasoning() {
+        for (boolean include : List.of(true, false)) {
+            for (boolean attached : List.of(true, false)) {
+                var chunks = new OpenAiStreamChunks("x", include, null, selection("lookup"));
+                chunks.transform(chunk("c1", choice(0, null, functionCallDelta("lookup", "{}"))));
+                var finish = chunk("c1", choice(0, "function_call", delta()));
+                var usage = usage(5, 7).put("total_tokens", 15);
+                usage.putObject("completion_tokens_details").put("reasoning_tokens", 3);
+                if (attached) finish.set("usage", usage);
+                else finish.putNull("usage");
+                var frame = chunks.transform(finish);
+                // A null usage placeholder never counts as a present usage, even when includeUsage is true.
+                assertThat(frame != null && frame.hasNonNull("usage")).isEqualTo(include && attached);
+                if (!attached) {
+                    var usageOnly = chunks.transform(chunk("c1").set("usage", usage));
+                    assertThat(usageOnly != null).isEqualTo(include);
+                }
+                var counts = chunks.counts();
+                assertThat(counts).isNotNull();
+                assertThat(counts.total()).isEqualTo(15);
+                assertThat(counts.input()).isEqualTo(5);
+                assertThat(counts.output()).isEqualTo(10);
+            }
+        }
+    }
+
+    @Test
     void usageEstimatorIncludesFunctionDeclarations() {
         var message = JSON.createObjectNode().put("role", "assistant").put("content", "hi");
         String small =

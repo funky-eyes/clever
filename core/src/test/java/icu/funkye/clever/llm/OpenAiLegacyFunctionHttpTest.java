@@ -251,6 +251,46 @@ class OpenAiLegacyFunctionHttpTest {
     }
 
     @Test
+    void rejectsBufferedLegacyFunctionWithInconsistentUsageTotal() throws Exception {
+        try (var f = fixture()) {
+            var reply = (ObjectNode) JSON.readTree(bufferedReply("lookup", "{\"q\":\"x\"}"));
+            reply.set("usage", usage(5, 7).put("total_tokens", 11));
+            f.reply().set(reply.toString());
+
+            var response = f.server().post(PATH, f.bearer(), legacyRequest("plain", false));
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(502);
+            assertThat(response.body()).doesNotContain("lookup", "arguments", "function_call");
+            assertThat(f.calls()).hasValue(1);
+        }
+    }
+
+    @Test
+    void rejectsStreamedLegacyFunctionWithInconsistentUsageTotalWithoutReplay() throws Exception {
+        try (var f = fixture()) {
+            var fragment = chunk(fnChoice(0, null, "lookup", "{}"));
+            var finish = chunk(fnChoice(0, "function_call", null, null));
+            finish.set("usage", usage(5, 7).put("total_tokens", 11));
+            f.reply().set(sse(fragment, finish) + "data: [DONE]\n\n");
+            var request = (ObjectNode) JSON.readTree(legacyRequest("plain", true));
+            request.putObject("stream_options").put("include_usage", true);
+
+            var response = f.server().post(PATH, f.bearer(), request.toString());
+            assertThat(response.statusCode()).isEqualTo(200);
+            assertThat(response.body())
+                    .contains("upstream_error")
+                    .doesNotContain("[DONE]", "arguments", "\"total_tokens\":11");
+            assertThat(f.calls()).hasValue(1);
+
+            var attempt = settled(
+                    f.usage(),
+                    f.team(),
+                    response.headers().firstValue("x-clever-request-id").orElseThrow());
+            assertThat(attempt.outcome()).isEqualTo("UPSTREAM_ERROR");
+            assertThat(attempt.usageState()).isNotEqualTo("provider_reported");
+        }
+    }
+
+    @Test
     void rejectsUnpairedEscapesInFunctionHistoryBeforeDispatch() throws Exception {
         try (var f = fixture()) {
             f.reply().set(bufferedReply("lookup", "{}"));

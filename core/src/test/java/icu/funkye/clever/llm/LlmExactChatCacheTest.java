@@ -567,6 +567,66 @@ class LlmExactChatCacheTest {
     }
 
     @Test
+    void rejectsInconsistentUsageTotalsWhileLeavingTheStoredEntryIntact() {
+        var cache = new LlmExactChatCache();
+        var key = key(REQUEST);
+        assertThat(cache.put(key, GatewayResponse.json(200, RESPONSE), 60)).isTrue();
+        assertThat(cache.get(key)).isNotNull();
+
+        var originalUsage = request(RESPONSE).path("usage");
+
+        // A total below prompt + completion must never replace the previously replayed, consistent entry.
+        var tooLow = GatewayResponse.json(200, RESPONSE.replace("\"total_tokens\":17", "\"total_tokens\":16"));
+        assertThat(cache.put(key, tooLow, 60)).isFalse();
+        assertThat(OpenAiChatJson.object(cache.get(key).body()).path("usage")).isEqualTo(originalUsage);
+
+        // A total above prompt + completion (without a matching separate reasoning count) is likewise rejected.
+        var tooHigh = GatewayResponse.json(200, RESPONSE.replace("\"total_tokens\":17", "\"total_tokens\":18"));
+        assertThat(cache.put(key, tooHigh, 60)).isFalse();
+        assertThat(OpenAiChatJson.object(cache.get(key).body()).path("usage")).isEqualTo(originalUsage);
+    }
+
+    @Test
+    void rejectsOverflowingUsageTotalsInsteadOfThrowing() {
+        // prompt + completion would overflow a signed 64-bit sum; the consistency check must decline it
+        // gracefully (a miss) rather than overflow or throw.
+        var cache = new LlmExactChatCache();
+        var key = key(REQUEST);
+        var overflow = GatewayResponse.json(
+                200,
+                RESPONSE.replace("\"prompt_tokens\":13", "\"prompt_tokens\":" + Long.MAX_VALUE)
+                        .replace("\"completion_tokens\":4", "\"completion_tokens\":" + Long.MAX_VALUE)
+                        .replace("\"total_tokens\":17", "\"total_tokens\":" + Long.MAX_VALUE));
+        assertThat(cache.put(key, overflow, 60)).isFalse();
+        assertThat(cache.get(key)).isNull();
+    }
+
+    @Test
+    void acceptsInclusiveAndExactlyAccountedSeparateReasoningUsage() {
+        var key = key(REQUEST);
+        for (var total : List.of(17L, 18L)) {
+            // total == 17: inclusive reasoning, the completion count already contains the reasoning tokens.
+            // total == 18: separate reasoning, the total exceeds prompt + completion by exactly reasoning_tokens.
+            var details = "\"completion_tokens_details\":{\"reasoning_tokens\":1}";
+            var body = RESPONSE.replace("\"total_tokens\":17", "\"total_tokens\":" + total)
+                    .replace("\"completion_tokens\":4,", "\"completion_tokens\":4," + details + ",");
+            var expectedUsage = request(body).path("usage");
+            assertThat(expectedUsage.path("total_tokens").longValue()).isEqualTo(total);
+            assertThat(expectedUsage
+                            .path("completion_tokens_details")
+                            .path("reasoning_tokens")
+                            .longValue())
+                    .isEqualTo(1);
+
+            var cache = new LlmExactChatCache();
+            assertThat(cache.put(key, GatewayResponse.json(200, body), 60)).isTrue();
+            var hit = cache.get(key);
+            assertThat(hit).isNotNull();
+            assertThat(OpenAiChatJson.object(hit.body()).path("usage")).isEqualTo(expectedUsage);
+        }
+    }
+
+    @Test
     void doesNotAdmitStreamingErrorsTruncationRefusalsOrUnexpectedPayload() {
         var cache = new LlmExactChatCache();
         var key = key(REQUEST);

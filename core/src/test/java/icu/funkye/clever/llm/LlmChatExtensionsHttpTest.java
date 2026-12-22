@@ -1084,6 +1084,31 @@ class LlmChatExtensionsHttpTest {
                             .containsExactly("miss");
                     assertThat(provider.chatCalls.get() - chatCallsAfterReversed)
                             .isEqualTo(1);
+
+                    // #447: a provider usage total that disagrees with its parts is never a reusable reply.
+                    int chatCallsBeforeInconsistent = provider.chatCalls.get();
+                    String inconsistentUsage = prompt("inconsistent usage total");
+                    var inconsistentFirst = exactGateway.post(CHAT, freshToken, inconsistentUsage);
+                    assertThat(inconsistentFirst.statusCode())
+                            .as(inconsistentFirst.body())
+                            .isEqualTo(200);
+                    assertThat(inconsistentFirst.headers().allValues("x-clever-cache"))
+                            .containsExactly("miss");
+                    assertThat(json(inconsistentFirst)
+                                    .path("usage")
+                                    .path("total_tokens")
+                                    .intValue())
+                            .isEqualTo(5);
+                    var inconsistentSecond = exactGateway.post(CHAT, freshToken, inconsistentUsage);
+                    assertThat(inconsistentSecond.statusCode())
+                            .as(inconsistentSecond.body())
+                            .isEqualTo(200);
+                    assertThat(inconsistentSecond.headers().allValues("x-clever-cache"))
+                            .as(inconsistentSecond.body())
+                            .containsExactly("miss");
+                    assertThat(answer(inconsistentSecond)).isNotEqualTo(answer(inconsistentFirst));
+                    assertThat(provider.chatCalls.get() - chatCallsBeforeInconsistent)
+                            .isEqualTo(2);
                 }
             }
             for (var cache : new LlmJdbcChatCache[] {null, secondCache}) {
@@ -1638,10 +1663,11 @@ class LlmChatExtensionsHttpTest {
                             .put("name", "lookup")
                             .put("arguments", "{\"q\":\"sensitive\"}");
                 }
-                output.putObject("usage")
+                var usage = output.putObject("usage")
                         .put("prompt_tokens", 2)
                         .put("completion_tokens", 1)
                         .put("total_tokens", 3);
+                if ("inconsistent usage total".equals(text)) usage.put("total_tokens", 5);
                 send(exchange, output);
             }
         }

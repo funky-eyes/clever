@@ -169,7 +169,7 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
             OpenAiChatJson.copyUsage(usage, result, audio != null);
             if (unfinished == 0) {
                 var reported = OpenAiChatJson.reported(result.get("usage"));
-                if (states.length > 1) OpenAiChatJson.checkChoiceTotal(reported);
+                if (states.length > 1 || legacy()) OpenAiChatJson.checkChoiceTotal(reported);
                 counts = reported;
             }
             if (!includeUsage) {
