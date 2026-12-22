@@ -223,6 +223,32 @@ class LlmJdbcChatCacheTest {
                 assertThat(cache.get(key, LlmRegistry.CacheBackend.SHARED)).isNull();
             }
 
+            // A plain (non JSON-object) shared row whose assistant content carries a raw JSON escape
+            // decoding to an isolated surrogate half must not be replayed, even though the outer bytes
+            // are valid UTF-8. A well-formed escaped pair remains served.
+            for (String escape : java.util.List.of("\\uD800", "\\uDC00")) {
+                var lone = completion.replace("\"hello\"", "\"" + escape + "\"");
+                assertThat(jdbc.put(FIRST, lone.getBytes(java.nio.charset.StandardCharsets.UTF_8), 60, null))
+                        .isTrue();
+                // The semantic-match replay gate must decline the same corrupt row at its current generation.
+                var loneSnapshot = jdbc.read(FIRST, 4096);
+                assertThat(loneSnapshot).isNotNull();
+                assertThat(cache.readShared(new LlmJdbcChatCache.Match(FIRST, loneSnapshot.generation(), 1.0)))
+                        .as("readShared lone <%s>", escape)
+                        .isNull();
+                assertThat(cache.get(FIRST, LlmRegistry.CacheBackend.SHARED))
+                        .as("lone <%s>", escape)
+                        .isNull();
+            }
+            var paired = completion.replace("\"hello\"", "\"\\uD83D\\uDE03\"");
+            assertThat(jdbc.put(FIRST, paired.getBytes(java.nio.charset.StandardCharsets.UTF_8), 60, null))
+                    .isTrue();
+            var pairedSnapshot = jdbc.read(FIRST, 4096);
+            assertThat(pairedSnapshot).isNotNull();
+            assertThat(cache.readShared(new LlmJdbcChatCache.Match(FIRST, pairedSnapshot.generation(), 1.0)))
+                    .isNotNull();
+            assertThat(cache.get(FIRST, LlmRegistry.CacheBackend.SHARED)).isNotNull();
+
             assertThat(jdbc.put(key, completion.replace("hello", "{}").getBytes(), 60, null))
                     .isTrue();
             assertThat(cache.get(key, LlmRegistry.CacheBackend.SHARED)).isNotNull();

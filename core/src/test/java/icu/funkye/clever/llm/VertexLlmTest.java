@@ -763,6 +763,47 @@ class VertexLlmTest {
                         .as(undeclaredReply.body())
                         .isEqualTo(502);
                 assertThat(undeclaredReply.body()).doesNotContain("lookup").doesNotContain("{\"id\":3}");
+
+                // A buffered partialArgs fragment must not be projected as a legacy call.
+                fixture.toolBuffered =
+                        """
+                        {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"lookup","partialArgs":[{"stringValue":"PRIVATE-GEMINI-FRAGMENT"}]}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}
+                        """;
+                var partial = gateway.post(completions, bearer, valid);
+                fixture.toolBuffered = null;
+
+                // A streamed functionCall marked willContinue is a fragment, not a complete call.
+                fixture.toolStream =
+                        """
+                        data: {"candidates":[{"content":{"role":"model","parts":[{"text":"ordinary visible text"}]}}]}
+
+                        data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"lookup","args":{"secret":"PRIVATE-GEMINI-STREAM"},"willContinue":true}}]}}]}
+
+                        data: {"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}
+
+                        """;
+                long beforeStream = fixture.calls.stream()
+                        .filter(sent -> !"/token".equals(sent.path()))
+                        .count();
+                var fragmented = gateway.post(completions, bearer, streaming);
+                assertThat(fragmented.statusCode()).as(fragmented.body()).isEqualTo(200);
+                assertThat(fragmented.body())
+                        .contains("ordinary visible text", "upstream_error")
+                        .doesNotContain("lookup", "arguments", "PRIVATE-GEMINI-STREAM", "[DONE]");
+                assertThat(fixture.calls.stream()
+                                .filter(sent -> !"/token".equals(sent.path()))
+                                .count())
+                        .isEqualTo(beforeStream + 1);
+                var fragmentedOutcomes = usage.diagnostics(
+                        team,
+                        fragmented.headers().firstValue("x-clever-request-id").orElseThrow());
+                assertThat(fragmentedOutcomes).hasSize(1);
+                assertThat(fragmentedOutcomes.getFirst().outcome()).isEqualTo("UPSTREAM_ERROR");
+                assertThat(fragmentedOutcomes.getFirst().usageState()).isEqualTo("incomplete");
+                fixture.toolStream = null;
+
+                assertThat(partial.statusCode()).as(partial.body()).isEqualTo(502);
+                assertThat(partial.body()).doesNotContain("lookup").doesNotContain("PRIVATE-GEMINI-FRAGMENT");
             }
         }
     }
@@ -1097,6 +1138,8 @@ class VertexLlmTest {
         final AtomicBoolean retryClaude = new AtomicBoolean();
         volatile String claudeReply = CLAUDE_REPLY;
         volatile String claudeStream = CLAUDE_STREAM;
+        volatile String toolBuffered;
+        volatile String toolStream;
 
         Fixture() throws IOException {
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -1166,7 +1209,9 @@ class VertexLlmTest {
                     reply(
                             exchange,
                             "text/event-stream",
-                            """
+                            toolStream != null
+                                    ? toolStream
+                                    : """
                             data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"lookup","args":{"id":3}}}]}}]}
 
                             data: {"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}
@@ -1186,7 +1231,9 @@ class VertexLlmTest {
                     reply(
                             exchange,
                             "application/json",
-                            """
+                            toolBuffered != null
+                                    ? toolBuffered
+                                    : """
                             {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"lookup","args":{"id":3}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}
                             """);
                 } else {
