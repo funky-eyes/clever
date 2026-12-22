@@ -82,8 +82,8 @@ class JdbcLlmRouteSnapshotTest {
             assertThat(snapshot.exact("caller", team, "chat")).hasSize(1);
             var selected = snapshot.resolve("caller", team, "chat").getFirst();
             assertThat(selected.instructionPolicy()).isEqualTo(icu.funkye.clever.llm.LlmInstructionPolicy.PRESERVE);
-            assertThat(snapshot.resolve("caller", team, "chat-test").getFirst().instructionPolicy())
-                    .isEqualTo(icu.funkye.clever.llm.LlmInstructionPolicy.PRESERVE);
+            var expanded = snapshot.resolve("caller", team, "chat-test").getFirst();
+            assertThat(expanded.instructionPolicy()).isEqualTo(icu.funkye.clever.llm.LlmInstructionPolicy.PRESERVE);
             var targetPolicy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
             var dispatched = new java.util.concurrent.atomic.AtomicInteger();
             var forged = selected.withHealth(new LlmHealthStore.Candidate(
@@ -144,6 +144,8 @@ class JdbcLlmRouteSnapshotTest {
                     .containsExactly("chat");
             assertThat(snapshot.model("caller", team, "model").providerModel()).isEqualTo("upstream");
             assertThat(snapshot.model("other", team, "model")).isNull();
+            assertThat(snapshot.model("caller", team, "restricted")).isNull();
+            assertThat(snapshot.policy("caller", team, "chat-private")).isNull();
             assertThat(snapshot.resolve("caller", team, "chat-private")).isEmpty();
             assertThat(snapshot.resolve("caller", team, "chat-secret-value")).isEmpty();
             assertThat(snapshot.resolve("other", team, "chat-test")).isEmpty();
@@ -152,6 +154,13 @@ class JdbcLlmRouteSnapshotTest {
             try (var connection = db.getConnection()) {
                 policyChanged = JdbcLlmRouteSnapshot.load(connection, registry);
                 assertThat(snapshot.sameData(policyChanged)).isFalse();
+                assertThat(snapshot.policyForRoute(selected).cacheTtlSeconds()).isZero();
+                // Resolve both registrations independently of the snapshot map's iteration order.
+                var updated = policyChanged.policy("caller", team, "chat");
+                assertThat(updated.cacheTtlSeconds()).isEqualTo(60);
+                assertThat(policyChanged.policyForRoute(selected)).isEqualTo(updated);
+                assertThat(policyChanged.policyForRoute(expanded).cacheTtlSeconds())
+                        .isZero();
             }
             try (var connection = db.getConnection();
                     var update =
@@ -172,9 +181,13 @@ class JdbcLlmRouteSnapshotTest {
                     false,
                     null);
             assertThat(snapshot.exact("caller", team, "chat")).hasSize(1);
+            assertThat(snapshot.policyForRoute(selected).cacheTtlSeconds()).isZero();
             try (var connection = db.getConnection()) {
-                assertThat(JdbcLlmRouteSnapshot.load(connection, registry).exact("caller", team, "chat"))
-                        .isEmpty();
+                var disabled = JdbcLlmRouteSnapshot.load(connection, registry);
+                assertThat(disabled.exact("caller", team, "chat")).isEmpty();
+                assertThat(disabled.model("caller", team, "model")).isNull();
+                assertThat(disabled.policy("caller", team, "chat")).isNull();
+                assertThatThrownBy(() -> disabled.policyForRoute(selected)).isInstanceOf(LlmRegistry.Conflict.class);
             }
         }
     }
