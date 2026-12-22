@@ -9,6 +9,8 @@ import icu.funkye.clever.llm.LlmSemanticChatCache.Vector;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.RequestAbortSignal;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
@@ -480,6 +482,46 @@ class LlmSemanticChatCacheTest {
         assertThat(cache.find(query, vector, 1)).isNull();
         var last = LlmSemanticChatCache.query(request("text"), "caller-255", List.of(CHAT), 5, EMBED);
         assertThat(cache.find(last, vector, 1).key()).isEqualTo(new Key("cache-255"));
+    }
+
+    @Test
+    void putExpiresStaleCandidateWithoutEvictingLiveEntriesAndKeepsNewest() {
+        var ticker = new AtomicLong(0);
+        var semantic = new LlmSemanticChatCache(ticker::get);
+        var query = query(request("a prompt"));
+        var live = new Key("live survivor");
+        var expiring = new Key("expiring candidate");
+        semantic.put(query, vector(1, 0), live, 60);
+        semantic.put(query, vector(0, 1), expiring, 2);
+        for (int i = 0; i < 30; i++) semantic.put(query, vector(-1, 0), new Key("partition-" + i), 60);
+        ticker.addAndGet(TimeUnit.SECONDS.toNanos(2));
+        var newest = new Key("new live candidate");
+        semantic.put(query, vector(0, -1), newest, 60);
+        assertThat(semantic.find(query, vector(1, 0), 1).key()).isEqualTo(live);
+        assertThat(semantic.find(query, vector(0, 1), 1)).isNull();
+        assertThat(semantic.find(query, vector(0, -1), 1).key()).isEqualTo(newest);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {2, 3})
+    void dimensionChangeOnPutEvictsOnlyThatCallerNamespace(int lookupDimensions) {
+        var ticker = new AtomicLong(0);
+        var semantic = new LlmSemanticChatCache(ticker::get);
+        var callerA = LlmSemanticChatCache.query(request("a"), "caller-a", List.of(CHAT), 5, EMBED);
+        var callerB = LlmSemanticChatCache.query(request("b"), "caller-b", List.of(CHAT), 5, EMBED);
+        var staleA = new Key("a two-dimensional");
+        var freshA = new Key("a three-dimensional");
+        var bKey = new Key("b two-dimensional");
+        semantic.put(callerA, vector(1, 0), staleA, 60);
+        semantic.put(callerB, vector(1, 0), bKey, 60);
+        semantic.put(callerA, vector(1, 0, 0), freshA, 60);
+        // A lookup also discards incompatible dimensions, so probe each on a fresh cache.
+        if (lookupDimensions == 2) {
+            assertThat(semantic.find(callerA, vector(1, 0), 1)).isNull();
+        } else {
+            assertThat(semantic.find(callerA, vector(1, 0, 0), 1).key()).isEqualTo(freshA);
+        }
+        assertThat(semantic.find(callerB, vector(1, 0), 1).key()).isEqualTo(bKey);
     }
 
     private static Vector vector(double... dimensions) {
