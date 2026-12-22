@@ -1083,6 +1083,100 @@ class BedrockLlmTest {
         }
     }
 
+    @Test
+    void legacyBinaryReasoningStreamProjectsReasoningAndCounts() throws Exception {
+        var frames = List.of(
+                event("messageStart", "{\"role\":\"assistant\"}"),
+                event("contentBlockStart", "{\"contentBlockIndex\":0,\"start\":{}}"),
+                event(
+                        "contentBlockDelta",
+                        "{\"contentBlockIndex\":0,\"delta\":{\"reasoningContent\":{\"text\":\"Think\"}}}"),
+                event(
+                        "contentBlockDelta",
+                        "{\"contentBlockIndex\":0,\"delta\":{\"reasoningContent\":{\"text\":\" twice\"}}}"),
+                event(
+                        "contentBlockDelta",
+                        "{\"contentBlockIndex\":0,\"delta\":{\"reasoningContent\":{\"signature\":\"sig\"}}}"),
+                event("contentBlockStop", "{\"contentBlockIndex\":0}"),
+                event("contentBlockStart", "{\"contentBlockIndex\":1,\"start\":{}}"),
+                event(
+                        "contentBlockDelta",
+                        "{\"contentBlockIndex\":1,\"delta\":{\"reasoningContent\":{\"redactedContent\":\"AAEC\"}}}"),
+                event("contentBlockStop", "{\"contentBlockIndex\":1}"),
+                event("contentBlockStart", "{\"contentBlockIndex\":2,\"start\":{}}"),
+                event("contentBlockDelta", "{\"contentBlockIndex\":2,\"delta\":{\"text\":\"Sunny\"}}"),
+                event("contentBlockStop", "{\"contentBlockIndex\":2}"),
+                event("messageStop", "{\"stopReason\":\"end_turn\"}"),
+                event("metadata", "{\"usage\":{\"inputTokens\":12,\"outputTokens\":7,\"totalTokens\":19}}"));
+        var output = new ArrayList<ObjectNode>();
+        var stream = new BedrockConverse.Stream(MODEL, 4096, true);
+        for (byte[] frame : frames) feedInSmallParts(stream, frame, output);
+        stream.end(output::add);
+        var chunks = new OpenAiStreamChunks("alias", true, null, new OpenAiTools.Selection(Set.of("weather"), 1, true));
+        var projected = new ArrayList<ObjectNode>();
+        for (var node : output) {
+            var chunk = chunks.transform(node);
+            if (chunk != null) projected.add(chunk);
+        }
+        StringBuilder reasoning = new StringBuilder();
+        StringBuilder content = new StringBuilder();
+        for (var chunk : projected) {
+            var delta = chunk.at("/choices/0/delta");
+            if (delta.has("reasoning_content"))
+                reasoning.append(delta.get("reasoning_content").textValue());
+            if (delta.has("content")) content.append(delta.get("content").textValue());
+            assertFalse(delta.has("tool_calls"));
+            assertFalse(delta.has("function_call"));
+        }
+        assertEquals("Think twice", reasoning.toString());
+        assertEquals("Sunny", content.toString());
+        assertEquals(6, output.size());
+        assertEquals(6, projected.size());
+        assertEquals("stop", projected.get(4).at("/choices/0/finish_reason").textValue());
+        assertEquals(19, projected.getLast().at("/usage/total_tokens").intValue());
+        assertEquals(new LlmUsageStore.Counts(12, 7, null, 19), chunks.counts());
+
+        for (String delta : List.of(
+                "{\"text\":5}",
+                "{\"reasoningContent\":{\"signature\":5}}",
+                "{\"reasoningContent\":{\"redactedContent\":true}}",
+                "{\"reasoningContent\":{}}",
+                "{\"reasoningContent\":{\"text\":\"ok\"},\"text\":\"ok\"}",
+                "{\"other\":\"x\"}")) {
+            var rejected = new ArrayList<ObjectNode>();
+            var invalid = new BedrockConverse.Stream(MODEL, 4096, true);
+            feedInSmallParts(invalid, frames.getFirst(), rejected);
+            feedInSmallParts(invalid, frames.get(1), rejected);
+            var bad = event("contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":" + delta + "}");
+            assertThrows(Failure.class, () -> feedInSmallParts(invalid, bad, rejected));
+            assertEquals(1, rejected.size());
+        }
+        var unsupported = new ArrayList<ObjectNode>();
+        var odd = new BedrockConverse.Stream(MODEL, 4096, true);
+        feedInSmallParts(odd, frames.getFirst(), unsupported);
+        assertThrows(
+                Failure.class,
+                () -> feedInSmallParts(
+                        odd,
+                        event("contentBlockStart", "{\"contentBlockIndex\":0,\"start\":{\"other\":{}}}"),
+                        unsupported));
+
+        var high = new ArrayList<ObjectNode>();
+        var counted = new BedrockConverse.Stream(MODEL, 4096, true);
+        for (int i = 0; i < frames.size() - 1; i++) feedInSmallParts(counted, frames.get(i), high);
+        feedInSmallParts(
+                counted,
+                event("metadata", "{\"usage\":{\"inputTokens\":12,\"outputTokens\":7,\"totalTokens\":99}}"),
+                high);
+        counted.end(high::add);
+        var chunks2 =
+                new OpenAiStreamChunks("alias", true, null, new OpenAiTools.Selection(Set.of("weather"), 1, true));
+        assertThrows(Failure.class, () -> {
+            for (var node : high) chunks2.transform(node);
+        });
+        assertNull(chunks2.counts());
+    }
+
     private static void feedInSmallParts(NativeLlmProvider.Stream stream, byte[] frame, ArrayList<ObjectNode> output) {
         for (int cursor = 0; cursor < frame.length; cursor += 11) {
             var part = ByteBuffer.wrap(frame, cursor, Math.min(11, frame.length - cursor));

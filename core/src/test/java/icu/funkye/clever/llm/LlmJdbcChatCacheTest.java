@@ -229,6 +229,36 @@ class LlmJdbcChatCacheTest {
         }
     }
 
+    @Test
+    void sharedRowWithInconsistentUsageTotalIsNeverReplayedWhileConsistentRowIsServed() throws Exception {
+        try (var db = database()) {
+            try (var c = db.getConnection();
+                    var s = c.createStatement()) {
+                s.execute("CREATE TABLE clever_llm_chat_cache (slot INTEGER PRIMARY KEY, digest VARCHAR(64),"
+                        + " generation VARCHAR(36), expires_at BIGINT, reply BLOB, partition_digest VARCHAR(64),"
+                        + " embedding BLOB)");
+            }
+            var jdbc = new LlmJdbcChatCache(db, true);
+            var key = new LlmExactChatCache.Key(FIRST.digest());
+            var cache = new LlmExactChatCache(jdbc);
+            var completion = "{\"object\":\"chat.completion\",\"model\":\"model-alias\",\"choices\":[{\"index\":0,"
+                    + "\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"hello\"}}],"
+                    + "\"usage\":{\"prompt_tokens\":13,\"completion_tokens\":4,\"total_tokens\":%d}}";
+
+            // A pre-existing shared row whose aggregate total is below prompt + completion must not be replayed.
+            assertThat(jdbc.put(
+                            key, completion.formatted(16).getBytes(java.nio.charset.StandardCharsets.UTF_8), 60, null))
+                    .isTrue();
+            assertThat(cache.get(key, LlmRegistry.CacheBackend.SHARED)).isNull();
+
+            // Valid control: an internally consistent aggregate total is served.
+            assertThat(jdbc.put(
+                            key, completion.formatted(17).getBytes(java.nio.charset.StandardCharsets.UTF_8), 60, null))
+                    .isTrue();
+            assertThat(cache.get(key, LlmRegistry.CacheBackend.SHARED)).isNotNull();
+        }
+    }
+
     private static HikariDataSource database() {
         var config = new HikariConfig();
         config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");

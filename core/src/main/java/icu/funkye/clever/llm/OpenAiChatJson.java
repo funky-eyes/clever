@@ -364,7 +364,8 @@ final class OpenAiChatJson {
         var usage = src.get("usage");
         if (usage != null && !usage.isNull()) {
             copyUsage(usage, result, audioFormat != null);
-            if (expectedChoices > 1) checkChoiceTotal(reported(result.get("usage")));
+            if (expectedChoices > 1 || (tools != null && tools.legacy()))
+                checkChoiceTotal(reported(result.get("usage")));
         }
         return result;
     }

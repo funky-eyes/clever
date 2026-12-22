@@ -381,6 +381,7 @@ final class LlmExactChatCache {
             var copy = JSON.createObjectNode();
             try {
                 OpenAiChatJson.copyUsage(parsed.get("usage"), copy);
+                OpenAiChatJson.checkChoiceTotal(OpenAiChatJson.reported(copy.get("usage")));
             } catch (OpenAiApi.Failure invalid) {
                 return false;
             }

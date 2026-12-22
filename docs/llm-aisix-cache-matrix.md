@@ -26,6 +26,8 @@ Clever treats an unterminated quoted string in any request `Cache-Control` field
 
 Clever also checks the decoded keys and values inside a JSON-object reply. A lone surrogate escape inside that object prevents reuse. The original caller still gets the upstream answer, and a later request goes upstream again. The same check treats an existing malformed shared entry as a miss. Valid pairs and literal backslash text remain eligible. The pinned AISIX comparison does not establish how it handles these inputs.
 
+When a reply's final usage totals are inconsistent, the Chat caches decline the write and any shared replay of that reply. Fresh ordinary single-choice completions are still served.
+
 ## Local HTTP comparison after the baseline
 
 Both gateways used an in-memory cache with debug headers enabled. The reference was AISIX OSS `3061a56` with isolated etcd. Clever used its Netty route with H2, the default caller partition and `include_history=true`. Disposable probes used the [Clever HTTP fixture](../core/src/test/java/icu/funkye/clever/llm/LlmChatExtensionsHttpTest.java) and [AISIX semantic fixture](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/tests/e2e/src/cases/cache-semantic-e2e.test.ts).

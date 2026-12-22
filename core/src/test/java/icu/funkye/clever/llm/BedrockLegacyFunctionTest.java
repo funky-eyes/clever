@@ -194,6 +194,169 @@ class BedrockLegacyFunctionTest {
         assertTrue(result.path("toolConfig").path("toolChoice").has("auto"));
     }
 
+    private static final String LEGACY_BODY =
+            "{%s,\"function_call\":\"auto\",\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"
+                    .formatted(FUNCTIONS);
+    private static final String CALL =
+            "{\"toolUse\":{\"toolUseId\":\"call_1\",\"name\":\"weather\",\"input\":{\"city\":\"\\u5317\\u4eac\"}}}";
+    private static final String REASONING = "{\"reasoningContent\":{\"reasoningText\":{\"text\":\"Think\"}}}";
+    private static final String USAGE = "\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"totalTokens\":15}";
+
+    /** Buffered native reply → Converse translation → the shared final projection under the legacy selection. */
+    private static ObjectNode buffered(String stopReason, String content) {
+        byte[] bytes = ("{\"stopReason\":%s,\"output\":{\"message\":{\"role\":\"assistant\",\"content\":[%s]}},%s}"
+                        .formatted(stopReason, content, USAGE))
+                .getBytes(StandardCharsets.UTF_8);
+        var body = OpenAiChatJson.request(LEGACY_BODY.getBytes(StandardCharsets.UTF_8));
+        return OpenAiChatJson.response(BedrockConverse.response(bytes, true), "m", OpenAiTools.legacySelection(body));
+    }
+
+    private static void assertProvider(String stopReason, String content) {
+        var failure = assertThrows(
+                OpenAiApi.Failure.class,
+                () -> BedrockConverse.response(
+                        ("{\"stopReason\":%s,\"output\":{\"message\":{\"role\":\"assistant\",\"content\":[%s]}}}"
+                                        .formatted(stopReason, content))
+                                .getBytes(StandardCharsets.UTF_8),
+                        true));
+        assertEquals(OpenAiApi.Failure.provider().status, failure.status);
+    }
+
+    @Test
+    void legacyBufferedReplyKeepsFunctionReasoningAndCountsButNoRedactedSecret() throws Exception {
+        String redacted = "{\"reasoningContent\":{\"redactedContent\":\"U0VDUkVU\"}}";
+        var result = buffered("\"tool_use\"", "%s,%s,%s,{\"text\":\"Answer\"}".formatted(REASONING, redacted, CALL));
+
+        var choice = result.path("choices").get(0);
+        var message = choice.path("message");
+        assertEquals("function_call", choice.path("finish_reason").textValue());
+        assertEquals("Answer", message.path("content").textValue());
+        assertEquals("weather", message.path("function_call").path("name").textValue());
+        assertEquals(
+                "北京",
+                JSON.readTree(message.path("function_call").path("arguments").textValue())
+                        .path("city")
+                        .textValue());
+        assertFalse(message.has("tool_calls"));
+        // Reasoning text survives; the opaque redacted payload is never exposed as reasoning.
+        assertEquals("Think", message.path("reasoning_content").textValue());
+        assertFalse(JSON.writeValueAsString(result).contains("U0VDUkVU"));
+        assertEquals(10, result.path("usage").path("prompt_tokens").longValue());
+        assertEquals(5, result.path("usage").path("completion_tokens").longValue());
+        assertEquals(15, result.path("usage").path("total_tokens").longValue());
+    }
+
+    @Test
+    void legacyBufferedReasoningOnlyMaxTokensReplyKeepsNullContentAndReasoning() {
+        var result = buffered("\"max_tokens\"", REASONING);
+
+        var choice = result.path("choices").get(0);
+        assertEquals("length", choice.path("finish_reason").textValue());
+        assertTrue(choice.path("message").path("content").isNull());
+        assertEquals("Think", choice.path("message").path("reasoning_content").textValue());
+        assertFalse(choice.path("message").has("function_call"));
+    }
+
+    @Test
+    void legacyBufferedFilteredStopReasonBecomesContentFilter() {
+        var result = buffered("\"content_filtered\"", "{\"text\":\"partial\"}");
+
+        assertEquals(
+                "content_filter",
+                result.path("choices").get(0).path("finish_reason").textValue());
+        assertEquals(
+                "partial",
+                result.path("choices").get(0).path("message").path("content").textValue());
+    }
+
+    @Test
+    void legacyBufferedInflatedUsageTotalIsRejectedByTheFinalProjection() {
+        // Converse translation allows a total above input + output; the legacy projection must not.
+        byte[] bytes =
+                """
+                {"stopReason":"end_turn","output":{"message":{"role":"assistant","content":[{"text":"ok"}]}},
+                 "usage":{"inputTokens":10,"outputTokens":5,"totalTokens":40}}
+                """
+                        .getBytes(StandardCharsets.UTF_8);
+        var body = OpenAiChatJson.request(LEGACY_BODY.getBytes(StandardCharsets.UTF_8));
+
+        var failure = assertThrows(
+                OpenAiApi.Failure.class,
+                () -> OpenAiChatJson.response(
+                        BedrockConverse.response(bytes, true), "m", OpenAiTools.legacySelection(body)));
+
+        assertEquals(OpenAiApi.Failure.provider().status, failure.status);
+    }
+
+    @Test
+    void legacyBufferedInvalidRepliesAreRejected() {
+        // A reasoning block without text and without redacted content.
+        assertProvider("\"end_turn\"", "{\"reasoningContent\":{\"signature\":\"unsigned\"}}");
+        assertProvider("\"end_turn\"", "{\"reasoningContent\":{}}");
+        assertProvider("\"end_turn\"", "{\"reasoningContent\":{\"reasoningText\":5}}");
+        assertProvider("\"end_turn\"", "{\"video\":{\"url\":\"x\"}}");
+        assertProvider("\"pausing\"", "{\"text\":\"ok\"}");
+        // The legacy contract allows exactly one call, paired with the native tool_use stop.
+        assertProvider("\"tool_use\"", "%s,%s".formatted(CALL, CALL.replace("call_1", "call_2")));
+        assertProvider("\"end_turn\"", CALL);
+    }
+
+    @Test
+    void legacyRequestKeepsContractBoundariesForGenerationOptions() {
+        var result = BedrockConverse.request(
+                OpenAiChatJson.request(
+                        """
+                        {%s,"model":"m","messages":[{"role":"user","content":"hi"}],
+                         "temperature":1,"top_p":0.5,"max_tokens":64,
+                         "stop":["a","b","c","d"]}
+                        """
+                                .formatted(FUNCTIONS)
+                                .getBytes(StandardCharsets.UTF_8)),
+                false);
+        var config = result.path("inferenceConfig");
+        assertEquals(1, config.path("temperature").intValue());
+        assertEquals(0.5, config.path("topP").doubleValue());
+        assertEquals(64, config.path("maxTokens").intValue());
+        assertEquals(4, config.path("stopSequences").size());
+        assertEquals("a", config.path("stopSequences").get(0).textValue());
+        assertEquals("d", config.path("stopSequences").get(3).textValue());
+        assertFalse(config.has("topK"));
+    }
+
+    @Test
+    void legacyRequestRejectsOverLimitGenerationOptionsAndUnsignedReasoningReplay() {
+        String[][] rejected = {
+            {"\"temperature\":1.5", "temperature"},
+            {"\"presence_penalty\":0.5", "presence_penalty"},
+            {"\"frequency_penalty\":-1", "frequency_penalty"},
+            {"\"stop\":[\"a\",\"b\",\"c\",\"d\",\"e\"]", "stop"},
+        };
+        for (var rejection : rejected) {
+            var failure = assertThrows(
+                    OpenAiApi.Failure.class,
+                    () -> converse("{%s,\"model\":\"m\",%s,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"
+                            .formatted(FUNCTIONS, rejection[0])));
+            assertEquals(400, failure.status, rejection[0]);
+            assertEquals(rejection[1], failure.param, rejection[0]);
+        }
+
+        // Converse cannot replay reasoning that carries no verifiable signature.
+        var failure = assertThrows(
+                OpenAiApi.Failure.class,
+                () -> converse(
+                        """
+                        {%s,"model":"m","messages":[
+                          {"role":"user","content":"hi"},
+                          {"role":"assistant","content":null,"function_call":{"name":"weather","arguments":"{}"},
+                           "reasoning_content":"Think"},
+                          {"role":"function","name":"weather","content":"sunny"}]}
+                        """
+                                .formatted(FUNCTIONS)));
+        assertEquals(400, failure.status);
+        assertEquals("messages", failure.param);
+        assertTrue(failure.getMessage().contains("unsigned reasoning"), failure.getMessage());
+    }
+
     private static void assertDecimal(JsonNode input) {
         assertEquals(
                 0,
