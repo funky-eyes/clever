@@ -1,17 +1,26 @@
 package icu.funkye.clever.upstream;
 
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ApacheLlmTransportStreamTest {
+    private static final Duration LIMIT = Duration.ofSeconds(5);
+
     @Test
     void batchesDeliveriesInOrderAndReturnsCapacityOnlyAfterDrain() throws Exception {
         var stream = new ApacheLlmTransport.Stream();
@@ -76,6 +85,59 @@ class ApacheLlmTransportStreamTest {
         assertThatThrownBy(() -> stream.readOrEnd(deadline))
                 .isInstanceOf(IOException.class)
                 .hasMessage("Provider stream closed before its terminal event");
+    }
+
+    @Test
+    void missingTargetFailsHeadersAndReadersBeforeTheirDeadline() throws Exception {
+        try (var transport = new ApacheLlmTransport(1, LIMIT)) {
+            var stream = new ApacheLlmTransport.Stream();
+            // Apache can complete the exchange with a routing error before open attaches its future.
+            var request = new ApacheLlmTransport.Request(URI.create("/missing-host"), Map.of(), new byte[0]);
+            transport.open(request, LIMIT, stream);
+            long deadline = System.nanoTime() + LIMIT.toNanos();
+            assertThatThrownBy(() -> stream.headers(deadline))
+                    .isInstanceOf(IOException.class)
+                    .hasMessage("Provider request failed");
+            assertThatThrownBy(() -> stream.readOrEnd(deadline))
+                    .isInstanceOf(IOException.class)
+                    .hasMessage("Provider request failed");
+        }
+    }
+
+    @Test
+    void drainsTheWholeResponseWhenOpenReturnsBeforeDelivery() throws Exception {
+        byte[] body = "data: first\n\ndata: second\n\n".getBytes(StandardCharsets.UTF_8);
+        var release = new CountDownLatch(1);
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/chat", exchange -> {
+            try (exchange) {
+                if (!release.await(LIMIT.toMillis(), TimeUnit.MILLISECONDS)) return;
+                exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        server.start();
+        try (var transport = new ApacheLlmTransport(1, LIMIT)) {
+            var stream = new ApacheLlmTransport.Stream();
+            var uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/chat");
+            transport.open(new ApacheLlmTransport.Request(uri, Map.of(), new byte[0]), LIMIT, stream);
+            release.countDown();
+            long deadline = System.nanoTime() + LIMIT.toNanos();
+            assertThat(stream.headers(deadline).statusCode()).isEqualTo(200);
+            var received = new ByteArrayOutputStream();
+            for (ByteBuffer batch; (batch = stream.readOrEnd(deadline)) != null; ) {
+                byte[] fragment = new byte[batch.remaining()];
+                batch.get(fragment);
+                received.writeBytes(fragment);
+            }
+            assertThat(received.toByteArray()).isEqualTo(body);
+        } finally {
+            release.countDown();
+            server.stop(0);
+        }
     }
 
     private static ByteBuffer bytes(String value) {

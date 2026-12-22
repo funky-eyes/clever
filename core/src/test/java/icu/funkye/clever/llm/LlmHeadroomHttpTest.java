@@ -152,6 +152,32 @@ class LlmHeadroomHttpTest {
     }
 
     @Test
+    void failOpenDoesNotSwallowAConflictBeforeSidecarDispatch() throws Exception {
+        try (var fixture = new Fixture();
+                var transport = new ApacheLlmTransport(2, Duration.ofSeconds(5))) {
+            var headroom = new LlmHeadroom(transport, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            var policy =
+                    new LlmHeadroom.Policy(new LlmHeadroom.Config(fixture.origin() + "/headroom", 5000, true), null);
+            var conflict = new LlmRegistry.Conflict();
+            var body = OpenAiChatJson.request(bytes(CHAT_BODY.formatted(false, OLD)));
+            assertThatThrownBy(() -> headroom.prepare(
+                            body,
+                            "native-chat",
+                            LlmHeadroomTranscript.Wire.CHAT,
+                            policy,
+                            false,
+                            false,
+                            System.nanoTime() + TimeUnit.SECONDS.toNanos(5),
+                            RequestAbortSignal.NONE,
+                            () -> {
+                                throw conflict;
+                            }))
+                    .isSameAs(conflict);
+            assertThat(fixture.sidecarCalls).hasValue(0);
+        }
+    }
+
+    @Test
     @Timeout(15)
     void disconnectDuringAuthorizationCancelsBeforeSidecarDispatch() throws Exception {
         var aborted = new CompletableFuture<Void>();
@@ -308,9 +334,11 @@ class LlmHeadroomHttpTest {
         assertThat(fixture.sidecarCalls).hasValue(2);
         assertThat(fixture.upstreamCalls).hasValue(3);
 
-        for (Mode mode : List.of(Mode.MARKER, Mode.SHAPE, Mode.TOKEN_COUNT, Mode.UNAVAILABLE)) {
+        for (Mode mode : List.of(Mode.MARKER, Mode.SHAPE, Mode.TOKEN_COUNT, Mode.UNAVAILABLE, Mode.TRUNCATED)) {
             fixture.mode.set(mode);
+            int compressions = fixture.sidecarCalls.get();
             var failure = gateway.post(CHAT, bearer, original);
+            assertThat(fixture.sidecarCalls).hasValue(compressions + 1);
             assertThat(failure.statusCode()).as(failure.body()).isEqualTo(502);
             assertThat(JSON.readTree(failure.body()).at("/error/code").asText()).isEqualTo("headroom_error");
         }
@@ -322,12 +350,19 @@ class LlmHeadroomHttpTest {
         assertThat(fixture.upstreamCalls).hasValue(3);
 
         manage(router, "PUT", path, admin, policy(1, config, true, null), 200);
-        fixture.mode.set(Mode.UNAVAILABLE);
-        assertThat(gateway.post(CHAT, bearer, original).statusCode()).isEqualTo(200);
-        assertThat(fixture.upstream.get().at("/messages/1/content").asText())
-                .startsWith("An old verbose note")
-                .doesNotContain("private-data");
-        assertThat(fixture.upstreamCalls).hasValue(4);
+        for (Mode mode : List.of(Mode.UNAVAILABLE, Mode.TRUNCATED)) {
+            fixture.mode.set(mode);
+            int providers = fixture.upstreamCalls.get();
+            int compressions = fixture.sidecarCalls.get();
+            var fallback = gateway.post(CHAT, bearer, original);
+            assertThat(fallback.statusCode()).as(fallback.body()).isEqualTo(200);
+            assertThat(fixture.sidecarCalls).hasValue(compressions + 1);
+            assertThat(fixture.upstreamCalls).hasValue(providers + 1);
+            assertThat(fixture.upstream.get().at("/messages/1/content").asText())
+                    .startsWith("An old verbose note")
+                    .doesNotContain("private-data");
+        }
+        assertThat(usage.aggregate(model.teamId(), null, model.id()).attempts()).isEqualTo(5);
 
         fixture.mode.set(Mode.TRANSFORM);
         fixture.onCompress.set(() -> {
@@ -338,7 +373,7 @@ class LlmHeadroomHttpTest {
             }
         });
         assertThat(gateway.post(CHAT, bearer, original).statusCode()).isEqualTo(409);
-        assertThat(fixture.upstreamCalls).hasValue(4);
+        assertThat(fixture.upstreamCalls).hasValue(5);
     }
 
     private static String policy(long version, String base, boolean failOpen, String secret) {
@@ -387,6 +422,7 @@ class LlmHeadroomHttpTest {
         SHAPE,
         TOKEN_COUNT,
         UNAVAILABLE,
+        TRUNCATED,
         GUARD
     }
 
@@ -445,6 +481,16 @@ class LlmHeadroomHttpTest {
                 ((ObjectNode) messages.get(4)).put("content", "changed latest turn");
                 if (selected == Mode.SHAPE) ((ObjectNode) messages.get(3)).put("tool_call_id", "different");
                 response.putObject("body").put("temperature", 2).set("messages", messages);
+                if (selected == Mode.TRUNCATED) {
+                    // Send complete JSON so only HTTP framing can reveal the premature EOF.
+                    var full = bytes(response.toString());
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.getResponseHeaders().set("Connection", "close");
+                    exchange.sendResponseHeaders(200, full.length + 1L);
+                    exchange.getResponseBody().write(full);
+                    exchange.getResponseBody().flush();
+                    return;
+                }
                 reply(exchange, 200, "application/json", response.toString());
             }
         }
