@@ -1134,6 +1134,19 @@ class LlmChatExtensionsHttpTest {
                     }
                     assertThat(provider.chatCalls.get() - chatCallsBeforeSurrogate)
                             .isEqualTo(2);
+
+                    // #447: a non-text message.refusal is rejected, never forwarded nor cached.
+                    int calls = provider.chatCalls.get();
+                    String refusal = prompt("malformed refusal");
+                    var replies = List.of(
+                            exactGateway.post(CHAT, freshToken, refusal), exactGateway.post(CHAT, freshToken, refusal));
+                    assertThat(provider.chatCalls.get() - calls).isEqualTo(2);
+                    for (var reply : replies) {
+                        assertThat(reply.statusCode()).as(reply.body()).isEqualTo(502);
+                        assertThat(reply.body())
+                                .doesNotContain("private-refusal-marker")
+                                .doesNotContain("answer-");
+                    }
                 }
             }
             for (var cache : new LlmJdbcChatCache[] {null, secondCache}) {
@@ -1697,6 +1710,12 @@ class LlmChatExtensionsHttpTest {
                         .put("completion_tokens", 1)
                         .put("total_tokens", 3);
                 if ("inconsistent usage total".equals(text)) usage.put("total_tokens", 5);
+                if ("malformed refusal".equals(text)) {
+                    // A structured message.refusal next to a valid answer is a malformed reply.
+                    ((ObjectNode) output.at("/choices/0/message"))
+                            .putObject("refusal")
+                            .put("text", "private-refusal-marker");
+                }
                 if ("plain surrogate text".equals(text)) {
                     // An unpaired surrogate in plain assistant text is never cached.
                     ((ObjectNode) output.at("/choices/0/message")).put("content", "answer-" + count + (char) 0xD800);
