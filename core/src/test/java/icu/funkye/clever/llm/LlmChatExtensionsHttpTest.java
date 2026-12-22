@@ -1118,6 +1118,22 @@ class LlmChatExtensionsHttpTest {
                     assertThat(answer(inconsistentSecond)).isNotEqualTo(answer(inconsistentFirst));
                     assertThat(provider.chatCalls.get() - chatCallsBeforeInconsistent)
                             .isEqualTo(2);
+
+                    // #447: plain assistant text holding an unpaired surrogate escape is never cached.
+                    int chatCallsBeforeSurrogate = provider.chatCalls.get();
+                    String surrogateText = prompt("plain surrogate text");
+                    for (int attempt = 0; attempt < 2; attempt++) {
+                        var surrogateReply = exactGateway.post(CHAT, freshToken, surrogateText);
+                        assertThat(surrogateReply.statusCode())
+                                .as(surrogateReply.body())
+                                .isEqualTo(200);
+                        assertThat(surrogateReply.headers().allValues("x-clever-cache"))
+                                .as(surrogateReply.body())
+                                .containsExactly("miss");
+                        assertThat(answer(surrogateReply)).endsWith(String.valueOf((char) 0xD800));
+                    }
+                    assertThat(provider.chatCalls.get() - chatCallsBeforeSurrogate)
+                            .isEqualTo(2);
                 }
             }
             for (var cache : new LlmJdbcChatCache[] {null, secondCache}) {
@@ -1681,6 +1697,10 @@ class LlmChatExtensionsHttpTest {
                         .put("completion_tokens", 1)
                         .put("total_tokens", 3);
                 if ("inconsistent usage total".equals(text)) usage.put("total_tokens", 5);
+                if ("plain surrogate text".equals(text)) {
+                    // An unpaired surrogate in plain assistant text is never cached.
+                    ((ObjectNode) output.at("/choices/0/message")).put("content", "answer-" + count + (char) 0xD800);
+                }
                 send(exchange, output);
             }
         }

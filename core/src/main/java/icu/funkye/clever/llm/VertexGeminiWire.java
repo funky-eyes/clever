@@ -377,8 +377,15 @@ final class VertexGeminiWire {
 
         private void readCall(JsonNode call) {
             var args = call.path("args");
-            if (!call.isObject() || !functionName(call.path("name")) || !args.isObject() && !args.isMissingNode())
-                throw Failure.provider();
+            // Only complete arguments are supported; no fragment assembly happens on this path. A call
+            // carrying partialArgs is rejected, and willContinue is accepted only when absent or false.
+            // Any other value (true or non-boolean) promises or implies a continuation and is rejected.
+            var willContinue = call.path("willContinue");
+            if (!call.isObject()
+                    || !functionName(call.path("name"))
+                    || call.has("partialArgs")
+                    || !willContinue.isMissingNode() && (!willContinue.isBoolean() || willContinue.booleanValue())
+                    || !args.isObject() && !args.isMissingNode()) throw Failure.provider();
             var target = calls.addObject().put("type", "function").put("id", "call_vertex_" + UUID.randomUUID());
             var function = target.putObject("function");
             function.set("name", call.get("name"));

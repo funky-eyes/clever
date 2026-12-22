@@ -1,6 +1,7 @@
 package icu.funkye.clever.llm;
 
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
@@ -93,6 +94,49 @@ class VertexLegacyFunctionTest {
         assertThat(chat.toString()).isEqualTo(before);
         assertThat(chat.path("messages").size()).isEqualTo(8);
         assertThat(chat.at("/messages/2/function_call/arguments").asText()).isEqualTo(arguments);
+    }
+
+    @Test
+    void translatesCompleteModernFunctionHistoryAndRejectsInvalidCallIds() {
+        var chat = request(
+                """
+                {"model":"alias","messages":[
+                  {"role":"user","content":"weather?"},
+                  {"role":"assistant","tool_calls":[{"id":"call_1","type":"function",
+                     "function":{"name":"lookup","arguments":"{}"}}]},
+                  {"role":"tool","tool_call_id":"call_1",
+                   "content":[{"type":"text","text":"alpha"},{"type":"text","text":"beta"}]}],
+                 "tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}],
+                 "tool_choice":"required"}
+                """);
+        var vertex = VertexGeminiWire.request(chat, true, false);
+        assertThat(vertex.at("/contents/1/parts/0/functionCall/name").asText()).isEqualTo("lookup");
+        assertThat(vertex.at("/contents/1/parts/0/functionCall/args").size()).isZero();
+        assertThat(vertex.at("/contents/2/parts/0/functionResponse/name").asText())
+                .isEqualTo("lookup");
+        assertThat(vertex.at("/contents/2/parts/0/functionResponse/response/output")
+                        .asText())
+                .isEqualTo("alphabeta");
+        assertThat(vertex.at("/toolConfig/functionCallingConfig/mode").asText()).isEqualTo("ANY");
+        assertThat(vertex.at("/toolConfig/functionCallingConfig/allowedFunctionNames")
+                        .isMissingNode())
+                .isTrue();
+        // Structured mode accepts only a single textual JSON object as the tool result.
+        assertThatThrownBy(() -> VertexGeminiWire.request(chat.deepCopy(), true, true))
+                .isInstanceOf(OpenAiApi.Failure.class);
+
+        var duplicate = chat.deepCopy();
+        var duplicated = (ArrayNode) duplicate.at("/messages/1/tool_calls");
+        duplicated.add(duplicated.get(0).deepCopy());
+        assertRejected(duplicate);
+
+        var blank = chat.deepCopy();
+        ((ObjectNode) blank.at("/messages/1/tool_calls/0")).put("id", "  ");
+        assertRejected(blank);
+
+        var unknown = chat.deepCopy();
+        ((ObjectNode) unknown.at("/messages/2")).put("tool_call_id", "call_missing");
+        assertRejected(unknown);
     }
 
     @Test
@@ -270,6 +314,70 @@ class VertexLegacyFunctionTest {
         assertThatThrownBy(() -> empty.accept("{}".getBytes(StandardCharsets.UTF_8), ignored -> {}))
                 .isInstanceOf(OpenAiApi.Failure.class);
         assertThatThrownBy(() -> empty.end(ignored -> {})).isInstanceOf(OpenAiApi.Failure.class);
+    }
+
+    @Test
+    void rejectsFragmentedOrMalformedCallsBeforeEmittingTheFrame() {
+        var streamed =
+                "{\"functionCall\":{\"name\":\"lookup\",\"partialArgs\":[{\"jsonPath\":\"q\",\"stringValue\":\"x\"}]}}";
+        for (var call : new String[] {
+            "{\"functionCall\":{\"name\":\"lookup\",\"partialArgs\":[]}}",
+            "{\"functionCall\":{\"name\":\"lookup\",\"partialArgs\":null}}",
+            "{\"functionCall\":{\"name\":\"lookup\",\"args\":{},\"partialArgs\":[\"{\"]}}",
+            "{\"functionCall\":{\"name\":\"lookup\",\"args\":{},\"partialArgs\":null}}",
+            "{\"functionCall\":{\"name\":\"lookup\",\"args\":{},\"willContinue\":true}}",
+            "{\"functionCall\":{\"name\":\"lookup\",\"args\":{},\"willContinue\":null}}",
+            "{\"functionCall\":{\"name\":\"lookup\",\"args\":{},\"willContinue\":\"false\"}}",
+            "{\"functionCall\":{\"name\":\"lookup\",\"args\":{},\"partialArgs\":[]}}",
+            "{\"functionCall\":{\"partialArgs\":[{\"jsonPath\":\"q\",\"stringValue\":\"x\"}]}}",
+            "{\"functionCall\":null}",
+            "{\"functionCall\":\"lookup\"}",
+            streamed
+        }) {
+            // Leading text is accepted and withheld; the incomplete call in the same frame is still refused.
+            var body = candidate("partial", "STOP", call);
+            assertThatThrownBy(() -> VertexGeminiWire.response(body, false))
+                    .as(call)
+                    .isInstanceOf(OpenAiApi.Failure.class);
+            assertRejectedResponse(body);
+            for (boolean legacy : new boolean[] {false, true}) {
+                var events = new VertexGeminiWire.Events("alias", 4096, legacy);
+                var chunks = new ArrayList<ObjectNode>();
+                assertThatThrownBy(() -> events.accept(body, chunks::add))
+                        .as(call)
+                        .isInstanceOf(OpenAiApi.Failure.class);
+                assertThat(chunks).as(call).isEmpty();
+            }
+        }
+    }
+
+    @Test
+    void acceptsCompleteNativeCallsWithoutContinuationMarkersInBothBufferedModes() {
+        // Omitted args and absent markers remain complete calls.
+        var omitted = "{\"functionCall\":{\"name\":\"lookup\"}}";
+        var finished = "{\"functionCall\":{\"name\":\"lookup\",\"args\":{\"q\":\"x\"},\"willContinue\":false}}";
+        for (boolean legacy : new boolean[] {false, true}) {
+            assertThat(argumentsOf(VertexGeminiWire.response(candidate(null, "STOP", omitted), legacy), legacy))
+                    .isEqualTo("{}");
+            assertThat(argumentsOf(VertexGeminiWire.response(candidate(null, "STOP", finished), legacy), legacy))
+                    .isEqualTo("{\"q\":\"x\"}");
+            // The modern stream emits the tool on the first frame; legacy emits it on the last.
+            for (var call : new String[] {omitted, finished}) {
+                var events = new VertexGeminiWire.Events("alias", 4096, legacy);
+                var chunks = new ArrayList<ObjectNode>();
+                events.accept(candidate(null, "STOP", call), chunks::add);
+                events.end(chunks::add);
+                assertThat(argumentsOf(legacy ? chunks.getLast() : chunks.getFirst(), legacy))
+                        .isEqualTo(omitted.equals(call) ? "{}" : "{\"q\":\"x\"}");
+            }
+        }
+    }
+
+    private static String argumentsOf(ObjectNode node, boolean legacy) {
+        String path = node.at("/choices/0/message").isMissingNode() ? "/choices/0/delta" : "/choices/0/message";
+        return legacy
+                ? node.at(path + "/function_call/arguments").asText()
+                : node.at(path + "/tool_calls/0/function/arguments").asText();
     }
 
     @Test

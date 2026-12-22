@@ -26,6 +26,8 @@ Clever bypasses both cache layers when any request `Cache-Control` field contain
 
 Clever also checks the decoded keys and values inside a JSON-object reply. A lone surrogate escape inside that object prevents reuse. The original caller still gets the upstream answer, and a later request goes upstream again. The same check treats an existing malformed shared entry as a miss. Valid pairs and literal backslash text remain eligible. The pinned AISIX comparison does not establish how it handles these inputs.
 
+Clever also checks decoded plain assistant text in a reply. An unpaired surrogate in that text prevents memory or JDBC cache writes and shared exact or semantic replay, yet the fresh upstream reply is still returned. Valid surrogate pairs and literal backslash-u text remain eligible. This is not a claim of AISIX parity and it introduces no storage migration. The JSON-object rule above is separate.
+
 When a reply's final usage totals are inconsistent, the Chat caches decline the write and any shared replay of that reply. Fresh ordinary single-choice completions are still served.
 
 ## Local HTTP comparison after the baseline

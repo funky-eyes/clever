@@ -5,6 +5,7 @@ import icu.funkye.clever.routing.JsonContentType;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
@@ -232,15 +233,6 @@ final class LlmExactChatCache {
         return format != null && format.size() == 1 && textEquals(format.path("type"), "json_object");
     }
 
-    /**
-     * The assistant content must be exactly one complete strict JSON object. The content is validated without
-     * rewriting it; a lone surrogate in the raw text or in any decoded string or property name is declined.
-     */
-    private static boolean jsonObjectContent(ObjectNode parsed) {
-        return OpenAiChatJson.losslessJsonContent(
-                parsed.path("choices").path(0).path("message").path("content").textValue());
-    }
-
     private static JsonNode canonical(JsonNode node) {
         if (node.isObject()) {
             var sorted = JSON.createObjectNode();
@@ -355,7 +347,12 @@ final class LlmExactChatCache {
     }
 
     private static boolean reusable(ObjectNode parsed, boolean jsonObject) {
-        return reusable(parsed) && (!jsonObject || jsonObjectContent(parsed));
+        if (!reusable(parsed)) return false;
+        var content =
+                parsed.path("choices").path(0).path("message").path("content").textValue();
+        return jsonObject
+                ? OpenAiChatJson.losslessJsonContent(content)
+                : StandardCharsets.UTF_8.newEncoder().canEncode(content);
     }
 
     private static boolean reusable(ObjectNode parsed) {

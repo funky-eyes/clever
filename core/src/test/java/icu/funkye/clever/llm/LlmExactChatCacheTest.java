@@ -426,6 +426,12 @@ class LlmExactChatCacheTest {
                 .isEqualTo(exact);
     }
 
+    private static String replayContent(GatewayResponse response) {
+        return OpenAiChatJson.object(response.body())
+                .at("/choices/0/message/content")
+                .textValue();
+    }
+
     private static GatewayResponse completion(String content) {
         var response = (ObjectNode) request(RESPONSE);
         ((ObjectNode) response.path("choices").path(0).path("message")).put("content", content);
@@ -599,6 +605,40 @@ class LlmExactChatCacheTest {
                         .replace("\"total_tokens\":17", "\"total_tokens\":" + Long.MAX_VALUE));
         assertThat(cache.put(key, overflow, 60)).isFalse();
         assertThat(cache.get(key)).isNull();
+    }
+
+    @Test
+    void plainTextReplayRejectsIsolatedSurrogateContentButKeepsValidTextReusable() {
+        var cache = new LlmExactChatCache();
+        var key = key(REQUEST);
+        assertThat(cache.put(key, GatewayResponse.json(200, RESPONSE), 60)).isTrue();
+        var retained = cache.get(key);
+        assertThat(retained).isNotNull();
+        assertThat(replayContent(retained)).isEqualTo("こんにちは");
+
+        // An escape decoding to an isolated surrogate half is rejected and cannot evict the valid entry.
+        for (String escape : List.of("\\uD800", "\\uDC00")) {
+            var body = RESPONSE.replace("こんにちは", escape);
+            assertThat(cache.put(key, GatewayResponse.json(200, body), 60))
+                    .as("put <%s>", escape)
+                    .isFalse();
+            var survivor = cache.get(key);
+            assertThat(survivor).as("get <%s>", escape).isNotNull();
+            assertThat(replayContent(survivor)).isEqualTo("こんにちは");
+        }
+
+        // A surrogate pair, plain multilingual text and a literal backslash-u sequence stay reusable.
+        for (String content : List.of("\\uD83D\\uDE03", "こんにちは", "\\\\uD800")) {
+            var body = RESPONSE.replace("こんにちは", content);
+            var fresh = new LlmExactChatCache();
+            assertThat(fresh.put(key, GatewayResponse.json(200, body), 60))
+                    .as("put <%s>", content)
+                    .isTrue();
+            var hit = fresh.get(key);
+            assertThat(hit).as("get <%s>", content).isNotNull();
+            assertThat(replayContent(hit))
+                    .isEqualTo(request(body).at("/choices/0/message/content").textValue());
+        }
     }
 
     @Test
