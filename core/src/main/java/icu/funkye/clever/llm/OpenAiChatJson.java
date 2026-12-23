@@ -403,7 +403,10 @@ final class OpenAiChatJson {
                     || !OpenAiTools.legacyCalls(functionCall, tools)) throw Failure.provider();
             var content = msg.path("content");
             var reasoning = reasoningText(msg);
-            if (!OpenAiTools.absent(content) && !content.isTextual()) throw Failure.provider();
+            if (!OpenAiTools.absent(content) && (!content.isTextual() || !wellFormedUnicode(content.textValue())))
+                throw Failure.provider();
+            if (reasoning != null && !wellFormedUnicode(reasoning.textValue())) throw Failure.provider();
+            if (refusal.isTextual() && !wellFormedUnicode(refusal.textValue())) throw Failure.provider();
             var item = JSON.createObjectNode().put("index", index).put("finish_reason", "function_call");
             if (logprobs) OpenAiChatLogprobs.copy(choice, item);
             var message = item.putObject("message").put("role", "assistant");

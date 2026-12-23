@@ -778,6 +778,40 @@ class OpenAiLegacyFunctionTest {
     }
 
     @Test
+    void bufferedLegacyCallsRequireWellFormedProjectedText() {
+        var body = (ObjectNode)
+                JSON.readTree(
+                        """
+                {"object":"chat.completion","id":"c1","created":1,"model":"m","choices":[
+                  {"index":0,"finish_reason":"function_call",
+                   "message":{"role":"assistant","content":null,
+                    "function_call":{"name":"lookup","arguments":"{}"}}}]}
+                """);
+        var message = (ObjectNode) body.at("/choices/0/message");
+        var tools = selection("lookup");
+        String text = "晴れ😃 literal \\uD800";
+        for (String field : List.of("content", "refusal", "reasoning_content", "reasoning", "reasoning_text")) {
+            for (String invalid : List.of("bad \uD83D text", "bad \uDE00 text")) {
+                message.put(field, invalid);
+                assertThatThrownBy(() -> OpenAiChatJson.response(body, "alias", tools))
+                        .as("invalid Unicode in %s", field)
+                        .isInstanceOf(OpenAiApi.Failure.class);
+            }
+            message.put(field, text);
+            var projected = OpenAiChatJson.response(body, "alias", tools).at("/choices/0/message");
+            assertThat(projected
+                            .path(field.startsWith("reasoning") ? "reasoning_content" : field)
+                            .textValue())
+                    .isEqualTo(text);
+            message.putNull(field);
+            assertThat(OpenAiChatJson.response(body, "alias", tools)
+                            .at("/choices/0/message/function_call/name")
+                            .textValue())
+                    .isEqualTo("lookup");
+        }
+    }
+
+    @Test
     void bufferedTextReplyRejectsNonStringRefusal() {
         checkBufferedRefusal(
                 """

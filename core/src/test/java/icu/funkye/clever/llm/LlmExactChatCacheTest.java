@@ -457,6 +457,27 @@ class LlmExactChatCacheTest {
     }
 
     @Test
+    void malformedStopBypassesExactCache() {
+        var policy = new LlmRegistry.ChatPolicy(1, null, 60);
+        for (String stop : List.of(
+                "\"\\uD800\"", "\"\\uDC00\"", "[\"\\uD800\"]", "[\"STOP\",\"\\uDC00\"]", "null", "[\"END\",false]")) {
+            String json = REQUEST.replace("[\"STOP\",\"END\"]", stop);
+            assertThat(key(json, "caller-a", policy)).as("stop %s", stop).isNull();
+        }
+    }
+
+    @Test
+    void validUnicodeInStopKeepsDistinctExactCacheKeys() {
+        var withoutStop = key(REQUEST.replace(",\"stop\":[\"STOP\",\"END\"]", ""));
+        assertThat(withoutStop).isNotNull();
+        for (String stop :
+                List.of("\"\\uD83D\\uDE03\"", "[\"\\u00e9\",\"終了\"]", "\"\\\\uD800\"", "[\"\\\\uD800\",\"END\"]")) {
+            String json = REQUEST.replace("[\"STOP\",\"END\"]", stop);
+            assertThat(key(json)).as("stop %s", stop).isNotNull().isNotEqualTo(withoutStop);
+        }
+    }
+
+    @Test
     void ordinaryUnicodeEscapesKeepExactCacheKey() {
         var policy = new LlmRegistry.ChatPolicy(1, null, 60);
         assertThat(key(REQUEST.replace("hello", "\\uD83D\\uDE03 \\u00e9"), "caller-a", policy))

@@ -24,6 +24,17 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class LlmSemanticChatCacheTest {
     @Test
+    void malformedStopSequencesBypassSemanticLookupBeforeEmbedding() {
+        var body = request("question");
+        body.put("stop", "\ud800");
+        assertThat(eligibleText(body)).isNull();
+        body.putArray("stop").add("end").add("\udc00");
+        assertThat(eligibleText(body, true)).isNull();
+        body.putArray("stop").add("終").add("😃");
+        assertThat(eligibleText(body)).isEqualTo("question");
+    }
+
+    @Test
     void optsIntoSemanticTextBlocksWithoutAcceptingOtherContent() {
         var body = request("original");
         var message = (ObjectNode) body.path("messages").get(0);

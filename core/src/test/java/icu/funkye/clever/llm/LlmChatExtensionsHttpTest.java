@@ -206,6 +206,21 @@ class LlmChatExtensionsHttpTest {
                                 .isEqualTo(1);
                         assertThat(fixture.embeddingCalls.get() - embeddingsBeforeSplit)
                                 .isZero();
+                        // #447: an invalid array stop bypasses the enabled cache too.
+                        int chatCallsBeforeStop = fixture.chatCalls.get();
+                        int embeddingsBeforeStop = fixture.embeddingCalls.get();
+                        var invalidStop = gateway.post(
+                                CHAT, caller, blocks.replace("\"model\":", "\"stop\":[\"ok\",\"\\uDC00\"],\"model\":"));
+                        assertThat(invalidStop.statusCode())
+                                .as(invalidStop.body())
+                                .isEqualTo(200);
+                        assertThat(invalidStop.headers().allValues("x-clever-cache"))
+                                .as(invalidStop.body())
+                                .isEmpty();
+                        assertThat(fixture.chatCalls.get() - chatCallsBeforeStop)
+                                .isEqualTo(1);
+                        assertThat(fixture.embeddingCalls.get() - embeddingsBeforeStop)
+                                .isZero();
                         fixture.chatCalls.set(0);
                         fixture.embeddingCalls.set(0);
                         exercise(gateway, fixture, registry, vectorProvider, usage, caller, other, chatOnly);
@@ -830,6 +845,8 @@ class LlmChatExtensionsHttpTest {
                         "local:" + claims.jti(),
                         registry.candidates(claims.jti(), team, "chat"),
                         registry.chatPolicy(team, chat.id()).version());
+                var original = firstCache.read(key, LIMIT);
+                assertThat(original).isNotNull();
                 // Expire only this fixture's row. Both lookup paths must reject it even before cleanup.
                 expireSharedReply(db, key);
                 var readOnly = Map.of("Cache-Control", List.of("no-store"));
@@ -841,6 +858,10 @@ class LlmChatExtensionsHttpTest {
                 var refreshed = b.post(CHAT, caller, similarText, readOnly);
                 assertThat(refreshed.headers().firstValue("x-clever-cache")).contains("semantic-hit");
                 assertThat(answer(refreshed)).isEqualTo("answer-11");
+
+                // H2 lacks the MySQL conditional upsert used for promotion.
+                if (dialect != StandardDatabaseDialect.H2)
+                    verifySharedPromotion(db, firstCache, secondCache, key, original);
 
                 // A warm reply cannot bypass revocation on either gateway.
                 int embeddings = provider.embeddingCalls.get();
@@ -1168,7 +1189,9 @@ class LlmChatExtensionsHttpTest {
                     int embeddingsBeforeSplits = provider.embeddingCalls.get();
                     for (String split : List.of(
                             prompt("MARK").replace("MARK", "x\\uD800"),
-                            requestString.replace("first", "a\\uD83D").replace("second", "\\uDE03b"))) {
+                            requestString.replace("first", "a\\uD83D").replace("second", "\\uDE03b"),
+                            prompt("scalar").replace("\"model\":", "\"stop\":\"\\uD800\",\"model\":"),
+                            prompt("array").replace("\"model\":", "\"stop\":[\"ok\",\"\\uDC00\"],\"model\":"))) {
                         int chatCallsBeforeSplit = provider.chatCalls.get();
                         for (int attempt = 0; attempt < 2; attempt++) {
                             var splitReply = exactGateway.post(CHAT, freshToken, split);
@@ -1507,6 +1530,45 @@ class LlmChatExtensionsHttpTest {
         assertThat(ineligible.headers().allValues("x-clever-cache-layer")).isEmpty();
         assertThat(ineligible.headers().allValues("x-clever-cache-similarity")).isEmpty();
         assertThat(provider.chatCalls).hasValue(before + 5);
+    }
+
+    private static void verifySharedPromotion(
+            HikariDataSource db,
+            LlmJdbcChatCache writer,
+            LlmJdbcChatCache peer,
+            LlmExactChatCache.Key source,
+            LlmJdbcChatCache.Snapshot original)
+            throws SQLException {
+        // Choose an unused slot so a collision cannot explain the rejected stale promotion.
+        var occupied = new java.util.BitSet();
+        try (var c = db.getConnection();
+                var query = c.createStatement();
+                var rows = query.executeQuery("SELECT slot FROM clever_llm_chat_cache")) {
+            while (rows.next()) occupied.set(rows.getInt(1));
+        }
+        int slot = occupied.nextClearBit(0);
+        assertThat(slot).isLessThan(1024);
+        var target = new LlmExactChatCache.Key("%03x".formatted(slot) + "a".repeat(61));
+        var current = peer.read(source, LIMIT);
+        assertThat(current).isNotNull();
+        assertThat(current.generation()).isNotEqualTo(original.generation());
+        assertThat(current.value()).isNotEqualTo(original.value());
+
+        // A peer served the old generation before the first gateway purged and replaced it.
+        peer.promote(new LlmJdbcChatCache.Match(source, original.generation(), 1), target, original);
+        assertThat(writer.read(target, LIMIT)).isNull();
+
+        var fresh = new LlmJdbcChatCache.Match(source, current.generation(), 1);
+        peer.promote(fresh, target, current);
+        var promoted = writer.read(target, LIMIT);
+        assertThat(promoted).isNotNull();
+        assertThat(promoted.value()).isEqualTo(current.value());
+        assertThat(promoted.expiresAt()).isEqualTo(current.expiresAt());
+        assertThat(promoted.generation()).isNotEqualTo(current.generation());
+
+        // Repeating promotion must leave a live target generation untouched.
+        peer.promote(fresh, target, current);
+        assertThat(writer.read(target, LIMIT).generation()).isEqualTo(promoted.generation());
     }
 
     private static void expireSharedReply(HikariDataSource db, LlmExactChatCache.Key key) throws SQLException {

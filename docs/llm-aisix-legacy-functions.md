@@ -21,6 +21,8 @@ Clever checks Unicode in legacy argument strings both before and after decoding 
 
 Clever also checks `role: function` result content as decoded plain text, and an isolated surrogate there fails before upstream dispatch. Literal backslash-u strings in that content are preserved without JSON reparsing.
 
+Clever rejects a buffered legacy `function_call` before exposing it if the returned content, refusal or selected reasoning text contains an isolated surrogate.
+
 Clever requires the final usage totals on a legacy call, whether buffered or streamed, to equal the input tokens plus the metered output tokens. Reasoning tokens are counted exactly once when the provider shows them separately as a difference. A buffered call that fails this check is not returned, and a stream that fails it does not forward the invalid terminal frame. Frames that were already sent cannot be retracted. Calls without usage are unaffected.
 
 The pinned AISIX fixture accepts an undeclared call. Its Claude fixture expects only `type: auto` in `tool_choice`. Clever also sets `disable_parallel_tool_use: true` for automatic and named choices so the provider can return at most one call. Clever rejects undeclared calls, multiple calls within a single legacy choice, malformed histories and requests that mix legacy and modern tools. If no eligible target remains, the gateway rejects the request before generation. [Loopback tests](../core/src/test/java/icu/funkye/clever/llm/OpenAiLegacyFunctionHttpTest.java) exercise synthetic upstreams. [#455](https://github.com/funky-eyes/clever/issues/455) tracks the remaining adapters and live provider interoperability.
