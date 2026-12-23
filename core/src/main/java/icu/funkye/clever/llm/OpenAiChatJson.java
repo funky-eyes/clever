@@ -113,17 +113,20 @@ final class OpenAiChatJson {
      * surrogate anywhere is declined instead of being replaced.
      */
     private static boolean losslessJsonObject(String text, ObjectReader parser) {
-        var encoder = StandardCharsets.UTF_8.newEncoder();
-        if (!encoder.canEncode(text)) return false;
+        if (!wellFormedUnicode(text)) return false;
         var root = object(text.getBytes(StandardCharsets.UTF_8), parser);
-        if (root == null) return false;
+        return root != null && wellFormedJsonStrings(root);
+    }
+
+    /** JSON escapes can produce unpaired surrogates even when the wire bytes are valid UTF-8. */
+    static boolean wellFormedJsonStrings(ObjectNode root) {
         var pending = new ArrayDeque<JsonNode>();
         pending.push(root);
         while (!pending.isEmpty()) {
             var node = pending.pop();
             if (node.isObject()) {
-                for (String name : node.propertyNames()) if (!encoder.canEncode(name)) return false;
-            } else if (node.isTextual() && !encoder.canEncode(node.textValue())) return false;
+                for (String name : node.propertyNames()) if (!wellFormedUnicode(name)) return false;
+            } else if (node.isTextual() && !wellFormedUnicode(node.textValue())) return false;
             for (var child : node) pending.push(child);
         }
         return true;

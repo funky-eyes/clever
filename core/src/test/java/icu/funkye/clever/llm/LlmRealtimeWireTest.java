@@ -127,6 +127,29 @@ class LlmRealtimeWireTest {
                 .isEqualTo(delta);
     }
 
+    @Test
+    void rejectsUnpairedSurrogatesInEventTextAndDecodedKeysWithoutRejectingSupplementaryCharacters() {
+        for (String bad : new String[] {
+            "\"\\uD800\"",
+            "\"\\uDC00\"",
+            "{\"\\uD800\":1}",
+            "[{\"part\":\"x\\uDC00y\"}]",
+            "\"" + Character.MIN_HIGH_SURROGATE + "\""
+        }) {
+            assertThat(LlmRealtimeWire.event("{\"type\":\"response.create\",\"data\":" + bad + "}"))
+                    .isNull();
+        }
+        String valid =
+                """
+                {"type":"conversation.item.create","item":{"\\uD83D\\uDE80":["\\uD83D\\uDE80","中文🚀","\\\\uD800"]}}
+                """;
+        var item = LlmRealtimeWire.event(valid).path("item").path("🚀");
+        assertThat(item.get(0).stringValue()).isEqualTo("🚀");
+        assertThat(item.get(1).stringValue()).isEqualTo("中文🚀");
+        assertThat(item.get(2).stringValue()).isEqualTo("\\uD800");
+        assertThat(forward(valid)).isEqualTo(valid);
+    }
+
     private static String forward(String text) {
         return LlmRealtimeWire.callerEvent(text, LlmRealtimeWire.event(text), "public-model", "native-model");
     }

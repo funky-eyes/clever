@@ -372,6 +372,53 @@ class LlmRealtimeSocketTest {
         NONE
     }
 
+    @ParameterizedTest
+    @CsvSource({"NONE,1000", "BINARY,1003", "TEXT,1009"})
+    void boundsTheQueueBehindOneUnfinishedDelivery(String next, int expected) throws Exception {
+        var loops = new ClientLoops();
+        var listener = new PendingDelivery();
+        var socket = new LlmRealtimeSocket(listener);
+        try (var upstream = new Supplier()) {
+            socket.connect(
+                    loops,
+                    null,
+                    LlmRealtimeWire.target(upstream.base(), "supplier", POLICY),
+                    HEADERS,
+                    3_000,
+                    RequestAbortSignal.NONE);
+            take(upstream.opened);
+            socket.start();
+            assertThat(take(listener.texts)).isEqualTo(CREATED);
+
+            // Exercise frames decoded while the first delivery is held, independent of TCP segmentation.
+            loops.client.config().setAutoRead(true);
+            for (int i = 0; i < 8; i++) upstream.send(new TextWebSocketFrame("queued-" + i));
+            upstream.send(new PingWebSocketFrame(Unpooled.wrappedBuffer(new byte[] {42})));
+            assertThat(take(upstream.pongs)).containsExactly((byte) 42);
+            assertThat(listener.statuses).isEmpty();
+            assertThat(listener.texts).isEmpty();
+            if (next.equals("NONE")) {
+                upstream.send(new CloseWebSocketFrame(1000, ""));
+                listener.delivery.complete(null);
+                for (int i = 0; i < 8; i++) assertThat(take(listener.texts)).isEqualTo("queued-" + i);
+                assertThat(take(listener.statuses)).isEqualTo(expected);
+            } else {
+                upstream.send(next.equals("BINARY") ? new BinaryWebSocketFrame() : new TextWebSocketFrame("overflow"));
+                assertThat(take(listener.statuses)).isEqualTo(expected);
+                listener.delivery.complete(null);
+            }
+            loops.drain();
+            socket.close(expected);
+            take(upstream.disconnected);
+            assertThat(listener.texts).isEmpty();
+            assertThat(listener.statuses).isEmpty();
+        } finally {
+            listener.delivery.cancel(false);
+            socket.close(1001);
+            loops.shutdownGracefully(0, 1, TimeUnit.SECONDS).sync();
+        }
+    }
+
     @ParameterizedTest(name = "next frame={0}, text delivery fails={1}, close {2}")
     @CsvSource({"BINARY,true,1003", "BINARY,false,1003", "TEXT_AT_LIMIT,true,1009", "NONE,true,1011"})
     void pendingTextCompletionReportsOnlyTheFirstTerminalStatus(NextFrame next, boolean failDelivery, int expected)

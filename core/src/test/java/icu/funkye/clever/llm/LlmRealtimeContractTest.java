@@ -769,11 +769,74 @@ class LlmRealtimeContractTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void rejectsMalformedUnicodeBeforeForwardingOrCountingTheEvent(boolean fromClient) throws Exception {
+        try (var fixture = new Fixture(MINUTE, MINUTE);
+                var server = Http1WebSocketUpgradeTest.TcpFixture.http(fixture.realtime);
+                var client = HttpClient.newHttpClient()) {
+            var events = new ClientEvents();
+            var socket = connectClient(fixture, server, client, events);
+            try {
+                take(fixture.supplier.opened);
+                assertThat(take(events.text)).contains("session.created");
+                String valid =
+                        """
+                        {"type":"conversation.item.create","item":{"text":"中文\\uD83D\\uDE80"}}
+                        """;
+                socket.sendText(valid, true).get(5, TimeUnit.SECONDS);
+                assertThat(take(fixture.supplier.inbound)).isEqualTo(valid);
+                String done =
+                        """
+                        {"type":"response.done","response":{"id":"resp_ok","usage":
+                        {"input_tokens":3,"output_tokens":2,"total_tokens":5}}}
+                        """;
+                fixture.supplier.send(new TextWebSocketFrame(done));
+                assertThat(take(events.text)).isEqualTo(done);
+
+                if (fromClient) {
+                    // A JSON escape can span fragments of a valid UTF-8 message.
+                    socket.sendText("{\"type\":\"conversation.item.create\",\"item\":{\"text\":\"private\\uD", false)
+                            .get(5, TimeUnit.SECONDS);
+                    socket.sendText("800\"}}", true).get(5, TimeUnit.SECONDS);
+                } else {
+                    fixture.supplier.send(
+                            new TextWebSocketFrame(
+                                    """
+                            {"type":"response.done","response":{"id":"resp_bad","output":[{"text":"private\\uDC00"}],
+                            "usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}}}
+                            """));
+                }
+                assertThat(events.closed
+                                .completeOnTimeout(-1, 5, TimeUnit.SECONDS)
+                                .get())
+                        .as(
+                                "close status, supplier received %d events and client received %d",
+                                fixture.supplier.inbound.size(), events.text.size())
+                        .isEqualTo(1008);
+                assertThat(events.closeReason)
+                        .isEqualTo(fromClient ? "Invalid Realtime event" : "Invalid Realtime upstream event");
+                take(fixture.supplier.disconnected);
+                assertThat(fixture.supplier.inbound).isEmpty();
+                assertThat(events.text).isEmpty();
+                var usage = fixture.settled();
+                assertThat(usage.attempts()).isOne();
+                assertThat(usage.total()).isEqualByComparingTo("5");
+                assertThat(usage.clientClosed()).isEqualTo(fromClient ? 1 : 0);
+                assertThat(usage.upstreamErrors()).isEqualTo(fromClient ? 0 : 1);
+            } finally {
+                socket.abort();
+            }
+        }
+    }
+
     private enum BinaryMessage {
         SINGLE,
         FRAGMENTED,
         AT_LIMIT,
-        OVERSIZED
+        OVERSIZED,
+        EMPTY,
+        EMPTY_FINAL
     }
 
     @ParameterizedTest(name = "binary from client={0}, {1}, close {2}")
@@ -782,10 +845,14 @@ class LlmRealtimeContractTest {
         "true,FRAGMENTED,1003",
         "true,AT_LIMIT,1003",
         "true,OVERSIZED,1009",
+        "true,EMPTY,1003",
+        "true,EMPTY_FINAL,1003",
         "false,SINGLE,1003",
         "false,FRAGMENTED,1003",
         "false,AT_LIMIT,1003",
-        "false,OVERSIZED,1009"
+        "false,OVERSIZED,1009",
+        "false,EMPTY,1003",
+        "false,EMPTY_FINAL,1003"
     })
     void rejectsBinaryOverBothRealtimeConnectionsAndKeepsBilledUsage(
             boolean fromClient, BinaryMessage message, int expected) throws Exception {
@@ -807,12 +874,13 @@ class LlmRealtimeContractTest {
 
                 byte[] payload =
                         switch (message) {
-                            case SINGLE, FRAGMENTED -> new byte[] {0, (byte) 0xff, 0x41, (byte) 0x80};
+                            case SINGLE, FRAGMENTED, EMPTY_FINAL -> new byte[] {0, (byte) 0xff, 0x41, (byte) 0x80};
                             case AT_LIMIT -> new byte[WebSocketEndpoint.MAX_MESSAGE_BYTES];
                             case OVERSIZED -> new byte[WebSocketEndpoint.MAX_MESSAGE_BYTES + 1];
+                            case EMPTY -> new byte[0];
                         };
-                boolean single = message == BinaryMessage.SINGLE;
-                int first = single ? payload.length : payload.length / 2;
+                boolean single = message == BinaryMessage.SINGLE || message == BinaryMessage.EMPTY;
+                int first = single || message == BinaryMessage.EMPTY_FINAL ? payload.length : payload.length / 2;
                 if (fromClient) {
                     socket.sendBinary(ByteBuffer.wrap(payload, 0, first), single)
                             .get(5, TimeUnit.SECONDS);
