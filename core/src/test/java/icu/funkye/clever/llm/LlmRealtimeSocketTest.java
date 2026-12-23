@@ -4,6 +4,7 @@ import icu.funkye.clever.routing.RequestAbortSignal;
 import icu.funkye.clever.routing.WebSocketEndpoint;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import io.netty.bootstrap.ServerBootstrap;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInitializer;
@@ -16,11 +17,14 @@ import io.netty.handler.codec.http.HttpObjectAggregator;
 import io.netty.handler.codec.http.HttpServerCodec;
 import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.CloseWebSocketFrame;
+import io.netty.handler.codec.http.websocketx.ContinuationWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.WebSocketFrame;
 import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolConfig;
 import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolHandler;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.net.InetAddress;
@@ -195,6 +199,51 @@ class LlmRealtimeSocketTest {
             upstream.peer.writeAndFlush(new TextWebSocketFrame("x".repeat(WebSocketEndpoint.MAX_MESSAGE_BYTES + 1)));
             assertThat(take(closed)).isEqualTo(1009);
             assertThat(received).isEmpty();
+        } finally {
+            eventLoops.shutdownGracefully(0, 1, TimeUnit.SECONDS).sync();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0,1003", "1,1009"})
+    void closesFragmentedSupplierBinaryAtAndAboveTheMessageLimit(int excess, int expected) throws Exception {
+        var eventLoops = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
+        var received = new LinkedBlockingQueue<String>();
+        var closed = new LinkedBlockingQueue<Integer>();
+        var listener = new LlmRealtimeSocket.Listener() {
+            @Override
+            public CompletionStage<Void> textFromUpstream(String message) {
+                received.add(message);
+                return CompletableFuture.completedFuture(null);
+            }
+
+            @Override
+            public void closed(int status) {
+                closed.add(status);
+            }
+        };
+        try (var upstream = new Supplier()) {
+            var socket = new LlmRealtimeSocket(listener);
+            socket.connect(
+                    eventLoops,
+                    null,
+                    LlmRealtimeWire.target(upstream.base(), "supplier", POLICY),
+                    HEADERS,
+                    3_000,
+                    RequestAbortSignal.NONE);
+            take(upstream.opened);
+            socket.start();
+            assertThat(take(received)).isEqualTo(CREATED);
+            int half = WebSocketEndpoint.MAX_MESSAGE_BYTES / 2;
+            upstream.send(new BinaryWebSocketFrame(false, 0, Unpooled.wrappedBuffer(new byte[half])));
+            upstream.peer.writeAndFlush(
+                    new ContinuationWebSocketFrame(true, 0, Unpooled.wrappedBuffer(new byte[half + excess])));
+            int status = take(closed);
+            assertThat(status).isEqualTo(expected);
+            socket.close(status);
+            take(upstream.disconnected);
+            assertThat(received).isEmpty();
+            assertThat(closed).isEmpty();
         } finally {
             eventLoops.shutdownGracefully(0, 1, TimeUnit.SECONDS).sync();
         }

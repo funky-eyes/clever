@@ -52,7 +52,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-class Http1WebSocketUpgradeTest {
+public class Http1WebSocketUpgradeTest {
     private static final String REALTIME = "/v1/realtime?model=voice";
     private static final String KEY = "dGhlIHNhbXBsZSBub25jZQ==";
     private static final String CERT_DIR = "/icu/funkye/clever/localcatalog/tls/";
@@ -474,7 +474,11 @@ class Http1WebSocketUpgradeTest {
         }
     }
 
-    private static final class TcpFixture implements AutoCloseable {
+    public static final class TcpFixture implements AutoCloseable {
+        public static TcpFixture http(WebSocketEndpoint endpoint) throws Exception {
+            return new TcpFixture(TcpMode.HTTP, endpoint);
+        }
+
         private final NioEventLoopGroup boss = new NioEventLoopGroup(1);
         private final NioEventLoopGroup workers = new NioEventLoopGroup(1);
         private final BusinessExecutor business = new BusinessExecutor();
@@ -537,7 +541,7 @@ class Http1WebSocketUpgradeTest {
             }
         }
 
-        String origin() {
+        public String origin() {
             return (mode == TcpMode.TLS ? "https://" : "http://") + "127.0.0.1:" + port;
         }
 

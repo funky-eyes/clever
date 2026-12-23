@@ -20,8 +20,12 @@ import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.WebSocketEndpoint;
 import icu.funkye.clever.security.SecretCipher;
+import icu.funkye.clever.server.Http1WebSocketUpgradeTest;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
+import io.netty.buffer.Unpooled;
+import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.CloseWebSocketFrame;
+import io.netty.handler.codec.http.websocketx.ContinuationWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -32,6 +36,9 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.WebSocket;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -711,6 +718,187 @@ class LlmRealtimeContractTest {
                             .rejection()
                             .status())
                     .isEqualTo(503);
+        }
+    }
+
+    private enum BinaryMessage {
+        SINGLE,
+        FRAGMENTED,
+        AT_LIMIT,
+        OVERSIZED
+    }
+
+    @ParameterizedTest(name = "binary from client={0}, {1}, close {2}")
+    @CsvSource({
+        "true,SINGLE,1003",
+        "true,FRAGMENTED,1003",
+        "true,AT_LIMIT,1003",
+        "true,OVERSIZED,1009",
+        "false,SINGLE,1003",
+        "false,FRAGMENTED,1003",
+        "false,OVERSIZED,1009"
+    })
+    void rejectsBinaryOverBothRealtimeConnectionsAndKeepsBilledUsage(
+            boolean fromClient, BinaryMessage message, int expected) throws Exception {
+        try (var fixture = new Fixture(MINUTE, MINUTE);
+                var server = Http1WebSocketUpgradeTest.TcpFixture.http(fixture.realtime);
+                var client = HttpClient.newHttpClient()) {
+            var events = new ClientEvents();
+            var socket = connectClient(fixture, server, client, events);
+            try {
+                take(fixture.supplier.opened);
+                assertThat(take(events.text)).contains("session.created");
+                String done =
+                        """
+                        {"type":"response.done","response":{"id":"resp_final","usage":
+                        {"input_tokens":3,"output_tokens":2,"total_tokens":5}}}
+                        """;
+                fixture.supplier.send(new TextWebSocketFrame(done));
+                assertThat(take(events.text)).isEqualTo(done);
+
+                byte[] payload =
+                        switch (message) {
+                            case SINGLE, FRAGMENTED -> new byte[] {0, (byte) 0xff, 0x41, (byte) 0x80};
+                            case AT_LIMIT -> new byte[WebSocketEndpoint.MAX_MESSAGE_BYTES];
+                            case OVERSIZED -> new byte[WebSocketEndpoint.MAX_MESSAGE_BYTES + 1];
+                        };
+                boolean single = message == BinaryMessage.SINGLE;
+                int first = single ? payload.length : payload.length / 2;
+                if (fromClient) {
+                    socket.sendBinary(ByteBuffer.wrap(payload, 0, first), single)
+                            .get(5, TimeUnit.SECONDS);
+                    if (!single)
+                        socket.sendBinary(ByteBuffer.wrap(payload, first, payload.length - first), true)
+                                .get(5, TimeUnit.SECONDS);
+                } else {
+                    fixture.supplier.send(
+                            new BinaryWebSocketFrame(single, 0, Unpooled.wrappedBuffer(payload, 0, first)));
+                    if (!single)
+                        fixture.supplier.send(new ContinuationWebSocketFrame(
+                                true, 0, Unpooled.wrappedBuffer(payload, first, payload.length - first)));
+                }
+                assertThat(events.closed.get(5, TimeUnit.SECONDS)).isEqualTo(expected);
+                if (fromClient) {
+                    assertThat(events.closeReason)
+                            .isEqualTo(
+                                    expected == 1003 ? "Realtime audio uses JSON events" : "WebSocket frame rejected");
+                } else assertThat(events.closeReason).isEqualTo("Realtime upstream closed");
+                take(fixture.supplier.disconnected);
+                assertThat(events.text).isEmpty();
+                assertThat(events.binary).isFalse();
+                assertThat(fixture.supplier.inbound).isEmpty();
+                assertThat(fixture.supplier.binary).isEmpty();
+                var usage = fixture.settled();
+                assertThat(usage.requests()).isOne();
+                assertThat(usage.attempts()).isOne();
+                assertThat(usage.total()).isEqualByComparingTo("5");
+                assertThat(usage.clientClosed()).isEqualTo(fromClient ? 1 : 0);
+                assertThat(usage.upstreamErrors()).isEqualTo(fromClient ? 0 : 1);
+            } finally {
+                socket.abort();
+            }
+        }
+    }
+
+    @ParameterizedTest(name = "partial client message, revoke={0}")
+    @ValueSource(booleans = {true, false})
+    void discardsUnfinishedBinaryWhenTheGrantIsRevokedOrTheClientLeaves(boolean revoke) throws Exception {
+        try (var fixture = new Fixture(MINUTE, MINUTE);
+                var server = Http1WebSocketUpgradeTest.TcpFixture.http(fixture.realtime);
+                var client = HttpClient.newHttpClient()) {
+            var events = new ClientEvents();
+            var socket = connectClient(fixture, server, client, events);
+            try {
+                take(fixture.supplier.opened);
+                assertThat(take(events.text)).contains("session.created");
+                socket.sendBinary(ByteBuffer.wrap(new byte[] {0, (byte) 0xff}), false)
+                        .get(5, TimeUnit.SECONDS);
+                // The pong proves the gateway processed the first fragment before the next event.
+                socket.sendPing(ByteBuffer.wrap(new byte[] {17})).get(5, TimeUnit.SECONDS);
+                assertThat(events.pong.get(5, TimeUnit.SECONDS)).isEqualTo((byte) 17);
+                String event = "{\"type\":\"response.created\",\"response\":{\"id\":\"r1\"}}";
+                fixture.supplier.send(new TextWebSocketFrame(event));
+                assertThat(take(events.text)).isEqualTo(event);
+                if (revoke) {
+                    assertThat(fixture.tokens.revoke(
+                                    fixture.token.jti(),
+                                    fixture.token.subject(),
+                                    false,
+                                    Instant.now().getEpochSecond()))
+                            .isTrue();
+                    assertThat(events.closed.get(10, TimeUnit.SECONDS)).isEqualTo(1008);
+                    assertThat(events.closeReason).isEqualTo("Realtime grant no longer valid");
+                } else {
+                    socket.abort();
+                }
+                take(fixture.supplier.disconnected);
+                assertThat(fixture.supplier.inbound).isEmpty();
+                assertThat(fixture.supplier.binary).isEmpty();
+                var usage = fixture.settled();
+                assertThat(usage.requests()).isOne();
+                assertThat(usage.attempts()).isOne();
+                assertThat(usage.clientClosed()).isOne();
+            } finally {
+                socket.abort();
+            }
+        }
+    }
+
+    private static WebSocket connectClient(
+            Fixture fixture, Http1WebSocketUpgradeTest.TcpFixture server, HttpClient client, ClientEvents events)
+            throws Exception {
+        return client.newWebSocketBuilder()
+                .connectTimeout(Duration.ofSeconds(5))
+                .header("Authorization", "Bearer " + fixture.bearer)
+                .buildAsync(URI.create(server.origin().replace("http:", "ws:") + "/v1/realtime?model=alias"), events)
+                .get(5, TimeUnit.SECONDS);
+    }
+
+    private static final class ClientEvents implements WebSocket.Listener {
+        final BlockingQueue<String> text = new LinkedBlockingQueue<>();
+        final CompletableFuture<Integer> closed = new CompletableFuture<>();
+        final CompletableFuture<Byte> pong = new CompletableFuture<>();
+        private final StringBuilder pending = new StringBuilder();
+        volatile boolean binary;
+        String closeReason;
+
+        @Override
+        public void onOpen(WebSocket socket) {
+            socket.request(Long.MAX_VALUE);
+        }
+
+        @Override
+        public CompletionStage<?> onText(WebSocket socket, CharSequence data, boolean last) {
+            pending.append(data);
+            if (last) {
+                text.add(pending.toString());
+                pending.setLength(0);
+            }
+            return null;
+        }
+
+        @Override
+        public CompletionStage<?> onBinary(WebSocket socket, ByteBuffer data, boolean last) {
+            binary = true;
+            return null;
+        }
+
+        @Override
+        public CompletionStage<?> onPong(WebSocket socket, ByteBuffer data) {
+            pong.complete(data.get());
+            return null;
+        }
+
+        @Override
+        public CompletionStage<?> onClose(WebSocket socket, int status, String reason) {
+            closeReason = reason;
+            closed.complete(status);
+            return null;
+        }
+
+        @Override
+        public void onError(WebSocket socket, Throwable failure) {
+            closed.completeExceptionally(failure);
         }
     }
 
