@@ -44,6 +44,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
+import static icu.funkye.clever.llm.StreamUsageAssertions.settled;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -1141,19 +1142,6 @@ class OpenAiLegacyFunctionHttpTest {
 
     private static byte[] bytes(String value) {
         return value.getBytes(StandardCharsets.UTF_8);
-    }
-
-    private static LlmUsageStore.Attempt settled(LlmUsageStore usage, String team, String request)
-            throws InterruptedException, SQLException {
-        long deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos();
-        do {
-            var attempts = usage.diagnostics(team, request);
-            assertThat(attempts).hasSize(1);
-            var first = attempts.getFirst();
-            if (!"pending".equals(first.outcome())) return first;
-            Thread.sleep(10);
-        } while (System.nanoTime() < deadline);
-        throw new AssertionError("Missing terminal usage");
     }
 
     private static List<LlmUsageStore.Attempt> terminal(LlmUsageStore usage, String team, String request, int expected)
