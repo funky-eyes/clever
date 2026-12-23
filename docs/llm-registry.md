@@ -1321,6 +1321,8 @@ These bindings cover the documented text stages. Passthrough headers and queries
 
 Requests can send `Cache-Control: no-cache` to skip exact and semantic reads and refresh eligible entries with the new result. `Cache-Control: no-store` permits both reads and skips writes. Sending both skips both reads and writes, including the embedding probe. An eligible request that skips reads returns `x-clever-cache: bypass` after successful inference.
 
+Separate directives with commas. Invalid directive names, invalid unquoted arguments, malformed quoting and arguments on `no-cache` or `no-store` cause a [bypass of both cache layers](llm-aisix-cache-matrix.md). For example, `Cache-Control: no-cache no-store` skips reads, embedding probes and writes. Quoted extension values may contain commas.
+
 For Chat Completions, set `clever.llm.cache.debug.headers=true` or `CLEVER_LLM_CACHE_DEBUG_HEADERS=true` at startup on each replica to expose cache diagnostics to callers. Leave it off (the default) if similarity scores are sensitive. The setting applies to both memory and shared caches. It does not enable caching or change request eligibility.
 
 | Eligible request | `x-clever-cache` with diagnostics on | `x-clever-cache-layer` | `x-clever-cache-similarity` |

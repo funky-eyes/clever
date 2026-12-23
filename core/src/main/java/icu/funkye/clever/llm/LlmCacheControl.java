@@ -3,9 +3,11 @@ package icu.funkye.clever.llm;
 import io.netty.util.AsciiString;
 
 import java.util.List;
+import java.util.regex.Pattern;
 
 /** Request-level controls for the gateway's exact and semantic response caches. */
 record LlmCacheControl(boolean read, boolean write) {
+    private static final Pattern TOKEN = Pattern.compile("[!#$%&'*+.^_`|~0-9A-Za-z-]+");
     private static final LlmCacheControl BYPASS_BOTH = new LlmCacheControl(false, false);
 
     static LlmCacheControl parse(List<String> fields) {
@@ -17,16 +19,23 @@ record LlmCacheControl(boolean read, boolean write) {
             for (int index = 0; index <= field.length(); index++) {
                 char current = index < field.length() ? field.charAt(index) : ',';
                 if (current == ',' && !quoted) {
-                    String directive = field.substring(start, index);
+                    String directive = ows(field.substring(start, index));
+                    start = index + 1;
+                    if (directive.isEmpty()) continue;
                     int equals = directive.indexOf('=');
-                    String name = ows(equals < 0 ? directive : directive.substring(0, equals));
+                    String name = equals < 0 ? directive : ows(directive.substring(0, equals));
+                    if (!TOKEN.matcher(name).matches()) return BYPASS_BOTH;
                     // no-cache/no-store carrying any argument bypass both caches; bare forms only their own side.
                     boolean noCache = AsciiString.contentEqualsIgnoreCase("no-cache", name);
                     boolean noStore = AsciiString.contentEqualsIgnoreCase("no-store", name);
-                    if (equals >= 0 && (noCache || noStore)) return BYPASS_BOTH;
+                    if (equals >= 0) {
+                        if (noCache || noStore) return BYPASS_BOTH;
+                        // The scanner already checks the boundaries of quoted arguments.
+                        String value = ows(directive.substring(equals + 1));
+                        if (!value.startsWith("\"") && !TOKEN.matcher(value).matches()) return BYPASS_BOTH;
+                    }
                     if (noCache) read = false;
                     if (noStore) write = false;
-                    start = index + 1;
                 } else if (quoted && current == '\\') {
                     index++;
                 } else if (current == '"') {
