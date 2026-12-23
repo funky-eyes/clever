@@ -30,12 +30,16 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
@@ -287,6 +291,57 @@ class LlmRealtimeSocketTest {
         public void closed(int status) {
             statuses.add(status);
         }
+    }
+
+    @Test
+    void interruptDuringUpgradeClosesTheTransportBeforeAnyApplicationFrame() throws Exception {
+        var loops = new ClientLoops();
+        var listener = new PendingDelivery();
+        var socket = new LlmRealtimeSocket(listener);
+        try (var stalled = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            stalled.setSoTimeout(5_000);
+            var base = URI.create("http://127.0.0.1:" + stalled.getLocalPort() + "/v1");
+            var target = LlmRealtimeWire.target(base, "supplier", POLICY);
+            var outcome = new CompletableFuture<Void>();
+            var connecting = Thread.startVirtualThread(() -> {
+                try {
+                    socket.connect(loops, null, target, HEADERS, 15_000, RequestAbortSignal.NONE);
+                    outcome.complete(null);
+                } catch (Exception failure) {
+                    outcome.completeExceptionally(failure);
+                }
+            });
+            try (var peer = stalled.accept()) {
+                peer.setSoTimeout(5_000);
+                var input =
+                        new BufferedReader(new InputStreamReader(peer.getInputStream(), StandardCharsets.ISO_8859_1));
+                assertThat(input.readLine()).startsWith("GET /v1/realtime?");
+                // Interrupt only after the supplier has received the complete upgrade request.
+                String header;
+                do {
+                    header = input.readLine();
+                    assertThat(header).isNotNull();
+                } while (!header.isEmpty());
+                connecting.interrupt();
+                assertThatThrownBy(() -> outcome.get(3, TimeUnit.SECONDS))
+                        .hasCauseInstanceOf(InterruptedException.class);
+                assertThat(input.read()).isEqualTo(-1);
+                loops.client.closeFuture().get(3, TimeUnit.SECONDS);
+                assertThat(socket.isOpen()).isFalse();
+                assertThatThrownBy(() -> socket.binary(new byte[] {1})
+                                .toCompletableFuture()
+                                .get(3, TimeUnit.SECONDS))
+                        .hasCauseInstanceOf(IOException.class);
+            } finally {
+                connecting.interrupt();
+                assertThat(connecting.join(Duration.ofSeconds(3))).isTrue();
+            }
+        } finally {
+            socket.close(1001);
+            loops.shutdownGracefully(0, 1, TimeUnit.SECONDS).sync();
+        }
+        assertThat(listener.texts).isEmpty();
+        assertThat(listener.statuses).isEmpty();
     }
 
     @Test
