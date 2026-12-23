@@ -45,11 +45,17 @@ At [AISIX OSS 3061a56](https://github.com/api7/aisix/tree/3061a56f4bd1bdd81d026d
 
 Clever's [configurable guardrail surfaces](../core/src/main/java/icu/funkye/clever/llm/LlmGuardrailBindings.java#L31-L48) omit both WebSocket routes. A deployment requiring transcript filtering cannot rely on the Chat settings for these connections. The cited AISIX checks establish neither cross-message matching nor audio inspection. [#445](https://github.com/funky-eyes/clever/issues/445) tracks this gap.
 
+## Realtime text events
+
+Both peers must send JSON events with valid Unicode in every string and field name. A message can be valid UTF-8 and still contain a JSON escape such as `\uD800` without its matching low surrogate. The [event parser](../core/src/main/java/icu/funkye/clever/llm/LlmRealtimeWire.java) checks the reassembled message. An unpaired surrogate closes the session with `1008` before the event reaches the other peer or contributes usage. Earlier valid usage remains billable. Paired escapes such as `\uD83D\uDE80` and literal text such as `"\\uD800"` are valid. This check does not inspect transcript content or audio.
+
 ## Realtime binary messages
 
 Send audio to `/v1/realtime` as JSON events. The [AISIX client relay](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/realtime.rs#L1418) and [provider relay](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/realtime.rs#L1499-L1504) forward binary messages. Clever closes the connection with code `1003` when the [client](../core/src/main/java/icu/funkye/clever/llm/LlmRealtime.java) or [provider](../core/src/main/java/icu/funkye/clever/llm/LlmRealtimeSocket.java) sends a binary message within the 1 MiB message limit. This limit applies to the aggregate of a fragmented message. A message exceeding the limit closes with `1009` before Realtime processes its content.
 
 This is a framing rule. It provides no audio inspection. Fun-ASR uses a separate endpoint, `/api-ws/v1/inference`, which accepts binary audio during an authorized task. Follow [#470](https://github.com/funky-eyes/clever/issues/470) for binary forwarding compatibility.
+
+Empty binary messages and fragmented binary messages ending with an empty continuation also close with `1003` within the size limit. On the provider connection, the [socket](../core/src/main/java/icu/funkye/clever/llm/LlmRealtimeSocket.java) can queue up to eight text messages behind a pending delivery. The pending delivery and queued messages share a 1 MiB budget. When that queue is full, another text message closes the connection with `1009`. A binary message within the size limit still closes it with `1003`.
 
 ## Reproduce
 

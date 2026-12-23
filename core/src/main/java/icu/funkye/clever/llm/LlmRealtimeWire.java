@@ -89,10 +89,13 @@ final class LlmRealtimeWire {
 
     static ObjectNode event(String text) {
         if (text == null || text.length() > WebSocketEndpoint.MAX_MESSAGE_BYTES) return null;
+        if (!OpenAiChatJson.wellFormedUnicode(text)) return null;
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
         if (bytes.length > WebSocketEndpoint.MAX_MESSAGE_BYTES) return null;
         var event = OpenAiChatJson.object(bytes);
-        return event != null && event.path("type").isTextual() ? event : null;
+        if (event == null || !event.path("type").isTextual()) return null;
+        if (text.contains("\\u") && !OpenAiChatJson.wellFormedJsonStrings(event)) return null;
+        return event;
     }
 
     static String callerEvent(String text, ObjectNode event, String alias, String providerModel) {
