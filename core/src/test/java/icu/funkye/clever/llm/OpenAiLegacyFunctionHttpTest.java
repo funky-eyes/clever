@@ -315,6 +315,44 @@ class OpenAiLegacyFunctionHttpTest {
     }
 
     @Test
+    void rejectsUnpairedEscapesInBufferedLegacyMessageTextFields() throws Exception {
+        try (var f = fixture()) {
+            for (String field : List.of("content", "refusal", "reasoning_content", "reasoning_text")) {
+                for (String escape : List.of("\\uD800", "\\uDC00")) {
+                    int before = f.calls().get();
+                    var reply =
+                            (ObjectNode) JSON.readTree(bufferedReply("lookup", "{\"q\":\"private-arguments-marker\"}"));
+                    ((ObjectNode) reply.at("/choices/0/message")).put(field, "MARK");
+                    f.reply().set(reply.toString().replace("MARK", "private-text-marker" + escape));
+
+                    var response = f.server().post(PATH, f.bearer(), legacyRequest("plain", false));
+                    assertThat(response.statusCode()).as(response.body()).isEqualTo(502);
+                    assertThat(response.body())
+                            .doesNotContain(
+                                    "private-arguments-marker",
+                                    "private-text-marker",
+                                    "lookup",
+                                    "arguments",
+                                    "function_call");
+                    assertThat(f.calls()).hasValue(before + 1);
+                }
+            }
+
+            int beforeControl = f.calls().get();
+            var control = (ObjectNode) JSON.readTree(bufferedReply("lookup", "{}"));
+            ((ObjectNode) control.at("/choices/0/message")).put("content", "MARK");
+            f.reply().set(control.toString().replace("MARK", "\\uD83D\\uDE03"));
+            var response = f.server().post(PATH, f.bearer(), legacyRequest("plain", false));
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+            assertThat(f.calls()).hasValue(beforeControl + 1);
+            assertThat(JSON.readTree(response.body())
+                            .at("/choices/0/message/content")
+                            .textValue())
+                    .isEqualTo("😃");
+        }
+    }
+
+    @Test
     void rejectsStreamedLegacyFunctionWithInconsistentUsageTotalWithoutReplay() throws Exception {
         try (var f = fixture()) {
             var fragment = chunk(fnChoice(0, null, "lookup", "{}"));
