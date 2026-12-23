@@ -49,6 +49,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -61,6 +62,38 @@ public class Http1WebSocketUpgradeTest {
         HTTP,
         H2C,
         TLS
+    }
+
+    @Test
+    void realtimeDenialReportsUnknownOutcomeOnlyWhenPolicyChangesDuringAdmission() throws Exception {
+        var generation = new AtomicReference<>(new Object());
+        var calls = new AtomicInteger();
+        var router = new Router();
+        router.configureLlmHttpSnapshot((request, rejected) -> new Router.McpHttpSelection(
+                new Router.McpHttpSnapshot(generation.get(), generation::get), Router.McpMessageKind.LLM));
+        WebSocketEndpoint endpoint = (request, peer) -> {
+            calls.incrementAndGet();
+            if ("Bearer changing".equals(request.header("authorization"))) generation.set(new Object());
+            return WebSocketEndpoint.OpenResult.reject(
+                    GatewayResponse.problem(401, "authentication_required", "Unauthorized", "Caller required"));
+        };
+        try (var server = new TcpFixture(TcpMode.HTTP, endpoint, router)) {
+            assertThat(server.status("Authorization: Bearer stable\r\n", KEY, "13", ""))
+                    .isEqualTo(401);
+            assertThat(calls).hasValue(1);
+            try (Socket socket = server.connectRaw()) {
+                socket.getOutputStream().write(server.rawRequest("Authorization: Bearer changing\r\n", KEY, "13", ""));
+                String response = new String(socket.getInputStream().readAllBytes(), StandardCharsets.US_ASCII);
+                assertThat(response)
+                        .startsWith("HTTP/1.1 409 ")
+                        .containsIgnoringCase("\r\nx-should-retry: false\r\n")
+                        .containsIgnoringCase("\r\ncache-control: no-store\r\n")
+                        .doesNotContain("Bearer changing", "Caller required")
+                        .endsWith(
+                                "\r\n\r\n{\"error\":{\"code\":\"policy_changed\",\"outcome\":\"unknown\",\"retryable\":false}}");
+            }
+            assertThat(calls).hasValue(2);
+        }
     }
 
     @ParameterizedTest
@@ -486,13 +519,16 @@ public class Http1WebSocketUpgradeTest {
         private final TcpMode mode;
         private final int port;
 
-        @SuppressWarnings("deprecation")
         TcpFixture(TcpMode mode, WebSocketEndpoint endpoint) throws Exception {
+            this(mode, endpoint, new Router());
+        }
+
+        @SuppressWarnings("deprecation")
+        private TcpFixture(TcpMode mode, WebSocketEndpoint endpoint, Router router) throws Exception {
             this.mode = mode;
             var metrics = PlatformRuntimeMetrics.disabled();
             var config = CleverConfig.fromSystem();
             var guard = new HttpSecurityGuard(config);
-            var router = new Router();
             router.get("/normal", ignored -> GatewayResponse.text(200, "ok"));
             try {
                 SslContext tls = mode == TcpMode.TLS ? serverTls() : null;
