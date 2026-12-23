@@ -565,6 +565,8 @@ clever.snapshot.outage.max.age.ms=3600000
 # clever.llm.gcs.service.account.json=
 # Optional Azure Blob export. Environment: CLEVER_LLM_AZURE_BLOB_ACCOUNT.
 # clever.llm.azure.blob.account=
+# Optional trusted HTTPS origin. Environment: CLEVER_LLM_AZURE_BLOB_ENDPOINT.
+# clever.llm.azure.blob.endpoint=https://blob.example.com
 # Environment: CLEVER_LLM_AZURE_BLOB_CONTAINER.
 # clever.llm.azure.blob.container=
 # Base64 storage account key. Environment: CLEVER_LLM_AZURE_BLOB_ACCOUNT_KEY.

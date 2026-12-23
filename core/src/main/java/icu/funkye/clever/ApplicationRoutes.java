@@ -895,7 +895,7 @@ final class ApplicationRoutes {
                 if (compatible != null) lifecycle.own(ApplicationLifecycle.Resource.LLM_S3_COMPAT_USAGE, compatible);
                 var gcs = LlmObjectUsageExporter.gcsFromSystem(client, jdbcUsage, platformMetrics);
                 if (gcs != null) lifecycle.own(ApplicationLifecycle.Resource.LLM_GCS_USAGE, gcs);
-                var azure = LlmObjectUsageExporter.azureFromSystem(client, jdbcUsage, platformMetrics);
+                var azure = LlmObjectUsageExporter.azureFromSystem(client, jdbcUsage, platformMetrics, targets);
                 if (azure != null) lifecycle.own(ApplicationLifecycle.Resource.LLM_AZURE_BLOB_USAGE, azure);
             }
             var sharedChatCache = stores.find(LlmSharedChatCache.class)

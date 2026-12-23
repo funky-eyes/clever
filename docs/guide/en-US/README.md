@@ -390,7 +390,7 @@ In **Model aliases → Routing policy**, add up to two other team providers, ent
 
 In **Routing policy**, order headers, cookies, caller key ID and client IP by preference. The first nonempty value determines affinity. A custom list bypasses response caching. Leave each retry override blank to inherit the alias setting or enter 0–5. Zero disables retries on that target. The initial call, retries, account switches and failovers share a limit of nine attempts. Semantic lookups and Headroom CCR follow-up calls count separately.
 
-For [usage export](../../llm-registry.md#object-storage-usage-export), configure a separate HTTPS S3-compatible destination, Google Cloud Storage or Azure Blob. Use dedicated credentials. Delivery is best effort.
+For [usage export](../../llm-registry.md#object-storage-usage-export), configure a separate HTTPS S3-compatible destination, Google Cloud Storage or Azure Blob. Use dedicated credentials. Delivery is best effort. Set `CLEVER_LLM_AZURE_BLOB_ENDPOINT` only to override the Azure Blob default with a trusted HTTPS origin.
 
 In **Spend & budgets**, set upstream model rates, the per-attempt hold and the team's daily, weekly, monthly or quarterly limit. Review estimated spend, live holds and uncertain holds by currency. JDBC gateways always use LLM snapshots, even when MCP production snapshots are disabled. Startup fails if the storage transaction domain cannot be verified. In `local` mode, each gateway reserves money locally using the last loaded policy. Committed charges become visible to peers after their next successful refresh.
 

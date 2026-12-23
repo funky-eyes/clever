@@ -21,6 +21,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import static icu.funkye.clever.llm.LlmS3UsageExporter.NDJSON;
 import static icu.funkye.clever.llm.LlmS3UsageExporter.encode;
@@ -56,7 +57,15 @@ public final class LlmObjectUsageExporter {
 
     public static AutoCloseable azureFromSystem(
             ApacheLlmTransport http, JdbcLlmUsageStore usage, PlatformRuntimeMetrics metrics) {
-        return start("Azure Blob", http, usage, azure(RuntimeSettings.getenv()), metrics.azureBlobExport());
+        return azureFromSystem(http, usage, metrics, new UpstreamTargetPolicy(Set.of(), false));
+    }
+
+    public static AutoCloseable azureFromSystem(
+            ApacheLlmTransport http,
+            JdbcLlmUsageStore usage,
+            PlatformRuntimeMetrics metrics,
+            UpstreamTargetPolicy targets) {
+        return start("Azure Blob", http, usage, azure(RuntimeSettings.getenv(), targets), metrics.azureBlobExport());
     }
 
     static LlmUsageExportWorker start(
@@ -121,7 +130,7 @@ public final class LlmObjectUsageExporter {
                 // Parsing diagnostics may include operator-supplied secrets.
             }
         }
-        throw new IllegalArgumentException("S3-compatible usage endpoint must be an HTTPS origin");
+        throw new IllegalArgumentException("Usage export endpoint must be an HTTPS origin");
     }
 
     static TimedWire gcs(Map<String, String> settings, ApacheLlmTransport http, URI origin) {
@@ -153,20 +162,25 @@ public final class LlmObjectUsageExporter {
         };
     }
 
-    static TimedWire azure(Map<String, String> settings) {
+    static TimedWire azure(Map<String, String> settings, UpstreamTargetPolicy targets) {
         String account = settings.getOrDefault("CLEVER_LLM_AZURE_BLOB_ACCOUNT", "");
         String container = settings.getOrDefault("CLEVER_LLM_AZURE_BLOB_CONTAINER", "");
         String secret = settings.getOrDefault("CLEVER_LLM_AZURE_BLOB_ACCOUNT_KEY", "");
-        if (account.isEmpty() && container.isEmpty() && secret.isEmpty()) return null;
+        String endpoint = settings.getOrDefault("CLEVER_LLM_AZURE_BLOB_ENDPOINT", "");
+        if (account.isEmpty() && container.isEmpty() && secret.isEmpty() && endpoint.isEmpty()) return null;
         if (!account.matches("[a-z0-9]{3,24}")
                 || !container.matches("[a-z0-9][a-z0-9-]{1,61}[a-z0-9]")
                 || container.contains("--")
                 || !secret.matches("[A-Za-z0-9+/]{86}=="))
             throw new IllegalArgumentException("Invalid Azure Blob usage settings");
         var key = new SecretKeySpec(Base64.getDecoder().decode(secret), "HmacSHA256");
-        var origin = URI.create("https://" + account + ".blob.core.windows.net");
+        // Keep the public cloud default. Check explicit destinations before signing each batch.
+        var origin = endpoint.isEmpty()
+                ? URI.create("https://" + account + ".blob.core.windows.net")
+                : httpsOrigin(endpoint);
         return (events, deadline) -> {
             URI target = origin.resolve("/" + container + objectPath(events));
+            if (!endpoint.isEmpty()) targets.validate(target.toASCIIString());
             byte[] bytes = encode(events);
             var headers = azureHeaders(target, bytes, account, key, Instant.now());
             return new ApacheLlmTransport.Request(target, headers, bytes, NDJSON, "PUT");
