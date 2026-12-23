@@ -1,10 +1,14 @@
 package icu.funkye.clever.upstream;
 
+import icu.funkye.clever.mcp.McpServiceException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.sql.SQLTransientConnectionException;
 import java.time.Duration;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -32,6 +36,54 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * observables with a bounded deadline before releasing the loader, so it never relies on collision probability.</p>
  */
 class GatewayOAuthCredentialCacheConcurrencyTest {
+
+    @Test
+    @Timeout(20)
+    void invalidationDuringOutageEligibilityRejectsTheDetachedSnapshot() throws Exception {
+        var loads = new AtomicInteger();
+        var checks = new AtomicInteger();
+        var checkingFallback = new CountDownLatch(1);
+        var eligible = new CompletableFuture<Boolean>();
+        var cache = new GatewayOAuthCredentialCache<String>(
+                (gateway, user) -> switch (loads.incrementAndGet()) {
+                    case 1 -> Optional.of("original");
+                    case 2 -> throw new SQLTransientConnectionException("fixture outage");
+                    case 3 -> Optional.of("replacement");
+                    default -> throw new AssertionError("unexpected credential load");
+                },
+                Duration.ofMillis(500),
+                8,
+                value -> {
+                    assertThat(value).isEqualTo("original");
+                    if (checks.incrementAndGet() == 1) return true;
+                    checkingFallback.countDown();
+                    return eligible.orTimeout(5, TimeUnit.SECONDS).join();
+                });
+        assertThat(cache.find("gateway", "user")).contains("original");
+        // Observe the failed reload and allowed fallback before racing a second reader with invalidation.
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (!cache.servedDuringStoreFailure("gateway", "user", "original", true)) {
+            assertThat(System.nanoTime()).isLessThan(deadline);
+            Thread.sleep(10);
+            assertThat(cache.find("gateway", "user")).contains("original");
+        }
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            try {
+                var reader = executor.submit(() -> catchThrowable(() -> cache.findNonBlocking("gateway", "user")));
+                assertThat(checkingFallback.await(5, TimeUnit.SECONDS)).isTrue();
+                cache.invalidate("gateway", "user");
+                eligible.complete(true);
+                assertThat(reader.get(5, TimeUnit.SECONDS))
+                        .isInstanceOfSatisfying(McpServiceException.class, e -> assertThat(e.code())
+                                .isEqualTo(-32001));
+                assertThat(loads).hasValue(2);
+                assertThat(cache.find("gateway", "user")).contains("replacement");
+                assertThat(loads).hasValue(3);
+            } finally {
+                eligible.complete(false);
+            }
+        }
+    }
 
     @Test
     @Timeout(30)
