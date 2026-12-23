@@ -2073,6 +2073,15 @@ class ApplicationRoutesSnapshotTest {
 
     @Test
     void oidcMappedUserUsesSnapshotWhileInvitationsAndRevocationStayEnforced() throws Exception {
+        verifyOidcSnapshotChangeDuringKeyFetch(false);
+    }
+
+    @Test
+    void mcpRejectsSnapshotChangeDuringOidcKeyFetchBeforeDispatch() throws Exception {
+        verifyOidcSnapshotChangeDuringKeyFetch(true);
+    }
+
+    private void verifyOidcSnapshotChangeDuringKeyFetch(boolean mcp) throws Exception {
         String rawUrl =
                 "jdbc:h2:mem:oidc-routes-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1";
         var driver = new ProbeDriver(rawUrl);
@@ -2300,9 +2309,9 @@ class ApplicationRoutesSnapshotTest {
                     assertThat(agentProbe.call()).isEqualTo(404);
                     String a2aPath = "/a2a/oidc-planner/jsonrpc";
                     String a2aRequest = "{\"jsonrpc\":\"2.0\",\"id\":\"jwks-probe\",\"method\":\"SendMessage\"}";
-                    var a2aInFlight = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                    var pending = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
                         try {
-                            return netty.post(a2aPath, token, a2aRequest);
+                            return mcp ? post(netty, token, "tools/call") : netty.post(a2aPath, token, a2aRequest);
                         } catch (Exception failure) {
                             throw new java.util.concurrent.CompletionException(failure);
                         }
@@ -2310,7 +2319,7 @@ class ApplicationRoutesSnapshotTest {
                     try {
                         assertThat(jwksGate.reached.await(5, TimeUnit.SECONDS)).isTrue();
                         // Publish a new generation while verification is acquiring the signing key.
-                        // Keep the requested Agent unchanged so the registration fence alone cannot reject it.
+                        // Keep both requested targets unchanged so only the generation changes.
                         core.a2aAgents()
                                 .create(directSnapshotAgent(
                                         "another-oidc-agent-id",
@@ -2332,11 +2341,24 @@ class ApplicationRoutesSnapshotTest {
                     } finally {
                         jwksGate.resume.countDown();
                     }
-                    var staleA2a = a2aInFlight.get(10, TimeUnit.SECONDS);
-                    assertThat(staleA2a.statusCode())
-                            .as("A2A response after stale JWKS verification: %s", staleA2a.body())
+                    var stale = pending.get(10, TimeUnit.SECONDS);
+                    assertThat(stale.statusCode())
+                            .as("Response after stale JWKS verification: %s", stale.body())
                             .isEqualTo(503);
                     assertThat(a2aUpstreamCalls).hasValue(0);
+                    assertThat(upstreamCalls).hasValue(0);
+                    if (mcp) {
+                        assertThat(JSON.readTree(stale.body()).path("detail").asText())
+                                .isEqualTo("Data-plane snapshot unavailable");
+                        var fresh = post(netty, token, "tools/call");
+                        assertThat(fresh.statusCode()).as(fresh.body()).isEqualTo(200);
+                        assertThat(JSON.readTree(fresh.body())
+                                        .at("/result/content/0/text")
+                                        .asText())
+                                .isEqualTo("ok");
+                        assertThat(upstreamCalls).hasValue(1);
+                        return;
+                    }
                     var freshA2a = netty.post(a2aPath, token, a2aRequest);
                     assertThat(freshA2a.statusCode()).isEqualTo(200);
                     assertThat(JSON.readTree(freshA2a.body()).path("id").asText())

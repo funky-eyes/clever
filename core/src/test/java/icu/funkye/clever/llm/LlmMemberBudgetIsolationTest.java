@@ -65,6 +65,26 @@ class LlmMemberBudgetIsolationTest {
         reserve(admission, teamB, "team-b", "alice", "t3", 3);
     }
 
+    @Test
+    void aRefundOnlyRestoresTheHoldingMembersBalanceOnce() {
+        var admission = new LlmLocalBudgetAdmission();
+        var alice = memberSnapshot("team", "alice", BigDecimal.ONE, 1);
+        var bob = memberSnapshot("team", "bob", BigDecimal.ONE, 1);
+        var first = reserve(admission, alice, "team", "alice", "first", 1);
+        var other = reserve(admission, bob, "team", "bob", "other", 2);
+        admission.finish(other, null, null, true);
+        assertThatThrownBy(() -> reserve(admission, alice, "team", "alice", "blocked", 3))
+                .isInstanceOf(LlmSpendStore.Exceeded.class);
+        admission.finish(first, null, null, true);
+        var retry = reserve(admission, alice, "team", "alice", "retry", 4);
+        admission.finish(first, null, null, true);
+        assertThatThrownBy(() -> reserve(admission, alice, "team", "alice", "duplicate", 5))
+                .isInstanceOf(LlmSpendStore.Exceeded.class);
+        admission.finish(retry, settled(), null, false);
+        assertThatThrownBy(() -> reserve(admission, alice, "team", "alice", "spent", 6))
+                .isInstanceOf(LlmSpendStore.Exceeded.class);
+    }
+
     private static LlmUsageStore.Counts settled() {
         return new LlmUsageStore.Counts(1_000_000, 0, null, 1_000_000);
     }

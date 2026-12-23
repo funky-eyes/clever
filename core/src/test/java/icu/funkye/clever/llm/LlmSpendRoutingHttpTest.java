@@ -188,16 +188,16 @@ class LlmSpendRoutingHttpTest {
             var loader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
             var snapshot = new AtomicReference<>(loader.load());
             var metrics = PlatformRuntimeMetrics.disabled();
-            // Only the closed-mode scenario moves the delivery clock; other scenarios keep the system watchdog.
+            // Drive delivery outages before any successful attempt can reset the watchdog.
+            boolean simulateOutage = scenario == Scenario.UNVERIFIED || scenario == Scenario.MEMBERS;
             var billingClock = new AtomicLong(1);
-            var billing = scenario == Scenario.UNVERIFIED
-                    ? new LlmBillingHealth(1000, billingClock::get)
-                    : LlmBillingHealth.fromSystem();
+            var billing =
+                    simulateOutage ? new LlmBillingHealth(1000, billingClock::get) : LlmBillingHealth.fromSystem();
             try (var prices = new LlmPriceSnapshot(durable);
                     var queue = new LlmUsageWriteQueue(metrics);
                     var usage = database
                             ? LlmAsyncUsageStore.database(durable, queue, prices)
-                            : scenario == Scenario.UNVERIFIED
+                            : simulateOutage
                                     ? new LlmAsyncUsageStore(durable, queue, prices, null, billing, null)
                                     : new LlmAsyncUsageStore(durable, queue, prices);
                     var transport = new ApacheLlmTransport(4, Duration.ofSeconds(5));
@@ -345,9 +345,10 @@ class LlmSpendRoutingHttpTest {
                     var selector = new LlmSpendStore.ConditionalSelectors(
                             match, Map.of(), null, Map.of(), null, Map.of("region", region), Map.of("pool", "primary"));
                     var history = spend.createConditionalBudget(team, selector, ZERO);
-                    assertThat(history.totals().estimated()).isEqualByComparingTo(region.equals("east") ? "1" : "0");
+                    // The team wins twice, before the caller override and again after its removal.
+                    assertThat(history.totals().estimated()).isEqualByComparingTo(region.equals("east") ? "2" : "0");
                 }
-                assertThat(durable.aggregate(team, null, null).attempts()).isEqualTo(3);
+                assertThat(durable.aggregate(team, null, null).attempts()).isEqualTo(5);
                 return;
             }
             if (scenario == Scenario.MEMBERS) {
@@ -596,6 +597,15 @@ class LlmSpendRoutingHttpTest {
                     0,
                     new LlmSpendStore.Price(USD, new BigDecimal("200000"), null, BigDecimal.ZERO, BigDecimal.ONE));
             refresh.apply();
+            if (!database) {
+                billing.failed();
+                billingClock.addAndGet(1000);
+                var unavailable = gateway.post(CHAT, bearer, BODY);
+                assertThat(unavailable.statusCode()).as(unavailable.body()).isEqualTo(503);
+                assertThat(unavailable.body()).contains("budget_unverified").doesNotContain("budget_exceeded");
+                assertThat(hits).isEmpty();
+                billing.delivered();
+            }
             assertThat(gateway.post(CHAT, bearer, BODY).statusCode()).isEqualTo(200);
             assertDenied(gateway.post(CHAT, jwt.issueApiToken(second), BODY), owner);
             assertThat(gateway.post(CHAT, jwt.issueApiToken(other), BODY).statusCode())
@@ -614,12 +624,20 @@ class LlmSpendRoutingHttpTest {
                         .charged();
             }
             assertThat(charged).as("durable member spend").isPositive();
+            // Membership is authoritative even when a later policy update removes the cap.
+            assertThat(identities.removeTeamMember(team, member.id())).isTrue();
+            refresh.apply();
+            var removed = gateway.post(CHAT, jwt.issueApiToken(other), BODY);
+            assertThat(removed.statusCode()).as(removed.body()).isEqualTo(401);
+            assertThat(hits).containsExactly(primary, primary);
             var v1 = policy.replace("version\":0", "version\":1");
             assertThat(gateway.put(path, admin, v1.replace("USD", "CNY")).statusCode())
                     .isEqualTo(409);
             assertThat(gateway.put(path, admin, v1.replace("\"1\"", "null")).statusCode())
                     .isEqualTo(200);
             refresh.apply();
+            assertThat(gateway.post(CHAT, jwt.issueApiToken(other), BODY).statusCode())
+                    .isEqualTo(401);
             assertThat(gateway.post(CHAT, bearer, BODY).statusCode()).isEqualTo(200);
             assertThat(hits).hasSize(3);
         }
@@ -712,9 +730,26 @@ class LlmSpendRoutingHttpTest {
                     backup,
                     last);
             assertThat(hits).hasSize(3);
-            assertThat(gateway.put(key, admin, "{\"version\":1,\"tags\":{}}").statusCode())
+            // Remove each layer in turn. The alias still matches all targets.
+            String clear = "{\"version\":1,\"tags\":{}}";
+            assertThat(gateway.put(tags + "caller/" + credential, admin, clear).statusCode())
                     .isEqualTo(200);
+            refresh.apply();
+            // The team's east tag overrides the member's west tag, regardless of caller headers.
+            assertThat(gateway.post(CHAT, bearer, BODY, Map.of("X-Caller-Tag-Region", List.of("west")))
+                            .statusCode())
+                    .isEqualTo(200);
+            assertThat(hits).containsExactly(primary, primary, backup, primary);
+            assertThat(gateway.put(key, admin, clear).statusCode()).isEqualTo(200);
             assertThat(gateway.get(key, admin).body()).contains("\"version\":2");
+            refresh.apply();
+            assertDenied(gateway.post(CHAT, bearer, BODY), primary, backup, last);
+            assertThat(hits).hasSize(4);
+            assertThat(gateway.put(tags + "member/" + owner, admin, clear).statusCode())
+                    .isEqualTo(200);
+            refresh.apply();
+            assertThat(gateway.post(CHAT, bearer, BODY).statusCode()).isEqualTo(200);
+            assertThat(hits).containsExactly(primary, primary, backup, primary, primary);
         }
     }
 

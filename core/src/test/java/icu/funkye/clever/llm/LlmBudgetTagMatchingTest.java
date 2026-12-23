@@ -6,6 +6,10 @@ import org.junit.jupiter.api.Test;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -101,6 +105,64 @@ class LlmBudgetTagMatchingTest {
                         1,
                         1000))
                 .isTrue();
+    }
+
+    @Test
+    void twoEligiblePreviewsContendForOneTargetHoldAndTheLoserCanUseTheBackup() throws Exception {
+        var bindings = Map.of(
+                new LlmBudgetTags.Key("team", "target/model:primary"),
+                new LlmBudgetTags.Assignment(1, Map.of("pool", "primary")));
+        var rule = selectors(Map.of(), Map.of("pool", "primary"));
+        var primary = resolved(target("primary"), bindings);
+        var backup = resolved(target("backup"), bindings);
+        var admission = new LlmLocalBudgetAdmission();
+        var terms = new LlmSpendStore.ConditionalTerms(USD, BigDecimal.ONE, LlmSpendStore.Period.DAY, "UTC");
+        var policies = snapshot(new LlmSpendStore.ConditionalBudgetState(
+                new LlmSpendStore.ConditionalBudget("pool", 1, rule, terms),
+                0,
+                86_400_000,
+                new LlmSpendStore.Totals(USD, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO)));
+        var price = new LlmSpendStore.Pricing(
+                1, new LlmSpendStore.Price(USD, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE));
+        var previewed = new CyclicBarrier(2);
+        try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            var attempts = IntStream.range(0, 2)
+                    .mapToObj(i -> workers.submit(() -> {
+                        var key = new LlmUsageStore.Key("request-" + i, 1);
+                        assertThat(admission.excluded(policies, "token", primary, price, 1))
+                                .isFalse();
+                        previewed.await(5, TimeUnit.SECONDS);
+                        try {
+                            assertThat(admission.begin(
+                                            policies,
+                                            key,
+                                            "token",
+                                            primary,
+                                            price,
+                                            LlmRoutingSignal.Kind.CHAT,
+                                            1,
+                                            1000))
+                                    .isTrue();
+                            return primary;
+                        } catch (LlmSpendStore.Exceeded denied) {
+                            assertThat(denied.targetOnly()).isTrue();
+                            assertThat(admission.excluded(policies, "token", backup, price, 1))
+                                    .isFalse();
+                            assertThat(admission.begin(
+                                            policies, key, "token", backup, price, LlmRoutingSignal.Kind.CHAT, 1, 1000))
+                                    .isTrue();
+                            return backup;
+                        }
+                    }))
+                    .toList();
+            assertThat(List.of(
+                            attempts.getFirst().get(10, TimeUnit.SECONDS),
+                            attempts.getLast().get(10, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(primary, backup);
+        }
+        assertThat(admission.excluded(policies, "token", primary, price, 2)).isTrue();
+        for (int i = 0; i < 2; i++) admission.finish(new LlmUsageStore.Key("request-" + i, 1), null, null, true);
+        assertThat(admission.excluded(policies, "token", primary, price, 3)).isFalse();
     }
 
     @Test
