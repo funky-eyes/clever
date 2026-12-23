@@ -25,6 +25,8 @@ import icu.funkye.clever.upstream.ApacheLlmTransport;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -47,6 +49,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static icu.funkye.clever.llm.LlmChatGuardrails.Direction.INPUT;
 import static icu.funkye.clever.llm.LlmChatGuardrails.Direction.OUTPUT;
+import static icu.funkye.clever.llm.LlmChatGuardrails.Mode.ENFORCE;
 import static icu.funkye.clever.llm.LlmChatGuardrails.Mode.MONITOR;
 import static icu.funkye.clever.llm.LlmChatGuardrails.Outcome.BLOCK;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -190,7 +193,7 @@ class LlmChatGuardrailEscapedSemanticHttpTest {
     @Test
     @Timeout(30)
     void inputExternalInspectionReceivesTheResolvedArgumentsAndBlocks() throws Exception {
-        try (var fixture = new Fixture("enforce", null, 0, true)) {
+        try (var fixture = new Fixture("enforce", null, 0, INPUT)) {
             assertThat(json(fixture.post(inputHistoryEscaped()), 422)
                             .at("/error/code")
                             .asText())
@@ -206,6 +209,98 @@ class LlmChatGuardrailEscapedSemanticHttpTest {
                             .asText())
                     .isEqualTo("guardrail_blocked");
             assertThat(fixture.analyzed).containsExactly("hello", "lookup", RESOLVED_ARGUMENTS, "done");
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    void externalLatestTurnExcludesEarlierCallsAndChecksTrailingArguments() throws Exception {
+        try (var fixture = new Fixture("enforce", "latest_turn", 0, INPUT)) {
+            assertThat(message(fixture.post(latestTurnEarlier()))).isEqualTo("answer");
+            assertThat(fixture.analyzed).containsExactly("hi");
+            fixture.analyzed.clear();
+            assertThat(json(fixture.post(latestTurnInside()), 422)
+                            .at("/error/code")
+                            .asText())
+                    .isEqualTo("guardrail_blocked");
+            assertThat(fixture.analyzed).containsExactly("go", "lookup", RESOLVED_ARGUMENTS);
+            assertThat(fixture.chatHits).hasValue(1);
+            assertThat(fixture.embeddingHits).hasValue(0);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @Timeout(30)
+    void externalOutputWithholdsBufferedAndStreamedCallsOnMatchOrOutage(boolean outage) throws Exception {
+        try (var fixture = new Fixture("enforce", null, 0, OUTPUT)) {
+            if (outage) fixture.outage = RESOLVED_ARGUMENTS;
+            String code = outage ? "guardrail_unavailable" : "guardrail_blocked";
+            var event = new LlmChatGuardrails.Event(OUTPUT, ENFORCE, outage ? LlmChatGuardrails.Outcome.ERROR : BLOCK);
+            fixture.chatResponder = LlmChatGuardrailEscapedSemanticHttpTest::toolCallCompletion;
+            var buffered = fixture.post(outputRequest());
+            assertThat(json(buffered, outage ? 502 : 422).at("/error/code").asText())
+                    .isEqualTo(code);
+            assertThat(buffered.body()).doesNotContain(WORD, "call_1", "lookup", "arguments");
+            assertThat(fixture.chatHits).hasValue(1);
+            assertThat(fixture.analyzed).containsExactly(RESOLVED_ARGUMENTS);
+            assertThat(fixture.events).containsExactly(event);
+
+            fixture.chatResponder = LlmChatGuardrailEscapedSemanticHttpTest::streamToolCall;
+            var stream = fixture.post(outputStreamRequest());
+            assertThat(stream.statusCode()).as(stream.body()).isEqualTo(200);
+            assertThat(stream.body())
+                    .contains(code)
+                    .doesNotContain(WORD, "tool_calls", "call_1", "arguments", "lookup", "[DONE]");
+            assertThat(fixture.chatHits).hasValue(2);
+            assertThat(fixture.embeddingHits).hasValue(0);
+            assertThat(fixture.analyzed).containsExactly(RESOLVED_ARGUMENTS, RESOLVED_ARGUMENTS);
+            assertThat(fixture.events).containsExactly(event, event);
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    void externalMonitorReportsMatchAndPreservesOriginalArgumentFragments() throws Exception {
+        try (var fixture = new Fixture("monitor", null, 0, OUTPUT)) {
+            fixture.chatResponder = LlmChatGuardrailEscapedSemanticHttpTest::streamToolCall;
+            var stream = fixture.post(outputStreamRequest());
+            assertThat(stream.statusCode()).as(stream.body()).isEqualTo(200);
+            assertThat(stream.body()).contains("[DONE]").doesNotContain("guardrail_blocked");
+            var fragments = stream.body()
+                    .lines()
+                    .filter(line -> line.startsWith("data:") && !line.contains("[DONE]"))
+                    .map(line -> OpenAiChatJson.JSON
+                            .readTree(line.substring(5))
+                            .at("/choices/0/delta/tool_calls/0/function/arguments"))
+                    .filter(JsonNode::isTextual)
+                    .map(JsonNode::textValue)
+                    .toList();
+            assertThat(fragments).hasSize(2);
+            assertThat(String.join("", fragments)).isEqualTo(escapedArguments());
+            assertThat(fixture.chatHits).hasValue(1);
+            assertThat(fixture.embeddingHits).hasValue(0);
+            assertThat(fixture.analyzed).containsExactly(RESOLVED_ARGUMENTS);
+            assertThat(fixture.events).containsExactly(new LlmChatGuardrails.Event(OUTPUT, MONITOR, BLOCK));
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    void externalInputOutageNeverDispatchesOrCachesToolHistory() throws Exception {
+        try (var fixture = new Fixture("enforce", null, 60, INPUT)) {
+            fixture.outage = RESOLVED_ARGUMENTS;
+            for (int i = 0; i < 2; i++) {
+                var reply = fixture.post(inputHistoryEscaped());
+                assertThat(json(reply, 503).at("/error/code").asText()).isEqualTo("guardrail_unavailable");
+                assertThat(reply.body()).doesNotContain(WORD, "lookup", "call_1");
+            }
+            assertThat(fixture.chatHits).hasValue(0);
+            assertThat(fixture.embeddingHits).hasValue(0);
+            assertThat(fixture.analyzed.stream().filter(RESOLVED_ARGUMENTS::equals))
+                    .hasSize(2);
+            var event = new LlmChatGuardrails.Event(INPUT, ENFORCE, LlmChatGuardrails.Outcome.ERROR);
+            assertThat(fixture.events).containsExactly(event, event);
         }
     }
 
@@ -496,10 +591,13 @@ class LlmChatGuardrailEscapedSemanticHttpTest {
         private volatile ChatResponder chatResponder = LlmChatGuardrailEscapedSemanticHttpTest::plainCompletion;
 
         private Fixture(String mode, String inputMessages, int cacheTtl) throws Exception {
-            this(mode, inputMessages, cacheTtl, false);
+            this(mode, inputMessages, cacheTtl, null);
         }
 
-        private Fixture(String mode, String inputMessages, int cacheTtl, boolean external) throws Exception {
+        /** {@code direction} is the direction of the external inspector, or null for the embedding guardrail. */
+        private Fixture(String mode, String inputMessages, int cacheTtl, LlmChatGuardrails.Direction direction)
+                throws Exception {
+            boolean external = direction != null;
             upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             upstream.createContext(CHAT, this::chat);
             upstream.createContext(EMBEDDINGS, this::classify);
@@ -537,12 +635,15 @@ class LlmChatGuardrailEscapedSemanticHttpTest {
                             external
                                     ? new LlmExternalChatInspector.Config(
                                             origin + "/analyze",
-                                            INPUT,
-                                            LlmChatGuardrails.Mode.ENFORCE,
+                                            direction,
+                                            "monitor".equals(mode) ? MONITOR : ENFORCE,
                                             LlmChatGuardrails.Action.BLOCK,
                                             "en",
                                             List.of("EMAIL_ADDRESS"),
-                                            2000)
+                                            2000,
+                                            "latest_turn".equals(inputMessages)
+                                                    ? LlmChatGuardrails.InputMessages.LATEST_TURN
+                                                    : LlmChatGuardrails.InputMessages.ALL)
                                     : null,
                             null,
                             null,
@@ -586,6 +687,10 @@ class LlmChatGuardrailEscapedSemanticHttpTest {
                         .path("text")
                         .asText();
                 analyzed.add(text);
+                if (text.equals(outage)) {
+                    exchange.sendResponseHeaders(503, -1);
+                    return;
+                }
                 String body = text.contains(WORD)
                         ? "[{\"entity_type\":\"EMAIL_ADDRESS\",\"score\":1.0,\"start\":0,\"end\":1}]"
                         : "[]";

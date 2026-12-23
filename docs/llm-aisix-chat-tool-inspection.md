@@ -29,6 +29,14 @@ Clever's local inspection checks the argument text and, when escapes are present
 
 Clients must read the stream through termination. An HTTP 200 alone cannot establish successful completion. [Inspection failures](https://github.com/funky-eyes/clever/blob/ac3a089c79bb110b27131a249d37eab68dd2554e/core/src/main/java/icu/funkye/clever/llm/LlmChatGuardrails.java#L1415-L1430) are distinct from policy matches. The unavailable error maps to 503 on input or 502 on buffered output. A held stream can instead carry an error event.
 
+## External inspection over HTTP
+
+The [loopback inspector tests](../core/src/test/java/icu/funkye/clever/llm/LlmChatGuardrailEscapedSemanticHttpTest.java) check the actual fields sent for `latest_turn`. A tool call before the latest user message stays outside the window. A trailing call contributes its name and decoded arguments. If input inspection fails twice for the same history with caching enabled, both attempts return 503 and neither reaches the Chat provider.
+
+For output, the inspector receives the decoded argument after reassembly. In enforce mode a match and an outage produce distinct errors. Both withhold the entire tool call and the stream success marker. In monitor mode a match emits an audit event and the original escaped fragments reach the client.
+
+The [moderation tests](../core/src/test/java/icu/funkye/clever/llm/LlmChatExtensionsHttpTest.java) distinguish an unavailable endpoint from oversized history. Explicit `fail_open` allows the former request through. The latter stops before either the moderator or the Chat provider receives it.
+
 ## Bounds and remaining checks
 
 - Clever checks at most 128 entries in a tool-call array and requires streaming indices below 128. [Held output](https://github.com/funky-eyes/clever/blob/ac3a089c79bb110b27131a249d37eab68dd2554e/core/src/main/java/icu/funkye/clever/llm/LlmChatGuardrails.java#L1755-L1821) is limited to 1 MiB of frame bytes and 4,096 frames. The [interleaving cases](https://github.com/funky-eyes/clever/blob/ac3a089c79bb110b27131a249d37eab68dd2554e/core/src/test/java/icu/funkye/clever/llm/LlmChatGuardrailToolArgumentsOutputTest.java#L125-L203) keep separate calls distinct and check a surrogate pair split across frames.

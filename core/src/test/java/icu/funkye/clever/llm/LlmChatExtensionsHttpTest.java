@@ -359,6 +359,15 @@ class LlmChatExtensionsHttpTest {
                     fixture.moderationStatus.set(503);
                     assertThat(gateway.post(CHAT, caller, prompt("unavailable")).statusCode())
                             .isEqualTo(503);
+                    String history = toolHistory("s\\u0061fe");
+                    int beforeOutage = fixture.moderationCalls.get();
+                    var refused = gateway.post(CHAT, caller, history);
+                    assertThat(refused.statusCode()).isEqualTo(503);
+                    assertThat(json(refused).at("/error/code").asText()).isEqualTo("guardrail_unavailable");
+                    assertThat(fixture.moderationCalls).hasValue(beforeOutage + 1);
+                    assertThat(fixture.moderationRequest.get().path("input"))
+                            .isEqualTo(JSON.valueToTree(List.of("hello", "lookup", "{\"q\":\"safe\"}", "done")));
+                    assertThat(fixture.chatCalls).hasValue(1);
                     configBody.put("version", 1);
                     var switchService = configBody.deepCopy();
                     var presidio = switchService
@@ -386,10 +395,19 @@ class LlmChatExtensionsHttpTest {
                             .isEqualTo(200);
                     assertThat(answer(gateway.post(CHAT, caller, prompt("unavailable"))))
                             .isEqualTo("answer-2");
+                    assertThat(answer(gateway.post(CHAT, caller, history))).isEqualTo("answer-3");
+                    assertThat(fixture.moderationCalls).hasValue(beforeOutage + 3);
+                    assertThat(fixture.chatCalls).hasValue(3);
+                    // A service failure can be bypassed. An over-limit input must still stop locally.
+                    assertThat(gateway.post(CHAT, caller, toolHistory("x".repeat(16_385)))
+                                    .statusCode())
+                            .isEqualTo(503);
+                    assertThat(fixture.moderationCalls).hasValue(beforeOutage + 3);
+                    assertThat(fixture.chatCalls).hasValue(3);
                     fixture.moderationStatus.set(200);
 
                     var malformed = gateway.post(CHAT, caller, prompt("wrong-verdict"));
-                    assertThat(answer(malformed)).isEqualTo("answer-3");
+                    assertThat(answer(malformed)).isEqualTo("answer-4");
                     int inspectionCount = fixture.moderationCalls.get();
                     assertThat(gateway.post(CHAT, caller, prompt("x".repeat(16_385)))
                                     .statusCode())
@@ -400,7 +418,7 @@ class LlmChatExtensionsHttpTest {
                     assertThat(putPolicy(admin, policy, manager, configBody).statusCode())
                             .isEqualTo(200);
                     assertThat(answer(gateway.post(CHAT, caller, prompt("flag"))))
-                            .isEqualTo("answer-4");
+                            .isEqualTo("answer-5");
                     assertThat(fixture.inspectorAuth.get()).isEqualTo("Bearer rotated-moderation-key");
 
                     configBody.put("version", 3);
@@ -417,7 +435,7 @@ class LlmChatExtensionsHttpTest {
                     var stale = gateway.post(CHAT, caller, prompt("changing policy"));
                     assertThat(stale.statusCode()).isEqualTo(409);
                     assertThat(json(stale).at("/error/code").asText()).isEqualTo("chat_policy_changed");
-                    assertThat(fixture.chatCalls.get()).isEqualTo(4);
+                    assertThat(fixture.chatCalls.get()).isEqualTo(5);
 
                     var scoped = JSON.createObjectNode()
                             .put(
@@ -1698,6 +1716,24 @@ class LlmChatExtensionsHttpTest {
 
     private static String id() {
         return UUID.randomUUID().toString();
+    }
+
+    private static String toolHistory(String query) {
+        var body = JSON.createObjectNode().put("model", "chat");
+        var messages = body.putArray("messages");
+        messages.addObject().put("role", "user").put("content", "hello");
+        messages.addObject()
+                .put("role", "assistant")
+                .putNull("content")
+                .putArray("tool_calls")
+                .addObject()
+                .put("id", "call_1")
+                .put("type", "function")
+                .putObject("function")
+                .put("name", "lookup")
+                .put("arguments", "{\"q\":\"" + query + "\"}");
+        messages.addObject().put("role", "tool").put("tool_call_id", "call_1").put("content", "done");
+        return body.toString();
     }
 
     private static String prompt(String text) {
