@@ -736,6 +736,7 @@ class LlmRealtimeContractTest {
         "true,OVERSIZED,1009",
         "false,SINGLE,1003",
         "false,FRAGMENTED,1003",
+        "false,AT_LIMIT,1003",
         "false,OVERSIZED,1009"
     })
     void rejectsBinaryOverBothRealtimeConnectionsAndKeepsBilledUsage(
@@ -800,9 +801,10 @@ class LlmRealtimeContractTest {
         }
     }
 
-    @ParameterizedTest(name = "partial client message, revoke={0}")
-    @ValueSource(booleans = {true, false})
-    void discardsUnfinishedBinaryWhenTheGrantIsRevokedOrTheClientLeaves(boolean revoke) throws Exception {
+    @ParameterizedTest(name = "partial from client={0}, revoke={1}")
+    @CsvSource({"true,true", "true,false", "false,true", "false,false"})
+    void discardsUnfinishedBinaryWhenTheGrantIsRevokedOrTheClientLeaves(boolean fromClient, boolean revoke)
+            throws Exception {
         try (var fixture = new Fixture(MINUTE, MINUTE);
                 var server = Http1WebSocketUpgradeTest.TcpFixture.http(fixture.realtime);
                 var client = HttpClient.newHttpClient()) {
@@ -811,14 +813,22 @@ class LlmRealtimeContractTest {
             try {
                 take(fixture.supplier.opened);
                 assertThat(take(events.text)).contains("session.created");
-                socket.sendBinary(ByteBuffer.wrap(new byte[] {0, (byte) 0xff}), false)
-                        .get(5, TimeUnit.SECONDS);
-                // The pong proves the gateway processed the first fragment before the next event.
-                socket.sendPing(ByteBuffer.wrap(new byte[] {17})).get(5, TimeUnit.SECONDS);
-                assertThat(events.pong.get(5, TimeUnit.SECONDS)).isEqualTo((byte) 17);
-                String event = "{\"type\":\"response.created\",\"response\":{\"id\":\"r1\"}}";
-                fixture.supplier.send(new TextWebSocketFrame(event));
-                assertThat(take(events.text)).isEqualTo(event);
+                // Leave one message incomplete and verify that text still flows in the opposite direction.
+                if (fromClient) {
+                    socket.sendBinary(ByteBuffer.wrap(new byte[] {0, (byte) 0xff}), false)
+                            .get(5, TimeUnit.SECONDS);
+                    // The pong proves the gateway processed the first fragment before the next event.
+                    socket.sendPing(ByteBuffer.wrap(new byte[] {17})).get(5, TimeUnit.SECONDS);
+                    assertThat(events.pong.get(5, TimeUnit.SECONDS)).isEqualTo((byte) 17);
+                    String event = "{\"type\":\"response.created\",\"response\":{\"id\":\"r1\"}}";
+                    fixture.supplier.send(new TextWebSocketFrame(event));
+                    assertThat(take(events.text)).isEqualTo(event);
+                } else {
+                    fixture.supplier.sendPartialBinaryAndAwaitPong();
+                    String event = "{\"type\":\"input_audio_buffer.append\",\"audio\":\"AQD/fw==\"}";
+                    socket.sendText(event, true).get(5, TimeUnit.SECONDS);
+                    assertThat(take(fixture.supplier.inbound)).isEqualTo(event);
+                }
                 if (revoke) {
                     assertThat(fixture.tokens.revoke(
                                     fixture.token.jti(),
@@ -834,6 +844,8 @@ class LlmRealtimeContractTest {
                 take(fixture.supplier.disconnected);
                 assertThat(fixture.supplier.inbound).isEmpty();
                 assertThat(fixture.supplier.binary).isEmpty();
+                assertThat(events.text).isEmpty();
+                assertThat(events.binary).isFalse();
                 var usage = fixture.settled();
                 assertThat(usage.requests()).isOne();
                 assertThat(usage.attempts()).isOne();

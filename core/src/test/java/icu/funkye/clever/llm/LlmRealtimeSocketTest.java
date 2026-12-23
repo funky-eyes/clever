@@ -1,5 +1,6 @@
 package icu.funkye.clever.llm;
 
+import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.routing.RequestAbortSignal;
 import icu.funkye.clever.routing.WebSocketEndpoint;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
@@ -18,6 +19,8 @@ import io.netty.handler.codec.http.HttpServerCodec;
 import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.CloseWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.ContinuationWebSocketFrame;
+import io.netty.handler.codec.http.websocketx.PingWebSocketFrame;
+import io.netty.handler.codec.http.websocketx.PongWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.WebSocketFrame;
 import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolConfig;
@@ -28,6 +31,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpTimeoutException;
@@ -156,6 +160,51 @@ class LlmRealtimeSocketTest {
     }
 
     @Test
+    void rejectedUpgradeDoesNotExposeTheSupplierResponseOrAcceptBinaryWrites() throws Exception {
+        var rejected = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var attempts = new LinkedBlockingQueue<String>();
+        rejected.createContext("/v1/realtime", exchange -> {
+            try (exchange) {
+                attempts.add(exchange.getRequestMethod());
+                exchange.getResponseHeaders().set("X-Provider-Detail", SECRET);
+                exchange.sendResponseHeaders(403, -1);
+            }
+        });
+        var eventLoops = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
+        var events = new LinkedBlockingQueue<String>();
+        var socket = new LlmRealtimeSocket(new LlmRealtimeSocket.Listener() {
+            @Override
+            public CompletionStage<Void> textFromUpstream(String message) {
+                events.add(message);
+                return CompletableFuture.completedFuture(null);
+            }
+
+            @Override
+            public void closed(int status) {
+                events.add(Integer.toString(status));
+            }
+        });
+        try {
+            rejected.start();
+            var base = URI.create("http://127.0.0.1:" + rejected.getAddress().getPort() + "/v1");
+            var target = LlmRealtimeWire.target(base, "supplier", POLICY);
+            assertThatThrownBy(() -> socket.connect(eventLoops, null, target, HEADERS, 3_000, RequestAbortSignal.NONE))
+                    .isInstanceOf(IOException.class)
+                    .hasMessage("Realtime upstream upgrade failed")
+                    .hasNoCause();
+            assertThatThrownBy(() ->
+                            socket.binary(new byte[] {1}).toCompletableFuture().get(3, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(IOException.class);
+        } finally {
+            socket.close(1001);
+            rejected.stop(0);
+            eventLoops.shutdownGracefully(0, 1, TimeUnit.SECONDS).sync();
+        }
+        assertThat(attempts).containsExactly("GET");
+        assertThat(events).isEmpty();
+    }
+
+    @Test
     void rejectsStalledAndOversizedSupplierTraffic() throws Exception {
         var eventLoops = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
         var received = new LinkedBlockingQueue<String>();
@@ -262,6 +311,7 @@ class LlmRealtimeSocketTest {
         final BlockingQueue<WebSocketServerProtocolHandler.HandshakeComplete> opened = new LinkedBlockingQueue<>();
         final BlockingQueue<String> inbound = new LinkedBlockingQueue<>();
         final BlockingQueue<byte[]> binary = new LinkedBlockingQueue<>();
+        private final BlockingQueue<byte[]> pongs = new LinkedBlockingQueue<>();
         final BlockingQueue<Boolean> disconnected = new LinkedBlockingQueue<>();
 
         Supplier() throws InterruptedException {
@@ -282,6 +332,7 @@ class LlmRealtimeSocketTest {
                             var config = WebSocketServerProtocolConfig.newBuilder()
                                     .websocketPath(path)
                                     .checkStartsWith(true)
+                                    .dropPongFrames(false)
                                     .maxFramePayloadLength(WebSocketEndpoint.MAX_MESSAGE_BYTES)
                                     .build();
                             socket.pipeline()
@@ -309,6 +360,8 @@ class LlmRealtimeSocketTest {
                                                         ChannelHandlerContext ctx, WebSocketFrame frame) {
                                                     if (frame instanceof TextWebSocketFrame text)
                                                         inbound.add(text.text());
+                                                    else if (frame instanceof PongWebSocketFrame pong)
+                                                        pongs.add(io.netty.buffer.ByteBufUtil.getBytes(pong.content()));
                                                     else if (frame instanceof BinaryWebSocketFrame audio) {
                                                         byte[] bytes = new byte
                                                                 [audio.content().readableBytes()];
@@ -337,6 +390,13 @@ class LlmRealtimeSocketTest {
 
         void send(WebSocketFrame frame) throws InterruptedException {
             peer.writeAndFlush(frame).sync();
+        }
+
+        void sendPartialBinaryAndAwaitPong() throws InterruptedException {
+            send(new BinaryWebSocketFrame(false, 0, Unpooled.wrappedBuffer(new byte[] {0, (byte) 0xff})));
+            // The gateway must read the fragment before it can answer the following ping.
+            send(new PingWebSocketFrame(Unpooled.wrappedBuffer(new byte[] {17})));
+            assertThat(take(pongs)).containsExactly((byte) 17);
         }
 
         @Override
