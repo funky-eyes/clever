@@ -68,6 +68,12 @@ Clever [computes calendar windows](https://github.com/funky-eyes/clever/blob/5ad
 
 **Not evidence of parity.** Two-product interoperability (a live Clever versus AISIX comparison) has not been tested. Real provider services and external billing have not been verified.
 
+## Regression cases for Chat
+
+- [Tag and membership changes](../core/src/test/java/icu/funkye/clever/llm/LlmSpendRoutingHttpTest.java) take effect after a refresh. Clearing the caller tag exposes the team value, then clearing the team tag exposes the member value. The test checks the upstream sequence and historical charges. Removing a member prevents further dispatch with that member's token even after the administrator clears the spending cap.
+- [Local refunds](../core/src/test/java/icu/funkye/clever/llm/LlmMemberBudgetIsolationTest.java) release only the original member's reservation. A duplicate refund cannot free a later reservation.
+- [Competing reservations](../core/src/test/java/icu/funkye/clever/llm/LlmBudgetTagMatchingTest.java) synchronize two successful previews before either request reserves the last unit. Only one obtains the primary hold. The other can reserve the backup with the same attempt number. This tests admission within one JVM.
+
 ## Deployment limits
 
 These are separate statements, not one invariant.
