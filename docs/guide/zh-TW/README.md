@@ -390,7 +390,7 @@ Anthropic SDK 可將 Clever 呼叫權杖用作 API Key，使用已授權的 Chat
 
 在路由策略中依優先順序加入標頭、Cookie、呼叫端金鑰 ID 與用戶端 IP。閘道採用第一個非空值，自訂來源會略過回應快取。主備目標的重試次數留空時沿用模型預設值，也可分別填入 0–5 次，0 代表不重試該目標。首次呼叫、重試、切換帳號和容錯移轉合計最多 9 次。語意查詢和 Headroom CCR 後續呼叫另計。
 
-[用量匯出](../../llm-registry.md#object-storage-usage-export)可分別設定 S3 相容 HTTPS 端點、Google Cloud Storage 與 Azure Blob。請使用專用憑證。非同步傳送可能遺失事件。如需替換 Azure Blob 預設位址，請將 `CLEVER_LLM_AZURE_BLOB_ENDPOINT` 設為受信任的 HTTPS 來源位址。
+[用量匯出](../../llm-registry.md#object-storage-usage-export)可分別設定 S3 相容 HTTPS 端點、Google Cloud Storage 與 Azure Blob。請使用專用憑證。非同步傳送可能遺失事件。如需替換 Azure Blob 預設位址，請將 `CLEVER_LLM_AZURE_BLOB_ENDPOINT` 設為受信任的 HTTPS 來源位址。如需自訂 GCS XML API 位址，請僅將 `CLEVER_LLM_GCS_ENDPOINT` 設為受信任的 HTTPS 來源位址。此位址會收到儲存空間存取權杖，權杖仍由 Google 核發。
 
 在**費用與預算**中設定上游模型單價、每次嘗試的預留金額和團隊的日、週、月或季限額，依幣別查看估算費用、進行中的預留及未確認的預留。即使關閉 MCP 正式環境快照，JDBC 後端仍一律使用 LLM 快照。若無法驗證儲存的交易一致性範圍，啟動會失敗。在 `local` 模式下，各閘道依最近載入的原則在本機預留金額。其他副本下次成功重新整理快照時才會看到已提交的費用。
 

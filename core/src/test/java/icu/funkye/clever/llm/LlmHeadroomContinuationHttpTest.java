@@ -515,8 +515,39 @@ class LlmHeadroomContinuationHttpTest {
         }
     }
 
+    @ParameterizedTest
+    @EnumSource(Surface.class)
+    @Timeout(20)
+    void holdsInternalRepliesWhenTheRelayTruncatesItsResponseAfterRetrieval(Surface surface) throws Exception {
+        try (var mock = new Mock(surface, Outcome.RELAY_TRUNCATED);
+                var gateway = new Gateway(mock, true, false)) {
+            var answer = gateway.server.post(surface.path, gateway.bearer, surface.request());
+            assertThat(answer.statusCode()).as(answer.body()).isEqualTo(502);
+            // Anthropic-shaped clients receive the adapter's own error envelope.
+            assertThat(answer.body())
+                    .contains(surface == Surface.MESSAGES ? "api_error" : "headroom_error")
+                    .doesNotContain(
+                            RETRIEVE,
+                            HASH,
+                            EXCERPT,
+                            "sidecar answer",
+                            "sidecar reasoning",
+                            PROVIDER_REASONING,
+                            PROVIDER,
+                            SIDECAR);
+            assertThat(mock.relays).hasSize(1);
+            assertThat(mock.relays.getFirst().path("round").intValue()).isZero();
+            assertThat(mock.sent).hasSize(1);
+            var total = gateway.usage.aggregate(gateway.team, null, gateway.model.id());
+            assertThat(total.attempts()).isOne();
+            assertThat(total.requests()).isOne();
+            assertThat(total.output()).isEqualByComparingTo("3");
+        }
+    }
+
     private enum Outcome {
         REDRIVE,
+        RELAY_TRUNCATED,
         ACCOUNT_THROTTLED,
         INITIAL_THROTTLE,
         APPLICATION_TOOL,
@@ -825,6 +856,15 @@ class LlmHeadroomContinuationHttpTest {
                     replacement.put("fixture_advisory", "sidecar answer");
                     if (replacement.get("usage") instanceof ObjectNode usage) usage.put(surface.outputTokens, 10);
                     answer.set("response", replacement);
+                }
+                if (outcome == Outcome.RELAY_TRUNCATED) {
+                    // Send a valid redrive document with incomplete HTTP framing.
+                    byte[] bytes = JSON.writeValueAsBytes(answer);
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, bytes.length + 512);
+                    exchange.getResponseBody().write(bytes);
+                    exchange.getResponseBody().flush();
+                    return;
                 }
                 write(exchange, 200, answer);
             }

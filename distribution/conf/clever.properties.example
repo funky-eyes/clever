@@ -561,6 +561,8 @@ clever.snapshot.outage.max.age.ms=3600000
 # clever.llm.s3.compat.session.token=
 # Optional Google Cloud Storage export. Environment: CLEVER_LLM_GCS_BUCKET.
 # clever.llm.gcs.bucket=
+# Optional trusted HTTPS origin receiving the storage bearer token. Environment: CLEVER_LLM_GCS_ENDPOINT.
+# clever.llm.gcs.endpoint=https://storage.example.com
 # Supply service-account JSON via CLEVER_LLM_GCS_SERVICE_ACCOUNT_JSON to preserve PEM escapes.
 # clever.llm.gcs.service.account.json=
 # Optional Azure Blob export. Environment: CLEVER_LLM_AZURE_BLOB_ACCOUNT.

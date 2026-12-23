@@ -390,7 +390,7 @@ Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat
 
 在**路由策略**里按优先级添加请求头、Cookie、调用方密钥 ID 和客户端 IP。网关使用首个非空值，自定义来源会跳过响应缓存。主备目标的重试次数留空时继承模型默认值，可独立填 0–5 次，0 表示不重试该目标。首次调用、重试、切换账号和故障切换合计最多 9 次。语义查找和 Headroom CCR 续调用另计。
 
-[用量导出](../../llm-registry.md#object-storage-usage-export)可独立配置 S3 兼容 HTTPS 端点、Google Cloud Storage 和 Azure Blob。请使用专用凭据。异步投递可能丢失事件。如需替换 Azure Blob 默认地址，请将 `CLEVER_LLM_AZURE_BLOB_ENDPOINT` 设为可信的 HTTPS 源地址。
+[用量导出](../../llm-registry.md#object-storage-usage-export)可独立配置 S3 兼容 HTTPS 端点、Google Cloud Storage 和 Azure Blob。请使用专用凭据。异步投递可能丢失事件。如需替换 Azure Blob 默认地址，请将 `CLEVER_LLM_AZURE_BLOB_ENDPOINT` 设为可信的 HTTPS 源地址。如需自定义 GCS XML API 地址，请仅将 `CLEVER_LLM_GCS_ENDPOINT` 设为可信的 HTTPS 源地址。该地址会收到存储访问令牌，令牌仍由 Google 签发。
 
 在**费用与预算**中设置上游模型单价、每次尝试的预留金额和团队日、周、月或季度限额，按币种查看估算费用、进行中的预留和未确认的预留。JDBC 后端始终使用 LLM 快照，即使关闭 MCP 生产快照也一样。若无法验证存储的事务一致性范围，启动会失败。在 `local` 模式下，各网关根据最近加载的策略在本地预留金额。其他副本下次成功刷新快照时才能看到已提交的费用。
 

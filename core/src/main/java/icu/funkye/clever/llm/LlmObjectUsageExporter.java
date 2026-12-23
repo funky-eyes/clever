@@ -52,7 +52,15 @@ public final class LlmObjectUsageExporter {
 
     public static AutoCloseable gcsFromSystem(
             ApacheLlmTransport http, JdbcLlmUsageStore usage, PlatformRuntimeMetrics metrics) {
-        return start("GCS", http, usage, gcs(RuntimeSettings.getenv(), http, GCS), metrics.gcsExport());
+        return gcsFromSystem(http, usage, metrics, new UpstreamTargetPolicy(Set.of(), false));
+    }
+
+    public static AutoCloseable gcsFromSystem(
+            ApacheLlmTransport http,
+            JdbcLlmUsageStore usage,
+            PlatformRuntimeMetrics metrics,
+            UpstreamTargetPolicy targets) {
+        return start("GCS", http, usage, gcs(RuntimeSettings.getenv(), http, GCS, targets), metrics.gcsExport());
     }
 
     public static AutoCloseable azureFromSystem(
@@ -134,19 +142,29 @@ public final class LlmObjectUsageExporter {
     }
 
     static TimedWire gcs(Map<String, String> settings, ApacheLlmTransport http, URI origin) {
+        return gcs(settings, http, origin, new UpstreamTargetPolicy(Set.of(), false));
+    }
+
+    static TimedWire gcs(
+            Map<String, String> settings, ApacheLlmTransport http, URI origin, UpstreamTargetPolicy targets) {
         String bucket = settings.getOrDefault("CLEVER_LLM_GCS_BUCKET", "");
         String serviceAccount = settings.getOrDefault("CLEVER_LLM_GCS_SERVICE_ACCOUNT_JSON", "");
-        if (bucket.isEmpty() && serviceAccount.isEmpty()) return null;
+        String endpoint = settings.getOrDefault("CLEVER_LLM_GCS_ENDPOINT", "");
+        boolean customEndpoint = !endpoint.isEmpty();
+        if (bucket.isEmpty() && serviceAccount.isEmpty() && !customEndpoint) return null;
         if (!bucket.matches("[a-z0-9][a-z0-9_.-]{1,61}[a-z0-9]")
                 || bucket.contains("..")
                 || !GCS.equals(origin) && !VertexLlm.loopback(origin))
             throw new IllegalArgumentException("Invalid GCS usage destination");
+        // Only the XML PUT may change hosts. Validate OAuth credentials against the original origin.
+        var upload = customEndpoint ? httpsOrigin(endpoint) : origin;
         var access = new VertexOAuth.StorageAccess(serviceAccount, origin);
         return new TimedWire() {
             @Override
             public ApacheLlmTransport.Request request(List<JdbcLlmUsageStore.SettledUsage> events, long deadline)
                     throws IOException, InterruptedException {
-                URI target = origin.resolve("/" + bucket + objectPath(events));
+                URI target = upload.resolve("/" + bucket + objectPath(events));
+                if (customEndpoint) targets.validate(target.toASCIIString());
                 byte[] bytes = encode(events);
                 var headers = Map.of(
                         "content-encoding", "gzip",

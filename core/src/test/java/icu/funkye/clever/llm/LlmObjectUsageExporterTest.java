@@ -61,6 +61,7 @@ class LlmObjectUsageExporterTest {
             "CLEVER_LLM_AZURE_BLOB_ACCOUNT", ACCOUNT,
             "CLEVER_LLM_AZURE_BLOB_CONTAINER", "example-container",
             "CLEVER_LLM_AZURE_BLOB_ACCOUNT_KEY", AZURE_KEY);
+    private static final String GCS_ENDPOINT = "CLEVER_LLM_GCS_ENDPOINT";
     private static final String AZURE_ENDPOINT = "CLEVER_LLM_AZURE_BLOB_ENDPOINT";
     private static final String ENDPOINT = "CLEVER_LLM_S3_COMPAT_ENDPOINT";
     private static final Map<String, String> COMPAT = Map.of(
@@ -95,6 +96,78 @@ class LlmObjectUsageExporterTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("private-host allowlist")
                 .hasMessageNotContaining("fixture");
+    }
+
+    @Test
+    void gcsEndpointAloneFailsClosedWithoutOtherSettings() {
+        assertThatThrownBy(() -> gcs(Map.of(GCS_ENDPOINT, "https://127.0.0.1:9443/"), null, GCS))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasNoCause();
+    }
+
+    @Test
+    void gcsEndpointWithValidCredentialsRejectsUnsafeEndpointsWithoutSecrets() {
+        var google = new HashMap<>(googleSettings("https://oauth2.googleapis.com/token"));
+        google.put(GCS_ENDPOINT, "https://127.0.0.1:9443/");
+        assertThat(gcs(google, null, GCS)).isNotNull();
+        for (String invalid : List.of(
+                "http://127.0.0.1:9443/",
+                "ftp://storage.googleapis.com/",
+                "https://private-user:private-pass@storage.googleapis.com/",
+                "https://storage.googleapis.com/private-path",
+                "https://storage.googleapis.com/prefix/",
+                "https://storage.googleapis.com:0/",
+                "https://storage.googleapis.com:65536/",
+                "https://storage.googleapis.com:private-port/",
+                "https://storage.googleapis.com/?q=private-query",
+                "https://storage.googleapis.com/#private-fragment",
+                "https://bad_host/",
+                "https://",
+                "not a uri",
+                " https://storage.googleapis.com/")) {
+            var settings = new HashMap<>(google);
+            settings.put(GCS_ENDPOINT, invalid);
+            assertThatThrownBy(() -> gcs(settings, null, GCS))
+                    .as("endpoint %s", invalid)
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageNotContaining("PRIVATE KEY")
+                    .hasMessageNotContaining("private-")
+                    .hasMessageNotContaining("iam.gserviceaccount.com")
+                    .hasNoCause();
+        }
+    }
+
+    @Test
+    void gcsCustomEndpointIsRejectedByThePrivateHostAllowlistBeforeTokenAcquisition() {
+        var google = new HashMap<>(googleSettings("https://oauth2.googleapis.com/token"));
+        google.put(GCS_ENDPOINT, "https://127.0.0.1:9443/");
+        var wire = gcs(google, null, GCS);
+        // The policy must reject the target before OAuth can touch the null transport.
+        assertThatThrownBy(() -> wire.request(EVENTS, System.nanoTime() + TimeUnit.SECONDS.toNanos(2)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("private-host allowlist")
+                .hasMessageNotContaining("PRIVATE KEY")
+                .hasNoCause();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "https://127.0.0.1:9443/"})
+    void gcsNeverRenewsAnExpiredDeliveryBudgetForAnAllowedDestination(String endpoint) {
+        var settings = new HashMap<>(googleSettings("https://oauth2.googleapis.com/token"));
+        settings.put(GCS_ENDPOINT, endpoint);
+        var wire = gcs(settings, null, GCS, ALLOW);
+        assertThatThrownBy(() -> wire.request(EVENTS, System.nanoTime() - 1))
+                .isInstanceOf(java.net.http.HttpTimeoutException.class);
+    }
+
+    @Test
+    void customStorageOriginCannotRedirectTheGoogleTokenExchange() {
+        var settings = new HashMap<>(googleSettings("http://127.0.0.1:9443/token"));
+        settings.put(GCS_ENDPOINT, "https://127.0.0.1:9443");
+        assertThatThrownBy(() -> gcs(settings, null, GCS, ALLOW))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Invalid GCS service-account credential")
+                .hasNoCause();
     }
 
     @Test
@@ -450,10 +523,10 @@ class LlmObjectUsageExporterTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void sendsSettledRedactedBatchesIndependentlyAndNeverFollowsRedirects(boolean customAzure) throws Exception {
+    void sendsSettledRedactedBatchesIndependentlyAndNeverFollowsRedirects(boolean customOrigins) throws Exception {
         var azureSettings = new HashMap<>(AZURE);
-        String azureOrigin = customAzure ? "https://127.0.0.1:9443" : "https://exampleaccount.blob.core.windows.net";
-        if (customAzure) azureSettings.put(AZURE_ENDPOINT, azureOrigin + "/");
+        String azureOrigin = customOrigins ? "https://127.0.0.1:9443" : "https://exampleaccount.blob.core.windows.net";
+        if (customOrigins) azureSettings.put(AZURE_ENDPOINT, azureOrigin + "/");
         var receipts = new LinkedBlockingQueue<Delivery>();
         var tokens = new LinkedBlockingQueue<Delivery>();
         var azurePuts = new AtomicInteger();
@@ -491,7 +564,10 @@ class LlmObjectUsageExporterTest {
             var model =
                     LlmSlsUsageExporterTest.registerModel(db, "private-alias", "safe-model", "private-provider-key");
             var metrics = new PlatformRuntimeMetrics();
-            var google = gcs(googleSettings(origin + "/token"), http, origin);
+            var settings = new HashMap<>(googleSettings(origin + "/token"));
+            if (customOrigins) settings.put(GCS_ENDPOINT, "https://127.0.0.1:443/");
+            var google = gcs(settings, http, origin, ALLOW);
+            if (customOrigins) google = loopback(google, origin, "https://127.0.0.1");
             try (var s3 = start(
                             "compatible",
                             http,

@@ -390,7 +390,7 @@ Anthropic SDK는 Clever 호출 토큰을 API 키로 사용하고 허용된 Chat 
 
 라우팅 정책에서 헤더, Cookie, 호출자 키 ID, 클라이언트 IP를 우선순위대로 설정합니다. 처음으로 비어 있지 않은 값을 사용합니다. 사용자 지정 목록은 응답 캐시를 건너뜁니다. 대상별 재시도 횟수는 0~5회입니다. 비워 두면 모델 기본값을 따르고 0을 입력하면 해당 대상의 재시도를 끕니다. 최초 호출, 재시도, 계정 전환, 장애 조치를 합쳐 최대 9회까지 시도합니다. 시맨틱 조회와 Headroom CCR 후속 호출은 별도로 계산합니다.
 
-[사용량 내보내기](../../llm-registry.md#object-storage-usage-export)에서 S3 호환 HTTPS 엔드포인트, Google Cloud Storage, Azure Blob을 각각 설정할 수 있습니다. 전용 자격 증명을 사용하세요. 비동기 전송 시 이벤트가 누락될 수 있습니다. Azure Blob 기본 주소를 변경할 때만 `CLEVER_LLM_AZURE_BLOB_ENDPOINT`에 신뢰할 수 있는 HTTPS 오리진을 지정하세요.
+[사용량 내보내기](../../llm-registry.md#object-storage-usage-export)에서 S3 호환 HTTPS 엔드포인트, Google Cloud Storage, Azure Blob을 각각 설정할 수 있습니다. 전용 자격 증명을 사용하세요. 비동기 전송 시 이벤트가 누락될 수 있습니다. Azure Blob 기본 주소를 변경할 때만 `CLEVER_LLM_AZURE_BLOB_ENDPOINT`에 신뢰할 수 있는 HTTPS 오리진을 지정하세요. GCS XML API 주소를 변경하려면 `CLEVER_LLM_GCS_ENDPOINT`에 신뢰할 수 있는 HTTPS 오리진만 지정하세요. Google에서 발급한 스토리지 액세스 토큰이 이 주소로 전송됩니다.
 
 비용 및 예산에서 업스트림 모델 요금, 시도당 예약액, 팀의 일일, 주간, 월간 또는 분기 한도를 설정하고 통화별 비용 추정치와 진행 중이거나 미확정인 예약액을 확인합니다. JDBC 백엔드는 MCP 프로덕션 스냅샷을 비활성화해도 LLM 스냅샷을 사용합니다. 스토리지 트랜잭션 영역을 검증할 수 없으면 시작이 실패합니다. `local` 모드에서는 각 게이트웨이는 마지막으로 읽은 정책에 따라 금액을 로컬에서 예약합니다. 다른 복제본은 다음 스냅샷 갱신에 성공하면 커밋된 요금을 반영합니다.
 
