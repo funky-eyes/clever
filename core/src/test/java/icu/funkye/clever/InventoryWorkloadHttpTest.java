@@ -3,7 +3,10 @@ package icu.funkye.clever;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.registry.Visibility;
+import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.server.NettyHttp1TestServer;
+import icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -168,15 +171,55 @@ class InventoryWorkloadHttpTest {
                 .asText();
     }
 
+    @Test
+    void discoverySurvivesSnapshotReplacementWhilePublishingTheReader() throws Exception {
+        var router = new Router();
+        var attempts = new AtomicInteger();
+        var methods = new ConcurrentLinkedQueue<String>();
+        router.configureMcpHttpSnapshot((request, rejected) -> {
+            methods.add(request.header("mcp-method"));
+            return switch (attempts.incrementAndGet()) {
+                case 1 -> throw new Router.McpHttpAuthenticationRejected();
+                case 2 -> throw new SnapshotUnavailableException();
+                default -> null;
+            };
+        });
+        String path = "/servers/inventory-reader/mcp";
+        router.post(
+                path, request -> GatewayResponse.json(200, "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"tools\":[]}}"));
+        try (var http = new NettyHttp1TestServer(router)) {
+            assertThat(awaitReader(http, path, "reader").path("tools").isArray())
+                    .isTrue();
+            assertThat(methods).containsExactly("tools/list", "tools/list", "tools/list");
+        }
+    }
+
     private static JsonNode awaitReader(NettyHttp1TestServer http, String path, String token) throws Exception {
-        // Wait only for discovery to observe the issued credential. Never retry a tools/call.
+        // A refresh can publish the new credential during discovery. Never replay a tools/call.
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
         var listing = mcp(http, path, token, null);
-        while (listing.statusCode() == 401 && System.nanoTime() < deadline) {
+        while (System.nanoTime() < deadline && awaitingPublication(listing.statusCode(), listing.body())) {
             Thread.sleep(50);
             listing = mcp(http, path, token, null);
         }
+        if (listing.statusCode() == 503)
+            throw new AssertionError("Inventory discovery " + path + " returned 503: "
+                    + (awaitingPublication(503, listing.body())
+                            ? "snapshot still unavailable at deadline"
+                            : "unexpected response"));
         return response(listing, 200).path("result");
+    }
+
+    private static boolean awaitingPublication(int status, String body) {
+        return status == 401 || (status == 503 && "{\"detail\":\"Data-plane snapshot unavailable\"}".equals(body));
+    }
+
+    @Test
+    void otherDiscoveryErrorsAreNotPublicationSignals() {
+        assertThat(awaitingPublication(503, "{\"detail\":\"Upstream unavailable\"}"))
+                .isFalse();
+        assertThat(awaitingPublication(403, "{\"detail\":\"Data-plane snapshot unavailable\"}"))
+                .isFalse();
     }
 
     private static HttpResponse<String> mcp(
