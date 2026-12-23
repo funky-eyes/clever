@@ -7,6 +7,7 @@ import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
@@ -250,6 +251,111 @@ class LlmRealtimeSocketTest {
             assertThat(received).isEmpty();
         } finally {
             eventLoops.shutdownGracefully(0, 1, TimeUnit.SECONDS).sync();
+        }
+    }
+
+    private static final class ClientLoops extends MultiThreadIoEventLoopGroup {
+        private volatile Channel client;
+
+        ClientLoops() {
+            super(1, NioIoHandler.newFactory());
+        }
+
+        @Override
+        public ChannelFuture register(Channel channel) {
+            client = channel;
+            return super.register(channel);
+        }
+
+        void drain() throws Exception {
+            client.eventLoop().submit(() -> {}).get(3, TimeUnit.SECONDS);
+        }
+    }
+
+    private static final class PendingDelivery implements LlmRealtimeSocket.Listener {
+        final CompletableFuture<Void> delivery = new CompletableFuture<>();
+        final BlockingQueue<String> texts = new LinkedBlockingQueue<>();
+        final BlockingQueue<Integer> statuses = new LinkedBlockingQueue<>();
+
+        @Override
+        public CompletionStage<Void> textFromUpstream(String message) {
+            texts.add(message);
+            return delivery;
+        }
+
+        @Override
+        public void closed(int status) {
+            statuses.add(status);
+        }
+    }
+
+    @Test
+    void disconnectBeforeStartDoesNotNotifyAgainWhenDeliveryStarts() throws Exception {
+        var loops = new ClientLoops();
+        var listener = new PendingDelivery();
+        var socket = new LlmRealtimeSocket(listener);
+        try (var upstream = new Supplier("/v1/realtime", false)) {
+            var target = LlmRealtimeWire.target(upstream.base(), "supplier", POLICY);
+            socket.connect(loops, null, target, HEADERS, 3_000, RequestAbortSignal.NONE);
+            take(upstream.opened);
+            loops.client.close().get(3, TimeUnit.SECONDS);
+            assertThat(take(listener.statuses)).isEqualTo(1011);
+            socket.start();
+            loops.drain();
+            take(upstream.disconnected);
+            assertThat(listener.statuses).isEmpty();
+            assertThat(listener.texts).isEmpty();
+        } finally {
+            socket.close(1001);
+            loops.shutdownGracefully(0, 1, TimeUnit.SECONDS).sync();
+        }
+    }
+
+    private enum NextFrame {
+        BINARY,
+        TEXT_AT_LIMIT,
+        NONE
+    }
+
+    @ParameterizedTest(name = "next frame={0}, text delivery fails={1}, close {2}")
+    @CsvSource({"BINARY,true,1003", "BINARY,false,1003", "TEXT_AT_LIMIT,true,1009", "NONE,true,1011"})
+    void pendingTextCompletionReportsOnlyTheFirstTerminalStatus(NextFrame next, boolean failDelivery, int expected)
+            throws Exception {
+        var loops = new ClientLoops();
+        var listener = new PendingDelivery();
+        var socket = new LlmRealtimeSocket(listener);
+        try (var upstream = new Supplier()) {
+            var target = LlmRealtimeWire.target(upstream.base(), "supplier", POLICY);
+            socket.connect(loops, null, target, HEADERS, 3_000, RequestAbortSignal.NONE);
+            take(upstream.opened);
+            socket.start();
+            assertThat(take(listener.texts)).isEqualTo(CREATED);
+            if (next != NextFrame.NONE) {
+                // A single read can decode more than one frame. Explicitly read the next frame
+                // while delivery is pending so the test does not depend on TCP packet boundaries.
+                if (next == NextFrame.BINARY) {
+                    upstream.send(new BinaryWebSocketFrame(Unpooled.wrappedBuffer(new byte[] {1})));
+                } else {
+                    // The pending first message still counts against the aggregate byte limit.
+                    upstream.peer.writeAndFlush(
+                            new TextWebSocketFrame("x".repeat(WebSocketEndpoint.MAX_MESSAGE_BYTES)));
+                }
+                loops.client.read();
+                assertThat(take(listener.statuses)).isEqualTo(expected);
+            }
+            if (failDelivery) listener.delivery.completeExceptionally(new IOException("downstream write failed"));
+            else listener.delivery.complete(null);
+            if (next == NextFrame.NONE) assertThat(take(listener.statuses)).isEqualTo(expected);
+            // Wait behind the completion callback on the same event loop.
+            loops.drain();
+            socket.close(expected);
+            take(upstream.disconnected);
+            assertThat(listener.statuses).isEmpty();
+            assertThat(listener.texts).isEmpty();
+        } finally {
+            listener.delivery.cancel(false);
+            socket.close(1001);
+            loops.shutdownGracefully(0, 1, TimeUnit.SECONDS).sync();
         }
     }
 
