@@ -631,7 +631,11 @@ class LlmChatExtensionsHttpTest {
                 "No-StOrE=1",
                 "no-cache = \"field\"",
                 "ext=bad\"prefix, no-store, suffix\"",
-                "ext\"prefix, no-store, suffix\"=token")) {
+                "ext\"prefix, no-store, suffix\"=token",
+                "no-cache no-store",
+                "bad name=\"no-cache, no-store\"",
+                "ext=token no-cache",
+                "no-store;private")) {
             var malformed = gateway.post(CHAT, caller, cached, Map.of("Cache-Control", List.of(field)));
             assertThat(malformed.headers().allValues("x-clever-cache"))
                     .as(field)
@@ -1248,7 +1252,11 @@ class LlmChatExtensionsHttpTest {
                         List.of("max-age=5", "ext=\"x, no-cache"),
                         List.of("no-store=1"),
                         List.of("No-Cache = \"field\""),
-                        List.of("ext=bad\"prefix, no-store, suffix\""))) {
+                        List.of("ext=bad\"prefix, no-store, suffix\""),
+                        List.of("no-cache no-store"),
+                        List.of("bad name=\"no-cache, no-store\""),
+                        List.of("ext=token no-cache"),
+                        List.of("no-store;private"))) {
                     int calls = provider.chatCalls.get();
                     for (int i = 0; i < 2; i++) {
                         var bypassed = isolated.post(

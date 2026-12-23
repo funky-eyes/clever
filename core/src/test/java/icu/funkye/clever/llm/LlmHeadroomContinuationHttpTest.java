@@ -48,6 +48,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static icu.funkye.clever.llm.LlmHeadroomTranscript.RETRIEVE;
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
@@ -519,9 +521,28 @@ class LlmHeadroomContinuationHttpTest {
     @EnumSource(Surface.class)
     @Timeout(20)
     void holdsInternalRepliesWhenTheRelayTruncatesItsResponseAfterRetrieval(Surface surface) throws Exception {
-        try (var mock = new Mock(surface, Outcome.RELAY_TRUNCATED);
+        verifyIncompleteRelay(surface, Outcome.RELAY_TRUNCATED);
+    }
+
+    @ParameterizedTest
+    @EnumSource(Surface.class)
+    @Timeout(20)
+    void timesOutWhileTheRelayBodyIsStillPending(Surface surface) throws Exception {
+        verifyIncompleteRelay(surface, Outcome.RELAY_STALLED);
+    }
+
+    private static void verifyIncompleteRelay(Surface surface, Outcome outcome) throws Exception {
+        try (var mock = new Mock(surface, outcome);
                 var gateway = new Gateway(mock, true, false)) {
+            long started = System.nanoTime();
             var answer = gateway.server.post(surface.path, gateway.bearer, surface.request());
+            if (outcome == Outcome.RELAY_STALLED) {
+                // The 1.5 s sidecar limit must win while the body is held open past the 8 s model budget.
+                assertThat(mock.stalled.getCount()).isZero();
+                assertThat(mock.finished.getCount()).isOne();
+                assertThat(Duration.ofNanos(System.nanoTime() - started))
+                        .isBetween(Duration.ofSeconds(1), Duration.ofSeconds(6));
+            }
             assertThat(answer.statusCode()).as(answer.body()).isEqualTo(502);
             // Anthropic-shaped clients receive the adapter's own error envelope.
             assertThat(answer.body())
@@ -548,6 +569,7 @@ class LlmHeadroomContinuationHttpTest {
     private enum Outcome {
         REDRIVE,
         RELAY_TRUNCATED,
+        RELAY_STALLED,
         ACCOUNT_THROTTLED,
         INITIAL_THROTTLE,
         APPLICATION_TOOL,
@@ -678,6 +700,8 @@ class LlmHeadroomContinuationHttpTest {
                     .put("credential", SIDECAR)
                     .put("ccr_retrieval", retrieval)
                     .put("fail_open", true);
+            if (mock.outcome == Outcome.RELAY_STALLED)
+                configBody.withObject("/headroom").put("timeout_ms", 1_500);
             var route = router.lookup("PUT", path);
             var registered = route.handler()
                     .handle(new GatewayRequest(
@@ -734,6 +758,9 @@ class LlmHeadroomContinuationHttpTest {
         private final List<ObjectNode> sent = new CopyOnWriteArrayList<>();
         private final List<String> providerCredentials = new CopyOnWriteArrayList<>();
         private final List<String> sidecarCredentials = new CopyOnWriteArrayList<>();
+        private final CountDownLatch stalled = new CountDownLatch(1);
+        private final CountDownLatch finished = new CountDownLatch(1);
+        private final CountDownLatch release = new CountDownLatch(1);
 
         Mock(Surface surface, Outcome outcome) throws IOException {
             this.surface = surface;
@@ -864,6 +891,24 @@ class LlmHeadroomContinuationHttpTest {
                     exchange.sendResponseHeaders(200, bytes.length + 512);
                     exchange.getResponseBody().write(bytes);
                     exchange.getResponseBody().flush();
+                    return;
+                }
+                if (outcome == Outcome.RELAY_STALLED) {
+                    // HTTP 200 with a valid Content-Type, but only the opening bytes of the
+                    // internal redrive document arrive before the relay blocks.
+                    byte[] bytes = JSON.writeValueAsBytes(answer);
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, bytes.length);
+                    exchange.getResponseBody().write(bytes, 0, 16);
+                    exchange.getResponseBody().flush();
+                    stalled.countDown();
+                    try {
+                        release.await(12, TimeUnit.SECONDS);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    } finally {
+                        finished.countDown();
+                    }
                     return;
                 }
                 write(exchange, 200, answer);
@@ -1016,6 +1061,7 @@ class LlmHeadroomContinuationHttpTest {
 
         @Override
         public void close() {
+            release.countDown();
             server.stop(0);
         }
     }

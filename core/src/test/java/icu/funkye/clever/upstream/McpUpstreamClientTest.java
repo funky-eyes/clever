@@ -1541,6 +1541,16 @@ class McpUpstreamClientTest {
             assertThat(checks).hasValue(1);
             assertThat(network).hasValue(0);
 
+            // #464: a runtime failure thrown by the pre-transport check must surface unchanged.
+            AtomicInteger lateChecks = new AtomicInteger();
+            IllegalStateException sentinel = new IllegalStateException("revoked before transport");
+            assertThatThrownBy(() -> client.invoke(gateway, "tools/call", "echo", arguments, inbound, null, () -> {
+                        if (lateChecks.incrementAndGet() == 2) throw sentinel;
+                    }))
+                    .isSameAs(sentinel);
+            assertThat(lateChecks).hasValue(2);
+            assertThat(network).hasValue(0);
+
             assertThat(client.invoke(gateway, "tools/call", "echo", arguments, inbound, null, checks::incrementAndGet)
                             .path("resultType")
                             .asText())

@@ -277,6 +277,79 @@ class LlmHeadroomHttpTest {
         }
     }
 
+    @Test
+    @Timeout(15)
+    void requestDeadlineInterruptsAuthorizationBeforeTheLongerCompressionTimeout() throws Exception {
+        var interrupted = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        try (var fixture = new Fixture();
+                var transport = new ApacheLlmTransport(2, Duration.ofSeconds(5))) {
+            var headroom = new LlmHeadroom(transport, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            var policy = new LlmHeadroom.Policy(
+                    new LlmHeadroom.Config(fixture.origin() + "/headroom", 30_000, true), SIDECAR_TOKEN);
+            var original = OpenAiChatJson.request(bytes(CHAT_BODY.formatted(false, OLD)));
+            var before = original.deepCopy();
+            try {
+                var prepared = headroom.prepare(
+                        original,
+                        "native-chat",
+                        LlmHeadroomTranscript.Wire.CHAT,
+                        policy,
+                        false,
+                        false,
+                        System.nanoTime() + TimeUnit.SECONDS.toNanos(2),
+                        RequestAbortSignal.NONE,
+                        () -> {
+                            try {
+                                if (!release.await(10, TimeUnit.SECONDS))
+                                    throw new AssertionError("Request deadline did not cancel authorization");
+                            } catch (InterruptedException cancelled) {
+                                interrupted.countDown();
+                                throw cancelled;
+                            }
+                        });
+                assertThat(interrupted.await(3, TimeUnit.SECONDS)).isTrue();
+                assertThat(prepared.body()).isEqualTo(before);
+                assertThat(prepared.turn()).isNull();
+                assertThat(fixture.sidecarCalls).hasValue(0);
+            } finally {
+                release.countDown();
+            }
+        }
+    }
+
+    @Test
+    void strictCompressionRejectsExpiredOrDisallowedRequestsBeforeAuthorization() throws Exception {
+        try (var fixture = new Fixture();
+                var transport = new ApacheLlmTransport(2, Duration.ofSeconds(5))) {
+            var policy = new LlmHeadroom.Policy(
+                    new LlmHeadroom.Config(fixture.origin() + "/headroom", 30_000, false), SIDECAR_TOKEN);
+            var checks = new AtomicInteger();
+            for (boolean expired : List.of(true, false)) {
+                Set<String> allowed = expired ? Set.of("127.0.0.1") : Set.of();
+                var headroom = new LlmHeadroom(transport, new UpstreamTargetPolicy(allowed, false));
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(expired ? -1 : 10);
+                assertThatThrownBy(() -> headroom.prepare(
+                                OpenAiChatJson.request(bytes(CHAT_BODY.formatted(false, OLD))),
+                                "native-chat",
+                                LlmHeadroomTranscript.Wire.CHAT,
+                                policy,
+                                false,
+                                false,
+                                deadline,
+                                RequestAbortSignal.NONE,
+                                checks::incrementAndGet))
+                        .isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> {
+                            assertThat(failure.status).isEqualTo(502);
+                            assertThat(failure.code).isEqualTo("headroom_error");
+                            assertThat(failure.getMessage()).doesNotContain(SIDECAR_TOKEN, OLD, fixture.origin());
+                        });
+            }
+            assertThat(checks).hasValue(0);
+            assertThat(fixture.sidecarCalls).hasValue(0);
+        }
+    }
+
     private static void exercise(
             Fixture fixture,
             Router router,
@@ -290,6 +363,12 @@ class LlmHeadroomHttpTest {
             LlmRegistry.Model model)
             throws Exception {
         String config = fixture.origin() + "/headroom";
+        for (int timeout : List.of(0, 60_001)) {
+            var invalid = (ObjectNode) JSON.readTree(policy(0, config, false, SIDECAR_TOKEN));
+            invalid.withObject("/headroom").put("timeout_ms", timeout);
+            manage(router, "PUT", path, admin, invalid.toString(), 400);
+        }
+        manage(router, "PUT", path, admin, policy(0, "https://bad host", false, SIDECAR_TOKEN), 400);
         var accepted = manage(router, "PUT", path, admin, policy(0, config, false, SIDECAR_TOKEN), 200);
         assertThat(accepted.at("/headroom/has_credential").booleanValue()).isTrue();
         assertThat(accepted.toString()).doesNotContain(SIDECAR_TOKEN);

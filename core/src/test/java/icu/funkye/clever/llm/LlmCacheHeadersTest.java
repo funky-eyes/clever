@@ -89,6 +89,51 @@ class LlmCacheHeadersTest {
     }
 
     @Test
+    void malformedDirectiveNamesAndUnquotedValuesBypassBothLayers() {
+        for (String field : List.of(
+                "no-cache no-store",
+                "no-store;foo",
+                "bad name=\"no-cache, no-store\"",
+                "=x",
+                "x=",
+                "x=abc no-store",
+                "x=a=b",
+                "x=a;b",
+                "x=a(b)",
+                "x=a<b>",
+                "x=a@b",
+                "x=a/b",
+                "x=\"a\"b",
+                "x=aé",
+                "é=1",
+                "x=a\u0000b",
+                "x=a\u0001b",
+                "x=a\u007fb",
+                "x=a\u000bb",
+                "x\n=1",
+                "x =a\tb")) {
+            assertThat(LlmCacheControl.parse(List.of("max-age=1", field, "other=ok")))
+                    .as(field)
+                    .isEqualTo(new LlmCacheControl(false, false));
+        }
+    }
+
+    @Test
+    void keepsValidTokenPunctuationQuotedAndWhitespaceForms() {
+        assertThat(LlmCacheControl.parse(List.of("x=a,b", "no-store"))).isEqualTo(readOnly);
+        assertThat(LlmCacheControl.parse(List.of("x!#$%&'*+.^_`|~=a!#$%&'*+.^_`|~", "no-store")))
+                .isEqualTo(readOnly);
+        assertThat(LlmCacheControl.parse(List.of("x=\"\"", "no-store"))).isEqualTo(readOnly);
+        assertThat(LlmCacheControl.parse(List.of("x=\"a\\\"b\\\\c\"", "no-store")))
+                .isEqualTo(readOnly);
+        assertThat(LlmCacheControl.parse(List.of("x=\"a,b=c\"", "no-store"))).isEqualTo(readOnly);
+        assertThat(LlmCacheControl.parse(List.of(" \t x \t = \t 1 \t , \t , no-store , ")))
+                .isEqualTo(readOnly);
+        assertThat(LlmCacheControl.parse(List.of("x=\"é, no-store\"", "no-cache")))
+                .isEqualTo(new LlmCacheControl(false, true));
+    }
+
+    @Test
     void preservesLegacyStatusesByDefault() {
         for (String setting : new String[] {null, "  ", " FALSE "}) {
             var headers = LlmCacheHeaders.configured(setting);
