@@ -233,6 +233,15 @@ final class LlmExactChatCache {
                 }
             }
         }
+        var stop = request.get("stop");
+        return stop == null || wellFormedStop(stop);
+    }
+
+    private static boolean wellFormedStop(JsonNode stop) {
+        if (!stop.isArray()) return stop.isTextual() && OpenAiChatJson.wellFormedUnicode(stop.textValue());
+        for (var element : stop) {
+            if (!element.isTextual() || !OpenAiChatJson.wellFormedUnicode(element.textValue())) return false;
+        }
         return true;
     }
 
