@@ -18,6 +18,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.SUCCESS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class LlmAsyncExplanationLookupTest {
@@ -60,6 +61,7 @@ class LlmAsyncExplanationLookupTest {
                     });
             try (var local = new LlmAsyncExplanationLookup(new JdbcLlmUsageStore(guarded));
                     var remote = new LlmAsyncExplanationLookup(new JdbcLlmUsageStore(guarded))) {
+                verifyDurableStreamAttempts(registry, durable, remote, requestOwner);
                 local.remember(id, requestOwner, record);
                 down.set(true);
                 assertThat(local.lookup(team, id, ownerKey).explanation()).isEqualTo(record);
@@ -122,5 +124,40 @@ class LlmAsyncExplanationLookupTest {
                 }
             }
         }
+    }
+
+    private static void verifyDurableStreamAttempts(
+            LlmRegistry registry,
+            JdbcLlmUsageStore writer,
+            LlmAsyncExplanationLookup reader,
+            LlmUsageStore.ExplanationOwner owner)
+            throws Exception {
+        String team = owner.scope();
+        String id = UUID.randomUUID().toString();
+        var model = new LlmRegistry.Model("model", team, "chat", "provider", "upstream", true, 0);
+        registry.createModel(model);
+        var key = new LlmUsageStore.Key(id, 1);
+        assertThat(writer.begin(key, owner.identityKey(), model, true, System.currentTimeMillis()))
+                .isTrue();
+        assertThat(writer.finish(key, SUCCESS, new LlmUsageStore.Counts(3, 5, null, 8), 25, 10L))
+                .isTrue();
+        var record = new LlmUsageStore.RouteExplanation("chat", "failover", 200, "stream_opened", List.of(), List.of());
+        writer.saveExplanation(id, owner, record);
+
+        // Queue the denied lookup first. The single reader has processed it by the time the owner gets a view.
+        String stranger = "2".repeat(64);
+        assertThat(reader.lookup(team, id, stranger)).isNull();
+        assertThat(reader.lookup(team, id, owner.identityKey())).isNull();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        LlmAsyncExplanationLookup.View view;
+        while ((view = reader.lookup(team, id, owner.identityKey())) == null && System.nanoTime() < deadline)
+            Thread.sleep(25);
+        assertThat(view).isNotNull();
+        assertThat(view.explanation()).isEqualTo(record);
+        assertThat(view.attempts()).singleElement().satisfies(attempt -> {
+            assertThat(attempt.streaming()).isTrue();
+            assertThat(attempt.totalTokens()).isEqualTo(8L);
+        });
+        assertThat(reader.lookup(team, id, stranger)).isNull();
     }
 }

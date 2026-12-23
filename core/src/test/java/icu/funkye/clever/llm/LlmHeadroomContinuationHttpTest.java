@@ -191,20 +191,21 @@ class LlmHeadroomContinuationHttpTest {
     }
 
     @ParameterizedTest
-    @EnumSource(
-            value = Surface.class,
-            names = {"CHAT", "MESSAGES"})
+    @EnumSource(Surface.class)
     @Timeout(20)
     void rejectsMixedCallsWhenParallelToolsAreDisabled(Surface surface) throws Exception {
         try (var mock = new Mock(surface, Outcome.MIXED_TOOLS);
                 var gateway = new Gateway(mock, true, false)) {
             var request = (ObjectNode) JSON.readTree(surface.request());
-            if (surface == Surface.CHAT) request.put("parallel_tool_calls", false);
-            else request.putObject("tool_choice").put("type", "auto").put("disable_parallel_tool_use", true);
+            if (surface == Surface.MESSAGES)
+                request.putObject("tool_choice").put("type", "auto").put("disable_parallel_tool_use", true);
+            else request.put("parallel_tool_calls", false);
             var answer = gateway.server.post(surface.path, gateway.bearer, request.toString());
             assertThat(answer.statusCode()).as(answer.body()).isEqualTo(502);
             assertThat(answer.body()).doesNotContain(RETRIEVE, HASH, "deferred-app", EXCERPT);
             assertThat(mock.sent).hasSize(1);
+            // The model was offered both tools, so the mixed answer is the provider's choice.
+            assertThat(mock.sent.getFirst().path("tools").toString()).contains(RETRIEVE, APPLICATION_TOOL);
             assertThat(gateway.usage
                             .aggregate(gateway.team, null, gateway.model.id())
                             .attempts())
@@ -952,10 +953,17 @@ class LlmHeadroomContinuationHttpTest {
                     }
                 }
                 if (mixed) {
-                    var calls = (ArrayNode)
-                            response.at(surface == Surface.MESSAGES ? "/content" : "/choices/0/message/tool_calls");
-                    if (withRetrieval) calls.add(call(surface, round, false).put("id", "deferred-app"));
-                    else ((ObjectNode) calls.get(0)).put("id", "final-app");
+                    var calls = (ArrayNode) response.at(
+                            switch (surface) {
+                                case MESSAGES -> "/content";
+                                case RESPONSES -> "/output";
+                                case CHAT -> "/choices/0/message/tool_calls";
+                            });
+                    if (withRetrieval) {
+                        var app = call(surface, round, false).put("id", "deferred-app");
+                        if (surface == Surface.RESPONSES) app.put("call_id", "deferred-r" + round);
+                        calls.add(app);
+                    } else ((ObjectNode) calls.get(0)).put("id", "final-app");
                 }
                 int output = withRetrieval ? 3 : 7;
                 var usage = response.putObject("usage")

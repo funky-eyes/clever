@@ -12,6 +12,8 @@ import icu.funkye.clever.upstream.ApacheLlmTransport;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.crypto.spec.SecretKeySpec;
 import java.io.ByteArrayInputStream;
@@ -59,6 +61,7 @@ class LlmObjectUsageExporterTest {
             "CLEVER_LLM_AZURE_BLOB_ACCOUNT", ACCOUNT,
             "CLEVER_LLM_AZURE_BLOB_CONTAINER", "example-container",
             "CLEVER_LLM_AZURE_BLOB_ACCOUNT_KEY", AZURE_KEY);
+    private static final String AZURE_ENDPOINT = "CLEVER_LLM_AZURE_BLOB_ENDPOINT";
     private static final String ENDPOINT = "CLEVER_LLM_S3_COMPAT_ENDPOINT";
     private static final Map<String, String> COMPAT = Map.of(
             ENDPOINT,
@@ -285,7 +288,7 @@ class LlmObjectUsageExporterTest {
         assertThat(compatible(Map.of("CLEVER_LLM_S3_ACCESS_KEY_ID", "ignored"), ALLOW))
                 .isNull();
         assertThat(gcs(Map.of(), null, GCS)).isNull();
-        assertThat(azure(Map.of())).isNull();
+        assertThat(azure(Map.of(), ALLOW)).isNull();
         var google = googleSettings("https://oauth2.googleapis.com/token");
         assertThat(gcs(google, null, GCS)).isNotNull();
         for (String field : COMPAT.keySet()) {
@@ -319,7 +322,7 @@ class LlmObjectUsageExporterTest {
         for (String field : AZURE.keySet()) {
             var settings = new HashMap<>(AZURE);
             settings.put(field, "private-/bad");
-            assertThatThrownBy(() -> azure(settings))
+            assertThatThrownBy(() -> azure(settings, ALLOW))
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessageNotContaining("private-")
                     .hasMessageNotContaining(AZURE_KEY)
@@ -374,15 +377,83 @@ class LlmObjectUsageExporterTest {
         assertThatThrownBy(() -> gcs(google, null, GCS)).isInstanceOf(IllegalArgumentException.class);
         var azureConfig = new HashMap<>(AZURE);
         azureConfig.put("CLEVER_LLM_AZURE_BLOB_CONTAINER", "a--b");
-        assertThatThrownBy(() -> azure(azureConfig)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> azure(azureConfig, ALLOW)).isInstanceOf(IllegalArgumentException.class);
         for (var field : AZURE.keySet())
-            assertThatThrownBy(() -> azure(Map.of(field, AZURE.get(field))))
+            assertThatThrownBy(() -> azure(Map.of(field, AZURE.get(field)), ALLOW))
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessageNotContaining(AZURE_KEY);
     }
 
     @Test
-    void sendsSettledRedactedBatchesIndependentlyAndNeverFollowsRedirects() throws Exception {
+    void azureCustomEndpointRequiresCompleteSettingsAndAnHttpsOrigin() {
+        String endpoint = "https://127.0.0.1:9443/";
+        assertThatThrownBy(() -> azure(Map.of(AZURE_ENDPOINT, endpoint), ALLOW))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageNotContaining("127.0.0.1")
+                .hasMessageNotContaining(AZURE_KEY)
+                .hasNoCause();
+        for (String invalid : List.of(
+                "http://exampleaccount.blob.core.windows.net",
+                "https://private-user:private-pass@exampleaccount.blob.core.windows.net",
+                "https://exampleaccount.blob.core.windows.net/prefix",
+                "https://exampleaccount.blob.core.windows.net?q=private-query",
+                "https://exampleaccount.blob.core.windows.net#private-fragment",
+                "https://exampleaccount.blob.core.windows.net:0",
+                "https://exampleaccount.blob.core.windows.net:65536",
+                "https://exampleaccount.blob.core.windows.net:private-port")) {
+            var settings = new HashMap<>(AZURE);
+            settings.put(AZURE_ENDPOINT, invalid);
+            assertThatThrownBy(() -> azure(settings, ALLOW))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageNotContaining("private-")
+                    .hasMessageNotContaining("exampleaccount")
+                    .hasMessageNotContaining(AZURE_KEY)
+                    .hasNoCause();
+        }
+    }
+
+    @Test
+    void azureCustomEndpointNormalizesDefaultHttpsPortAndKeepsSignatureAndPath() throws Exception {
+        for (var endpoint : List.of("https://127.0.0.1:443/", "https://127.0.0.1")) {
+            var settings = new HashMap<>(AZURE);
+            settings.put(AZURE_ENDPOINT, endpoint);
+            var request = azure(settings, ALLOW).request(EVENTS, Long.MAX_VALUE);
+            assertThat(request.target().getRawAuthority()).isEqualTo("127.0.0.1");
+            assertThat(request.target().getRawPath()).startsWith("/example-container/clever/llm-usage/");
+            var date =
+                    DateTimeFormatter.RFC_1123_DATE_TIME.parse(request.headers().get("x-ms-date"), Instant::from);
+            assertThat(request.headers())
+                    .isEqualTo(azureHeaders(request.target(), request.body(), ACCOUNT, SIGNER, date));
+        }
+    }
+
+    @Test
+    void rejectsUnlistedAzureOriginBeforeSigning() {
+        String endpoint = "https://127.0.0.1:9443/";
+        var settings = new HashMap<>(AZURE);
+        settings.put(AZURE_ENDPOINT, endpoint);
+        assertThatThrownBy(() -> azure(settings, new UpstreamTargetPolicy(Set.of(), false))
+                        .request(EVENTS, Long.MAX_VALUE))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("private-host allowlist")
+                .hasMessageNotContaining(AZURE_KEY);
+    }
+
+    @Test
+    void defaultsToTheAzurePublicCloud() throws Exception {
+        assertThat(azure(AZURE, ALLOW)
+                        .request(EVENTS, System.nanoTime() + TimeUnit.SECONDS.toNanos(2))
+                        .target()
+                        .getAuthority())
+                .isEqualTo("exampleaccount.blob.core.windows.net");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void sendsSettledRedactedBatchesIndependentlyAndNeverFollowsRedirects(boolean customAzure) throws Exception {
+        var azureSettings = new HashMap<>(AZURE);
+        String azureOrigin = customAzure ? "https://127.0.0.1:9443" : "https://exampleaccount.blob.core.windows.net";
+        if (customAzure) azureSettings.put(AZURE_ENDPOINT, azureOrigin + "/");
         var receipts = new LinkedBlockingQueue<Delivery>();
         var tokens = new LinkedBlockingQueue<Delivery>();
         var azurePuts = new AtomicInteger();
@@ -432,7 +503,7 @@ class LlmObjectUsageExporterTest {
                             "azure",
                             http,
                             usage,
-                            loopback(azure(AZURE), origin, "https://exampleaccount.blob.core.windows.net"),
+                            loopback(azure(azureSettings, ALLOW), origin, azureOrigin),
                             metrics.azureBlobExport())) {
                 for (int n = 0; n < 2; n++) {
                     var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);

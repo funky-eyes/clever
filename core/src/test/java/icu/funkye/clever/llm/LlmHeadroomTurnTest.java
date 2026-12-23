@@ -103,6 +103,26 @@ class LlmHeadroomTurnTest {
     }
 
     @Test
+    void replaysOnlyValidatedTextBlocksFromMessagesToolResults() {
+        var result = (ObjectNode) receipt.at("/request/messages/2/content/0");
+        var parts = result.putArray("content");
+        rejectsRound();
+        parts.addObject().put("type", "text").put("text", "first").put("private", "discard");
+        var last = parts.addObject().put("type", "text").put("text", "第二段");
+        var replay = turn.next(request, response, receipt, 0).at("/messages/2/content/0/content");
+        assertThat(replay.size()).isEqualTo(2);
+        assertThat(replay.get(0))
+                .isEqualTo(JSON.createObjectNode().put("type", "text").put("text", "first"));
+        assertThat(replay.get(1)).isEqualTo(last);
+        last.put("type", "image");
+        rejectsRound();
+        last.put("type", "text").put("text", "<<ccr:known>>");
+        rejectsRound();
+        last.put("text", " ");
+        rejectsRound();
+    }
+
+    @Test
     void chatDefersTheApplicationCallButRejectsItInTheReceipt() {
         var chat = new LlmHeadroomTurn("turn", Wire.CHAT, Set.of("known"));
         request.putArray("tools")
