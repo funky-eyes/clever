@@ -225,6 +225,13 @@ final class LlmRealtimeSocket {
             deliver();
         }
 
+        // All terminal paths run on the channel event loop, including late delivery completions.
+        private void notifyClosed(int status) {
+            if (ended) return;
+            ended = true;
+            listener.closed(status);
+        }
+
         @Override
         protected void channelRead0(ChannelHandlerContext ctx, WebSocketFrame frame) {
             if (ended || closingStatus != 0) return;
@@ -236,14 +243,12 @@ final class LlmRealtimeSocket {
                 return;
             }
             if (!(frame instanceof TextWebSocketFrame text)) {
-                ended = true;
-                listener.closed(1003);
+                notifyClosed(1003);
                 return;
             }
             int bytes = text.content().readableBytes();
             if (bytes > MAX_BYTES - pendingBytes || pending.size() == MAX_PENDING_MESSAGES) {
-                ended = true;
-                listener.closed(1009);
+                notifyClosed(1009);
                 return;
             }
             pending.addLast(new Text(text.text(), bytes));
@@ -256,8 +261,7 @@ final class LlmRealtimeSocket {
             var text = pending.pollFirst();
             if (text == null) {
                 if (closingStatus != 0) {
-                    ended = true;
-                    listener.closed(closingStatus);
+                    notifyClosed(closingStatus);
                 } else if (context.channel().isActive()) context.read();
                 return;
             }
@@ -267,10 +271,7 @@ final class LlmRealtimeSocket {
                         pendingBytes -= text.bytes();
                         delivering = false;
                         if (failure == null) deliver();
-                        else {
-                            ended = true;
-                            listener.closed(1011);
-                        }
+                        else notifyClosed(1011);
                     }));
         }
 
@@ -286,7 +287,7 @@ final class LlmRealtimeSocket {
             else if (!ended) {
                 if (closingStatus == 0) closingStatus = 1011;
                 if (started) deliver();
-                else listener.closed(closingStatus);
+                else notifyClosed(closingStatus);
             }
             ctx.fireChannelInactive();
         }
@@ -299,13 +300,12 @@ final class LlmRealtimeSocket {
                 return;
             }
             if (!ended) {
-                ended = true;
                 int status = failure instanceof TooLongFrameException
                                 || failure instanceof CorruptedWebSocketFrameException frame
                                         && frame.closeStatus().code() == 1009
                         ? 1009
                         : 1011;
-                listener.closed(status);
+                notifyClosed(status);
             }
         }
     }

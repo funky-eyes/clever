@@ -57,6 +57,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static icu.funkye.clever.llm.LlmRegistry.Capability.CHAT;
 import static icu.funkye.clever.llm.LlmRegistry.Capability.EMBEDDINGS;
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
+import static icu.funkye.clever.llm.StreamUsageAssertions.settled;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -746,8 +747,7 @@ class VertexLlmTest {
                         .containsExactly(5);
                 var streamedRequestId =
                         streamed.headers().firstValue("x-clever-request-id").orElseThrow();
-                assertThat(usage.diagnostics(team, streamedRequestId)).hasSize(1);
-                assertThat(usage.diagnostics(team, streamedRequestId).getFirst().totalTokens())
+                assertThat(settled(usage, team, streamedRequestId).totalTokens())
                         .isEqualTo(5L);
                 assertToolRequest(fixture.lastCall(), true);
                 assertThat(fixture.calls.stream()
@@ -794,12 +794,12 @@ class VertexLlmTest {
                                 .filter(sent -> !"/token".equals(sent.path()))
                                 .count())
                         .isEqualTo(beforeStream + 1);
-                var fragmentedOutcomes = usage.diagnostics(
+                var fragmentedAttempt = settled(
+                        usage,
                         team,
                         fragmented.headers().firstValue("x-clever-request-id").orElseThrow());
-                assertThat(fragmentedOutcomes).hasSize(1);
-                assertThat(fragmentedOutcomes.getFirst().outcome()).isEqualTo("UPSTREAM_ERROR");
-                assertThat(fragmentedOutcomes.getFirst().usageState()).isEqualTo("incomplete");
+                assertThat(fragmentedAttempt.outcome()).isEqualTo("UPSTREAM_ERROR");
+                assertThat(fragmentedAttempt.usageState()).isEqualTo("incomplete");
                 fixture.toolStream = null;
 
                 assertThat(partial.statusCode()).as(partial.body()).isEqualTo(502);
@@ -916,10 +916,11 @@ class VertexLlmTest {
         assertThat(upstream.path("stream").booleanValue()).isTrue();
         assertThat(upstream.has("stream_options")).isFalse();
         assertThat(upstream.at("/tool_choice/type").textValue()).isEqualTo("auto");
-        var streamUsage = usage.diagnostics(
-                team, streamed.headers().firstValue("x-clever-request-id").orElseThrow());
-        assertThat(streamUsage).hasSize(1);
-        assertThat(streamUsage.getFirst().totalTokens()).isEqualTo(13L);
+        var streamUsage = settled(
+                usage,
+                team,
+                streamed.headers().firstValue("x-clever-request-id").orElseThrow());
+        assertThat(streamUsage.totalTokens()).isEqualTo(13L);
 
         var undeclared = gateway.post(path, bearer, valid.replace("lookup", "other"));
         assertThat(undeclared.statusCode()).isEqualTo(502);
@@ -955,10 +956,11 @@ class VertexLlmTest {
         assertThat(truncated.body())
                 .contains(guarded ? "guardrail_unavailable" : "upstream_error")
                 .doesNotContain("lookup", "arguments", "function_call", "[DONE]");
-        var failed = usage.diagnostics(
-                team, truncated.headers().firstValue("x-clever-request-id").orElseThrow());
-        assertThat(failed).hasSize(1);
-        assertThat(failed.getFirst().outcome()).isEqualTo("UPSTREAM_ERROR");
+        var failed = settled(
+                usage,
+                team,
+                truncated.headers().firstValue("x-clever-request-id").orElseThrow());
+        assertThat(failed.outcome()).isEqualTo("UPSTREAM_ERROR");
         assertThat(fixture.calls.stream().filter(c -> !"/token".equals(c.path())))
                 .hasSize(7);
     }

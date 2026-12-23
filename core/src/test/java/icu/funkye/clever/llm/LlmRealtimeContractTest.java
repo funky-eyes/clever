@@ -314,6 +314,54 @@ class LlmRealtimeContractTest {
     }
 
     @Test
+    void settlesAHeldUsageEventOnceWhenTheGrantIsRevokedBeforeDownstreamDeliveryCompletes() throws Exception {
+        String done =
+                """
+                {"type":"response.done","response":{"id":"resp_held","usage":
+                {"input_tokens":3,"output_tokens":2,"total_tokens":5}}}
+                """;
+        var held = new CompletableFuture<Void>();
+        try (var fixture = new Fixture(MINUTE, MINUTE, 2)) {
+            var peer = new Peer();
+            try {
+                var session = fixture.connect(peer);
+                take(fixture.supplier.opened);
+                session.connected();
+                assertThat(take(peer.inbound)).contains("session.created");
+
+                peer.nextDelivery.set(held);
+                fixture.supplier.send(new TextWebSocketFrame(done));
+                assertThat(take(peer.inbound)).isEqualTo(done);
+                assertThat(peer.nextDelivery).hasValue(null);
+                assertThat(held).isNotDone();
+                assertThat(fixture.tokens.revoke(
+                                fixture.token.jti(),
+                                fixture.token.subject(),
+                                false,
+                                Instant.now().getEpochSecond()))
+                        .isTrue();
+                assertThat(peer.closed.poll(10, TimeUnit.SECONDS)).isEqualTo(1008);
+                assertThat(peer.closeReason).hasValue("Realtime grant no longer valid");
+                take(fixture.supplier.disconnected);
+
+                assertThat(held.completeExceptionally(new IOException("downstream write failed")))
+                        .isTrue();
+                var usage = fixture.settled();
+                assertThat(usage.requests()).isOne();
+                assertThat(usage.attempts()).isOne();
+                assertThat(usage.total()).isEqualByComparingTo("5");
+                assertThat(usage.clientClosed()).isOne();
+                assertThat(usage.upstreamErrors()).isZero();
+                assertThat(usage.succeeded()).isZero();
+                assertThat(peer.closed).isEmpty();
+                assertThat(peer.inbound).isEmpty();
+            } finally {
+                held.completeExceptionally(new IOException("fixture cleanup"));
+            }
+        }
+    }
+
+    @Test
     void closesARealtimeSessionBeforeItsNextUpstreamFrameWhenTheModelSourcePolicyChanges() throws Exception {
         try (var fixture = new Fixture(MINUTE, MINUTE, 2)) {
             var peer = new Peer();
@@ -929,11 +977,13 @@ class LlmRealtimeContractTest {
         final BlockingQueue<Integer> closed = new LinkedBlockingQueue<>();
         final AtomicReference<String> closeReason = new AtomicReference<>();
         private volatile boolean open = true;
+        final AtomicReference<CompletableFuture<Void>> nextDelivery = new AtomicReference<>();
 
         @Override
         public CompletionStage<Void> text(String message) {
+            var held = nextDelivery.getAndSet(null);
             inbound.add(message);
-            return CompletableFuture.completedFuture(null);
+            return held == null ? CompletableFuture.completedFuture(null) : held;
         }
 
         @Override
