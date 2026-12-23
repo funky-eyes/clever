@@ -833,6 +833,7 @@ class LlmRealtimeContractTest {
     private enum BinaryMessage {
         SINGLE,
         FRAGMENTED,
+        OPPOSITE_FRAGMENT_PENDING,
         AT_LIMIT,
         OVERSIZED,
         EMPTY,
@@ -843,12 +844,14 @@ class LlmRealtimeContractTest {
     @CsvSource({
         "true,SINGLE,1003",
         "true,FRAGMENTED,1003",
+        "true,OPPOSITE_FRAGMENT_PENDING,1003",
         "true,AT_LIMIT,1003",
         "true,OVERSIZED,1009",
         "true,EMPTY,1003",
         "true,EMPTY_FINAL,1003",
         "false,SINGLE,1003",
         "false,FRAGMENTED,1003",
+        "false,OPPOSITE_FRAGMENT_PENDING,1003",
         "false,AT_LIMIT,1003",
         "false,OVERSIZED,1009",
         "false,EMPTY,1003",
@@ -872,9 +875,15 @@ class LlmRealtimeContractTest {
                 fixture.supplier.send(new TextWebSocketFrame(done));
                 assertThat(take(events.text)).isEqualTo(done);
 
+                // Confirm the opposite fragment reached the gateway before completing this message.
+                if (message == BinaryMessage.OPPOSITE_FRAGMENT_PENDING) {
+                    if (fromClient) fixture.supplier.sendPartialBinaryAndAwaitPong();
+                    else sendPartialBinaryAndAwaitPong(socket, events);
+                }
                 byte[] payload =
                         switch (message) {
-                            case SINGLE, FRAGMENTED, EMPTY_FINAL -> new byte[] {0, (byte) 0xff, 0x41, (byte) 0x80};
+                            case SINGLE, FRAGMENTED, OPPOSITE_FRAGMENT_PENDING, EMPTY_FINAL ->
+                                new byte[] {0, (byte) 0xff, 0x41, (byte) 0x80};
                             case AT_LIMIT -> new byte[WebSocketEndpoint.MAX_MESSAGE_BYTES];
                             case OVERSIZED -> new byte[WebSocketEndpoint.MAX_MESSAGE_BYTES + 1];
                             case EMPTY -> new byte[0];
@@ -931,11 +940,7 @@ class LlmRealtimeContractTest {
                 assertThat(take(events.text)).contains("session.created");
                 // Leave one message incomplete and verify that text still flows in the opposite direction.
                 if (fromClient) {
-                    socket.sendBinary(ByteBuffer.wrap(new byte[] {0, (byte) 0xff}), false)
-                            .get(5, TimeUnit.SECONDS);
-                    // The pong proves the gateway processed the first fragment before the next event.
-                    socket.sendPing(ByteBuffer.wrap(new byte[] {17})).get(5, TimeUnit.SECONDS);
-                    assertThat(events.pong.get(5, TimeUnit.SECONDS)).isEqualTo((byte) 17);
+                    sendPartialBinaryAndAwaitPong(socket, events);
                     String event = "{\"type\":\"response.created\",\"response\":{\"id\":\"r1\"}}";
                     fixture.supplier.send(new TextWebSocketFrame(event));
                     assertThat(take(events.text)).isEqualTo(event);
@@ -970,6 +975,12 @@ class LlmRealtimeContractTest {
                 socket.abort();
             }
         }
+    }
+
+    private static void sendPartialBinaryAndAwaitPong(WebSocket socket, ClientEvents events) throws Exception {
+        socket.sendBinary(ByteBuffer.wrap(new byte[] {0, (byte) 0xff}), false).get(5, TimeUnit.SECONDS);
+        socket.sendPing(ByteBuffer.wrap(new byte[] {17})).get(5, TimeUnit.SECONDS);
+        assertThat(events.pong.get(5, TimeUnit.SECONDS)).isEqualTo((byte) 17);
     }
 
     private static WebSocket connectClient(
