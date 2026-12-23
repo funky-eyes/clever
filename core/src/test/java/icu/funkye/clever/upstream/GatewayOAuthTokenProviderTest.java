@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.CredentialType;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.mcp.McpServiceException;
 import icu.funkye.clever.oauth.GatewayOAuthExchangeToken;
 import icu.funkye.clever.oauth.GatewayOAuthState;
@@ -1022,6 +1023,33 @@ class GatewayOAuthTokenProviderTest {
                 .isInstanceOf(McpServiceException.class)
                 .hasMessageContaining("authorization is required");
         assertThat(store.tokenFindCalls).hasValue(2);
+    }
+
+    @Test
+    void scheduledCacheCleanupKeepsIdleValidCredentialAndRevocationStillDeniesIt() throws Exception {
+        GatewayRecord gateway = gateway("http://localhost:7777/mcp", authorizationCodeConfig(7777));
+        InMemoryOAuthStore store = new InMemoryOAuthStore();
+        long now = Instant.now().getEpochSecond();
+        store.saveToken(bound(
+                gateway,
+                new GatewayOAuthToken("g1", "user-1", "valid", "refresh", "Bearer", now + 3600, List.of(), now, now)));
+        Principal user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        try (GatewayOAuthTokenProvider provider = new GatewayOAuthTokenProvider(CleverConfig.fromSystem(), store)) {
+            assertThat(provider.accessToken(gateway, user)).isEqualTo("valid");
+            assertThat(store.tokenFindCalls).hasValue(1);
+
+            OAuthCacheMaintenanceTest.cleanupTask().run();
+
+            assertThat(provider.accessToken(gateway, user)).isEqualTo("valid");
+            assertThat(store.tokenFindCalls).hasValue(1);
+
+            assertThat(provider.revokeLocalAuthorization("g1", "user-1")).isTrue();
+            assertThatThrownBy(() -> provider.accessToken(gateway, user))
+                    .isInstanceOf(McpServiceException.class)
+                    .hasMessageContaining("authorization is required");
+            assertThat(store.tokenFindCalls).hasValue(2);
+            assertThat(store.findToken("g1", "user-1")).isEmpty();
+        }
     }
 
     @Test
