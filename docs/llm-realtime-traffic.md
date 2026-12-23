@@ -34,9 +34,17 @@ The [WebSocket application tests](../core/src/test/java/icu/funkye/clever/llm/Ll
 - **Event filtering.** AISIX can scan [Realtime text in both directions](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-proxy/src/realtime.rs#L1378-L1478) and [Fun-ASR command strings or transcript text](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-proxy/src/realtime/fun_asr.rs#L428-L451). Clever enforces wire format, task order, model binding, message-size and access rules. Neither WebSocket operation appears in the [configurable guardrail surfaces](../core/src/main/java/icu/funkye/clever/llm/LlmGuardrailBindings.java). An HTTP Chat guardrail does not supply transcript filtering for these sessions.
 - **Upstream revision.** The [AISIX revision rechecked on December 12, 2026](https://github.com/api7/aisix/tree/3061a56f4bd1bdd81d026d8065b777a2e18deec3) adds downstream TLS metadata to the two relay files. The cited admission logic, `quota.rs`, and the Realtime and Fun-ASR end-to-end test files retain the compared behavior. No AISIX runtime or commercial control plane was exercised.
 
+## Realtime binary messages
+
+Send audio to `/v1/realtime` as JSON events. The [AISIX client relay](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/realtime.rs#L1418) and [provider relay](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/realtime.rs#L1499-L1504) forward binary messages. Clever closes the connection with code `1003` when the [client](../core/src/main/java/icu/funkye/clever/llm/LlmRealtime.java) or [provider](../core/src/main/java/icu/funkye/clever/llm/LlmRealtimeSocket.java) sends a binary message within the 1 MiB message limit. This limit applies to the aggregate of a fragmented message. A message exceeding the limit closes with `1009` before Realtime processes its content.
+
+This is a framing rule. It provides no audio inspection. Fun-ASR uses a separate endpoint, `/api-ws/v1/inference`, which accepts binary audio during an authorized task. Follow [#470](https://github.com/funky-eyes/clever/issues/470) for binary forwarding compatibility.
+
 ## Reproduce
 
-Run on GraalVM JDK 25. The application fixture uses a test client peer and real upstream WebSockets. [Transport tests](../core/src/test/java/icu/funkye/clever/server/Http1WebSocketUpgradeTest.java) cover browser authentication, unauthorized origins, fragmented and oversized messages. The [data-plane test](../core/src/test/java/icu/funkye/clever/llm/LlmDataPlaneJdbcIsolationTest.java) exercises real client and upstream sockets, revocation and the request-thread JDBC boundary.
+Run on GraalVM JDK 25. The [Realtime contract tests](../core/src/test/java/icu/funkye/clever/llm/LlmRealtimeContractTest.java) connect a real WebSocket client to a loopback gateway and provider. They verify that binary rejection preserves previously reported usage and that revocation or disconnect discards an unfinished message. The [provider socket tests](../core/src/test/java/icu/funkye/clever/llm/LlmRealtimeSocketTest.java) exercise fragmented binary at 1 MiB and one byte above it.
+
+Other application tests use a test client peer and real upstream WebSockets. [Transport tests](../core/src/test/java/icu/funkye/clever/server/Http1WebSocketUpgradeTest.java) cover browser authentication, unauthorized origins, fragmented and oversized messages. The [data-plane test](../core/src/test/java/icu/funkye/clever/llm/LlmDataPlaneJdbcIsolationTest.java) exercises real client and upstream sockets, revocation and the request-thread JDBC boundary.
 
 ```sh
 mvn -B -ntp -pl core -am -Dskip.installnodenpm=true -Dskip.npm=true \
