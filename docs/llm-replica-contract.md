@@ -79,6 +79,39 @@ All cases reconciled. In the shared case, the mean number of sessions waiting fo
 
 To isolate history size, a separate SQL comparison used one team and currency with matching usage and settled spend rows in one window. After `ANALYZE` and a warm-up plan for each query, five alternating measurements gave median times of 84.2 → 29.5 ms for 100,000 charges and 782.7 → 265.5 ms for 1,000,000. Both queries returned identical totals. The revised query still scans matching charges. These single-host measurements exclude model inference and network traffic between replicas.
 
+#### Separate caller budgets and model quotas
+
+A scoped budget per caller and a separate quota per model still share a team lock. Database accounting takes the [team row during spend reservation](../core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmSpendStore.java#L401-L419) and [again during settlement](../core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmSpendStore.java#L566-L578). With a shared model quota, sampled waits concentrated on quota SQL earlier in the transaction. The team lock still applies in that case.
+
+For [#429](https://github.com/funky-eyes/clever/issues/429), a separate k3s trial used the database-mode admission and completion calls from the [accounting benchmark](../core/src/test/java/icu/funkye/clever/llm/LlmAccountingBenchmark.java). The trial varied caller and model sharing independently. The benchmark's built-in team sweep does not select these layouts.
+
+| Eight workers | Drained requests/s | Admission P99 (ms) | Settlement P99 (ms) | Waiting on team SQL | Waiting on quota SQL |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Shared caller budget and model quota | 187.0 | 118.9 | 77.8 | 0.00 | 6.44 |
+| Shared caller budget, distinct model quotas | 43.1 | 300.6 | 260.2 | 6.64 | 0.00 |
+| Separate caller budgets, shared model quota | 129.4 | 95.3 | 110.6 | 0.00 | 6.28 |
+| Separate caller budgets and model quotas in one team | 155.1 | 55.6 | 48.9 | 6.43 | 0.00 |
+| Separate teams, caller budgets and model quotas | 355.2 | 72.6 | 66.4 | 0.00 | 0.00 |
+
+Each value is the median of three per-process summaries. Waiting columns give the mean number of sessions sampled in a lock wait while executing SQL that referenced the named table. Sampling used `pg_stat_activity` with a 5 ms pause between queries. This identifies the waiting statement, without identifying the blocker. Do not rank configurations by these short runs. For example, the shared caller budget with distinct models ranged from 42.3 to 261.9 requests/s at eight workers.
+
+To repeat the comparison, use three fresh PostgreSQL 16.16 databases, one per GraalVM 25 process. Use two JDBC pools of 34 connections, alternate workers between them and run one warm-up of 256 requests at eight workers. Randomize the five layouts across 1, 4, 8, 16, 32 and 64 workers. Give each group fresh identities, daily blocking caller budgets and metered model quotas. Run 384 closed-loop requests per group with three input and two output tokens at USD 1 per million tokens each. Check settled usage and spend by team, spend by caller and daily quota consumption by model. All 34,560 measured requests and 172,800 tokens reconciled with zero outstanding or uncertain holds. PostgreSQL had one CPU and 720 MiB. Each JVM had three CPUs and a 1,300 MiB G1 heap limit. The trial excluded inference, HTTP and authentication.
+
+#### Cost of aggregating an active budget window
+
+A separate SQL probe used [the team and caller sums](../core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmSpendStore.java#L722-L768) with one matching team, caller, currency and window. The [team sum](../core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmSpendStore.java#L45-L60) reads spend alone. The caller sum joins usage on request ID and attempt. Both processed the full matching history.
+
+| Query and PostgreSQL plan | 100,000 charges (ms) | 1,000,000 charges (ms) |
+| --- | ---: | ---: |
+| Team, custom sequential scan | 67 | 585 |
+| Team, generic index scan | 70 | 801 |
+| Caller, custom hash join | 181 | 2,885 |
+| Caller, generic nested loop | 1,641 | 20,002 |
+
+The caller query switched from a hash join to a nested loop during repeated prepared executions with automatic plan selection. To isolate that choice, a second pass alternated `force_custom_plan` and `force_generic_plan` in the measurement session. At one million charges the nested loop looked up a usage row per charge. Median shared buffer hits plus reads reached 4,022,018 compared with 39,655 for the hash join. These counts include repeated visits to the same page.
+
+The SQL probe used the migrated PostgreSQL 16.16 tables and indexes on a separate node with one CPU, 850 MiB, 128 MiB shared buffers and 4 MiB work memory. Each settled row contributed USD 0.000005. Both queries returned USD 0.50 and USD 5.00 for the two sizes, with no holds. After `ANALYZE` and a warm-up, each cell reports the median of three `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)` executions. These isolated query times exclude the rest of admission. Selectivity, the JDBC preparation lifecycle and database resources affect plan choice. Neither plan bounds the work per caller as the active ledger grows.
+
 ## Active and standby handover
 
 For a planned change from gateway A to gateway B, keep the database primary unchanged. To test the standby's budget view during a drill, first use a dedicated team with a loopback provider and caching disabled. Spend that team's remaining budget through A, then include its final request in the checks below.
