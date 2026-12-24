@@ -179,6 +179,21 @@ All 30,720 measured requests and 153,600 tokens reconciled with the team and cal
 
 </details>
 
+### Rebuilding balances with older writers
+
+A writer that only updates the ledger can invalidate materialized balances **even when it takes the team lock**. Before using a balance for admission, fence every writer, including pending settlements and background recovery. Keep the ledger authoritative while any writer can still bypass the new protocol.
+
+For [#429](https://github.com/funky-eyes/clever/issues/429), an isolated GraalVM 25 experiment used two independent pools per database on H2, PostgreSQL and MySQL. It ran the production migrations and added two experimental tables for the writer generation and three balances. The fixture covered one team, two callers, one policy revision and one USD day. Under the [team lock](../core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmSpendStore.java), the candidate checked the expected generation and ledger rows, replaced each balance with its aggregate, verified all three and advanced the generation in the same transaction.
+
+| Check | Result on each database unless stated otherwise |
+| --- | --- |
+| Backfill | An unrecognized caller, an unknown quote state and a missing estimate each stopped publication. After fixture repair, the team had USD 0.25 estimated and USD 2 reserved. The expired pending and uncertain holds each counted once. The refunded row, next day and other currency contributed zero. |
+| Interruption | An explicit rollback left the previous values visible. On PostgreSQL and MySQL, a separate JVM also halted after the first rewrite before commit, then another halted immediately after commit. A peer saw all old or all new values respectively. A stale rebuild and a cooperating writer that had read the old generation were refused. |
+| Price change | Two late estimates for 250,000 input tokens used the rates stored at admission. Versions 7 and 8 charged USD 0.25 and USD 0.50 respectively. Replays changed neither balance. |
+| Writer unaware of the generation | A synthetic ledger-only reservation left the team and one caller short by one hold. Rebuilding restored the team to USD 1 estimated and USD 2 reserved. The current [JDBC usage store](../core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmUsageStore.java) then settled that attempt and rejected its duplicate. The same two balances were stale again. Two successive rebuilds both returned USD 1.50 estimated and USD 1 reserved for the team. |
+
+The prototype used synthetic spend rows and controlled writes. Only the last settlement and its replay went through the current usage store. Production admission still reads the ledger. Before a rollout, verify every scope and budget window, changes to policies and billing modes, writer exclusion across replicas, database recovery and the time that backfill blocks traffic. The process exits above test client loss with a running database.
+
 ## Active and standby handover
 
 For a planned change from gateway A to gateway B, keep the database primary unchanged. To test the standby's budget view during a drill, first use a dedicated team with a loopback provider and caching disabled. Spend that team's remaining budget through A, then include its final request in the checks below.
@@ -201,6 +216,30 @@ For a planned change from gateway A to gateway B, keep the database primary unch
 | Timeouts and retries | [Request and stream limits][a-time] resolve across model, group and deployment. [Retry counts][a-retry] can vary by target. [Status overrides][a-status] extend the default classification. | [Target deadlines](../core/src/main/java/icu/funkye/clever/llm/LlmTargetTimeouts.java) fit inside the request budget. The [alias retry policy](../core/src/main/java/icu/funkye/clever/llm/LlmRetryPolicy.java) allows up to two same-target retries and up to two fallback targets. Each target can override the alias retry count with 0–5 retries within the nine-attempt inference limit. Configurable provider statuses are 409, 425, 429, 500, 503 and 529. [HTTP tests](../core/src/test/java/icu/funkye/clever/llm/LlmTargetTimeoutHttpTest.java) cover body, first event and idle stalls. A configured pre-response timeout can move to another provider even if the first saw the request. No failover after stream commitment. |
 | Health | [Cooldown triggers][a-cool] include status, timeout and transport failures. [Background probes][a-background] can issue real Chat requests. | [Replica-local health](../core/src/main/java/icu/funkye/clever/llm/LlmLocalHealthStore.java) tracks failures and recovery leases. The [two-process probe][routing] exercises a single recovery attempt on one replica, continued eligibility on the peer, all-target 503 and revision changes. [Background checks](../core/src/test/java/icu/funkye/clever/llm/LlmBackgroundHealthHttpTest.java) use a separate fixture. |
 
+### Which target follows a failed first choice?
+
+For [#449](https://github.com/funky-eyes/clever/issues/449), a temporary extension of the [registry HTTP fixture](../core/src/test/java/icu/funkye/clever/llm/LlmRegistryContractTest.java) recorded the attempts that reached loopback providers. H2, PostgreSQL and MySQL produced the same order. The alias listed A, B and C in that order, with weights 1, 3 and 1 in a single priority tier. Five successful requests selected **B, A, B, C, B**. For the next request B returned a retryable HTTP 409. The remaining scenarios each used a new routing revision and a fresh weighted schedule.
+
+| Scenario | Calls in order | Gateway HTTP status |
+| --- | --- | --- |
+| B refused, no same-target retries | B → A | 200 |
+| B refused, one retry on B | B → B → A | 200 |
+| B and A refused, no retries | B → A → C | 200 |
+| Same refusals, C moved to a lower tier with weight 100, one fallback allowed | B → A | 502 |
+| Same tiers and weights, two fallbacks allowed | B → A → C | 200 |
+
+This matters when two alternate providers differ in cost or availability. [Clever](../core/src/main/java/icu/funkye/clever/llm/LlmTargetSelection.java) moves the selected target to the front and preserves the relative order of the others. AISIX OSS at `3061a56` [picks the same first target for a fresh schedule](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/routing.rs#L967-L1032), then [walks forward with wraparound](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/routing.rs#L1140-L1148). For the first row its selector gives B → C → A before truncation. This difference is visible even with identical weights. The AISIX comparison uses source inspection only.
+
+### Stable keys and missing values
+
+* **Default routing key.** AISIX [tries a routing header and then the API key ID](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-core/src/models/routing.rs#L141-L146). Clever uses the caller and session ID by default. With no session the same weights gave the five-request cycle above. For an explicit header then cookie chain, [Clever](../core/src/main/java/icu/funkye/clever/llm/LlmRoutingOptions.java) and [AISIX](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/routing.rs#L1192-L1218) use the first available nonempty value and an empty input if both are missing. [Clever's custom key path](../core/src/main/java/icu/funkye/clever/llm/OpenAiApi.java) uses team scope and bypasses Chat response caching. The registry fixture rejects ambiguous duplicate selected headers and cookies before dispatch.
+* **Stable selection.** Three GraalVM 25 processes each checked the same 10,000 values `key-0` through `key-9999`. Two selector instances used scope `team`, model ID `model` and provider IDs `a`, `b`, `c` with weights 1, 3, 1. One read the header and the other read the cookie. Every full ranking agreed, even after reversing the candidate list. First choices were A 1,998, B 5,948 and C 2,054. Removing B moved exactly its 5,948 keys and preserved all surviving relative orders. This tests Clever's weighted rendezvous behavior. Exact placement on the [AISIX ring](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/routing.rs#L851-L924) remains unverified.
+* **Missing policy data.** In the [AISIX evaluator](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-core/src/models/policy_conditions.rs#L716-L778) an absent dimension fails a leaf even if the leaf is negated. Another child can still satisfy an OR group. [Clever](../core/src/main/java/icu/funkye/clever/llm/LlmQuotaPolicy.java) supports a fixed conjunction of selectors. A composite group such as `["caller","tag:missing"]` with no such tag skips the rule. That behavior cannot represent general nested groups.
+* **Suspension windows.** Both [AISIX](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-core/src/models/rate_limit_policy.rs#L189-L220) and [Clever](../core/src/test/java/icu/funkye/clever/llm/LlmQuotaPolicyTest.java) assign a cross-midnight suspension to the start date. In the Shanghai fixture for December 1, 2026, 22:00 through 09:00, the rule is suspended at 08:59:59 on December 2 and active at 09:00. Fixed request counters roll over on UTC boundaries independently of the local suspension.
+* **Health.** In the [background health fixture](../core/src/test/java/icu/funkye/clever/llm/LlmBackgroundHealthHttpTest.java), two checks for the same due primary produced one probe. Its HTTP 503 made the primary unhealthy. A subsequent Chat request succeeded on the fallback. This covers the tested health store and replica setup only.
+
+The comparisons leave exact target identity across systems, full expression support, credential and OIDC claim mapping, and live provider behavior open. Rate limits remain per instance.
+
 ## Admission and shared cache
 
 | Capability | AISIX OSS | Clever behavior and evidence |
@@ -209,6 +248,19 @@ For a planned change from gateway A to gateway B, keep the database primary unch
 | Conditional rules | [Policy forms][a-rules] include member scopes, expression trees and multiple grouping dimensions. | [Clever rules](../core/src/main/java/icu/funkye/clever/llm/LlmQuotaPolicy.java) match caller, model, provider and, for team policies, verified member. Rules group by team, member, caller, model, provider, provider key or account/provider tags in combinations of up to eight and limit requests in second, minute, hour or day windows. Missing grouping values skip that policy. Arbitrary expressions remain unsupported. [Synchronous JDBC tests](../core/src/test/java/icu/funkye/clever/llm/LlmConditionalQuotaHttpTest.java) check active policy edits and 429 responses. That path uses a different admission mechanism. |
 | Cache eligibility and scope | [Memory and Redis policies][a-cache] default to API key isolation, with optional environment-wide reuse. Exact misses may use cosine similarity on text. | [Chat eligibility][c-chat] requires an enabled policy and [eligible failover routes][c-exact]. Streaming, session affinity, tools and multimodal inputs bypass reuse. By default, keys include team, caller, model, route and policy revisions. [Similarity lookup][c-semantic] defaults to one text user message; an explicit option permits bounded plain-text histories with the same role sequence. Cross-caller reuse is unavailable under the default caller scope and possible only through explicit `cache_scope: "team"` within the alias's authorized team. |
 | Expiry and purge | [Policy TTL][a-ttl] supports up to seven days. A [purge generation][a-key] invalidates prior entries. Redis [connection errors][a-failure] permit upstream resolution. | [Clever supports TTLs up to seven days](../core/src/main/java/icu/funkye/clever/llm/LlmRegistry.java). [Policy purge][c-purge] advances the revision. [Shared reads][c-db] check expiry against database time and treat storage failures as misses. Semantic matches recheck the selected row generation after searching up to 32 candidates. Physical cleanup removes expired rows. [HTTP coverage][cache] checks caller separation, revision changes, bypass, recovery and revocation. |
+
+### Shared semantic cache across connections
+
+A [#447](https://github.com/funky-eyes/clever/issues/447) experiment exercised the [JDBC cache](../core/src/main/java/icu/funkye/clever/llm/LlmJdbcChatCache.java) with two independent pools on each of PostgreSQL and MySQL. A peer matched the same vector and namespace. A different Chat fingerprint or embedding model version missed. Replacing the source invalidated the peer's old match and prevented it from copying the stale reply to a new exact key. A fresh copy kept the original expiry.
+
+After a two-second entry expired by database time, neither lookup served it, even before physical deletion. Attempts to copy the expired reply both before and after cleanup left the destination empty. Two concurrent operations then competed for each of 96 fresh pairs of slots per engine.
+
+| Concurrent operations | Result per database |
+| --- | --- |
+| Copy a semantic match to an exact key while writing a fresh exact answer there | All 96 destinations held the fresh answer. |
+| Delete expired rows while replacing an expired source with a live vector | All 96 new sources remained searchable. No old generation was readable. |
+
+A new client JVM opened fresh pools against each still-running database and verified all 194 entries, including 97 searchable sources. These storage checks used synthetic bytes and vectors. They leave database restart, policy-level invalidation during a gateway request, managed embeddings and Redis vector search open. The [production module](../core/src/main/java/icu/funkye/clever/persistence/LlmJdbcModule.java) enables shared storage only on PostgreSQL and MySQL.
 
 ## Evaluating shared token admission in #365
 
