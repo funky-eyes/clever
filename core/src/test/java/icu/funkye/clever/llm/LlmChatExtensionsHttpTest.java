@@ -623,6 +623,84 @@ class LlmChatExtensionsHttpTest {
         assertThat(fixture.chatCalls).hasValue(3);
         assertThat(fixture.moderationCalls).hasValue(0);
         assertThat(fixture.inspectionCount).hasValue(0);
+
+        body.put("version", 4);
+        external.put("direction", "output").put("output_fail_open", true);
+        assertThat(putPolicy(admin, policy, manager, body).statusCode()).isEqualTo(400);
+        external.remove("fail_open");
+        var updated = putPolicy(admin, policy, manager, body);
+        assertThat(updated.statusCode()).as(updated.body()).isEqualTo(200);
+        assertThat(json(updated).at("/external_guardrails/output_fail_open").booleanValue())
+                .isTrue();
+        int priorCalls = calls.get();
+        var cold = prompt("output only");
+        var refused = gateway.post(CHAT, caller, cold);
+        assertThat(refused.statusCode()).isEqualTo(422);
+        assertThat(refused.body()).contains("guardrail_blocked").doesNotContain("answer-4", "rotated-lakera-key");
+        assertThat(calls).hasValue(priorCalls + 1);
+        assertThat(fixture.moderationRequest.get().at("/messages/0/role").asText())
+                .isEqualTo("assistant");
+        assertThat(fixture.moderationRequest.get().at("/messages/0/content").asText())
+                .isEqualTo("answer-4");
+        response.set(JSON.createObjectNode().put("flagged", false));
+        assertThat(answer(gateway.post(CHAT, caller, cold))).isEqualTo("answer-5");
+        assertThat(gateway.post(CHAT, caller, cold).headers().firstValue("x-clever-cache"))
+                .contains("hit");
+        assertThat(calls).hasValue(priorCalls + 3);
+        response.set(JSON.createObjectNode().put("flagged", true));
+        var warmDenied = gateway.post(CHAT, caller, cold);
+        assertThat(warmDenied.statusCode()).isEqualTo(422);
+        assertThat(warmDenied.body()).doesNotContain("answer-5", "rotated-lakera-key");
+        assertThat(calls).hasValue(priorCalls + 4);
+        assertThat(fixture.chatCalls).hasValue(5);
+        response.set(JSON.createObjectNode().put("flagged", false));
+        body.put("version", 5);
+        external.put("direction", "both").put("fail_open", true).put("output_fail_open", false);
+        assertThat(putPolicy(admin, policy, manager, body).statusCode()).isEqualTo(200);
+        var dual = prompt("dual");
+        assertThat(answer(gateway.post(CHAT, caller, dual))).isEqualTo("answer-6");
+        assertThat(calls).hasValue(priorCalls + 6);
+        assertThat(fixture.moderationRequest.get().at("/messages/0/role").asText())
+                .isEqualTo("assistant");
+        assertThat(fixture.moderationRequest.get().at("/messages/0/content").asText())
+                .isEqualTo("answer-6");
+        assertThat(fixture.inspectorAuth.get()).isEqualTo("Bearer rotated-lakera-key");
+
+        body.put("version", 6);
+        external.put("direction", "output").remove("fail_open");
+        assertThat(putPolicy(admin, policy, manager, body).statusCode()).isEqualTo(200);
+        response.set(JSON.createObjectNode().put("flagged", true));
+        var held = gateway.post(CHAT, caller, stream.toString());
+        assertThat(held.statusCode()).isEqualTo(200);
+        assertThat(held.body())
+                .contains("guardrail_blocked")
+                .doesNotContain("split-", "marker", "[DONE]", "rotated-lakera-key");
+        assertThat(fixture.moderationRequest.get().at("/messages/0/content").asText())
+                .isEqualTo("split-marker");
+        assertThat(fixture.moderationRequest.get().at("/messages/0/role").asText())
+                .isEqualTo("assistant");
+        response.set(JSON.createObjectNode());
+        assertThat(gateway.post(CHAT, caller, stream.toString()).body())
+                .contains("guardrail_unavailable")
+                .doesNotContain("split-", "marker", "[DONE]");
+        response.set(JSON.createObjectNode().put("flagged", false));
+        assertThat(gateway.post(CHAT, caller, stream.toString()).body()).contains("split-", "marker", "[DONE]");
+        assertThat(calls).hasValue(priorCalls + 9);
+
+        body.put("version", 7);
+        external.put("mode", "monitor");
+        revision.set(0);
+        fixture.moderationBeforeReply.set(() -> {
+            try {
+                revision.set(putPolicy(admin, policy, manager, body).statusCode());
+            } catch (Exception failure) {
+                throw new IllegalStateException(failure);
+            }
+        });
+        var staleOutput = gateway.post(CHAT, caller, prompt("revision during output"));
+        assertThat(revision).hasValue(200);
+        assertThat(staleOutput.statusCode()).isEqualTo(409);
+        assertThat(staleOutput.body()).contains("chat_policy_changed").doesNotContain("answer-", "rotated-lakera-key");
     }
 
     private static HttpResponse<String> putPolicy(HttpClient client, URI uri, String bearer, ObjectNode body)
@@ -2003,6 +2081,29 @@ class LlmChatExtensionsHttpTest {
                 int count = chatCalls.incrementAndGet();
                 var hook = pendingHook.getAndSet(null);
                 if (hook != null) hook.run();
+                if (received.path("stream").asBoolean(false)) {
+                    exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+                    exchange.sendResponseHeaders(200, 0);
+                    var out = exchange.getResponseBody();
+                    for (String textPart : List.of("split-", "marker", "")) {
+                        var frame = JSON.createObjectNode()
+                                .put("object", "chat.completion.chunk")
+                                .put("id", "stream")
+                                .put("created", 1)
+                                .put("model", "native-chat");
+                        var choice = frame.putArray("choices").addObject().put("index", 0);
+                        var delta = choice.putObject("delta");
+                        if (textPart.isEmpty()) choice.put("finish_reason", "stop");
+                        else {
+                            choice.putNull("finish_reason");
+                            if (textPart.equals("split-")) delta.put("role", "assistant");
+                            delta.put("content", textPart);
+                        }
+                        out.write(OpenAiStreamChunks.frame(JSON.writeValueAsBytes(frame)));
+                    }
+                    out.write(OpenAiStreamChunks.DONE);
+                    return;
+                }
                 var output = JSON.createObjectNode()
                         .put("object", "chat.completion")
                         .put("id", "provider-" + count)

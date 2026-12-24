@@ -138,3 +138,32 @@ test('Lakera sends only its own input policy and never borrows another backend c
   assert.match(page, /llmLakeraInputWindowHelp/);
   assert.match(page, /llmLakeraFailOpen/);
 });
+
+test('Lakera output checks never inherit the input failure switch or the previous service direction', () => {
+  const both = { ...moderation, backend: 'lakera', direction: 'both', fail_open: true, output_fail_open: false };
+  const output = { ...moderation, backend: 'lakera', direction: 'output', output_fail_open: true };
+  for (const view of [both, output]) {
+    assert.equal(validInspector(view), true);
+    const { has_credential, ...wire } = view;
+    assert.deepEqual(inspectorPayload(inspectorFields(view), view, 'keep'), wire);
+  }
+  assert.equal(inspectorFields(both).output_fail_open, false);
+  for (const bad of [{ ...both, output_fail_open: 1 }, { ...output, fail_open: true },
+    { ...output, input_messages: 'latest_turn' }, { ...moderation, output_fail_open: false },
+    { ...presidio, output_fail_open: true }, { ...both, direction: 'input' }, { ...both, direction: 'other' }]) {
+    assert.equal(validInspector(bad), false);
+  }
+  const changed = changeInspector('lakera', presidio);
+  assert.equal(changed.external.direction, 'input');
+  assert.equal(changed.external.output_fail_open, false);
+  const fields = { ...inspectorFields(both), input_messages: 'latest_turn', direction: 'output' };
+  assert.deepEqual(inspectorPayload(fields, both, 'keep'), {
+    backend: 'lakera', direction: 'output', action: 'block', mode: 'enforce', timeout_ms: 500, output_fail_open: false,
+  });
+  assert.equal(inspectorPayload({ ...fields, direction: 'other' }, both, 'keep'), 'llmInvalidResponse');
+  assert.equal(inspectorPayload({ ...fields, output_fail_open: 'true' }, both, 'keep'), 'llmInvalidResponse');
+  for (const locale of ['en-US', 'zh-CN']) {
+    assert.match(translate(locale, 'llmLakeraOutputHelp'), /assistant/);
+    assert.match(translate(locale, 'llmLakeraOutputFailOpen'), /Lakera/);
+  }
+});
