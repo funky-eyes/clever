@@ -60,6 +60,73 @@ class LlmJdbcChatCacheTest {
     }
 
     @Test
+    void corruptOrEvictedSharedVectorCannotHideTheNextQualifiedReply() throws Exception {
+        try (var db = database()) {
+            try (var c = db.getConnection();
+                    var s = c.createStatement()) {
+                s.execute("CREATE TABLE clever_llm_chat_cache (slot INTEGER PRIMARY KEY, digest VARCHAR(64),"
+                        + " generation VARCHAR(36), expires_at BIGINT, reply BLOB, partition_digest VARCHAR(64),"
+                        + " embedding BLOB)");
+            }
+            var writer = new LlmJdbcChatCache(db, true);
+            var reader = new LlmJdbcChatCache(db, true);
+            var query = new LlmSemanticChatCache.Query(
+                    new LlmSemanticChatCache.Namespace(
+                            FIRST, "model", 1, "provider", 1, "openai", "https://example.test", "embed"),
+                    "hello");
+            var best = vector("[1,0]");
+            var near = vector("[1,0.05]");
+            // The longer-lived, less similar row sorts first in the shared candidate scan.
+            assertThat(writer.put(SECOND, "near".getBytes(), 300, new LlmSemanticProbe.Result(query, near)))
+                    .isTrue();
+            assertThat(writer.put(FIRST, "best".getBytes(), 60, new LlmSemanticProbe.Result(query, best)))
+                    .isTrue();
+            var original = reader.find(query, best, 0.98);
+            assertThat(original.key()).isEqualTo(FIRST);
+            assertThat(reader.read(original, 256).value()).isEqualTo("best".getBytes());
+
+            try (var c = db.getConnection();
+                    var damage = c.prepareStatement("UPDATE clever_llm_chat_cache SET embedding=? WHERE digest=?")) {
+                damage.setString(2, FIRST.digest());
+                byte[] nonFinite = java.nio.ByteBuffer.allocate(8)
+                        .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                        .putFloat(Float.NaN)
+                        .array();
+                for (byte[] malformed : new byte[][] {null, new byte[1], new byte[8], nonFinite}) {
+                    damage.setBytes(1, malformed);
+                    assertThat(damage.executeUpdate()).isOne();
+                    var fallback = reader.find(query, best, 0.98);
+                    assertThat(fallback.key()).isEqualTo(SECOND);
+                    assertThat(reader.read(fallback, 256).value()).isEqualTo("near".getBytes());
+                    assertThat(reader.find(query, best, 1)).isNull();
+                }
+            }
+
+            // Restore a valid vector, then evict it by replacing the slot from the other gateway.
+            assertThat(writer.put(FIRST, "new".getBytes(), 60, new LlmSemanticProbe.Result(query, best)))
+                    .isTrue();
+            var restored = reader.find(query, best, 1);
+            assertThat(restored.key()).isEqualTo(FIRST);
+            assertThat(reader.read(original, 256)).isNull();
+            var collision = new LlmExactChatCache.Key("111" + "c".repeat(61));
+            assertThat(writer.put(collision, "other".getBytes(), 60, null)).isTrue();
+            assertThat(reader.read(restored, 256)).isNull();
+            assertThat(reader.read(FIRST, 256)).isNull();
+            assertThat(reader.read(collision, 256).value()).isEqualTo("other".getBytes());
+            assertThat(reader.find(query, best, 0.98).key()).isEqualTo(SECOND);
+        }
+    }
+
+    private static LlmSemanticChatCache.Vector vector(String coordinates) {
+        return LlmSemanticChatCache.vector(GatewayResponse.json(
+                200,
+                """
+                {"object":"list","data":[{"object":"embedding","index":0,"embedding":%s}]}
+                """
+                        .formatted(coordinates)));
+    }
+
+    @Test
     void storageFailureIsAMiss() throws Exception {
         var db = database();
         db.close();
