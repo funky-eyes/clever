@@ -580,7 +580,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
 
     private static String inspectorContext(String team, String modelId, LlmExternalChatInspector.Config external) {
         if (external == null) throw new IllegalArgumentException("External guardrail configuration is required");
-        return "llm-chat-inspector:" + team + ":" + modelId + ":" + external.endpoint();
+        return "llm-chat-inspector:" + team + ":" + modelId + ":" + external.credentialScope();
     }
 
     private static Model readModelProjection(ResultSet row) throws SQLException {

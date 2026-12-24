@@ -167,3 +167,40 @@ test('Lakera output checks never inherit the input failure switch or the previou
     assert.match(translate(locale, 'llmLakeraOutputFailOpen'), /Lakera/);
   }
 });
+
+test('Lakera project changes never reuse a credential from another project or backend', () => {
+  const stored = { ...moderation, backend: 'lakera', project_id: 'project-West_42', fail_open: false };
+  assert.equal(validInspector(stored), true);
+  const fields = inspectorFields(stored);
+  assert.equal(fields.project_id, stored.project_id);
+  const { has_credential, ...wire } = stored;
+  assert.deepEqual(inspectorPayload(fields, stored, 'keep'), wire);
+  assert.equal(changeInspector('lakera', stored).external.project_id, stored.project_id);
+  assert.equal(changeInspector('presidio', stored).external.project_id, '');
+  for (const project_id of ['project-west_42', '', 'project-' + 'x'.repeat(120)]) {
+    const next = { ...fields, project_id };
+    assert.equal(inspectorPayload(next, stored, 'keep'), 'llmLakeraProjectCredential');
+    const saved = inspectorPayload(next, stored, 'replace', 'replacement');
+    assert.equal(saved.credential, 'replacement');
+    assert.equal(saved.project_id, project_id || undefined);
+    assert.equal('project_id' in saved, Boolean(project_id));
+  }
+  for (const project_id of [' project-x', 'project-x\n', 'project-', 'project-ü', 'project-../a',
+    'project-' + 'X'.repeat(121), 1, null, ['project-Abc']]) {
+    assert.equal(validInspector({ ...stored, project_id }), false);
+    assert.equal(inspectorPayload({ ...fields, project_id }, stored, 'replace', 'ignored'), 'llmLakeraProjectInvalid');
+  }
+  assert.equal(validInspector({ ...stored, project_id: '' }), false);
+  for (const view of [presidio, moderation]) {
+    assert.equal(validInspector({ ...view, project_id: stored.project_id }), false);
+    const other = { ...inspectorFields(view), project_id: stored.project_id };
+    assert.equal('project_id' in inspectorPayload(other, view, 'keep'), false);
+  }
+  const legacy = { ...moderation, backend: 'lakera' };
+  assert.equal(inspectorPayload(fields, legacy, 'keep'), 'llmLakeraProjectCredential');
+  assert.ok(page.includes("name={['external', 'project_id']}"));
+  for (const locale of ['en-US', 'zh-CN']) {
+    assert.match(translate(locale, 'llmLakeraProjectHelp'), /project-/);
+    assert.match(translate(locale, 'llmLakeraProjectCredential'), /Lakera/);
+  }
+});

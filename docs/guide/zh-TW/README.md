@@ -450,7 +450,7 @@ Chat 輸出護欄會分別檢查每個回傳工具呼叫的參數，包括跨串
 
 **監測**模式記錄命中後放行。**執行**模式會在推論前攔截命中的輸入（HTTP 422）。遠端審核失敗時，執行模式預設傳回 HTTP 503。僅在允許這類故障期間繼續請求時啟用 `fail_open`。[OpenAI Moderation 設定](../../llm-registry.md#openai-moderation-for-input-text)
 
-升級所有副本後，選擇 **Lakera Guard** 並輸入獨立的 API 金鑰。可檢查輸入、輸出或兩者。Clever 會依所選方向將輸入以 `user` 角色、輸出（含快取回覆與工具參數）以 `assistant` 角色傳送至 `api.lakera.ai`，監測模式也會傳送。若要攔截內容，請在 Lakera 為對應角色開啟攔截，並在 Clever 選擇**執行**。執行模式會暫存串流輸出直至檢查完成，監測模式則立即轉送。輸入與輸出的故障放行開關預設皆關閉。 [限制與故障處理](../../llm-registry.md#lakera-guard-for-input-text)
+升級所有副本後，選擇 **Lakera Guard** 並輸入獨立的 API 金鑰。可檢查輸入、輸出或兩者。Clever 會依所選方向將輸入以 `user` 角色、輸出（含快取回覆與工具參數）以 `assistant` 角色傳送至 `api.lakera.ai`，監測模式也會傳送。若要攔截內容，請在 Lakera 為對應角色開啟攔截，並在 Clever 選擇**執行**。執行模式會暫存串流輸出直至檢查完成，監測模式則立即轉送。輸入與輸出的故障放行開關預設皆關閉。 可填入 `project_id` 為輸入和輸出指定同一專案，留空使用預設政策。切換專案或恢復預設政策時須重新輸入 API 金鑰。 [限制與故障處理](../../llm-registry.md#lakera-guard-for-input-text)
 
 在聊天策略中設定語意選模，或讓有限數量的模型共同回答，再由評審模型生成最終回覆。 [語意路由](../../llm-registry.md#semantic-model-routing) · [多模型評審](../../llm-registry.md#multi-model-ensemble-and-judge)
 

@@ -243,15 +243,21 @@ class LlmChatExtensionsHttpTest {
     }
 
     private static void exerciseModeration(LlmExternalChatInspector.Backend backend) throws Exception {
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        exerciseModeration(backend, StandardDatabaseDialect.H2, config);
+    }
+
+    private static void exerciseModeration(
+            LlmExternalChatInspector.Backend backend, StandardDatabaseDialect dialect, HikariConfig config)
+            throws Exception {
         try (var fixture = new Provider();
                 var transport = new ApacheLlmTransport(2, TIMEOUT);
                 var admin = HttpClient.newHttpClient()) {
-            var config = new HikariConfig();
-            config.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
-            config.setUsername("sa");
             try (var db = new HikariDataSource(config);
                     var adapter = new OpenAiChatAdapter(transport, TIMEOUT, LIMIT, LIMIT)) {
-                new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+                new JdbcSchemaMigrator(db, dialect).migrate();
                 var identities = new JdbcIdentityStore(db);
                 identities.ensureBuiltInRoles();
                 var owner = identities.createUser("moderation-owner", null, null, "hash", false, List.of());
@@ -297,7 +303,8 @@ class LlmChatExtensionsHttpTest {
                     URI policy = gateway.get(path, manager).uri();
                     if (backend == LlmExternalChatInspector.Backend.LAKERA) {
                         verifyLakera(gateway, fixture, admin, policy, manager, caller);
-                        assertEncrypted(db, model.id(), "rotated-lakera-key");
+                        assertEncrypted(db, model.id(), "scoped-lakera-key");
+                        assertProjectBinding(db, registry, team, model.id());
                         return;
                     }
                     assertThat(json(gateway.get(path, manager))
@@ -529,16 +536,49 @@ class LlmChatExtensionsHttpTest {
         }
     }
 
+    private static void assertProjectBinding(HikariDataSource db, JdbcLlmRegistry registry, String team, String model)
+            throws Exception {
+        var saved = registry.chatPolicy(team, model);
+        assertThat(saved.inspectorCredential()).isEqualTo("scoped-lakera-key");
+        var original = saved.externalGuardrails().toJson();
+        assertThat(original.path("project_id").asText()).isEqualTo("project-West_42");
+        try (var c = db.getConnection();
+                var update = c.prepareStatement(
+                        "UPDATE clever_llm_model SET chat_external_guardrails=? WHERE id=? AND team_id=?")) {
+            update.setString(2, model);
+            update.setString(3, team);
+            try {
+                var noProject = original.deepCopy();
+                noProject.remove("project_id");
+                for (var mismatch : List.of(original.deepCopy().put("project_id", "project-west_42"), noProject)) {
+                    update.setString(1, mismatch.toString());
+                    assertThat(update.executeUpdate()).isOne();
+                    org.assertj.core.api.Assertions.assertThatThrownBy(() -> registry.chatPolicy(team, model))
+                            .isInstanceOf(SQLException.class)
+                            .hasMessageNotContaining("scoped-lakera-key");
+                }
+            } finally {
+                update.setString(1, original.toString());
+                assertThat(update.executeUpdate()).isOne();
+            }
+        }
+        assertThat(registry.chatPolicy(team, model).inspectorCredential()).isEqualTo("scoped-lakera-key");
+    }
+
     private static void verifyLakera(
             NettyHttp1TestServer gateway, Provider fixture, HttpClient admin, URI policy, String manager, String caller)
             throws Exception {
         var calls = new AtomicInteger();
+        var projects = new java.util.concurrent.ConcurrentLinkedQueue<String>();
         var response = new AtomicReference<>(JSON.createObjectNode().put("flagged", false));
         fixture.http.createContext("/v2/guard", exchange -> {
             try (exchange) {
                 calls.incrementAndGet();
                 fixture.inspectorAuth.set(exchange.getRequestHeaders().getFirst("Authorization"));
-                fixture.moderationRequest.set(Provider.read(exchange));
+                var request = Provider.read(exchange);
+                projects.add(
+                        request.has("project_id") ? request.path("project_id").asText() : "default");
+                fixture.moderationRequest.set(request);
                 var update = fixture.moderationBeforeReply.getAndSet(null);
                 if (update != null) update.run();
                 Provider.send(exchange, response.get());
@@ -701,6 +741,68 @@ class LlmChatExtensionsHttpTest {
         assertThat(revision).hasValue(200);
         assertThat(staleOutput.statusCode()).isEqualTo(409);
         assertThat(staleOutput.body()).contains("chat_policy_changed").doesNotContain("answer-", "rotated-lakera-key");
+        assertThat(projects).hasSize(calls.get()).containsOnly("default");
+        projects.clear();
+        body.put("version", 8);
+        external.put("direction", "both").put("mode", "enforce").put("project_id", "project-West_42");
+        assertThat(putPolicy(admin, policy, manager, body).statusCode()).isEqualTo(400);
+        external.put("credential", "scoped-lakera-key");
+        assertThat(putPolicy(admin, policy, caller, body).statusCode()).isIn(401, 403);
+        assertThat(putPolicy(admin, policy, manager, body.deepCopy().put("version", 7))
+                        .statusCode())
+                .isEqualTo(409);
+        external.put("project_id", "project-Bad/Path");
+        assertThat(putPolicy(admin, policy, manager, body).statusCode()).isEqualTo(400);
+        external.put("project_id", "project-West_42");
+        var selected = putPolicy(admin, policy, manager, body);
+        assertThat(selected.statusCode()).as(selected.body()).isEqualTo(200);
+        assertThat(selected.body()).doesNotContain("scoped-lakera-key");
+        assertThat(json(selected).at("/external_guardrails/project_id").asText())
+                .isEqualTo("project-West_42");
+        assertThat(projects).isEmpty();
+
+        body.put("version", 9);
+        external.remove("credential");
+        external.remove("project_id");
+        assertThat(putPolicy(admin, policy, manager, body).statusCode()).isEqualTo(400);
+        external.put("project_id", "project-west_42");
+        assertThat(putPolicy(admin, policy, manager, body).statusCode()).isEqualTo(400);
+        external.put("project_id", "project-West_42");
+        assertThat(putPolicy(admin, policy, manager, body).statusCode()).isEqualTo(200);
+        int priorInference = fixture.chatCalls.get();
+        assertThat(gateway.post(CHAT, caller, dual).statusCode()).isEqualTo(200);
+        assertThat(gateway.post(CHAT, caller, dual).headers().firstValue("x-clever-cache"))
+                .contains("hit");
+        assertThat(fixture.chatCalls).hasValue(priorInference + 1);
+        assertThat(gateway.post(CHAT, caller, stream.toString()).body()).contains("[DONE]");
+        assertThat(projects).hasSize(6).containsOnly("project-West_42");
+        assertThat(fixture.inspectorAuth.get()).isEqualTo("Bearer scoped-lakera-key");
+
+        var omitted = body.deepCopy().put("version", 10);
+        omitted.remove("external_guardrails");
+        var retainedProject = putPolicy(admin, policy, manager, omitted);
+        assertThat(retainedProject.statusCode()).isEqualTo(200);
+        assertThat(json(retainedProject).at("/external_guardrails/project_id").asText())
+                .isEqualTo("project-West_42");
+
+        // Switching back to the service default is also a project boundary.
+        body.put("version", 11);
+        external.remove("project_id");
+        external.putNull("credential");
+        assertThat(putPolicy(admin, policy, manager, body).statusCode()).isEqualTo(400);
+        external.put("credential", "default-lakera-key");
+        var restored = putPolicy(admin, policy, manager, body);
+        assertThat(restored.statusCode()).isEqualTo(200);
+        assertThat(json(restored).path("external_guardrails").has("project_id")).isFalse();
+        projects.clear();
+        assertThat(gateway.post(CHAT, caller, dual).statusCode()).isEqualTo(200);
+        assertThat(projects).containsExactly("default", "default");
+        assertThat(fixture.inspectorAuth.get()).isEqualTo("Bearer default-lakera-key");
+        assertThat(fixture.chatCalls).hasValue(priorInference + 3);
+
+        body.put("version", 12);
+        external.put("credential", "scoped-lakera-key").put("project_id", "project-West_42");
+        assertThat(putPolicy(admin, policy, manager, body).statusCode()).isEqualTo(200);
     }
 
     private static HttpResponse<String> putPolicy(HttpClient client, URI uri, String bearer, ObjectNode body)
@@ -1015,6 +1117,7 @@ class LlmChatExtensionsHttpTest {
         config.setPassword(System.getenv(prefix + "PASSWORD"));
         config.setMaximumPoolSize(4);
         sharedCache(dialect, config);
+        exerciseModeration(LlmExternalChatInspector.Backend.LAKERA, dialect, config);
     }
 
     private void sharedCache(StandardDatabaseDialect dialect, HikariConfig config) throws Exception {
