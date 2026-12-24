@@ -2080,6 +2080,89 @@ class GatewayOAuthTokenProviderTest {
     }
 
     @Test
+    void invalidGrantFencesAlreadySelectedCredentialsBeforeStorageDeletion() throws Exception {
+        var reply = new CountDownLatch(1);
+        var deleting = new CountDownLatch(1);
+        var allowDelete = new CountDownLatch(1);
+        var deleted = new CompletableFuture<Boolean>();
+        var refreshes = new AtomicInteger();
+        server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        server.createContext("/token", exchange -> {
+            refreshes.incrementAndGet();
+            try {
+                if (reply.await(5, TimeUnit.SECONDS)) json(exchange, 400, "{\"error\":\"invalid_grant\"}");
+                else exchange.close();
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+                exchange.close();
+            }
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+        var gateway = gateway("http://localhost:" + port + "/mcp", authorizationCodeConfig(port));
+        var user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        var durable = new InMemoryOAuthStore();
+        long now = Instant.now().getEpochSecond();
+        durable.saveToken(bound(
+                gateway,
+                new GatewayOAuthToken(
+                        "g1", "user-1", "near-expiry", "refresh", "Bearer", now + 120, List.of(), now, now)));
+        var original = durable.findToken("g1", "user-1").orElseThrow();
+        // Keep the old row visible while the refresh worker has recorded the denial. Maintenance
+        // must not remove the row through its separate conditional delete during this interval.
+        GatewayOAuthStore store = (GatewayOAuthStore) java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {GatewayOAuthStore.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("deleteTokenIfCurrent") && !deleted.isDone()) return false;
+                    if (method.getName().equals("deleteTokenIfRefreshLease")) {
+                        deleting.countDown();
+                        if (!allowDelete.await(5, TimeUnit.SECONDS))
+                            throw new AssertionError("Timed out waiting for dispatch checks");
+                        boolean removed = durable.deleteTokenIfRefreshLease(
+                                (String) args[0], (String) args[1], (String) args[2], (long) args[3]);
+                        deleted.complete(removed);
+                        return removed;
+                    }
+                    try {
+                        return method.invoke(durable, args);
+                    } catch (java.lang.reflect.InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
+        try (var provider = new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(),
+                Duration.ofSeconds(5),
+                64 * 1024,
+                0,
+                new UpstreamTargetPolicy(Set.of("localhost"), false),
+                store,
+                Duration.ofSeconds(300),
+                Duration.ofSeconds(180))) {
+            // The stored-consent read warms and pins the same revision without starting a refresh.
+            try (var diagnostic = provider.readStoredAuthorizationCodeToken(gateway, user);
+                    var dispatch = provider.resolveDataPlaneAccessToken(gateway, user, null, () -> {})) {
+                assertThat(dispatch.accessToken()).isEqualTo(original.accessToken());
+                diagnostic.check();
+                dispatch.check();
+                reply.countDown();
+                assertThat(deleting.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(durable.findToken("g1", "user-1")).contains(original);
+                for (var held : List.of(diagnostic, dispatch)) {
+                    assertThatThrownBy(held::check)
+                            .isInstanceOfSatisfying(McpServiceException.class, denial -> assertThat(denial.code())
+                                    .isEqualTo(-32001))
+                            .hasMessage("OAuth credential was rejected; reauthorization is required");
+                }
+                assertThat(refreshes).hasValue(1);
+            } finally {
+                reply.countDown();
+                allowDelete.countDown();
+            }
+            assertThat(deleted.get(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(durable.findToken("g1", "user-1")).isEmpty();
+        }
+    }
+
+    @Test
     void rejectedCapacityRecoversWithoutRequestsFromTheRejectedUser() throws Exception {
         var tokenRequests = new AtomicInteger();
         var databaseDown = new java.util.concurrent.atomic.AtomicBoolean();
