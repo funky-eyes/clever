@@ -8,6 +8,32 @@ Clever queues a key after an attempt settles. The [JDBC projection](https://gith
 
 AISIX [flattens its usage event](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-obs/src/sink/record.rs#L314-L328) and can include captured content. The [event](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-obs/src/usage.rs#L126-L279) includes request, API key and team identifiers. Clever's projection excludes those identifiers, prompts, responses, credentials and prices. Model names can still disclose deployment details. The query checks the model against registered routes and fallbacks and excludes wildcard aliases. Each encoder applies a [model label filter](https://github.com/funky-eyes/clever/blob/ac3a089c79bb110b27131a249d37eab68dd2554e/core/src/main/java/icu/funkye/clever/llm/LlmUsageAttempt.java#L176-L180) before export. A missing model label does not imply zero usage.
 
+### Chat replies withheld after inference
+
+A successful usage event tells you the provider attempt succeeded. To tell whether a client received a reply, also check the gateway response and guardrail outcome. For example, a policy can refuse the output after the provider has finished. A cache hit that passes or fails reinspection can produce no new inference event at all.
+
+A separate loopback experiment extended the [Lakera Chat scenario](../core/src/test/java/icu/funkye/clever/llm/LlmChatExtensionsHttpTest.java#L241) from [#521](https://github.com/funky-eyes/clever/pull/521). It connected the Chat adapter directly to a synchronous JDBC usage store, counted settlement notifications and attached two [Datadog exporters](../core/src/main/java/icu/funkye/clever/llm/LlmDatadogUsageExporter.java) with independent counters and queue capacities of 64. One HTTP receiver returned 202 and the other returned 503 after reading the compressed body. This setup isolates receiver failures. The second receiver and the observer were specific to the experiment.
+
+| Observation after draining both workers | PostgreSQL | MySQL |
+| --- | ---: | ---: |
+| Provider attempts / settled rows / notifications | 10 / 10 / 10 | 10 / 10 / 10 |
+| Successful JSON attempts with provider counts | 7 | 7 |
+| Successful streaming attempts with estimates | 3 | 3 |
+| HTTP 202 receiver, delivered / failed / dropped events | 10 / 0 / 0 | 10 / 0 / 0 |
+| HTTP 503 receiver, delivered / failed / dropped events | 0 / 10 / 0 | 0 / 10 / 0 |
+
+On each engine, the first fresh request and its cache hit produced one inference. Input refusals left that count unchanged. A fresh output refusal took the count from three to four. Rejection during reinspection of a warm entry left it at five. The run also covered split streams and a policy replacement during output review.
+
+Both receivers saw the same events including multiplicities. Counts by outcome, usage state and streaming flag matched the persisted rows. Payload checks found none of the selected text, credential, team, model ID or request ID markers. These checks cover only the synthetic fixtures. The 503 receiver read the bytes even though its exporter recorded failures. A failure counter cannot establish whether a remote system processed a batch. The experiment did not exercise overload, crash recovery or live cloud permissions.
+
+### Timeout, overflow and recovery
+
+A second JDBC probe on each engine settled seven attempts while two exporters were attached. The first two shared a request ID with different attempt numbers and recorded an upstream error followed by success. The probe drove these rows directly through the store. It did not run a routing retry. Repeated finishes for the first six attempts were rejected.
+
+The first receiver read its initial upload and withheld the response past the worker's two-second budget. A test queue with room for one waiting key retained the second attempt and dropped four further events. The worker sent the queued event and a later fresh event successfully. Its final counters were two delivered, one failed and four dropped. The independent healthy receiver got all seven events once in this run. Both workers detached on close. An eighth settlement appeared in JDBC with no further delivery.
+
+The production queue holds 1,024 waiting keys. The smaller test capacity makes the loss boundary observable without predicting the load at which a deployment will drop events. Count failures and drops separately. The database can contain settled attempts missing from an otherwise healthy receiver's history.
+
 ## Field mapping
 
 Clever sends a gzip JSON array to [Datadog](https://github.com/funky-eyes/clever/blob/ac3a089c79bb110b27131a249d37eab68dd2554e/core/src/main/java/icu/funkye/clever/llm/LlmDatadogUsageExporter.java#L94-L128), a gzip Protobuf LogGroup to [SLS](https://github.com/funky-eyes/clever/blob/ac3a089c79bb110b27131a249d37eab68dd2554e/core/src/main/java/icu/funkye/clever/llm/LlmSlsUsageExporter.java#L217-L260) and gzip NDJSON to [all four object destinations](https://github.com/funky-eyes/clever/blob/ac3a089c79bb110b27131a249d37eab68dd2554e/core/src/main/java/icu/funkye/clever/llm/LlmS3UsageExporter.java#L145-L175). SLS contents are strings and omit null values. NDJSON can carry explicit nulls. The shared `schema_version` value `1.0` on SLS and objects does not guarantee identical schemas across products.
