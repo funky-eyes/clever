@@ -830,6 +830,271 @@ class LlmRealtimeContractTest {
         }
     }
 
+    private static Fixture binaryFixture() throws Exception {
+        return new Fixture(MINUTE, MINUTE, null, LlmRealtimeSocketTest.SECRET, null, 1, false, true);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void relaysAuthorizedBinaryAndTextInOrderWithOnlyJsonUsage(boolean clientFirst) throws Exception {
+        try (var fixture = binaryFixture();
+                var server = Http1WebSocketUpgradeTest.TcpFixture.http(fixture.realtime);
+                var client = HttpClient.newHttpClient()) {
+            var events = new ClientEvents();
+            var socket = connectClient(fixture, server, client, events);
+            try {
+                take(fixture.supplier.opened);
+                assertThat(take(events.text)).contains("session.created");
+                byte[] input = {0, (byte) 0xff, 0x41, (byte) 0x80};
+                byte[] output = {(byte) 0xfe, 0, (byte) 0x80, 0x42};
+                String request = "{\"type\":\"input_audio_buffer.commit\"}";
+                String done =
+                        """
+                        {"type":"response.done","response":{"id":"r1","usage":
+                        {"input_tokens":3,"output_tokens":2,"total_tokens":5}}}
+                        """;
+                if (clientFirst) sendPartialBinaryAndAwaitPong(socket, events);
+                else fixture.supplier.sendPartialBinaryAndAwaitPong();
+
+                if (clientFirst) {
+                    fixture.supplier.send(new BinaryWebSocketFrame(Unpooled.wrappedBuffer(output)));
+                    assertThat(take(events.messages)).containsExactly(output);
+                    socket.sendBinary(ByteBuffer.wrap(input, 2, 2), true).get(5, TimeUnit.SECONDS);
+                } else {
+                    socket.sendBinary(ByteBuffer.wrap(input), true).get(5, TimeUnit.SECONDS);
+                    assertThat(take(fixture.supplier.binary)).containsExactly(input);
+                    fixture.supplier.send(
+                            new ContinuationWebSocketFrame(true, 0, Unpooled.wrappedBuffer(output, 2, 2)));
+                }
+                if (clientFirst) assertThat(take(fixture.supplier.binary)).containsExactly(input);
+                else assertThat(take(events.messages)).containsExactly((byte) 0, (byte) 0xff, output[2], output[3]);
+                socket.sendText(request, true).get(5, TimeUnit.SECONDS);
+                socket.sendBinary(ByteBuffer.allocate(0), true).get(5, TimeUnit.SECONDS);
+                assertThat(take(fixture.supplier.inbound)).isEqualTo(request);
+                assertThat(take(fixture.supplier.binary)).isEmpty();
+                fixture.supplier.send(new TextWebSocketFrame(done));
+                fixture.supplier.send(new BinaryWebSocketFrame());
+                assertThat(take(events.text)).isEqualTo(done);
+                assertThat(take(events.messages)).isEmpty();
+                // JSON-looking bytes remain opaque. They must neither update usage nor enter the text queue.
+                byte[] opaque = done.replace("r1", "not-billed").getBytes(StandardCharsets.UTF_8);
+                fixture.supplier.send(new BinaryWebSocketFrame(Unpooled.wrappedBuffer(opaque)));
+                assertThat(take(events.messages)).containsExactly(opaque);
+                assertThat(events.order).containsExactly("text", "binary", "text", "binary", "binary");
+                assertThat(fixture.supplier.order).containsExactly("binary", "text", "binary");
+                socket.sendClose(1000, "").get(5, TimeUnit.SECONDS);
+                assertThat(events.closed.get(5, TimeUnit.SECONDS)).isEqualTo(1000);
+                take(fixture.supplier.disconnected);
+                var usage = fixture.settled();
+                assertThat(usage.attempts()).isOne();
+                assertThat(usage.succeeded()).isOne();
+                assertThat(usage.total()).isEqualByComparingTo("5");
+            } finally {
+                socket.abort();
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void rechecksGrantWhenCompletingAuthorizedBinaryInEitherDirection(boolean fromClient) throws Exception {
+        try (var fixture = binaryFixture();
+                var server = Http1WebSocketUpgradeTest.TcpFixture.http(fixture.realtime);
+                var client = HttpClient.newHttpClient()) {
+            var events = new ClientEvents();
+            var socket = connectClient(fixture, server, client, events);
+            try {
+                take(fixture.supplier.opened);
+                assertThat(take(events.text)).contains("session.created");
+                if (fromClient) sendPartialBinaryAndAwaitPong(socket, events);
+                else fixture.supplier.sendPartialBinaryAndAwaitPong();
+                assertThat(fixture.tokens.revoke(
+                                fixture.token.jti(),
+                                fixture.token.subject(),
+                                false,
+                                Instant.now().getEpochSecond()))
+                        .isTrue();
+                if (fromClient) socket.sendBinary(ByteBuffer.allocate(0), true).get(5, TimeUnit.SECONDS);
+                else fixture.supplier.send(new ContinuationWebSocketFrame(true, 0, Unpooled.EMPTY_BUFFER));
+                assertThat(events.closed.get(5, TimeUnit.SECONDS)).isEqualTo(1008);
+                assertThat(events.closeReason).isEqualTo("Realtime grant no longer valid");
+                take(fixture.supplier.disconnected);
+                assertThat(fixture.supplier.binary).isEmpty();
+                assertThat(events.binary).isFalse();
+                assertThat(fixture.settled().clientClosed()).isOne();
+            } finally {
+                socket.abort();
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true,0", "false,0", "true,1", "false,1"})
+    void boundsAuthorizedBinaryAfterReassembly(boolean fromClient, int excess) throws Exception {
+        try (var fixture = binaryFixture();
+                var server = Http1WebSocketUpgradeTest.TcpFixture.http(fixture.realtime);
+                var client = HttpClient.newHttpClient()) {
+            var events = new ClientEvents();
+            var socket = connectClient(fixture, server, client, events);
+            try {
+                take(fixture.supplier.opened);
+                assertThat(take(events.text)).contains("session.created");
+                byte[] payload = new byte[WebSocketEndpoint.MAX_MESSAGE_BYTES + excess];
+                payload[payload.length - 1] = (byte) 0xff;
+                int half = payload.length / 2;
+                if (fromClient) {
+                    socket.sendBinary(ByteBuffer.wrap(payload, 0, half), false).get(5, TimeUnit.SECONDS);
+                    socket.sendBinary(ByteBuffer.wrap(payload, half, payload.length - half), true)
+                            .get(5, TimeUnit.SECONDS);
+                } else {
+                    fixture.supplier.send(new BinaryWebSocketFrame(false, 0, Unpooled.wrappedBuffer(payload, 0, half)));
+                    fixture.supplier.send(new ContinuationWebSocketFrame(
+                            true, 0, Unpooled.wrappedBuffer(payload, half, payload.length - half)));
+                }
+                if (excess == 0) {
+                    assertThat(take(fromClient ? fixture.supplier.binary : events.messages))
+                            .isEqualTo(payload);
+                    socket.sendClose(1000, "").get(5, TimeUnit.SECONDS);
+                }
+                assertThat(events.closed.get(5, TimeUnit.SECONDS)).isEqualTo(excess == 0 ? 1000 : 1009);
+                take(fixture.supplier.disconnected);
+                assertThat(events.messages).isEmpty();
+                assertThat(fixture.supplier.binary).isEmpty();
+                var usage = fixture.settled();
+                assertThat(usage.requests()).isOne();
+                assertThat(usage.reported()).isZero();
+                assertThat(usage.succeeded()).isEqualTo(excess == 0 ? 1 : 0);
+            } finally {
+                socket.abort();
+            }
+        }
+    }
+
+    @Test
+    void rechecksProviderVersionBeforeDeliveringBinaryAfterAHeldTextWrite() throws Exception {
+        var held = new CompletableFuture<Void>();
+        try (var fixture = binaryFixture()) {
+            var peer = new Peer();
+            var session = fixture.connect(peer);
+            take(fixture.supplier.opened);
+            session.connected();
+            take(peer.inbound);
+            peer.nextDelivery.set(held);
+            String done =
+                    """
+                    {"type":"response.done","response":{"id":"final","usage":
+                    {"input_tokens":3,"output_tokens":2,"total_tokens":5}}}
+                    """;
+            fixture.supplier.send(new TextWebSocketFrame(done));
+            assertThat(take(peer.inbound)).isEqualTo(done);
+            fixture.supplier.send(new BinaryWebSocketFrame(Unpooled.wrappedBuffer(new byte[] {42})));
+            try (var connection = fixture.db.getConnection();
+                    var write = connection.prepareStatement(
+                            "UPDATE clever_llm_provider SET version=version+1 WHERE id=?")) {
+                write.setString(1, fixture.model.providerId());
+                assertThat(write.executeUpdate()).isOne();
+            }
+            held.complete(null);
+            assertThat(take(peer.closed)).isEqualTo(1008);
+            assertThat(peer.closeReason).hasValue("Realtime grant no longer valid");
+            take(fixture.supplier.disconnected);
+            var usage = fixture.settled();
+            assertThat(usage.clientClosed()).isOne();
+            assertThat(usage.total()).isEqualByComparingTo("5");
+            assertThat(peer.inbound).isEmpty();
+            assertThat(fixture.supplier.binary).isEmpty();
+        } finally {
+            held.cancel(false);
+        }
+    }
+
+    @Test
+    void binaryCannotBypassTheResponseLimitAndIsRejectedAfterClosure() throws Exception {
+        try (var fixture = binaryFixture()) {
+            var peer = new Peer();
+            var session = fixture.connect(peer);
+            take(fixture.supplier.opened);
+            session.connected();
+            take(peer.inbound);
+            for (int i = 0; i < 512; i++) {
+                String done = "{\"type\":\"response.done\",\"response\":{\"id\":\"r" + i + "\"}}";
+                fixture.supplier.send(new TextWebSocketFrame(done));
+                assertThat(take(peer.inbound)).isEqualTo(done);
+            }
+            assertThatThrownBy(() ->
+                            session.binary(new byte[] {1}).toCompletableFuture().get(3, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(IOException.class);
+            assertThat(take(peer.closed)).isEqualTo(1008);
+            assertThat(peer.closeReason).hasValue("Realtime response limit reached");
+            take(fixture.supplier.disconnected);
+            assertThatThrownBy(() ->
+                            session.binary(new byte[] {2}).toCompletableFuture().get(3, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(IOException.class);
+            assertThat(fixture.supplier.binary).isEmpty();
+            assertThat(fixture.settled().clientClosed()).isOne();
+            assertThat(peer.closed).isEmpty();
+        }
+    }
+
+    @Test
+    void authorizationStorageFailureStopsBinaryWithoutLeakingDetails() throws Exception {
+        try (var fixture = binaryFixture()) {
+            var peer = new Peer();
+            var session = fixture.connect(peer);
+            take(fixture.supplier.opened);
+            session.connected();
+            take(peer.inbound);
+            try (var connection = fixture.db.getConnection();
+                    var ddl = connection.createStatement()) {
+                ddl.execute("ALTER TABLE clever_llm_provider RENAME TO offline_provider");
+                try {
+                    assertThatThrownBy(() -> session.binary(new byte[] {1})
+                                    .toCompletableFuture()
+                                    .get(3, TimeUnit.SECONDS))
+                            .hasCauseInstanceOf(IOException.class)
+                            .cause()
+                            .hasMessage("Realtime session unavailable")
+                            .hasNoCause();
+                    assertThat(take(peer.closed)).isEqualTo(1011);
+                    assertThat(peer.closeReason).hasValue("Realtime session unavailable");
+                } finally {
+                    ddl.execute("ALTER TABLE offline_provider RENAME TO clever_llm_provider");
+                }
+            }
+            take(fixture.supplier.disconnected);
+            assertThat(fixture.supplier.binary).isEmpty();
+            assertThat(fixture.settled().upstreamErrors()).isOne();
+        }
+    }
+
+    @Test
+    void newProviderVersionRequiresFreshOptInEvenAfterAClientSessionUpdate() throws Exception {
+        try (var fixture = binaryFixture()) {
+            try (var connection = fixture.db.getConnection();
+                    var write = connection.prepareStatement(
+                            "UPDATE clever_llm_provider SET version=version+1 WHERE id=?")) {
+                write.setString(1, fixture.model.providerId());
+                assertThat(write.executeUpdate()).isOne();
+            }
+            var peer = new Peer();
+            var session = fixture.connect(peer);
+            take(fixture.supplier.opened);
+            session.connected();
+            take(peer.inbound);
+            session.text("{\"type\":\"session.update\",\"session\":{\"binary\":true}}")
+                    .toCompletableFuture()
+                    .get(3, TimeUnit.SECONDS);
+            assertThat(take(fixture.supplier.inbound)).contains("session.update");
+            assertThatThrownBy(() ->
+                            session.binary(new byte[] {1}).toCompletableFuture().get(3, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(IOException.class);
+            assertThat(take(peer.closed)).isEqualTo(1003);
+            take(fixture.supplier.disconnected);
+            assertThat(fixture.supplier.binary).isEmpty();
+            assertThat(fixture.settled().clientClosed()).isOne();
+        }
+    }
+
     private enum BinaryMessage {
         SINGLE,
         FRAGMENTED,
@@ -998,6 +1263,9 @@ class LlmRealtimeContractTest {
         final CompletableFuture<Integer> closed = new CompletableFuture<>();
         final CompletableFuture<Byte> pong = new CompletableFuture<>();
         private final StringBuilder pending = new StringBuilder();
+        final BlockingQueue<byte[]> messages = new LinkedBlockingQueue<>();
+        final BlockingQueue<String> order = new LinkedBlockingQueue<>();
+        final java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
         volatile boolean binary;
         String closeReason;
 
@@ -1010,6 +1278,7 @@ class LlmRealtimeContractTest {
         public CompletionStage<?> onText(WebSocket socket, CharSequence data, boolean last) {
             pending.append(data);
             if (last) {
+                order.add("text");
                 text.add(pending.toString());
                 pending.setLength(0);
             }
@@ -1019,6 +1288,14 @@ class LlmRealtimeContractTest {
         @Override
         public CompletionStage<?> onBinary(WebSocket socket, ByteBuffer data, boolean last) {
             binary = true;
+            byte[] part = new byte[data.remaining()];
+            data.get(part);
+            bytes.writeBytes(part);
+            if (last) {
+                order.add("binary");
+                messages.add(bytes.toByteArray());
+                bytes.reset();
+            }
             return null;
         }
 
@@ -1124,6 +1401,19 @@ class LlmRealtimeContractTest {
                 int sessionCapacity,
                 boolean funAsr)
                 throws Exception {
+            this(sessionLimit, idleLimit, azureQuery, secret, authority, sessionCapacity, funAsr, false);
+        }
+
+        Fixture(
+                Duration sessionLimit,
+                Duration idleLimit,
+                String azureQuery,
+                String secret,
+                URI authority,
+                int sessionCapacity,
+                boolean funAsr,
+                boolean allowBinary)
+                throws Exception {
             supplier = funAsr
                     ? new LlmRealtimeSocketTest.Supplier(LlmFunAsrWire.PATH, false)
                     : azureQuery == null
@@ -1201,8 +1491,10 @@ class LlmRealtimeContractTest {
                     Duration.ofSeconds(3),
                     sessionLimit,
                     idleLimit,
-                    Duration.ofSeconds(3),
+                    allowBinary ? MINUTE : Duration.ofSeconds(3),
                     sessionCapacity,
+                    LlmRealtimeBinaryPolicy.parse(
+                            allowBinary ? team + "/" + model.id() + "@0/" + provider.id() + "@0" : null),
                     authority == null ? new AzureOpenAi(http) : new AzureOpenAi(http, authority));
         }
 

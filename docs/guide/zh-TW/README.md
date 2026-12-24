@@ -350,6 +350,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 使用已授權的 Realtime 別名建立文字與音訊 WebSocket 工作階段。受控透傳可將供應商的固定 HTTP 方法和路徑授權給呼叫端。[Realtime WebSocket](../../llm-registry.md#realtime-websocket) · [受控透傳](../../llm-registry.md#governed-passthrough)
 
+Realtime 預設拒絕二進位訊息。僅在無需檢查內容時，才為受信任的模型與供應商版本[啟用雙向二進位轉送](../../llm-realtime-traffic.md#realtime-binary-messages)。
+
 在 `passthrough_match` 中設定路徑前綴、入站 Host 或兩者，即可用自訂路徑呼叫已授權的透傳操作。[掛載供應商操作](../../llm-registry.md#mount-a-provider-operation)
 
 設定向量模型別名時，將**模型能力**設為**向量嵌入**，並授權呼叫權杖使用該別名。SDK 可呼叫 `client.embeddings.create(model="search-embedding", input=["第一篇", "第二篇"])`。用量依權杖、別名和實際供應商彙整。 [Embeddings API](../../llm-registry.md#embeddings)

@@ -14,6 +14,8 @@ import icu.funkye.clever.server.CleverServer;
 import icu.funkye.clever.snapshot.BoundedSnapshot;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
+import io.netty.buffer.Unpooled;
+import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import org.junit.jupiter.api.Test;
 
@@ -27,6 +29,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.WebSocket;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -308,6 +311,7 @@ class LlmDataPlaneJdbcIsolationTest {
                                 Duration.ofMinutes(1),
                                 Duration.ofMinutes(1),
                                 1,
+                                LlmRealtimeBinaryPolicy.parse(team + "/realtime-model@0/realtime-provider@0"),
                                 new AzureOpenAi(transport));
                         var gateway = new CleverServer(
                                 serverConfig(url, port), router, PlatformRuntimeMetrics.disabled(), (request, peer) -> {
@@ -354,6 +358,7 @@ class LlmDataPlaneJdbcIsolationTest {
                             .contains("provider-file")
                             .doesNotContain(handle);
                     var events = new LinkedBlockingQueue<String>();
+                    var binaryReply = new CompletableFuture<byte[]>();
                     var ws = client.newWebSocketBuilder()
                             .header("Authorization", "Bearer " + bearer)
                             .buildAsync(
@@ -362,6 +367,16 @@ class LlmDataPlaneJdbcIsolationTest {
                                         @Override
                                         public void onOpen(WebSocket webSocket) {
                                             webSocket.request(1);
+                                        }
+
+                                        @Override
+                                        public CompletionStage<?> onBinary(
+                                                WebSocket webSocket, ByteBuffer data, boolean last) {
+                                            byte[] bytes = new byte[data.remaining()];
+                                            data.get(bytes);
+                                            binaryReply.complete(bytes);
+                                            webSocket.request(1);
+                                            return null;
                                         }
 
                                         @Override
@@ -376,6 +391,12 @@ class LlmDataPlaneJdbcIsolationTest {
                     assertThat(realtimeSupplier.opened.poll(5, TimeUnit.SECONDS))
                             .isNotNull();
                     assertThat(events.poll(5, TimeUnit.SECONDS)).contains("session.created");
+                    byte[] audio = {0, (byte) 0xff, 0x41, (byte) 0x80};
+                    ws.sendBinary(ByteBuffer.wrap(audio), true).get(5, TimeUnit.SECONDS);
+                    assertThat(realtimeSupplier.binary.poll(5, TimeUnit.SECONDS))
+                            .containsExactly(audio);
+                    realtimeSupplier.send(new BinaryWebSocketFrame(Unpooled.wrappedBuffer(new byte[] {42})));
+                    assertThat(binaryReply.get(5, TimeUnit.SECONDS)).containsExactly((byte) 42);
                     ws.sendText("{\"type\":\"response.create\"}", true).get(5, TimeUnit.SECONDS);
                     assertThat(realtimeSupplier.inbound.poll(5, TimeUnit.SECONDS))
                             .contains("response.create");
@@ -454,6 +475,7 @@ class LlmDataPlaneJdbcIsolationTest {
                                     Duration.ofMinutes(1),
                                     Duration.ofSeconds(5),
                                     1,
+                                    LlmRealtimeBinaryPolicy.parse(null),
                                     new AzureOpenAi(transport));
                             var closingGateway = new CleverServer(
                                     serverConfig(url, secondPort),

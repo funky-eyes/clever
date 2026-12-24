@@ -3,6 +3,7 @@ package icu.funkye.clever.llm;
 import icu.funkye.clever.routing.RequestAbortSignal;
 import icu.funkye.clever.routing.WebSocketEndpoint;
 import io.netty.bootstrap.Bootstrap;
+import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFutureListener;
@@ -40,6 +41,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Function;
 
 /** One direct, DNS-pinned client connection. Only app data crosses the two independently negotiated sockets. */
 final class LlmRealtimeSocket {
@@ -54,11 +56,17 @@ final class LlmRealtimeSocket {
 
     private final CompletableFuture<Void> ready = new CompletableFuture<>();
     private final Listener listener;
+    private final Function<byte[], CompletionStage<Void>> receiveBinary;
     private volatile Channel channel;
     private Bridge bridge;
 
     LlmRealtimeSocket(Listener listener) {
+        this(listener, null);
+    }
+
+    LlmRealtimeSocket(Listener listener, Function<byte[], CompletionStage<Void>> receiveBinary) {
         this.listener = listener;
+        this.receiveBinary = receiveBinary;
     }
 
     void connect(
@@ -190,7 +198,7 @@ final class LlmRealtimeSocket {
     }
 
     private final class Bridge extends SimpleChannelInboundHandler<WebSocketFrame> {
-        private final ArrayDeque<Text> pending = new ArrayDeque<>();
+        private final ArrayDeque<Message> pending = new ArrayDeque<>();
         private ChannelHandlerContext context;
         private boolean started;
         private boolean delivering;
@@ -199,7 +207,7 @@ final class LlmRealtimeSocket {
         private int pendingBytes;
         private int closingStatus;
 
-        private record Text(String message, int bytes) {}
+        private record Message(String text, byte[] binary, int bytes) {}
 
         @Override
         public void handlerAdded(ChannelHandlerContext ctx) {
@@ -242,33 +250,38 @@ final class LlmRealtimeSocket {
                 deliver();
                 return;
             }
-            if (!(frame instanceof TextWebSocketFrame text)) {
+            if (!(frame instanceof TextWebSocketFrame)
+                    && !(frame instanceof BinaryWebSocketFrame && receiveBinary != null)) {
                 notifyClosed(1003);
                 return;
             }
-            int bytes = text.content().readableBytes();
+            int bytes = frame.content().readableBytes();
             if (bytes > MAX_BYTES - pendingBytes || pending.size() == MAX_PENDING_MESSAGES) {
                 notifyClosed(1009);
                 return;
             }
-            pending.addLast(new Text(text.text(), bytes));
+            // The inbound frame is released on return. Own the payload until its asynchronous write finishes.
+            pending.addLast(
+                    frame instanceof TextWebSocketFrame text
+                            ? new Message(text.text(), null, bytes)
+                            : new Message(null, ByteBufUtil.getBytes(frame.content()), bytes));
             pendingBytes += bytes;
             deliver();
         }
 
         private void deliver() {
             if (!started || delivering || ended) return;
-            var text = pending.pollFirst();
-            if (text == null) {
+            var message = pending.pollFirst();
+            if (message == null) {
                 if (closingStatus != 0) {
                     notifyClosed(closingStatus);
                 } else if (context.channel().isActive()) context.read();
                 return;
             }
             delivering = true;
-            listener.textFromUpstream(text.message())
+            (message.text() != null ? listener.textFromUpstream(message.text()) : receiveBinary.apply(message.binary()))
                     .whenComplete((result, failure) -> context.executor().execute(() -> {
-                        pendingBytes -= text.bytes();
+                        pendingBytes -= message.bytes();
                         delivering = false;
                         if (failure == null) deliver();
                         else notifyClosed(1011);

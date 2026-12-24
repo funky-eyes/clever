@@ -350,6 +350,8 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 使用已授权的 Realtime 别名建立文本和音频 WebSocket 会话。受控透传可将供应商的固定 HTTP 方法和路径授权给调用方。[Realtime WebSocket](../../llm-registry.md#realtime-websocket) · [受控透传](../../llm-registry.md#governed-passthrough)
 
+Realtime 默认拒绝二进制消息。仅在无需内容检查时，才为受信任的模型和供应商版本[开启双向二进制透传](../../llm-realtime-traffic.md#realtime-binary-messages)。
+
 在 `passthrough_match` 中设置路径前缀、入站 Host 或两者，即可用自定义路径调用已授权的透传操作。[挂载供应商操作](../../llm-registry.md#mount-a-provider-operation)
 
 配置向量模型别名时，将**模型能力**设为**向量嵌入**，并向调用令牌授权该别名。SDK 可调用 `client.embeddings.create(model="search-embedding", input=["第一篇", "第二篇"])`。用量按令牌、别名和实际供应商归集。 [Embeddings API](../../llm-registry.md#embeddings)
