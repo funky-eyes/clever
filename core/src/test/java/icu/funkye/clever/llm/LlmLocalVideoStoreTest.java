@@ -145,6 +145,19 @@ class LlmLocalVideoStoreTest {
                                 .terminal())
                         .isTrue();
                 assertThat(local.bindingConfirmed(entry)).isTrue();
+
+                // A replica with only a published binding must also ignore a late non-terminal poll.
+                var peer = new LlmLocalVideoStore(guarded, queue, videos::get, auth::get);
+                var published =
+                        peer.find(team, token.jti(), "video", entry.id()).orElseThrow();
+                assertThat(published.revision()).isEqualTo(entry.revision() + 1);
+                assertThat(published.snapshot()).isEqualTo(finished);
+                try (var ticket = peer.reserve()) {
+                    assertThat(ticket).isNotNull();
+                    assertThat(peer.update(published, start, ticket)).isEqualTo(published);
+                }
+                assertThat(peer.findBound(team, "video", entry.id())).contains(published);
+                assertThat(durable.findBound(team, "video", entry.id())).contains(published);
                 var duplicate = new LlmJobStore.Entry(
                         "video-other",
                         "video",

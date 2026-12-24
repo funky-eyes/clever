@@ -525,6 +525,24 @@ class JdbcGatewayOAuthStoreTest {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getString("access_token_enc")).startsWith("v2:").doesNotContain("exchange-secret-2");
         }
+        // Rotate a live row without first deleting it. A stale response must not invalidate
+        // the new credential, and the consumed lease must never authorize another save.
+        var rotationPeer = new JdbcGatewayOAuthStore(
+                ds, cipher, java.time.Clock.fixed(java.time.Instant.EPOCH, java.time.ZoneOffset.UTC));
+        assertThat(rotationPeer.tryAcquireExchangeLease(
+                        "gateway-1", "user-1", audienceHash, exchangeKeyHash, "exchange-rotate", 365, 425))
+                .isTrue();
+        var rotated = new GatewayOAuthExchangeToken(
+                "gateway-1", "user-1", audienceHash, exchangeKeyHash, "exchange-secret-3", 800, 361, 365);
+        assertThat(rotationPeer.saveExchangeTokenIfLease(rotated, "exchange-rotate"))
+                .isTrue();
+        assertThat(store.saveExchangeTokenIfLease(successorExchange, "exchange-rotate"))
+                .isFalse();
+        assertThat(store.deleteExchangeTokenIfAccessToken(
+                        "gateway-1", "user-1", audienceHash, exchangeKeyHash, successorExchange.accessToken()))
+                .isFalse();
+        assertThat(store.findExchangeToken("gateway-1", "user-1", audienceHash, exchangeKeyHash))
+                .contains(rotated);
         assertThat(store.tryAcquireExchangeLease(
                         "gateway-1", "user-1", audienceHash, exchangeKeyHash, "exchange-lease-3", 370, 430))
                 .isTrue();
