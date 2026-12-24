@@ -64,6 +64,67 @@ class AsyncDataPlaneAuditTest {
     }
 
     @Test
+    void concurrentCallersShareOneCapacityAndAccountForEveryAudit() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var records = new CopyOnWriteArrayList<AuditRecord>();
+        AuditTrailStore store = new AuditTrailStore() {
+            public void append(AuditRecord record) throws Exception {
+                entered.countDown();
+                if (!release.await(15, TimeUnit.SECONDS)) throw new IllegalStateException("audit test timeout");
+                records.add(record);
+            }
+
+            public Optional<AuditRecord> get(String id) {
+                return Optional.empty();
+            }
+
+            public List<AuditRecord> search(AuditQuery query) {
+                return List.of();
+            }
+        };
+        int capacity = 32;
+        int callers = 16;
+        int perCaller = 8;
+        var metrics = new PlatformRuntimeMetrics();
+        var request = new GatewayRequest("POST", "/mcp", null, Map.of(), new byte[0], null);
+        var start = new java.util.concurrent.CyclicBarrier(callers);
+        try (var audit = new DataPlaneAuditService(
+                new AuditTrailService(store, null, metrics), new DataPlaneAuditSettings(true, capacity, 0, 1))) {
+            // The worker has taken this record out of the queue. Hold persistence so no more
+            // slots become available until all producers have returned.
+            audit.success(request, null, "tools/call", DataPlaneAuditService.tool("in-flight"));
+            try (var producers = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+                var tasks = new java.util.ArrayList<java.util.concurrent.Future<Void>>();
+                for (int i = 0; i < callers; i++) {
+                    int id = i;
+                    tasks.add(producers.submit(() -> {
+                        start.await(5, TimeUnit.SECONDS);
+                        for (int j = 0; j < perCaller; j++) {
+                            audit.success(
+                                    request, null, "tools/call", DataPlaneAuditService.tool("call-" + id + "-" + j));
+                        }
+                        return null;
+                    }));
+                }
+                for (var task : tasks) task.get(5, TimeUnit.SECONDS);
+                assertThat(records).isEmpty();
+                assertThat(metrics.prometheus())
+                        .contains("clever_audit_data_plane_dropped_total " + (callers * perCaller - capacity) + "\n");
+            } finally {
+                release.countDown();
+            }
+        }
+        assertThat(records).hasSize(capacity + 1);
+        assertThat(records.getFirst().resourceName()).isEqualTo("in-flight");
+        assertThat(records).extracting(AuditRecord::resourceName).doesNotHaveDuplicates();
+        assertThat(metrics.prometheus())
+                .contains("clever_audit_writes_succeeded_total " + (capacity + 1) + "\n")
+                .contains("clever_audit_data_plane_dropped_total " + (callers * perCaller - capacity) + "\n");
+    }
+
+    @Test
     void failedPersistenceIsCountedWithoutChangingTheRequest() {
         AuditTrailStore store = new AuditTrailStore() {
             public void append(AuditRecord record) {
