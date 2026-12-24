@@ -1412,6 +1412,33 @@ Set the timeout between 50 and 2,000 milliseconds. Enforce mode defaults to HTTP
 
 Omit `credential` in an update to keep the current OpenAI Moderation credential. Provide a new key to switch from another inspection service. Set `external_guardrails` to `null` to disable inspection and remove its credential.
 
+### Lakera Guard for input text
+
+Upgrade every serving replica before choosing **Lakera Guard** under **Chat policy → External guardrails**. This replaces the previous external inspector on that alias. Enter a separate Lakera API key. Clever encrypts it in storage and returns only `has_credential`. A same-service update can omit `credential` to keep the key. Switching to Lakera requires a new key. To remove the key and policy before downgrading, set `external_guardrails` to `null` on the current version.
+
+Clever sends one user message to [Lakera Guard](https://docs.lakera.ai/api-reference/lakera-api/guard/screen-content) at `https://api.lakera.ai/v2/guard`. It joins selected input text fields with newlines, including in monitor mode. The default window is `all`. Choosing `latest_turn` excludes answered history and system/developer instructions from this check. The input limit is 16 fields and 16,384 UTF-16 units including separators. Inspection uses a single 50–2,000 ms budget and a 64 KiB response limit. There is no custom endpoint, project selector, PII masking or output inspection.
+
+**Check the default policy in Lakera before relying on blocking.** Lakera [Detect mode](https://docs.lakera.ai/docs/quickstart) returns `flagged=false` even for detections. Set the upstream policy to Enforce and Clever to `enforce` to block on a true boolean `flagged` (HTTP 422). Clever checks Chat input before returning a cached reply or starting inference, including for streaming requests. Clever's `monitor` mode records the result and continues. In enforce mode a failed inspection, including a missing or malformed verdict, returns HTTP 503 by default. Set `fail_open` only if an authorized request may continue after a remote failure. This option cannot override a positive verdict, a local limit or a failed authorization or policy check.
+
+For a new policy, send this body to `PUT /teams/{team}/llm/models/{model}/chat-policy`. For an update, use the current revision and preserve any other settings you need.
+
+```json
+{
+  "version": 0,
+  "guardrails": null,
+  "cache_ttl_seconds": 0,
+  "external_guardrails": {
+    "backend": "lakera",
+    "direction": "input",
+    "mode": "enforce",
+    "action": "block",
+    "timeout_ms": 1000,
+    "fail_open": false,
+    "credential": "YOUR_LAKERA_API_KEY"
+  }
+}
+```
+
 ### Semantic Chat response caching
 
 An eligible semantic hit also fills the exact layer for the paraphrased request. Its copy expires at the source entry's original deadline. Requests with `Cache-Control: no-store` skip this write.

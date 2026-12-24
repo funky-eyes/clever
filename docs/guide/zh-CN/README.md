@@ -450,6 +450,8 @@ Chat 输出护栏会分别检查每个返回工具调用的参数，包括跨流
 
 **监测**模式记录命中后放行。**执行**模式在推理前拦截命中的输入（HTTP 422）。远程审核失败时，执行模式默认返回 HTTP 503。仅在允许此类故障期间继续请求时开启 `fail_open`。[OpenAI Moderation 设置](../../llm-registry.md#openai-moderation-for-input-text)
 
+升级所有服务副本后，选择 **Lakera Guard** 并输入独立的 API 密钥。Clever 会把所选输入文本合并后发送至 `api.lakera.ai`，使用默认策略，监测模式也会发送。要在返回缓存或开始推理前拦截命中内容，请将 Lakera 设为 **Enforce**，并在 Clever 选择**执行**。Lakera 的 Detect 模式始终返回 `flagged=false`。此项仅检查输入。[限制和故障处理](../../llm-registry.md#lakera-guard-for-input-text)
+
 在聊天策略中配置语义选模，或让有限数量的模型共同回答并由评审模型生成最终回复。 [语义路由](../../llm-registry.md#semantic-model-routing) · [多模型评审](../../llm-registry.md#multi-model-ensemble-and-judge)
 
 在平台目录的 OpenAI 兼容或 Anthropic 提供方上打开 **API Key 账号**，可以配置备用密钥、查看冷却和供应商上报用量。[供应商账号](../../llm-registry.md#manage-a-secondary-provider-api-key)

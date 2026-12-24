@@ -450,6 +450,8 @@ Chat 輸出護欄會分別檢查每個回傳工具呼叫的參數，包括跨串
 
 **監測**模式記錄命中後放行。**執行**模式會在推論前攔截命中的輸入（HTTP 422）。遠端審核失敗時，執行模式預設傳回 HTTP 503。僅在允許這類故障期間繼續請求時啟用 `fail_open`。[OpenAI Moderation 設定](../../llm-registry.md#openai-moderation-for-input-text)
 
+升級所有服務副本後，選擇 **Lakera Guard** 並輸入獨立的 API 金鑰。Clever 會將選取的輸入文字合併後傳送至 `api.lakera.ai`，使用預設策略，監測模式下也會傳送。若要在回傳快取或開始推論前攔截命中內容，請將 Lakera 設為 **Enforce**，並在 Clever 選擇**執行**。Lakera 的 Detect 模式一律傳回 `flagged=false`。此項僅檢查輸入。[限制與故障處理](../../llm-registry.md#lakera-guard-for-input-text)
+
 在聊天策略中設定語意選模，或讓有限數量的模型共同回答，再由評審模型生成最終回覆。 [語意路由](../../llm-registry.md#semantic-model-routing) · [多模型評審](../../llm-registry.md#multi-model-ensemble-and-judge)
 
 在平台目錄的 OpenAI 相容或 Anthropic 供應商上開啟 API Key 帳戶，可設定備用金鑰、查看冷卻和供應商回報的用量。[供應商帳戶](../../llm-registry.md#manage-a-secondary-provider-api-key)

@@ -450,6 +450,8 @@ After upgrading every serving replica, enable **External guardrails** and select
 
 **Monitor** records flagged input and continues. **Enforce** blocks it before inference (HTTP 422). If the remote check fails, enforce mode returns HTTP 503 by default. Enable `fail_open` only if requests may continue during such failures. [OpenAI Moderation settings](../../llm-registry.md#openai-moderation-for-input-text)
 
+After upgrading all replicas, select **Lakera Guard** and enter a separate API key. Clever joins the selected input text and sends it to `api.lakera.ai` under the default policy, even in monitor mode. Set both Lakera and Clever to **Enforce** for blocking before cache hits and inference. Lakera Detect always returns `flagged=false`. This check covers input only. [Limits and failure settings](../../llm-registry.md#lakera-guard-for-input-text)
+
 Use the Chat policy editor to select one model by meaning or run a bounded panel and judge. [Semantic routing](../../llm-registry.md#semantic-model-routing) · [Ensemble](../../llm-registry.md#multi-model-ensemble-and-judge)
 
 In the platform catalog, open **API key accounts** for an OpenAI-compatible or Anthropic provider to configure a secondary key, check cooldown and review reported usage. [Provider accounts](../../llm-registry.md#manage-a-secondary-provider-api-key)
