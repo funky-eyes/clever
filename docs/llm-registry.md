@@ -1416,7 +1416,16 @@ Omit `credential` in an update to keep the current OpenAI Moderation credential.
 
 ### Lakera Guard for Chat input and output
 
-Upgrade every serving replica before choosing **Lakera Guard** under **Chat policy → External guardrails**. This replaces the previous external inspector on that alias. Enter a separate Lakera API key. Clever encrypts it in storage and returns only `has_credential`. A same-service update can omit `credential` to keep the key. Switching to Lakera requires a new key. To remove the key and policy before downgrading, set `external_guardrails` to `null` on the current version.
+Upgrade every serving replica before choosing **Lakera Guard** under **Chat policy → External guardrails**. This replaces the previous external inspector on that alias. Enter a separate Lakera API key. Clever encrypts it in storage and returns only `has_credential`. To keep the key, keep the same Lakera project when updating this model. Switching to Lakera or changing projects requires an explicit replacement key. To remove the key and policy before downgrading, set `external_guardrails` to `null` on the current version.
+
+The optional **Lakera project ID** selects the [policy used for screening](https://docs.lakera.ai/docs/quickstart) for both directions. Leave it blank in the console to use the default policy. Clever accepts `project-` followed by 1–120 ASCII letters, digits, underscores or hyphens. This is a Clever input limit. IDs are case-sensitive and visible in management responses. Never enter a key in this field. Only use a project you are authorized to access. Saving the policy does not test access with Lakera.
+
+| Chat policy update | Result |
+| --- | --- |
+| Omit `external_guardrails` | Keep the existing inspector, project and key. |
+| Supply a Lakera object with the same `project_id` | Omit `credential` to retain the key, or send a replacement. |
+| Change `project_id`, including a case change | Send the key for the new project in `credential`. Changing the project in the console clears any unsaved key. |
+| Supply a Lakera object without `project_id` | Use the default policy. Returning from an explicit project requires a replacement key. An empty string or JSON null is invalid. |
 
 Choose which Chat text may leave the gateway. Each enabled direction sends one message per nonempty inspection to [Lakera Guard](https://docs.lakera.ai/api-reference/lakera-api/guard/screen-content) at `https://api.lakera.ai/v2/guard`, even in monitor mode. The two checks use separate calls. The action must be `block`.
 
@@ -1426,9 +1435,9 @@ Choose which Chat text may leave the gateway. Each enabled direction sends one m
 | `output` | Reply text as `assistant`, including reasoning, refusal and tool argument text when present. Cached replies are checked again. Omit `input_messages` and `fail_open`. | `output_fail_open` |
 | `both` | An input check followed by a separate output check. | `fail_open` for input and `output_fail_open` for output |
 
-Clever joins projected fields with newlines. The input window defaults to `all`. Selecting `latest_turn` skips answered history and system/developer instructions on input only. A check accepts up to 16 fields and 16,384 UTF-16 units including separators. Each check has a 50–2,000 ms timeout within the request deadline and a 64 KiB verdict limit. The endpoint and default project are fixed. PII masking is unavailable.
+Clever joins projected fields with newlines. The input window defaults to `all`. Selecting `latest_turn` skips answered history and system/developer instructions on input only. A check accepts up to 16 fields and 16,384 UTF-16 units including separators. Each check has a 50–2,000 ms timeout within the request deadline and a 64 KiB verdict limit. The endpoint is fixed. PII masking is unavailable.
 
-**Check the default [Lakera policy for each enabled role](https://docs.lakera.ai/docs/policies/saas-policies).** Lakera [Detect mode](https://docs.lakera.ai/docs/quickstart) returns `flagged=false` even for detections. Set both services to enforce to block a true boolean `flagged`. For JSON replies this returns HTTP 422. A failed remote check, including a malformed verdict, blocks by default with HTTP 503 for input or 502 for output. Enable a failure switch only if authorized traffic in that direction may continue after a service failure. Neither switch overrides a positive verdict, a local size limit, or failed authorization or policy checks. A bypassed output cannot populate the cache.
+**Check the selected [Lakera policy for each enabled role](https://docs.lakera.ai/docs/policies/saas-policies).** Lakera [Detect mode](https://docs.lakera.ai/docs/quickstart) returns `flagged=false` even for detections. Set both services to enforce to block a true boolean `flagged`. For JSON replies this returns HTTP 422. A failed remote check, including a malformed verdict, blocks by default with HTTP 503 for input or 502 for output. Enable a failure switch only if authorized traffic in that direction may continue after a service failure. Neither switch overrides a positive verdict, a local size limit, or failed authorization or policy checks. A bypassed output cannot populate the cache.
 
 For streamed output, Clever's enforce mode buffers up to 1 MiB and 4,096 frames before release. The smaller inspection text limit still applies. A blocked or unavailable stream returns a terminal error event without the held text. Monitor mode alone forwards fragments immediately and inspects the assembled text at completion. It cannot retract delivered text. A blocked output may already have incurred provider costs.
 
@@ -1441,6 +1450,7 @@ For a new policy, send this body to `PUT /teams/{team}/llm/models/{model}/chat-p
   "cache_ttl_seconds": 0,
   "external_guardrails": {
     "backend": "lakera",
+    "project_id": "project-Example42",
     "direction": "both",
     "mode": "enforce",
     "action": "block",

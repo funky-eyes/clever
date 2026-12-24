@@ -60,6 +60,69 @@ class LlmExternalChatInspectorTest {
     }
 
     @Test
+    void lakeraProjectIsOptionalStrictAndCaseSensitive() {
+        var value = moderationPolicy().toJson().put("backend", "lakera");
+        var legacy = LlmExternalChatInspector.Config.parse(value);
+        assertThat(legacy.credentialScope()).isEqualTo("https://api.lakera.ai/v2/guard");
+        var moderation = moderationPolicy();
+        assertThatThrownBy(() -> new LlmExternalChatInspector.Config(
+                        moderation.endpoint(),
+                        INPUT,
+                        ENFORCE,
+                        BLOCK,
+                        null,
+                        List.of(),
+                        500,
+                        moderation.inputMessages(),
+                        moderation.backend(),
+                        false,
+                        false,
+                        "project-A"))
+                .isInstanceOf(IllegalArgumentException.class);
+        for (String project : List.of("project-A", "project-case_B-9", "project-" + "X".repeat(120))) {
+            var wire = value.deepCopy().put("project_id", project);
+            var config = LlmExternalChatInspector.Config.parse(wire);
+            assertThat(config.toJson()).isEqualTo(wire);
+            assertThat(config.endpoint()).isEqualTo("https://api.lakera.ai/v2/guard");
+            assertThat(config).isNotEqualTo(legacy);
+            assertThat(config.credentialScope())
+                    .isNotEqualTo(legacy.credentialScope())
+                    .contains(project);
+        }
+        assertThat(LlmExternalChatInspector.Config.parse(value).toJson().has("project_id"))
+                .isFalse();
+        for (String project : List.of(
+                "",
+                "project-",
+                "Project-a",
+                "project-a ",
+                " project-a",
+                "project-a\n",
+                "project-ü",
+                "project-../x",
+                "project-a:b",
+                "project-" + "a".repeat(121))) {
+            assertThatThrownBy(() -> LlmExternalChatInspector.Config.parse(
+                            value.deepCopy().put("project_id", project)))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        var arrayProject = value.deepCopy();
+        arrayProject.putArray("project_id").add("project-X");
+        var objectProject = value.deepCopy();
+        objectProject.putObject("project_id").put("id", "project-X");
+        for (var invalid : List.of(
+                value.deepCopy().putNull("project_id"),
+                value.deepCopy().put("project_id", true),
+                value.deepCopy().put("project_id", 123),
+                arrayProject,
+                objectProject,
+                moderationPolicy().toJson().put("project_id", "project-a"))) {
+            assertThatThrownBy(() -> LlmExternalChatInspector.Config.parse(invalid))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
     void lakeraUsesOnlyItsFixedInputPolicyAndOwnCredential() {
         var value = moderationPolicy().toJson().put("backend", "lakera");
         value.remove("fail_open");
@@ -349,6 +412,10 @@ class LlmExternalChatInspectorTest {
             assertThat(blocked.getLast().cardinality())
                     .isEqualTo(texts.getLast().length());
             assertThat(auth.getLast()).containsExactly("Bearer new-key");
+            var scoped = LlmExternalChatInspector.Config.parse(config.toJson().put("project_id", "project-West_42"));
+            inspector.inspect(INPUT, scoped, "project-key", texts, deadline(), ABORT, () -> {});
+            assertThat(inputs.getLast().path("project_id").asText()).isEqualTo("project-West_42");
+            assertThat(auth.getLast()).containsExactly("Bearer project-key");
             var history = prompt("private history");
             history.withArray("messages").addObject().put("role", "assistant").put("content", "past");
             history.withArray("messages").addObject().put("role", "system").put("content", "private rule");

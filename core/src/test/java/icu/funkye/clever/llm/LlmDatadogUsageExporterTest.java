@@ -237,6 +237,71 @@ class LlmDatadogUsageExporterTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Timeout(20)
+    void aTimedOutUploadLosesOnlyItsOwnBatchAndOverflowDoesNotStarveTheOtherReceiver() throws Exception {
+        try (var db = database();
+                var transport = new ApacheLlmTransport(4, Duration.ofSeconds(5));
+                var slow = new Intake(false, true);
+                var healthy = new Intake(false)) {
+            var usage = new JdbcLlmUsageStore(db);
+            var target = model(registry(db), "timed", "configured-model");
+            var delayed = new PlatformRuntimeMetrics();
+            var fast = new PlatformRuntimeMetrics();
+            var first = begin(usage, target, LlmRoutingSignal.Kind.CHAT);
+            var second = new LlmUsageStore.Key(first.requestId(), 2);
+            var route = new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.CHAT, 0, 60_000, null, false);
+            assertThat(usage.beginRouted(
+                            second, CALLER_ID, target, true, System.currentTimeMillis(), 60_000, false, route))
+                    .isTrue();
+            var third = begin(usage, target, LlmRoutingSignal.Kind.CHAT);
+            try (var stalled = new LlmDatadogUsageExporter(
+                            transport, usage, slow.uri(), DD_KEY, "gateway", 1, delayed.datadogExport());
+                    var peer = new LlmDatadogUsageExporter(
+                            transport, usage, healthy.uri(), DD_KEY, "gateway", 8, fast.datadogExport())) {
+                var counts = new LlmUsageStore.Counts(1, 1, null, 2);
+                assertThat(usage.finish(first, PlatformRuntimeMetrics.LlmStreamOutcome.UPSTREAM_ERROR, counts, 1, null))
+                        .isTrue();
+                assertThat(slow.next().body().at("/0/clever.llm.outcome").asText())
+                        .isEqualTo("upstream_error");
+                assertThat(usage.finish(second, SUCCESS, new LlmUsageStore.Counts(2, 1, null, 3), 1, null))
+                        .isTrue();
+                assertThat(usage.finish(second, SUCCESS, counts, 1, null)).isFalse();
+                assertThat(usage.finish(third, SUCCESS, new LlmUsageStore.Counts(3, 1, null, 4), 1, null))
+                        .isTrue();
+                assertThat(delayed.prometheus())
+                        .contains("clever_llm_usage_export_dropped_total{destination=\"datadog\"} 1");
+                // The first body is still held by the receiver. A new request requires the worker
+                // to leave that delivery and drain the one queued key before we release the body.
+                var next = slow.next().body();
+                assertThat(next.size()).isOne();
+                assertThat(next.at("/0/gen_ai.usage.input_tokens").asInt()).isEqualTo(2);
+                slow.release.countDown();
+            }
+            assertThat(slow.receipts).isEmpty();
+            assertThat(delayed.prometheus())
+                    .contains(
+                            "clever_llm_usage_export_failures_total{destination=\"datadog\"} 1",
+                            "clever_llm_usage_export_delivered_total{destination=\"datadog\"} 1",
+                            "clever_llm_usage_export_dropped_total{destination=\"datadog\"} 1");
+            assertThat(fast.prometheus())
+                    .contains(
+                            "clever_llm_usage_export_failures_total{destination=\"datadog\"} 0",
+                            "clever_llm_usage_export_delivered_total{destination=\"datadog\"} 3",
+                            "clever_llm_usage_export_dropped_total{destination=\"datadog\"} 0");
+            var received = new ArrayList<Integer>();
+            for (var delivery : healthy.receipts) {
+                assertThat(delivery.raw()).doesNotContain(DD_KEY, CALLER_ID, first.requestId(), third.requestId());
+                delivery.body()
+                        .forEach(event -> received.add(
+                                event.path("gen_ai.usage.input_tokens").asInt()));
+            }
+            assertThat(received).containsExactlyInAnyOrder(1, 2, 3);
+            assertThat(usage.settledUsage(java.util.List.of(first, second, third)))
+                    .hasSize(3);
+        }
+    }
+
+    @Test
     void anEncodingFailureDiscardsOnlyItsBatchAndDoesNotRetry() throws Exception {
         try (var db = database();
                 var transport = new ApacheLlmTransport(1, Duration.ofSeconds(1));
@@ -387,7 +452,13 @@ class LlmDatadogUsageExporterTest {
         private final CountDownLatch release = new CountDownLatch(1);
 
         Intake(boolean redirect) throws IOException {
+            this(redirect, false);
+        }
+
+        Intake(boolean redirect, boolean stallFirstBody) throws IOException {
+            var hold = new java.util.concurrent.atomic.AtomicBoolean(stallFirstBody);
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            if (stallFirstBody) server.setExecutor(Thread::startVirtualThread);
             server.createContext("/", exchange -> {
                 try (exchange) {
                     var headers = exchange.getRequestHeaders();
@@ -406,7 +477,15 @@ class LlmDatadogUsageExporterTest {
                             encoding,
                             headers.getFirst("DD-API-KEY"),
                             raw));
-                    if (redirect && INTAKE.equals(path)) {
+                    if (hold.compareAndSet(true, false)) {
+                        exchange.sendResponseHeaders(202, 1);
+                        try {
+                            release.await(10, TimeUnit.SECONDS);
+                        } catch (InterruptedException stopping) {
+                            Thread.currentThread().interrupt();
+                        }
+                        exchange.getResponseBody().write(1);
+                    } else if (redirect && INTAKE.equals(path)) {
                         try {
                             release.await(4, TimeUnit.SECONDS);
                         } catch (InterruptedException stopping) {

@@ -1271,13 +1271,13 @@ public final class LlmManagementApi {
         var configJson = object.deepCopy();
         var credential = configJson.remove("credential");
         var config = LlmExternalChatInspector.Config.parse(configJson);
-        boolean changedEndpoint = current.externalGuardrails() == null
+        boolean changedInspector = current.externalGuardrails() == null
                 || current.externalGuardrails().backend() != config.backend()
-                || !current.externalGuardrails().endpoint().equals(config.endpoint());
-        if (changedEndpoint) {
+                || !current.externalGuardrails().credentialScope().equals(config.credentialScope());
+        if (changedInspector) {
             if (current.inspectorCredential() != null && credential == null)
                 throw new BadInput(
-                        "Changing the external guardrail endpoint requires a replacement credential or explicit clear");
+                        "A stored guardrail credential cannot be reused for a different endpoint or project");
             if (config.backend() == LlmExternalChatInspector.Backend.PRESIDIO) {
                 try {
                     targets.validate(config.endpoint());

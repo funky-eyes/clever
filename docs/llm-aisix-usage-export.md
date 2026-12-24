@@ -32,6 +32,8 @@ A second JDBC probe on each engine settled seven attempts while two exporters we
 
 The first receiver read its initial upload and withheld the response past the worker's two-second budget. A test queue with room for one waiting key retained the second attempt and dropped four further events. The worker sent the queued event and a later fresh event successfully. Its final counters were two delivered, one failed and four dropped. The independent healthy receiver got all seven events once in this run. Both workers detached on close. An eighth settlement appeared in JDBC with no further delivery.
 
+The [Datadog regression](../core/src/test/java/icu/funkye/clever/llm/LlmDatadogUsageExporterTest.java) also tests a receiver that returns HTTP 202 headers and stalls the first response body. With three settled attempts and a single waiting slot, the expected counters are one timeout failure, one delivery and one drop. A separate receiver must receive all three events. This fixture uses H2 and real loopback HTTP.
+
 The production queue holds 1,024 waiting keys. The smaller test capacity makes the loss boundary observable without predicting the load at which a deployment will drop events. Count failures and drops separately. The database can contain settled attempts missing from an otherwise healthy receiver's history.
 
 ## Field mapping

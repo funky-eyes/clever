@@ -50,6 +50,7 @@ public final class LlmExternalChatInspector {
     private static final String MODERATION_ENDPOINT = "https://api.openai.com/v1/moderations";
     private static final String LAKERA_ENDPOINT = "https://api.lakera.ai/v2/guard";
     private static final String MODERATION_MODEL = "omni-moderation-latest";
+    private static final Pattern LAKERA_PROJECT = Pattern.compile("project-[A-Za-z0-9_-]{1,120}");
     private static final Pattern LANGUAGE = Pattern.compile("[a-z]{2}");
     private static final Pattern ENTITY = Pattern.compile("[A-Z][A-Z0-9_]{0,63}");
     private static final Pattern BEARER = Pattern.compile("[A-Za-z0-9._~+/-]++=*+");
@@ -65,7 +66,15 @@ public final class LlmExternalChatInspector {
             Set.of("backend", "direction", "mode", "action", "timeout_ms", "fail_open", "input_messages");
 
     private static final Set<String> LAKERA_FIELDS = Set.of(
-            "backend", "direction", "mode", "action", "timeout_ms", "fail_open", "input_messages", "output_fail_open");
+            "backend",
+            "direction",
+            "mode",
+            "action",
+            "timeout_ms",
+            "fail_open",
+            "input_messages",
+            "output_fail_open",
+            "project_id");
 
     public enum Backend {
         PRESIDIO(null),
@@ -90,7 +99,35 @@ public final class LlmExternalChatInspector {
             InputMessages inputMessages,
             Backend backend,
             boolean failOpen,
-            boolean outputFailOpen) {
+            boolean outputFailOpen,
+            String projectId) {
+        public Config(
+                String endpoint,
+                Direction direction,
+                Mode mode,
+                Action action,
+                String language,
+                List<String> entities,
+                int timeoutMs,
+                InputMessages inputMessages,
+                Backend backend,
+                boolean failOpen,
+                boolean outputFailOpen) {
+            this(
+                    endpoint,
+                    direction,
+                    mode,
+                    action,
+                    language,
+                    entities,
+                    timeoutMs,
+                    inputMessages,
+                    backend,
+                    failOpen,
+                    outputFailOpen,
+                    null);
+        }
+
         public Config(
                 String endpoint,
                 Direction direction,
@@ -157,6 +194,9 @@ public final class LlmExternalChatInspector {
                     || backend == null
                     || timeoutMs < 50
                     || timeoutMs > 2000) throw invalidConfig();
+            if (projectId != null
+                    && (backend != Backend.LAKERA
+                            || !LAKERA_PROJECT.matcher(projectId).matches())) throw invalidConfig();
             if (outputFailOpen && (backend != Backend.LAKERA || direction == Direction.INPUT)) throw invalidConfig();
             if (backend.fixedEndpoint != null) {
                 if (!backend.fixedEndpoint.equals(endpoint)
@@ -182,6 +222,12 @@ public final class LlmExternalChatInspector {
             entities = List.copyOf(entities);
         }
 
+        // Preserve the exact context of every existing unscoped credential. A project-specific
+        // binding cannot be mistaken for an HTTPS endpoint supplied by another inspector.
+        public String credentialScope() {
+            return projectId == null ? endpoint : "lakera-project:" + projectId + ":" + endpoint;
+        }
+
         public boolean requiresCredential() {
             return backend.fixedEndpoint != null;
         }
@@ -197,6 +243,8 @@ public final class LlmExternalChatInspector {
                 var backend = wireValue(input, "backend", Backend.values());
                 var fields = backend == Backend.LAKERA ? LAKERA_FIELDS : MODERATION_FIELDS;
                 if (backend.fixedEndpoint == null || !fields.containsAll(input.propertyNames())) throw invalidConfig();
+                var project = input.get("project_id");
+                if (project != null && !project.isTextual()) throw invalidConfig();
                 var direction = wireValue(input, "direction", Direction.values());
                 if (direction == Direction.OUTPUT && (input.has("input_messages") || input.has("fail_open")))
                     throw invalidConfig();
@@ -212,7 +260,8 @@ public final class LlmExternalChatInspector {
                         window,
                         backend,
                         optionalBoolean(input, "fail_open"),
-                        optionalBoolean(input, "output_fail_open"));
+                        optionalBoolean(input, "output_fail_open"),
+                        project == null ? null : project.textValue());
             }
             if (!PRESIDIO_FIELDS.containsAll(input.propertyNames())) throw invalidConfig();
             var entities = input.path("entities");
@@ -250,6 +299,7 @@ public final class LlmExternalChatInspector {
             if (inputMessages != InputMessages.ALL) node.put("input_messages", wire(inputMessages));
             if (backend.fixedEndpoint != null) {
                 node.put("backend", wire(backend));
+                if (projectId != null) node.put("project_id", projectId);
                 if (direction != Direction.OUTPUT) node.put("fail_open", failOpen);
                 if (direction != Direction.INPUT) node.put("output_fail_open", outputFailOpen);
                 return node;
@@ -377,7 +427,8 @@ public final class LlmExternalChatInspector {
         validateTexts(texts);
         if (config.requiresCredential()) {
             if (credential == null) throw new Unavailable();
-            if (config.backend() == Backend.LAKERA) return lakera(direction, credential, texts, phase, check);
+            if (config.backend() == Backend.LAKERA)
+                return lakera(direction, config.projectId(), credential, texts, phase, check);
             return moderate(credential, texts, phase, check);
         }
         var results = new ArrayList<BitSet>(texts.size());
@@ -406,12 +457,18 @@ public final class LlmExternalChatInspector {
     }
 
     private List<BitSet> lakera(
-            Direction direction, String credential, List<String> texts, InspectionPhase phase, BeforeDispatch check)
+            Direction direction,
+            String projectId,
+            String credential,
+            List<String> texts,
+            InspectionPhase phase,
+            BeforeDispatch check)
             throws Exception {
         // One verdict covers the entire projection, including matches across field boundaries.
         var content = String.join("\n", texts);
         if (content.length() > MAX_TEXT_UNITS) throw new Unavailable();
         var payload = OpenAiChatJson.JSON.createObjectNode();
+        if (projectId != null) payload.put("project_id", projectId);
         var role = direction == Direction.OUTPUT ? "assistant" : "user";
         payload.putArray("messages").addObject().put("role", role).put("content", content);
         var parsed = sendModeration(lakeraEndpoint, credential, payload, phase, check);

@@ -4,7 +4,7 @@ import { ApiHttpError } from '../api-error';
 import type { MessageKey } from '../i18n';
 import {
   changeInspector, credentialModes, inspectionServices, inspectorFields, inspectorPayload, inputWindows,
-  storedService, validEntities, validInspector,
+  lakeraProject, storedProject, storedService, validEntities, validInspector,
   type InspectionService, type InspectorFields, type InspectorView,
 } from '../llm-external-guardrails';
 import type { LlmApi, Model, Provider } from '../llm-data';
@@ -185,6 +185,7 @@ export function LlmChatPolicy({
   const externalEnabled = Form.useWatch('externalEnabled', form);
   const externalBackend = Form.useWatch(['external', 'backend'], { form, preserve: true });
   const externalDirection = Form.useWatch(['external', 'direction'], { form, preserve: true });
+  const project = Form.useWatch(['external', 'project_id'], { form, preserve: true });
   const lakeraEnabled = externalBackend === 'lakera';
   const moderationEnabled = externalBackend === 'openai_moderation' || lakeraEnabled;
   const lakeraOutputOnly = lakeraEnabled && externalDirection === 'output';
@@ -203,7 +204,8 @@ export function LlmChatPolicy({
   const [version, setVersion] = useState<number>();
   const [storedInspector, setStoredInspector] = useState<InspectorView>();
   const previousService = storedService(storedInspector);
-  const sameService = previousService !== undefined && previousService === externalBackend;
+  const sameService = previousService !== undefined && previousService === externalBackend
+    && (!lakeraEnabled || (project ?? '') === storedProject(storedInspector));
   const [headroomBaseWithCredential, setHeadroomBaseWithCredential] = useState<string>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -474,6 +476,13 @@ export function LlmChatPolicy({
             form.setFieldsValue(changeInspector(backend, storedInspector));
           }} />
         </Form.Item>
+        {lakeraEnabled && <Form.Item name={['external', 'project_id']} label={t('llmLakeraProject')}
+          extra={t('llmLakeraProjectHelp')} rules={[{ pattern: lakeraProject, message: t('llmLakeraProjectInvalid') }]}>
+          <Input autoComplete="off" onChange={(event) => {
+            const keep = previousService === 'lakera' && event.target.value === storedProject(storedInspector);
+            form.setFieldsValue({ inspectorCredential: undefined, inspectorCredentialMode: keep ? 'keep' : 'replace' });
+          }} />
+        </Form.Item>}
         {(!moderationEnabled || lakeraEnabled) && <Form.Item name={['external', 'direction']}
           label={t('llmGuardrailDirection')} extra={lakeraEnabled ? t('llmLakeraOutputHelp') : undefined}
           rules={[{ required: true }]}>
@@ -529,7 +538,7 @@ export function LlmChatPolicy({
           })} />
         </Form.Item>
         {credentialMode === 'replace' &&
-          <Form.Item key={externalBackend} name="inspectorCredential" label={t('llmPresidioReplacementCredential')} preserve={false}
+          <Form.Item key={lakeraEnabled ? project : externalBackend} name="inspectorCredential" label={t('llmPresidioReplacementCredential')} preserve={false}
             rules={[{ required: true, whitespace: true }]}>
             <Input.Password maxLength={8192} autoComplete="new-password" />
           </Form.Item>}
