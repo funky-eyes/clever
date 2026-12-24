@@ -73,7 +73,7 @@ class LlmDatabaseOutageHttpTest {
         var release = new java.util.concurrent.CountDownLatch(1);
         upstream.createContext("/v1/chat/completions", exchange -> {
             try (exchange) {
-                upstreamCalls.incrementAndGet();
+                int number = upstreamCalls.incrementAndGet();
                 if (hold.get()) {
                     arrived.countDown();
                     try {
@@ -84,7 +84,8 @@ class LlmDatabaseOutageHttpTest {
                     }
                 }
                 byte[] body =
-                        "{\"id\":\"one\",\"object\":\"chat.completion\",\"created\":1,\"model\":\"upstream\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":1,\"total_tokens\":3}}"
+                        "{\"id\":\"one\",\"object\":\"chat.completion\",\"created\":1,\"model\":\"upstream\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"answer-%d\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":1,\"total_tokens\":3}}"
+                                .formatted(number)
                                 .getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("content-type", "application/json");
                 exchange.sendResponseHeaders(200, body.length);
@@ -220,7 +221,20 @@ class LlmDatabaseOutageHttpTest {
                             async);
                     var router = new Router(PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), pipeline);
                     LlmHttpPluginSnapshot.configure(router, pipeline, snapshot::get);
-                    new OpenAiApi(callers, adapter, 65536).register(router);
+                    // H2 has no production shared cache. Require the real store on both matrix engines.
+                    var shared = "h2".equals(config.databaseDialect())
+                            ? null
+                            : (LlmJdbcChatCache) stores.require(LlmSharedChatCache.class);
+                    new OpenAiApi(
+                                    callers,
+                                    adapter,
+                                    65536,
+                                    65536,
+                                    cipher,
+                                    TelemetryTracer.disabled(),
+                                    new LlmChatGuardrails(),
+                                    shared)
+                            .register(router);
                     try (var gateway = new NettyHttp1TestServer(router)) {
                         String bearer = jwt.issueApiToken(token);
                         String chat = "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}";
@@ -397,6 +411,34 @@ class LlmDatabaseOutageHttpTest {
                             Thread.sleep(25);
                         assertThat(durable.aggregate(team, token.jti(), modelId).attempts())
                                 .isEqualTo(sent + 1);
+
+                        if (shared != null) {
+                            hold.set(false);
+                            var previous = snapshot.get();
+                            registry.replaceChatPolicy(team, modelId, new LlmRegistry.ChatPolicy(0, null, 300));
+                            var published = awaitSnapshot(snapshot, previous);
+                            assertThat(published
+                                            .routes()
+                                            .policy(token.jti(), team, "chat")
+                                            .cacheTtlSeconds())
+                                    .isEqualTo(300);
+                            verifySharedCacheRecovery(
+                                    gateway, bearer, chat, upstreamCalls, snapshot, stop, restart, durable, team);
+
+                            assertThat(stores.require(ApiTokenStore.class)
+                                            .revoke(
+                                                    token.jti(),
+                                                    "bootstrap",
+                                                    false,
+                                                    Instant.now().getEpochSecond()))
+                                    .isTrue();
+                            awaitRevoked(snapshot, token.jti(), team, "chat");
+                            int dispatched = upstreamCalls.get();
+                            var denied = gateway.post("/v1/chat/completions", bearer, chat);
+                            assertThat(denied.statusCode()).isEqualTo(401);
+                            assertThat(denied.body()).doesNotContain("answer-");
+                            assertThat(upstreamCalls).hasValue(dispatched);
+                        }
                     }
                 } finally {
                     if (databaseStopped.get()) restart.run();
@@ -406,6 +448,59 @@ class LlmDatabaseOutageHttpTest {
             release.countDown();
             upstream.stop(0);
         }
+    }
+
+    private static void verifySharedCacheRecovery(
+            NettyHttp1TestServer gateway,
+            String bearer,
+            String chat,
+            AtomicInteger upstreamCalls,
+            BoundedSnapshot<JdbcLlmCompositeSnapshotLoader.Snapshot> snapshot,
+            OutageAction stop,
+            OutageAction restart,
+            JdbcLlmUsageStore durable,
+            String team)
+            throws Exception {
+        String path = "/v1/chat/completions";
+        int before = upstreamCalls.get();
+        var warm = gateway.post(path, bearer, chat);
+        assertThat(warm.statusCode()).as(warm.body()).isEqualTo(200);
+        assertThat(warm.headers().firstValue("x-clever-cache")).contains("miss");
+        assertThat(warm.body()).contains("answer-" + (before + 1));
+        String warmId = warm.headers().firstValue("x-clever-request-id").orElseThrow();
+        assertSettled(durable, team, warmId);
+        var hit = gateway.post(path, bearer, chat);
+        assertThat(hit.statusCode()).isEqualTo(200);
+        assertThat(hit.headers().firstValue("x-clever-cache")).contains("hit");
+        assertThat(hit.body()).contains("answer-" + (before + 1));
+        assertThat(upstreamCalls).hasValue(before + 1);
+
+        // Cut all JDBC connections. A warm authorization snapshot permits one fresh inference,
+        // but neither the old cached response nor a successful shared write may be reported.
+        long failures = snapshot.refreshFailures();
+        String outageId;
+        stop.run();
+        try {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+            while (snapshot.refreshFailures() == failures && System.nanoTime() < deadline) Thread.sleep(25);
+            assertThat(snapshot.refreshFailures()).isGreaterThan(failures);
+            var fresh = gateway.post(path, bearer, chat);
+            assertThat(fresh.statusCode()).as(fresh.body()).isEqualTo(200);
+            assertThat(fresh.headers().firstValue("x-clever-cache")).isEmpty();
+            assertThat(fresh.body()).contains("answer-" + (before + 2));
+            outageId = fresh.headers().firstValue("x-clever-request-id").orElseThrow();
+            assertThat(outageId).isNotEqualTo(warmId);
+            assertThat(upstreamCalls).hasValue(before + 2);
+        } finally {
+            restart.run();
+        }
+
+        assertSettled(durable, team, outageId);
+        var recovered = gateway.post(path, bearer, chat);
+        assertThat(recovered.statusCode()).as(recovered.body()).isEqualTo(200);
+        assertThat(recovered.headers().firstValue("x-clever-cache")).contains("hit");
+        assertThat(recovered.body()).contains("answer-" + (before + 1));
+        assertThat(upstreamCalls).hasValue(before + 2);
     }
 
     @SuppressWarnings("unchecked")

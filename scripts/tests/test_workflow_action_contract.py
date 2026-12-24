@@ -244,6 +244,17 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
         self.assertIn("if: ${{ always() }}", aggregate)
         self.assertIn('test "$RUNTIME_RESULT" = success && test "$SNAPSHOT_RESULT" = success', aggregate)
 
+    def test_llm_snapshot_contracts_run_once_and_require_both_database_reports(self):
+        storage = (WORKFLOWS / "storage-matrix.yml").read_text()
+        snapshot = storage.split("  snapshot-contracts:", 1)[1].split("  cross-database:", 1)[0]
+        self.assertIn("CLEVER_SNAPSHOT_ISOLATED_DB: 'true'", snapshot)
+        for suite in ("LlmHttpPluginCrossDatabaseTest", "LlmCooldownHttpCrossDatabaseTest"):
+            with self.subTest(suite=suite):
+                selector = f"{suite}#postgres+mysql"
+                self.assertEqual(1, storage.count(selector))
+                self.assertIn(selector, snapshot)
+                self.assertIn(f"'{suite}': {{'postgres', 'mysql'}}", snapshot)
+
     def test_only_reviewed_workflows_upload_artifacts(self):
         for name in ("native-image.yml", "graalvm-jvm.yml"):
             with self.subTest(workflow=name):
