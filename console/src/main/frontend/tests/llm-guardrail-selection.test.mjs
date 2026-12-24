@@ -103,3 +103,38 @@ test('same-service Moderation updates may retain the secret and opt into fail-op
   assert.deepEqual(inspectorPayload(inspectorFields(view), view, 'keep', 'ignored'), expected);
   assert.equal(inspectorPayload(inspectorFields(view), view, 'clear'), 'llmModerationRequiresCredential');
 });
+
+test('Lakera sends only its own input policy and never borrows another backend credential', () => {
+  const lakera = { ...moderation, backend: 'lakera', fail_open: true, input_messages: 'latest_turn' };
+  assert.equal(validInspector(lakera), true);
+  for (const bad of [{ direction: 'output' }, { action: 'redact' }, { project_id: 'other' },
+    { endpoint: 'https://example.invalid' }, { has_credential: false }, { fail_open: 'true' }]) {
+    assert.equal(validInspector({ ...lakera, ...bad }), false);
+  }
+  const fields = inspectorFields(lakera);
+  assert.equal(fields.backend, 'lakera');
+  assert.deepEqual(inspectorPayload(fields, lakera, 'keep'), {
+    backend: 'lakera', mode: 'enforce', direction: 'input', action: 'block', timeout_ms: 500,
+    fail_open: true, input_messages: 'latest_turn',
+  });
+  for (const source of [moderation, presidio, undefined]) {
+    const changed = changeInspector('lakera', source);
+    assert.equal(changed.inspectorCredentialMode, 'replace');
+    assert.equal(changed.inspectorCredential, undefined);
+    assert.equal(changed.external.fail_open, false);
+    assert.equal(inspectorPayload(fields, source, 'keep'), 'llmLakeraRequiresCredential');
+    assert.equal(inspectorPayload(fields, source, 'clear'), 'llmLakeraRequiresCredential');
+    assert.deepEqual(inspectorPayload(fields, source, 'replace', 'fresh'), {
+      ...inspectorPayload(fields, lakera, 'keep'), credential: 'fresh',
+    });
+  }
+  assert.equal(changeInspector('openai_moderation', lakera).inspectorCredentialMode, 'replace');
+  assert.equal(inspectorPayload(inspectorFields(moderation), lakera, 'keep'), 'llmModerationRequiresCredential');
+  for (const locale of ['en-US', 'zh-CN']) {
+    assert.equal(translate(locale, 'llmLakeraBackend'), 'Lakera Guard');
+    assert.match(translate(locale, 'llmLakeraInputWindowHelp'), /api\.lakera\.ai/);
+    assert.match(translate(locale, 'llmLakeraInputWindowHelp'), /flagged/);
+  }
+  assert.match(page, /llmLakeraInputWindowHelp/);
+  assert.match(page, /llmLakeraFailOpen/);
+});

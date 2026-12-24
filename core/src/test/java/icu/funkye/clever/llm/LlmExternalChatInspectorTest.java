@@ -60,6 +60,149 @@ class LlmExternalChatInspectorTest {
     }
 
     @Test
+    void lakeraUsesOnlyItsFixedInputPolicyAndOwnCredential() {
+        var value = moderationPolicy().toJson().put("backend", "lakera");
+        value.remove("fail_open");
+        var config = LlmExternalChatInspector.Config.parse(value);
+        assertThat(config.endpoint()).isEqualTo("https://api.lakera.ai/v2/guard");
+        assertThat(config.requiresCredential()).isTrue();
+        assertThat(config.failOpen()).isFalse();
+        assertThat(config.toJson()).isEqualTo(value.deepCopy().put("fail_open", false));
+        assertThat(LlmExternalChatInspector.Config.parse(config.toJson())).isEqualTo(config);
+        assertThatThrownBy(() -> new LlmRegistry.ChatPolicy(0, null, 60, config, null, null))
+                .isInstanceOf(IllegalArgumentException.class);
+        for (var invalid : List.of(
+                value.deepCopy().put("backend", "presidio"),
+                value.deepCopy().put("backend", "LAKERA"),
+                value.deepCopy().put("direction", "output"),
+                value.deepCopy().put("action", "redact"),
+                value.deepCopy().put("project_id", "other"),
+                value.deepCopy().put("endpoint", "https://example.invalid/v2/guard"),
+                value.deepCopy().put("credential", CREDENTIAL),
+                value.deepCopy().put("fail_open", "false"),
+                value.deepCopy().put("timeout_ms", 2001))) {
+            assertThatThrownBy(() -> LlmExternalChatInspector.Config.parse(invalid))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageNotContaining(CREDENTIAL);
+        }
+    }
+
+    @Test
+    void lakeraChecksTheWholeInputOnceAndRejectsAmbiguousVerdicts() throws Exception {
+        var inputs = new CopyOnWriteArrayList<JsonNode>();
+        var auth = new CopyOnWriteArrayList<List<String>>();
+        var reply = new java.util.concurrent.atomic.AtomicReference<>("{\"flagged\":false}");
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v2/guard", exchange -> {
+            try (exchange) {
+                auth.add(exchange.getRequestHeaders().get("Authorization"));
+                inputs.add(OpenAiChatJson.object(exchange.getRequestBody().readAllBytes()));
+                respond(exchange, 200, reply.get());
+            }
+        });
+        server.start();
+        try (var transport = new ApacheLlmTransport(1, Duration.ofSeconds(2))) {
+            var targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            var openAi = java.net.URI.create("https://api.openai.com/v1/moderations");
+            var inspector = new LlmExternalChatInspector(
+                    transport,
+                    targets,
+                    openAi,
+                    java.net.URI.create(
+                            "http://127.0.0.1:" + server.getAddress().getPort() + "/v2/guard"));
+            for (var bad : List.of(
+                    "https://example.org/v2/guard",
+                    "http://localhost/v2/guard",
+                    "http://a@127.0.0.1/v2/guard",
+                    "http://127.0.0.1/v2/guard?q",
+                    "http://127.0.0.1/v2/guard#f",
+                    "http://127.0.0.1/v1/moderations")) {
+                assertThatThrownBy(() ->
+                                new LlmExternalChatInspector(transport, targets, openAi, java.net.URI.create(bad)))
+                        .isInstanceOf(IllegalArgumentException.class);
+            }
+            var config = LlmExternalChatInspector.Config.parse(
+                    moderationPolicy().toJson().put("backend", "lakera"));
+            var texts = List.of("turn one", "第二轮");
+            var checks = new AtomicInteger();
+            assertThatThrownBy(() -> inspector.inspect(config, null, texts, deadline(), ABORT, checks::incrementAndGet))
+                    .isInstanceOf(LlmExternalChatInspector.Unavailable.class);
+            assertThatThrownBy(() -> inspector.inspect(
+                            config,
+                            CREDENTIAL,
+                            List.of("x".repeat(16383), "y"),
+                            deadline(),
+                            ABORT,
+                            checks::incrementAndGet))
+                    .isInstanceOf(LlmExternalChatInspector.Unavailable.class);
+            assertThat(checks).hasValue(0);
+            assertFailure(
+                    () -> inspector.inspect(config, CREDENTIAL, texts, deadline(), ABORT, () -> {
+                        throw new icu.funkye.clever.auth.AuthenticationException(CREDENTIAL);
+                    }),
+                    401,
+                    "invalid_api_key");
+            assertThat(inputs).isEmpty();
+
+            var clean = inspector.inspect(config, CREDENTIAL, texts, deadline(), ABORT, checks::incrementAndGet);
+            assertThat(clean).hasSize(2).allMatch(java.util.BitSet::isEmpty);
+            assertThat(checks).hasValue(2);
+            assertThat(auth).containsExactly(List.of("Bearer " + CREDENTIAL));
+            assertThat(inputs)
+                    .containsExactly(OpenAiChatJson.JSON.readTree(
+                            "{\"messages\":[{\"role\":\"user\",\"content\":\"turn one\\n第二轮\"}]}"));
+            reply.set("{\"flagged\":true,\"breakdown\":[]}");
+            var blocked = inspector.inspect(config, "new-key", texts, deadline(), ABORT, checks::incrementAndGet);
+            assertThat(blocked).hasSize(2);
+            assertThat(blocked.getFirst().cardinality())
+                    .isEqualTo(texts.getFirst().length());
+            assertThat(blocked.getLast().cardinality())
+                    .isEqualTo(texts.getLast().length());
+            assertThat(auth.getLast()).containsExactly("Bearer new-key");
+            var history = prompt("private history");
+            history.withArray("messages").addObject().put("role", "assistant").put("content", "past");
+            history.withArray("messages").addObject().put("role", "system").put("content", "private rule");
+            history.withArray("messages").addObject().put("role", "user").put("content", "current");
+            reply.set("{\"flagged\":false}");
+            assertThat(new LlmChatGuardrails(inspector)
+                            .inspectInput(null, config, CREDENTIAL, history, deadline(), ABORT))
+                    .isFalse();
+            assertThat(inputs.getLast().at("/messages/0/content").textValue()).isEqualTo("current");
+
+            for (var malformed : List.of(
+                    "",
+                    "null",
+                    "[]",
+                    "{}",
+                    "{\"flagged\":null}",
+                    "{\"flagged\":0}",
+                    "{\"flagged\":\"false\"}",
+                    "{\"flagged\":true,\"flagged\":false}",
+                    "{\"flagged\":false}{}")) {
+                reply.set(malformed);
+                assertThatThrownBy(() -> inspector.inspect(config, CREDENTIAL, texts, deadline(), ABORT, () -> {}))
+                        .isInstanceOf(LlmExternalChatInspector.Unavailable.class)
+                        .hasNoCause();
+            }
+            reply.set("{\"flagged\":false}");
+            var boundary = List.of("x".repeat(16382), "b");
+            assertThat(inspector.inspect(config, CREDENTIAL, boundary, deadline(), ABORT, () -> {}))
+                    .hasSize(2);
+            assertThat(inputs.getLast().at("/messages/0/content").textValue()).hasSize(16384);
+            var fence = new AtomicInteger();
+            assertFailure(
+                    () -> inspector.inspect(config, CREDENTIAL, texts, deadline(), ABORT, () -> {
+                        if (fence.incrementAndGet() == 2) throw new IOException(CREDENTIAL);
+                    }),
+                    503,
+                    "service_unavailable");
+            assertThat(fence).hasValue(2);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void moderationNeverForwardsToAnArbitraryOriginOrReusesPresidioSettings() {
         try (var transport = new ApacheLlmTransport(1, Duration.ofSeconds(2))) {
             var targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
@@ -146,6 +289,15 @@ class LlmExternalChatInspectorTest {
             assertThat(engine.inspectInput(null, config, CREDENTIAL, prompt, deadline(), ABORT))
                     .isFalse();
             assertThat(requests.getLast().path("input").stringValue()).isEqualTo("selected");
+            var pair = List.of("first", "second");
+            assertThatThrownBy(() -> inspector.inspect(config, CREDENTIAL, pair, deadline(), ABORT, () -> {}))
+                    .isInstanceOf(LlmExternalChatInspector.Unavailable.class);
+            reply.set("{\"results\":[{\"flagged\":false},{\"flagged\":true}]}");
+            var decisions = inspector.inspect(config, CREDENTIAL, pair, deadline(), ABORT, () -> {});
+            assertThat(requests.getLast().path("input")).isEqualTo(OpenAiChatJson.JSON.valueToTree(pair));
+            assertThat(decisions.getFirst().isEmpty()).isTrue();
+            assertThat(decisions.getLast().cardinality())
+                    .isEqualTo(pair.getLast().length());
             for (String invalid : List.of(
                     "",
                     "null",

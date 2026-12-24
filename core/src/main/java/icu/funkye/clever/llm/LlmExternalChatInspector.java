@@ -48,6 +48,7 @@ public final class LlmExternalChatInspector {
     private static final int MAX_SPANS = 128;
     private static final int MAX_ENTITIES = 32;
     private static final String MODERATION_ENDPOINT = "https://api.openai.com/v1/moderations";
+    private static final String LAKERA_ENDPOINT = "https://api.lakera.ai/v2/guard";
     private static final String MODERATION_MODEL = "omni-moderation-latest";
     private static final Pattern LANGUAGE = Pattern.compile("[a-z]{2}");
     private static final Pattern ENTITY = Pattern.compile("[A-Z][A-Z0-9_]{0,63}");
@@ -64,8 +65,15 @@ public final class LlmExternalChatInspector {
             Set.of("backend", "direction", "mode", "action", "timeout_ms", "fail_open", "input_messages");
 
     public enum Backend {
-        PRESIDIO,
-        OPENAI_MODERATION
+        PRESIDIO(null),
+        OPENAI_MODERATION(MODERATION_ENDPOINT),
+        LAKERA(LAKERA_ENDPOINT);
+
+        private final String fixedEndpoint;
+
+        Backend(String fixedEndpoint) {
+            this.fixedEndpoint = fixedEndpoint;
+        }
     }
 
     public record Config(
@@ -120,8 +128,8 @@ public final class LlmExternalChatInspector {
                     || backend == null
                     || timeoutMs < 50
                     || timeoutMs > 2000) throw invalidConfig();
-            if (backend == Backend.OPENAI_MODERATION) {
-                if (!MODERATION_ENDPOINT.equals(endpoint)
+            if (backend.fixedEndpoint != null) {
+                if (!backend.fixedEndpoint.equals(endpoint)
                         || direction != Direction.INPUT
                         || action != Action.BLOCK
                         || language != null
@@ -144,7 +152,7 @@ public final class LlmExternalChatInspector {
         }
 
         public boolean requiresCredential() {
-            return backend == Backend.OPENAI_MODERATION;
+            return backend.fixedEndpoint != null;
         }
 
         public static Config parse(JsonNode input) {
@@ -155,12 +163,13 @@ public final class LlmExternalChatInspector {
                     ? wireValue(input, "input_messages", InputMessages.values())
                     : InputMessages.ALL;
             if (input.has("backend")) {
-                if (!"openai_moderation".equals(string(input, "backend"))
-                        || !MODERATION_FIELDS.containsAll(input.propertyNames())) throw invalidConfig();
+                var backend = wireValue(input, "backend", Backend.values());
+                if (backend.fixedEndpoint == null || !MODERATION_FIELDS.containsAll(input.propertyNames()))
+                    throw invalidConfig();
                 var failOpen = input.get("fail_open");
                 if (failOpen != null && !failOpen.isBoolean()) throw invalidConfig();
                 return new Config(
-                        MODERATION_ENDPOINT,
+                        backend.fixedEndpoint,
                         wireValue(input, "direction", Direction.values()),
                         wireValue(input, "mode", Mode.values()),
                         wireValue(input, "action", Action.values()),
@@ -168,7 +177,7 @@ public final class LlmExternalChatInspector {
                         List.of(),
                         timeout.intValue(),
                         window,
-                        Backend.OPENAI_MODERATION,
+                        backend,
                         failOpen != null && failOpen.booleanValue());
             }
             if (!PRESIDIO_FIELDS.containsAll(input.propertyNames())) throw invalidConfig();
@@ -198,7 +207,7 @@ public final class LlmExternalChatInspector {
                     .put("action", wire(action))
                     .put("timeout_ms", timeoutMs);
             if (inputMessages != InputMessages.ALL) node.put("input_messages", wire(inputMessages));
-            if (backend == Backend.OPENAI_MODERATION)
+            if (backend.fixedEndpoint != null)
                 return node.put("backend", wire(backend)).put("fail_open", failOpen);
             node.put("endpoint", endpoint).put("language", language);
             var array = node.putArray("entities");
@@ -220,6 +229,7 @@ public final class LlmExternalChatInspector {
     private final ApacheLlmTransport http;
     private final UpstreamTargetPolicy targets;
     private final String moderationEndpoint;
+    private final String lakeraEndpoint;
 
     public LlmExternalChatInspector(ApacheLlmTransport http, UpstreamTargetPolicy targets) {
         this(http, targets, URI.create(MODERATION_ENDPOINT));
@@ -227,16 +237,26 @@ public final class LlmExternalChatInspector {
 
     // Package-local test injection. Management policy cannot set an endpoint for this backend.
     LlmExternalChatInspector(ApacheLlmTransport http, UpstreamTargetPolicy targets, URI moderationEndpoint) {
+        this(http, targets, moderationEndpoint, URI.create(LAKERA_ENDPOINT));
+    }
+
+    LlmExternalChatInspector(
+            ApacheLlmTransport http, UpstreamTargetPolicy targets, URI moderationEndpoint, URI lakeraEndpoint) {
         this.http = Objects.requireNonNull(http);
         this.targets = Objects.requireNonNull(targets);
-        if (!MODERATION_ENDPOINT.equals(moderationEndpoint.toString())
-                && !("http".equals(moderationEndpoint.getScheme())
-                        && "127.0.0.1".equals(moderationEndpoint.getHost())
-                        && moderationEndpoint.getUserInfo() == null
-                        && moderationEndpoint.getRawQuery() == null
-                        && moderationEndpoint.getRawFragment() == null
-                        && "/v1/moderations".equals(moderationEndpoint.getRawPath()))) throw invalidConfig();
-        this.moderationEndpoint = moderationEndpoint.toString();
+        this.moderationEndpoint = testableEndpoint(moderationEndpoint, MODERATION_ENDPOINT);
+        this.lakeraEndpoint = testableEndpoint(lakeraEndpoint, LAKERA_ENDPOINT);
+    }
+
+    private static String testableEndpoint(URI endpoint, String fixed) {
+        if (!fixed.equals(endpoint.toString())
+                && !("http".equals(endpoint.getScheme())
+                        && "127.0.0.1".equals(endpoint.getHost())
+                        && endpoint.getUserInfo() == null
+                        && endpoint.getRawQuery() == null
+                        && endpoint.getRawFragment() == null
+                        && URI.create(fixed).getRawPath().equals(endpoint.getRawPath()))) throw invalidConfig();
+        return endpoint.toString();
     }
 
     public static void validateCredential(String credential) {
@@ -304,8 +324,9 @@ public final class LlmExternalChatInspector {
         phase.remaining();
         validateCredential(credential);
         validateTexts(texts);
-        if (config.backend() == Backend.OPENAI_MODERATION) {
+        if (config.requiresCredential()) {
             if (credential == null) throw new Unavailable();
+            if (config.backend() == Backend.LAKERA) return lakera(credential, texts, phase, check);
             return moderate(credential, texts, phase, check);
         }
         var results = new ArrayList<BitSet>(texts.size());
@@ -333,12 +354,25 @@ public final class LlmExternalChatInspector {
         return results;
     }
 
-    private List<BitSet> moderate(String credential, List<String> texts, InspectionPhase phase, BeforeDispatch check)
+    private List<BitSet> lakera(String credential, List<String> texts, InspectionPhase phase, BeforeDispatch check)
             throws Exception {
-        var target = targets.validate(moderationEndpoint);
-        var payload = OpenAiChatJson.JSON.createObjectNode().put("model", MODERATION_MODEL);
-        if (texts.size() == 1) payload.put("input", texts.getFirst());
-        else texts.forEach(payload.putArray("input")::add);
+        // One verdict covers the entire projection, including matches across field boundaries.
+        var content = String.join("\n", texts);
+        if (content.length() > MAX_TEXT_UNITS) throw new Unavailable();
+        var payload = OpenAiChatJson.JSON.createObjectNode();
+        payload.putArray("messages").addObject().put("role", "user").put("content", content);
+        var parsed = sendModeration(lakeraEndpoint, credential, payload, phase, check);
+        var flagged = parsed.path("flagged");
+        if (!flagged.isBoolean()) throw new Unavailable();
+        var results = new ArrayList<BitSet>(texts.size());
+        for (var text : texts) results.add(decision(text, flagged.booleanValue()));
+        return results;
+    }
+
+    private JsonNode sendModeration(
+            String endpoint, String credential, ObjectNode payload, InspectionPhase phase, BeforeDispatch check)
+            throws Exception {
+        var target = targets.validate(endpoint);
         var request = new ApacheLlmTransport.Request(
                 target,
                 Map.of("Accept", "application/json", "Authorization", "Bearer " + credential),
@@ -346,7 +380,15 @@ public final class LlmExternalChatInspector {
         checkModerationAuthority(phase, check);
         var response = http.send(request, phase.remaining(), MAX_RESPONSE_BYTES, phase);
         checkModerationAuthority(phase, check);
-        var parsed = responseJson(response);
+        return responseJson(response);
+    }
+
+    private List<BitSet> moderate(String credential, List<String> texts, InspectionPhase phase, BeforeDispatch check)
+            throws Exception {
+        var payload = OpenAiChatJson.JSON.createObjectNode().put("model", MODERATION_MODEL);
+        if (texts.size() == 1) payload.put("input", texts.getFirst());
+        else texts.forEach(payload.putArray("input")::add);
+        var parsed = sendModeration(moderationEndpoint, credential, payload, phase, check);
         var verdicts = parsed == null ? null : parsed.get("results");
         if (parsed == null
                 || !parsed.isObject()
@@ -358,11 +400,15 @@ public final class LlmExternalChatInspector {
             var verdict = verdicts.get(i);
             var flagged = verdict.get("flagged");
             if (!verdict.isObject() || flagged == null || !flagged.isBoolean()) throw new Unavailable();
-            var decision = new BitSet();
-            if (flagged.booleanValue()) decision.set(0, texts.get(i).length());
-            results.add(decision);
+            results.add(decision(texts.get(i), flagged.booleanValue()));
         }
         return results;
+    }
+
+    private static BitSet decision(String text, boolean flagged) {
+        var decision = new BitSet();
+        if (flagged) decision.set(0, text.length());
+        return decision;
     }
 
     private static void checkModerationAuthority(InspectionPhase phase, BeforeDispatch check) {

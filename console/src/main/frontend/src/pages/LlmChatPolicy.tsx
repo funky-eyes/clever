@@ -184,7 +184,8 @@ export function LlmChatPolicy({
   const guardrailsEnabled = Form.useWatch('guardrails_enabled', form);
   const externalEnabled = Form.useWatch('externalEnabled', form);
   const externalBackend = Form.useWatch(['external', 'backend'], { form, preserve: true });
-  const moderationEnabled = externalBackend === 'openai_moderation';
+  const lakeraEnabled = externalBackend === 'lakera';
+  const moderationEnabled = externalBackend === 'openai_moderation' || lakeraEnabled;
   const credentialMode = Form.useWatch('inspectorCredentialMode', form);
   const headroomEnabled = Form.useWatch('headroomEnabled', form);
   const headroomCredentialMode = Form.useWatch('headroomCredentialMode', form);
@@ -494,15 +495,17 @@ export function LlmChatPolicy({
           </Form.Item>
         </>}
         <Form.Item name={['external', 'input_messages']}
-          label={t(moderationEnabled ? 'llmModerationInputWindow' : 'llmPresidioInputWindow')}
-          extra={t(moderationEnabled ? 'llmModerationInputWindowHelp' : 'llmPresidioInputWindowHelp')}
+          label={t(lakeraEnabled ? 'llmLakeraInputWindow'
+            : moderationEnabled ? 'llmModerationInputWindow' : 'llmPresidioInputWindow')}
+          extra={t(lakeraEnabled ? 'llmLakeraInputWindowHelp'
+            : moderationEnabled ? 'llmModerationInputWindowHelp' : 'llmPresidioInputWindowHelp')}
           rules={[{ required: true }]}>
           <Select options={options(inputWindows)} />
         </Form.Item>
         <Form.Item name={['external', 'mode']} label={t('llmGuardrailMode')} rules={[{ required: true }]}>
           <Select options={options(modes)} />
         </Form.Item>
-        {moderationEnabled && <Form.Item name={['external', 'fail_open']} label={t('llmModerationFailOpen')}
+        {moderationEnabled && <Form.Item name={['external', 'fail_open']} label={t(lakeraEnabled ? 'llmLakeraFailOpen' : 'llmModerationFailOpen')}
           extra={t('llmModerationFailOpenHelp')} valuePropName="checked">
           <Switch />
         </Form.Item>}

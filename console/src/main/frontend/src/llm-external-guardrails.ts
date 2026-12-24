@@ -1,4 +1,4 @@
-export const inspectionServices = { presidio: 'llmPresidioBackend', openai_moderation: 'llmModerationBackend' } as const;
+export const inspectionServices = { presidio: 'llmPresidioBackend', openai_moderation: 'llmModerationBackend', lakera: 'llmLakeraBackend' } as const;
 export const inputWindows = { all: 'llmGuardrailAllMessages', latest_turn: 'llmGuardrailLatestTurn' } as const;
 export const credentialModes = { keep: 'llmKeep', replace: 'llmReplace', clear: 'llmClear' } as const;
 export type InspectionService = keyof typeof inspectionServices;
@@ -16,7 +16,7 @@ type Presidio = {
   entities: string[];
 };
 type Moderation = {
-  backend: 'openai_moderation';
+  backend: 'openai_moderation' | 'lakera';
   direction: 'input';
   action: 'block';
   fail_open?: boolean;
@@ -37,9 +37,9 @@ export function validInspector(value: InspectorView): boolean {
     || (value.input_messages !== undefined
       && (typeof value.input_messages !== 'string' || !Object.hasOwn(inputWindows, value.input_messages)))) return false;
   if ('backend' in value) {
-    return value.backend === 'openai_moderation' && value.direction === 'input' && value.action === 'block'
+    return (value.backend === 'openai_moderation' || value.backend === 'lakera') && value.direction === 'input' && value.action === 'block'
       && value.has_credential && (value.fail_open === undefined || typeof value.fail_open === 'boolean')
-      && !('endpoint' in value || 'model' in value || 'language' in value || 'entities' in value);
+      && !('endpoint' in value || 'model' in value || 'project_id' in value || 'language' in value || 'entities' in value);
   }
   return typeof value.endpoint === 'string' && !!value.endpoint.trim() && value.endpoint.length <= 2048
     && ['input', 'output', 'both'].includes(value.direction) && ['block', 'redact'].includes(value.action)
@@ -67,19 +67,19 @@ export function storedService(stored?: InspectorView): InspectionService | undef
 // Uncommitted plaintext belongs only to the service for which the operator entered it.
 export function changeInspector(backend: InspectionService, stored?: InspectorView) {
   const previous = storedService(stored);
-  const mode = previous === backend ? 'keep' : backend === 'openai_moderation' ? 'replace' : 'clear';
+  const mode = previous === backend ? 'keep' : backend === 'presidio' ? 'clear' : 'replace';
   return { inspectorCredential: undefined, inspectorCredentialMode: mode, external: { backend, fail_open: false } } as const;
 }
 
 export function inspectorPayload(fields: InspectorFields, stored: InspectorView | undefined,
   operation: keyof typeof credentialModes, replacement?: string) {
   const { backend, mode, timeout_ms, input_messages } = fields;
-  const moderation = backend === 'openai_moderation';
+  const moderation = backend !== 'presidio';
   const previous = storedService(stored);
   if (!['all', 'latest_turn'].includes(input_messages) || !Object.hasOwn(inspectionServices, backend)
     || !Object.hasOwn(credentialModes, operation)) return 'llmInvalidResponse' as const;
   if (moderation && (operation === 'clear' || (operation === 'keep' && previous !== backend)))
-    return 'llmModerationRequiresCredential' as const;
+    return backend === 'lakera' ? 'llmLakeraRequiresCredential' as const : 'llmModerationRequiresCredential' as const;
   if (operation === 'keep' && previous && (previous !== backend
     || (stored && 'endpoint' in stored && fields.endpoint !== stored.endpoint)))
     return 'llmExternalEndpointCredential' as const;
