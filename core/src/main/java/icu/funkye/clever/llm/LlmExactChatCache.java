@@ -56,6 +56,8 @@ final class LlmExactChatCache {
 
     record Hit(GatewayResponse response, Entry entry) {}
 
+    record SemanticHit(Key key, double similarity, Hit hit) {}
+
     record SharedHit(GatewayResponse response, LlmJdbcChatCache.Snapshot entry) {}
 
     private record Entry(byte[] replay, long expiresAt) {
@@ -69,6 +71,7 @@ final class LlmExactChatCache {
     private final int maxBytes;
     private final LongSupplier ticker;
     private final LlmJdbcChatCache shared;
+    private final LlmSemanticChatCache index;
     private long bytes;
 
     LlmExactChatCache() {
@@ -88,6 +91,11 @@ final class LlmExactChatCache {
         this.maxBytes = maxBytes;
         this.ticker = ticker;
         this.shared = shared;
+        this.index = new LlmSemanticChatCache(ticker);
+    }
+
+    LlmJdbcChatCache shared() {
+        return shared;
     }
 
     LlmRegistry.CacheBackend resolve(LlmRegistry.CacheBackend backend) {
@@ -294,9 +302,25 @@ final class LlmExactChatCache {
         return body != null && reusable(body, jsonObject) ? OpenAiApi.json(200, body) : null;
     }
 
+    SemanticHit readSimilar(LlmSemanticProbe.Result embedding, double threshold) {
+        LlmSemanticChatCache.Match match;
+        Entry entry;
+        synchronized (this) {
+            // Select a vector and capture its immutable reply in one operation. A concurrent
+            // refresh must never substitute a different reply under the same digest.
+            match = index.find(embedding.query(), embedding.vector(), threshold);
+            if (match == null) return null;
+            entry = entries.get(match.key());
+        }
+        var hit = decode(match.key(), entry);
+        return hit == null ? null : new SemanticHit(match.key(), match.similarity(), hit);
+    }
+
     Hit read(Key key) {
-        if (key == null) return null;
-        var entry = lookup(key);
+        return key == null ? null : decode(key, lookup(key));
+    }
+
+    private static Hit decode(Key key, Entry entry) {
         if (entry == null) return null;
         // Memory entries are immutable, but the stored payload is rechecked on every replay.
         var body = replay(entry.replay());
@@ -322,6 +346,7 @@ final class LlmExactChatCache {
         var entry = entries.get(key);
         if (entry == null || !entry.expired(ticker.getAsLong())) return entry;
         bytes -= entries.remove(key).replay().length;
+        index.remove(key);
         return null;
     }
 
@@ -350,16 +375,26 @@ final class LlmExactChatCache {
         byte[] encoded = JSON.writeValueAsBytes(replay);
         if (maxEntries < 1 || encoded.length > maxBytes) return false;
         if (backend == LlmRegistry.CacheBackend.SHARED) return shared.put(key, encoded, ttlSeconds, semantic);
-        save(key, new Entry(encoded, ticker.getAsLong() + TimeUnit.SECONDS.toNanos(ttlSeconds)));
+        synchronized (this) {
+            long now = ticker.getAsLong();
+            save(key, new Entry(encoded, now + TimeUnit.SECONDS.toNanos(ttlSeconds)));
+            if (semantic != null) index.put(semantic.query(), semantic.vector(), key, ttlSeconds, now);
+        }
         return true;
     }
 
-    private synchronized void save(Key key, Entry entry) {
+    // Both callers hold the cache lock. Promotion is exact-only and keeps the original deadline.
+    private void save(Key key, Entry entry) {
         var previous = entries.put(key, entry);
         bytes += entry.replay().length;
-        if (previous != null) bytes -= previous.replay().length;
+        if (previous != null) {
+            bytes -= previous.replay().length;
+            index.remove(key);
+        }
         while (entries.size() > maxEntries || bytes > maxBytes) {
-            bytes -= entries.pollFirstEntry().getValue().replay().length;
+            var evicted = entries.pollFirstEntry();
+            bytes -= evicted.getValue().replay().length;
+            index.remove(evicted.getKey());
         }
     }
 
