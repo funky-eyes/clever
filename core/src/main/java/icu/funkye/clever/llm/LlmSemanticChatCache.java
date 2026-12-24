@@ -347,13 +347,16 @@ public final class LlmSemanticChatCache {
         return new Match(best, bestScore);
     }
 
-    synchronized void put(Query query, Vector vector, LlmExactChatCache.Key key, int ttlSeconds) {
+    void put(Query query, Vector vector, LlmExactChatCache.Key key, int ttlSeconds) {
+        put(query, vector, key, ttlSeconds, ticker.getAsLong());
+    }
+
+    synchronized void put(Query query, Vector vector, LlmExactChatCache.Key key, int ttlSeconds, long now) {
         if (query == null
                 || vector == null
                 || key == null
                 || ttlSeconds < 1
                 || ttlSeconds > LlmExactChatCache.MAX_TTL_SECONDS) return;
-        long now = ticker.getAsLong();
         entries.put(key, new Entry(query.namespace(), vector, now + TimeUnit.SECONDS.toNanos(ttlSeconds)));
         LlmExactChatCache.Key oldest = null;
         int count = 0;

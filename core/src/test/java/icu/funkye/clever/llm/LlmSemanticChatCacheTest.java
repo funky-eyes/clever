@@ -422,6 +422,90 @@ class LlmSemanticChatCacheTest {
     }
 
     @Test
+    void exactReplacementDropsOnlyTheOldVectorAndCannotPromoteAnEarlierHit() {
+        var cache = new LlmExactChatCache();
+        var key = new Key("original");
+        var requested = new Key("paraphrase");
+        var original = new LlmSemanticProbe.Result(query(request("hello")), vector(1, 0));
+        var updated = new LlmSemanticProbe.Result(query(request("hello")), vector(0, 1));
+        var backend = LlmRegistry.CacheBackend.MEMORY;
+        assertThat(cache.put(key, completion("first"), 60, backend, original)).isTrue();
+        var pinned = cache.readSimilar(original, 1);
+        assertThat(pinned.key()).isEqualTo(key);
+        assertThat(cache.put(key, GatewayResponse.empty(502), 60, backend, updated))
+                .isFalse();
+        assertThat(cache.readSimilar(original, 1)).isNotNull();
+        assertThat(cache.readSimilar(updated, 1)).isNull();
+
+        assertThat(cache.put(key, completion("second"), 60, backend, updated)).isTrue();
+        assertThat(cache.readSimilar(original, 1)).isNull();
+        assertThat(content(cache.readSimilar(updated, 1).hit().response())).isEqualTo("second");
+        assertThat(content(pinned.hit().response())).isEqualTo("first");
+        cache.promote(pinned.key(), requested, pinned.hit());
+        assertThat(cache.get(requested)).isNull();
+        // A successful exact refresh without an embedding must not inherit any vector.
+        assertThat(cache.put(key, completion("exact only"), 60)).isTrue();
+        assertThat(cache.readSimilar(updated, 1)).isNull();
+        assertThat(content(cache.get(key))).isEqualTo("exact only");
+    }
+
+    @Test
+    void bytePressureDropsTheEvictedReplyFromSemanticRanking() {
+        var cache = new LlmExactChatCache(10, 510, System::nanoTime);
+        var old = new Key("old");
+        var live = new Key("live");
+        var first = new LlmSemanticProbe.Result(query(request("old")), vector(1, 0));
+        var second = new LlmSemanticProbe.Result(query(request("live")), vector(1, 0.1));
+        var backend = LlmRegistry.CacheBackend.MEMORY;
+        assertThat(cache.put(old, completion("a".repeat(70)), 60, backend, first))
+                .isTrue();
+        assertThat(cache.put(live, completion("b".repeat(70)), 60, backend, second))
+                .isTrue();
+        assertThat(cache.get(old)).isNotNull();
+        assertThat(cache.get(live)).isNotNull();
+        assertThat(cache.put(new Key("extra"), completion("c".repeat(70)), 60)).isTrue();
+        assertThat(cache.get(old)).isNull();
+        assertThat(cache.readSimilar(first, 1)).isNull();
+        assertThat(cache.readSimilar(first, 0.98).key()).isEqualTo(live);
+    }
+
+    @Test
+    void semanticSelectionAndExactReplayShareOneDeadlineAfterPromotion() {
+        var ticker = new AtomicLong(Long.MAX_VALUE - TimeUnit.SECONDS.toNanos(1));
+        var cache = new LlmExactChatCache(2, 1024, ticker::get);
+        var source = new Key("source");
+        var target = new Key("paraphrase");
+        var lookup = new LlmSemanticProbe.Result(query(request("source")), vector(1, 0));
+        assertThat(cache.put(source, completion("original"), 2, LlmRegistry.CacheBackend.MEMORY, lookup))
+                .isTrue();
+        ticker.addAndGet(TimeUnit.SECONDS.toNanos(2) - 1);
+        var match = cache.readSimilar(lookup, 1);
+        cache.promote(match.key(), target, match.hit());
+        assertThat(content(cache.get(target))).isEqualTo("original");
+        assertThat(cache.readSimilar(lookup, 1).key()).isEqualTo(source);
+        ticker.incrementAndGet();
+        assertThat(cache.readSimilar(lookup, 1)).isNull();
+        assertThat(cache.get(source)).isNull();
+        assertThat(cache.get(target)).isNull();
+    }
+
+    private static GatewayResponse completion(String text) {
+        return GatewayResponse.json(
+                200,
+                """
+                {"id":"original","created":1,"object":"chat.completion","model":"chat",
+                 "choices":[{"index":0,"message":{"role":"assistant","content":"%s"},"finish_reason":"stop"}]}
+                """
+                        .formatted(text));
+    }
+
+    private static String content(GatewayResponse response) {
+        return OpenAiChatJson.object(response.body())
+                .at("/choices/0/message/content")
+                .textValue();
+    }
+
+    @Test
     void sevenDaySemanticEntriesExpireWithoutRenewal() {
         var ticker = new AtomicLong(0);
         var semantic = new LlmSemanticChatCache(ticker::get);

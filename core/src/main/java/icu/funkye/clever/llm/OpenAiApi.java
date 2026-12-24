@@ -43,8 +43,6 @@ public final class OpenAiApi {
     private final LlmCacheHeaders cacheHeaders;
     private final boolean exactTextBlocks;
     private final boolean exactJsonObject;
-    private final LlmSemanticChatCache semanticCache = new LlmSemanticChatCache();
-    private final LlmJdbcChatCache sharedCache;
     private final LlmSemanticProbe semanticProbe;
     private final LlmSemanticRouting semanticRouting;
     private final LlmChatEnsemble ensemble = new LlmChatEnsemble();
@@ -164,7 +162,7 @@ public final class OpenAiApi {
                 secretCipher,
                 telemetry,
                 guardrails,
-                sharedCache,
+                new LlmExactChatCache(sharedCache),
                 remoteMedia,
                 securityAudit,
                 LlmCacheHeaders.configured(RuntimeSettings.getenv(LlmCacheHeaders.SETTING)),
@@ -180,7 +178,7 @@ public final class OpenAiApi {
             SecretCipher secretCipher,
             TelemetryTracer telemetry,
             LlmChatGuardrails guardrails,
-            LlmJdbcChatCache sharedCache,
+            LlmExactChatCache chatCache,
             ApacheRemoteMediaClient remoteMedia,
             SecurityAuditService securityAudit,
             LlmCacheHeaders cacheHeaders,
@@ -190,9 +188,8 @@ public final class OpenAiApi {
         this.exactTextBlocks = exactTextBlocks;
         this.exactJsonObject = exactJsonObject;
         this.securityAudit = java.util.Objects.requireNonNull(securityAudit);
-        this.chatCache = new LlmExactChatCache(sharedCache);
+        this.chatCache = chatCache;
         this.remoteMedia = remoteMedia;
-        this.sharedCache = sharedCache;
         this.callers = callers;
         this.guardrails = guardrails;
         this.headroom = adapter.headroom(callers.targetPolicy());
@@ -753,6 +750,7 @@ public final class OpenAiApi {
                 guardRevision,
                 guardScope);
         var cacheBackend = chatCache.resolve(chatPolicy.cacheBackend());
+        var sharedCache = chatCache.shared();
         var routingOptions = routes.getFirst().routingOptions();
         boolean customHash = routes.getFirst().strategy() == LlmRegistry.RoutingStrategy.CONSISTENT_HASH
                 && !routingOptions.hashOn().isEmpty();
@@ -887,42 +885,35 @@ public final class OpenAiApi {
                 : null;
         var embedding = semanticAttempt == null ? null : semanticAttempt.result();
         if (embedding != null && cacheControl.read()) {
-            var localMatch = sharedSemantic == null
-                    ? semanticCache.find(
-                            embedding.query(),
-                            embedding.vector(),
-                            chatPolicy.semanticCache().threshold())
+            var local = sharedSemantic == null
+                    ? chatCache.readSimilar(
+                            embedding, chatPolicy.semanticCache().threshold())
                     : null;
-            var similarKey = localMatch == null ? null : localMatch.key();
             var sharedMatch = semanticAttempt.sharedMatch();
-            if (similarKey != null || sharedMatch != null) {
-                var local = similarKey == null ? null : chatCache.read(similarKey);
-                var shared = sharedMatch == null ? null : chatCache.readShared(sharedMatch);
-                var candidate = local != null ? local.response() : shared == null ? null : shared.response();
-                if (candidate == null && sharedSemantic == null) semanticCache.remove(similarKey);
-                if (candidate != null) {
-                    var hit = serveChatCache(
-                            caller,
-                            chatRoute,
-                            chatPolicy,
-                            body,
-                            requestedTags,
-                            cacheKey,
-                            candidate,
-                            localMatch != null ? localMatch.similarity() : sharedMatch.similarity(),
-                            deadline,
-                            abort,
-                            guardRevision,
-                            guardScope);
-                    if (hit != null
-                            && semanticProbe.current(caller, cacheRoutes, chatPolicy, body, semanticAttempt, abort)) {
-                        if (cacheControl.write()) {
-                            if (local != null) chatCache.promote(similarKey, cacheKey, local);
-                            else if (!abort.isAborted() && deadline - System.nanoTime() > 0)
-                                chatCache.promoteShared(sharedMatch, cacheKey, shared);
-                        }
-                        return protocolOutput(protocolGuard, anthropic, projectGemini(gemini, hit));
+            var shared = sharedMatch == null ? null : chatCache.readShared(sharedMatch);
+            var candidate = local != null ? local.hit().response() : shared == null ? null : shared.response();
+            if (candidate != null) {
+                var hit = serveChatCache(
+                        caller,
+                        chatRoute,
+                        chatPolicy,
+                        body,
+                        requestedTags,
+                        cacheKey,
+                        candidate,
+                        local != null ? local.similarity() : sharedMatch.similarity(),
+                        deadline,
+                        abort,
+                        guardRevision,
+                        guardScope);
+                if (hit != null
+                        && semanticProbe.current(caller, cacheRoutes, chatPolicy, body, semanticAttempt, abort)) {
+                    if (cacheControl.write()) {
+                        if (local != null) chatCache.promote(local.key(), cacheKey, local.hit());
+                        else if (!abort.isAborted() && deadline - System.nanoTime() > 0)
+                            chatCache.promoteShared(sharedMatch, cacheKey, shared);
                     }
+                    return protocolOutput(protocolGuard, anthropic, projectGemini(gemini, hit));
                 }
             }
         }
@@ -1645,12 +1636,6 @@ public final class OpenAiApi {
                         && (cacheBackend == LlmRegistry.CacheBackend.MEMORY || deadline - System.nanoTime() > 0)
                         && chatCache.put(
                                 cacheKey, inspected.response(), chatPolicy.cacheTtlSeconds(), cacheBackend, embedding);
-                if (cachedReply && cacheBackend == LlmRegistry.CacheBackend.MEMORY) {
-                    if (embedding != null)
-                        semanticCache.put(
-                                embedding.query(), embedding.vector(), cacheKey, chatPolicy.cacheTtlSeconds());
-                    else if (!cacheControl.read()) semanticCache.remove(cacheKey);
-                }
                 var result = inspected.response();
                 if (cacheKey != null)
                     result = cacheHeaders.fresh(

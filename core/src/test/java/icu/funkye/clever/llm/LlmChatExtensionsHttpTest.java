@@ -718,6 +718,77 @@ class LlmChatExtensionsHttpTest {
     }
 
     @Test
+    @Timeout(30)
+    void evictedBestMatchCannotHideALiveSemanticReply() throws Exception {
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        try (var db = new HikariDataSource(config);
+                var provider = new Provider();
+                var transport = new ApacheLlmTransport(2, TIMEOUT);
+                var adapter = new OpenAiChatAdapter(transport, TIMEOUT, LIMIT, LIMIT)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var identities = new JdbcIdentityStore(db);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("cache-owner", null, null, "hash", false, List.of());
+            var team = identities
+                    .createTeam("cache-team", "", owner.id(), List.of())
+                    .id();
+            var registry = new JdbcLlmRegistry(
+                    db, SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32]))));
+            var chat = registerModel(
+                    registry,
+                    registerProvider(registry, team, provider.endpoint(), "chat-wire"),
+                    "chat",
+                    LlmRegistry.Capability.CHAT);
+            var vector = registerModel(
+                    registry,
+                    registerProvider(registry, team, provider.endpoint(), "embed-wire"),
+                    "embedding",
+                    LlmRegistry.Capability.EMBEDDINGS);
+            String caller = token(registry, owner.id(), team, Set.of(chat.id(), vector.id()));
+            var auth = new AuthService(
+                    CleverConfig.fromSystem(),
+                    JWT,
+                    new JdbcApiTokenStore(db),
+                    identities,
+                    new SessionTokenService(new JdbcSessionTokenStore(db)));
+            var settings = new LlmSemanticChatCache.Settings(vector.id(), 0.98);
+            registry.replaceChatPolicy(team, chat.id(), new LlmRegistry.ChatPolicy(0, null, 60, null, null, settings));
+            var access = new LlmCallerAccess(auth, registry, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            try (var gateway = withChatCache(
+                    access,
+                    adapter,
+                    new LlmExactChatCache(2, LIMIT, System::nanoTime),
+                    new LlmCacheHeaders(true),
+                    false,
+                    false)) {
+                // The first prompt has an identical vector to the paraphrase. Force a separate live
+                // answer for the next closest prompt, then displace only the first reply.
+                assertThat(answer(gateway.post(CHAT, caller, prompt("first question"))))
+                        .isEqualTo("answer-1");
+                var refresh = gateway.post(
+                        CHAT, caller, prompt("clear question"), Map.of("Cache-Control", List.of("no-cache")));
+                assertThat(answer(refresh)).isEqualTo("answer-2");
+                assertThat(answer(gateway.post(CHAT, caller, prompt("unrelated topic"))))
+                        .isEqualTo("answer-3");
+                assertThat(provider.embeddingCalls).hasValue(3);
+                String phrase = prompt("paraphrased question");
+                var hit = gateway.post(CHAT, caller, phrase);
+                assertThat(answer(hit)).isEqualTo("answer-2");
+                assertThat(hit.headers().firstValue("x-clever-cache")).contains("semantic-hit");
+                assertThat(hit.headers().firstValue("x-clever-cache-similarity"))
+                        .contains("0.9988");
+                var exact = gateway.post(CHAT, caller, phrase);
+                assertThat(answer(exact)).isEqualTo("answer-2");
+                assertThat(exact.headers().firstValue("x-clever-cache")).contains("hit");
+                assertThat(provider.embeddingCalls).hasValue(4);
+                assertThat(provider.chatCalls).hasValue(3);
+            }
+        }
+    }
+
+    @Test
     @Timeout(45)
     void sharesChatResponsesInJvmSuite() throws Exception {
         var config = new HikariConfig();
@@ -1650,6 +1721,17 @@ class LlmChatExtensionsHttpTest {
             LlmCallerAccess access,
             OpenAiChatAdapter adapter,
             LlmJdbcChatCache cache,
+            LlmCacheHeaders headers,
+            boolean exactTextBlocks,
+            boolean exactJsonObject)
+            throws Exception {
+        return withChatCache(access, adapter, new LlmExactChatCache(cache), headers, exactTextBlocks, exactJsonObject);
+    }
+
+    private static NettyHttp1TestServer withChatCache(
+            LlmCallerAccess access,
+            OpenAiChatAdapter adapter,
+            LlmExactChatCache cache,
             LlmCacheHeaders headers,
             boolean exactTextBlocks,
             boolean exactJsonObject)
