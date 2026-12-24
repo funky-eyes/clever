@@ -956,9 +956,10 @@ public final class LlmChatGuardrails {
                 remaining -= length;
                 texts.add(field.text());
             }
-            spans = externalSpans(external, texts);
+            spans = externalSpans(direction, external, texts);
         } catch (LlmExternalChatInspector.Unavailable e) {
-            if (config.failOpen() && e.failOpenAllowed()) emit(direction, config.mode(), Outcome.ERROR);
+            boolean failOpen = direction == Direction.OUTPUT ? config.outputFailOpen() : config.failOpen();
+            if (failOpen && e.failOpenAllowed()) emit(direction, config.mode(), Outcome.ERROR);
             else inspectionError(direction, config.mode());
             return Match.OBSERVED;
         }
@@ -985,9 +986,10 @@ public final class LlmChatGuardrails {
         return Match.REDACTED;
     }
 
-    private List<BitSet> externalSpans(ExternalInspection external, List<String> texts) {
+    private List<BitSet> externalSpans(Direction direction, ExternalInspection external, List<String> texts) {
         if (inspector == null) throw new LlmExternalChatInspector.Unavailable();
         return inspector.inspect(
+                direction,
                 external.config(),
                 external.credential(),
                 texts,
@@ -1328,7 +1330,7 @@ public final class LlmChatGuardrails {
                 .toList());
         if (external == null) return;
         try {
-            if (externalSpans(external, inspected).stream().anyMatch(mask -> !mask.isEmpty())) {
+            if (externalSpans(Direction.OUTPUT, external, inspected).stream().anyMatch(mask -> !mask.isEmpty())) {
                 emit(
                         Direction.OUTPUT,
                         Mode.MONITOR,

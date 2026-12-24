@@ -45,12 +45,15 @@ class LlmAsyncExplanationLookupTest {
                     "chat", "failover", 200, LlmUsageStore.GUARDED_STREAM_PENDING, List.of(), List.of());
             var source = JdbcCompositeSnapshotStoreDomain.verify(stores).primary();
             var down = new AtomicBoolean();
+            var beforeRead = new java.util.concurrent.ConcurrentLinkedQueue<Runnable>();
             var guarded = (DataSource) Proxy.newProxyInstance(
                     getClass().getClassLoader(), new Class<?>[] {DataSource.class}, (proxy, method, args) -> {
                         if (method.getName().equals("getConnection")) {
                             if (!Thread.currentThread().getName().equals("clever-llm-explanation-lookup")
                                     && !Thread.currentThread().getName().equals("clever-llm-usage-writes"))
                                 throw new AssertionError("Request thread used JDBC");
+                            var hook = beforeRead.poll();
+                            if (hook != null) hook.run();
                             if (down.get()) throw new SQLException("database unavailable", "08006");
                         }
                         try {
@@ -59,6 +62,7 @@ class LlmAsyncExplanationLookupTest {
                             throw failure.getCause();
                         }
                     });
+            verifyGuardedStreamRefresh(durable, guarded, beforeRead, requestOwner, record);
             try (var local = new LlmAsyncExplanationLookup(new JdbcLlmUsageStore(guarded));
                     var remote = new LlmAsyncExplanationLookup(new JdbcLlmUsageStore(guarded))) {
                 verifyDurableStreamAttempts(registry, durable, remote, requestOwner);
@@ -124,6 +128,53 @@ class LlmAsyncExplanationLookupTest {
                 }
             }
         }
+    }
+
+    // A pending read may finish after enforcement. Drain that single JDBC reader via a different
+    // key so both the stale publication and the following dirty refresh have actually completed.
+    private static void verifyGuardedStreamRefresh(
+            JdbcLlmUsageStore writer,
+            DataSource guarded,
+            java.util.Queue<Runnable> beforeRead,
+            LlmUsageStore.ExplanationOwner owner,
+            LlmUsageStore.RouteExplanation pending)
+            throws Exception {
+        for (boolean saved : List.of(false, true)) {
+            String id = UUID.randomUUID().toString();
+            if (saved) writer.saveExplanation(id, owner, pending);
+            try (var reader = new LlmAsyncExplanationLookup(new JdbcLlmUsageStore(guarded))) {
+                reader.remember(id, owner, pending);
+                beforeRead.add(() -> reader.finish(owner, id, LlmUsageStore.GuardedStreamOutcome.BLOCKED));
+                assertThat(reader.lookup(owner.scope(), id, owner.identityKey()).explanation())
+                        .isEqualTo(pending);
+                awaitPriorRead(reader, beforeRead, owner);
+                beforeRead.add(() -> {}); // The next owner read must run before its marker.
+                // A load started before finish must not restore the old pending view.
+                assertThat(reader.lookup(owner.scope(), id, owner.identityKey())
+                                .explanation()
+                                .reason())
+                        .isEqualTo("guardrail_blocked");
+                awaitPriorRead(reader, beforeRead, owner);
+                // A subsequent refresh sees a missing or older durable record.
+                assertThat(reader.lookup(owner.scope(), id, owner.identityKey())
+                                .explanation()
+                                .reason())
+                        .isEqualTo("guardrail_blocked");
+                assertThat(reader.owner(owner.scope(), id)).isEqualTo(owner);
+            }
+        }
+    }
+
+    private static void awaitPriorRead(
+            LlmAsyncExplanationLookup reader,
+            java.util.Queue<Runnable> beforeRead,
+            LlmUsageStore.ExplanationOwner owner)
+            throws Exception {
+        var marker = new java.util.concurrent.CountDownLatch(1);
+        beforeRead.add(marker::countDown);
+        assertThat(reader.lookup(owner.scope(), UUID.randomUUID().toString(), owner.identityKey()))
+                .isNull();
+        assertThat(marker.await(5, TimeUnit.SECONDS)).isTrue();
     }
 
     private static void verifyDurableStreamAttempts(

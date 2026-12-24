@@ -17,13 +17,14 @@ type Presidio = {
 };
 type Moderation = {
   backend: 'openai_moderation' | 'lakera';
-  direction: 'input';
+  direction: Presidio['direction'];
+  output_fail_open?: boolean;
   action: 'block';
   fail_open?: boolean;
 };
 
 export type InspectorView = Common & { has_credential: boolean } & (Presidio | Moderation);
-export type InspectorFields = Required<Common> & Presidio & { backend: InspectionService; fail_open: boolean };
+export type InspectorFields = Required<Common> & Presidio & { backend: InspectionService; fail_open: boolean; output_fail_open: boolean };
 
 export function validEntities(entities: unknown[]): boolean {
   return entities.length >= 1 && entities.length <= 32 && new Set(entities).size === entities.length
@@ -37,24 +38,31 @@ export function validInspector(value: InspectorView): boolean {
     || (value.input_messages !== undefined
       && (typeof value.input_messages !== 'string' || !Object.hasOwn(inputWindows, value.input_messages)))) return false;
   if ('backend' in value) {
-    return (value.backend === 'openai_moderation' || value.backend === 'lakera') && value.direction === 'input' && value.action === 'block'
-      && value.has_credential && (value.fail_open === undefined || typeof value.fail_open === 'boolean')
-      && !('endpoint' in value || 'model' in value || 'project_id' in value || 'language' in value || 'entities' in value);
+    if (value.action !== 'block' || !value.has_credential
+      || (value.fail_open !== undefined && typeof value.fail_open !== 'boolean')
+      || 'endpoint' in value || 'model' in value || 'project_id' in value || 'language' in value || 'entities' in value) return false;
+    if (value.backend === 'openai_moderation') return value.direction === 'input' && !('output_fail_open' in value);
+    return value.backend === 'lakera' && ['input', 'output', 'both'].includes(value.direction)
+      && (value.direction !== 'output' || !('input_messages' in value || 'fail_open' in value))
+      && (!('output_fail_open' in value) || (value.direction !== 'input' && typeof value.output_fail_open === 'boolean'));
   }
   return typeof value.endpoint === 'string' && !!value.endpoint.trim() && value.endpoint.length <= 2048
     && ['input', 'output', 'both'].includes(value.direction) && ['block', 'redact'].includes(value.action)
     && typeof value.language === 'string' && /^[a-z]{2}$/.test(value.language)
-    && Array.isArray(value.entities) && validEntities(value.entities) && !('fail_open' in value);
+    && Array.isArray(value.entities) && validEntities(value.entities) && !('fail_open' in value || 'output_fail_open' in value);
 }
 
 export function inspectorFields(value?: InspectorView | null): InspectorFields {
   const defaults: InspectorFields = {
-    backend: 'presidio', fail_open: false, input_messages: value?.input_messages ?? 'all',
+    backend: 'presidio', fail_open: false, output_fail_open: false, input_messages: value?.input_messages ?? 'all',
     mode: value?.mode ?? 'monitor', timeout_ms: value?.timeout_ms ?? 500,
     endpoint: '', direction: 'input', action: 'redact', language: 'en', entities: [],
   };
   if (!value) return defaults;
-  if ('backend' in value) return { ...defaults, backend: value.backend, fail_open: value.fail_open ?? false };
+  if ('backend' in value) return {
+    ...defaults, backend: value.backend, direction: value.direction,
+    fail_open: value.fail_open ?? false, output_fail_open: value.output_fail_open ?? false,
+  };
   const { endpoint, direction, action, language, entities } = value;
   return { ...defaults, endpoint, direction, action, language, entities };
 }
@@ -68,7 +76,9 @@ export function storedService(stored?: InspectorView): InspectionService | undef
 export function changeInspector(backend: InspectionService, stored?: InspectorView) {
   const previous = storedService(stored);
   const mode = previous === backend ? 'keep' : backend === 'presidio' ? 'clear' : 'replace';
-  return { inspectorCredential: undefined, inspectorCredentialMode: mode, external: { backend, fail_open: false } } as const;
+  return { inspectorCredential: undefined, inspectorCredentialMode: mode, external: {
+    backend, direction: 'input', fail_open: false, output_fail_open: false,
+  } } as const;
 }
 
 export function inspectorPayload(fields: InspectorFields, stored: InspectorView | undefined,
@@ -76,7 +86,8 @@ export function inspectorPayload(fields: InspectorFields, stored: InspectorView 
   const { backend, mode, timeout_ms, input_messages } = fields;
   const moderation = backend !== 'presidio';
   const previous = storedService(stored);
-  if (!['all', 'latest_turn'].includes(input_messages) || !Object.hasOwn(inspectionServices, backend)
+  const outputOnly = backend === 'lakera' && fields.direction === 'output';
+  if ((!outputOnly && !['all', 'latest_turn'].includes(input_messages)) || !Object.hasOwn(inspectionServices, backend)
     || !Object.hasOwn(credentialModes, operation)) return 'llmInvalidResponse' as const;
   if (moderation && (operation === 'clear' || (operation === 'keep' && previous !== backend)))
     return backend === 'lakera' ? 'llmLakeraRequiresCredential' as const : 'llmModerationRequiresCredential' as const;
@@ -86,10 +97,19 @@ export function inspectorPayload(fields: InspectorFields, stored: InspectorView 
   if (operation === 'replace' && !replacement?.trim()) return 'llmPresidioReplacementCredential' as const;
   const common = {
     mode, timeout_ms,
-    ...(input_messages === 'latest_turn' ? { input_messages } : {}),
+    ...(!outputOnly && input_messages === 'latest_turn' ? { input_messages } : {}),
     ...(operation === 'replace' ? { credential: replacement } : {}),
     ...(operation === 'clear' ? { credential: null } : {}),
   };
+  if (backend === 'lakera') {
+    if (!['input', 'output', 'both'].includes(fields.direction)
+      || (fields.output_fail_open !== undefined && typeof fields.output_fail_open !== 'boolean')
+      || (fields.fail_open !== undefined && typeof fields.fail_open !== 'boolean')) return 'llmInvalidResponse' as const;
+    return { ...common, backend, direction: fields.direction, action: 'block',
+      ...(!outputOnly ? { fail_open: fields.fail_open ?? false } : {}),
+      ...(fields.direction !== 'input' ? { output_fail_open: fields.output_fail_open ?? false } : {}),
+    };
+  }
   if (moderation) {
     return { ...common, backend, direction: 'input', action: 'block', fail_open: fields.fail_open ?? false };
   }

@@ -450,7 +450,7 @@ Chat 정책에서 `semantic_cache.include_user_role`을 켜면 단일 사용자 
 
 **Monitor** 모드는 탐지 결과를 기록하고 요청을 계속 처리합니다. **Enforce** 모드는 탐지된 입력을 추론 전에 차단합니다(HTTP 422). 원격 검사 실패 시 Enforce 모드는 기본적으로 HTTP 503을 반환합니다. 이 경우에도 처리를 계속해도 될 때만 `fail_open`을 켜세요. [OpenAI Moderation 설정](../../llm-registry.md#openai-moderation-for-input-text)
 
-모든 복제본을 업데이트한 후 **Lakera Guard** 를 선택하고 별도 API 키를 입력하세요. Clever는 모니터링 모드에서도 선택한 입력 텍스트를 합쳐 `api.lakera.ai` 로 보내고 기본 정책을 사용합니다. 캐시 응답이나 추론 전에 차단하려면 Lakera와 Clever를 모두 **Enforce** 로 설정하세요. Lakera의 Detect 모드는 항상 `flagged=false` 를 반환합니다. 입력만 검사합니다. [제한 및 장애 처리](../../llm-registry.md#lakera-guard-for-input-text)
+모든 복제본을 업데이트한 뒤 **Lakera Guard** 를 선택하고 별도 API 키를 입력하세요. 입력, 출력 또는 양쪽을 검사할 수 있습니다. 모니터링 모드에서도 선택한 입력은 `user` 역할로, 캐시된 응답과 도구 인수를 포함한 출력은 `assistant` 역할로 `api.lakera.ai` 에 전송됩니다. 차단하려면 Lakera에서 해당 역할에 대해, Clever에서 해당 정책에 대해 Enforce를 켜세요. 실행 모드는 검사가 끝날 때까지 스트리밍 출력을 보류하고 모니터링 모드는 즉시 전달합니다. 장애 시 통과 설정은 입력과 출력에 각각 적용되며 기본값은 모두 꺼짐입니다. [제한 및 장애 처리](../../llm-registry.md#lakera-guard-for-input-text)
 
 Chat policy에서 의미 기반 모델 선택이나 제한된 패널과 평가 모델을 설정할 수 있습니다. [시맨틱 라우팅](../../llm-registry.md#semantic-model-routing) · [앙상블](../../llm-registry.md#multi-model-ensemble-and-judge)
 

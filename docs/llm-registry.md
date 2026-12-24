@@ -1412,13 +1412,25 @@ Set the timeout between 50 and 2,000 milliseconds. Enforce mode defaults to HTTP
 
 Omit `credential` in an update to keep the current OpenAI Moderation credential. Provide a new key to switch from another inspection service. Set `external_guardrails` to `null` to disable inspection and remove its credential.
 
-### Lakera Guard for input text
+<a id="lakera-guard-for-input-text"></a>
+
+### Lakera Guard for Chat input and output
 
 Upgrade every serving replica before choosing **Lakera Guard** under **Chat policy → External guardrails**. This replaces the previous external inspector on that alias. Enter a separate Lakera API key. Clever encrypts it in storage and returns only `has_credential`. A same-service update can omit `credential` to keep the key. Switching to Lakera requires a new key. To remove the key and policy before downgrading, set `external_guardrails` to `null` on the current version.
 
-Clever sends one user message to [Lakera Guard](https://docs.lakera.ai/api-reference/lakera-api/guard/screen-content) at `https://api.lakera.ai/v2/guard`. It joins selected input text fields with newlines, including in monitor mode. The default window is `all`. Choosing `latest_turn` excludes answered history and system/developer instructions from this check. The input limit is 16 fields and 16,384 UTF-16 units including separators. Inspection uses a single 50–2,000 ms budget and a 64 KiB response limit. There is no custom endpoint, project selector, PII masking or output inspection.
+Choose which Chat text may leave the gateway. Each enabled direction sends one message per nonempty inspection to [Lakera Guard](https://docs.lakera.ai/api-reference/lakera-api/guard/screen-content) at `https://api.lakera.ai/v2/guard`, even in monitor mode. The two checks use separate calls. The action must be `block`.
 
-**Check the default policy in Lakera before relying on blocking.** Lakera [Detect mode](https://docs.lakera.ai/docs/quickstart) returns `flagged=false` even for detections. Set the upstream policy to Enforce and Clever to `enforce` to block on a true boolean `flagged` (HTTP 422). Clever checks Chat input before returning a cached reply or starting inference, including for streaming requests. Clever's `monitor` mode records the result and continues. In enforce mode a failed inspection, including a missing or malformed verdict, returns HTTP 503 by default. Set `fail_open` only if an authorized request may continue after a remote failure. This option cannot override a positive verdict, a local limit or a failed authorization or policy check.
+| `direction` | Text sent and timing | Optional failure settings |
+| --- | --- | --- |
+| `input` | Selected input fields as `user` before cache lookup or inference. Existing input policies keep their behavior. | `fail_open` |
+| `output` | Reply text as `assistant`, including reasoning, refusal and tool argument text when present. Cached replies are checked again. Omit `input_messages` and `fail_open`. | `output_fail_open` |
+| `both` | An input check followed by a separate output check. | `fail_open` for input and `output_fail_open` for output |
+
+Clever joins projected fields with newlines. The input window defaults to `all`. Selecting `latest_turn` skips answered history and system/developer instructions on input only. A check accepts up to 16 fields and 16,384 UTF-16 units including separators. Each check has a 50–2,000 ms timeout within the request deadline and a 64 KiB verdict limit. The endpoint and default project are fixed. PII masking is unavailable.
+
+**Check the default [Lakera policy for each enabled role](https://docs.lakera.ai/docs/policies/saas-policies).** Lakera [Detect mode](https://docs.lakera.ai/docs/quickstart) returns `flagged=false` even for detections. Set both services to enforce to block a true boolean `flagged`. For JSON replies this returns HTTP 422. A failed remote check, including a malformed verdict, blocks by default with HTTP 503 for input or 502 for output. Enable a failure switch only if authorized traffic in that direction may continue after a service failure. Neither switch overrides a positive verdict, a local size limit, or failed authorization or policy checks. A bypassed output cannot populate the cache.
+
+For streamed output, Clever's enforce mode buffers up to 1 MiB and 4,096 frames before release. The smaller inspection text limit still applies. A blocked or unavailable stream returns a terminal error event without the held text. Monitor mode alone forwards fragments immediately and inspects the assembled text at completion. It cannot retract delivered text. A blocked output may already have incurred provider costs.
 
 For a new policy, send this body to `PUT /teams/{team}/llm/models/{model}/chat-policy`. For an update, use the current revision and preserve any other settings you need.
 
@@ -1429,11 +1441,12 @@ For a new policy, send this body to `PUT /teams/{team}/llm/models/{model}/chat-p
   "cache_ttl_seconds": 0,
   "external_guardrails": {
     "backend": "lakera",
-    "direction": "input",
+    "direction": "both",
     "mode": "enforce",
     "action": "block",
     "timeout_ms": 1000,
     "fail_open": false,
+    "output_fail_open": false,
     "credential": "YOUR_LAKERA_API_KEY"
   }
 }

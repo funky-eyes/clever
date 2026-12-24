@@ -184,8 +184,10 @@ export function LlmChatPolicy({
   const guardrailsEnabled = Form.useWatch('guardrails_enabled', form);
   const externalEnabled = Form.useWatch('externalEnabled', form);
   const externalBackend = Form.useWatch(['external', 'backend'], { form, preserve: true });
+  const externalDirection = Form.useWatch(['external', 'direction'], { form, preserve: true });
   const lakeraEnabled = externalBackend === 'lakera';
   const moderationEnabled = externalBackend === 'openai_moderation' || lakeraEnabled;
+  const lakeraOutputOnly = lakeraEnabled && externalDirection === 'output';
   const credentialMode = Form.useWatch('inspectorCredentialMode', form);
   const headroomEnabled = Form.useWatch('headroomEnabled', form);
   const headroomCredentialMode = Form.useWatch('headroomCredentialMode', form);
@@ -472,13 +474,15 @@ export function LlmChatPolicy({
             form.setFieldsValue(changeInspector(backend, storedInspector));
           }} />
         </Form.Item>
+        {(!moderationEnabled || lakeraEnabled) && <Form.Item name={['external', 'direction']}
+          label={t('llmGuardrailDirection')} extra={lakeraEnabled ? t('llmLakeraOutputHelp') : undefined}
+          rules={[{ required: true }]}>
+          <Select options={options(directions)} />
+        </Form.Item>}
         {!moderationEnabled && <>
           <Form.Item name={['external', 'endpoint']} label={t('llmPresidioEndpoint')}
             rules={[{ required: true, whitespace: true }]}>
             <Input maxLength={2048} placeholder="https://presidio.example/analyze" />
-          </Form.Item>
-          <Form.Item name={['external', 'direction']} label={t('llmGuardrailDirection')} rules={[{ required: true }]}>
-            <Select options={options(directions)} />
           </Form.Item>
           <Form.Item name={['external', 'action']} label={t('llmGuardrailAction')} rules={[{ required: true }]}>
             <Select options={options(actions)} />
@@ -494,19 +498,23 @@ export function LlmChatPolicy({
             <Select mode="tags" placeholder="EMAIL_ADDRESS" tokenSeparators={[',']} maxCount={32} open={false} />
           </Form.Item>
         </>}
-        <Form.Item name={['external', 'input_messages']}
+        {!lakeraOutputOnly && <Form.Item name={['external', 'input_messages']}
           label={t(lakeraEnabled ? 'llmLakeraInputWindow'
             : moderationEnabled ? 'llmModerationInputWindow' : 'llmPresidioInputWindow')}
           extra={t(lakeraEnabled ? 'llmLakeraInputWindowHelp'
             : moderationEnabled ? 'llmModerationInputWindowHelp' : 'llmPresidioInputWindowHelp')}
           rules={[{ required: true }]}>
           <Select options={options(inputWindows)} />
-        </Form.Item>
+        </Form.Item>}
         <Form.Item name={['external', 'mode']} label={t('llmGuardrailMode')} rules={[{ required: true }]}>
           <Select options={options(modes)} />
         </Form.Item>
-        {moderationEnabled && <Form.Item name={['external', 'fail_open']} label={t(lakeraEnabled ? 'llmLakeraFailOpen' : 'llmModerationFailOpen')}
+        {moderationEnabled && !lakeraOutputOnly && <Form.Item name={['external', 'fail_open']} label={t(lakeraEnabled ? 'llmLakeraFailOpen' : 'llmModerationFailOpen')}
           extra={t('llmModerationFailOpenHelp')} valuePropName="checked">
+          <Switch />
+        </Form.Item>}
+        {lakeraEnabled && externalDirection !== 'input' && <Form.Item name={['external', 'output_fail_open']}
+          label={t('llmLakeraOutputFailOpen')} extra={t('llmLakeraOutputFailOpenHelp')} valuePropName="checked">
           <Switch />
         </Form.Item>}
         <Form.Item name={['external', 'timeout_ms']} label={t('llmPresidioTimeout')}

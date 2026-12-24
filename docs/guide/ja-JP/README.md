@@ -450,7 +450,7 @@ Chat ポリシーで `semantic_cache.include_user_role` を有効にすると、
 
 **Monitor** は検出結果を記録して処理を続けます。**Enforce** は検出された入力を推論前にブロックします（HTTP 422）。リモート検査に失敗すると、Enforce は既定で HTTP 503 を返します。この場合に処理を続けてもよいときだけ `fail_open` を有効にします。[OpenAI Moderation の設定](../../llm-registry.md#openai-moderation-for-input-text)
 
-すべてのレプリカを更新した後、**Lakera Guard** を選択して専用の API キーを入力します。Clever は選択した入力テキストを結合して `api.lakera.ai` に送信し、既定のポリシーを使います。監視モードでも送信されます。キャッシュの応答や推論の前にブロックするには、Lakera と Clever の両方を **Enforce** に設定します。Lakera の Detect は常に `flagged=false` を返します。検査対象は入力のみです。[制限と障害時の設定](../../llm-registry.md#lakera-guard-for-input-text)
+すべてのレプリカを更新してから **Lakera Guard** を選び、専用の API キーを入力します。入力、出力、または両方を選択できます。監視モードでも、選択した入力は `user`、出力（キャッシュされた応答やツール引数を含む）は `assistant` として `api.lakera.ai` に送信されます。ブロックするには Lakera で対象のロールに対して、Clever で対象のポリシーに対して Enforce を有効にします。実行モードでは検査が終わるまでストリーム出力を保留し、監視モードではすぐに転送します。障害時の通過許可は入出力別で、既定では両方とも無効です。 [制限と障害時の設定](../../llm-registry.md#lakera-guard-for-input-text)
 
 Chat policy で意味に基づくモデルの選択、または範囲を限定したパネルと評価モデルを設定できます。 [セマンティックルーティング](../../llm-registry.md#semantic-model-routing) · [アンサンブル](../../llm-registry.md#multi-model-ensemble-and-judge)
 
