@@ -366,6 +366,70 @@ class LlmRealtimeSocketTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({"drain,1000", "bytes,1009", "count,1009", "failed,1011"})
+    void sharesOneBoundedQueueAcrossAuthorizedBinaryAndText(String mode, int expected) throws Exception {
+        var loops = new ClientLoops();
+        var listener = new PendingDelivery();
+        var binaries = new LinkedBlockingQueue<byte[]>();
+        var socket = new LlmRealtimeSocket(listener, bytes -> {
+            binaries.add(bytes);
+            return mode.equals("failed")
+                    ? CompletableFuture.failedFuture(new IOException("write failed"))
+                    : CompletableFuture.completedFuture(null);
+        });
+        try (var upstream = new Supplier()) {
+            socket.connect(
+                    loops,
+                    null,
+                    LlmRealtimeWire.target(upstream.base(), "supplier", POLICY),
+                    HEADERS,
+                    3000,
+                    RequestAbortSignal.NONE);
+            take(upstream.opened);
+            socket.start();
+            assertThat(take(listener.texts)).isEqualTo(CREATED);
+            loops.client.config().setAutoRead(true);
+            if (mode.equals("bytes")) {
+                int remaining = WebSocketEndpoint.MAX_MESSAGE_BYTES - CREATED.getBytes(StandardCharsets.UTF_8).length;
+                upstream.send(new BinaryWebSocketFrame(Unpooled.wrappedBuffer(new byte[remaining])));
+            } else {
+                for (int i = 0; i < 4; i++) {
+                    upstream.send(new BinaryWebSocketFrame(Unpooled.wrappedBuffer(new byte[] {(byte) i})));
+                    upstream.send(new TextWebSocketFrame("next-" + i));
+                }
+            }
+            upstream.send(new PingWebSocketFrame(Unpooled.wrappedBuffer(new byte[] {47})));
+            assertThat(take(upstream.pongs)).containsExactly((byte) 47);
+            assertThat(binaries).isEmpty();
+            assertThat(listener.texts).isEmpty();
+            assertThat(listener.statuses).isEmpty();
+            if (expected == 1009) {
+                upstream.send(new BinaryWebSocketFrame(Unpooled.wrappedBuffer(new byte[] {(byte) 42})));
+                assertThat(take(listener.statuses)).isEqualTo(1009);
+                listener.delivery.complete(null);
+            } else {
+                upstream.send(new CloseWebSocketFrame(1000, ""));
+                listener.delivery.complete(null);
+                assertThat(take(listener.statuses)).isEqualTo(expected);
+                for (int i = 0; i < (expected == 1000 ? 4 : 1); i++)
+                    assertThat(take(binaries)).containsExactly((byte) i);
+                if (expected == 1000)
+                    assertThat(listener.texts).containsExactly("next-0", "next-1", "next-2", "next-3");
+                else assertThat(listener.texts).isEmpty();
+            }
+            loops.drain();
+            socket.close(expected);
+            take(upstream.disconnected);
+            assertThat(binaries).isEmpty();
+            assertThat(listener.statuses).isEmpty();
+        } finally {
+            listener.delivery.cancel(false);
+            socket.close(1001);
+            loops.shutdownGracefully(0, 1, TimeUnit.SECONDS).sync();
+        }
+    }
+
     private enum NextFrame {
         BINARY,
         TEXT_AT_LIMIT,
@@ -518,6 +582,7 @@ class LlmRealtimeSocketTest {
         private volatile Channel peer;
         final BlockingQueue<WebSocketServerProtocolHandler.HandshakeComplete> opened = new LinkedBlockingQueue<>();
         final BlockingQueue<String> inbound = new LinkedBlockingQueue<>();
+        final BlockingQueue<String> order = new LinkedBlockingQueue<>();
         final BlockingQueue<byte[]> binary = new LinkedBlockingQueue<>();
         private final BlockingQueue<byte[]> pongs = new LinkedBlockingQueue<>();
         final BlockingQueue<Boolean> disconnected = new LinkedBlockingQueue<>();
@@ -566,14 +631,16 @@ class LlmRealtimeSocketTest {
                                                 @Override
                                                 protected void channelRead0(
                                                         ChannelHandlerContext ctx, WebSocketFrame frame) {
-                                                    if (frame instanceof TextWebSocketFrame text)
+                                                    if (frame instanceof TextWebSocketFrame text) {
+                                                        order.add("text");
                                                         inbound.add(text.text());
-                                                    else if (frame instanceof PongWebSocketFrame pong)
+                                                    } else if (frame instanceof PongWebSocketFrame pong)
                                                         pongs.add(io.netty.buffer.ByteBufUtil.getBytes(pong.content()));
                                                     else if (frame instanceof BinaryWebSocketFrame audio) {
                                                         byte[] bytes = new byte
                                                                 [audio.content().readableBytes()];
                                                         audio.content().readBytes(bytes);
+                                                        order.add("binary");
                                                         binary.add(bytes);
                                                     }
                                                 }

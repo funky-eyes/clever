@@ -350,6 +350,8 @@ OpenAI 互換プロバイダーにファイル用のエイリアスを作成し�
 
 認可された Realtime エイリアスでテキストと音声の WebSocket セッションを開始できます。管理されたパススルーでは、プロバイダーの固定 HTTP メソッドとパスを呼び出し元に許可できます。[Realtime WebSocket](../../llm-registry.md#realtime-websocket) · [管理されたパススルー](../../llm-registry.md#governed-passthrough)
 
+Realtime は既定でバイナリメッセージを拒否します。内容の検査が不要な場合に限り、信頼できるモデルとプロバイダーのバージョンを指定して[双方向のバイナリ転送を有効にします](../../llm-realtime-traffic.md#realtime-binary-messages)。
+
 `passthrough_match` にパス接頭辞、受信 Host、または両方を設定すると、許可されたパススルー操作を独自のパスで呼び出せます。[プロバイダー操作のマウント](../../llm-registry.md#mount-a-provider-operation)
 
 埋め込みモデルのエイリアスを設定するときは、モデルの機能を **Embeddings** にし、呼び出しトークンにそのエイリアスを許可します。SDK では `client.embeddings.create(model="search-embedding", input=["文書1", "文書2"])` を使用できます。使用量はトークン、エイリアス、実際のプロバイダー別に集計されます。 [Embeddings API](../../llm-registry.md#embeddings)

@@ -350,6 +350,8 @@ OpenAI 호환 공급자에 파일 별칭을 만들고 호출자에게 권한을 
 
 권한이 부여된 Realtime 별칭으로 텍스트 및 오디오 WebSocket 세션을 시작합니다. 관리형 패스스루에서 공급자의 고정 HTTP 메서드와 경로를 호출자에게 허용할 수 있습니다. [Realtime WebSocket](../../llm-registry.md#realtime-websocket) · [관리형 패스스루](../../llm-registry.md#governed-passthrough)
 
+Realtime은 기본적으로 바이너리 메시지를 거부합니다. 콘텐츠 검사가 필요 없는 경우에만 신뢰하는 모델 및 공급자 버전에 대해 [양방향 바이너리 전달을 활성화하세요](../../llm-realtime-traffic.md#realtime-binary-messages).
+
 `passthrough_match`에 경로 접두사, 인바운드 Host 또는 둘 다를 설정하면 허용된 패스스루 작업을 사용자 지정 경로에서 호출할 수 있습니다. [공급자 작업 마운트](../../llm-registry.md#mount-a-provider-operation)
 
 임베딩 모델 별칭을 설정할 때 모델 기능을 **Embeddings**로 지정하고 호출 토큰에 해당 별칭을 부여합니다. SDK에서 `client.embeddings.create(model="search-embedding", input=["문서 1", "문서 2"])`를 호출합니다. 사용량은 토큰, 별칭, 실제 사용한 공급자별로 집계합니다. [Embeddings API](../../llm-registry.md#embeddings)

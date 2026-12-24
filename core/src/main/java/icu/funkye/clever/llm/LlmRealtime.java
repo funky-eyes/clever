@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutorService;
@@ -57,6 +58,7 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
     private final LlmCallerAccess callers;
     private final UpstreamTargetPolicy targets;
     private final AzureOpenAi azure;
+    private final LlmRealtimeBinaryPolicy binaryPolicy;
     private final LlmUsageStore usageStore;
     private final PlatformRuntimeMetrics metrics;
     private final Duration connectTimeout;
@@ -89,6 +91,7 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
                 IDLE_LIMIT,
                 GRANT_AGE,
                 MAX_SESSIONS,
+                LlmRealtimeBinaryPolicy.fromSystem(),
                 new AzureOpenAi(http));
     }
 
@@ -102,10 +105,12 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
             Duration idleLimit,
             Duration grantAge,
             int maxSessions,
+            LlmRealtimeBinaryPolicy binaryPolicy,
             AzureOpenAi azure) {
         this.callers = callers;
         this.targets = targets;
         this.azure = azure;
+        this.binaryPolicy = binaryPolicy;
         this.usageStore = usageStore;
         this.metrics = metrics;
         this.connectTimeout = connectTimeout;
@@ -353,7 +358,8 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
         private final long started = System.nanoTime();
         private final AtomicInteger endStatus = new AtomicInteger();
         private final AtomicBoolean writing = new AtomicBoolean();
-        private final LlmRealtimeSocket socket = new LlmRealtimeSocket(this);
+        private final boolean allowBinary;
+        private final LlmRealtimeSocket socket;
         private final LlmRealtimeWire.Usage usage = new LlmRealtimeWire.Usage();
         private volatile long lastActivity = started;
         private volatile long lastGrantCheck = started;
@@ -376,6 +382,8 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
             this.secretHash = secretHash;
             this.client = client;
             this.attempt = attempt;
+            allowBinary = binaryPolicy.allows(route);
+            socket = new LlmRealtimeSocket(this, allowBinary ? this::binaryFromUpstream : null);
         }
 
         @Override
@@ -393,66 +401,90 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
 
         @Override
         public CompletionStage<Void> text(String message) {
+            return sendToUpstream(message, null);
+        }
+
+        @Override
+        public CompletionStage<Void> binary(byte[] message) {
+            if (!allowBinary) {
+                end(1003, "Realtime audio uses JSON events", CLIENT_CLOSED);
+                return CompletableFuture.failedFuture(new IOException("Binary Realtime message is unsupported"));
+            }
+            return sendToUpstream(null, message);
+        }
+
+        private CompletionStage<Void> sendToUpstream(String text, byte[] binary) {
             if (ended()) return CompletableFuture.failedFuture(new IOException("Realtime session closed"));
             if (!writing.compareAndSet(false, true)) {
                 end(1013, "Realtime message backlog exceeded", CLIENT_CLOSED);
                 return CompletableFuture.failedFuture(new IOException("Realtime message backlog exceeded"));
             }
-            var sent = new CompletableFuture<Void>();
-            try {
-                workers.execute(() -> forward(message, sent));
-            } catch (java.util.concurrent.RejectedExecutionException stopping) {
-                sendingFinished(sent, new IOException("Realtime gateway stopping"));
-            }
-            return sent;
+            return submit(() -> forward(text, binary)).whenComplete((unused, failure) -> writing.set(false));
         }
 
-        private void forward(String message, CompletableFuture<Void> sent) {
-            try {
-                if (ended()) throw new IOException("Realtime session closed");
-                var event = LlmRealtimeWire.event(message);
-                String forwarded = event == null
-                        ? null
-                        : LlmRealtimeWire.callerEvent(message, event, route.alias(), model.providerModel());
+        private CompletionStage<Void> forward(String text, byte[] binary) throws Exception {
+            String forwarded = null;
+            boolean force = true;
+            if (binary == null) {
+                var event = LlmRealtimeWire.event(text);
+                if (event != null)
+                    forwarded = LlmRealtimeWire.callerEvent(text, event, route.alias(), model.providerModel());
                 if (forwarded == null) {
                     end(1008, "Invalid Realtime event", CLIENT_CLOSED);
-                    sendingFinished(sent, new IOException("Invalid Realtime event"));
-                    return;
+                    return CompletableFuture.failedFuture(new IOException("Invalid Realtime event"));
                 }
                 var type = event.path("type").stringValue(null);
-                if (!usage.hasCapacity()) {
-                    end(1008, "Realtime response limit reached", CLIENT_CLOSED);
-                    sendingFinished(sent, new IOException("Realtime response limit reached"));
-                    return;
-                }
-                recheck("response.create".equals(type)
+                force = "response.create".equals(type)
                         || "session.update".equals(type)
-                        || "input_audio_buffer.commit".equals(type));
-                if (ended()) throw new IOException("Realtime session closed");
-                lastActivity = System.nanoTime();
-                socket.text(forwarded).whenComplete((result, failure) -> {
-                    if (failure != null) end(1011, "Realtime upstream write failed", UPSTREAM_ERROR);
-                    sendingFinished(sent, failure);
-                });
-            } catch (AuthenticationException | LlmCallerAccess.Denied | LlmRegistry.Conflict denied) {
-                end(1008, "Realtime grant no longer valid", CLIENT_CLOSED);
-                sendingFinished(sent, new IOException("Realtime grant no longer valid"));
-            } catch (Exception failure) {
-                end(1011, "Realtime session unavailable", UPSTREAM_ERROR);
-                sendingFinished(sent, new IOException("Realtime session unavailable"));
+                        || "input_audio_buffer.commit".equals(type);
             }
+            if (!usage.hasCapacity()) {
+                end(1008, "Realtime response limit reached", CLIENT_CLOSED);
+                return CompletableFuture.failedFuture(new IOException("Realtime response limit reached"));
+            }
+            beforeWrite(force);
+            return (binary == null ? socket.text(forwarded) : socket.binary(binary)).whenComplete((result, failure) -> {
+                if (failure != null) end(1011, "Realtime upstream write failed", UPSTREAM_ERROR);
+            });
         }
 
-        private void sendingFinished(CompletableFuture<Void> sent, Throwable failure) {
-            writing.set(false);
-            if (failure == null) sent.complete(null);
-            else sent.completeExceptionally(failure);
+        private CompletionStage<Void> binaryFromUpstream(byte[] message) {
+            return submit(() -> {
+                beforeWrite(true);
+                attempt.content();
+                return client.binary(message);
+            });
         }
 
-        @Override
-        public CompletionStage<Void> binary(byte[] message) {
-            end(1003, "Realtime audio uses JSON events", CLIENT_CLOSED);
-            return CompletableFuture.failedFuture(new IOException("Binary Realtime message is unsupported"));
+        private void beforeWrite(boolean force) throws Exception {
+            recheck(force);
+            if (ended()) throw new IOException("Realtime session closed");
+            lastActivity = System.nanoTime();
+        }
+
+        // Both transports wait for the write. A queued binary message must be authorized at delivery time,
+        // off the Netty event loop, even if the other direction just checked the grant.
+        private CompletionStage<Void> submit(Callable<CompletionStage<Void>> write) {
+            var sent = new CompletableFuture<Void>();
+            try {
+                workers.execute(() -> {
+                    try {
+                        write.call().whenComplete((result, failure) -> {
+                            if (failure == null) sent.complete(null);
+                            else sent.completeExceptionally(failure);
+                        });
+                    } catch (AuthenticationException | LlmCallerAccess.Denied | LlmRegistry.Conflict denied) {
+                        end(1008, "Realtime grant no longer valid", CLIENT_CLOSED);
+                        sent.completeExceptionally(new IOException("Realtime grant no longer valid"));
+                    } catch (Exception failure) {
+                        end(1011, "Realtime session unavailable", UPSTREAM_ERROR);
+                        sent.completeExceptionally(new IOException("Realtime session unavailable"));
+                    }
+                });
+            } catch (java.util.concurrent.RejectedExecutionException stopping) {
+                sent.completeExceptionally(new IOException("Realtime gateway stopping"));
+            }
+            return sent;
         }
 
         @Override
