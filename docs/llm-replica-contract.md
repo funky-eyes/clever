@@ -112,6 +112,73 @@ The caller query switched from a hash join to a nested loop during repeated prep
 
 The SQL probe used the migrated PostgreSQL 16.16 tables and indexes on a separate node with one CPU, 850 MiB, 128 MiB shared buffers and 4 MiB work memory. Each settled row contributed USD 0.000005. Both queries returned USD 0.50 and USD 5.00 for the two sizes, with no holds. After `ANALYZE` and a warm-up, each cell reports the median of three `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)` executions. These isolated query times exclude the rest of admission. Selectivity, the JDBC preparation lifecycle and database resources affect plan choice. Neither plan bounds the work per caller as the active ledger grows.
 
+#### What a balance row changes
+
+[Issue #429](https://github.com/funky-eyes/clever/issues/429) asks whether a fixed set of limits can be checked without summing the active ledger on each admission. Production still uses the sums. Three isolated experiments tested different parts of a possible replacement. None changed the deployed schema or lock order.
+
+The first experiment kept the team lock and compared the team sum above with a conditional update of a prefilled balance. The key was team, policy revision, currency and both window boundaries. One active USD window and 2,048 historical windows were present. The update added a USD 1 reservation only if the estimated spend plus all reservations including the new one stayed within USD 10. The runner checked the reservation then rolled the transaction back. It alternated statement order across seven pairs per size on PostgreSQL 16.16 with one CPU, 850 MiB and 128 MiB shared buffers.
+
+| Matching charges | Rebuilt estimate | Median team sum (ms) | Median update (ms) | Balance rows visited per update |
+| ---: | ---: | ---: | ---: | ---: |
+| 100,000 | USD 0.50 | 65.743 | 0.087 | 1 |
+| 1,000,000 | USD 5.00 | 734.515 | 0.150 | 1 |
+
+Every update used an index scan and recorded five shared buffer visits. The sum processed the matching history with sequential or index scans. These are statement times from `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)` after taking the team lock. They exclude the cost of acquiring the lock, creating usage and spend rows, committing, settling and rebuilding. The largest update took 5.569 ms. A one-row lookup gives no latency guarantee.
+
+The fixture kept expired pending and uncertain holds charged. Only the first transition from pending could replace a hold with an estimate or release it on refund. The admission timestamp selected the original window. Rebuilding under the team lock replaced the totals from spend history. The PostgreSQL probe detected injected drift, rolled back a rebuild, verified the previous state survived and repeated the rebuild successfully.
+
+A separate two-pool JDBC fixture used team and caller balances alongside the migrated usage and spend tables. On each of PostgreSQL, MySQL and H2, 24 races for a final unit each admitted one writer. Only one of each pair of concurrent refund attempts released the hold. Two caller denials per engine rolled back the team reservation. These runs used fixed pricing and a single writer protocol. They leave policy edits, pricing changes, overlapping scopes, mixed writer versions, live backfill, threshold notifications and process failure during recovery open.
+
+#### Caller balance and model quota under concurrency
+
+The third experiment kept [the JDBC admission and settlement path](../core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmSpendStore.java) and the existing team and model locks. An experimental build replaced just the blocking caller sum with an update to a prefilled row keyed by team, caller, policy version, currency and the UTC day boundaries. Admission checked the cap while adding the hold. A successful settlement removed it and added the estimate in the same transaction as the spend write. The variant supported only the fixed, priced success case with no alerts. The results below do not cover large existing caller histories.
+
+Across two matched pairs, the balance variant completed more requests per second in both runs for 29 of 30 configurations. Admission P99 improved in both runs for 24 configurations, settlement P99 for 19. At 64 workers with separate teams, mean settlement P99 rose from 328.8 to 358.3 ms. With a shared model and distinct caller budgets, the variant still averaged 50.29 sessions waiting on quota statements at 64 workers. Reducing the work per budget check leaves serialization at hot rows.
+
+<details>
+<summary>All 30 configurations, current implementation / experimental balance</summary>
+
+Each side of a slash is the mean of two per-process results. Percentiles are per group, then averaged across processes. Wait columns show mean sampled sessions waiting on locks in statements referencing the team or quota table. They do not identify the blocking transaction. The first four layouts share a team. “Caller” refers to a caller budget and “model” to a model quota.
+
+| Configuration | Workers | Requests/s | Admission P50 · P95 · P99 (ms) | Settlement P50 · P95 · P99 (ms) | Team waits | Quota waits |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Both shared | 1 | 203.0 / 279.6 | 3.0 · 4.4 · 7.7 / 1.8 · 2.9 · 3.9 | 1.6 · 2.5 · 4.1 / 1.5 · 2.3 · 3.2 | 0.00 / 0.00 | 0.00 / 0.00 |
+| Both shared | 4 | 142.2 / 265.7 | 17.7 · 45.0 · 66.3 / 7.0 · 12.7 · 22.4 | 12.1 · 41.7 · 62.7 / 6.7 · 12.9 · 21.5 | 0.00 / 0.00 | 2.70 / 2.61 |
+| Both shared | 8 | 119.5 / 260.4 | 26.7 · 92.9 · 183.3 / 10.7 · 36.0 · 50.9 | 30.1 · 109.1 · 171.6 / 11.0 · 38.2 · 48.1 | 0.00 / 0.00 | 6.44 / 6.18 |
+| Both shared | 16 | 126.9 / 214.7 | 44.2 · 172.5 · 332.3 / 22.2 · 108.4 · 158.7 | 60.2 · 218.8 · 246.3 / 24.3 · 99.5 · 148.6 | 0.00 / 0.00 | 12.91 / 13.45 |
+| Both shared | 32 | 143.5 / 191.0 | 66.6 · 281.3 · 416.3 / 51.4 · 221.4 · 301.9 | 80.9 · 292.2 · 388.6 / 48.1 · 236.9 · 324.9 | 0.00 / 0.00 | 26.48 / 25.50 |
+| Both shared | 64 | 129.2 / 154.0 | 162.2 · 659.1 · 928.0 / 129.8 · 581.0 · 857.8 | 154.0 · 612.0 · 910.4 / 112.0 · 488.7 · 779.5 | 0.00 / 0.00 | 46.12 / 46.41 |
+| Caller shared | 1 | 151.4 / 224.1 | 4.8 · 10.5 · 14.7 / 2.1 · 3.3 · 6.7 | 1.6 · 2.4 · 3.7 / 1.7 · 2.7 · 4.5 | 0.00 / 0.00 | 0.00 / 0.00 |
+| Caller shared | 4 | 174.1 / 295.4 | 15.5 · 57.2 · 79.6 / 6.3 · 11.7 · 16.2 | 11.4 · 36.6 · 55.7 / 6.0 · 11.6 · 22.1 | 2.56 / 2.24 | 0.00 / 0.00 |
+| Caller shared | 8 | 159.2 / 301.7 | 31.0 · 80.0 · 109.3 / 13.0 · 18.7 · 23.1 | 26.6 · 68.4 · 98.0 / 13.0 · 17.8 · 22.7 | 6.47 / 6.13 | 0.00 / 0.00 |
+| Caller shared | 16 | 138.0 / 246.2 | 69.4 · 141.4 · 168.0 / 29.6 · 50.1 · 70.6 | 61.3 · 133.8 · 157.2 / 30.3 · 50.1 · 63.1 | 13.90 / 13.76 | 0.00 / 0.01 |
+| Caller shared | 32 | 158.5 / 287.6 | 101.7 · 182.4 · 205.9 / 53.6 · 78.8 · 82.5 | 94.2 · 181.3 · 201.4 / 53.9 · 70.5 · 79.8 | 29.14 / 28.69 | 0.01 / 0.03 |
+| Caller shared | 64 | 196.3 / 314.4 | 154.1 · 237.3 · 247.8 / 100.5 · 122.2 · 132.3 | 154.6 · 249.4 · 259.5 / 99.5 · 121.3 · 122.8 | 58.64 / 56.76 | 0.03 / 0.02 |
+| Model shared | 1 | 154.7 / 218.8 | 5.2 · 11.1 · 14.1 / 2.3 · 4.4 · 8.5 | 1.7 · 2.8 · 4.6 / 1.8 · 3.1 · 5.6 | 0.00 / 0.00 | 0.00 / 0.00 |
+| Model shared | 4 | 174.0 / 243.5 | 12.0 · 24.9 · 42.7 / 7.3 · 14.6 · 23.9 | 10.2 · 19.7 · 25.5 / 7.2 · 14.3 · 20.0 | 0.00 / 0.00 | 2.67 / 2.58 |
+| Model shared | 8 | 182.4 / 238.1 | 15.9 · 51.9 · 67.3 / 11.4 · 41.0 · 53.2 | 16.7 · 52.1 · 66.4 / 12.2 · 40.7 · 58.7 | 0.00 / 0.00 | 6.25 / 6.20 |
+| Model shared | 16 | 168.9 / 238.1 | 29.5 · 118.2 · 183.3 / 18.5 · 83.4 · 135.1 | 32.0 · 135.5 · 187.6 / 23.0 · 110.6 · 144.5 | 0.00 / 0.00 | 13.34 / 13.20 |
+| Model shared | 32 | 165.5 / 199.4 | 57.0 · 239.5 · 353.4 / 44.5 · 243.6 · 341.4 | 69.1 · 254.6 · 381.7 / 51.0 · 224.6 · 280.0 | 0.00 / 0.00 | 27.18 / 26.17 |
+| Model shared | 64 | 98.6 / 118.3 | 219.2 · 1013.4 · 1313.7 / 186.7 · 815.6 · 1054.4 | 191.5 · 810.2 · 1189.5 / 167.6 · 742.5 · 1088.7 | 0.00 / 0.00 | 48.77 / 50.29 |
+| Neither shared | 1 | 153.6 / 253.7 | 5.0 · 10.2 · 11.8 / 2.0 · 2.9 · 3.7 | 1.6 · 2.3 · 5.9 / 1.6 · 2.4 · 4.2 | 0.00 / 0.00 | 0.00 / 0.00 |
+| Neither shared | 4 | 213.5 / 299.0 | 10.2 · 21.0 · 28.3 / 6.2 · 12.0 · 24.2 | 7.9 · 16.9 · 30.6 / 6.0 · 10.3 · 22.8 | 2.50 / 2.38 | 0.00 / 0.00 |
+| Neither shared | 8 | 220.2 / 280.3 | 17.3 · 28.8 · 63.1 / 14.5 · 22.3 · 25.3 | 16.2 · 23.9 · 55.2 / 14.1 · 20.5 · 22.1 | 6.27 / 6.18 | 0.00 / 0.00 |
+| Neither shared | 16 | 214.4 / 277.9 | 38.6 · 49.5 · 57.1 / 27.7 · 44.5 · 54.4 | 35.5 · 46.9 · 53.5 / 27.0 · 44.6 · 50.9 | 14.05 / 13.84 | 0.00 / 0.01 |
+| Neither shared | 32 | 238.7 / 274.7 | 66.1 · 94.3 · 105.9 / 54.6 · 89.2 · 108.4 | 65.1 · 89.1 · 103.0 / 54.5 · 86.2 · 98.4 | 29.04 / 28.84 | 0.03 / 0.02 |
+| Neither shared | 64 | 169.6 / 215.4 | 169.5 · 303.6 · 320.0 / 138.7 · 224.3 · 257.0 | 172.4 · 311.6 · 320.3 / 138.7 · 195.0 · 198.6 | 58.27 / 56.59 | 0.01 / 0.02 |
+| Separate teams | 1 | 137.6 / 280.0 | 5.3 · 11.4 · 13.8 / 1.7 · 2.7 · 5.4 | 1.6 · 2.6 · 6.0 / 1.4 · 2.3 · 3.0 | 0.00 / 0.00 | 0.00 / 0.00 |
+| Separate teams | 4 | 253.3 / 382.3 | 5.1 · 51.4 · 59.4 / 3.2 · 30.4 · 43.4 | 2.5 · 26.0 · 55.1 / 2.6 · 18.1 · 42.8 | 0.00 / 0.00 | 0.00 / 0.00 |
+| Separate teams | 8 | 346.6 / 379.8 | 6.2 · 58.1 · 87.7 / 5.2 · 56.1 · 63.3 | 4.0 · 56.6 · 81.6 / 4.1 · 52.2 · 58.5 | 0.00 / 0.00 | 0.00 / 0.00 |
+| Separate teams | 16 | 302.6 / 364.5 | 13.8 · 82.6 · 92.2 / 11.0 · 72.5 · 77.9 | 7.9 · 74.4 · 85.2 / 8.9 · 69.0 · 72.5 | 0.00 / 0.00 | 0.00 / 0.00 |
+| Separate teams | 32 | 290.5 / 331.2 | 73.4 · 111.9 · 177.0 / 33.7 · 93.1 · 102.5 | 16.7 · 87.6 · 95.9 / 40.4 · 86.6 · 91.7 | 0.00 / 0.00 | 0.00 / 0.00 |
+| Separate teams | 64 | 181.4 / 187.1 | 160.5 · 764.7 · 863.5 / 134.8 · 674.0 · 732.3 | 96.9 · 246.1 · 328.8 / 104.3 · 271.9 · 358.3 | 0.00 / 0.00 | 0.00 / 0.01 |
+
+Each of four GraalVM 25 processes used a separate fresh PostgreSQL 16.16 database, two pools of 34 connections and the CPU and memory limits described above for the caller test. The order was current, experimental, experimental, current. Each pair shared a shuffled order of the 30 groups with fresh identities per group. Each process warmed up on 256 requests with eight workers and both limits shared. Each group then issued 256 closed-loop requests through alternating pools by worker. Prices were USD 1 per million input or output tokens. Each successful request reported three input and two output tokens. The test measured elapsed time through the last completed settlement, sampled lock waits with a 5 ms pause and checked durable totals after each group.
+
+All 30,720 measured requests and 153,600 tokens reconciled with the team and caller spend totals and model quotas. Both variants had zero errors, pending requests and outstanding or uncertain holds. The experimental balances also matched the ledger. Two pairs and short groups leave order effects and host load as possible influences. This is a JDBC comparison with no gateway HTTP, authentication or inference. The two-replica investigation in [#438](https://github.com/funky-eyes/clever/issues/438) needs its own measurements.
+
+</details>
+
 ## Active and standby handover
 
 For a planned change from gateway A to gateway B, keep the database primary unchanged. To test the standby's budget view during a drill, first use a dedicated team with a loopback provider and caching disabled. Spend that team's remaining budget through A, then include its final request in the checks below.
