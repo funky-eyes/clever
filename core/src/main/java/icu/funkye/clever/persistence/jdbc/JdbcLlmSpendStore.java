@@ -40,7 +40,9 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             """;
     private static final String BUDGET =
             """
-            SELECT version,currency,daily_limit,budget_period,budget_timezone FROM clever_llm_team_budget WHERE team_id=?
+            SELECT version,currency,daily_limit,budget_period,budget_timezone,posted_start_ms,posted_end_ms,
+                   CASE WHEN posted_version=version AND posted_currency=currency THEN posted_amount END
+            FROM clever_llm_team_budget WHERE team_id=?
             """;
     private static final String AMOUNTS =
             """
@@ -409,7 +411,8 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         String team = model.teamId();
         // The team row exists independently of its budget policies and serializes first publication too.
         lockTeam(c, team);
-        var budget = budget(c, team);
+        var stored = readTeamBudget(c, team);
+        var budget = stored.terms();
         if (budget.limit() != null && budget.limit().signum() == 0)
             throw zeroLimitExceeded(c, null, budget.period(), budget.timezone());
         var matches = matching(c, team, caller, model.providerId(), model.selectedMemberId());
@@ -426,7 +429,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         if (budget.limit() != null) {
             var window = budget.period().window(now, budget.timezone());
             if (price == null || price.currency() != budget.currency()) throw new PriceRequired();
-            charge = admissionCharge(c, team, budget, window);
+            charge = admissionCharge(c, team, budget.currency().name(), window, stored.postedFor(window));
             var charged = charge.total();
             if ((!budget.period().isUtcDay(budget.timezone()) && charged.compareTo(budget.limit()) >= 0)
                     || charged.add(price.hold()).compareTo(budget.limit()) > 0)
@@ -508,24 +511,9 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         }
     }
 
-    private static TeamCharge admissionCharge(Connection c, String team, Budget budget, Window window)
-            throws SQLException {
+    private static TeamCharge admissionCharge(
+            Connection c, String team, String currency, Window window, BigDecimal posted) throws SQLException {
         long start = window.startsAtMs(), end = window.resetsAtMs();
-        String currency = budget.currency().name();
-        BigDecimal posted;
-        try (var s = statement(
-                        c,
-                        """
-                        SELECT posted_amount FROM clever_llm_team_budget
-                        WHERE team_id=? AND posted_currency=currency AND posted_version=? AND posted_start_ms=? AND posted_end_ms=?
-                        """,
-                        team,
-                        budget.version(),
-                        start,
-                        end);
-                var r = s.executeQuery()) {
-            posted = r.next() ? r.getBigDecimal(1) : null;
-        }
         // Only the current revision and exact window own the posted flags. On a miss, include
         // every terminal charge again, even if an overlapping previous window already posted it.
         try (var s = statement(
@@ -723,18 +711,30 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                         r.getBigDecimal(start + 5));
     }
 
+    private record TeamBudget(Budget terms, Window postedWindow, BigDecimal posted) {
+        private static final TeamBudget EMPTY = new TeamBudget(new Budget(0, Currency.USD, null), null, null);
+
+        BigDecimal postedFor(Window window) {
+            return window.equals(postedWindow) ? posted : null;
+        }
+    }
+
     private static Budget budget(Connection c, String team) throws SQLException {
-        if (LlmRegistry.PLATFORM.equals(team)) return new Budget(0, Currency.USD, null);
+        return readTeamBudget(c, team).terms();
+    }
+
+    private static TeamBudget readTeamBudget(Connection c, String team) throws SQLException {
+        if (LlmRegistry.PLATFORM.equals(team)) return TeamBudget.EMPTY;
         try (var s = statement(c, BUDGET, team);
                 var r = s.executeQuery()) {
-            return r.next()
-                    ? new Budget(
-                            r.getLong(1),
-                            Currency.valueOf(r.getString(2)),
-                            r.getBigDecimal(3),
-                            Period.valueOf(r.getString(4)),
-                            r.getString(5))
-                    : new Budget(0, Currency.USD, null);
+            if (!r.next()) return TeamBudget.EMPTY;
+            var terms = new Budget(
+                    r.getLong(1),
+                    Currency.valueOf(r.getString(2)),
+                    r.getBigDecimal(3),
+                    Period.valueOf(r.getString(4)),
+                    r.getString(5));
+            return new TeamBudget(terms, new Window(r.getLong(6), r.getLong(7)), r.getBigDecimal(8));
         }
     }
 

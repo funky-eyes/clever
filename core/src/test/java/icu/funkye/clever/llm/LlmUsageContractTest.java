@@ -247,6 +247,17 @@ class LlmUsageContractTest {
                             .as("full ledger sums on warm admission")
                             .isZero();
                 }
+                try (var reads = query.executeQuery(
+                        """
+                        SELECT COALESCE(SUM(EXECUTION_COUNT),0) FROM INFORMATION_SCHEMA.QUERY_STATISTICS
+                        WHERE UPPER(SQL_STATEMENT) LIKE 'SELECT%FROM CLEVER_LLM_TEAM_BUDGET%'
+                          AND UPPER(SQL_STATEMENT) NOT LIKE '%QUERY_STATISTICS%'
+                        """)) {
+                    assertThat(reads.next()).isTrue();
+                    assertThat(reads.getLong(1))
+                            .as("team policy and subtotal in one read")
+                            .isOne();
+                }
             }
             assertThat(writer.spend().budget(model.teamId()).totals().charged()).isEqualByComparingTo("1.25");
         }
