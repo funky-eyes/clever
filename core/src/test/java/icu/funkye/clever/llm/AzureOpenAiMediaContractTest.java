@@ -70,6 +70,43 @@ class AzureOpenAiMediaContractTest {
     private static final String NATIVE_FILE = "file-azure-native";
 
     @Test
+    void rejectsMixedAudioError() throws Exception {
+        try (var fixture = new Fixture()) {
+            var provider = fixture.provider("v1", "fixture-key");
+            String alias = fixture.alias(provider, LlmRegistry.Capability.AUDIO_TRANSCRIPTION);
+            String modelId = fixture.modelIds.get(alias);
+            String caller = fixture.caller(alias);
+            fixture.onResource.set((exchange, url, body) -> {
+                reply(
+                        exchange,
+                        "application/json",
+                        bytes(
+                                """
+                        {"text":"partial","error":{"message":"private"},"usage":{"type":"tokens","input_tokens":7,"output_tokens":3,"total_tokens":10}}
+                        """));
+                return true;
+            });
+            var audio = file("file", "input.wav", "audio/wav", WAV);
+            // Buffered transcription: no stream field, so the gateway validates one complete JSON document.
+            var response = fixture.gateway.postBytes(
+                    "/v1/audio/transcriptions", caller, MULTIPART, form(text("model", alias), audio));
+            assertThat(response.statusCode())
+                    .as(new String(response.body(), StandardCharsets.UTF_8))
+                    .isEqualTo(502);
+            assertThat(new String(response.body(), StandardCharsets.UTF_8))
+                    .contains("upstream_error")
+                    .doesNotContain("partial", "private");
+            assertThat(fixture.observed).hasSize(1);
+            var totals = awaitSettlement(fixture, modelId);
+            assertThat(totals.attempts()).isOne();
+            assertThat(totals.upstreamErrors()).isOne();
+            assertThat(totals.succeeded()).isZero();
+            assertThat(totals.reported()).isZero();
+            assertThat(totals.total()).isNull();
+        }
+    }
+
+    @Test
     void streamsTranscriptionBeforeUpstreamCompletesOnCompatibleAndAzureTargets() throws Exception {
         try (var fixture = new Fixture()) {
             var compatible = new LlmRegistry.Provider(

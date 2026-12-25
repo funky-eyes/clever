@@ -303,6 +303,38 @@ class OpenAiAudioUploadTest {
                 .isInstanceOf(OpenAiApi.Failure.class);
     }
 
+    @Test
+    void rejectsMixedAudioError() {
+        // A 200 that carries both transcript text and an error object is neither a transcript nor a relayed error.
+        var mixed = response(
+                "application/json",
+                bytes(
+                        """
+                {"text":"partial","error":{"message":"private"},"usage":{"type":"tokens","input_tokens":7,"output_tokens":3,"total_tokens":10}}
+                """));
+        for (var operation : List.of(TRANSCRIPTION, TRANSLATION)) {
+            var request = parse(MODEL + FILE, operation);
+            assertThatThrownBy(() -> request.response(mixed))
+                    .as(operation.name())
+                    .isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> {
+                        assertThat(failure.status).isEqualTo(502);
+                        assertThat(failure).hasMessageNotContaining("partial").hasMessageNotContaining("private");
+                    });
+        }
+    }
+
+    @Test
+    void rejectsMalformedBufferedTranscripts() {
+        // A buffered 200 must be one JSON object with textual text and no error member, null or otherwise.
+        for (String body : List.of("[]", "{}", "{\"text\":123}", "{\"text\":\"partial\",\"error\":null}")) {
+            var request = parse(MODEL + FILE, TRANSCRIPTION);
+            assertThatThrownBy(() -> request.response(response("application/json", bytes(body))))
+                    .as(body)
+                    .isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> assertThat(failure.status)
+                            .isEqualTo(502));
+        }
+    }
+
     private static OpenAiAudioUpload.Request parse(String body, OpenAiAudioUpload.Operation operation) {
         return OpenAiAudioUpload.request(request(bytes(body + CLOSE)), operation, LIMIT);
     }

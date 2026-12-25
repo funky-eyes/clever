@@ -434,8 +434,23 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         var matches = matching(c, team, caller, model.providerId(), model.selectedMemberId());
         model = JdbcLlmBudgetTags.resolve(c, caller, model);
         var conditionalMatches = JdbcLlmConditionalBudgets.matching(c, caller, model);
-        long now = JdbcLlmQuotaStore.now(c);
-        var pricing = pricing(c, model.providerId(), StableKeyHash.sha256(model.providerModel()), false);
+        // Reading the database clock and the price in one statement saves one SQL round trip on admission. The
+        // quota timestamp is not reused here: this budget clock is read on its own, paired only with the price.
+        long now;
+        Pricing pricing;
+        try (var s = statement(
+                        c,
+                        "SELECT " + JdbcLlmQuotaStore.clockMillis(c) + ",p.* FROM (SELECT 1 AS n) tick LEFT JOIN ("
+                                + PRICING + ") p ON 1=1",
+                        model.providerId(),
+                        StableKeyHash.sha256(model.providerModel()));
+                var r = s.executeQuery()) {
+            // The tick row always exists, as in JdbcLlmQuotaStore.now, so the statement always returns one row.
+            r.next();
+            now = r.getLong(1);
+            // Without a price row every p.* column is NULL: the version reads as 0 and the currency as no price.
+            pricing = new Pricing(r.getLong(2), readPrice(r, 3));
+        }
         var price = pricing.price();
         if (model.capability() == LlmRegistry.Capability.FUN_ASR && price != null && price.audioPerSecond() == null)
             price = null;

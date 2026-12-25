@@ -2059,6 +2059,12 @@ public final class OpenAiApi {
         var current = callers.candidates(caller, route.alias());
         var eligible = current.stream()
                 .filter(current.getFirst().routingTags().selection(requestedTags))
+                // A cache hit implies a positive TTL and native Google cannot enforce the Chat policy at lookup,
+                // so such a target is excluded from the reusable reply's route list.
+                .filter(candidate -> !(candidate.capability() == LlmRegistry.Capability.GEMINI_GENERATE
+                        && GoogleGemini.ADAPTER.equals(candidate.adapter())))
+                // The lookup key only includes targets that can serve this request, so the recheck must match it.
+                .filter(candidate -> supportsNativeRequest(candidate, body, null))
                 .toList();
         var currentKey =
                 LlmExactChatCache.key(body, caller.cacheIdentity(), eligible, policy, exactTextBlocks, exactJsonObject);

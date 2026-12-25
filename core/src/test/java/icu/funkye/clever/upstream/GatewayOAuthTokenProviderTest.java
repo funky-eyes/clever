@@ -1224,6 +1224,50 @@ class GatewayOAuthTokenProviderTest {
     }
 
     @Test
+    void refreshCleanupFailurePreservesOutcome() throws Exception {
+        var tokenCalls = new AtomicInteger();
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/token", exchange -> {
+            tokenCalls.incrementAndGet();
+            json(exchange, 400, "{\"error\":\"temporarily_unavailable\"}");
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+        var gateway = gateway("http://localhost:" + port + "/mcp", authorizationCodeConfig(port));
+        var principal = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        long now = Instant.now().getEpochSecond();
+        // A still-valid token is returned even though the refresh and its cleanup both fail.
+        var valid = new InMemoryOAuthStore();
+        valid.saveToken(bound(
+                gateway,
+                new GatewayOAuthToken(
+                        "g1", "user-1", "prior-access", "refresh", "Bearer", now + 30, List.of(), now, now)));
+        valid.beforeReleaseRefreshLease = () -> {
+            throw new IllegalStateException("cleanup unavailable");
+        };
+        assertThat(cleanupProvider(valid).accessToken(gateway, principal)).isEqualTo("prior-access");
+        assertThat(tokenCalls).hasValue(1);
+        assertThat(valid.releaseRefreshLeaseCalls).hasValue(1);
+        assertThat(valid.findToken("g1", "user-1")).isPresent();
+
+        // An expired token has nothing to fall back to, so the refresh failure must reach the caller.
+        var expired = new InMemoryOAuthStore();
+        expired.saveToken(bound(
+                gateway,
+                new GatewayOAuthToken(
+                        "g1", "user-1", "stale-access", "refresh", "Bearer", now - 60, List.of(), now, now)));
+        expired.beforeReleaseRefreshLease = () -> {
+            throw new IllegalStateException("cleanup unavailable");
+        };
+        assertThatThrownBy(() -> cleanupProvider(expired).accessToken(gateway, principal))
+                .isInstanceOf(McpServiceException.class)
+                .hasMessageContaining("OAuth token refresh failed with HTTP 400");
+        assertThat(tokenCalls).hasValue(2);
+        assertThat(expired.releaseRefreshLeaseCalls).hasValue(1);
+        assertThat(expired.findToken("g1", "user-1")).isPresent();
+    }
+
+    @Test
     void proactiveRefreshTransportFailureUsesOnlyTheStillValidToken() throws Exception {
         var attempts = new AtomicInteger();
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -4091,6 +4135,19 @@ class GatewayOAuthTokenProviderTest {
                 Duration.ofSeconds(60));
     }
 
+    /** Same as {@link #provider(int, int, GatewayOAuthStore)} with a longer timeout, for use under load. */
+    private static GatewayOAuthTokenProvider cleanupProvider(GatewayOAuthStore store) {
+        return new GatewayOAuthTokenProvider(
+                ApacheHttpTestClients.bounded(),
+                Duration.ofSeconds(10),
+                1024 * 1024,
+                0,
+                new UpstreamTargetPolicy(Set.of("localhost"), false),
+                store,
+                Duration.ofSeconds(300),
+                Duration.ofSeconds(60));
+    }
+
     private static ObjectNode dcrAuthorizationCodeConfig(int port) {
         ObjectNode oauth = JSON.createObjectNode();
         oauth.put("grant_type", "authorization_code");
@@ -4227,6 +4284,10 @@ class GatewayOAuthTokenProviderTest {
         private volatile Runnable beforeSaveRefreshedToken;
         private volatile long lastRefreshLeaseSeconds;
         private final AtomicInteger refreshLeaseAttempts = new AtomicInteger();
+        /** Opt-in: makes the next lease cleanup throw, to prove the caller's outcome survives it. */
+        private volatile Runnable beforeReleaseRefreshLease;
+
+        private final AtomicInteger releaseRefreshLeaseCalls = new AtomicInteger();
 
         void beforeDeleteTokenIfAccessToken(Runnable hook) {
             beforeDeleteTokenIfAccessToken = hook;
@@ -4366,6 +4427,10 @@ class GatewayOAuthTokenProviderTest {
         @Override
         public synchronized void releaseRefreshLease(String gatewayId, String userId, String leaseId) {
             observeStoreCall();
+            releaseRefreshLeaseCalls.incrementAndGet();
+            Runnable hook = beforeReleaseRefreshLease;
+            beforeReleaseRefreshLease = null;
+            if (hook != null) hook.run();
             String key = key(gatewayId, userId);
             RefreshLease lease = leases.get(key);
             if (lease != null && lease.id.equals(leaseId)) leases.remove(key);
