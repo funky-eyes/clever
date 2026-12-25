@@ -88,12 +88,18 @@ final class LlmRealtimeWire {
     }
 
     static ObjectNode event(String text) {
+        var event = eventObject(text);
+        return event != null && event.path("type").isTextual() ? event : null;
+    }
+
+    /** Parse Realtime and Fun-ASR JSON before checking protocol-specific fields. */
+    static ObjectNode eventObject(String text) {
         if (text == null || text.length() > WebSocketEndpoint.MAX_MESSAGE_BYTES) return null;
         if (!OpenAiChatJson.wellFormedUnicode(text)) return null;
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
         if (bytes.length > WebSocketEndpoint.MAX_MESSAGE_BYTES) return null;
         var event = OpenAiChatJson.object(bytes);
-        if (event == null || !event.path("type").isTextual()) return null;
+        if (event == null) return null;
         if (text.contains("\\u") && !OpenAiChatJson.wellFormedJsonStrings(event)) return null;
         return event;
     }
