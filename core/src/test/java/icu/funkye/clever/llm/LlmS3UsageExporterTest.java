@@ -16,6 +16,8 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
@@ -25,9 +27,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.GZIPInputStream;
 
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
@@ -246,6 +250,84 @@ class LlmS3UsageExporterTest {
         var present = JSON.readTree(lines.getLast()).path("total_tokens");
         assertThat(present.isIntegralNumber()).isTrue();
         assertThat(present.longValue()).isZero();
+    }
+
+    @Test
+    void missingSettlementsFailIndividuallyWithoutAnEmptyUploadOrBorrowingAnotherAttemptsTotal() throws Exception {
+        var receipts = new LinkedBlockingQueue<byte[]>();
+        var intake = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var base = URI.create("http://127.0.0.1:" + intake.getAddress().getPort());
+        intake.createContext("/", exchange -> {
+            try (exchange) {
+                receipts.add(exchange.getRequestBody().readAllBytes());
+                exchange.sendResponseHeaders(200, -1);
+            }
+        });
+        var pause = new AtomicBoolean();
+        var reading = new CountDownLatch(1);
+        var resume = new CompletableFuture<Void>();
+        intake.start();
+        try (var transport = new ApacheLlmTransport(1, Duration.ofSeconds(1));
+                var db = new HikariDataSource(LlmSlsUsageExporterTest.database()) {
+                    @Override
+                    public Connection getConnection() throws SQLException {
+                        if (pause.compareAndSet(true, false)) {
+                            reading.countDown();
+                            resume.orTimeout(8, TimeUnit.SECONDS).join();
+                        }
+                        return super.getConnection();
+                    }
+                }) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var usage = new JdbcLlmUsageStore(db);
+            var model = LlmSlsUsageExporterTest.registerModel(
+                    db, "private-alias", "configured-model", "private-provider-key");
+            var metrics = new PlatformRuntimeMetrics();
+            var id = UUID.randomUUID().toString();
+            var first = new LlmUsageStore.Key(id, 1);
+            var second = new LlmUsageStore.Key(id, 2);
+            var third = new LlmUsageStore.Key(id, 3);
+            for (var key : List.of(first, second, third)) {
+                assertThat(usage.begin(key, "private-caller", model, false, START.toEpochMilli()))
+                        .isTrue();
+            }
+            usage.observeSettledUsage(key -> pause.set(key.equals(first)));
+            try (var exporter =
+                    new LlmS3UsageExporter(transport, usage, base, REGION, KEY, SECRET, TOKEN, 4, metrics.s3Export())) {
+                // Hold the first single-key read until the next two attempts form a second batch.
+                try {
+                    assertThat(usage.finish(first, SUCCESS, new LlmUsageStore.Counts(1, 1, null, 2), 19, 7L))
+                            .isTrue();
+                    assertThat(reading.await(4, TimeUnit.SECONDS)).isTrue();
+                    assertThat(usage.finish(second, SUCCESS, new LlmUsageStore.Counts(3, 2, null, 5), 19, 7L))
+                            .isTrue();
+                    assertThat(usage.finish(third, SUCCESS, new LlmUsageStore.Counts(5, 3, null, 13), 19, 7L))
+                            .isTrue();
+                    // Simulate loss between commit notification and asynchronous projection.
+                    try (var connection = db.getConnection();
+                            var delete = connection.prepareStatement(
+                                    "DELETE FROM clever_llm_usage WHERE request_id=? AND attempt_no IN (1,2)")) {
+                        delete.setString(1, id);
+                        assertThat(delete.executeUpdate()).isEqualTo(2);
+                    }
+                } finally {
+                    resume.complete(null);
+                }
+            }
+            assertThat(receipts).hasSize(1);
+            var lines = gunzip(receipts.remove()).lines().toList();
+            assertThat(lines).hasSize(1);
+            assertThat(lines.getFirst()).doesNotContain(id, "private-");
+            assertThat(JSON.readTree(lines.getFirst()).path("total_tokens").longValue())
+                    .isEqualTo(13);
+            assertThat(metrics.prometheus())
+                    .contains(
+                            "clever_llm_usage_export_delivered_total{destination=\"aws_s3\"} 1",
+                            "clever_llm_usage_export_failures_total{destination=\"aws_s3\"} 2",
+                            "clever_llm_usage_export_dropped_total{destination=\"aws_s3\"} 0");
+        } finally {
+            intake.stop(0);
+        }
     }
 
     @Test
