@@ -246,7 +246,27 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                                 connection,
                                 "clever_llm_model",
                                 "chat_cache_scope",
-                                "VARCHAR(12) NOT NULL DEFAULT 'caller'")));
+                                "VARCHAR(12) NOT NULL DEFAULT 'caller'")),
+                new JdbcMigration(50, "LLM team budget terminal spend projection", connection -> {
+                    JdbcSchemaMigrator.ensureColumn(
+                            connection, "clever_llm_spend", "team_posted", "BOOLEAN NOT NULL DEFAULT FALSE");
+                    JdbcSchemaMigrator.ensureIndex(
+                            connection,
+                            "idx_llm_spend_unposted",
+                            "clever_llm_spend",
+                            false,
+                            "team_id",
+                            "currency",
+                            "team_posted",
+                            "admitted_ms");
+                    JdbcSchemaMigrator.ensureColumn(
+                            connection, "clever_llm_team_budget", "posted_currency", "VARCHAR(3)");
+                    JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_team_budget", "posted_version", "BIGINT");
+                    JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_team_budget", "posted_start_ms", "BIGINT");
+                    JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_team_budget", "posted_end_ms", "BIGINT");
+                    JdbcSchemaMigrator.ensureColumn(
+                            connection, "clever_llm_team_budget", "posted_amount", "DECIMAL(50,12)");
+                }));
     }
 
     private static void budgetTags(Connection c) throws SQLException {

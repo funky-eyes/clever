@@ -143,6 +143,136 @@ class LlmUsageContractTest {
     }
 
     @Test
+    void failedInsertRollsBackPostingAndRefundOnlyBatchKeepsTheSubtotal() throws Exception {
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        try (var db = new HikariDataSource(config)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var usage = new JdbcLlmUsageStore(db);
+            var model = pricedTeam(db, usage);
+            var team = model.teamId();
+            var pricing = usage.spend().pricing(model.providerId(), model.providerModel());
+            var first = budgetAttempt();
+            usage.recordDeferred(
+                    first, "caller", model, false, System.currentTimeMillis(), 1000, false, null, null, pricing);
+            assertThat(usage.finish(first, SUCCESS, new LlmUsageStore.Counts(1, 0, null, 1), 1, null))
+                    .isTrue();
+            var next = budgetAttempt();
+            try (var c = db.getConnection();
+                    var sql = c.createStatement()) {
+                sql.execute("ALTER TABLE clever_llm_spend ADD CONSTRAINT reject_insert CHECK (request_id<>'"
+                        + next.requestId() + "')");
+                assertThatThrownBy(() -> allowed(usage, next, model)).isInstanceOf(SQLException.class);
+                try (var result = sql.executeQuery(
+                        "SELECT team_posted,posted_amount FROM clever_llm_spend JOIN clever_llm_team_budget USING(team_id)")) {
+                    assertThat(result.next()).isTrue();
+                    assertThat(result.getBoolean(1)).isFalse();
+                    assertThat(result.getBigDecimal(2)).isNull();
+                }
+                sql.execute("ALTER TABLE clever_llm_spend DROP CONSTRAINT reject_insert");
+            }
+            assertThat(allowed(usage, next, model)).isTrue();
+            assertPosting(db, team, 1, "0.25");
+            assertThat(usage.finish(next, UPSTREAM_ERROR, null, 1, null, true)).isTrue();
+            for (int i = 1; i < 64; i++) {
+                var refund = budgetAttempt();
+                usage.recordDeferred(
+                        refund, "caller", model, false, System.currentTimeMillis(), 1000, false, null, null, pricing);
+                assertThat(usage.finish(refund, UPSTREAM_ERROR, null, 1, null, true))
+                        .isTrue();
+            }
+            assertThat(allowed(usage, budgetAttempt(), model)).isTrue();
+            assertPosting(db, team, 65, "0.25");
+            assertThat(usage.spend().budget(team).totals().charged()).isEqualByComparingTo("1.25");
+        }
+    }
+
+    @Test
+    void invalidSpendCannotBecomeAnUnchargedPostedQuote() throws Exception {
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        try (var db = new HikariDataSource(config)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var writer = new JdbcLlmUsageStore(db);
+            var model = pricedTeam(db, writer);
+            var key = budgetAttempt();
+            assertThat(allowed(writer, key, model)).isTrue();
+            try (var c = db.getConnection();
+                    var change = c.prepareStatement("UPDATE clever_llm_spend SET quote_state=? WHERE request_id=?")) {
+                for (var invalid : List.of("new_state", "estimated")) {
+                    change.setString(1, invalid);
+                    change.setString(2, key.requestId());
+                    assertThat(change.executeUpdate()).isOne();
+                    assertThatThrownBy(() -> allowed(writer, budgetAttempt(), model))
+                            .isInstanceOf(SQLException.class)
+                            .hasMessageContaining("Invalid LLM team spend");
+                    assertPosting(db, model.teamId(), 0, "0");
+                }
+            }
+        }
+    }
+
+    @Test
+    void warmTeamAdmissionDoesNotSumTheWholeWindow() throws Exception {
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        try (var db = new HikariDataSource(config);
+                var replica = new HikariDataSource(config)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var writer = new JdbcLlmUsageStore(db);
+            var reader = new JdbcLlmUsageStore(replica);
+            var model = pricedTeam(db, writer);
+            var first = budgetAttempt();
+            assertThat(writer.begin(first, "caller", model, false, 0)).isTrue();
+            assertThat(writer.finish(first, SUCCESS, new LlmUsageStore.Counts(1, 0, null, 1), 1, null))
+                    .isTrue();
+            try (var c = db.getConnection();
+                    var query = c.createStatement()) {
+                query.execute("SET QUERY_STATISTICS TRUE");
+                assertThat(reader.begin(budgetAttempt(), "caller", model, false, 0))
+                        .isTrue();
+                try (var count = query.executeQuery(
+                        """
+                        SELECT COALESCE(SUM(EXECUTION_COUNT),0) FROM INFORMATION_SCHEMA.QUERY_STATISTICS
+                        WHERE UPPER(SQL_STATEMENT) LIKE 'SELECT%SUM(%'
+                          AND UPPER(SQL_STATEMENT) LIKE '%FROM CLEVER_LLM_SPEND%'
+                          AND UPPER(SQL_STATEMENT) NOT LIKE '%AND TEAM_POSTED=FALSE%'
+                          AND UPPER(SQL_STATEMENT) NOT LIKE '%QUERY_STATISTICS%'
+                        """)) {
+                    assertThat(count.next()).isTrue();
+                    assertThat(count.getLong(1))
+                            .as("full ledger sums on warm admission")
+                            .isZero();
+                }
+            }
+            assertThat(writer.spend().budget(model.teamId()).totals().charged()).isEqualByComparingTo("1.25");
+        }
+    }
+
+    private static LlmRegistry.Model pricedTeam(HikariDataSource db, LlmUsageStore usage) throws Exception {
+        var team = new JdbcIdentityStore(db)
+                .createTeam("posted-" + UUID.randomUUID(), "", null, List.of())
+                .id();
+        var provider = UUID.randomUUID().toString();
+        var registry = new JdbcLlmRegistry(db, SecretCipher.fromBase64(Optional.empty()));
+        registry.createProvider(
+                new LlmRegistry.Provider(
+                        provider, team, "priced", "https://example.invalid/v1", "openai", true, false, 0),
+                null);
+        var model = new LlmRegistry.Model(UUID.randomUUID().toString(), team, "priced", provider, "wire", true, 0);
+        registry.createModel(model);
+        var usd = LlmSpendStore.Currency.USD;
+        var rate = new BigDecimal("250000");
+        usage.spend()
+                .replacePricing(provider, "wire", 0, new LlmSpendStore.Price(usd, rate, null, rate, BigDecimal.ONE));
+        usage.spend().replaceBudget(team, new LlmSpendStore.Budget(0, usd, BigDecimal.TEN));
+        return model;
+    }
+
+    @Test
     void h2() throws Exception {
         contract(
                 StandardDatabaseDialect.H2,
@@ -888,6 +1018,7 @@ class LlmUsageContractTest {
             exerciseRouteExplanation(db, writer, reader, team, recent.requestId());
             exerciseEstimates(db, writer, reader, team);
             exerciseSpending(db, writer, reader, threads, team, counts);
+            exercisePostedSpend(db, writer, reader, threads);
             exerciseAsyncDatabaseAccountingStrategy(db, replica);
             exerciseAudioSpend(db, writer, reader);
             exerciseScopedBudgets(db, writer, reader, threads);
@@ -1580,6 +1711,103 @@ class LlmUsageContractTest {
             try (var rows = q.executeQuery()) {
                 assertThat(rows.next()).isTrue();
                 assertThat(rows.getBigDecimal(1)).isEqualByComparingTo("32");
+            }
+        }
+    }
+
+    private static void exercisePostedSpend(
+            HikariDataSource db, JdbcLlmUsageStore writer, LlmUsageStore reader, ExecutorService threads)
+            throws Exception {
+        var model = pricedTeam(db, writer);
+        String team = model.teamId();
+        var spend = writer.spend();
+        var peer = reader.spend();
+        var usd = LlmSpendStore.Currency.USD;
+        var quarter = new LlmUsageStore.Counts(1, 0, null, 1);
+        var held = budgetAttempt();
+        assertThat(writer.begin(held, "caller", model, false, 0)).isTrue();
+        var pricing = spend.pricing(model.providerId(), model.providerModel());
+        var now = System.currentTimeMillis();
+        // Keep one expired hold and append terminal quotes through the deferred writer.
+        try (var c = db.getConnection();
+                var expire =
+                        c.prepareStatement("UPDATE clever_llm_spend SET hold_until=admitted_ms WHERE request_id=?")) {
+            expire.setString(1, held.requestId());
+            assertThat(expire.executeUpdate()).isOne();
+        }
+        for (int i = 0; i < 64; i++) {
+            var key = budgetAttempt();
+            writer.recordDeferred(key, "caller", model, false, now, 1000, false, null, null, pricing);
+            if (i < 4) assertThat(reader.finish(key, SUCCESS, quarter, 1, null)).isTrue();
+            else
+                assertThat(reader.finish(key, UPSTREAM_ERROR, null, 1, null, i != 4))
+                        .isTrue();
+        }
+        assertThat(peer.budget(team).totals().charged()).isEqualByComparingTo("3");
+        assertPosting(db, team, 0, "0");
+
+        // A provider refusal must leave both the markers and the team amount untouched.
+        var scope = LlmSpendStore.Scope.PROVIDER;
+        var block = LlmSpendStore.Enforcement.BLOCK;
+        spend.replaceScopedBudget(
+                team,
+                scope,
+                model.providerId(),
+                new LlmSpendStore.ScopedBudget(0, usd, BigDecimal.ONE, block, List.of()));
+        assertThat(allowed(reader, budgetAttempt(), model)).isFalse();
+        assertPosting(db, team, 0, "0");
+        spend.replaceScopedBudget(
+                team, scope, model.providerId(), new LlmSpendStore.ScopedBudget(1, usd, null, block, List.of()));
+        var later = budgetAttempt();
+        assertThat(allowed(reader, later, model)).isTrue();
+        assertPosting(db, team, 64, "2");
+        assertThat(spend.budget(team).totals().charged()).isEqualByComparingTo("4");
+
+        // Changing the exact window must include the previous batch and exclude the
+        // two open holds from the subtotal. A late estimate uses the original price.
+        spend.replacePricing(
+                model.providerId(),
+                model.providerModel(),
+                1,
+                new LlmSpendStore.Price(usd, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE));
+        var terms = new LlmSpendStore.Budget(1, usd, new BigDecimal("4.25"), LlmSpendStore.Period.MONTH, "UTC");
+        peer.replaceBudget(team, terms);
+        assertThat(writer.finish(held, SUCCESS, quarter, 1, null)).isTrue();
+        assertThat(reader.finish(held, SUCCESS, quarter, 1, null)).isFalse();
+        assertThat(spend.budget(team).totals().charged()).isEqualByComparingTo("3.25");
+        var start = new CountDownLatch(1);
+        var first = threads.submit(() -> {
+            start.await();
+            return allowed(writer, budgetAttempt(), model);
+        });
+        var second = threads.submit(() -> {
+            start.await();
+            return allowed(reader, budgetAttempt(), model);
+        });
+        start.countDown();
+        assertThat(first.get(10, TimeUnit.SECONDS)).isNotEqualTo(second.get(10, TimeUnit.SECONDS));
+        assertPosting(db, team, 65, "2.25");
+        assertThat(peer.budget(team).totals().charged()).isEqualByComparingTo("4.25");
+        assertThat(allowed(reader, budgetAttempt(), model)).isFalse();
+        assertThat(reader.finish(later, UPSTREAM_ERROR, null, 1, null, true)).isTrue();
+        assertThat(allowed(writer, budgetAttempt(), model)).isTrue();
+        assertThat(allowed(reader, budgetAttempt(), model)).isFalse();
+        assertThat(spend.budget(team).totals().charged()).isEqualByComparingTo("4.25");
+    }
+
+    private static void assertPosting(HikariDataSource db, String team, int rows, String amount) throws SQLException {
+        try (var c = db.getConnection();
+                var s = c.prepareStatement(
+                        """
+                        SELECT b.posted_amount, (SELECT COUNT(*) FROM clever_llm_spend s
+                          WHERE s.team_id=b.team_id AND s.team_posted=TRUE)
+                        FROM clever_llm_team_budget b WHERE b.team_id=?
+                        """)) {
+            s.setString(1, team);
+            try (var result = s.executeQuery()) {
+                assertThat(result.next()).isTrue();
+                assertThat(result.getBigDecimal(1)).isEqualByComparingTo(amount);
+                assertThat(result.getInt(2)).isEqualTo(rows);
             }
         }
     }
