@@ -10,6 +10,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 
@@ -17,6 +18,9 @@ import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 record LlmHeadroomTranscript(ObjectNode source, Wire wire, List<Slot> slots, int frozen) {
     static final String RETRIEVE = "headroom_retrieve";
     static final String MARKER = "<<ccr:";
+    // Match the complete marker, including optional offload metadata, before binding any receipt ID.
+    private static final Pattern RETRIEVAL_MARKER = Pattern.compile(
+            MARKER + "([a-zA-Z0-9_-]{1,128})(?:[, ][^<>\\r\\n]++)?>>|(?<![a-zA-Z0-9_-])hash=([a-zA-Z0-9_-]{1,128})\\]");
     private static final List<String> IDENTITY = List.of("role", "type", "id", "call_id", "tool_call_id", "name");
     private static final Set<String> TEXT_PARTS = Set.of("text", "input_text", "output_text");
 
@@ -129,13 +133,22 @@ record LlmHeadroomTranscript(ObjectNode source, Wire wire, List<Slot> slots, int
             if (!after.isBlank() && after.length() < before.length()) {
                 if (result == null) result = source.deepCopy();
                 slot.write(result.path(wire.history), after);
-                unbound.removeIf(after::contains);
+                if (!unbound.isEmpty()) bindMarkers(unbound, after);
             }
         }
         if (!unbound.isEmpty()) throw LlmHeadroom.invalid();
         return result == null || JSON.writeValueAsBytes(result).length >= JSON.writeValueAsBytes(source).length
                 ? source
                 : result;
+    }
+
+    private static void bindMarkers(Set<String> unbound, String text) {
+        var matches = RETRIEVAL_MARKER.matcher(text);
+        while (matches.find()) {
+            String id = matches.group(1);
+            unbound.remove(id == null ? matches.group(2) : id);
+            if (unbound.isEmpty()) return;
+        }
     }
 
     static ArrayNode responsesAsChat(JsonNode history) {

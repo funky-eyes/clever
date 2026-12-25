@@ -317,7 +317,46 @@ class LlmHeadroomContinuationHttpTest {
     @EnumSource(Surface.class)
     @Timeout(20)
     void malformedTurnIdFallsBackBeforeSendingAnyRetrievalTool(Surface surface) throws Exception {
-        try (var mock = new Mock(surface, Outcome.INVALID_TURN_ID);
+        assertFallsBackBeforeRetrieval(surface, Outcome.INVALID_TURN_ID);
+    }
+
+    @ParameterizedTest
+    @EnumSource(Surface.class)
+    @Timeout(20)
+    void hashPrefixFallsBackBeforeRetrieval(Surface surface) throws Exception {
+        assertFallsBackBeforeRetrieval(surface, Outcome.HASH_PREFIX);
+    }
+
+    @ParameterizedTest
+    @EnumSource(Surface.class)
+    @Timeout(20)
+    void invalidToolTextFallsBackBeforeRetrieval(Surface surface) throws Exception {
+        assertFallsBackBeforeRetrieval(surface, Outcome.BAD_TOOL_TEXT);
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = Outcome.class,
+            names = {"HASH_PREFIX", "BAD_TOOL_TEXT"})
+    @Timeout(20)
+    void invalidRetrievalReceiptStopsBeforeDispatchWhenFailClosed(Outcome outcome) throws Exception {
+        try (var mock = new Mock(Surface.CHAT, outcome);
+                var gateway = new Gateway(mock, true, false, false, null, false)) {
+            var answer = gateway.server.post(Surface.CHAT.path, gateway.bearer, Surface.CHAT.request());
+            assertThat(answer.statusCode()).as(answer.body()).isEqualTo(502);
+            assertThat(answer.body()).contains("headroom_error").doesNotContain(RETRIEVE, HASH, SIDECAR, HISTORY);
+            assertThat(mock.compression).hasSize(1);
+            assertThat(mock.sent).isEmpty();
+            assertThat(mock.relays).isEmpty();
+            assertThat(gateway.usage
+                            .aggregate(gateway.team, null, gateway.model.id())
+                            .attempts())
+                    .isZero();
+        }
+    }
+
+    private static void assertFallsBackBeforeRetrieval(Surface surface, Outcome outcome) throws Exception {
+        try (var mock = new Mock(surface, outcome);
                 var gateway = new Gateway(mock, true, false)) {
             var answer = gateway.server.post(surface.path, gateway.bearer, surface.request());
             assertThat(answer.statusCode()).as(answer.body()).isEqualTo(200);
@@ -328,6 +367,7 @@ class LlmHeadroomContinuationHttpTest {
                 assertThat(request.toString()).doesNotContain(RETRIEVE, HASH);
                 assertThat(request.path(surface.history).path(0).path("content").stringValue(null))
                         .isEqualTo(HISTORY);
+                assertThat(request.path("tools").toString()).doesNotContain(RETRIEVE);
             });
             var total = gateway.usage.aggregate(gateway.team, null, gateway.model.id());
             assertThat(total.attempts()).isOne();
@@ -626,6 +666,8 @@ class LlmHeadroomContinuationHttpTest {
         REDRIVE,
         REORDERED_RESULTS,
         INVALID_TURN_ID,
+        HASH_PREFIX,
+        BAD_TOOL_TEXT,
         RELAY_TRUNCATED,
         RELAY_STALLED,
         ACCOUNT_THROTTLED,
@@ -697,6 +739,17 @@ class LlmHeadroomContinuationHttpTest {
 
         Gateway(Mock mock, boolean retrieval, boolean quota, boolean accountPool, ObjectNode guardrails)
                 throws Exception {
+            this(mock, retrieval, quota, accountPool, guardrails, true);
+        }
+
+        Gateway(
+                Mock mock,
+                boolean retrieval,
+                boolean quota,
+                boolean accountPool,
+                ObjectNode guardrails,
+                boolean failOpen)
+                throws Exception {
             var config = new HikariConfig();
             config.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
             config.setUsername("sa");
@@ -757,7 +810,7 @@ class LlmHeadroomContinuationHttpTest {
                     .put("api_base", mock.origin() + "/headroom")
                     .put("credential", SIDECAR)
                     .put("ccr_retrieval", retrieval)
-                    .put("fail_open", true);
+                    .put("fail_open", failOpen);
             if (mock.outcome == Outcome.RELAY_STALLED)
                 configBody.withObject("/headroom").put("timeout_ms", 1_500);
             var route = router.lookup("PUT", path);
@@ -849,6 +902,9 @@ class LlmHeadroomContinuationHttpTest {
                 var history = request.path(key).deepCopy();
                 if (outcome != Outcome.COMPRESSION_SKIPPED)
                     ((ObjectNode) history.path(0)).put("content", redrive ? "brief <<ccr:" + HASH + ">>" : "brief");
+                // Only the marker is lengthened; the receipt below still lists the real HASH.
+                if (outcome == Outcome.HASH_PREFIX)
+                    ((ObjectNode) history.path(0)).put("content", "brief <<ccr:" + HASH + "x>>");
                 ((ObjectNode) history.path(1)).put("content", "altered assistant");
                 ((ObjectNode) history.path(2)).put("content", "altered latest");
                 if (outcome == Outcome.REORDERED_RESULTS) {
@@ -876,9 +932,15 @@ class LlmHeadroomContinuationHttpTest {
                     body.putArray("tools").add(tool(RETRIEVE, surface == Surface.MESSAGES ? surface : Surface.CHAT));
                 }
                 if (request.at("/gateway/can_relay_response").booleanValue()) obligations.add("relay_usage");
-                if (outcome == Outcome.INVALID_TURN_ID) {
+                if (outcome == Outcome.INVALID_TURN_ID || outcome == Outcome.BAD_TOOL_TEXT) {
+                    String invalid = TURN;
+                    if (outcome == Outcome.BAD_TOOL_TEXT) {
+                        invalid = "malformed-description";
+                        var spec = body.at(surface == Surface.MESSAGES ? "/tools/0" : "/tools/0/function");
+                        ((ObjectNode) spec).put("description", invalid);
+                    }
                     byte[] bytes =
-                            answer.toString().replace(TURN, "turn-\\uD800").getBytes(StandardCharsets.UTF_8);
+                            answer.toString().replace(invalid, "bad-\\uD800").getBytes(StandardCharsets.UTF_8);
                     exchange.getResponseHeaders().set("Content-Type", "application/json");
                     exchange.sendResponseHeaders(200, bytes.length);
                     exchange.getResponseBody().write(bytes);

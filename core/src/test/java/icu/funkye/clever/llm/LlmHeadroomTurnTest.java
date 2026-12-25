@@ -188,6 +188,37 @@ class LlmHeadroomTurnTest {
         assertThatThrownBy(() -> responses.next(input, output, receipt, 0)).isInstanceOf(OpenAiApi.Failure.class);
     }
 
+    @Test
+    void rejectsLoneSurrogatesInTheInjectedRetrievalToolText() {
+        var valid = JSON.createArrayNode();
+        valid.addObject()
+                .put("name", RETRIEVE)
+                .put("description", "检索压缩上下文 📚")
+                .putObject("input_schema")
+                .put("type", "object")
+                .putObject("properties")
+                .putObject("hash")
+                .put("type", "string");
+        var installed = JSON.createObjectNode();
+        turn.installTool(installed, valid);
+        assertThat(installed.at("/tools/0/description").textValue()).isEqualTo("检索压缩上下文 📚");
+        assertThat(installed.at("/tools/0/name").textValue()).isEqualTo(RETRIEVE);
+
+        for (var invalid : new String[] {"raw \uD800 high", "raw \uDC00 low"}) {
+            var offered = valid.deepCopy();
+            ((ObjectNode) offered.path(0)).put("description", invalid);
+            var target = JSON.createObjectNode();
+            assertThatThrownBy(() -> turn.installTool(target, offered)).isInstanceOf(LlmHeadroom.Unavailable.class);
+            assertThat(target.has("tools")).isFalse();
+        }
+        var nested = valid.deepCopy();
+        ((ObjectNode) nested.path(0).path("input_schema").path("properties"))
+                .set("\uDC00key", JSON.createObjectNode().put("type", "string"));
+        var target = JSON.createObjectNode();
+        assertThatThrownBy(() -> turn.installTool(target, nested)).isInstanceOf(LlmHeadroom.Unavailable.class);
+        assertThat(target.has("tools")).isFalse();
+    }
+
     private void rejectsRound() {
         assertThatThrownBy(() -> turn.next(request, response, receipt, 0)).isInstanceOf(OpenAiApi.Failure.class);
     }
