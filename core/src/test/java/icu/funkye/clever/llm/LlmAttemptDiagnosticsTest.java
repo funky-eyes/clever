@@ -143,6 +143,18 @@ class LlmAttemptDiagnosticsTest {
                     exchange.getResponseBody().write(malformed);
                     return;
                 }
+                if ("mixed-error".equals(request.path("input").stringValue(null))) {
+                    // A valid vector and usage that also carry a top-level error object.
+                    byte[] mixed =
+                            """
+                            {"error":{"message":"private-mixed-error-marker"},"object":"list","model":"embed-wire","data":[{"object":"embedding","index":0,"embedding":[1.0]}],"usage":{"prompt_tokens":6,"total_tokens":6}}
+                            """
+                                    .getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("content-type", "application/json");
+                    exchange.sendResponseHeaders(200, mixed.length);
+                    exchange.getResponseBody().write(mixed);
+                    return;
+                }
                 byte[] response =
                         """
                         {"object":"list","model":"embed-wire","data":[{"object":"embedding","index":0,"embedding":[1.0]}]}
@@ -260,6 +272,20 @@ class LlmAttemptDiagnosticsTest {
                     assertThat(upstreamCalls).hasSize(1);
                     assertThat(usage.aggregate(team, null, embed.id()).reported())
                             .isZero();
+
+                    // A top-level error mixed into a valid embedding reply must fail closed the same way.
+                    var beforeMixed = usage.aggregate(team, null, embed.id());
+                    upstreamCalls.clear();
+                    var mixed =
+                            gateway.post("/v1/embeddings", token, "{\"model\":\"embed\",\"input\":\"mixed-error\"}");
+                    assertThat(mixed.statusCode()).as(mixed.body()).isEqualTo(502);
+                    assertThat(mixed.body())
+                            .doesNotContain("private-mixed-error-marker", "embed-wire", "embed-private-key");
+                    assertThat(upstreamCalls).hasSize(1);
+                    var afterMixed = usage.aggregate(team, null, embed.id());
+                    assertThat(afterMixed.attempts()).isEqualTo(beforeMixed.attempts() + 1);
+                    assertThat(afterMixed.succeeded()).isEqualTo(beforeMixed.succeeded());
+                    assertThat(afterMixed.reported()).isEqualTo(beforeMixed.reported());
                 }
             }
         } finally {

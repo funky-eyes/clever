@@ -992,6 +992,18 @@ class LlmChatExtensionsHttpTest {
         assertThat(fixture.probeWasPendingWhenChatRan).hasValue(true);
         assertThat(answer(slow)).isEqualTo("answer-9");
         assertThat(slow.headers().firstValue("x-clever-cache")).isEmpty();
+
+        // #447: an embedding reply with a top-level error is malformed, so no semantic hit may come from it.
+        int chatBeforeMixed = fixture.chatCalls.get();
+        int embeddingsBeforeMixed = fixture.embeddingCalls.get();
+        var mixedVector =
+                gateway.post(CHAT, caller, prompt("mixed vector"), Map.of("Cache-Control", List.of("no-store")));
+        assertThat(mixedVector.statusCode()).as(mixedVector.body()).isEqualTo(200);
+        assertThat(answer(mixedVector)).isEqualTo("answer-" + (chatBeforeMixed + 1));
+        assertThat(mixedVector.headers().firstValue("x-clever-cache")).isEmpty();
+        assertThat(mixedVector.body()).doesNotContain("private-vector-error");
+        assertThat(fixture.chatCalls).hasValue(chatBeforeMixed + 1);
+        assertThat(fixture.embeddingCalls).hasValue(embeddingsBeforeMixed + 1);
         exerciseCacheDirectives(gateway, fixture, caller);
     }
 
@@ -2486,6 +2498,8 @@ class LlmChatExtensionsHttpTest {
                     vector.add(1).add(1);
                 else vector.add(1).add("clear question".equals(text) ? 0 : 0.05);
                 response.putObject("usage").put("prompt_tokens", 2).put("total_tokens", 2);
+                // A valid vector that also carries a top-level error object is a malformed reply.
+                if ("mixed vector".equals(text)) response.putObject("error").put("message", "private-vector-error");
                 send(exchange, response);
             }
         }
