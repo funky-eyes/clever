@@ -356,7 +356,9 @@ final class OpenAiChatJson {
             String audioFormat,
             boolean logprobs,
             int expectedChoices) {
+        // A completion that also carries a top-level error member is not a successful reply.
         if (src == null
+                || src.has("error")
                 || !textEquals(src.path("object"), "chat.completion")
                 || !nonempty(src.path("id"))
                 || !nonempty(src.path("model"))

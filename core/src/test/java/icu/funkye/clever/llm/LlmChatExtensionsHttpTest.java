@@ -1684,6 +1684,23 @@ class LlmChatExtensionsHttpTest {
                                 .doesNotContain("answer-");
                     }
 
+                    // A valid answer and usage that also carry a top-level error object are a malformed reply.
+                    int callsBeforeMixedError = provider.chatCalls.get();
+                    String mixedError = prompt("mixed chat error");
+                    for (int attempt = 0; attempt < 2; attempt++) {
+                        var mixedReply = exactGateway.post(CHAT, freshToken, mixedError);
+                        assertThat(mixedReply.statusCode())
+                                .as(mixedReply.body())
+                                .isEqualTo(502);
+                        assertThat(mixedReply.headers().allValues("x-clever-cache"))
+                                .as(mixedReply.body())
+                                .isEmpty();
+                        assertThat(mixedReply.body())
+                                .doesNotContain("private-mixed-error-marker")
+                                .doesNotContain("answer-");
+                    }
+                    assertThat(provider.chatCalls.get() - callsBeforeMixedError).isEqualTo(2);
+
                     // #447: split or unpaired request surrogate escapes never hit or fill the cache.
                     int embeddingsBeforeSplits = provider.embeddingCalls.get();
                     for (String split : List.of(
@@ -2430,6 +2447,10 @@ class LlmChatExtensionsHttpTest {
                     ((ObjectNode) output.at("/choices/0/message"))
                             .putObject("refusal")
                             .put("text", "private-refusal-marker");
+                }
+                if ("mixed chat error".equals(text)) {
+                    // A top-level error object next to a valid answer and usage is a malformed reply.
+                    output.putObject("error").put("message", "private-mixed-error-marker");
                 }
                 if ("plain surrogate text".equals(text)) {
                     // An unpaired surrogate in plain assistant text is never cached.

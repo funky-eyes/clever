@@ -52,6 +52,96 @@ class JdbcLlmAccountingConcurrencyTest {
         external(StandardDatabaseDialect.MYSQL, "MYSQL");
     }
 
+    /** A reservation against the old window must not survive a completed window change. */
+    private void policyWindowChangeRacingAnOldRateReservation(DataSource db) throws Exception {
+        String team = new JdbcIdentityStore(db)
+                .createTeam("policy-race-" + UUID.randomUUID(), "", null, List.of())
+                .id();
+        var policies = new JdbcLlmQuotaPolicies(db);
+        var match = new LlmQuotaPolicy.Match(null, null, null);
+        var minute = policies.create(
+                team,
+                new LlmQuotaPolicy.Definition(
+                        "race-" + UUID.randomUUID(),
+                        true,
+                        match,
+                        LlmQuotaPolicy.Group.TEAM,
+                        LlmQuotaPolicy.Window.MINUTE,
+                        5,
+                        List.of()));
+        // Pause immediately before the policy version update.
+        var beforeUpdate = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        BiConsumer<String, String> hook = (sql, phase) -> {
+            if (phase.equals("before") && sql.startsWith("UPDATE clever_llm_rate_policy SET version=version+1")) {
+                beforeUpdate.countDown();
+                await(release);
+            }
+        };
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var replacing = pool.submit(() -> new JdbcLlmQuotaPolicies(wrap(db, hook))
+                    .replace(
+                            team,
+                            minute.id(),
+                            minute.version(),
+                            new LlmQuotaPolicy.Definition(
+                                    minute.definition().name(),
+                                    true,
+                                    match,
+                                    LlmQuotaPolicy.Group.TEAM,
+                                    LlmQuotaPolicy.Window.HOUR,
+                                    5,
+                                    List.of())));
+            try {
+                assertThat(beforeUpdate.await(5, TimeUnit.SECONDS)).isTrue();
+                // The old minute window is reserved on another connection while the change is paused.
+                try (var other = db.getConnection()) {
+                    other.setAutoCommit(false);
+                    JdbcLlmQuotaPolicies.reserveDeferred(
+                            other,
+                            new JdbcLlmQuotaSnapshot.DeferredRate(
+                                    minute.id(), minute.version(), team, LlmQuotaPolicy.Window.MINUTE, 2),
+                            120_000);
+                    other.commit();
+                }
+                release.countDown();
+                assertThat(replacing.get(5, TimeUnit.SECONDS).version()).isOne();
+            } finally {
+                release.countDown();
+            }
+        }
+        // The reservation made against the old window must not survive the completed change.
+        try (var c = db.getConnection();
+                var rows = c.prepareStatement(
+                        "SELECT window_slot,requests_used FROM clever_llm_rate_counter WHERE policy_id=? AND bucket_id=?")) {
+            rows.setString(1, minute.id());
+            rows.setString(2, team);
+            try (var r = rows.executeQuery()) {
+                assertThat(r.next()).isFalse();
+            }
+        }
+        // A reservation in the new window succeeds from a clean counter.
+        try (var c = db.getConnection()) {
+            c.setAutoCommit(false);
+            JdbcLlmQuotaPolicies.reserveDeferred(
+                    c,
+                    new JdbcLlmQuotaSnapshot.DeferredRate(minute.id(), 1, team, LlmQuotaPolicy.Window.HOUR, 1),
+                    3_600_000);
+            c.commit();
+        }
+        try (var c = db.getConnection();
+                var rows = c.prepareStatement(
+                        "SELECT window_slot,requests_used FROM clever_llm_rate_counter WHERE policy_id=? AND bucket_id=?")) {
+            rows.setString(1, minute.id());
+            rows.setString(2, team);
+            try (var r = rows.executeQuery()) {
+                assertThat(r.next()).isTrue();
+                assertThat(r.getLong(1)).isOne();
+                assertThat(r.getLong(2)).isOne();
+            }
+        }
+    }
+
     private void external(StandardDatabaseDialect dialect, String name) throws Exception {
         String url = System.getenv("CLEVER_TEST_" + name + "_URL");
         assumeTrue(url != null && Boolean.parseBoolean(System.getenv("CLEVER_SNAPSHOT_ISOLATED_DB")));
@@ -70,6 +160,7 @@ class JdbcLlmAccountingConcurrencyTest {
         try (var db = new HikariDataSource(cfg)) {
             new JdbcSchemaMigrator(db, dialect).migrate();
             checkScopeInitialization(db);
+            policyWindowChangeRacingAnOldRateReservation(db);
             String team = new JdbcIdentityStore(db)
                     .createTeam("accounting-" + UUID.randomUUID(), "", null, List.of())
                     .id();

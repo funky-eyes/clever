@@ -68,14 +68,6 @@ final class JdbcLlmQuotaPolicies {
             var current = get(connection, team, id);
             if (current.version() != expected) throw new LlmRegistry.Conflict();
             checkSelectors(connection, team, current.definition(), definition);
-            if (!current.definition().group().equals(definition.group())
-                    || current.definition().window() != definition.window()) {
-                try (var statement =
-                        connection.prepareStatement("DELETE FROM clever_llm_rate_counter WHERE policy_id=?")) {
-                    statement.setString(1, id);
-                    statement.executeUpdate();
-                }
-            }
             try (var statement = connection.prepareStatement(
                     """
                     UPDATE clever_llm_rate_policy SET version=version+1, enabled=?, definition=?
@@ -87,6 +79,17 @@ final class JdbcLlmQuotaPolicies {
                 statement.setString(4, id);
                 statement.setLong(5, expected);
                 if (statement.executeUpdate() != 1) throw new LlmRegistry.Conflict();
+            }
+            // The counters are cleared only after the version-checked update, in the same transaction. A
+            // reservation that read the old definition must then fail its version check or see the committed change,
+            // so it can no longer reinsert a counter for the old window after the delete.
+            if (!current.definition().group().equals(definition.group())
+                    || current.definition().window() != definition.window()) {
+                try (var statement =
+                        connection.prepareStatement("DELETE FROM clever_llm_rate_counter WHERE policy_id=?")) {
+                    statement.setString(1, id);
+                    statement.executeUpdate();
+                }
             }
             return new LlmQuotaPolicy(id, expected + 1, definition);
         });
