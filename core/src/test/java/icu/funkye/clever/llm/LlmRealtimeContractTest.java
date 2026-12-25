@@ -784,6 +784,47 @@ class LlmRealtimeContractTest {
     }
 
     @Test
+    void downstreamAbortBeforeSessionCloseIsNotAnUpstreamError() throws Exception {
+        try (var fixture = new Fixture(MINUTE, MINUTE)) {
+            var peer = new Peer();
+            var aborted = new CompletableFuture<Void>();
+            var abort = new icu.funkye.clever.routing.RequestAbortSignal() {
+                @Override
+                public boolean isAborted() {
+                    return aborted.isDone();
+                }
+
+                @Override
+                public CompletionStage<Void> whenAborted() {
+                    return aborted;
+                }
+            };
+            var original = request(fixture.bearer, "model=alias");
+            var req = new GatewayRequest(
+                    "GET", "/v1/realtime", "model=alias", original.headers(), new byte[0], null, Map.of(), null, abort);
+            var session = fixture.realtime.open(req, peer).session();
+            session.connected();
+            take(fixture.supplier.opened);
+            assertThat(take(peer.inbound)).contains("session.created");
+
+            // The abort signal closes the supplier socket on its event loop before the
+            // downstream bridge delivers its own session-close callback.
+            peer.open = false;
+            aborted.complete(null);
+            take(fixture.supplier.disconnected);
+            var usage = fixture.settled();
+            session.close(1006, "");
+            assertThat(usage.attempts()).isOne();
+            assertThat(usage.clientClosed()).as("settled usage %s", usage).isOne();
+            assertThat(usage.upstreamErrors()).isZero();
+            var after = fixture.settled();
+            assertThat(after.attempts()).isOne();
+            assertThat(after.clientClosed()).isOne();
+            assertThat(after.upstreamErrors()).isZero();
+        }
+    }
+
+    @Test
     void closesIdleAndAbsoluteSessionsAndWaitsForShutdownSettlement() throws Exception {
         try (var fixture = new Fixture(Duration.ofSeconds(2), Duration.ofMillis(400))) {
             var peer = new Peer();

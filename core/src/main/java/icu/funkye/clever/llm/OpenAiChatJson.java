@@ -312,6 +312,11 @@ final class OpenAiChatJson {
         return n.isIntegralNumber() && n.canConvertToLong() && n.longValue() >= 0;
     }
 
+    /** True when an optional count is absent or is a nonnegative integer equal to {@code expected}. */
+    static boolean sameCountOrMissing(JsonNode value, long expected) {
+        return value.isMissingNode() || whole(value) && value.longValue() == expected;
+    }
+
     private static void tokens(ObjectNode body, String key) {
         var n = body.get(key);
         if (n != null && !(whole(n) && n.canConvertToInt() && n.intValue() > 0))

@@ -88,4 +88,60 @@ class LlmHeadroomTranscriptTest {
         assertThatThrownBy(() -> transcript.project(offered, true, Set.of()))
                 .isInstanceOf(LlmHeadroom.Unavailable.class);
     }
+
+    @Test
+    void bindsMarkersToTheExactStandaloneHashOnly() {
+        var source = JSON.createObjectNode();
+        var messages = source.putArray("messages");
+        messages.addObject().put("role", "user").put("content", "A long original input to be compressed. ".repeat(25));
+        messages.addObject().put("role", "assistant").put("content", "protected assistant");
+        messages.addObject().put("role", "user").put("content", "latest question");
+        var transcript = LlmHeadroomTranscript.of(source, Wire.CHAT, false);
+
+        // A substring of a longer identifier cannot satisfy a registered hash.
+        for (String offered : new String[] {
+            "brief <<ccr:key_0-aa>>",
+            "brief <<ccr:Xkey_0-a>>",
+            "brief <<ccr:key_0-a_x>>",
+            "brief <<ccr:key_0-a-x>>",
+            "brief <<ccr:other>> key_0-a",
+            "the plain identifier key_0-a is not a retrieval marker",
+            "brief myhash=key_0-a]",
+            "brief <<ccr:key_0-a>",
+            "brief <<ccr:key_0-a]",
+            "brief <<ccr:key_0-a,base64",
+            "brief <<ccr:key_0-a 20_rows_offloaded",
+            "brief <<ccr:key_0-a"
+        }) {
+            var projected = source.deepCopy();
+            ((ObjectNode) projected.at("/messages/0")).put("content", offered);
+            assertThatThrownBy(() -> transcript.project(projected.withArray("messages"), false, Set.of("key_0-a")))
+                    .as(offered)
+                    .isInstanceOf(LlmHeadroom.Unavailable.class);
+        }
+        // Two hashes registered, but only the longer marker is present.
+        var overlap = source.deepCopy();
+        ((ObjectNode) overlap.at("/messages/0")).put("content", "brief <<ccr:key_0-aa>>");
+        assertThatThrownBy(
+                        () -> transcript.project(overlap.withArray("messages"), false, Set.of("key_0-a", "key_0-aa")))
+                .isInstanceOf(LlmHeadroom.Unavailable.class);
+
+        for (String accepted : new String[] {
+            "brief <<ccr:key_0-a>>",
+            "brief <<ccr:key_0-a,base64,4.5KB>>",
+            "brief hash=key_0-a]",
+            "brief <<ccr:key_0-a 20_rows_offloaded>>",
+            "brief <<ccr:key_0-a>> <<ccr:key_0-b>>"
+        }) {
+            var projected = source.deepCopy();
+            ((ObjectNode) projected.at("/messages/0")).put("content", accepted);
+            var hashes = accepted.contains("key_0-b") ? Set.of("key_0-a", "key_0-b") : Set.of("key_0-a");
+            assertThat(transcript
+                            .project(projected.withArray("messages"), false, hashes)
+                            .at("/messages/0/content")
+                            .asText())
+                    .as(accepted)
+                    .isEqualTo(accepted);
+        }
+    }
 }

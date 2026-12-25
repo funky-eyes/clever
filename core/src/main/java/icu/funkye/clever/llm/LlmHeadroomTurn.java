@@ -46,7 +46,6 @@ record LlmHeadroomTurn(String id, Wire wire, Set<String> hashes) {
     }
 
     void installTool(ObjectNode request, JsonNode offered) {
-        var tools = request.has("tools") ? (ArrayNode) request.get("tools") : request.putArray("tools");
         JsonNode definition = null;
         for (var tool : offered) {
             if (wire == Wire.MESSAGES
@@ -74,6 +73,8 @@ record LlmHeadroomTurn(String id, Wire wire, Set<String> hashes) {
         output.put("name", RETRIEVE);
         if (specification.path("description").isTextual()) output.set("description", specification.get("description"));
         output.set(wire == Wire.MESSAGES ? "input_schema" : "parameters", schema);
+        if (!OpenAiChatJson.wellFormedJsonStrings(tool)) throw LlmHeadroom.invalid();
+        var tools = request.has("tools") ? (ArrayNode) request.get("tools") : request.putArray("tools");
         tools.add(tool);
     }
 

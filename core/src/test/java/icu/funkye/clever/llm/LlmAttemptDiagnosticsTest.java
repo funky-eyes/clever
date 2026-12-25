@@ -131,6 +131,18 @@ class LlmAttemptDiagnosticsTest {
                     exchange.sendResponseHeaders(503, -1);
                     return;
                 }
+                if ("malformed-usage".equals(request.path("input").stringValue(null))) {
+                    // A valid vector with usage that claims generated output for an input-only call.
+                    byte[] malformed =
+                            """
+                            {"object":"list","model":"embed-wire","private_vendor":"private-usage-detail","data":[{"object":"embedding","index":0,"embedding":[1.0]}],"usage":{"prompt_tokens":6,"total_tokens":6,"output_tokens":1}}
+                            """
+                                    .getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("content-type", "application/json");
+                    exchange.sendResponseHeaders(200, malformed.length);
+                    exchange.getResponseBody().write(malformed);
+                    return;
+                }
                 byte[] response =
                         """
                         {"object":"list","model":"embed-wire","data":[{"object":"embedding","index":0,"embedding":[1.0]}]}
@@ -236,6 +248,18 @@ class LlmAttemptDiagnosticsTest {
                             .containsExactly(
                                     new UpstreamCall("Bearer embed-private-key", "embed-wire", null),
                                     new UpstreamCall("Bearer embed-private-key", "embed-wire", null));
+
+                    // Malformed usage from the provider must fail closed without exposing upstream data.
+                    upstreamCalls.clear();
+                    var malformed = gateway.post(
+                            "/v1/embeddings", token, "{\"model\":\"embed\",\"input\":\"malformed-usage\"}");
+                    assertThat(malformed.statusCode()).as(malformed.body()).isEqualTo(502);
+                    assertThat(malformed.body())
+                            .doesNotContain(
+                                    "private-usage-detail", "private_vendor", "embed-wire", "embed-private-key");
+                    assertThat(upstreamCalls).hasSize(1);
+                    assertThat(usage.aggregate(team, null, embed.id()).reported())
+                            .isZero();
                 }
             }
         } finally {
