@@ -1232,6 +1232,83 @@ class LlmExternalChatInspectorTest {
     }
 
     @Test
+    void monitoringStopsWithTheDownstreamBeforeTerminalInspection() throws Exception {
+        try (var fixture = new Fixture((exchange, request) -> respond(exchange, 200, "[]"))) {
+            var downstream = new Sink();
+            var provider = stream(sink -> {
+                assertThat(sink.isOpen()).isTrue();
+                sink.write(chunk("first", false));
+                downstream.open = false;
+                if (sink.isOpen()) sink.write(OpenAiStreamChunks.DONE);
+            });
+            var result = fixture.engine.inspectOutput(
+                    null, fixture.config(OUTPUT, MONITOR, BLOCK), CREDENTIAL, provider, false, deadline(), ABORT);
+            result.response().stream().produce(downstream);
+            assertThat(downstream.frames).hasSize(1);
+            assertThat(delta(downstream.frames.getFirst())).isEqualTo("first");
+            assertThat(fixture.requests).isEmpty();
+        }
+    }
+
+    @Test
+    void externalSseWithholdsOrClosesOutputWhenThePolicyChangesDuringInspection() throws Exception {
+        var denials = List.of(
+                new LlmCallerAccess.Denied(),
+                new LlmCallerAccess.IpRestricted(),
+                new LlmRegistry.Conflict(),
+                new OpenAiApi.Failure(
+                        409,
+                        "invalid_request_error",
+                        "chat_policy_changed",
+                        "model",
+                        "The model's Chat policy changed."));
+        for (var denial : denials) {
+            for (var mode : List.of(MONITOR, ENFORCE)) {
+                try (var fixture = new Fixture((exchange, request) -> respond(exchange, 200, "[]"))) {
+                    var downstream = new Sink();
+                    var provider = stream(sink -> {
+                        sink.write(chunk("raw-prompt", true));
+                        sink.write(OpenAiStreamChunks.DONE);
+                        if (mode == MONITOR) {
+                            assertThat(sink.isOpen()).isFalse();
+                            sink.write(chunk("after error", true));
+                        }
+                    });
+                    var checks = new AtomicInteger();
+                    var result = fixture.engine.inspectOutput(
+                            null,
+                            fixture.config(OUTPUT, mode, BLOCK),
+                            CREDENTIAL,
+                            provider,
+                            false,
+                            deadline(),
+                            ABORT,
+                            () -> {
+                                if (checks.incrementAndGet() == 2) throw denial;
+                            });
+                    result.response().stream().produce(downstream);
+                    assertThat(fixture.requests)
+                            .as("mode %s denial %s", mode, denial)
+                            .hasSize(1);
+                    assertThat(checks).as("mode %s denial %s", mode, denial).hasValue(2);
+                    String code =
+                            switch (denial) {
+                                case OpenAiApi.Failure failure -> failure.code;
+                                case LlmCallerAccess.IpRestricted restricted -> "ip_restricted";
+                                default -> "model_access_denied";
+                            };
+                    assertThat(downstream.frames).hasSize(mode == MONITOR ? 2 : 1);
+                    if (mode == MONITOR)
+                        assertThat(delta(downstream.frames.getFirst())).isEqualTo("raw-prompt");
+                    assertThat(downstream.frames.getLast())
+                            .contains(code)
+                            .doesNotContain("raw-prompt", CREDENTIAL, "[DONE]");
+                }
+            }
+        }
+    }
+
+    @Test
     void explicitPolicyChangeFailurePropagatesUnchangedInBothModes() throws Exception {
         try (var fixture = new Fixture((exchange, request) -> respond(exchange, 200, "[]"))) {
             for (var mode : List.of(MONITOR, ENFORCE)) {
@@ -1412,6 +1489,7 @@ class LlmExternalChatInspectorTest {
     }
 
     private static final class Sink implements GatewayStreamSink {
+        private boolean open = true;
         private final List<String> frames = new ArrayList<>();
 
         @Override
@@ -1421,7 +1499,7 @@ class LlmExternalChatInspectorTest {
 
         @Override
         public boolean isOpen() {
-            return true;
+            return open;
         }
     }
 }

@@ -1127,12 +1127,21 @@ public final class LlmChatGuardrails {
                     ? held.encode()
                     : held.frames.stream().map(Frame::bytes).toList();
             return new GuardedStreamOutput(frames, GuardedStreamOutcome.COMPLETED);
-        } catch (OpenAiApi.Failure failure) {
-            var outcome = "guardrail_blocked".equals(failure.code)
+        } catch (OpenAiApi.Failure | LlmCallerAccess.Denied | LlmRegistry.Conflict failure) {
+            var mapped = authorizationFailure(failure);
+            var outcome = "guardrail_blocked".equals(mapped.code)
                     ? GuardedStreamOutcome.BLOCKED
                     : GuardedStreamOutcome.UNAVAILABLE;
-            return new GuardedStreamOutput(List.of(streamError(failure)), outcome);
+            return new GuardedStreamOutput(List.of(streamError(mapped)), outcome);
         }
+    }
+
+    private static OpenAiApi.Failure authorizationFailure(RuntimeException failure) {
+        if (failure instanceof OpenAiApi.Failure explicit) return explicit;
+        if (failure instanceof LlmCallerAccess.IpRestricted)
+            return new OpenAiApi.Failure(
+                    403, "permission_error", "ip_restricted", "model", "The client IP is not allowed for this model.");
+        return new OpenAiApi.Failure(403, "permission_error", "model_access_denied", "model", "Model access denied.");
     }
 
     private void monitorStream(
@@ -1160,9 +1169,12 @@ public final class LlmChatGuardrails {
         var capture = external == null && regexRules.isEmpty() && !semantic.active() ? null : new MonitoredText();
         boolean[] done = {false};
         response.stream().produce(new GatewayStreamSink() {
+            private boolean denied;
+
             @Override
             public void write(byte[] chunk) throws Exception {
                 try {
+                    if (denied) return;
                     var frame = Frame.parse(chunk);
                     if (done[0] || frame.error()) throw new InspectionException();
                     done[0] = frame.done();
@@ -1188,7 +1200,15 @@ public final class LlmChatGuardrails {
                         if (capture != null) capture.terminal |= frame.terminal();
                     }
                     if (capture != null && frame.done() && downstream.isOpen()) {
-                        inspectMonitoredOutput(external, semantic, regexRules, capture, seen);
+                        try {
+                            inspectMonitoredOutput(external, semantic, regexRules, capture, seen);
+                        } catch (OpenAiApi.Failure | LlmCallerAccess.Denied | LlmRegistry.Conflict failure) {
+                            // Earlier monitor frames have already been delivered. Replace only the terminal frame.
+                            denied = true;
+                            if (seen.add(Outcome.ERROR)) emit(Direction.OUTPUT, Mode.MONITOR, Outcome.ERROR);
+                            downstream.write(streamError(authorizationFailure(failure)));
+                            return;
+                        }
                     }
                 } catch (InspectionException e) {
                     if (capture != null) capture.invalidate();
@@ -1199,7 +1219,8 @@ public final class LlmChatGuardrails {
 
             @Override
             public boolean isOpen() {
-                return downstream.isOpen();
+                // After an explicit denial the stream is finished for the producer, even if the client is open.
+                return !denied && downstream.isOpen();
             }
         });
         if (!done[0] && downstream.isOpen() && seen.add(Outcome.ERROR))
