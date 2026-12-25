@@ -189,6 +189,65 @@ class LlmUsageContractTest {
     }
 
     @Test
+    void mixedBacklogRollback() throws Exception {
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        try (var db = new HikariDataSource(config)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var usage = new JdbcLlmUsageStore(db);
+            var model = pricedTeam(db, usage);
+            var team = model.teamId();
+            var usd = LlmSpendStore.Currency.USD;
+            var quarter = new LlmUsageStore.Counts(1, 0, null, 1);
+            usage.spend().replaceBudget(team, new LlmSpendStore.Budget(1, usd, new BigDecimal("1000")));
+            // The first admission establishes the subtotal and leaves a pending hold.
+            var held = budgetAttempt();
+            assertThat(usage.begin(held, "caller", model, false, 0)).isTrue();
+            var pricing = usage.spend().pricing(model.providerId(), model.providerModel());
+            long now = System.currentTimeMillis();
+            for (int i = 0; i < 129; i++) {
+                var key = budgetAttempt();
+                usage.recordDeferred(key, "caller", model, false, now, 1000, false, null, null, pricing);
+                boolean finished = i % 3 == 0
+                        ? usage.finish(key, SUCCESS, quarter, 1, null)
+                        : usage.finish(key, UPSTREAM_ERROR, null, 1, null, i % 3 == 1);
+                assertThat(finished).isTrue();
+            }
+            var rejected = budgetAttempt();
+            try (var c = db.getConnection();
+                    var sql = c.createStatement()) {
+                sql.execute("ALTER TABLE clever_llm_spend ADD CONSTRAINT reject_insert CHECK (request_id<>'"
+                        + rejected.requestId() + "')");
+                assertThatThrownBy(() -> allowed(usage, rejected, model)).isInstanceOf(SQLException.class);
+                assertPosting(db, team, 0, "0");
+                sql.execute("ALTER TABLE clever_llm_spend DROP CONSTRAINT reject_insert");
+            }
+            // Check the exact subtotal after each batch regardless of the order chosen by the database.
+            for (int batch = 1; batch <= 2; batch++) {
+                assertThat(allowed(usage, budgetAttempt(), model)).isTrue();
+                try (var c = db.getConnection();
+                        var sum = c.prepareStatement(
+                                """
+                                SELECT COUNT(CASE WHEN quote_state='pending' THEN 1 END),
+                                      COALESCE(SUM(CASE WHEN quote_state='estimated' THEN estimated_amount
+                                      WHEN quote_state='uncertain' THEN hold_amount ELSE 0 END),0)
+                                FROM clever_llm_spend WHERE team_id=? AND team_posted=TRUE
+                                """)) {
+                    sum.setString(1, team);
+                    try (var result = sum.executeQuery()) {
+                        assertThat(result.next()).isTrue();
+                        assertThat(result.getInt(1)).isZero();
+                        assertPosting(
+                                db, team, 64 * batch, result.getBigDecimal(2).toPlainString());
+                    }
+                }
+            }
+            assertThat(usage.spend().budget(team).totals().charged()).isEqualByComparingTo("56.75");
+        }
+    }
+
+    @Test
     void invalidSpendCannotBecomeAnUnchargedPostedQuote() throws Exception {
         var config = new HikariConfig();
         config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
@@ -1122,6 +1181,7 @@ class LlmUsageContractTest {
             exerciseEstimates(db, writer, reader, team);
             exerciseSpending(db, writer, reader, threads, team, counts);
             exercisePostedSpend(db, writer, reader, threads);
+            exercisePostingLimit(db, writer, reader, threads);
             exerciseAsyncDatabaseAccountingStrategy(db, replica);
             exerciseAudioSpend(db, writer, reader);
             exerciseScopedBudgets(db, writer, reader, threads);
@@ -1896,6 +1956,66 @@ class LlmUsageContractTest {
         assertThat(allowed(writer, budgetAttempt(), model)).isTrue();
         assertThat(allowed(reader, budgetAttempt(), model)).isFalse();
         assertThat(spend.budget(team).totals().charged()).isEqualByComparingTo("4.25");
+    }
+
+    private static void exercisePostingLimit(
+            HikariDataSource db, JdbcLlmUsageStore writer, LlmUsageStore reader, ExecutorService threads)
+            throws Exception {
+        var model = pricedTeam(db, writer);
+        String team = model.teamId();
+        var spend = writer.spend();
+        var peer = reader.spend();
+        var usd = LlmSpendStore.Currency.USD;
+        var limit = new BigDecimal("18.25");
+        var quarter = new LlmUsageStore.Counts(1, 0, null, 1);
+        spend.replaceBudget(team, new LlmSpendStore.Budget(1, usd, limit));
+        // One pending $1 hold keeps the posted subtotal from being the whole charged amount.
+        var held = budgetAttempt();
+        assertThat(writer.begin(held, "caller", model, false, 0)).isTrue();
+        var pricing = spend.pricing(model.providerId(), model.providerModel());
+        long now = System.currentTimeMillis();
+        // Any subset of 64 contains every request ID and every attempt number.
+        for (int i = 0; i < 13; i++) {
+            String retryId = UUID.randomUUID().toString();
+            for (int attempt = 1; attempt <= 5; attempt++) {
+                var key = new LlmUsageStore.Key(retryId, attempt);
+                writer.recordDeferred(key, "caller", model, false, now, 1000, false, null, null, pricing);
+                assertThat(reader.finish(key, SUCCESS, quarter, 1, null)).isTrue();
+            }
+        }
+        // Race the two replicas for the last dollar using distinct request keys.
+        var writerKey = budgetAttempt();
+        var readerKey = budgetAttempt();
+        var start = new CountDownLatch(1);
+        var fromWriter = threads.submit(() -> {
+            start.await();
+            return allowed(writer, writerKey, model);
+        });
+        var fromReader = threads.submit(() -> {
+            start.await();
+            return allowed(reader, readerKey, model);
+        });
+        start.countDown();
+        boolean writerWon = fromWriter.get(10, TimeUnit.SECONDS);
+        assertThat(fromReader.get(10, TimeUnit.SECONDS)).isNotEqualTo(writerWon);
+        var second = writerWon ? writerKey : readerKey;
+        var refused = writerWon ? readerKey : writerKey;
+        // One warm admission posts at most 64 distinct (request ID, attempt) pairs.
+        assertPosting(db, team, 64, "16");
+        assertThat(peer.budget(team).totals().charged()).isEqualByComparingTo("18.25");
+        // The loser of the race can retry, but the budget is still full.
+        assertThat(allowed(reader, refused, model)).isFalse();
+        assertPosting(db, team, 64, "16");
+        assertThat(peer.budget(team).totals().charged()).isEqualByComparingTo("18.25");
+        // Releasing the second hold frees budget for exactly one retry.
+        assertThat(reader.finish(second, UPSTREAM_ERROR, null, 1, null, true)).isTrue();
+        assertThat(allowed(writer, refused, model)).isTrue();
+        assertPosting(db, team, 64, "16");
+        assertThat(peer.budget(team).totals().charged()).isEqualByComparingTo("18.25");
+        // Ignoring the remaining quarter would leave exactly enough room for another dollar.
+        assertThat(writer.finish(held, SUCCESS, quarter, 1, null)).isTrue();
+        assertThat(allowed(reader, budgetAttempt(), model)).isFalse();
+        assertThat(peer.budget(team).totals().charged()).isEqualByComparingTo("17.50");
     }
 
     private static void assertPosting(HikariDataSource db, String team, int rows, String amount) throws SQLException {

@@ -16,6 +16,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -486,6 +487,10 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
 
     private static final String TEAM_WINDOW = " WHERE team_id=? AND currency=? AND admitted_ms>=? AND admitted_ms<?";
     private static final String UNPOSTED = TEAM_WINDOW + " AND team_posted=FALSE";
+    private static final String UNPOSTED_TERMINAL = UNPOSTED + " AND quote_state<>'pending'";
+    private static final String MARK_POSTED = "UPDATE clever_llm_spend SET team_posted=TRUE" + UNPOSTED_TERMINAL;
+    private static final String MARK_BATCH = MARK_POSTED + " AND ("
+            + String.join(" OR ", Collections.nCopies(POST_BATCH, "(request_id=? AND attempt_no=?)")) + ")";
 
     private record TeamCharge(
             Window window, BigDecimal posted, BigDecimal terminal, BigDecimal pending, long unposted) {
@@ -495,20 +500,22 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
 
         void post(Connection c, String team, Budget budget) throws SQLException {
             if (posted != null && unposted < POST_BATCH) return;
-            if (unposted > 0) {
-                try (var s = statement(
+            BigDecimal subtotal = terminal;
+            if (posted != null && unposted > POST_BATCH) {
+                // Admission counted the entire backlog. Carry only the rows marked by this transaction.
+                subtotal = posted.add(postBatch(c, team, budget));
+            } else if (unposted > 0) {
+                mark(
                         c,
-                        "UPDATE clever_llm_spend SET team_posted=TRUE" + UNPOSTED + " AND quote_state<>'pending'",
+                        MARK_POSTED,
+                        unposted,
                         team,
                         budget.currency().name(),
                         window.startsAtMs(),
-                        window.resetsAtMs())) {
-                    if (s.executeLargeUpdate() != unposted)
-                        throw new SQLException("LLM team spend changed during posting");
-                }
+                        window.resetsAtMs());
             }
             // A batch of refunds may leave the subtotal unchanged. MySQL can return zero for no-op updates.
-            if (posted != null && terminal.compareTo(posted) == 0) return;
+            if (posted != null && subtotal.compareTo(posted) == 0) return;
             try (var s = statement(
                     c,
                     """
@@ -516,13 +523,48 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                     SET posted_amount=?,posted_version=version,posted_currency=currency,posted_start_ms=?,posted_end_ms=?
                     WHERE team_id=? AND version=?
                     """,
-                    terminal,
+                    subtotal,
                     window.startsAtMs(),
                     window.resetsAtMs(),
                     team,
                     budget.version())) {
                 if (s.executeUpdate() != 1) throw new SQLException("LLM team budget changed during posting");
             }
+        }
+
+        private static void mark(Connection c, String sql, long count, Object... args) throws SQLException {
+            try (var s = statement(c, sql, args)) {
+                if (s.executeLargeUpdate() != count) throw new SQLException("LLM team spend changed during posting");
+            }
+        }
+
+        // Any 64 terminal quotes suffice. Their amounts are immutable under the team lock.
+        private BigDecimal postBatch(Connection c, String team, Budget budget) throws SQLException {
+            var args = new ArrayList<Object>(
+                    List.of(team, budget.currency().name(), window.startsAtMs(), window.resetsAtMs()));
+            int selected = 0;
+            BigDecimal amount = ZERO;
+            try (var s = statement(
+                            c,
+                            """
+                    SELECT request_id,attempt_no,CASE WHEN quote_state='estimated' THEN estimated_amount
+                         WHEN quote_state='uncertain' THEN hold_amount ELSE 0 END
+                    FROM clever_llm_spend
+                    """
+                                    + UNPOSTED_TERMINAL + " LIMIT " + POST_BATCH,
+                            args.toArray());
+                    var r = s.executeQuery()) {
+                // Window functions would run before LIMIT and count the whole backlog, so add the selected rows here.
+                while (r.next()) {
+                    args.add(r.getString(1));
+                    args.add(r.getInt(2));
+                    selected++;
+                    amount = amount.add(r.getBigDecimal(3));
+                }
+            }
+            if (selected != POST_BATCH) throw new SQLException("LLM team spend changed during posting");
+            mark(c, MARK_BATCH, POST_BATCH, args.toArray());
+            return amount;
         }
     }
 
