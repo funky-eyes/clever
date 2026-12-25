@@ -176,6 +176,15 @@ class BedrockLlmTest {
                 """),
                 null,
                 MODEL));
+        // Non-zero presence penalty has no Converse equivalent, so such a request needs a compatible target.
+        assertFalse(provider.supportsRequest(
+                chat(
+                        """
+                {"model":"alias","presence_penalty":1,"messages":[{"role":"user","content":"Hello"}]}
+                """),
+                null,
+                MODEL));
+        assertTrue(provider.supportsRequest(chat(CHAT), null, MODEL));
         assertThrows(
                 IllegalArgumentException.class,
                 () -> provider.prepare(

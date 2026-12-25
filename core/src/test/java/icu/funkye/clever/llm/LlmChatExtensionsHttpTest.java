@@ -1863,6 +1863,37 @@ class LlmChatExtensionsHttpTest {
                 assertThat(answer(hit)).isEqualTo(answer(miss));
                 assertThat(provider.chatCalls.get() - before).isEqualTo(1);
             }
+
+            // An incompatible fallback must not divide the key of an ordinary text reply either.
+            var bedrock = new LlmRegistry.Provider(
+                    id(), team, "bedrock-" + id(), provider.endpoint(), "bedrock", true, true, 0);
+            registry.createProvider(
+                    bedrock,
+                    "{\"region\":\"us-east-1\",\"access_key_id\":\"AKIAIOSFODNN7EXAMPLE\","
+                            + "\"secret_access_key\":\"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\","
+                            + "\"session_token\":\"test-sts-token\"}");
+            registry.replaceFallbacks(
+                    team,
+                    chat.id(),
+                    new LlmRegistry.Fallbacks(
+                            registry.fallbacks(team, chat.id()).version(),
+                            List.of(new LlmRegistry.Target(bedrock.id(), "anthropic.claude-3-haiku-20240307-v1:0"))));
+            String bedrockToken = token(registry, owner.id(), team, Set.of(chat.id(), vector.id()));
+            try (var bedrockGateway = withCache(access, adapter, null, LlmCacheHeaders.configured("true"))) {
+                String bedrockRequest =
+                        """
+                        {"model":"chat","presence_penalty":1,"messages":[{"role":"user","content":"hello"}]}
+                        """;
+                int bedrockBefore = provider.chatCalls.get();
+                var bedrockMiss = bedrockGateway.post(CHAT, bedrockToken, bedrockRequest);
+                assertThat(bedrockMiss.statusCode()).as(bedrockMiss.body()).isEqualTo(200);
+                assertThat(bedrockMiss.headers().allValues("x-clever-cache")).containsExactly("miss");
+                var bedrockHit = bedrockGateway.post(CHAT, bedrockToken, bedrockRequest);
+                assertThat(bedrockHit.statusCode()).as(bedrockHit.body()).isEqualTo(200);
+                assertThat(bedrockHit.headers().allValues("x-clever-cache")).containsExactly("hit");
+                assertThat(answer(bedrockHit)).isEqualTo(answer(bedrockMiss));
+                assertThat(provider.chatCalls.get() - bedrockBefore).isEqualTo(1);
+            }
         }
     }
 

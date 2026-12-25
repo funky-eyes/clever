@@ -317,6 +317,31 @@ class LlmUsageContractTest {
                             .as("team policy and subtotal in one read")
                             .isOne();
                 }
+                // The standalone quota clock is still read on a warm admission.
+                try (var clocks = query.executeQuery(
+                        """
+                        SELECT COALESCE(SUM(EXECUTION_COUNT),0) FROM INFORMATION_SCHEMA.QUERY_STATISTICS
+                        WHERE UPPER(SQL_STATEMENT) = 'SELECT FLOOR(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP)*1000)'
+                        """)) {
+                    assertThat(clocks.next()).isTrue();
+                    assertThat(clocks.getLong(1))
+                            .as("standalone clock reads on warm admission")
+                            .isOne();
+                }
+                // The budget clock is read again in the same statement as the price, never borrowed from the quota
+                // read.
+                try (var priced = query.executeQuery(
+                        """
+                        SELECT COALESCE(SUM(EXECUTION_COUNT),0) FROM INFORMATION_SCHEMA.QUERY_STATISTICS
+                        WHERE UPPER(SQL_STATEMENT) LIKE 'SELECT%FROM CLEVER_LLM_PRICE%'
+                          AND UPPER(SQL_STATEMENT) LIKE '%FLOOR(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP)%'
+                          AND UPPER(SQL_STATEMENT) NOT LIKE '%QUERY_STATISTICS%'
+                        """)) {
+                    assertThat(priced.next()).isTrue();
+                    assertThat(priced.getLong(1))
+                            .as("budget clock read together with the price")
+                            .isOne();
+                }
             }
             assertThat(writer.spend().budget(model.teamId()).totals().charged()).isEqualByComparingTo("1.25");
         }

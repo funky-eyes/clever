@@ -3,12 +3,14 @@ package icu.funkye.clever.llm;
 import com.sun.net.httpserver.HttpServer;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.audit.SecurityAuditService;
 import icu.funkye.clever.auth.ApiTokenRecord;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.LocalJwtService;
 import icu.funkye.clever.auth.SessionTokenService;
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
+import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
@@ -277,7 +279,17 @@ class GeminiGenerateHttpContractTest {
                                 new LlmCallerAccess(
                                         auth, registry, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false)),
                                 adapter,
-                                LIMIT)
+                                LIMIT,
+                                LIMIT,
+                                null,
+                                TelemetryTracer.disabled(),
+                                new LlmChatGuardrails(),
+                                new LlmExactChatCache(null),
+                                null,
+                                SecurityAuditService.disabled(),
+                                LlmCacheHeaders.configured("true"),
+                                true,
+                                false)
                         .register(router);
                 try (var gateway = new NettyHttp1TestServer(router)) {
                     String generate = "/v1beta/models/gemini-alias:generateContent";
@@ -401,6 +413,41 @@ class GeminiGenerateHttpContractTest {
                     registry.replaceChatPolicy(team, googleModel.id(), new LlmRegistry.ChatPolicy(0, null, 5));
                     assertThat(gateway.post(direct, token, NATIVE_INPUT).statusCode())
                             .isEqualTo(400);
+                    assertThat(nativePaths).hasSize(3);
+
+                    // A fallback that cannot serve the request must not divide the key of a text-block reply.
+                    registry.replaceFallbacks(
+                            team,
+                            gemini.id(),
+                            new LlmRegistry.Fallbacks(
+                                    0, List.of(new LlmRegistry.Target(google.id(), "gemini-direct"))));
+                    registry.replaceChatPolicy(
+                            team,
+                            gemini.id(),
+                            new LlmRegistry.ChatPolicy(
+                                    registry.chatPolicy(team, gemini.id()).version(), null, 60));
+                    int outboundBefore = outbound.get();
+                    var cachedFirst = gateway.post(generate, token, PROMPT);
+                    var cachedSecond = gateway.post(generate, token, PROMPT);
+                    assertThat(cachedFirst.statusCode()).as(cachedFirst.body()).isEqualTo(200);
+                    assertThat(cachedSecond.statusCode())
+                            .as(cachedSecond.body())
+                            .isEqualTo(200);
+                    // A replay keeps the answer but must carry a new response identity.
+                    var cachedBody = JSON.readTree(cachedFirst.body());
+                    var replayedBody = JSON.readTree(cachedSecond.body());
+                    for (String field : List.of("candidates", "usageMetadata", "modelVersion")) {
+                        assertThat(replayedBody.get(field))
+                                .as(field)
+                                .isNotNull()
+                                .isEqualTo(cachedBody.get(field));
+                    }
+                    assertThat(cachedBody.path("responseId").stringValue(null)).isNotEmpty();
+                    assertThat(replayedBody.path("responseId").stringValue(null))
+                            .isNotEmpty();
+                    assertThat(replayedBody.path("responseId").stringValue(null))
+                            .isNotEqualTo(cachedBody.path("responseId").stringValue(null));
+                    assertThat(outbound.get() - outboundBefore).isOne();
                     assertThat(nativePaths).hasSize(3);
 
                     String embeddings = "/v1/embeddings";

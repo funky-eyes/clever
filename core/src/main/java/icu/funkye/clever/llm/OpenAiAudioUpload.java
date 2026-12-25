@@ -339,7 +339,8 @@ final class OpenAiAudioUpload {
 
     private static Result jsonResponse(byte[] bytes) {
         var source = OpenAiChatJson.object(bytes);
-        if (source == null || !source.path("text").isTextual()) throw Failure.provider();
+        // A document that also carries an error object is not a transcript, even if it has text and usage.
+        if (source == null || source.has("error") || !source.path("text").isTextual()) throw Failure.provider();
         var target = OpenAiChatJson.JSON.createObjectNode().set("text", source.get("text"));
         for (String key : List.of("task", "language", "duration", "words", "segments", "logprobs")) {
             if (!source.has(key)) continue;
