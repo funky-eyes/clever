@@ -712,7 +712,44 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             Long outputTokens,
             Long cachedTokens,
             Long cacheCreationTokens,
-            Long audioDurationMillis) {}
+            Long audioDurationMillis,
+            Long totalTokens) {
+        /** Compatibility for producers without a separately recorded total. */
+        public SettledUsage(
+                String operation,
+                String adapter,
+                String upstreamModel,
+                boolean streaming,
+                Boolean fallback,
+                long startedMillis,
+                String outcome,
+                String usageState,
+                long durationNanos,
+                Long firstContentNanos,
+                Long inputTokens,
+                Long outputTokens,
+                Long cachedTokens,
+                Long cacheCreationTokens,
+                Long audioDurationMillis) {
+            this(
+                    operation,
+                    adapter,
+                    upstreamModel,
+                    streaming,
+                    fallback,
+                    startedMillis,
+                    outcome,
+                    usageState,
+                    durationNanos,
+                    firstContentNanos,
+                    inputTokens,
+                    outputTokens,
+                    cachedTokens,
+                    cacheCreationTokens,
+                    audioDurationMillis,
+                    null);
+        }
+    }
 
     public List<SettledUsage> settledUsage(List<Key> keys) throws SQLException {
         if (keys.isEmpty()) return List.of();
@@ -734,7 +771,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                        END,
                        u.streaming,u.route_fallback,COALESCE(u.route_started_ms,u.started_ms),u.outcome,
                        u.usage_state,u.duration_ns,u.first_content_ns,u.input_tokens,u.output_tokens,
-                       u.cached_tokens,u.cache_creation_tokens,u.audio_duration_ms
+                       u.cached_tokens,u.cache_creation_tokens,u.audio_duration_ms,u.total_tokens
                 FROM clever_llm_usage u LEFT JOIN clever_llm_provider p ON p.id=u.provider_id
                 LEFT JOIN clever_llm_model m ON m.id=u.model_id
                 LEFT JOIN clever_llm_model s ON s.id=m.catalog_model_id
@@ -767,7 +804,8 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                             rows.getObject(12, Long.class),
                             rows.getObject(13, Long.class),
                             rows.getObject(14, Long.class),
-                            rows.getObject(15, Long.class)));
+                            rows.getObject(15, Long.class),
+                            rows.getObject(16, Long.class)));
                 }
                 return events;
             }
