@@ -139,6 +139,31 @@ class LlmLocalQuotaAdmissionTest {
                 .isInstanceOf(LlmQuotaStore.Exceeded.class);
     }
 
+    @Test
+    void futureCounterOnFirstUse() {
+        var quota = new LlmLocalQuotaAdmission();
+        var model = new LlmRegistry.Model("model", "team", "chat", "provider", "upstream", true, 0);
+        var baseline =
+                Map.of(new JdbcLlmQuotaSnapshot.CounterKey("rule", "alice"), new JdbcLlmQuotaSnapshot.Counter(1, 1));
+        var snapshot =
+                new JdbcLlmQuotaSnapshot(Map.of(), grouped(1, "\"caller\"", 1).policies(), baseline);
+        // The persisted counter belongs to a window that has not started for a request sampled earlier.
+        assertThatThrownBy(() ->
+                        quota.begin(snapshot, new LlmUsageStore.Key("early", 1), "alice", model, 59_999, 100, true))
+                .isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+        assertThat(quota.begin(snapshot, new LlmUsageStore.Key("bob", 1), "bob", model, 59_999, 100, true)
+                        .admission()
+                        .admitted())
+                .isTrue();
+        assertThatThrownBy(() ->
+                        quota.begin(snapshot, new LlmUsageStore.Key("at-window", 1), "alice", model, 60_000, 100, true))
+                .isInstanceOf(LlmQuotaStore.Exceeded.class);
+        assertThat(quota.begin(snapshot, new LlmUsageStore.Key("next-window", 1), "alice", model, 120_000, 100, true)
+                        .admission()
+                        .admitted())
+                .isTrue();
+    }
+
     private static JdbcLlmQuotaSnapshot grouped(long version, String grouping, int limit) {
         var policy = new LlmQuotaPolicy(
                 "rule",

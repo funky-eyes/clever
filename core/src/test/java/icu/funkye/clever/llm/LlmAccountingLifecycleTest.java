@@ -140,6 +140,47 @@ class LlmAccountingLifecycleTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({"local", "database"})
+    void futureCounterOnFirstUse(String mode) throws Exception {
+        var clock = new AtomicLong(999);
+        var events = new ConcurrentLinkedQueue<LlmUsageEvent>();
+        var baseline =
+                Map.of(new JdbcLlmQuotaSnapshot.CounterKey("rule", "caller"), new JdbcLlmQuotaSnapshot.Counter(1, 2));
+        var policies = rolloverSnapshot(1000).policies();
+        var snapshot = new JdbcLlmQuotaSnapshot(Map.of(), policies, baseline);
+        var route = new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.CHAT, 1, 60000, null, false, null, true)
+                .withQuotas(snapshot);
+        try (var db = new HikariDataSource(config());
+                var queue = new LlmUsageWriteQueue(METRICS)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var usage = new JdbcLlmUsageStore(db);
+            var prices = new LlmPriceSnapshot(usage);
+            LlmAccountingStrategy accounting = mode.equals("database")
+                    ? new LlmDatabaseAccounting(usage, METRICS, queue)
+                    : new LlmLocalAccounting(usage, queue, prices, events::add, LlmBillingHealth.fromSystem());
+            try (prices;
+                    var store = new LlmAsyncUsageStore(usage, queue, accounting, null, events::add, 8, clock::get)) {
+                // The local clock is still behind the persisted counter.
+                assertThatThrownBy(() -> store.beginRoutedAdmission(
+                                FIRST, "caller", MODEL, false, 999, 60000, false, route, null))
+                        .isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+                clock.set(1000);
+                assertThatThrownBy(() -> store.beginRoutedAdmission(
+                                FIRST, "caller", MODEL, false, 1000, 60000, false, route, null))
+                        .isInstanceOf(LlmQuotaStore.Exceeded.class);
+                assertThat(events).isEmpty();
+                assertThat(usage.aggregate(MODEL.teamId(), null, MODEL.id()).attempts())
+                        .isZero();
+                clock.set(2000);
+                assertThat(store.beginRoutedAdmission(FIRST, "caller", MODEL, false, 2000, 60000, false, route, null)
+                                .admitted())
+                        .isTrue();
+                assertThat(store.finish(FIRST, SUCCESS, ONE, 10, null)).isTrue();
+            }
+        }
+    }
+
     private static JdbcLlmQuotaSnapshot rolloverSnapshot(long boundary) {
         if (boundary == 1000) {
             var policy = new LlmQuotaPolicy(
@@ -294,9 +335,17 @@ class LlmAccountingLifecycleTest {
             new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
             var usage = new JdbcLlmUsageStore(db);
             var events = new java.util.ArrayList<LlmUsageEvent>();
+            long now = System.currentTimeMillis();
+            // Pin the quota clock to the reservation time so a real minute boundary cannot change the outcome.
             try (var prices = new LlmPriceSnapshot(usage);
-                    var store = new LlmAsyncUsageStore(usage, queue, prices, events::add)) {
-                long now = System.currentTimeMillis();
+                    var store = new LlmAsyncUsageStore(
+                            usage,
+                            queue,
+                            new LlmLocalAccounting(usage, queue, prices, events::add, LlmBillingHealth.fromSystem()),
+                            null,
+                            events::add,
+                            8192,
+                            () -> now)) {
                 assertThat(store.begin(FIRST, "caller", MODEL, true, now - 1000, 1))
                         .isTrue();
                 assertThat(reserve(store, SECOND, now).admitted()).isTrue();
@@ -327,8 +376,15 @@ class LlmAccountingLifecycleTest {
                 var queue = new LlmUsageWriteQueue(METRICS)) {
             new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
             var usage = new JdbcLlmUsageStore(db);
-            try (var prices = new LlmPriceSnapshot(usage);
-                    var store = LlmAsyncUsageStore.database(usage, queue, prices)) {
+            // Keep all reservations in one quota window while the tracking slots fill.
+            try (var store = new LlmAsyncUsageStore(
+                    usage,
+                    queue,
+                    new LlmDatabaseAccounting(usage, METRICS, queue),
+                    null,
+                    queue.publisher(new LlmJdbcUsageEventConsumer(usage)),
+                    8192,
+                    () -> 1000L)) {
                 assertThat(reserve(store, FIRST, 1000).admitted()).isTrue();
                 for (int i = 1; i < 8192; i++) {
                     assertThat(store.beginCount(new LlmUsageStore.Key("fill-" + i, 1), "caller", MODEL, 1000, 60000))
