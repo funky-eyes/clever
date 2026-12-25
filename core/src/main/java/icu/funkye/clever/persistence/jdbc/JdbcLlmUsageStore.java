@@ -1227,7 +1227,7 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
 
     @Override
     public Aggregate aggregate(String team, String caller, String model, String provider) throws SQLException {
-        String sql =
+        StringBuilder sql = new StringBuilder(
                 """
                 SELECT COUNT(DISTINCT request_id), COUNT(*),
                  COUNT(CASE WHEN usage_state='pending' THEN 1 END),
@@ -1248,18 +1248,14 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                  SUM(CASE WHEN usage_state IN ('estimated','estimated_incomplete') THEN CAST(output_tokens AS DECIMAL(38,0)) END),
                  SUM(CASE WHEN usage_state IN ('estimated','estimated_incomplete') THEN CAST(total_tokens AS DECIMAL(38,0)) END),
                  SUM(CAST(audio_duration_ms AS DECIMAL(38,0)))
-                FROM clever_llm_usage WHERE team_id=?
-                """
-                        + (caller == null ? "" : " AND caller_id=?") + (model == null ? "" : " AND model_id=?");
-        if (provider != null) sql += " AND provider_id=?";
-        try (var c = db.getConnection();
-                var s = c.prepareStatement(sql)) {
-            s.setString(1, team);
-            int i = 2;
-            if (caller != null) s.setString(i++, caller);
-            if (model != null) s.setString(i++, model);
-            if (provider != null) s.setString(i, provider);
-            try (var r = s.executeQuery()) {
+                FROM clever_llm_usage u WHERE u.team_id=?
+                """);
+        var args = new ArrayList<Object>();
+        args.add(team);
+        try (var c = db.getConnection()) {
+            JdbcLlmSpendStore.appendReportFilters(c, sql, args, caller, model, provider);
+            try (var s = JdbcLlmSpendStore.statement(c, sql.toString(), args.toArray());
+                    var r = s.executeQuery()) {
                 r.next();
                 return new Aggregate(
                         r.getLong(1),
