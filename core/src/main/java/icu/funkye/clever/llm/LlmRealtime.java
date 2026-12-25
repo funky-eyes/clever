@@ -7,6 +7,7 @@ import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
 import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.RequestAbortSignal;
 import icu.funkye.clever.routing.WebSocketEndpoint;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
@@ -252,7 +253,8 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
                         true,
                         lease,
                         metrics));
-        var session = new RealtimeSession(caller, route, model, base, StableKeyHash.sha256(secret), client, attempt);
+        var session = new RealtimeSession(
+                caller, route, model, base, StableKeyHash.sha256(secret), client, attempt, request.requestAborted());
         boolean registered = false;
         try {
             synchronized (sessions) {
@@ -355,6 +357,7 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
         private final String secretHash;
         private final Peer client;
         private final LlmUsageAttempt attempt;
+        private final RequestAbortSignal requestAborted;
         private final long started = System.nanoTime();
         private final AtomicInteger endStatus = new AtomicInteger();
         private final AtomicBoolean writing = new AtomicBoolean();
@@ -374,7 +377,8 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
                 URI base,
                 String secretHash,
                 Peer client,
-                LlmUsageAttempt attempt) {
+                LlmUsageAttempt attempt,
+                RequestAbortSignal requestAborted) {
             this.caller = caller;
             this.route = route;
             this.model = model;
@@ -382,6 +386,7 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
             this.secretHash = secretHash;
             this.client = client;
             this.attempt = attempt;
+            this.requestAborted = requestAborted;
             allowBinary = binaryPolicy.allows(route);
             socket = new LlmRealtimeSocket(this, allowBinary ? this::binaryFromUpstream : null);
         }
@@ -512,6 +517,11 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
 
         @Override
         public void closed(int status) {
+            // A client abort can close the supplier socket before the downstream close callback runs.
+            if (requestAborted.isAborted()) {
+                close(1006, "");
+                return;
+            }
             end(status, "Realtime upstream closed", status == 1000 ? SUCCESS : UPSTREAM_ERROR);
         }
 
