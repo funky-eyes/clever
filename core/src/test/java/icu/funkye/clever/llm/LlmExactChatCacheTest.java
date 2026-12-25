@@ -426,6 +426,28 @@ class LlmExactChatCacheTest {
                 .isEqualTo(exact);
     }
 
+    @Test
+    void escapedLoneSurrogateInTheModelAliasIsNeverCachedOrReplayed() {
+        for (String bad : new String[] {"\\uD800", "\\uDC00", "a\\uD800b", "a\\uDC00b"}) {
+            String response = RESPONSE.replace("\"model\":\"gpt\"", "\"model\":\"" + bad + "\"");
+            var cache = new LlmExactChatCache();
+            var rejected = new LlmExactChatCache.Key("alias-" + bad.hashCode());
+            assertThat(cache.put(rejected, GatewayResponse.json(200, response), 60))
+                    .as(bad)
+                    .isFalse();
+            assertThat(cache.get(rejected)).as(bad).isNull();
+        }
+        for (String valid : new String[] {"\\uD83D\\uDE03", "\\u00e9", "gpt"}) {
+            var cache = new LlmExactChatCache();
+            var accepted = new LlmExactChatCache.Key("alias-valid-" + valid.hashCode());
+            String response = RESPONSE.replace("\"model\":\"gpt\"", "\"model\":\"" + valid + "\"");
+            assertThat(cache.put(accepted, GatewayResponse.json(200, response), 60))
+                    .as(valid)
+                    .isTrue();
+            assertThat(cache.get(accepted)).as(valid).isNotNull();
+        }
+    }
+
     private static String replayContent(GatewayResponse response) {
         return OpenAiChatJson.object(response.body())
                 .at("/choices/0/message/content")

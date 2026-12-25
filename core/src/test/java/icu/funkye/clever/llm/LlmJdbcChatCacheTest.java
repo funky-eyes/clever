@@ -338,6 +338,35 @@ class LlmJdbcChatCacheTest {
             assertThat(jdbc.put(key, completion.replace("hello", "{}").getBytes(), 60, null))
                     .isTrue();
             assertThat(cache.get(key, LlmRegistry.CacheBackend.SHARED)).isNotNull();
+
+            // An escaped lone surrogate in the model alias is corrupt even though the row is valid UTF-8.
+            // Both the exact and the semantic-match replay gates must decline it.
+            for (String alias : java.util.List.of("bad\\uD800alias", "bad\\uDC00alias")) {
+                var aliasRow = completion.replace("model-alias", alias);
+                assertThat(jdbc.put(FIRST, aliasRow.getBytes(java.nio.charset.StandardCharsets.UTF_8), 60, null))
+                        .as("put <%s>", alias)
+                        .isTrue();
+                var aliasSnapshot = jdbc.read(FIRST, 4096);
+                assertThat(aliasSnapshot).isNotNull();
+                assertThat(cache.readShared(new LlmJdbcChatCache.Match(FIRST, aliasSnapshot.generation(), 1.0)))
+                        .as("readShared <%s>", alias)
+                        .isNull();
+                assertThat(cache.get(FIRST, LlmRegistry.CacheBackend.SHARED))
+                        .as("get <%s>", alias)
+                        .isNull();
+            }
+            // A valid supplementary alias stays replayable.
+            var supplementary = completion.replace("model-alias", "model-\\uD83D\\uDE03-alias");
+            assertThat(jdbc.put(FIRST, supplementary.getBytes(java.nio.charset.StandardCharsets.UTF_8), 60, null))
+                    .isTrue();
+            var supplementarySnapshot = jdbc.read(FIRST, 4096);
+            assertThat(supplementarySnapshot).isNotNull();
+            assertThat(cache.readShared(new LlmJdbcChatCache.Match(FIRST, supplementarySnapshot.generation(), 1.0)))
+                    .isNotNull();
+            var hit = cache.get(FIRST, LlmRegistry.CacheBackend.SHARED);
+            assertThat(hit).isNotNull();
+            assertThat(OpenAiChatJson.object(hit.body()).path("model").textValue())
+                    .isEqualTo("model-😃-alias");
         }
     }
 

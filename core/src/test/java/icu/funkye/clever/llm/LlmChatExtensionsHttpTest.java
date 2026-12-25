@@ -130,6 +130,32 @@ class LlmChatExtensionsHttpTest {
                                     guardrails)
                             .register(router);
                     try (var gateway = new NettyHttp1TestServer(router)) {
+                        var initial = registry.chatPolicy(team, chat.id());
+                        fixture.presidioBeforeReply.set(() -> {
+                            try {
+                                registry.replaceChatPolicy(
+                                        team,
+                                        chat.id(),
+                                        new LlmRegistry.ChatPolicy(
+                                                initial.version(),
+                                                null,
+                                                61,
+                                                external,
+                                                AUTHORIZATION.substring(7),
+                                                semantic));
+                            } catch (SQLException e) {
+                                throw new IllegalStateException(e);
+                            }
+                        });
+                        var stale = gateway.post(CHAT, caller, prompt("policy changed during inspection"));
+                        assertThat(registry.chatPolicy(team, chat.id()).version())
+                                .isGreaterThan(initial.version());
+                        assertThat(stale.statusCode()).as(stale.body()).isEqualTo(409);
+                        assertThat(json(stale).at("/error/code").asText()).isEqualTo("chat_policy_changed");
+                        assertThat(fixture.inspectionCount).hasValue(1);
+                        assertThat(fixture.chatCalls).hasValue(0);
+                        assertThat(fixture.embeddingCalls).hasValue(0);
+
                         String history =
                                 """
                                 {"model":"chat","messages":[{"role":"system","content":"private instruction"},
@@ -2177,6 +2203,7 @@ class LlmChatExtensionsHttpTest {
         private final AtomicInteger moderationCalls = new AtomicInteger();
         private final AtomicInteger moderationStatus = new AtomicInteger(200);
         private final AtomicReference<JsonNode> moderationRequest = new AtomicReference<>();
+        private final AtomicReference<Runnable> presidioBeforeReply = new AtomicReference<>();
         private final AtomicReference<Runnable> moderationBeforeReply = new AtomicReference<>();
         private final AtomicReference<String> flagged = new AtomicReference<>();
         private final AtomicReference<String> delayedInspection = new AtomicReference<>();
@@ -2337,6 +2364,8 @@ class LlmChatExtensionsHttpTest {
                 inspectorAuth.set(exchange.getRequestHeaders().getFirst("Authorization"));
                 String text = read(exchange).path("text").textValue();
                 inspectionCount.incrementAndGet();
+                var update = presidioBeforeReply.getAndSet(null);
+                if (update != null) update.run();
                 if (text.equals(delayedInspection.getAndUpdate(current -> text.equals(current) ? null : current))) {
                     try {
                         Thread.sleep(1_100);

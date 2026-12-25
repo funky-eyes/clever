@@ -1231,6 +1231,47 @@ class LlmExternalChatInspectorTest {
         }
     }
 
+    @Test
+    void explicitPolicyChangeFailurePropagatesUnchangedInBothModes() throws Exception {
+        try (var fixture = new Fixture((exchange, request) -> respond(exchange, 200, "[]"))) {
+            for (var mode : List.of(MONITOR, ENFORCE)) {
+                for (int failing : List.of(1, 2)) {
+                    fixture.requests.clear();
+                    var config = fixture.config(INPUT, mode, BLOCK);
+                    var checks = new AtomicInteger();
+                    String safe = "The model's Chat policy changed. Submit a new request.";
+                    var failure =
+                            new OpenAiApi.Failure(409, "invalid_request_error", "chat_policy_changed", "model", safe);
+                    assertThatThrownBy(() -> fixture.engine.inspectInput(
+                                    null, config, CREDENTIAL, prompt("raw-prompt"), deadline(), ABORT, () -> {
+                                        if (checks.incrementAndGet() == failing) throw failure;
+                                    }))
+                            .isSameAs(failure);
+                    assertThat(failure.status).isEqualTo(409);
+                    assertThat(failure.code).isEqualTo("chat_policy_changed");
+                    // Callback 1 runs before the analyzer request, callback 2 after a clean verdict.
+                    assertThat(fixture.requests).hasSize(failing == 1 ? 0 : 1);
+                }
+            }
+            // Monitor mode may tolerate a transport failure, but never an explicit denial.
+            fixture.requests.clear();
+            var monitor = fixture.config(INPUT, MONITOR, BLOCK);
+            assertThat(fixture.engine.inspectInput(
+                            null, monitor, CREDENTIAL, prompt("raw-prompt"), deadline(), ABORT, () -> {
+                                throw new IOException("raw-prompt " + CREDENTIAL);
+                            }))
+                    .isTrue();
+            assertFailure(
+                    () -> fixture.engine.inspectInput(
+                            null, monitor, CREDENTIAL, prompt("raw-prompt"), deadline(), ABORT, () -> {
+                                throw new icu.funkye.clever.auth.AuthenticationException(CREDENTIAL);
+                            }),
+                    401,
+                    "invalid_api_key");
+            assertThat(fixture.requests).isEmpty();
+        }
+    }
+
     private static void assertFailure(
             org.assertj.core.api.ThrowableAssert.ThrowingCallable action, int status, String code) {
         assertThatThrownBy(action).isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> {

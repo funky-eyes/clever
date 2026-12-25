@@ -445,13 +445,13 @@ public final class LlmExternalChatInspector {
             var request =
                     new ApacheLlmTransport.Request(target, headers, OpenAiChatJson.JSON.writeValueAsBytes(payload));
             phase.remaining();
-            check.run();
+            checkAuthority(check);
             var response = http.send(request, phase.remaining(), MAX_RESPONSE_BYTES, phase);
             phase.remaining();
             results.add(spans(response, config, text));
         }
         phase.remaining();
-        check.run();
+        checkAuthority(check);
         phase.remaining();
         return results;
     }
@@ -521,9 +521,7 @@ public final class LlmExternalChatInspector {
         return decision;
     }
 
-    private static void checkModerationAuthority(InspectionPhase phase, BeforeDispatch check) {
-        phase.authorizedModeration().set(false);
-        phase.remaining();
+    private static void checkAuthority(BeforeDispatch check) throws Exception {
         try {
             check.run();
         } catch (LlmCallerAccess.Denied | LlmRegistry.Conflict | OpenAiApi.Failure stale) {
@@ -531,6 +529,16 @@ public final class LlmExternalChatInspector {
         } catch (AuthenticationException stale) {
             throw new AuthorizationCheckFailed(new OpenAiApi.Failure(
                     401, "authentication_error", "invalid_api_key", null, "A valid Clever API token is required."));
+        }
+    }
+
+    private static void checkModerationAuthority(InspectionPhase phase, BeforeDispatch check) {
+        phase.authorizedModeration().set(false);
+        phase.remaining();
+        try {
+            checkAuthority(check);
+        } catch (AuthorizationCheckFailed stale) {
+            throw stale;
         } catch (Exception unavailable) {
             throw new AuthorizationCheckFailed(new OpenAiApi.Failure(
                     503, "server_error", "service_unavailable", null, "Guardrail authorization is unavailable."));
