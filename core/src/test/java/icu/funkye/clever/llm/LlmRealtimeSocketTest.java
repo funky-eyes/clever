@@ -10,6 +10,8 @@ import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInitializer;
+import io.netty.channel.ChannelOutboundHandlerAdapter;
+import io.netty.channel.ChannelPromise;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.channel.nio.NioIoHandler;
@@ -26,6 +28,7 @@ import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.WebSocketFrame;
 import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolConfig;
 import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolHandler;
+import io.netty.util.ReferenceCountUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -342,6 +345,53 @@ class LlmRealtimeSocketTest {
         }
         assertThat(listener.texts).isEmpty();
         assertThat(listener.statuses).isEmpty();
+    }
+
+    @Test
+    void failedWriteAfterUpgrade() throws Exception {
+        var loops = new ClientLoops();
+        var listener = new PendingDelivery();
+        var socket = new LlmRealtimeSocket(listener);
+        var failures = new java.util.concurrent.atomic.AtomicInteger();
+        try (var upstream = new Supplier("/v1/realtime", false)) {
+            socket.connect(
+                    loops,
+                    null,
+                    LlmRealtimeWire.target(upstream.base(), "supplier", POLICY),
+                    HEADERS,
+                    3_000,
+                    RequestAbortSignal.NONE);
+            take(upstream.opened);
+            // Fail the first text frame on the client event loop after releasing it, so the bytes never leave.
+            // The private fixture exception must not reach the caller.
+            loops.client
+                    .eventLoop()
+                    .submit(() -> loops.client.pipeline().addLast(new ChannelOutboundHandlerAdapter() {
+                        @Override
+                        public void write(ChannelHandlerContext ctx, Object message, ChannelPromise promise) {
+                            if (message instanceof TextWebSocketFrame frame) {
+                                failures.incrementAndGet();
+                                ReferenceCountUtil.release(frame);
+                                promise.setFailure(new IllegalStateException("private fixture failure"));
+                                return;
+                            }
+                            ctx.write(message, promise);
+                        }
+                    }))
+                    .get(3, TimeUnit.SECONDS);
+            assertThatThrownBy(() -> socket.text("{\"type\":\"response.create\"}")
+                            .toCompletableFuture()
+                            .get(3, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(IOException.class)
+                    .cause()
+                    .hasMessage("Realtime upstream write failed")
+                    .hasNoCause();
+            assertThat(upstream.inbound).isEmpty();
+            assertThat(failures).hasValue(1);
+        } finally {
+            socket.close(1001);
+            loops.shutdownGracefully(0, 1, TimeUnit.SECONDS).sync();
+        }
     }
 
     @Test

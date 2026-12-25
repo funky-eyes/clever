@@ -177,6 +177,9 @@ class OpenAiChatTest {
                 REPLY.replace("\"index\":0", "\"index\":1"),
                 REPLY.replace("\"id\":\"r1\"", "\"id\":\"r1\",\"id\":42"),
                 REPLY.replace("\"total_tokens\":3", "\"total_tokens\":-1"),
+                // A valid completion that also carries a top-level error member is not a successful reply.
+                REPLY.replaceFirst("\\{", "{\"error\":{\"message\":\"private-error\"},"),
+                REPLY.replaceFirst("\\{", "{\"error\":null,"),
                 REPLY.replace("\"答え\"", "null"),
                 REPLY.replace("\"答え\"", "\"x\",\"tool_calls\":[]"),
                 REPLY.replace("\"stop\"", "\"tool_calls\""))) {

@@ -5073,7 +5073,7 @@ class ApplicationRoutesSnapshotTest {
                         var token = new ApiTokenRecord(
                                 UUID.randomUUID().toString(),
                                 user.id(),
-                                "direct-list",
+                                "direct-list-" + suffix,
                                 Set.of("tools.read", "tools.execute"),
                                 Set.of(),
                                 false,
@@ -5084,7 +5084,7 @@ class ApplicationRoutesSnapshotTest {
                         var outageToken = new ApiTokenRecord(
                                 UUID.randomUUID().toString(),
                                 user.id(),
-                                "direct-outage",
+                                "direct-outage-" + suffix,
                                 Set.of("tools.read", "tools.execute"),
                                 Set.of(),
                                 false,
@@ -5636,15 +5636,37 @@ class ApplicationRoutesSnapshotTest {
                                             .as("human token revalidates with JDBC")
                                             .isTrue();
                                     if (gateway.dataPlaneAudit().enabled()) {
-                                        String correlation = "audit-recovered-" + UUID.randomUUID();
-                                        var recovered = post(
-                                                netty,
-                                                "/mcp",
-                                                bearer,
-                                                "tools/list",
-                                                id,
-                                                Duration.ofSeconds(15),
-                                                correlation);
+                                        // The snapshot may still be warming right after the database returns. Only the
+                                        // exact "unavailable" 503 is retried, each attempt with its own correlation.
+                                        long auditDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                                        String unavailable = "{\"detail\":\"Data-plane snapshot unavailable\"}";
+                                        java.net.http.HttpResponse<String> recovered = null;
+                                        String correlation = null;
+                                        while (System.nanoTime() < auditDeadline) {
+                                            correlation = "audit-recovered-" + UUID.randomUUID();
+                                            long remaining = auditDeadline - System.nanoTime();
+                                            if (remaining <= 0) break;
+                                            var attempt = post(
+                                                    netty,
+                                                    "/mcp",
+                                                    bearer,
+                                                    "tools/list",
+                                                    id,
+                                                    Duration.ofNanos(remaining),
+                                                    correlation);
+                                            if (attempt.statusCode() == 503 && unavailable.equals(attempt.body())) {
+                                                Thread.sleep(50);
+                                                continue;
+                                            }
+                                            recovered = attempt;
+                                            break;
+                                        }
+                                        assertThat(recovered)
+                                                .as("tools/list succeeded after recovery")
+                                                .isNotNull();
+                                        assertThat(recovered.statusCode())
+                                                .as(recovered.body())
+                                                .isEqualTo(200);
                                         assertThat(JSON.readTree(recovered.body())
                                                         .has("result"))
                                                 .as(recovered.body())

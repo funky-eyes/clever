@@ -258,6 +258,48 @@ class LlmChatExtensionsHttpTest {
                         fixture.chatCalls.set(0);
                         fixture.embeddingCalls.set(0);
                         exercise(gateway, fixture, registry, vectorProvider, usage, caller, other, chatOnly);
+
+                        // #447: a provider credential rotated while a cached reply is inspected must deny that reply.
+                        registry.replaceChatPolicy(
+                                team,
+                                chat.id(),
+                                new LlmRegistry.ChatPolicy(
+                                        registry.chatPolicy(team, chat.id()).version(),
+                                        null,
+                                        60,
+                                        external,
+                                        AUTHORIZATION.substring(7),
+                                        null));
+                        String rotated = prompt("rotation test");
+                        var warmReply = gateway.post(CHAT, caller, rotated);
+                        assertThat(warmReply.statusCode()).as(warmReply.body()).isEqualTo(200);
+                        // Debug cache headers are off by default, so a plain miss reports no header.
+                        assertThat(warmReply.headers().firstValue("x-clever-cache"))
+                                .isEmpty();
+                        String warmAnswer = answer(warmReply);
+                        // The reply is served from the cache before any inspection hook is installed.
+                        var warmHit = gateway.post(CHAT, caller, rotated);
+                        assertThat(warmHit.headers().firstValue("x-clever-cache"))
+                                .contains("hit");
+                        int beforeRotation = fixture.chatCalls.get();
+                        fixture.presidioBeforeReply.set(() -> {
+                            fixture.presidioBeforeReply.set(() -> {
+                                try {
+                                    registry.updateProvider(provider, true, "rotated-key");
+                                } catch (SQLException e) {
+                                    throw new IllegalStateException(e);
+                                }
+                            });
+                        });
+                        var denied = gateway.post(CHAT, caller, rotated);
+                        assertThat(denied.statusCode()).as(denied.body()).isEqualTo(403);
+                        assertThat(json(denied).at("/error/code").asText()).isEqualTo("model_access_denied");
+                        assertThat(denied.body()).doesNotContain(warmAnswer);
+                        assertThat(fixture.chatCalls).hasValue(beforeRotation);
+                        var fresh = gateway.post(CHAT, caller, rotated);
+                        assertThat(fresh.statusCode()).as(fresh.body()).isEqualTo(200);
+                        assertThat(answer(fresh)).isNotEqualTo(warmAnswer);
+                        assertThat(fixture.chatCalls).hasValue(beforeRotation + 1);
                     }
                 }
             }
@@ -294,9 +336,9 @@ class LlmChatExtensionsHttpTest {
                 new JdbcSchemaMigrator(db, dialect).migrate();
                 var identities = new JdbcIdentityStore(db);
                 identities.ensureBuiltInRoles();
-                var owner = identities.createUser("moderation-owner", null, null, "hash", false, List.of());
+                var owner = identities.createUser("moderation-owner-" + id(), null, null, "hash", false, List.of());
                 String team = identities
-                        .createTeam("moderation-team", "", owner.id(), List.of())
+                        .createTeam("moderation-team-" + id(), "", owner.id(), List.of())
                         .id();
                 var cipher =
                         SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
@@ -1642,6 +1684,23 @@ class LlmChatExtensionsHttpTest {
                                 .doesNotContain("answer-");
                     }
 
+                    // A valid answer and usage that also carry a top-level error object are a malformed reply.
+                    int callsBeforeMixedError = provider.chatCalls.get();
+                    String mixedError = prompt("mixed chat error");
+                    for (int attempt = 0; attempt < 2; attempt++) {
+                        var mixedReply = exactGateway.post(CHAT, freshToken, mixedError);
+                        assertThat(mixedReply.statusCode())
+                                .as(mixedReply.body())
+                                .isEqualTo(502);
+                        assertThat(mixedReply.headers().allValues("x-clever-cache"))
+                                .as(mixedReply.body())
+                                .isEmpty();
+                        assertThat(mixedReply.body())
+                                .doesNotContain("private-mixed-error-marker")
+                                .doesNotContain("answer-");
+                    }
+                    assertThat(provider.chatCalls.get() - callsBeforeMixedError).isEqualTo(2);
+
                     // #447: split or unpaired request surrogate escapes never hit or fill the cache.
                     int embeddingsBeforeSplits = provider.embeddingCalls.get();
                     for (String split : List.of(
@@ -2388,6 +2447,10 @@ class LlmChatExtensionsHttpTest {
                     ((ObjectNode) output.at("/choices/0/message"))
                             .putObject("refusal")
                             .put("text", "private-refusal-marker");
+                }
+                if ("mixed chat error".equals(text)) {
+                    // A top-level error object next to a valid answer and usage is a malformed reply.
+                    output.putObject("error").put("message", "private-mixed-error-marker");
                 }
                 if ("plain surrogate text".equals(text)) {
                     // An unpaired surrogate in plain assistant text is never cached.

@@ -200,6 +200,18 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
         }
     }
 
+    /**
+     * A stored quota window lies ahead of the database clock. Such a row is never treated as empty or current, so
+     * admission fails instead of charging a request against a window that has not started.
+     */
+    static final class ClockRegression extends SQLException {
+        private static final long serialVersionUID = 1L;
+
+        ClockRegression() {
+            super("LLM quota window is ahead of the database clock");
+        }
+    }
+
     // A zero wait on a concurrency refusal means the slot release time is unknown.
     static Refusal refusal(
             Connection c,
@@ -212,6 +224,7 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
             boolean localRates)
             throws SQLException {
         if (w == null) return null;
+        if (w.minute() > now / MINUTE || w.day() > now / DAY) throw new ClockRegression();
         var l = w.limits();
         if (meteredTokens && w.day() == now / DAY && exhausted(w.dayTokens(), l.dailyTokens()))
             return new Refusal(Dimension.DAILY_TOKENS, l.dailyTokens(), reset(now, DAY));

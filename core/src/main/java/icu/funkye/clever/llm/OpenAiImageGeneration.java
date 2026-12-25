@@ -107,7 +107,9 @@ final class OpenAiImageGeneration {
 
     static Result response(byte[] bytes, Request request) {
         var source = OpenAiChatJson.object(bytes);
-        if (source == null || !OpenAiChatJson.whole(source.path("created"))) throw Failure.provider();
+        // A document that also carries an error member is not a generated image, however valid its other fields.
+        if (source == null || source.has("error") || !OpenAiChatJson.whole(source.path("created")))
+            throw Failure.provider();
         var data = source.path("data");
         if (!data.isArray()
                 || data.size() != 1
