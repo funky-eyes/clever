@@ -263,6 +263,97 @@ class LlmUsageContractTest {
         }
     }
 
+    /** Caller IDs that differ only by case are distinct identities for attempts and for spend. */
+    private static void exerciseCallerCaseSpend(HikariDataSource db, JdbcLlmUsageStore writer, LlmUsageStore reader)
+            throws Exception {
+        var model = pricedTeam(db, writer);
+        var quarter = new LlmUsageStore.Counts(1, 0, null, 1);
+        var half = new LlmUsageStore.Counts(2, 0, null, 2);
+        var upper = budgetAttempt();
+        var lower = budgetAttempt();
+        assertThat(writer.begin(upper, "Alice", model, false, 0)).isTrue();
+        assertThat(writer.finish(upper, SUCCESS, quarter, 1, null)).isTrue();
+        assertThat(writer.begin(lower, "alice", model, false, 0)).isTrue();
+        assertThat(writer.finish(lower, SUCCESS, half, 1, null)).isTrue();
+
+        var team = model.teamId();
+        assertThat(reader.spend().totals(team, "Alice", model.id(), model.providerId()))
+                .singleElement()
+                .satisfies(total -> assertThat(total.estimated()).isEqualByComparingTo("0.25"));
+        assertThat(reader.spend().totals(team, "Alice", model.id(), "other")).isEmpty();
+        assertThat(reader.aggregate(team, "alice", model.id(), model.providerId())
+                        .attempts())
+                .isOne();
+        assertThat(reader.aggregate(team, "alice", model.id(), "other").attempts())
+                .isZero();
+        org.junit.jupiter.api.Assertions.assertAll(
+                () -> assertThat(reader.aggregate(team, "Alice", null).attempts())
+                        .isOne(),
+                () -> assertThat(reader.aggregate(team, "alice", null).attempts())
+                        .isOne(),
+                () -> assertThat(reader.aggregate(team, null, null).attempts()).isEqualTo(2),
+                () -> assertThat(reader.spend().totals(team, "Alice", null, null))
+                        .singleElement()
+                        .satisfies(t -> assertThat(t.estimated()).isEqualByComparingTo("0.25")),
+                () -> assertThat(reader.spend().totals(team, "alice", null, null))
+                        .singleElement()
+                        .satisfies(t -> assertThat(t.estimated()).isEqualByComparingTo("0.50")),
+                () -> assertThat(reader.spend().totals(team, null, null, null))
+                        .singleElement()
+                        .satisfies(t -> assertThat(t.estimated()).isEqualByComparingTo("0.75")));
+    }
+
+    @Test
+    void settlementReadsTheDatabaseClockOnlyOnceForActiveThresholds() throws Exception {
+        for (var scenario : List.of("none", "empty", "different currency", "active")) {
+            var config = new HikariConfig();
+            config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+            config.setUsername("sa");
+            try (var db = new HikariDataSource(config)) {
+                new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+                var writer = new JdbcLlmUsageStore(db);
+                var model = pricedTeam(db, writer);
+                String caller = issueBudgetCaller(db, model.teamId());
+                boolean active = scenario.equals("active");
+                if (!scenario.equals("none")) {
+                    var currency = scenario.equals("different currency")
+                            ? LlmSpendStore.Currency.EUR
+                            : LlmSpendStore.Currency.USD;
+                    var policy = new LlmSpendStore.ScopedBudget(
+                            0,
+                            currency,
+                            BigDecimal.ONE,
+                            LlmSpendStore.Enforcement.WARN,
+                            scenario.equals("empty") ? List.of() : List.of(25));
+                    writer.spend().replaceScopedBudget(model.teamId(), LlmSpendStore.Scope.CALLER, caller, policy);
+                    writer.spend()
+                            .replaceScopedBudget(
+                                    model.teamId(), LlmSpendStore.Scope.PROVIDER, model.providerId(), policy);
+                }
+                var key = budgetAttempt();
+                assertThat(writer.begin(key, caller, model, false, 0)).isTrue();
+                try (var c = db.getConnection();
+                        var query = c.createStatement()) {
+                    query.execute("SET QUERY_STATISTICS TRUE");
+                    assertThat(writer.finish(key, SUCCESS, new LlmUsageStore.Counts(1, 0, null, 1), 1, null))
+                            .isTrue();
+                    try (var count = query.executeQuery(
+                            """
+                            SELECT COALESCE(SUM(EXECUTION_COUNT),0) FROM INFORMATION_SCHEMA.QUERY_STATISTICS
+                            WHERE UPPER(SQL_STATEMENT) LIKE 'SELECT FLOOR(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP)%'
+                              AND UPPER(SQL_STATEMENT) NOT LIKE '%QUERY_STATISTICS%'
+                            """)) {
+                        assertThat(count.next()).isTrue();
+                        assertThat(count.getLong(1))
+                                .as("database clock reads during finish with <%s> thresholds", scenario)
+                                .isEqualTo(active ? 1L : 0L);
+                    }
+                }
+                assertThat(writer.spend().alerts(model.teamId(), 10)).hasSize(active ? 2 : 0);
+            }
+        }
+    }
+
     private static LlmRegistry.Model pricedTeam(HikariDataSource db, LlmUsageStore usage) throws Exception {
         var team = new JdbcIdentityStore(db)
                 .createTeam("posted-" + UUID.randomUUID(), "", null, List.of())
@@ -948,6 +1039,7 @@ class LlmUsageContractTest {
             var writer = new JdbcLlmUsageStore(db);
             var reader = new JdbcLlmUsageStore(replica);
             var counts = new LlmUsageStore.Counts(8, 3, 2L, 11, 4L);
+            exerciseCallerCaseSpend(db, writer, reader);
             assertThat(writer.begin(first, "caller-a", model, true, 1)).isTrue();
             assertThat(reader.begin(first, "caller-a", model, true, 1)).isFalse();
             assertThat(reader.aggregate(team, null, null).pending()).isOne();

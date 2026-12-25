@@ -1231,6 +1231,124 @@ class LlmExternalChatInspectorTest {
         }
     }
 
+    @Test
+    void monitoringStopsWithTheDownstreamBeforeTerminalInspection() throws Exception {
+        try (var fixture = new Fixture((exchange, request) -> respond(exchange, 200, "[]"))) {
+            var downstream = new Sink();
+            var provider = stream(sink -> {
+                assertThat(sink.isOpen()).isTrue();
+                sink.write(chunk("first", false));
+                downstream.open = false;
+                if (sink.isOpen()) sink.write(OpenAiStreamChunks.DONE);
+            });
+            var result = fixture.engine.inspectOutput(
+                    null, fixture.config(OUTPUT, MONITOR, BLOCK), CREDENTIAL, provider, false, deadline(), ABORT);
+            result.response().stream().produce(downstream);
+            assertThat(downstream.frames).hasSize(1);
+            assertThat(delta(downstream.frames.getFirst())).isEqualTo("first");
+            assertThat(fixture.requests).isEmpty();
+        }
+    }
+
+    @Test
+    void externalSseWithholdsOrClosesOutputWhenThePolicyChangesDuringInspection() throws Exception {
+        var denials = List.of(
+                new LlmCallerAccess.Denied(),
+                new LlmCallerAccess.IpRestricted(),
+                new LlmRegistry.Conflict(),
+                new OpenAiApi.Failure(
+                        409,
+                        "invalid_request_error",
+                        "chat_policy_changed",
+                        "model",
+                        "The model's Chat policy changed."));
+        for (var denial : denials) {
+            for (var mode : List.of(MONITOR, ENFORCE)) {
+                try (var fixture = new Fixture((exchange, request) -> respond(exchange, 200, "[]"))) {
+                    var downstream = new Sink();
+                    var provider = stream(sink -> {
+                        sink.write(chunk("raw-prompt", true));
+                        sink.write(OpenAiStreamChunks.DONE);
+                        if (mode == MONITOR) {
+                            assertThat(sink.isOpen()).isFalse();
+                            sink.write(chunk("after error", true));
+                        }
+                    });
+                    var checks = new AtomicInteger();
+                    var result = fixture.engine.inspectOutput(
+                            null,
+                            fixture.config(OUTPUT, mode, BLOCK),
+                            CREDENTIAL,
+                            provider,
+                            false,
+                            deadline(),
+                            ABORT,
+                            () -> {
+                                if (checks.incrementAndGet() == 2) throw denial;
+                            });
+                    result.response().stream().produce(downstream);
+                    assertThat(fixture.requests)
+                            .as("mode %s denial %s", mode, denial)
+                            .hasSize(1);
+                    assertThat(checks).as("mode %s denial %s", mode, denial).hasValue(2);
+                    String code =
+                            switch (denial) {
+                                case OpenAiApi.Failure failure -> failure.code;
+                                case LlmCallerAccess.IpRestricted restricted -> "ip_restricted";
+                                default -> "model_access_denied";
+                            };
+                    assertThat(downstream.frames).hasSize(mode == MONITOR ? 2 : 1);
+                    if (mode == MONITOR)
+                        assertThat(delta(downstream.frames.getFirst())).isEqualTo("raw-prompt");
+                    assertThat(downstream.frames.getLast())
+                            .contains(code)
+                            .doesNotContain("raw-prompt", CREDENTIAL, "[DONE]");
+                }
+            }
+        }
+    }
+
+    @Test
+    void explicitPolicyChangeFailurePropagatesUnchangedInBothModes() throws Exception {
+        try (var fixture = new Fixture((exchange, request) -> respond(exchange, 200, "[]"))) {
+            for (var mode : List.of(MONITOR, ENFORCE)) {
+                for (int failing : List.of(1, 2)) {
+                    fixture.requests.clear();
+                    var config = fixture.config(INPUT, mode, BLOCK);
+                    var checks = new AtomicInteger();
+                    String safe = "The model's Chat policy changed. Submit a new request.";
+                    var failure =
+                            new OpenAiApi.Failure(409, "invalid_request_error", "chat_policy_changed", "model", safe);
+                    assertThatThrownBy(() -> fixture.engine.inspectInput(
+                                    null, config, CREDENTIAL, prompt("raw-prompt"), deadline(), ABORT, () -> {
+                                        if (checks.incrementAndGet() == failing) throw failure;
+                                    }))
+                            .isSameAs(failure);
+                    assertThat(failure.status).isEqualTo(409);
+                    assertThat(failure.code).isEqualTo("chat_policy_changed");
+                    // Callback 1 runs before the analyzer request, callback 2 after a clean verdict.
+                    assertThat(fixture.requests).hasSize(failing == 1 ? 0 : 1);
+                }
+            }
+            // Monitor mode may tolerate a transport failure, but never an explicit denial.
+            fixture.requests.clear();
+            var monitor = fixture.config(INPUT, MONITOR, BLOCK);
+            assertThat(fixture.engine.inspectInput(
+                            null, monitor, CREDENTIAL, prompt("raw-prompt"), deadline(), ABORT, () -> {
+                                throw new IOException("raw-prompt " + CREDENTIAL);
+                            }))
+                    .isTrue();
+            assertFailure(
+                    () -> fixture.engine.inspectInput(
+                            null, monitor, CREDENTIAL, prompt("raw-prompt"), deadline(), ABORT, () -> {
+                                throw new icu.funkye.clever.auth.AuthenticationException(CREDENTIAL);
+                            }),
+                    401,
+                    "invalid_api_key");
+            assertThat(fixture.requests).isEmpty();
+        }
+    }
+
     private static void assertFailure(
             org.assertj.core.api.ThrowableAssert.ThrowingCallable action, int status, String code) {
         assertThatThrownBy(action).isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> {
@@ -1371,6 +1489,7 @@ class LlmExternalChatInspectorTest {
     }
 
     private static final class Sink implements GatewayStreamSink {
+        private boolean open = true;
         private final List<String> frames = new ArrayList<>();
 
         @Override
@@ -1380,7 +1499,7 @@ class LlmExternalChatInspectorTest {
 
         @Override
         public boolean isOpen() {
-            return true;
+            return open;
         }
     }
 }

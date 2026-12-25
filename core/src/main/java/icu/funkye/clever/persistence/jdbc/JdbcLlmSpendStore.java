@@ -378,18 +378,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         try (var c = db.getConnection()) {
             long now = JdbcLlmQuotaStore.now(c);
             var args = new ArrayList<Object>(List.of(now, now, team));
-            if (caller != null) {
-                sql.append(" AND u.caller_id=?");
-                args.add(caller);
-            }
-            if (model != null) {
-                sql.append(" AND u.model_id=?");
-                args.add(model);
-            }
-            if (provider != null) {
-                sql.append(" AND u.provider_id=?");
-                args.add(provider);
-            }
+            appendReportFilters(c, sql, args, caller, model, provider);
             sql.append(" GROUP BY s.currency ORDER BY s.currency");
             try (var s = statement(c, sql.toString(), args.toArray());
                     var rows = s.executeQuery()) {
@@ -397,6 +386,32 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                 while (rows.next()) totals.add(totals(rows));
                 return totals;
             }
+        }
+    }
+
+    /**
+     * Adds the optional caller, model and provider selectors for a report over {@code clever_llm_usage u}. The
+     * caller predicate keeps {@code u.caller_id=?} for the index and, on MySQL, a binary comparison, because its
+     * default collation is case-insensitive and caller IDs are case-sensitive.
+     */
+    static void appendReportFilters(
+            Connection c, StringBuilder sql, List<Object> args, String caller, String model, String provider)
+            throws SQLException {
+        if (caller != null) {
+            sql.append(" AND u.caller_id=?");
+            args.add(caller);
+            if ("MySQL".equals(c.getMetaData().getDatabaseProductName())) {
+                sql.append(" AND CAST(u.caller_id AS BINARY)=CAST(? AS BINARY)");
+                args.add(caller);
+            }
+        }
+        if (model != null) {
+            sql.append(" AND u.model_id=?");
+            args.add(model);
+        }
+        if (provider != null) {
+            sql.append(" AND u.provider_id=?");
+            args.add(provider);
         }
     }
 
@@ -664,10 +679,13 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             s.executeUpdate();
         }
         if (!"refunded".equals(state)) {
-            long now = JdbcLlmQuotaStore.now(c);
+            // All applicable alerts for this settlement share a database timestamp.
+            Long now = null;
             for (var match : matching(c, team, caller, provider, null)) {
-                if (match.budget().currency() == price.currency())
-                    recordThresholds(c, team, match, admittedMillis, now);
+                if (match.budget().currency() != price.currency()
+                        || match.budget().thresholds().isEmpty()) continue;
+                if (now == null) now = JdbcLlmQuotaStore.now(c);
+                recordThresholds(c, team, match, admittedMillis, now);
             }
         }
     }

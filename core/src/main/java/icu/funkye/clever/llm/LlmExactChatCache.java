@@ -412,6 +412,7 @@ final class LlmExactChatCache {
                 || !textEquals(parsed.path("object"), "chat.completion")
                 || !nonempty(parsed.path("id"))
                 || !nonempty(parsed.path("model"))
+                || !OpenAiChatJson.wellFormedUnicode(parsed.path("model").textValue())
                 || !whole(parsed.path("created"))) return false;
         var choices = parsed.path("choices");
         if (!choices.isArray() || choices.size() != 1) return false;
