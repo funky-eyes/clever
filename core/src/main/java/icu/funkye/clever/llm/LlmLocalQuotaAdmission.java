@@ -126,6 +126,7 @@ final class LlmLocalQuotaAdmission {
         long used;
 
         RateState(JdbcLlmQuotaSnapshot.Counter baseline, long slot) {
+            if (baseline != null && baseline.slot() > slot) throw new BoundedSnapshot.SnapshotUnavailableException();
             used = baseline != null && baseline.slot() == slot ? baseline.used() : 0;
         }
     }
