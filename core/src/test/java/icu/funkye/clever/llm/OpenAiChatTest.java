@@ -186,6 +186,32 @@ class OpenAiChatTest {
     }
 
     @Test
+    void rejectsUndercountedChatUsage() {
+        // A total below prompt + completion cannot be reconciled with the reported counts.
+        for (String total : List.of("0", "2")) {
+            assertThatThrownBy(() -> OpenAiChatJson.response(
+                            bytes(REPLY.replace("\"total_tokens\":3", "\"total_tokens\":" + total)),
+                            "chat",
+                            OpenAiTools.Selection.NONE))
+                    .as("total %s", total)
+                    .isInstanceOf(OpenAiApi.Failure.class);
+        }
+        // prompt + completion overflows a signed 64-bit sum; the total must not hide that.
+        var overflowing = OpenAiChatJson.object(bytes(REPLY));
+        overflowing
+                .withObjectProperty("usage")
+                .put("prompt_tokens", Long.MAX_VALUE)
+                .put("completion_tokens", 1)
+                .put("total_tokens", Long.MAX_VALUE);
+        assertThatThrownBy(() -> OpenAiChatJson.response(overflowing, "chat", OpenAiTools.Selection.NONE))
+                .isInstanceOf(OpenAiApi.Failure.class);
+        // A total above prompt + completion is compatible with separately reported reasoning.
+        var accepted = OpenAiChatJson.response(
+                bytes(REPLY.replace("\"total_tokens\":3", "\"total_tokens\":5")), "chat", OpenAiTools.Selection.NONE);
+        assertThat(accepted.at("/usage/total_tokens").longValue()).isEqualTo(5);
+    }
+
+    @Test
     void preservesAllBufferedChoicesAndRejectsDuplicateOrMissingIndices() throws Exception {
         var seen = new AtomicReference<ObjectNode>();
         var providerResponse = new AtomicReference<String>();

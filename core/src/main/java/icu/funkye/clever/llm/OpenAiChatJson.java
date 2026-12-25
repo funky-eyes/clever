@@ -466,6 +466,10 @@ final class OpenAiChatJson {
             if (!whole(count)) throw Failure.provider();
             counts.put(name, count.longValue());
         }
+        // A total below prompt + completion undercounts the request. Both counts are nonnegative, so the
+        // difference cannot overflow.
+        if (counts.get("total_tokens").longValue() - counts.get("prompt_tokens").longValue()
+                < counts.get("completion_tokens").longValue()) throw Failure.provider();
         var cached = usage.path("prompt_tokens_details").get("cached_tokens");
         if (cached != null && !cached.isNull()) {
             if (!whole(cached)

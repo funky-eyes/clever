@@ -448,7 +448,13 @@ public final class LlmExternalChatInspector {
             checkAuthority(check);
             var response = http.send(request, phase.remaining(), MAX_RESPONSE_BYTES, phase);
             phase.remaining();
-            results.add(spans(response, config, text));
+            try {
+                results.add(spans(response, config, text));
+            } catch (Exception invalid) {
+                // A policy change must take precedence over an invalid analyzer response.
+                checkAuthority(check);
+                throw invalid;
+            }
         }
         phase.remaining();
         checkAuthority(check);

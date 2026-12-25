@@ -104,6 +104,17 @@ class OpenAiStreamTest {
     }
 
     @Test
+    void rejectsUndercountedStreamUsage() {
+        var chunks = new OpenAiStreamChunks("public", true);
+        chunks.project(bytes(DELTA));
+        chunks.project(bytes(FINISH));
+        // prompt 2 + completion 4 cannot fit in a total of 5.
+        assertThatThrownBy(() -> chunks.project(bytes(USAGE.replace("\"total_tokens\":6", "\"total_tokens\":5"))))
+                .isInstanceOf(OpenAiApi.Failure.class);
+        assertThat(chunks.counts).isNull();
+    }
+
+    @Test
     void validatesChunkOrderAndSeparatesAccountingFromCallerProjection() {
         for (boolean show : List.of(true, false)) {
             var chunks = new OpenAiStreamChunks("public", show);
@@ -162,13 +173,19 @@ class OpenAiStreamTest {
                     if (mode.equals("/ok")) {
                         exchange.getResponseBody()
                                 .write(bytes("data: " + FINISH + "\n\ndata: " + USAGE + "\n\ndata: [DONE]\n\n"));
+                    } else if (mode.equals("/bad-total")) {
+                        // A usage total below prompt + completion must not be reported or finished cleanly.
+                        exchange.getResponseBody()
+                                .write(bytes("data: " + FINISH + "\n\ndata: "
+                                        + USAGE.replace("\"total_tokens\":6", "\"total_tokens\":5")
+                                        + "\n\ndata: [DONE]\n\n"));
                     } else if (!mode.equals("/cut")) await(hold);
                 }
             });
             server.start();
             try {
                 assertThatThrownBy(() -> open(streams, server, "first")).isInstanceOf(HttpTimeoutException.class);
-                for (var mode : List.of("cut", "idle", "ok")) {
+                for (var mode : List.of("cut", "idle", "ok", "bad-total")) {
                     var response = open(streams, server, mode);
                     var output = new java.io.ByteArrayOutputStream();
                     response.stream().produce(sink(frame -> {
@@ -179,7 +196,10 @@ class OpenAiStreamTest {
                     }));
                     String text = output.toString(StandardCharsets.UTF_8);
                     if (mode.equals("ok")) assertThat(text).contains("[DONE]").doesNotContain("total_tokens");
-                    else
+                    else if (mode.equals("bad-total")) {
+                        // The undercounted usage ends the stream with a terminal error, never with DONE.
+                        assertThat(text).contains("upstream_error").doesNotContain("[DONE]", "total_tokens");
+                    } else
                         assertThat(text)
                                 .contains(mode.equals("cut") ? "upstream_error" : "upstream_timeout")
                                 .doesNotContain("[DONE]");
@@ -192,10 +212,12 @@ class OpenAiStreamTest {
                 streams.close();
                 pending.abortStream();
                 String report = metrics.prometheus();
-                for (String outcome : List.of("success", "upstream_error", "client_closed", "shutdown"))
+                for (String outcome : List.of("success", "client_closed", "shutdown"))
                     assertThat(report).contains("clever_llm_streams_total{outcome=\"" + outcome + "\"} 1\n");
+                // The cut stream and the undercounted usage stream both fail against the provider.
                 assertThat(report)
                         .contains(
+                                "clever_llm_streams_total{outcome=\"upstream_error\"} 2\n",
                                 "clever_llm_streams_total{outcome=\"timeout\"} 2\n",
                                 "clever_llm_stream_reported_tokens_total 6\n");
             } finally {

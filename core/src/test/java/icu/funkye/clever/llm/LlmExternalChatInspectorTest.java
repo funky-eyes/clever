@@ -1262,47 +1262,52 @@ class LlmExternalChatInspectorTest {
                         "chat_policy_changed",
                         "model",
                         "The model's Chat policy changed."));
-        for (var denial : denials) {
-            for (var mode : List.of(MONITOR, ENFORCE)) {
-                try (var fixture = new Fixture((exchange, request) -> respond(exchange, 200, "[]"))) {
-                    var downstream = new Sink();
-                    var provider = stream(sink -> {
-                        sink.write(chunk("raw-prompt", true));
-                        sink.write(OpenAiStreamChunks.DONE);
-                        if (mode == MONITOR) {
-                            assertThat(sink.isOpen()).isFalse();
-                            sink.write(chunk("after error", true));
-                        }
-                    });
-                    var checks = new AtomicInteger();
-                    var result = fixture.engine.inspectOutput(
-                            null,
-                            fixture.config(OUTPUT, mode, BLOCK),
-                            CREDENTIAL,
-                            provider,
-                            false,
-                            deadline(),
-                            ABORT,
-                            () -> {
-                                if (checks.incrementAndGet() == 2) throw denial;
-                            });
-                    result.response().stream().produce(downstream);
-                    assertThat(fixture.requests)
-                            .as("mode %s denial %s", mode, denial)
-                            .hasSize(1);
-                    assertThat(checks).as("mode %s denial %s", mode, denial).hasValue(2);
-                    String code =
-                            switch (denial) {
-                                case OpenAiApi.Failure failure -> failure.code;
-                                case LlmCallerAccess.IpRestricted restricted -> "ip_restricted";
-                                default -> "model_access_denied";
-                            };
-                    assertThat(downstream.frames).hasSize(mode == MONITOR ? 2 : 1);
-                    if (mode == MONITOR)
-                        assertThat(delta(downstream.frames.getFirst())).isEqualTo("raw-prompt");
-                    assertThat(downstream.frames.getLast())
-                            .contains(code)
-                            .doesNotContain("raw-prompt", CREDENTIAL, "[DONE]");
+        // A valid verdict and a malformed analyzer document must both yield to the policy change.
+        for (var reply : List.of("[]", "{}")) {
+            for (var denial : denials) {
+                for (var mode : List.of(MONITOR, ENFORCE)) {
+                    try (var fixture = new Fixture((exchange, request) -> respond(exchange, 200, reply))) {
+                        var downstream = new Sink();
+                        var provider = stream(sink -> {
+                            sink.write(chunk("raw-prompt", true));
+                            sink.write(OpenAiStreamChunks.DONE);
+                            if (mode == MONITOR) {
+                                assertThat(sink.isOpen()).isFalse();
+                                sink.write(chunk("after error", true));
+                            }
+                        });
+                        var checks = new AtomicInteger();
+                        var result = fixture.engine.inspectOutput(
+                                null,
+                                fixture.config(OUTPUT, mode, BLOCK),
+                                CREDENTIAL,
+                                provider,
+                                false,
+                                deadline(),
+                                ABORT,
+                                () -> {
+                                    if (checks.incrementAndGet() == 2) throw denial;
+                                });
+                        result.response().stream().produce(downstream);
+                        assertThat(fixture.requests)
+                                .as("reply %s mode %s denial %s", reply, mode, denial)
+                                .hasSize(1);
+                        assertThat(checks)
+                                .as("reply %s mode %s denial %s", reply, mode, denial)
+                                .hasValue(2);
+                        String code =
+                                switch (denial) {
+                                    case OpenAiApi.Failure failure -> failure.code;
+                                    case LlmCallerAccess.IpRestricted restricted -> "ip_restricted";
+                                    default -> "model_access_denied";
+                                };
+                        assertThat(downstream.frames).hasSize(mode == MONITOR ? 2 : 1);
+                        if (mode == MONITOR)
+                            assertThat(delta(downstream.frames.getFirst())).isEqualTo("raw-prompt");
+                        assertThat(downstream.frames.getLast())
+                                .contains(code)
+                                .doesNotContain("raw-prompt", CREDENTIAL, "[DONE]");
+                    }
                 }
             }
         }
