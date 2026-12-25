@@ -16,6 +16,8 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
@@ -25,9 +27,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.GZIPInputStream;
 
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
@@ -161,7 +165,8 @@ class LlmS3UsageExporterTest {
                 4L,
                 1L,
                 2L,
-                null);
+                null,
+                10L);
         var audio = new SettledUsage(
                 "FUN_ASR",
                 "fun_asr",
@@ -190,12 +195,139 @@ class LlmS3UsageExporterTest {
                                 """
                 {"schema_version":"1.0","occurred_at":"1970-01-01T00:00:00Z","outcome":"client_closed",
                  "usage_state":"estimated_incomplete","duration_ns":41,"stream":true,
-                 "estimated_input_tokens":6,"estimated_output_tokens":4}
+                 "estimated_input_tokens":6,"estimated_output_tokens":4,"estimated_total_tokens":10}
                 """));
         var second = JSON.readTree(lines.getLast());
+        assertThat(second.has("total_tokens")).isFalse();
+        assertThat(second.has("estimated_total_tokens")).isFalse();
         assertThat(second.path("operation").asText()).isEqualTo("fun_asr");
         assertThat(second.path("audio_duration_ms").asLong()).isEqualTo(240);
         assertThat(second.path("fallback").asBoolean()).isTrue();
+    }
+
+    @Test
+    void distinguishesAnExplicitZeroFromCountsWithoutAStoredTotal() throws Exception {
+        var legacy = new SettledUsage(
+                "CHAT",
+                "openai",
+                "model",
+                false,
+                null,
+                0,
+                "SUCCESS",
+                "provider_reported",
+                19,
+                null,
+                5L,
+                3L,
+                null,
+                null,
+                null);
+        var zero = new SettledUsage(
+                "CHAT",
+                "openai",
+                "model",
+                false,
+                null,
+                0,
+                "SUCCESS",
+                "provider_reported",
+                19,
+                null,
+                0L,
+                0L,
+                null,
+                null,
+                null,
+                0L);
+        var lines =
+                gunzip(LlmS3UsageExporter.encode(List.of(legacy, zero))).lines().toList();
+        assertThat(lines).hasSize(2);
+        var missing = JSON.readTree(lines.getFirst());
+        assertThat(missing.path("prompt_tokens").longValue()).isEqualTo(5);
+        assertThat(missing.path("completion_tokens").longValue()).isEqualTo(3);
+        assertThat(missing.has("total_tokens")).isFalse();
+        var present = JSON.readTree(lines.getLast()).path("total_tokens");
+        assertThat(present.isIntegralNumber()).isTrue();
+        assertThat(present.longValue()).isZero();
+    }
+
+    @Test
+    void missingSettlementsFailIndividuallyWithoutAnEmptyUploadOrBorrowingAnotherAttemptsTotal() throws Exception {
+        var receipts = new LinkedBlockingQueue<byte[]>();
+        var intake = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var base = URI.create("http://127.0.0.1:" + intake.getAddress().getPort());
+        intake.createContext("/", exchange -> {
+            try (exchange) {
+                receipts.add(exchange.getRequestBody().readAllBytes());
+                exchange.sendResponseHeaders(200, -1);
+            }
+        });
+        var pause = new AtomicBoolean();
+        var reading = new CountDownLatch(1);
+        var resume = new CompletableFuture<Void>();
+        intake.start();
+        try (var transport = new ApacheLlmTransport(1, Duration.ofSeconds(1));
+                var db = new HikariDataSource(LlmSlsUsageExporterTest.database()) {
+                    @Override
+                    public Connection getConnection() throws SQLException {
+                        if (pause.compareAndSet(true, false)) {
+                            reading.countDown();
+                            resume.orTimeout(8, TimeUnit.SECONDS).join();
+                        }
+                        return super.getConnection();
+                    }
+                }) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var usage = new JdbcLlmUsageStore(db);
+            var model = LlmSlsUsageExporterTest.registerModel(
+                    db, "private-alias", "configured-model", "private-provider-key");
+            var metrics = new PlatformRuntimeMetrics();
+            var id = UUID.randomUUID().toString();
+            var first = new LlmUsageStore.Key(id, 1);
+            var second = new LlmUsageStore.Key(id, 2);
+            var third = new LlmUsageStore.Key(id, 3);
+            for (var key : List.of(first, second, third)) {
+                assertThat(usage.begin(key, "private-caller", model, false, START.toEpochMilli()))
+                        .isTrue();
+            }
+            usage.observeSettledUsage(key -> pause.set(key.equals(first)));
+            try (var exporter =
+                    new LlmS3UsageExporter(transport, usage, base, REGION, KEY, SECRET, TOKEN, 4, metrics.s3Export())) {
+                // Hold the first single-key read until the next two attempts form a second batch.
+                try {
+                    assertThat(usage.finish(first, SUCCESS, new LlmUsageStore.Counts(1, 1, null, 2), 19, 7L))
+                            .isTrue();
+                    assertThat(reading.await(4, TimeUnit.SECONDS)).isTrue();
+                    assertThat(usage.finish(second, SUCCESS, new LlmUsageStore.Counts(3, 2, null, 5), 19, 7L))
+                            .isTrue();
+                    assertThat(usage.finish(third, SUCCESS, new LlmUsageStore.Counts(5, 3, null, 13), 19, 7L))
+                            .isTrue();
+                    // Simulate loss between commit notification and asynchronous projection.
+                    try (var connection = db.getConnection();
+                            var delete = connection.prepareStatement(
+                                    "DELETE FROM clever_llm_usage WHERE request_id=? AND attempt_no IN (1,2)")) {
+                        delete.setString(1, id);
+                        assertThat(delete.executeUpdate()).isEqualTo(2);
+                    }
+                } finally {
+                    resume.complete(null);
+                }
+            }
+            assertThat(receipts).hasSize(1);
+            var lines = gunzip(receipts.remove()).lines().toList();
+            assertThat(lines).hasSize(1);
+            assertThat(lines.getFirst()).doesNotContain(id, "private-");
+            assertThat(JSON.readTree(lines.getFirst()).path("total_tokens").longValue())
+                    .isEqualTo(13);
+            assertThat(metrics.prometheus())
+                    .contains(
+                            "clever_llm_usage_export_delivered_total{destination=\"aws_s3\"} 1",
+                            "clever_llm_usage_export_failures_total{destination=\"aws_s3\"} 2",
+                            "clever_llm_usage_export_dropped_total{destination=\"aws_s3\"} 0");
+        } finally {
+            intake.stop(0);
+        }
     }
 
     @Test
@@ -233,7 +365,7 @@ class LlmS3UsageExporterTest {
             var model = LlmSlsUsageExporterTest.registerModel(
                     db, "private-alias", "configured-model", "private-provider-key");
             var metrics = new PlatformRuntimeMetrics();
-            var counts = new LlmUsageStore.Counts(5, 3, 1L, 8, 2L);
+            var counts = new LlmUsageStore.Counts(5, 3, 1L, 13, 2L);
             var keys = new java.util.ArrayList<LlmUsageStore.Key>();
             for (int i = 0; i < 4; i++) {
                 var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
@@ -298,6 +430,9 @@ class LlmS3UsageExporterTest {
                 assertThat(event.path("model_id").asText()).isEqualTo("configured-model");
                 assertThat(event.path("prompt_tokens").asLong()).isEqualTo(5);
                 assertThat(event.path("completion_tokens").asLong()).isEqualTo(3);
+                assertThat(event.path("total_tokens").isIntegralNumber()).isTrue();
+                assertThat(event.path("total_tokens").longValue()).isEqualTo(13);
+                assertThat(event.has("estimated_total_tokens")).isFalse();
                 assertThat(event.path("cache_read_tokens").asLong()).isEqualTo(1);
                 assertThat(event.path("cache_creation_tokens").asLong()).isEqualTo(2);
                 assertThat(event.path("first_content_ns").asLong()).isEqualTo(7);

@@ -585,7 +585,7 @@ class LlmObjectUsageExporterTest {
                     var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
                     assertThat(usage.begin(key, "private-caller", model, false, System.currentTimeMillis()))
                             .isTrue();
-                    var counts = new LlmUsageStore.Counts(5, 3, 1L, 8, 2L);
+                    var counts = new LlmUsageStore.Counts(5, 3, 1L, 13, 2L);
                     assertThat(usage.finish(key, SUCCESS, counts, 19, 7L)).isTrue();
                     assertThat(usage.finish(key, SUCCESS, counts, 20, 8L)).isFalse();
                     var destinations = new java.util.HashSet<String>();
@@ -647,7 +647,11 @@ class LlmObjectUsageExporterTest {
                     .endsWith("\n")
                     .doesNotContain("private-", "fixture", "exampleaccount", AZURE_KEY, requestId);
             assertThat(line.lines().count()).isEqualTo(1);
-            assertThat(JSON.readTree(line).path("model_id").asText()).isEqualTo("safe-model");
+            var event = JSON.readTree(line);
+            assertThat(event.path("model_id").asText()).isEqualTo("safe-model");
+            assertThat(event.path("total_tokens").isIntegralNumber()).isTrue();
+            assertThat(event.path("total_tokens").longValue()).isEqualTo(13);
+            assertThat(event.has("estimated_total_tokens")).isFalse();
         }
         if (delivery.path().startsWith("/example-bucket/")) {
             var date = DateTimeFormatter.ofPattern("uuuuMMdd'T'HHmmssX", Locale.ROOT)

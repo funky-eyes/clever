@@ -221,7 +221,7 @@ class LlmSlsUsageExporterTest {
                         .isTrue();
                 assertThat(sls.poll(300, TimeUnit.MILLISECONDS)).isNull();
                 assertThat(datadog).isEmpty();
-                var counts = new LlmUsageStore.Counts(5, 3, 1L, 8, 2L);
+                var counts = new LlmUsageStore.Counts(5, 3, 1L, 13, 2L);
                 assertThat(usage.finish(attempt, SUCCESS, counts, 191, 17L)).isTrue();
                 assertThat(usage.finish(attempt, SUCCESS, counts, 200, 20L)).isFalse();
 
@@ -269,6 +269,7 @@ class LlmSlsUsageExporterTest {
                         .containsEntry("duration_ns", "191")
                         .containsEntry("prompt_tokens", "5")
                         .containsEntry("completion_tokens", "3")
+                        .containsEntry("total_tokens", "13")
                         .containsEntry("cache_read_tokens", "1")
                         .containsEntry("cache_creation_tokens", "2")
                         .containsEntry("first_content_ns", "17")
@@ -279,6 +280,7 @@ class LlmSlsUsageExporterTest {
                                 "request_id",
                                 "estimated_input_tokens",
                                 "estimated_output_tokens",
+                                "estimated_total_tokens",
                                 "audio_duration_ms");
                 var ddWire = datadog.poll(4, TimeUnit.SECONDS);
                 assertThat(ddWire).isNotNull();
@@ -389,7 +391,9 @@ class LlmSlsUsageExporterTest {
                         .containsEntry("stream", "true")
                         .containsEntry("estimated_input_tokens", "6")
                         .containsEntry("estimated_output_tokens", "4")
+                        .containsEntry("estimated_total_tokens", "10")
                         .doesNotContainKeys(
+                                "total_tokens",
                                 "prompt_tokens",
                                 "completion_tokens",
                                 "cache_read_tokens",
@@ -421,10 +425,12 @@ class LlmSlsUsageExporterTest {
                         .containsEntry("usage_state", "provider_reported")
                         .containsEntry("audio_duration_ms", "240")
                         .doesNotContainKeys(
+                                "total_tokens",
                                 "prompt_tokens",
                                 "completion_tokens",
                                 "estimated_input_tokens",
                                 "estimated_output_tokens",
+                                "estimated_total_tokens",
                                 "model_id");
             }
             assertThat(deliveries.get()).isEqualTo(2);
