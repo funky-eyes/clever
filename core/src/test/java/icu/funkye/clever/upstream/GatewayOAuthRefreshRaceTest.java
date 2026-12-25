@@ -8,9 +8,11 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -311,6 +313,58 @@ class GatewayOAuthRefreshRaceTest {
                 }
             }
         }
+    }
+
+    @Test
+    @Timeout(10)
+    void detachedReaderRetriesWithNewCell() throws Exception {
+        var loads = new AtomicInteger();
+        var cache = new GatewayOAuthCredentialCache<String>(
+                (gateway, user) -> Optional.of(loads.incrementAndGet() == 1 ? "old" : "new"),
+                Duration.ofMinutes(1),
+                10);
+        // Replace the cell map before any lookup, so the test can act inside a later map read.
+        Field cellsField = GatewayOAuthCredentialCache.class.getDeclaredField("cells");
+        cellsField.setAccessible(true);
+        var seen = new AtomicInteger(-1);
+        var calls = new AtomicInteger();
+        var armed = new AtomicBoolean();
+        // The old cell's reader counter is captured up front, so get() performs no throwing reflection.
+        Thread reader = Thread.currentThread();
+        var counter = new AtomicReference<AtomicInteger>();
+        var detached = new ConcurrentHashMap<Object, Object>() {
+            @Override
+            public Object get(Object key) {
+                // Only the test thread's second map read triggers, after the lookup joined the old cell.
+                boolean trigger = armed.get() && Thread.currentThread() == reader;
+                if (trigger && calls.incrementAndGet() == 2) {
+                    armed.set(false);
+                    seen.set(counter.get().get());
+                    cache.invalidate("g", "u");
+                }
+                return super.get(key);
+            }
+        };
+        cellsField.set(cache, detached);
+        assertThat(cache.find("g", "u")).contains("old");
+        Object oldCell = currentCell(cache);
+        counter.set(readers(oldCell));
+        armed.set(true);
+        // The second lookup takes a reader on the old cell, which is invalidated before it is read.
+        assertThat(cache.find("g", "u")).contains("new");
+        assertThat(calls).hasValue(2);
+        assertThat(seen).hasValue(1);
+        assertThat(counter.get()).hasValue(0);
+        assertThat(currentCell(cache)).isNotSameAs(oldCell);
+        // A later read is served from the new cell without another load.
+        assertThat(cache.find("g", "u")).contains("new");
+        assertThat(loads).hasValue(2);
+    }
+
+    private static AtomicInteger readers(Object cell) throws Exception {
+        Field readersField = cell.getClass().getDeclaredField("readers");
+        readersField.setAccessible(true);
+        return (AtomicInteger) readersField.get(cell);
     }
 
     @Test

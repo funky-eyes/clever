@@ -323,6 +323,14 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                 var requests = localRates ? null : JdbcLlmQuotaStore.requestWindow(caller, now);
                 c.commit();
                 return requests == null ? Admission.ADMITTED : new Admission(true, requests);
+            } catch (JdbcLlmQuotaStore.ClockRegression e) {
+                // A replayed attempt stays a duplicate even when its quota window is ahead of the clock.
+                try {
+                    if (exists(c, key)) return Admission.DUPLICATE;
+                    throw e;
+                } finally {
+                    c.rollback();
+                }
             } catch (SQLException | RuntimeException e) {
                 c.rollback();
                 throw e;

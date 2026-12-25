@@ -186,6 +186,29 @@ class LlmConditionalQuotaContractTest {
             assertThatThrownBy(() -> b.begin(key(), denied, model, false, 0))
                     .isInstanceOf(LlmQuotaStore.Exceeded.class);
 
+            // A stored slot ahead of the database clock fails closed: nothing is admitted and no counter changes.
+            try (var c = primary.getConnection();
+                    var statement = c.prepareStatement(
+                            "UPDATE clever_llm_rate_counter SET window_slot=window_slot+10 WHERE policy_id=?")) {
+                statement.setString(1, shared.id());
+                assertThat(statement.executeUpdate()).isEqualTo(1);
+            }
+            long attemptsBeforeFuture = a.aggregate(team, null, model.id()).attempts();
+            // An already committed attempt remains a duplicate even when the clock has regressed.
+            assertThat(b.begin(winner, admitted, model, false, 0)).isFalse();
+            var futureAttempt = new LlmUsageStore.Key(winner.requestId(), 3);
+            assertThatThrownBy(() -> b.begin(futureAttempt, denied, model, false, 0))
+                    .isInstanceOf(java.sql.SQLException.class)
+                    .hasMessageContaining("clock");
+            assertThat(uses(primary, shared.id(), team)).isEqualTo(2);
+            assertThat(a.aggregate(team, null, model.id()).attempts()).isEqualTo(attemptsBeforeFuture);
+            try (var c = primary.getConnection();
+                    var statement = c.prepareStatement(
+                            "UPDATE clever_llm_rate_counter SET window_slot=window_slot-10 WHERE policy_id=?")) {
+                statement.setString(1, shared.id());
+                assertThat(statement.executeUpdate()).isEqualTo(1);
+            }
+
             // A stale window is reset by the next transaction using the authoritative database clock.
             try (var c = primary.getConnection();
                     var statement = c.prepareStatement(
@@ -193,7 +216,7 @@ class LlmConditionalQuotaContractTest {
                 statement.setString(1, shared.id());
                 assertThat(statement.executeUpdate()).isEqualTo(1);
             }
-            assertThat(b.begin(key(), denied, model, false, 0)).isTrue();
+            assertThat(b.begin(futureAttempt, denied, model, false, 0)).isTrue();
             assertThat(uses(primary, shared.id(), team)).isEqualTo(1);
 
             policies.replacePolicy(team, shared.id(), 3, definition(teamMatch, CALLER, HOUR, 1));

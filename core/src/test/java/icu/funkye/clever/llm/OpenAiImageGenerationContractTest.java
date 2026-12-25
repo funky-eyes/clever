@@ -203,7 +203,8 @@ class OpenAiImageGenerationContractTest {
                             RESPONSE.replace("\"b64_json\"", "\"url\""),
                             counted.replace("\"total_tokens\":19", "\"total_tokens\":20"),
                             RESPONSE + "{}",
-                            RESPONSE.replace(PNG, "A".repeat(RESPONSE_LIMIT)))) {
+                            RESPONSE.replace(PNG, "A".repeat(RESPONSE_LIMIT)),
+                            counted.replaceFirst("\\{", "{\"error\":{\"message\":\"private-diagnostic\"},"))) {
                         primaryReply.set(new Reply(200, invalid));
                         json(gateway.post(PATH, token, REQUEST), 502);
                         assertWire(observed.remove(), PATH, "primary", "primary-native");
@@ -215,8 +216,8 @@ class OpenAiImageGenerationContractTest {
                     assertWire(observed.remove(), PATH, "primary", "primary-native");
                     assertWire(observed.remove(), "/backup" + PATH, "backup", "backup-native");
                     var totals = usage.aggregate(team, tokenId, modelId);
-                    assertThat(totals.requests()).isEqualTo(9);
-                    assertThat(totals.attempts()).isEqualTo(10);
+                    assertThat(totals.requests()).isEqualTo(10);
+                    assertThat(totals.attempts()).isEqualTo(11);
                     assertThat(totals.reported()).isEqualTo(2);
                     assertThat(totals.unavailable()).isEqualTo(1);
                     assertThat(totals.firstContentEvents()).isEqualTo(3);

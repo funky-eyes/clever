@@ -164,6 +164,33 @@ class OpenAiImageEditContractTest {
         assertThat(failure.getMessage()).doesNotContain(PNG_B64, "provider_private", "hidden");
     }
 
+    @Test
+    void rejectsMixedImageError() {
+        // Default PNG edit: no output_format or output_compression, so the reply is judged as plain JSON.
+        var input = OpenAiImageEdit.request(
+                request(
+                        form(
+                                text("model", "image-edit"),
+                                text("prompt", "draw"),
+                                file("image", "source.png", "image/png", PNG)),
+                        List.of(CONTENT_TYPE)),
+                LIMIT);
+        var accepted = input.response(bytes(RESPONSE));
+        assertThat(accepted.body().path("data").get(0).path("b64_json").asText())
+                .isEqualTo(PNG_B64);
+        // A top-level error object alongside otherwise valid fields is not a successful image.
+        var mixed = RESPONSE.replaceFirst("\\{", "{\"error\":{\"message\":\"private-diagnostic\"},");
+        var failure = assertThrows(OpenAiApi.Failure.class, () -> input.response(bytes(mixed)));
+        assertThat(failure.status).isEqualTo(502);
+        assertThat(failure.code).isEqualTo("upstream_error");
+        assertThat(failure.getMessage()).doesNotContain("private-diagnostic", PNG_B64);
+        // A document that is not an object, or one without a creation timestamp, is rejected the same way.
+        for (String malformed : List.of("[]", "{}")) {
+            var rejected = assertThrows(OpenAiApi.Failure.class, () -> input.response(bytes(malformed)));
+            assertThat(rejected.status).as(malformed).isEqualTo(502);
+        }
+    }
+
     private static void failure(byte[] body, List<String> types, int maxBytes, int status) {
         var failure =
                 assertThrows(OpenAiApi.Failure.class, () -> OpenAiImageEdit.request(request(body, types), maxBytes));

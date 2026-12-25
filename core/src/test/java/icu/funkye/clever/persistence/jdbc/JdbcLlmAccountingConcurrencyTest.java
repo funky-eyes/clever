@@ -102,6 +102,7 @@ class JdbcLlmAccountingConcurrencyTest {
                     0,
                     new LlmQuotaStore.Limits(100L, 100L, 1000L, 10000L));
             checkLockOrder(db, team, model, otherModel);
+            checkFutureWindows(db, team, otherModel);
             String platformProvider = UUID.randomUUID().toString(),
                     platformModel = UUID.randomUUID().toString();
             registry.createProvider(
@@ -333,6 +334,68 @@ class JdbcLlmAccountingConcurrencyTest {
                 assertThat(r.next()).isTrue();
                 assertThat(r.getLong(1)).isEqualTo(2);
                 assertThat(r.getBigDecimal(2)).isEqualByComparingTo("22");
+            }
+        }
+    }
+
+    @Test
+    void futureQuotaWindows() throws SQLException {
+        // One UTC day: the current minute slot is 1440 and the current day slot is 1.
+        long now = 86_400_000;
+        var limits = new LlmQuotaStore.Limits(100L, null, 1000L, 10000L);
+        for (long[] slots : List.of(
+                new long[] {1440, 1, 0},
+                new long[] {1439, 1, 0},
+                new long[] {1440, 0, 0},
+                new long[] {1441, 1, 1},
+                new long[] {1440, 2, 1})) {
+            var window = new JdbcLlmQuotaStore.Window(limits, slots[0], slots[1], 1, BigDecimal.ONE, BigDecimal.ONE);
+            if (slots[2] == 0)
+                assertThat(JdbcLlmQuotaStore.refusal(
+                                null, "team", LlmQuotaStore.Scope.MODEL, "m", window, now, true, true))
+                        .as("minute %d day %d", slots[0], slots[1])
+                        .isNull();
+            else
+                assertThatThrownBy(() -> JdbcLlmQuotaStore.refusal(
+                                null, "team", LlmQuotaStore.Scope.MODEL, "m", window, now, true, true))
+                        .as("minute %d day %d", slots[0], slots[1])
+                        .isInstanceOf(SQLException.class)
+                        .hasMessageContaining("clock");
+        }
+    }
+
+    /** A persisted quota row from a future window must fail closed instead of admitting or being reset. */
+    private void checkFutureWindows(DataSource db, String team, LlmRegistry.Model otherModel) throws Exception {
+        for (long[] slots : List.of(new long[] {99_999_999, 0}, new long[] {0, 99_999_999})) {
+            try (var c = db.getConnection();
+                    var seed = c.prepareStatement(
+                            "UPDATE clever_llm_quota SET minute_slot=?,day_slot=?,requests_used=3,minute_used=5,day_used=7"
+                                    + " WHERE team_id=? AND scope_kind='MODEL' AND target_id=?")) {
+                seed.setLong(1, slots[0]);
+                seed.setLong(2, slots[1]);
+                seed.setString(3, team);
+                seed.setString(4, otherModel.id());
+                assertThat(seed.executeUpdate()).isOne();
+            }
+            var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+            assertThatThrownBy(() -> new JdbcLlmUsageStore(db).begin(key, "caller", otherModel, false, 0))
+                    .isInstanceOf(SQLException.class)
+                    .hasMessageContaining("clock");
+            assertRows(db, "clever_llm_usage", "request_id", key.requestId(), 0);
+            try (var c = db.getConnection();
+                    var row = c.prepareStatement(
+                            "SELECT minute_slot,day_slot,requests_used,minute_used,day_used FROM clever_llm_quota"
+                                    + " WHERE team_id=? AND scope_kind='MODEL' AND target_id=?")) {
+                row.setString(1, team);
+                row.setString(2, otherModel.id());
+                try (var r = row.executeQuery()) {
+                    assertThat(r.next()).isTrue();
+                    assertThat(r.getLong(1)).isEqualTo(slots[0]);
+                    assertThat(r.getLong(2)).isEqualTo(slots[1]);
+                    assertThat(r.getLong(3)).isEqualTo(3);
+                    assertThat(r.getBigDecimal(4)).isEqualByComparingTo("5");
+                    assertThat(r.getBigDecimal(5)).isEqualByComparingTo("7");
+                }
             }
         }
     }

@@ -2055,6 +2055,35 @@ public final class OpenAiApi {
             LlmExternalChatInspector.BeforeDispatch guardRevision,
             LlmChatGuardrails.Scope guardScope)
             throws Exception {
+        recheckChatCache(caller, route, policy, body, requestedTags, requestKey);
+        if (abort.isAborted()) throw new IOException("Request aborted");
+        var inspected = guardrails.inspectOutput(
+                policy.guardrails(),
+                policy.externalGuardrails(),
+                policy.inspectorCredential(),
+                cached,
+                requestKey.jsonObject(),
+                deadline,
+                abort,
+                guardRevision,
+                guardScope);
+        if (!inspected.reusable()) return null;
+        // Inspection can wait on an external service, so the route and policy are validated again afterwards.
+        if (policy.externalGuardrails() != null || guardScope.active())
+            recheckChatCache(caller, route, policy, body, requestedTags, requestKey);
+        if (abort.isAborted()) throw new IOException("Request aborted");
+        return cacheHeaders.hit(inspected.response(), similarity);
+    }
+
+    /** Confirms that a cached reply may still be served for this caller, route and request. */
+    private void recheckChatCache(
+            LlmCallerAccess.Caller caller,
+            LlmRegistry.Route route,
+            LlmRegistry.ChatPolicy policy,
+            ObjectNode body,
+            List<String> requestedTags,
+            LlmExactChatCache.Key requestKey)
+            throws Exception {
         callers.recheck(caller, route);
         var current = callers.candidates(caller, route.alias());
         var eligible = current.stream()
@@ -2070,21 +2099,6 @@ public final class OpenAiApi {
                 LlmExactChatCache.key(body, caller.cacheIdentity(), eligible, policy, exactTextBlocks, exactJsonObject);
         if (!requestKey.equals(currentKey)) throw new LlmCallerAccess.Denied();
         requireCurrentChatPolicy(caller, route, policy);
-        if (abort.isAborted()) throw new IOException("Request aborted");
-        var inspected = guardrails.inspectOutput(
-                policy.guardrails(),
-                policy.externalGuardrails(),
-                policy.inspectorCredential(),
-                cached,
-                requestKey.jsonObject(),
-                deadline,
-                abort,
-                guardRevision,
-                guardScope);
-        if (!inspected.reusable()) return null;
-        if (policy.externalGuardrails() != null || guardScope.active()) guardRevision.run();
-        if (abort.isAborted()) throw new IOException("Request aborted");
-        return cacheHeaders.hit(inspected.response(), similarity);
     }
 
     private static List<String> requestRoutingTags(GatewayRequest request) {

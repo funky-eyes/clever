@@ -266,6 +266,8 @@ final class JdbcLlmQuotaPolicies {
             statement.setString(2, bucket);
             try (var rows = statement.executeQuery()) {
                 boolean exists = rows.next();
+                // A stored slot ahead of the clock is never read as an unused window.
+                if (exists && rows.getLong(1) > slot) throw new JdbcLlmQuotaStore.ClockRegression();
                 long used = exists && rows.getLong(1) == slot ? rows.getLong(2) : 0;
                 return new Counter(policy.id(), bucket, slot, used, exists);
             }

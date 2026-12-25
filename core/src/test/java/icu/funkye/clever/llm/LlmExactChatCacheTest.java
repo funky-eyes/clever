@@ -90,6 +90,11 @@ class LlmExactChatCacheTest {
         assertThat(LlmExactChatCache.key(
                         request(REQUEST), "caller-a", List.of(PRIMARY, route("team", "backup", 1, 4, 1, FAILOVER)), 9))
                 .isNotEqualTo(original);
+        // A provider credential rotation changes only the primary's provider version and must fence the key.
+        assertThat(LlmExactChatCache.key(
+                        request(REQUEST), "caller-a", List.of(route("team", "primary", 1, 3, 0, FAILOVER), BACKUP), 9))
+                .isNotNull()
+                .isNotEqualTo(original);
         assertThat(LlmExactChatCache.key(request(REQUEST), "caller-a", List.of(PRIMARY), 9))
                 .isNotEqualTo(original);
         assertThat(LlmExactChatCache.key(request(REQUEST), "caller-a", List.of(BACKUP, PRIMARY), 9))
