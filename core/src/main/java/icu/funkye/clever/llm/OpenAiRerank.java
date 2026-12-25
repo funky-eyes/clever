@@ -224,6 +224,7 @@ final class OpenAiRerank {
         var input = usage.path("input_tokens");
         var total = usage.path("total_tokens");
         var generated = usage.path("completion_tokens");
+        var output = usage.path("output_tokens");
         var count = total;
         if (count.isMissingNode()) count = prompt;
         if (count.isMissingNode()) count = input;
@@ -232,8 +233,8 @@ final class OpenAiRerank {
         if (!OpenAiChatJson.whole(count)
                 || !sameCountOrMissing(prompt, count.longValue())
                 || !sameCountOrMissing(input, count.longValue())
-                || (!generated.isMissingNode() && (!OpenAiChatJson.whole(generated) || generated.longValue() != 0)))
-            return null;
+                || !sameCountOrMissing(generated, 0)
+                || !sameCountOrMissing(output, 0)) return null;
         return new LlmUsageStore.Counts(count.longValue(), 0, null, count.longValue());
     }
 
@@ -244,6 +245,7 @@ final class OpenAiRerank {
     private static boolean text(JsonNode value, int limit) {
         return value.isTextual()
                 && value.textValue().length() <= limit
-                && !value.textValue().isBlank();
+                && !value.textValue().isBlank()
+                && OpenAiChatJson.wellFormedUnicode(value.textValue());
     }
 }

@@ -207,7 +207,8 @@ final class OpenAiEmbeddings {
     private static boolean text(JsonNode node, int limit) {
         return node.isTextual()
                 && node.textValue().length() <= limit
-                && !node.textValue().isBlank();
+                && !node.textValue().isBlank()
+                && OpenAiChatJson.wellFormedUnicode(node.textValue());
     }
 
     private static boolean matches(JsonNode node, String expected) {
