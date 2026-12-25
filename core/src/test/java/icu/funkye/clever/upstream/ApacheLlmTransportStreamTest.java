@@ -11,9 +11,12 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -136,6 +139,57 @@ class ApacheLlmTransportStreamTest {
             assertThat(received.toByteArray()).isEqualTo(body);
         } finally {
             release.countDown();
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void cancelWhileCopyingHeadersNeverReachesTheUpstreamAndKeepsTheTransportUsable() throws Exception {
+        var cancelCalls = new AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/cancel", exchange -> {
+            try (exchange) {
+                cancelCalls.incrementAndGet();
+                exchange.sendResponseHeaders(200, -1);
+            }
+        });
+        server.createContext("/healthy", exchange -> {
+            try (exchange) {
+                exchange.sendResponseHeaders(204, -1);
+            }
+        });
+        server.start();
+        try (var transport = new ApacheLlmTransport(1, LIMIT)) {
+            String base = "http://127.0.0.1:" + server.getAddress().getPort();
+            var stream = new ApacheLlmTransport.Stream();
+            var headers = new LinkedHashMap<String, String>() {
+                @Override
+                public void forEach(BiConsumer<? super String, ? super String> action) {
+                    super.forEach(action);
+                    // open has checked closed(), but its exchange future is not yet attached.
+                    stream.cancel();
+                }
+            };
+            headers.put("X-Probe", "one");
+            transport.open(
+                    new ApacheLlmTransport.Request(URI.create(base + "/cancel"), headers, new byte[0]), LIMIT, stream);
+            long deadline = System.nanoTime() + LIMIT.toNanos();
+            assertThatThrownBy(() -> stream.headers(deadline))
+                    .isInstanceOf(IOException.class)
+                    .hasMessage("Provider request cancelled");
+            assertThatThrownBy(() -> stream.readOrEnd(deadline))
+                    .isInstanceOf(IOException.class)
+                    .hasMessage("Provider stream closed before its terminal event");
+            var healthy = new ApacheLlmTransport.Stream();
+            transport.open(
+                    new ApacheLlmTransport.Request(URI.create(base + "/healthy"), Map.of(), new byte[0]),
+                    LIMIT,
+                    healthy);
+            long healthyDeadline = System.nanoTime() + LIMIT.toNanos();
+            assertThat(healthy.headers(healthyDeadline).statusCode()).isEqualTo(204);
+            assertThat(healthy.readOrEnd(healthyDeadline)).isNull();
+            assertThat(cancelCalls).hasValue(0);
+        } finally {
             server.stop(0);
         }
     }
