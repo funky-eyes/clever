@@ -1450,6 +1450,38 @@ class LlmChatExtensionsHttpTest {
                             manager,
                             historySettings);
                 }
+                // Identical vectors must still match after a database round trip at the strictest threshold.
+                registry.replaceChatPolicy(
+                        team,
+                        chat.id(),
+                        new LlmRegistry.ChatPolicy(
+                                registry.chatPolicy(team, chat.id()).version(),
+                                null,
+                                60,
+                                null,
+                                null,
+                                new LlmSemanticChatCache.Settings(vector.id(), 1),
+                                null,
+                                null,
+                                null,
+                                LlmRegistry.CacheBackend.SHARED,
+                                LlmRegistry.CacheScope.CALLER));
+                String diagonalCaller = token(registry, owner.id(), team, Set.of(chat.id(), vector.id()));
+                int diagonalChat = provider.chatCalls.get();
+                int diagonalEmbeddings = provider.embeddingCalls.get();
+                String diagonalWarm = prompt("diagonal cache warm prompt");
+                String diagonalNear = prompt("diagonal cache different wording");
+                var diagonalMiss = a.post(CHAT, diagonalCaller, diagonalWarm);
+                assertThat(answer(diagonalMiss)).isEqualTo("answer-" + (diagonalChat + 1));
+                assertThat(diagonalMiss.headers().firstValue("x-clever-cache")).contains("miss");
+                assertThat(provider.chatCalls.get() - diagonalChat).isOne();
+                var diagonalHit = b.post(CHAT, diagonalCaller, diagonalNear);
+                assertThat(diagonalHit.statusCode()).isEqualTo(200);
+                assertThat(diagonalHit.headers().firstValue("x-clever-cache")).contains("semantic-hit");
+                assertThat(answer(diagonalHit)).isEqualTo(answer(diagonalMiss));
+                assertThat(provider.chatCalls.get() - diagonalChat).isEqualTo(1);
+                assertThat(provider.embeddingCalls.get() - diagonalEmbeddings).isEqualTo(2);
+                assertThat(provider.embeddingInput.get()).isEqualTo("diagonal cache different wording");
                 // Restore the caller-scoped policy for the subsequent checks.
                 registry.replaceChatPolicy(
                         team,
@@ -2292,6 +2324,8 @@ class LlmChatExtensionsHttpTest {
                         .putArray("embedding");
                 if ("unrelated topic".equals(text) || "new uncached topic".equals(text))
                     vector.add(0).add(1);
+                else if (text != null && text.startsWith("diagonal cache "))
+                    vector.add(1).add(1);
                 else vector.add(1).add("clear question".equals(text) ? 0 : 0.05);
                 response.putObject("usage").put("prompt_tokens", 2).put("total_tokens", 2);
                 send(exchange, response);
