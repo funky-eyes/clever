@@ -40,7 +40,9 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             """;
     private static final String BUDGET =
             """
-            SELECT version,currency,daily_limit,budget_period,budget_timezone FROM clever_llm_team_budget WHERE team_id=?
+            SELECT version,currency,daily_limit,budget_period,budget_timezone,posted_start_ms,posted_end_ms,
+                   CASE WHEN posted_version=version AND posted_currency=currency THEN posted_amount END
+            FROM clever_llm_team_budget WHERE team_id=?
             """;
     private static final String AMOUNTS =
             """
@@ -409,7 +411,8 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         String team = model.teamId();
         // The team row exists independently of its budget policies and serializes first publication too.
         lockTeam(c, team);
-        var budget = budget(c, team);
+        var stored = readTeamBudget(c, team);
+        var budget = stored.terms();
         if (budget.limit() != null && budget.limit().signum() == 0)
             throw zeroLimitExceeded(c, null, budget.period(), budget.timezone());
         var matches = matching(c, team, caller, model.providerId(), model.selectedMemberId());
@@ -422,10 +425,12 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             price = null;
         if (expectedPriceVersion != null && (price == null || pricing.version() != expectedPriceVersion))
             throw new PriceChanged();
+        TeamCharge charge = null;
         if (budget.limit() != null) {
             var window = budget.period().window(now, budget.timezone());
             if (price == null || price.currency() != budget.currency()) throw new PriceRequired();
-            var charged = period(c, team, budget.currency(), now, window).charged();
+            charge = admissionCharge(c, team, budget.currency().name(), window, stored.postedFor(window));
+            var charged = charge.total();
             if ((!budget.period().isUtcDay(budget.timezone()) && charged.compareTo(budget.limit()) >= 0)
                     || charged.add(price.hold()).compareTo(budget.limit()) > 0)
                 throw exhausted(null, budget.period(), window, now);
@@ -434,6 +439,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         checkLimits(c, team, model, matches, conditionalMatches, price, now, false);
         checkLimits(c, team, model, matches, conditionalMatches, price, now, true);
         if (price == null) return;
+        if (charge != null) charge.post(c, team, budget);
         JdbcLlmUsageStore.recordBudgetTags(c, key, model.budgetTags());
         try (var s = statement(
                 c,
@@ -456,6 +462,82 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                 now,
                 Math.addExact(now, leaseMillis))) {
             s.executeUpdate();
+        }
+    }
+
+    // With the team locked, terminal quotes are immutable. A deferred writer can still append pending
+    // holds, so never mark them posted. This also keeps late settlements and old writers visible.
+    private static final int POST_BATCH = 64;
+
+    private static final String TEAM_WINDOW = " WHERE team_id=? AND currency=? AND admitted_ms>=? AND admitted_ms<?";
+    private static final String UNPOSTED = TEAM_WINDOW + " AND team_posted=FALSE";
+
+    private record TeamCharge(
+            Window window, BigDecimal posted, BigDecimal terminal, BigDecimal pending, long unposted) {
+        BigDecimal total() {
+            return terminal.add(pending);
+        }
+
+        void post(Connection c, String team, Budget budget) throws SQLException {
+            if (posted != null && unposted < POST_BATCH) return;
+            if (unposted > 0) {
+                try (var s = statement(
+                        c,
+                        "UPDATE clever_llm_spend SET team_posted=TRUE" + UNPOSTED + " AND quote_state<>'pending'",
+                        team,
+                        budget.currency().name(),
+                        window.startsAtMs(),
+                        window.resetsAtMs())) {
+                    if (s.executeLargeUpdate() != unposted)
+                        throw new SQLException("LLM team spend changed during posting");
+                }
+            }
+            // A batch of refunds may leave the subtotal unchanged. MySQL can return zero for no-op updates.
+            if (posted != null && terminal.compareTo(posted) == 0) return;
+            try (var s = statement(
+                    c,
+                    """
+                    UPDATE clever_llm_team_budget
+                    SET posted_amount=?,posted_version=version,posted_currency=currency,posted_start_ms=?,posted_end_ms=?
+                    WHERE team_id=? AND version=?
+                    """,
+                    terminal,
+                    window.startsAtMs(),
+                    window.resetsAtMs(),
+                    team,
+                    budget.version())) {
+                if (s.executeUpdate() != 1) throw new SQLException("LLM team budget changed during posting");
+            }
+        }
+    }
+
+    private static TeamCharge admissionCharge(
+            Connection c, String team, String currency, Window window, BigDecimal posted) throws SQLException {
+        long start = window.startsAtMs(), end = window.resetsAtMs();
+        // Only the current revision and exact window own the posted flags. On a miss, include
+        // every terminal charge again, even if an overlapping previous window already posted it.
+        try (var s = statement(
+                        c,
+                        """
+                        SELECT COALESCE(SUM(CASE WHEN quote_state='estimated' THEN estimated_amount
+                                   WHEN quote_state='uncertain' THEN hold_amount ELSE 0 END),0),
+                               COALESCE(SUM(CASE WHEN quote_state='pending' THEN hold_amount ELSE 0 END),0),
+                               COUNT(CASE WHEN team_posted=FALSE AND quote_state<>'pending' THEN 1 END),
+                               COUNT(CASE WHEN quote_state NOT IN ('estimated','uncertain','pending','refunded')
+                                     OR (quote_state='estimated' AND estimated_amount IS NULL) THEN 1 END)
+                        FROM clever_llm_spend
+                        """
+                                + (posted == null ? TEAM_WINDOW : UNPOSTED),
+                        team,
+                        currency,
+                        start,
+                        end);
+                var r = s.executeQuery()) {
+            r.next();
+            if (r.getLong(4) != 0) throw new SQLException("Invalid LLM team spend");
+            var terminal = r.getBigDecimal(1);
+            if (posted != null) terminal = terminal.add(posted);
+            return new TeamCharge(window, posted, terminal, r.getBigDecimal(2), r.getLong(3));
         }
     }
 
@@ -629,18 +711,30 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                         r.getBigDecimal(start + 5));
     }
 
+    private record TeamBudget(Budget terms, Window postedWindow, BigDecimal posted) {
+        private static final TeamBudget EMPTY = new TeamBudget(new Budget(0, Currency.USD, null), null, null);
+
+        BigDecimal postedFor(Window window) {
+            return window.equals(postedWindow) ? posted : null;
+        }
+    }
+
     private static Budget budget(Connection c, String team) throws SQLException {
-        if (LlmRegistry.PLATFORM.equals(team)) return new Budget(0, Currency.USD, null);
+        return readTeamBudget(c, team).terms();
+    }
+
+    private static TeamBudget readTeamBudget(Connection c, String team) throws SQLException {
+        if (LlmRegistry.PLATFORM.equals(team)) return TeamBudget.EMPTY;
         try (var s = statement(c, BUDGET, team);
                 var r = s.executeQuery()) {
-            return r.next()
-                    ? new Budget(
-                            r.getLong(1),
-                            Currency.valueOf(r.getString(2)),
-                            r.getBigDecimal(3),
-                            Period.valueOf(r.getString(4)),
-                            r.getString(5))
-                    : new Budget(0, Currency.USD, null);
+            if (!r.next()) return TeamBudget.EMPTY;
+            var terms = new Budget(
+                    r.getLong(1),
+                    Currency.valueOf(r.getString(2)),
+                    r.getBigDecimal(3),
+                    Period.valueOf(r.getString(4)),
+                    r.getString(5));
+            return new TeamBudget(terms, new Window(r.getLong(6), r.getLong(7)), r.getBigDecimal(8));
         }
     }
 

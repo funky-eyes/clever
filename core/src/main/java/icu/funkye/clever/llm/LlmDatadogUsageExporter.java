@@ -115,9 +115,11 @@ public final class LlmDatadogUsageExporter implements AutoCloseable {
         if (event.usageState().startsWith("estimated")) {
             optional(log, "clever.llm.estimated_input_tokens", event.inputTokens());
             optional(log, "clever.llm.estimated_output_tokens", event.outputTokens());
+            optional(log, "clever.llm.estimated_total_tokens", event.totalTokens());
         } else {
             optional(log, "gen_ai.usage.input_tokens", event.inputTokens());
             optional(log, "gen_ai.usage.output_tokens", event.outputTokens());
+            optional(log, "clever.llm.total_tokens", event.totalTokens());
             optional(log, "clever.llm.cache_read_tokens", event.cachedTokens());
             optional(log, "clever.llm.cache_creation_tokens", event.cacheCreationTokens());
         }

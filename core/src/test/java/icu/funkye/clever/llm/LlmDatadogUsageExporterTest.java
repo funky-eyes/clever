@@ -117,7 +117,7 @@ class LlmDatadogUsageExporterTest {
                     transport, usage, intake.uri(), DD_KEY, "gateway", 16, metrics.datadogExport())) {
                 var key = begin(usage, literal, LlmRoutingSignal.Kind.CHAT);
                 assertThat(intake.receipts.poll(300, TimeUnit.MILLISECONDS)).isNull();
-                assertThat(usage.finish(key, SUCCESS, new LlmUsageStore.Counts(5, 3, 2L, 8, 1L), 31, 11L))
+                assertThat(usage.finish(key, SUCCESS, new LlmUsageStore.Counts(5, 3, 2L, 11, 1L), 31, 11L))
                         .isTrue();
                 assertThat(usage.finish(key, SUCCESS, new LlmUsageStore.Counts(50, 30, null, 80), 50, null))
                         .isFalse();
@@ -179,11 +179,17 @@ class LlmDatadogUsageExporterTest {
             assertThat(chat.path("gen_ai.request.model").textValue()).isEqualTo("configured-model");
             assertThat(chat.path("gen_ai.usage.input_tokens").longValue()).isEqualTo(5);
             assertThat(chat.path("gen_ai.usage.output_tokens").longValue()).isEqualTo(3);
+            // The upstream total can differ from input plus output. Preserve the ledger value.
+            assertThat(chat.path("clever.llm.total_tokens").longValue()).isEqualTo(11);
+            assertThat(chat.has("clever.llm.estimated_total_tokens")).isFalse();
             assertThat(chat.path("clever.llm.first_content_ns").longValue()).isEqualTo(11);
             var estimate = observed.stream()
                     .filter(event -> event.has("clever.llm.estimated_input_tokens"))
                     .findFirst()
                     .orElseThrow();
+            assertThat(estimate.has("clever.llm.total_tokens")).isFalse();
+            assertThat(estimate.path("clever.llm.estimated_total_tokens").longValue())
+                    .isEqualTo(10);
             assertThat(estimate.has("gen_ai.request.model")).isFalse();
             assertThat(estimate.has("gen_ai.usage.input_tokens")).isFalse();
             assertThat(estimate.path("clever.llm.estimated_input_tokens").longValue())
@@ -193,6 +199,8 @@ class LlmDatadogUsageExporterTest {
                     .findFirst()
                     .orElseThrow();
             assertThat(audio.path("clever.llm.audio_duration_ms").longValue()).isEqualTo(240);
+            assertThat(audio.has("clever.llm.total_tokens")).isFalse();
+            assertThat(audio.has("clever.llm.estimated_total_tokens")).isFalse();
             assertThat(audio.has("gen_ai.usage.output_tokens")).isFalse();
         }
     }
