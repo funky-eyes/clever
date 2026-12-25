@@ -33,10 +33,13 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -85,6 +88,8 @@ public final class ApacheAsyncHttpTransport implements AutoCloseable {
     private final ProxySelector proxySelector;
     private final Predicate<String> h2cHosts;
     private final Lookup lookup;
+    // Routes whose lookup is still running, so closing the transport can fail them without waiting for DNS.
+    private final Set<CompletableFuture<HttpRoute>> resolving = ConcurrentHashMap.newKeySet();
 
     @FunctionalInterface
     interface Lookup {
@@ -237,19 +242,31 @@ public final class ApacheAsyncHttpTransport implements AutoCloseable {
                         if (failure != null) result.completeExceptionally(connectTimeout());
                     });
         }
-        var opening = workers.submit(() -> {
-            try {
-                resolved.complete(route(request.uri()));
-            } catch (Exception | Error failure) {
-                resolved.completeExceptionally(failure);
-            }
-            if (!result.isDone() && !resolved.isCompletedExceptionally()) {
-                open(request, body, maxBytes, check, dispatched, expires, resolved.join(), result, connection);
-            }
-        });
+        // Track the lookup before it is submitted, so a concurrent close can never miss it.
+        resolving.add(resolved);
         resolved.whenComplete((route, failure) -> {
+            resolving.remove(resolved);
             if (failure != null) result.completeExceptionally(failure);
         });
+        final Future<?> opening;
+        try {
+            opening = workers.submit(() -> {
+                try {
+                    var route = route(request.uri());
+                    // A close during the lookup must not let a late resolution open a new exchange.
+                    if (workers.isShutdown()) throw new InterruptedIOException("HTTP transport closed");
+                    resolved.complete(route);
+                } catch (Exception | Error failure) {
+                    resolved.completeExceptionally(failure);
+                }
+                if (!result.isDone() && !resolved.isCompletedExceptionally()) {
+                    open(request, body, maxBytes, check, dispatched, expires, resolved.join(), result, connection);
+                }
+            });
+        } catch (RejectedExecutionException closed) {
+            resolved.completeExceptionally(closed);
+            throw closed;
+        }
         result.whenComplete((ignored, failure) -> {
             if (connection != null) connection.ready().complete(null);
             if (timedOut(failure) || result.isCancelled()) {
@@ -427,6 +444,10 @@ public final class ApacheAsyncHttpTransport implements AutoCloseable {
     @Override
     public void close() {
         workers.shutdownNow();
+        // DNS may ignore interruption. Isolate each completion because a caller callback can wait for close().
+        for (var pending : resolving)
+            Thread.startVirtualThread(
+                    () -> pending.completeExceptionally(new InterruptedIOException("HTTP transport closed")));
         try {
             profile.close();
         } finally {
