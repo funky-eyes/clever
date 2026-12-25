@@ -45,6 +45,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class OpenAiRerankContractTest {
@@ -179,6 +180,8 @@ class OpenAiRerankContractTest {
                             403);
                     for (String malformed : List.of(
                             REQUEST.replace("向量检索", " "),
+                            REQUEST.replace("向量检索", "\\ud83d"),
+                            REQUEST.replace("keyword search", "\\udde80"),
                             REQUEST.replace("向量检索", "q".repeat(4097)),
                             REQUEST.replace("\"keyword search\",\"vector index\"", ""),
                             REQUEST.replace("\"keyword search\"", "{\"text\":\"unsupported\"}"),
@@ -241,7 +244,10 @@ class OpenAiRerankContractTest {
                     }
                     for (String fields : List.of(
                             "\"usage\":{\"input_tokens\":20,\"total_tokens\":21}",
-                            "\"meta\":{\"billed_units\":{\"search_units\":1}}")) {
+                            "\"meta\":{\"billed_units\":{\"search_units\":1}}",
+                            "\"usage\":{\"total_tokens\":21,\"output_tokens\":5}",
+                            "\"usage\":{\"total_tokens\":21,\"output_tokens\":5,\"completion_tokens\":0}",
+                            "\"usage\":{\"input_tokens\":21,\"output_tokens\":null}")) {
                         primaryReply.set(new Reply(200, ONE_RESULT.replace("\"usage\":{\"total_tokens\":21}", fields)));
                         assertThat(json(gateway.post(PATH, token, REQUEST), 200).has("usage"))
                                 .isFalse();
@@ -328,6 +334,65 @@ class OpenAiRerankContractTest {
                         .at("/results/0")
                         .has("relevant_spans"))
                 .isFalse();
+    }
+
+    @Test
+    void rejectsLoneSurrogateEscapesInQueryScalarAndStructuredDocuments() {
+        String high = "\\ud83d";
+        String low = "\\udde80";
+        for (var bad : new String[] {
+            REQUEST.replace("rank", high),
+            rerank(high, "\"a\""),
+            rerank(low, "\"a\""),
+            rerank("a", "\"" + low + "\""),
+            rerank("a", "\"a\",\"" + high + "\""),
+            rerank("a", "{\"text\":\"" + high + "\"}"),
+            rerank("a", "{\"text\":\"a" + low + "\"}")
+        })
+            assertThatThrownBy(() -> OpenAiRerank.request(bad.getBytes(StandardCharsets.UTF_8)))
+                    .as(bad)
+                    .isInstanceOf(OpenAiApi.Failure.class);
+        for (var valid : new String[] {
+            rerank(high + low, "\"a\""),
+            rerank("文字", "\"" + high + low + "\""),
+            rerank("a", "{\"text\":\"" + high + low + "文字\"}")
+        })
+            assertThatCode(() -> OpenAiRerank.request(valid.getBytes(StandardCharsets.UTF_8)))
+                    .as(valid)
+                    .doesNotThrowAnyException();
+    }
+
+    private static String rerank(String query, String documents) {
+        return "{\"model\":\"rank\",\"query\":\"" + query + "\",\"documents\":[" + documents + "],\"top_n\":1}";
+    }
+
+    @Test
+    void rejectsNonZeroOutputTokensForInputOnlyRerankUsage() {
+        var input = OpenAiRerank.request(REQUEST.getBytes(StandardCharsets.UTF_8));
+        var results = OpenAiRerank.response(ONE_RESULT.getBytes(StandardCharsets.UTF_8), "rank", input)
+                .body()
+                .path("results");
+        for (String output : List.of("5", "null", "\"5\"", "-1", "0.5")) {
+            for (String usage : List.of(
+                    "{\"total_tokens\":21,\"output_tokens\":" + output + "}",
+                    "{\"total_tokens\":21,\"completion_tokens\":" + output + ",\"output_tokens\":0}",
+                    "{\"total_tokens\":21,\"output_tokens\":" + output + ",\"completion_tokens\":0}",
+                    "{\"input_tokens\":21,\"output_tokens\":" + output + "}")) {
+                String response = ONE_RESULT.replace("\"usage\":{\"total_tokens\":21}", "\"usage\":" + usage);
+                var result = OpenAiRerank.response(response.getBytes(StandardCharsets.UTF_8), "rank", input);
+                assertThat(result.body().has("usage")).as(usage).isFalse();
+                assertThat(result.counts()).as(usage).isNull();
+                assertThat(result.body().path("results")).as(usage).isEqualTo(results);
+            }
+        }
+        for (String usage : List.of(
+                "{\"total_tokens\":21,\"output_tokens\":0}",
+                "{\"total_tokens\":21,\"input_tokens\":21,\"output_tokens\":0}",
+                "{\"total_tokens\":21,\"output_tokens\":0,\"completion_tokens\":0}")) {
+            String response = ONE_RESULT.replace("\"usage\":{\"total_tokens\":21}", "\"usage\":" + usage);
+            var result = OpenAiRerank.response(response.getBytes(StandardCharsets.UTF_8), "rank", input);
+            assertThat(result.counts()).as(usage).isEqualTo(new LlmUsageStore.Counts(21, 0, null, 21));
+        }
     }
 
     private static void assertNativeAdapters(
@@ -594,6 +659,13 @@ class OpenAiRerankContractTest {
                 {"embeddings":{"float":[[0.5,-1.5]]},"meta":{"billed_units":{"input_tokens":7}}}
                 """));
         String embed = "/v1/embeddings";
+        for (String malformed : List.of(
+                "{\"model\":\"foundry-embed\",\"input\":\"\\ud83d\"}",
+                "{\"model\":\"foundry-embed\",\"input\":[\"ok\",\"\\udde80\"]}",
+                "{\"model\":\"foundry-embed\",\"input\":\"ok\",\"user\":\"\\ud83d\"}")) {
+            json(gateway.post(embed, token, malformed), 400);
+        }
+        assertThat(observed).isEmpty();
         assertThat(json(
                                 gateway.post(
                                         embed,

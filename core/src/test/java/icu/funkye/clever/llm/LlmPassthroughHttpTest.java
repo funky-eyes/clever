@@ -610,6 +610,8 @@ class LlmPassthroughHttpTest {
                     "{\"usage\":{\"total_tokens\":-1}}",
                     "{\"usage\":{\"total_tokens\":4294967296}}",
                     "{\"usage\":{\"total_tokens\":6,\"total_tokens\":7}}",
+                    "{\"usage\":{\"total_tokens\":37,\"output_tokens\":5}}",
+                    "{\"usage\":{\"total_tokens\":37,\"output_tokens\":5,\"completion_tokens\":0}}",
                     jina + "{}",
                     "{\"usage\":{\"total_tokens\":37},\"padding\":\"" + "x".repeat(270 * 1024) + "\"}")) {
                 fixture.provider.usageReply.set(body.getBytes(StandardCharsets.UTF_8));

@@ -107,6 +107,30 @@ class OpenAiEmbeddingsTest {
                 .isInstanceOf(OpenAiApi.Failure.class);
     }
 
+    @Test
+    void rejectsLoneSurrogateEscapesInInputBatchUserAndModel() {
+        String high = "\\ud83d";
+        String low = "\\udde80";
+        for (var bad : new String[] {
+            "\"" + high + "\"", "\"" + low + "\"", "[\"ok\",\"" + low + "\"]", "[\"" + high + "\",\"ok\"]"
+        }) assertThatThrownBy(() -> input(bad)).as(bad).isInstanceOf(OpenAiApi.Failure.class);
+        for (var suffix : new String[] {"\"user\":\"" + high + "\"", "\"user\":\"" + low + "\""}) {
+            assertThatThrownBy(() ->
+                            OpenAiEmbeddings.request(bytes("{\"model\":\"public\",\"input\":\"x\"," + suffix + "}")))
+                    .as(suffix)
+                    .isInstanceOf(OpenAiApi.Failure.class);
+        }
+        for (var model : new String[] {high, low}) {
+            assertThatThrownBy(() -> OpenAiEmbeddings.request(bytes("{\"model\":\"" + model + "\",\"input\":\"x\"}")))
+                    .as(model)
+                    .isInstanceOf(OpenAiApi.Failure.class);
+        }
+        assertThat(input("\"" + high + low + "\"").count()).isOne();
+        assertThat(input("[\"" + high + low + "\",\"文字\"]").count()).isEqualTo(2);
+        assertThat(input("\"文字📚\"").count()).isOne();
+        OpenAiEmbeddings.request(bytes("{\"model\":\"public\",\"input\":\"x\",\"user\":\"" + high + low + "文字\"}"));
+    }
+
     private static tools.jackson.databind.JsonNode vector(String vector, OpenAiEmbeddings.Request request) {
         return OpenAiEmbeddings.response(
                 bytes(
