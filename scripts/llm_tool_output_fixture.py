@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import re
 import threading
 import time
 from urllib.parse import urlsplit
@@ -85,10 +86,16 @@ def fixture_text(variant, task="build-log"):
     return "\n".join(lines) + "\n"
 
 
+def tool_output_lines(text):
+    """Remove Claude Read line numbers without changing the content or order."""
+    return [re.sub(r"^\s*\d+[→\t]", "", line) for line in text.splitlines()]
+
+
 def observe_tool_text(text, task="build-log"):
+    lines = tool_output_lines(text)
     return {
         "tool_output_bytes": len(text.encode("utf-8")),
-        "evidence_preserved": all(fact in text for fact in _TASKS[task].facts),
+        "evidence_preserved": all(fact in lines for fact in _TASKS[task].facts),
     }
 
 
