@@ -321,6 +321,72 @@ class ApacheAsyncHttpTransportTest {
         }
     }
 
+    @Test
+    void proxyAndFenceFailuresLeaveNextExchangeUsable() throws Exception {
+        var hits = new AtomicInteger();
+        var proxy = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        proxy.createContext("/", exchange -> {
+            hits.incrementAndGet();
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                exchange.sendResponseHeaders(204, -1);
+            }
+        });
+        proxy.start();
+        try (var client = new ApacheAsyncHttpTransport(
+                TIMEOUT,
+                SSLContext.getDefault(),
+                ProxySelector.of(proxy.getAddress()),
+                host -> host.equalsIgnoreCase("h2c.invalid"))) {
+            var checks = new AtomicInteger();
+            var dispatches = new AtomicInteger();
+            // An h2c prior-knowledge host cannot use an HTTP proxy, so the exchange fails before any fence.
+            assertThatThrownBy(() -> client.send(
+                            request("http://h2c.invalid/"),
+                            BODY,
+                            TIMEOUT,
+                            128,
+                            checks::incrementAndGet,
+                            dispatches::incrementAndGet))
+                    .isInstanceOf(IOException.class)
+                    .hasMessageContaining("direct upstream");
+            assertThat(checks).hasValue(0);
+            assertThat(dispatches).hasValue(0);
+            assertThat(hits).hasValue(0);
+
+            // A fence failure must reach the caller as the same object and stop before dispatch.
+            var sentinel = new AssertionError("fence sentinel");
+            assertThatThrownBy(() -> client.send(
+                            request("http://ordinary.invalid/"),
+                            BODY,
+                            TIMEOUT,
+                            128,
+                            () -> {
+                                throw sentinel;
+                            },
+                            dispatches::incrementAndGet))
+                    .isSameAs(sentinel);
+            assertThat(dispatches).hasValue(0);
+            assertThat(hits).hasValue(0);
+
+            // The next exchange on the same transport reaches the proxy exactly once.
+            assertThat(client.send(
+                                    request("http://ordinary.invalid/"),
+                                    BODY,
+                                    TIMEOUT,
+                                    128,
+                                    checks::incrementAndGet,
+                                    dispatches::incrementAndGet)
+                            .statusCode())
+                    .isEqualTo(204);
+            assertThat(checks).hasValue(1);
+            assertThat(dispatches).hasValue(1);
+            assertThat(hits).hasValue(1);
+        } finally {
+            proxy.stop(0);
+        }
+    }
+
     private static HttpRequest request(String target) {
         return HttpRequest.newBuilder(URI.create(target))
                 .header("Content-Type", "application/json")
