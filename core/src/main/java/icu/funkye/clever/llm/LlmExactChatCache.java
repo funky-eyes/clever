@@ -134,7 +134,13 @@ final class LlmExactChatCache {
         boolean textBlocks = (exactTextBlocks || !json && semantic != null && semantic.includeHistory())
                 && eligible(request, true, json)
                 && LlmSemanticChatCache.boundedText(request.path("messages"), true, false) != null;
-        return key(request, credentialId, routes, policy.version(), textBlocks, policy.cacheScope(), json);
+        // Match the JSON-object route filter on lookup and on revalidation.
+        var targets = json
+                ? routes.stream()
+                        .filter(route -> LlmRegistry.openAiChatWire(route.adapter()))
+                        .toList()
+                : routes;
+        return key(request, credentialId, targets, policy.version(), textBlocks, policy.cacheScope(), json);
     }
 
     static boolean exactTextBlocks(String raw) {

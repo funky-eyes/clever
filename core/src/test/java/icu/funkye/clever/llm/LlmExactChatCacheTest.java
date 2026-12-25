@@ -870,6 +870,48 @@ class LlmExactChatCacheTest {
                 LlmRegistry.Capability.CHAT);
     }
 
+    @Test
+    void jsonKeysIgnoreOnlyIncompatibleTargets() {
+        var policy = new LlmRegistry.ChatPolicy(9, null, 60);
+        var anthropic = new LlmRegistry.Route(
+                "team",
+                "gpt",
+                "model",
+                1,
+                "anthropic",
+                3,
+                "https://example.invalid/v1",
+                1,
+                "anthropic",
+                FAILOVER,
+                1,
+                LlmRetryPolicy.DEFAULT,
+                null,
+                "deployment",
+                LlmRegistry.Capability.CHAT);
+        var body = request(REQUEST);
+        body.putObject("response_format").put("type", "json_object");
+        // With the JSON-object opt-in, an incompatible target cannot serve the reply and must not split the key.
+        var primary = LlmExactChatCache.key(body, "caller-a", List.of(PRIMARY), policy, false, true);
+        assertThat(primary).isNotNull();
+        assertThat(LlmExactChatCache.key(body, "caller-a", List.of(PRIMARY, anthropic), policy, false, true))
+                .isEqualTo(primary);
+        // A route list with only incompatible targets has nothing that can produce a reusable JSON object.
+        assertThat(LlmExactChatCache.key(body, "caller-a", List.of(anthropic), policy, false, true))
+                .isNull();
+        // The compatible OpenAI backup is a real alternative and must still distinguish the key.
+        assertThat(LlmExactChatCache.key(body, "caller-a", List.of(PRIMARY, BACKUP), policy, false, true))
+                .isNotNull()
+                .isNotEqualTo(primary);
+        // Plain text still fingerprints every configured route.
+        var plain = request(REQUEST);
+        var text = LlmExactChatCache.key(plain, "caller-a", List.of(PRIMARY), policy);
+        assertThat(text).isNotNull();
+        assertThat(LlmExactChatCache.key(plain, "caller-a", List.of(PRIMARY, anthropic), policy))
+                .isNotNull()
+                .isNotEqualTo(text);
+    }
+
     private static LlmExactChatCache.Key key(String json) {
         return LlmExactChatCache.key(
                 OpenAiChatJson.request(json.getBytes(StandardCharsets.UTF_8)), "caller-a", List.of(PRIMARY, BACKUP), 9);

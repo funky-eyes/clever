@@ -130,31 +130,39 @@ class LlmChatExtensionsHttpTest {
                                     guardrails)
                             .register(router);
                     try (var gateway = new NettyHttp1TestServer(router)) {
-                        var initial = registry.chatPolicy(team, chat.id());
-                        fixture.presidioBeforeReply.set(() -> {
-                            try {
-                                registry.replaceChatPolicy(
-                                        team,
-                                        chat.id(),
-                                        new LlmRegistry.ChatPolicy(
-                                                initial.version(),
-                                                null,
-                                                61,
-                                                external,
-                                                AUTHORIZATION.substring(7),
-                                                semantic));
-                            } catch (SQLException e) {
-                                throw new IllegalStateException(e);
-                            }
-                        });
-                        var stale = gateway.post(CHAT, caller, prompt("policy changed during inspection"));
-                        assertThat(registry.chatPolicy(team, chat.id()).version())
-                                .isGreaterThan(initial.version());
-                        assertThat(stale.statusCode()).as(stale.body()).isEqualTo(409);
-                        assertThat(json(stale).at("/error/code").asText()).isEqualTo("chat_policy_changed");
-                        assertThat(fixture.inspectionCount).hasValue(1);
-                        assertThat(fixture.chatCalls).hasValue(0);
-                        assertThat(fixture.embeddingCalls).hasValue(0);
+                        for (String changedPrompt :
+                                List.of("policy changed during inspection", "malformed policy change")) {
+                            var initial = registry.chatPolicy(team, chat.id());
+                            fixture.presidioBeforeReply.set(() -> {
+                                try {
+                                    registry.replaceChatPolicy(
+                                            team,
+                                            chat.id(),
+                                            new LlmRegistry.ChatPolicy(
+                                                    initial.version(),
+                                                    null,
+                                                    61,
+                                                    external,
+                                                    AUTHORIZATION.substring(7),
+                                                    semantic));
+                                } catch (SQLException e) {
+                                    throw new IllegalStateException(e);
+                                }
+                            });
+                            int inspections = fixture.inspectionCount.get();
+                            var stale = gateway.post(CHAT, caller, prompt(changedPrompt));
+                            assertThat(registry.chatPolicy(team, chat.id()).version())
+                                    .isGreaterThan(initial.version());
+                            assertThat(stale.statusCode())
+                                    .as("%s: %s", changedPrompt, stale.body())
+                                    .isEqualTo(409);
+                            assertThat(json(stale).at("/error/code").asText()).isEqualTo("chat_policy_changed");
+                            assertThat(fixture.inspectionCount)
+                                    .as(changedPrompt)
+                                    .hasValue(inspections + 1);
+                            assertThat(fixture.chatCalls).as(changedPrompt).hasValue(0);
+                            assertThat(fixture.embeddingCalls).as(changedPrompt).hasValue(0);
+                        }
 
                         String history =
                                 """
@@ -1826,6 +1834,35 @@ class LlmChatExtensionsHttpTest {
                     }
                 }
             }
+
+            // #447: a route with an incompatible fallback must still cache a strict JSON-object answer exactly.
+            var anthropic = new LlmRegistry.Provider(
+                    id(), team, "anth-" + id(), provider.endpoint(), "anthropic", true, true, 0);
+            registry.createProvider(anthropic, "fixture-anthropic");
+            registry.replaceFallbacks(
+                    team,
+                    chat.id(),
+                    new LlmRegistry.Fallbacks(
+                            registry.fallbacks(team, chat.id()).version(),
+                            List.of(new LlmRegistry.Target(anthropic.id(), "claude-sonnet-4-5"))));
+            registry.replaceChatPolicy(
+                    team,
+                    chat.id(),
+                    new LlmRegistry.ChatPolicy(
+                            registry.chatPolicy(team, chat.id()).version(), null, 60));
+            String fallbackToken = token(registry, owner.id(), team, Set.of(chat.id(), vector.id()));
+            try (var fallbackGateway =
+                    withCache(access, adapter, null, LlmCacheHeaders.configured("true"), false, true)) {
+                int before = provider.chatCalls.get();
+                var miss = fallbackGateway.post(CHAT, fallbackToken, jsonObjectRequest);
+                assertThat(miss.statusCode()).as(miss.body()).isEqualTo(200);
+                assertThat(miss.headers().allValues("x-clever-cache")).containsExactly("miss");
+                var hit = fallbackGateway.post(CHAT, fallbackToken, jsonObjectRequest);
+                assertThat(hit.statusCode()).as(hit.body()).isEqualTo(200);
+                assertThat(hit.headers().allValues("x-clever-cache")).containsExactly("hit");
+                assertThat(answer(hit)).isEqualTo(answer(miss));
+                assertThat(provider.chatCalls.get() - before).isEqualTo(1);
+            }
         }
     }
 
@@ -2366,6 +2403,11 @@ class LlmChatExtensionsHttpTest {
                 inspectionCount.incrementAndGet();
                 var update = presidioBeforeReply.getAndSet(null);
                 if (update != null) update.run();
+                // A malformed analyzer document must not hide an authorization change seen during inspection.
+                if ("malformed policy change".equals(text)) {
+                    send(exchange, JSON.createObjectNode());
+                    return;
+                }
                 if (text.equals(delayedInspection.getAndUpdate(current -> text.equals(current) ? null : current))) {
                     try {
                         Thread.sleep(1_100);
