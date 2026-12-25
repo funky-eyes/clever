@@ -240,9 +240,11 @@ public final class LlmSlsUsageExporter implements AutoCloseable {
         if (event.usageState().startsWith("estimated")) {
             field(log, "estimated_input_tokens", event.inputTokens());
             field(log, "estimated_output_tokens", event.outputTokens());
+            field(log, "estimated_total_tokens", event.totalTokens());
         } else {
             field(log, "prompt_tokens", event.inputTokens());
             field(log, "completion_tokens", event.outputTokens());
+            field(log, "total_tokens", event.totalTokens());
             field(log, "cache_read_tokens", event.cachedTokens());
             field(log, "cache_creation_tokens", event.cacheCreationTokens());
         }

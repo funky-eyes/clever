@@ -161,9 +161,11 @@ public final class LlmS3UsageExporter implements AutoCloseable {
             if (event.usageState().startsWith("estimated")) {
                 line.put("estimated_input_tokens", event.inputTokens());
                 line.put("estimated_output_tokens", event.outputTokens());
+                line.put("estimated_total_tokens", event.totalTokens());
             } else {
                 line.put("prompt_tokens", event.inputTokens());
                 line.put("completion_tokens", event.outputTokens());
+                line.put("total_tokens", event.totalTokens());
                 line.put("cache_read_tokens", event.cachedTokens());
                 line.put("cache_creation_tokens", event.cacheCreationTokens());
             }

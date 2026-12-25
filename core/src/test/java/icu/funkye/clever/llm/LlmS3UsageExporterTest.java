@@ -161,7 +161,8 @@ class LlmS3UsageExporterTest {
                 4L,
                 1L,
                 2L,
-                null);
+                null,
+                10L);
         var audio = new SettledUsage(
                 "FUN_ASR",
                 "fun_asr",
@@ -190,12 +191,61 @@ class LlmS3UsageExporterTest {
                                 """
                 {"schema_version":"1.0","occurred_at":"1970-01-01T00:00:00Z","outcome":"client_closed",
                  "usage_state":"estimated_incomplete","duration_ns":41,"stream":true,
-                 "estimated_input_tokens":6,"estimated_output_tokens":4}
+                 "estimated_input_tokens":6,"estimated_output_tokens":4,"estimated_total_tokens":10}
                 """));
         var second = JSON.readTree(lines.getLast());
+        assertThat(second.has("total_tokens")).isFalse();
+        assertThat(second.has("estimated_total_tokens")).isFalse();
         assertThat(second.path("operation").asText()).isEqualTo("fun_asr");
         assertThat(second.path("audio_duration_ms").asLong()).isEqualTo(240);
         assertThat(second.path("fallback").asBoolean()).isTrue();
+    }
+
+    @Test
+    void distinguishesAnExplicitZeroFromCountsWithoutAStoredTotal() throws Exception {
+        var legacy = new SettledUsage(
+                "CHAT",
+                "openai",
+                "model",
+                false,
+                null,
+                0,
+                "SUCCESS",
+                "provider_reported",
+                19,
+                null,
+                5L,
+                3L,
+                null,
+                null,
+                null);
+        var zero = new SettledUsage(
+                "CHAT",
+                "openai",
+                "model",
+                false,
+                null,
+                0,
+                "SUCCESS",
+                "provider_reported",
+                19,
+                null,
+                0L,
+                0L,
+                null,
+                null,
+                null,
+                0L);
+        var lines =
+                gunzip(LlmS3UsageExporter.encode(List.of(legacy, zero))).lines().toList();
+        assertThat(lines).hasSize(2);
+        var missing = JSON.readTree(lines.getFirst());
+        assertThat(missing.path("prompt_tokens").longValue()).isEqualTo(5);
+        assertThat(missing.path("completion_tokens").longValue()).isEqualTo(3);
+        assertThat(missing.has("total_tokens")).isFalse();
+        var present = JSON.readTree(lines.getLast()).path("total_tokens");
+        assertThat(present.isIntegralNumber()).isTrue();
+        assertThat(present.longValue()).isZero();
     }
 
     @Test
@@ -233,7 +283,7 @@ class LlmS3UsageExporterTest {
             var model = LlmSlsUsageExporterTest.registerModel(
                     db, "private-alias", "configured-model", "private-provider-key");
             var metrics = new PlatformRuntimeMetrics();
-            var counts = new LlmUsageStore.Counts(5, 3, 1L, 8, 2L);
+            var counts = new LlmUsageStore.Counts(5, 3, 1L, 13, 2L);
             var keys = new java.util.ArrayList<LlmUsageStore.Key>();
             for (int i = 0; i < 4; i++) {
                 var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
@@ -298,6 +348,9 @@ class LlmS3UsageExporterTest {
                 assertThat(event.path("model_id").asText()).isEqualTo("configured-model");
                 assertThat(event.path("prompt_tokens").asLong()).isEqualTo(5);
                 assertThat(event.path("completion_tokens").asLong()).isEqualTo(3);
+                assertThat(event.path("total_tokens").isIntegralNumber()).isTrue();
+                assertThat(event.path("total_tokens").longValue()).isEqualTo(13);
+                assertThat(event.has("estimated_total_tokens")).isFalse();
                 assertThat(event.path("cache_read_tokens").asLong()).isEqualTo(1);
                 assertThat(event.path("cache_creation_tokens").asLong()).isEqualTo(2);
                 assertThat(event.path("first_content_ns").asLong()).isEqualTo(7);
