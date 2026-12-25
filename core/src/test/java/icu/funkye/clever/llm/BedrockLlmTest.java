@@ -746,9 +746,10 @@ class BedrockLlmTest {
                     assertEquals(15, usageChunks.getFirst().path("total_tokens").intValue());
                     var streamedId =
                             streamed.headers().firstValue("x-clever-request-id").orElseThrow();
-                    var streamedUsage = usage.diagnostics(team, streamedId);
-                    assertEquals(1, streamedUsage.size());
-                    assertEquals(15L, streamedUsage.getFirst().totalTokens());
+                    // The SSE [DONE] frame can reach the client before the reserved attempt settles.
+                    var streamedAttempt = StreamUsageAssertions.settled(usage, team, streamedId);
+                    assertEquals(15L, streamedAttempt.totalTokens());
+                    assertEquals("SUCCESS", streamedAttempt.outcome());
                     assertConverseCall(wire.remove(), "/converse-stream", BedrockEventStream.CONTENT_TYPE);
                     assertTrue(wire.isEmpty());
                 }

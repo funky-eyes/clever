@@ -131,6 +131,52 @@ class OpenAiEmbeddingsTest {
         OpenAiEmbeddings.request(bytes("{\"model\":\"public\",\"input\":\"x\",\"user\":\"" + high + low + "文字\"}"));
     }
 
+    @Test
+    void acceptsOnlyConsistentInputOnlyUsageAliases() {
+        var request = input("\"text\"");
+        String response =
+                """
+                {"object":"list","model":"private","data":[{"object":"embedding","index":0,"embedding":[1,2]}],"usage":%s}
+                """;
+        for (var accepted : new String[] {
+            "{\"prompt_tokens\":6,\"total_tokens\":6}",
+            "{\"prompt_tokens\":6,\"total_tokens\":6,\"input_tokens\":6}",
+            "{\"prompt_tokens\":6,\"total_tokens\":6,\"completion_tokens\":0,\"output_tokens\":0}",
+            "{\"prompt_tokens\":6,\"total_tokens\":6,\"input_tokens\":6,\"completion_tokens\":0,\"output_tokens\":0}",
+            "{\"prompt_tokens\":6,\"total_tokens\":6,\"vendor_field\":\"private\"}"
+        }) {
+            var result = OpenAiEmbeddings.response(bytes(response.formatted(accepted)), "public", request);
+            assertThat(result.path("usage").size()).as(accepted).isEqualTo(2);
+            assertThat(result.path("usage").path("prompt_tokens").intValue()).isEqualTo(6);
+            assertThat(result.path("usage").path("total_tokens").intValue()).isEqualTo(6);
+            assertThat(result.toString()).as(accepted).doesNotContain("vendor_field", "private");
+        }
+        for (var rejected : new String[] {
+            "{\"total_tokens\":6,\"input_tokens\":6}",
+            "{\"prompt_tokens\":6,\"input_tokens\":6}",
+            "{\"prompt_tokens\":6,\"total_tokens\":7}",
+            "{\"prompt_tokens\":-1,\"total_tokens\":-1}",
+            "{\"prompt_tokens\":6,\"total_tokens\":6.0}",
+            "{\"prompt_tokens\":6,\"total_tokens\":6,\"input_tokens\":5}",
+            "{\"prompt_tokens\":6,\"total_tokens\":6,\"input_tokens\":\"6\"}",
+            "{\"prompt_tokens\":6,\"total_tokens\":6,\"input_tokens\":null}",
+            "{\"prompt_tokens\":6,\"total_tokens\":6,\"input_tokens\":-6}",
+            "{\"prompt_tokens\":6,\"total_tokens\":6,\"input_tokens\":6.0}",
+            "{\"prompt_tokens\":6,\"total_tokens\":6,\"input_tokens\":9223372036854775808}",
+            "{\"prompt_tokens\":6,\"total_tokens\":6,\"completion_tokens\":1}",
+            "{\"prompt_tokens\":6,\"total_tokens\":6,\"output_tokens\":1}",
+            "{\"prompt_tokens\":6,\"total_tokens\":6,\"completion_tokens\":\"0\"}",
+            "{\"prompt_tokens\":6,\"total_tokens\":6,\"output_tokens\":null}",
+            "{\"prompt_tokens\":6,\"total_tokens\":6,\"completion_tokens\":-1}",
+            "{\"prompt_tokens\":6,\"total_tokens\":6,\"output_tokens\":0.5}",
+            "{\"prompt_tokens\":6,\"total_tokens\":6,\"completion_tokens\":9223372036854775808}"
+        }) {
+            assertThatThrownBy(() -> OpenAiEmbeddings.response(bytes(response.formatted(rejected)), "public", request))
+                    .as(rejected)
+                    .isInstanceOf(OpenAiApi.Failure.class);
+        }
+    }
+
     private static tools.jackson.databind.JsonNode vector(String vector, OpenAiEmbeddings.Request request) {
         return OpenAiEmbeddings.response(
                 bytes(

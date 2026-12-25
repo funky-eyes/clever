@@ -10,6 +10,9 @@ import java.nio.ByteOrder;
 import java.util.Base64;
 import java.util.Set;
 
+import static icu.funkye.clever.llm.OpenAiChatJson.sameCountOrMissing;
+import static icu.funkye.clever.llm.OpenAiChatJson.whole;
+
 /** The bounded, buffered subset of the OpenAI Embeddings wire contract. */
 final class OpenAiEmbeddings {
     private static final int MAX_BATCH = 2048;
@@ -122,12 +125,13 @@ final class OpenAiEmbeddings {
             var usage = src.path("usage");
             var prompt = usage.path("prompt_tokens");
             var total = usage.path("total_tokens");
-            if (!prompt.isIntegralNumber()
-                    || !prompt.canConvertToLong()
-                    || prompt.longValue() < 0
-                    || !total.isIntegralNumber()
-                    || !total.canConvertToLong()
-                    || total.longValue() != prompt.longValue()) throw Failure.provider();
+            // Embeddings generate nothing: aliases must agree with prompt_tokens and generated counts must be zero.
+            if (!whole(prompt)
+                    || !whole(total)
+                    || total.longValue() != prompt.longValue()
+                    || !sameCountOrMissing(usage.path("input_tokens"), prompt.longValue())
+                    || !sameCountOrMissing(usage.path("output_tokens"), 0)
+                    || !sameCountOrMissing(usage.path("completion_tokens"), 0)) throw Failure.provider();
             result.putObject("usage").put("prompt_tokens", prompt.longValue()).put("total_tokens", total.longValue());
         }
         return result;

@@ -10,6 +10,8 @@ import java.net.URI;
 import java.util.List;
 import java.util.Set;
 
+import static icu.funkye.clever.llm.OpenAiChatJson.sameCountOrMissing;
+
 /** Buffered text reranking over OpenAI-compatible, Cohere and Jina HTTP APIs. */
 final class OpenAiRerank {
     static final String COHERE = "cohere";
@@ -236,10 +238,6 @@ final class OpenAiRerank {
                 || !sameCountOrMissing(generated, 0)
                 || !sameCountOrMissing(output, 0)) return null;
         return new LlmUsageStore.Counts(count.longValue(), 0, null, count.longValue());
-    }
-
-    private static boolean sameCountOrMissing(JsonNode value, long expected) {
-        return value.isMissingNode() || OpenAiChatJson.whole(value) && value.longValue() == expected;
     }
 
     private static boolean text(JsonNode value, int limit) {
