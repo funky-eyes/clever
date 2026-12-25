@@ -15,6 +15,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -45,16 +46,21 @@ class LlmAsyncExplanationLookupTest {
                     "chat", "failover", 200, LlmUsageStore.GUARDED_STREAM_PENDING, List.of(), List.of());
             var source = JdbcCompositeSnapshotStoreDomain.verify(stores).primary();
             var down = new AtomicBoolean();
+            var failedRead = new CountDownLatch(1);
             var beforeRead = new java.util.concurrent.ConcurrentLinkedQueue<Runnable>();
             var guarded = (DataSource) Proxy.newProxyInstance(
                     getClass().getClassLoader(), new Class<?>[] {DataSource.class}, (proxy, method, args) -> {
                         if (method.getName().equals("getConnection")) {
-                            if (!Thread.currentThread().getName().equals("clever-llm-explanation-lookup")
-                                    && !Thread.currentThread().getName().equals("clever-llm-usage-writes"))
+                            String thread = Thread.currentThread().getName();
+                            boolean reading = thread.equals("clever-llm-explanation-lookup");
+                            if (!reading && !thread.equals("clever-llm-usage-writes"))
                                 throw new AssertionError("Request thread used JDBC");
                             var hook = beforeRead.poll();
                             if (hook != null) hook.run();
-                            if (down.get()) throw new SQLException("database unavailable", "08006");
+                            if (down.get()) {
+                                if (reading) failedRead.countDown();
+                                throw new SQLException("database unavailable", "08006");
+                            }
                         }
                         try {
                             return method.invoke(source, args);
@@ -75,6 +81,8 @@ class LlmAsyncExplanationLookupTest {
                 assertThat(local.lookup(team, id, ownerKey).explanation().reason())
                         .isEqualTo("guardrail_blocked");
                 durable.saveExplanation(id, requestOwner, record);
+                // A cache miss only schedules the read. Keep the outage active until JDBC observes it.
+                assertThat(failedRead.await(5, TimeUnit.SECONDS)).isTrue();
                 down.set(false);
                 // The write queue has not persisted the local guarded-stream outcome yet.
                 assertThat(local.lookup(team, id, ownerKey).explanation().reason())
@@ -170,7 +178,7 @@ class LlmAsyncExplanationLookupTest {
             java.util.Queue<Runnable> beforeRead,
             LlmUsageStore.ExplanationOwner owner)
             throws Exception {
-        var marker = new java.util.concurrent.CountDownLatch(1);
+        var marker = new CountDownLatch(1);
         beforeRead.add(marker::countDown);
         assertThat(reader.lookup(owner.scope(), UUID.randomUUID().toString(), owner.identityKey()))
                 .isNull();

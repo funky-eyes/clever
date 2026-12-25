@@ -20,6 +20,7 @@ from uuid import uuid4
 
 from llm_tool_output_fixture import (
     TASKS, fixture_text, gateway_connection, gateway_origin, grade_answer, observe_inference, task_label, task_prompt,
+    tool_output_lines,
 )
 from smoke_llm_claude_code import run_claude
 from smoke_llm_codex_cli import run_codex
@@ -141,7 +142,7 @@ def tool_result(client, body, fixture):
                         results.append((item.get("tool_use_id"), "" if item.get("is_error") else trace))
         for _, trace in results:
             if isinstance(trace, str):
-                lines = [re.sub(r"^\s*\d+[→\t]", "", line) for line in trace.splitlines()]
+                lines = tool_output_lines(trace)
                 expected = fixture.read_text(encoding="utf-8").splitlines()
                 if lines == expected or lines == expected + [""]:
                     return tool_ids, True
