@@ -279,6 +279,62 @@ class LlmHeadroomContinuationHttpTest {
         }
     }
 
+    @Test
+    @Timeout(20)
+    void reorderedParallelResultsFallBackToTheEntireOriginalHistory() throws Exception {
+        var surface = Surface.MESSAGES;
+        try (var mock = new Mock(surface, Outcome.REORDERED_RESULTS);
+                var gateway = new Gateway(mock, false, false)) {
+            var request = (ObjectNode) JSON.readTree(surface.request());
+            var messages = request.withArray("messages");
+            for (var calls : List.of(List.of(1, 2), List.of(3))) {
+                var use = messages.addObject().put("role", "assistant").putArray("content");
+                var results = messages.addObject().put("role", "user").putArray("content");
+                for (int id : calls) {
+                    use.add(call(surface, id, false));
+                    results.addObject()
+                            .put("type", "tool_result")
+                            .put("tool_use_id", "r" + id)
+                            .put("content", "original result for call " + id);
+                }
+            }
+            messages.addObject().put("role", "assistant").put("content", "done");
+            messages.addObject().put("role", "user").put("content", "follow-up");
+            var answer = gateway.server.post(surface.path, gateway.bearer, request.toString());
+            assertThat(answer.statusCode()).as(answer.body()).isEqualTo(200);
+            assertThat(mock.compression).hasSize(1);
+            assertThat(mock.relays).isEmpty();
+            assertThat(mock.sent).singleElement().satisfies(body -> assertThat(body.path("messages"))
+                    .isEqualTo(messages));
+            assertThat(gateway.usage
+                            .aggregate(gateway.team, null, gateway.model.id())
+                            .attempts())
+                    .isOne();
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Surface.class)
+    @Timeout(20)
+    void malformedTurnIdFallsBackBeforeSendingAnyRetrievalTool(Surface surface) throws Exception {
+        try (var mock = new Mock(surface, Outcome.INVALID_TURN_ID);
+                var gateway = new Gateway(mock, true, false)) {
+            var answer = gateway.server.post(surface.path, gateway.bearer, surface.request());
+            assertThat(answer.statusCode()).as(answer.body()).isEqualTo(200);
+            assertThat(answer.body()).contains("final answer").doesNotContain(RETRIEVE, HASH, EXCERPT);
+            assertThat(mock.compression).hasSize(1);
+            assertThat(mock.relays).isEmpty();
+            assertThat(mock.sent).singleElement().satisfies(request -> {
+                assertThat(request.toString()).doesNotContain(RETRIEVE, HASH);
+                assertThat(request.path(surface.history).path(0).path("content").stringValue(null))
+                        .isEqualTo(HISTORY);
+            });
+            var total = gateway.usage.aggregate(gateway.team, null, gateway.model.id());
+            assertThat(total.attempts()).isOne();
+            assertThat(total.output()).isEqualByComparingTo("7");
+        }
+    }
+
     @ParameterizedTest
     @EnumSource(Surface.class)
     @Timeout(20)
@@ -568,6 +624,8 @@ class LlmHeadroomContinuationHttpTest {
 
     private enum Outcome {
         REDRIVE,
+        REORDERED_RESULTS,
+        INVALID_TURN_ID,
         RELAY_TRUNCATED,
         RELAY_STALLED,
         ACCOUNT_THROTTLED,
@@ -793,6 +851,13 @@ class LlmHeadroomContinuationHttpTest {
                     ((ObjectNode) history.path(0)).put("content", redrive ? "brief <<ccr:" + HASH + ">>" : "brief");
                 ((ObjectNode) history.path(1)).put("content", "altered assistant");
                 ((ObjectNode) history.path(2)).put("content", "altered latest");
+                if (outcome == Outcome.REORDERED_RESULTS) {
+                    var results = (ArrayNode) history.at("/4/content");
+                    var first = ((ObjectNode) results.get(0)).put("content", "short first");
+                    var second = ((ObjectNode) results.get(1)).put("content", "short second");
+                    results.set(0, second);
+                    results.set(1, first);
+                }
                 var answer = JSON.createObjectNode()
                         .put("turn_id", TURN)
                         .put("tokens_before", 100)
@@ -811,6 +876,14 @@ class LlmHeadroomContinuationHttpTest {
                     body.putArray("tools").add(tool(RETRIEVE, surface == Surface.MESSAGES ? surface : Surface.CHAT));
                 }
                 if (request.at("/gateway/can_relay_response").booleanValue()) obligations.add("relay_usage");
+                if (outcome == Outcome.INVALID_TURN_ID) {
+                    byte[] bytes =
+                            answer.toString().replace(TURN, "turn-\\uD800").getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, bytes.length);
+                    exchange.getResponseBody().write(bytes);
+                    return;
+                }
                 write(exchange, 200, answer);
             }
         }

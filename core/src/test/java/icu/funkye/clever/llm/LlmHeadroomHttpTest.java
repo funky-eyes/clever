@@ -152,6 +152,50 @@ class LlmHeadroomHttpTest {
     }
 
     @Test
+    void compressionRequiresAValidUnicodeTurnIdWithinTheExistingLengthLimit() throws Exception {
+        try (var fixture = new Fixture();
+                var transport = new ApacheLlmTransport(2, Duration.ofSeconds(5))) {
+            var headroom = new LlmHeadroom(transport, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            var policy = new LlmHeadroom.Policy(
+                    new LlmHeadroom.Config(fixture.origin() + "/headroom", 5000, false), SIDECAR_TOKEN);
+            var original = OpenAiChatJson.request(bytes(CHAT_BODY.formatted(false, OLD)));
+            var valid = "t".repeat(126) + "\\uD83C\\uDF10";
+            fixture.turnJson.set("\"" + valid + "\"");
+            var prepared = headroom.prepare(
+                    original,
+                    "native-chat",
+                    LlmHeadroomTranscript.Wire.CHAT,
+                    policy,
+                    false,
+                    false,
+                    System.nanoTime() + TimeUnit.SECONDS.toNanos(5),
+                    RequestAbortSignal.NONE,
+                    () -> {});
+            assertThat(prepared.body().at("/messages/1/content").asText()).isEqualTo("short note");
+            for (String invalid : List.of("42", "\" \"", "\"x" + valid + "\"", "\"id\\uD800\"", "\"\\uDC00id\"")) {
+                fixture.turnJson.set(invalid);
+                assertThatThrownBy(() -> headroom.prepare(
+                                original,
+                                "native-chat",
+                                LlmHeadroomTranscript.Wire.CHAT,
+                                policy,
+                                false,
+                                false,
+                                System.nanoTime() + TimeUnit.SECONDS.toNanos(5),
+                                RequestAbortSignal.NONE,
+                                () -> {}))
+                        .as("turn_id %s", invalid)
+                        .isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> {
+                            assertThat(failure.status).isEqualTo(502);
+                            assertThat(failure.code).isEqualTo("headroom_error");
+                            assertThat(failure.getMessage()).doesNotContain(SIDECAR_TOKEN, OLD, invalid);
+                        });
+            }
+            assertThat(fixture.sidecarCalls).hasValue(6);
+        }
+    }
+
+    @Test
     void failOpenDoesNotSwallowAConflictBeforeSidecarDispatch() throws Exception {
         try (var fixture = new Fixture();
                 var transport = new ApacheLlmTransport(2, Duration.ofSeconds(5))) {
@@ -424,6 +468,15 @@ class LlmHeadroomHttpTest {
         assertThat(fixture.upstreamCalls).hasValue(3);
         assertThat(usage.aggregate(model.teamId(), null, model.id()).attempts()).isEqualTo(3);
 
+        fixture.mode.set(Mode.TRANSFORM);
+        fixture.turnJson.set("\"turn-\\uDC00\"");
+        var malformed = gateway.post(CHAT, bearer, original);
+        assertThat(malformed.statusCode()).isEqualTo(502);
+        assertThat(JSON.readTree(malformed.body()).at("/error/code").asText()).isEqualTo("headroom_error");
+        assertThat(fixture.upstreamCalls).hasValue(3);
+        assertThat(usage.aggregate(model.teamId(), null, model.id()).attempts()).isEqualTo(3);
+        fixture.turnJson.set("\"turn-1\"");
+
         fixture.mode.set(Mode.GUARD);
         assertThat(gateway.post(CHAT, bearer, original).statusCode()).isEqualTo(422);
         assertThat(fixture.upstreamCalls).hasValue(3);
@@ -514,6 +567,7 @@ class LlmHeadroomHttpTest {
         private final AtomicReference<String> sidecarAuth = new AtomicReference<>();
         private final AtomicReference<String> upstreamAuth = new AtomicReference<>();
         private final AtomicReference<Mode> mode = new AtomicReference<>(Mode.TRANSFORM);
+        private final AtomicReference<String> turnJson = new AtomicReference<>("\"turn-1\"");
         private final AtomicReference<Runnable> onCompress = new AtomicReference<>();
 
         Fixture() throws IOException {
@@ -570,7 +624,8 @@ class LlmHeadroomHttpTest {
                     exchange.getResponseBody().flush();
                     return;
                 }
-                reply(exchange, 200, "application/json", response.toString());
+                // Insert raw JSON so an encoder cannot repair an invalid surrogate before the test.
+                reply(exchange, 200, "application/json", response.toString().replace("\"turn-1\"", turnJson.get()));
             }
         }
 

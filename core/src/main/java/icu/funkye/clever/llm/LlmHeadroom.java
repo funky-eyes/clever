@@ -281,9 +281,8 @@ public final class LlmHeadroom {
     }
 
     private static boolean validTurn(JsonNode value) {
-        return value.isTextual()
-                && !value.stringValue(null).isBlank()
-                && value.stringValue(null).length() <= 128;
+        String id = value.stringValue(null);
+        return id != null && !id.isBlank() && id.length() <= 128 && OpenAiChatJson.wellFormedUnicode(id);
     }
 
     static OpenAiApi.Failure error() {

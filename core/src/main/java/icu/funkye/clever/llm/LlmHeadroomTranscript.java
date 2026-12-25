@@ -115,6 +115,7 @@ record LlmHeadroomTranscript(ObjectNode source, Wire wire, List<Slot> slots, int
         if (!offered.isArray() || expected.size() != offered.size()) throw LlmHeadroom.invalid();
         for (int index = 0; index < expected.size(); index++) {
             if (!sameIdentity(expected.get(index), offered.get(index))) throw LlmHeadroom.invalid();
+            if (wire == Wire.MESSAGES) checkResultBindings(expected.get(index), offered.get(index));
         }
         ObjectNode result = null;
         var unbound = new HashSet<>(hashes);
@@ -174,6 +175,18 @@ record LlmHeadroomTranscript(ObjectNode source, Wire wire, List<Slot> slots, int
             }
         }
         return messages;
+    }
+
+    // Messages can carry several parallel results in one user row. Never project text across calls.
+    private static void checkResultBindings(JsonNode original, JsonNode offered) {
+        var blocks = original.path("content");
+        for (int i = 0; i < blocks.size(); i++) {
+            var block = blocks.path(i);
+            if (!"tool_result".equals(block.path("type").stringValue(null))) continue;
+            var candidate = offered.path("content").path(i);
+            if (!block.path("type").equals(candidate.path("type"))
+                    || !block.path("tool_use_id").equals(candidate.path("tool_use_id"))) throw LlmHeadroom.invalid();
+        }
     }
 
     static boolean sameIdentity(JsonNode left, JsonNode right) {
