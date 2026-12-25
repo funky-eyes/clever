@@ -39,6 +39,37 @@ class LlmQuotaContractTest {
         external(StandardDatabaseDialect.MYSQL, "MYSQL");
     }
 
+    @Test
+    void legacyCallerQuota() throws Exception {
+        var cfg = new HikariConfig();
+        cfg.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;IGNORECASE=TRUE");
+        cfg.setUsername("sa");
+        cfg.setPassword("");
+        try (var db = new HikariDataSource(cfg)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            String team = new JdbcIdentityStore(db)
+                    .createTeam("legacy-quota-" + UUID.randomUUID(), "", null, List.of())
+                    .id();
+            String jti = "a123";
+            new JdbcApiTokenStore(db)
+                    .create(new ApiTokenRecord(
+                            jti, "test", jti, Set.of("llm.invoke"), Set.of(team), false, 1, Long.MAX_VALUE, null));
+            var quotas = new JdbcLlmQuotaStore(db);
+            var saved = quotas.replace(team, CALLER, jti, 0, new LlmQuotaStore.Limits(null, null, null, null));
+            // A legacy case-insensitive store may have persisted the caller key with different case.
+            try (var c = db.getConnection();
+                    var legacy = c.prepareStatement(
+                            "UPDATE clever_llm_quota SET target_id='A123',caller_fk='A123' WHERE target_id='a123'")) {
+                assertThat(legacy.executeUpdate()).isOne();
+            }
+            assertThatThrownBy(() -> quotas.get(team, CALLER, "A123")).isInstanceOf(NoSuchElementException.class);
+            assertThat(quotas.get(team, CALLER, jti)).isEqualTo(saved);
+            assertThat(quotas.replace(team, CALLER, jti, 1, new LlmQuotaStore.Limits(null, null, null, null))
+                            .version())
+                    .isEqualTo(2);
+        }
+    }
+
     private void external(StandardDatabaseDialect dialect, String name) throws Exception {
         String prefix = "CLEVER_TEST_" + name + "_";
         String url = System.getenv(prefix + "URL");
@@ -82,7 +113,8 @@ class LlmQuotaContractTest {
             registry.createProvider(p, null);
             var m = new LlmRegistry.Model(key().requestId(), team, "chat", p.id(), "upstream", true, 0);
             registry.createModel(m);
-            var caller = key().requestId();
+            String suffix = key().requestId().substring(1);
+            String caller = "a" + suffix;
             new JdbcApiTokenStore(db)
                     .create(new ApiTokenRecord(
                             caller,
@@ -123,7 +155,17 @@ class LlmQuotaContractTest {
                     .isInstanceOf(NoSuchElementException.class);
             assertThatThrownBy(() -> quotas.replace(other, MODEL, m.id(), 0, unlimited))
                     .isInstanceOf(NoSuchElementException.class);
-            quotas.replace(team, CALLER, caller, 0, new LlmQuotaStore.Limits(null, null, null, 1L));
+            // Caller IDs are case-sensitive: an alias that differs only in case must not resolve to this caller.
+            String wrongAlias = "A" + suffix;
+            assertThatThrownBy(() -> quotas.get(team, CALLER, wrongAlias)).isInstanceOf(NoSuchElementException.class);
+            assertThatThrownBy(() -> quotas.replace(team, CALLER, wrongAlias, 0, unlimited))
+                    .isInstanceOf(NoSuchElementException.class);
+            var savedCallerPolicy =
+                    quotas.replace(team, CALLER, caller, 0, new LlmQuotaStore.Limits(null, null, null, 1L));
+            assertThatThrownBy(() -> quotas.get(team, CALLER, wrongAlias)).isInstanceOf(NoSuchElementException.class);
+            assertThatThrownBy(() -> quotas.replace(team, CALLER, wrongAlias, 1, unlimited))
+                    .isInstanceOf(NoSuchElementException.class);
+            assertThat(quotas.get(team, CALLER, caller)).isEqualTo(savedCallerPolicy);
             quotas.replace(team, MODEL, m.id(), 0, new LlmQuotaStore.Limits(null, 1L, null, null));
             assertThatThrownBy(() -> quotas.replace(team, CALLER, caller, 0, unlimited))
                     .isInstanceOf(LlmRegistry.Conflict.class);

@@ -122,6 +122,7 @@ public final class JdbcLlmQuotaStore implements LlmQuotaStore {
             try (var r = s.executeQuery()) {
                 if (!r.next()) throw new NoSuchElementException();
                 if (scope == Scope.CALLER) {
+                    if (!id.equals(r.getString(1))) throw new NoSuchElementException();
                     String raw = r.getString(2);
                     var teams = raw == null ? null : JSON.readTree(raw);
                     if (teams == null || !teams.isArray()) throw new NoSuchElementException();
