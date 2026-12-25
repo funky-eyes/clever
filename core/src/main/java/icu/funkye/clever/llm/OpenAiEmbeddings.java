@@ -93,7 +93,8 @@ final class OpenAiEmbeddings {
     }
 
     static ObjectNode response(ObjectNode src, String alias, Request request, boolean omittedZeroIndex) {
-        if (src == null || !matches(src.path("object"), "list") || !text(src.path("model"), 255))
+        // A document that also carries a top-level error member is not a successful embedding list.
+        if (src == null || src.has("error") || !matches(src.path("object"), "list") || !text(src.path("model"), 255))
             throw Failure.provider();
         var data = src.path("data");
         if (!data.isArray() || data.size() != request.count()) throw Failure.provider();

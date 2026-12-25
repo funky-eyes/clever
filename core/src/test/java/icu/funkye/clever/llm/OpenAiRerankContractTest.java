@@ -232,6 +232,29 @@ class OpenAiRerankContractTest {
                     assertThat(totals.input()).isEqualByComparingTo("42");
                     assertThat(totals.output()).isEqualByComparingTo("0");
 
+                    // A top-level error mixed into a valid rerank reply must fail closed. The attempt is still
+                    // metered, but it reports no tokens and does not count as a success.
+                    for (String error : List.of("null", "{\"message\":\"private-mixed-error-marker\"}")) {
+                        long attemptsBefore =
+                                usage.aggregate(team, tokenId, modelId).attempts();
+                        primaryReply.set(new Reply(200, ONE_RESULT.replaceFirst("\\{", "{\"error\":" + error + ",")));
+                        var mixed = gateway.post(PATH, token, REQUEST);
+                        assertThat(mixed.statusCode())
+                                .as("error %s: %s", error, mixed.body())
+                                .isEqualTo(502);
+                        assertThat(mixed.body())
+                                .as("error %s", error)
+                                .doesNotContain("private-mixed-error-marker", "private-model", "provider-metadata");
+                        assertWire(observed.remove(), "/v1/rerank", "primary", "private-model", 1);
+                        assertThat(observed).isEmpty();
+                        var afterMixed = usage.aggregate(team, tokenId, modelId);
+                        assertThat(afterMixed.attempts()).as("error %s", error).isEqualTo(attemptsBefore + 1);
+                        assertThat(afterMixed.succeeded()).isEqualTo(totals.succeeded());
+                        assertThat(afterMixed.reported()).isEqualTo(totals.reported());
+                        assertThat(afterMixed.input()).isEqualByComparingTo("42");
+                    }
+                    primaryReply.set(new Reply(200, ONE_RESULT));
+
                     for (String fields : List.of(
                             "\"usage\":{\"input_tokens\":21}",
                             "\"meta\":{\"billed_units\":{\"input_tokens\":21,\"search_units\":1}}")) {
@@ -288,6 +311,25 @@ class OpenAiRerankContractTest {
         } finally {
             upstream.stop(0);
         }
+    }
+
+    @Test
+    void rejectsTopLevelErrorMixedWithAValidResponse() {
+        var input = OpenAiRerank.request(REQUEST.getBytes(StandardCharsets.UTF_8));
+        // An otherwise valid rerank result that also carries a top-level error member is not a success.
+        for (String error : List.of("null", "{\"message\":\"private-error-marker\"}")) {
+            String response = ONE_RESULT.replaceFirst("\\{", "{\"error\":" + error + ",");
+            assertThatThrownBy(() -> OpenAiRerank.response(response.getBytes(StandardCharsets.UTF_8), "rank", input))
+                    .as("error %s", error)
+                    .isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> {
+                        assertThat(failure.status).isEqualTo(502);
+                        assertThat(failure.getMessage()).doesNotContain("private-error-marker", "private-model");
+                    });
+        }
+        // A non-object document is not a rerank result either.
+        assertThatThrownBy(() -> OpenAiRerank.response("[]".getBytes(StandardCharsets.UTF_8), "rank", input))
+                .isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> assertThat(failure.status)
+                        .isEqualTo(502));
     }
 
     @Test

@@ -153,7 +153,8 @@ final class OpenAiRerank {
 
     static Result response(byte[] bytes, String alias, Request request) {
         var upstream = OpenAiChatJson.object(bytes);
-        if (upstream == null) throw Failure.provider();
+        // A document that also carries a top-level error member is not a successful rerank result.
+        if (upstream == null || upstream.has("error")) throw Failure.provider();
         var results = upstream.path("results");
         if (!results.isArray() || results.size() != request.topN()) throw Failure.provider();
         var body = OpenAiChatJson.JSON.createObjectNode().put("model", alias);

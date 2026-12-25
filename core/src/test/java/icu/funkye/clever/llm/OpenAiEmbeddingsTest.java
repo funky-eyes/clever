@@ -177,6 +177,42 @@ class OpenAiEmbeddingsTest {
         }
     }
 
+    @Test
+    void rejectsTopLevelErrorMixedWithAValidResponse() {
+        var request = input("\"text\"");
+        String response =
+                """
+                {"error":%s,"object":"list","model":"private","data":[{"object":"embedding","index":0,"embedding":[1,2]}],"usage":{"prompt_tokens":6,"total_tokens":6}}
+                """;
+        // Control: the same document without an error member is a valid response.
+        String clean = response.formatted("null").replace("\"error\":null,", "");
+        assertThat(OpenAiEmbeddings.response(bytes(clean), "public", request)
+                        .path("data")
+                        .size())
+                .isOne();
+        // An otherwise valid embedding list that also carries a top-level error member is not a success,
+        // whether the error is an object or null.
+        for (String error : new String[] {"null", "{\"message\":\"private-error-marker\"}"}) {
+            assertThatThrownBy(() -> OpenAiEmbeddings.response(bytes(response.formatted(error)), "public", request))
+                    .as("error %s", error)
+                    .isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> {
+                        assertThat(failure.status).isEqualTo(502);
+                        assertThat(failure.getMessage()).doesNotContain("private-error-marker", "private");
+                    });
+        }
+        // Malformed roots fail the same way: a non-object document, a wrong object type, or an empty model.
+        for (String malformed : new String[] {
+            "[]",
+            clean.replace("\"object\":\"list\"", "\"object\":\"other\""),
+            clean.replace("\"model\":\"private\"", "\"model\":\"\"")
+        }) {
+            assertThatThrownBy(() -> OpenAiEmbeddings.response(bytes(malformed), "public", request))
+                    .as(malformed)
+                    .isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> assertThat(failure.status)
+                            .isEqualTo(502));
+        }
+    }
+
     private static tools.jackson.databind.JsonNode vector(String vector, OpenAiEmbeddings.Request request) {
         return OpenAiEmbeddings.response(
                 bytes(
