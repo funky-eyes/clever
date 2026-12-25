@@ -685,6 +685,56 @@ class LlmRealtimeContractTest {
         }
     }
 
+    @Test
+    void rejectsMalformedFunAsrTextBeforeOpeningProvider() throws Exception {
+        try (var fixture = new Fixture(MINUTE, MINUTE, null, LlmRealtimeSocketTest.SECRET, null, 1, true)) {
+            var peer = new Peer();
+            var session =
+                    fixture.realtime.open(funAsrRequest(fixture.bearer), peer).session();
+            session.connected();
+
+            // A lone surrogate escape anywhere inside an optional payload field rejects the run-task.
+            String malformed = UUID.randomUUID().toString();
+            session.text(startFunAsr(malformed)
+                            .replace("\"alias\"}", "\"alias\",\"options\":{\"format\":\"\\uD800\"}}"))
+                    .toCompletableFuture()
+                    .get(3, TimeUnit.SECONDS);
+            assertThat(fixture.supplier.opened).isEmpty();
+            assertThat(take(peer.inbound))
+                    .contains("task-failed", "invalid_request")
+                    .doesNotContain(malformed);
+            assertThat(take(peer.closed)).isEqualTo(1008);
+            assertThat(fixture.supplier.inbound).isEmpty();
+
+            assertThat(fixture.aggregate().requests()).isZero();
+        }
+    }
+
+    @Test
+    void rejectsMalformedFunAsrTranscriptBeforeRelayAndUsage() throws Exception {
+        try (var fixture = new Fixture(MINUTE, MINUTE, null, LlmRealtimeSocketTest.SECRET, null, 1, true)) {
+            var peer = new Peer();
+            var session =
+                    fixture.realtime.open(funAsrRequest(fixture.bearer), peer).session();
+            session.connected();
+            String id = UUID.randomUUID().toString();
+            runFunAsr(fixture, session, peer, id);
+            relayFunAsr(fixture, peer, id, "result-generated", "2.5");
+            String malformedResult = "{\"header\":{\"event\":\"result-generated\",\"task_id\":\"" + id
+                    + "\"},\"payload\":{\"output\":{\"sentence\":{\"text\":\"\\uDC00\"}},\"usage\":{\"duration\":3}}}";
+            fixture.supplier.send(new TextWebSocketFrame(malformedResult));
+            assertThat(take(peer.inbound))
+                    .contains(id, "task-failed", "upstream_error")
+                    .doesNotContain("sentence", "\\uDC00", "text");
+            assertThat(take(peer.closed)).isEqualTo(1011);
+            take(fixture.supplier.disconnected);
+            var usage = fixture.settled();
+            assertThat(usage.requests()).isOne();
+            assertThat(usage.audioDurationMillis()).isEqualByComparingTo("2500");
+            assertThat(usage.upstreamErrors()).isOne();
+        }
+    }
+
     private static String runFunAsr(Fixture fixture, WebSocketEndpoint.Session session, Peer peer, String id)
             throws Exception {
         session.text(startFunAsr(id)).toCompletableFuture().get(3, TimeUnit.SECONDS);

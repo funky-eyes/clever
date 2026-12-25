@@ -116,13 +116,16 @@ public final class LlmSemanticChatCache {
             var bytes = ByteBuffer.wrap(encoded).order(ByteOrder.LITTLE_ENDIAN);
             double dot = 0;
             double squares = 0;
+            boolean identical = true;
             for (double coordinate : coordinates) {
                 float saved = bytes.getFloat();
                 if (!Float.isFinite(saved)) return Double.NaN;
+                identical &= saved == (float) coordinate;
                 dot += coordinate * saved;
                 squares += (double) saved * saved;
             }
-            return squares == 0 ? Double.NaN : Math.min(1, dot / Math.sqrt(squares));
+            if (squares == 0) return Double.NaN;
+            return identical ? 1 : Math.min(1, dot / Math.sqrt(squares));
         }
 
         private double similarity(Vector other) {

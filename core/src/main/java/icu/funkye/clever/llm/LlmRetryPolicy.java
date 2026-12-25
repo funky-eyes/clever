@@ -8,12 +8,18 @@ import java.io.IOException;
 import java.net.ConnectException;
 import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpHeaders;
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.ZonedDateTime;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
+import java.time.format.DateTimeFormatterBuilder;
+import java.time.format.ResolverStyle;
+import java.time.format.SignStyle;
+import java.time.temporal.ChronoField;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -142,6 +148,20 @@ public record LlmRetryPolicy(
         }
     }
 
+    private static final DateTimeFormatter IMF_FIXDATE = new DateTimeFormatterBuilder()
+            .appendPattern("EEE, ")
+            .appendValue(ChronoField.DAY_OF_MONTH, 1, 2, SignStyle.NOT_NEGATIVE)
+            .appendPattern(" MMM ")
+            .appendValue(ChronoField.YEAR, 4)
+            .appendPattern(" HH:mm:ss 'GMT'")
+            .toFormatter(Locale.ENGLISH)
+            .withResolverStyle(ResolverStyle.STRICT);
+    private static final DateTimeFormatter ASCTIME_DATE = new DateTimeFormatterBuilder()
+            .appendPattern("EEE MMM ppd HH:mm:ss ")
+            .appendValue(ChronoField.YEAR, 4)
+            .toFormatter(Locale.ENGLISH)
+            .withResolverStyle(ResolverStyle.STRICT);
+
     static long retryAfterMillis(HttpHeaders headers, Instant now) {
         var values = headers.allValues("retry-after");
         if (values.size() != 1) return 0;
@@ -154,12 +174,28 @@ public record LlmRetryPolicy(
                 return Long.MAX_VALUE;
             }
         }
-        if (value.length() > 40 || !value.endsWith(" GMT")) return 0;
+        if (value.length() > 40) return 0;
         try {
-            Instant retryAt = ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME)
-                    .toInstant();
-            return Math.max(0, Duration.between(now, retryAt).toMillis());
-        } catch (DateTimeParseException | ArithmeticException invalid) {
+            LocalDateTime parsed;
+            if (!value.endsWith(" GMT")) {
+                parsed = LocalDateTime.parse(value, ASCTIME_DATE);
+            } else if (value.indexOf(',') == 3) {
+                parsed = LocalDateTime.parse(value, IMF_FIXDATE);
+            } else {
+                // RFC 9110 §5.6.7. A two-digit year beyond the 50-year boundary denotes a past date.
+                var utcNow = LocalDateTime.ofInstant(now, ZoneOffset.UTC);
+                var rfc850 = new DateTimeFormatterBuilder()
+                        .appendPattern("EEEE, dd-MMM-")
+                        .appendValueReduced(ChronoField.YEAR, 2, 2, utcNow.getYear() - 49)
+                        .appendPattern(" HH:mm:ss 'GMT'")
+                        .toFormatter(Locale.ENGLISH)
+                        .withResolverStyle(ResolverStyle.STRICT);
+                parsed = LocalDateTime.parse(value, rfc850);
+                if (parsed.isAfter(utcNow.plusYears(50))) return 0;
+            }
+            return Math.max(
+                    0, Duration.between(now, parsed.toInstant(ZoneOffset.UTC)).toMillis());
+        } catch (DateTimeException | ArithmeticException invalid) {
             return 0;
         }
     }

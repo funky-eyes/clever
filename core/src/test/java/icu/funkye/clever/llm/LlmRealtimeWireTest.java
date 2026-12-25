@@ -150,6 +150,49 @@ class LlmRealtimeWireTest {
         assertThat(forward(valid)).isEqualTo(valid);
     }
 
+    @Test
+    void funAsrCommandsRejectLoneSurrogatesInEscapesKeysAndRawText() {
+        String id = "0f3aab5c6d7e8f4a2b1c9d0e1f2a3b4c";
+        String run = "{\"header\":{\"action\":\"run-task\",\"task_id\":\"%s\",\"streaming\":\"duplex\"},"
+                + "\"payload\":{\"task_group\":\"audio\",\"task\":\"asr\",\"function\":\"recognition\",\"model\":\"alias\"%s}}";
+        for (String bad : new String[] {
+            ",\"options\":{\"format\":\"\\uD800\"}",
+            ",\"options\":{\"format\":\"a\\uDC00b\"}",
+            ",\"options\":{\"\\uD83D\":1}",
+            ",\"options\":{\"nested\":[{\"\\uDC00\":\"x\"}]}",
+            ",\"options\":{\"format\":\"" + Character.MIN_HIGH_SURROGATE + "\"}"
+        }) {
+            assertThat(LlmFunAsrWire.start(run.formatted(id, bad))).as(bad).isNull();
+            String finish = "{\"header\":{\"action\":\"finish-task\",\"task_id\":\"" + id
+                    + "\"},\"payload\":{\"input\":{}" + bad + "}}";
+            assertThat(LlmFunAsrWire.finish(finish, id)).as(bad).isFalse();
+        }
+        assertThat(LlmFunAsrWire.start(run.formatted(id, ",\"options\":{\"format\":\"\\uD83D\\uDE00 中文\"}")))
+                .isNotNull();
+        assertThat(LlmFunAsrWire.finish(
+                        "{\"header\":{\"action\":\"finish-task\",\"task_id\":\"" + id
+                                + "\",\"streaming\":\"duplex\"},\"payload\":{\"input\":{},\"note\":\"\\uD83D\\uDE00 中文\"}}",
+                        id))
+                .isTrue();
+        String generated = "{\"header\":{\"event\":\"result-generated\",\"task_id\":\"" + id
+                + "\"},\"payload\":{\"usage\":{\"duration\":2.5}%s}}";
+        for (String bad : new String[] {
+            ",\"output\":{\"sentence\":{\"text\":\"\\uD800\"}}",
+            ",\"output\":{\"sentence\":{\"text\":\"a\\uDC00b\"}}",
+            ",\"output\":{\"sentence\":{\"\\uD800\":1}}",
+            ",\"output\":{\"sentence\":{\"text\":\"" + Character.MIN_LOW_SURROGATE + "\"}}"
+        }) {
+            assertThat(LlmFunAsrWire.received(generated.formatted(bad), id))
+                    .as(bad)
+                    .isNull();
+        }
+        var valid = LlmFunAsrWire.received(
+                generated.formatted(",\"output\":{\"sentence\":{\"\\uD83D\\uDE00\":\"\\uD83D\\uDE00 中文\"}}"), id);
+        assertThat(valid.kind()).isEqualTo("result-generated");
+        assertThat(valid.durationMillis()).isEqualTo(2500L);
+        assertThat(LlmFunAsrWire.received(generated.formatted(""), id).kind()).isEqualTo("result-generated");
+    }
+
     private static String forward(String text) {
         return LlmRealtimeWire.callerEvent(text, LlmRealtimeWire.event(text), "public-model", "native-model");
     }

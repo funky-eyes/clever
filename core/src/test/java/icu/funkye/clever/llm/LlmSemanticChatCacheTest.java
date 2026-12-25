@@ -597,6 +597,47 @@ class LlmSemanticChatCacheTest {
         assertThat(semantic.find(query, vector(0, -1), 1).key()).isEqualTo(newest);
     }
 
+    @Test
+    void independentlyEncodedSharedVectorScoresExactlyOneAndStaysBounded() {
+        var query = query(request("diagonal"));
+        var key = new Key("shared diagonal");
+        var memory = new LlmSemanticChatCache();
+        memory.put(query, vector(1, 1), key, 60);
+        assertThat(memory.find(query, vector(1, 1), 1).key()).isEqualTo(key);
+
+        byte[] identical = vector(1, 1).sharedBytes();
+        var diagonal = vector(1, 1);
+        assertThat(diagonal.sharedSimilarity(identical)).isEqualTo(1.0);
+
+        var near = vector(1, 1.0001);
+        assertThat(diagonal.sharedSimilarity(near.sharedBytes()))
+                .isLessThan(1.0)
+                .isGreaterThan(0.99);
+        assertThat(near.sharedSimilarity(identical)).isLessThan(1.0).isGreaterThan(0.99);
+        assertThat(memory.find(query, near, 1)).isNull();
+        assertThat(memory.find(query, near, 0.99).key()).isEqualTo(key);
+
+        assertThat(diagonal.sharedSimilarity(vector(-1, -1).sharedBytes())).isLessThan(0.0);
+        byte[] nonFinite = java.nio.ByteBuffer.allocate(8)
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .putFloat(Float.NaN)
+                .putFloat(Float.POSITIVE_INFINITY)
+                .array();
+        byte[] zero = new byte[8];
+        for (byte[] invalid : new byte[][] {
+            null,
+            new byte[7],
+            new byte[9],
+            new byte[0],
+            nonFinite,
+            zero,
+            vector(1, 1, 0).sharedBytes()
+        })
+            assertThat(diagonal.sharedSimilarity(invalid))
+                    .as(java.util.Arrays.toString(invalid))
+                    .isNaN();
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {2, 3})
     void dimensionChangeOnPutEvictsOnlyThatCallerNamespace(int lookupDimensions) {

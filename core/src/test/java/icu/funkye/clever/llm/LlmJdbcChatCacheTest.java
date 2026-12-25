@@ -55,6 +55,21 @@ class LlmJdbcChatCacheTest {
             assertThat(left.put(FIRST, "new".getBytes(), 60, null)).isTrue();
             assertThat(right.read(match, 256)).isNull();
             assertThat(right.find(query, vector, 0.99)).isNull();
+
+            // Compare separate reads at the strictest supported threshold.
+            assertThat(left.put(
+                            FIRST, "diagonal".getBytes(), 604800, new LlmSemanticProbe.Result(query, vector("[1,1]"))))
+                    .isTrue();
+            var diagonal = right.find(query, vector("[1,1]"), 1);
+            assertThat(diagonal).isNotNull();
+            assertThat(diagonal.key()).isEqualTo(FIRST);
+            assertThat(diagonal.similarity()).isEqualTo(1.0);
+            assertThat(right.read(diagonal, 256).value()).isEqualTo("diagonal".getBytes());
+            var nearMiss = vector("[1,1.0001]");
+            var near = right.find(query, nearMiss, 0.99);
+            assertThat(near.key()).isEqualTo(FIRST);
+            assertThat(near.similarity()).isLessThan(1.0);
+            assertThat(right.find(query, nearMiss, 1)).isNull();
             left.purgeExpired();
         }
     }
@@ -220,10 +235,14 @@ class LlmJdbcChatCacheTest {
         var entered = new CountDownLatch(1);
         var released = new CountDownLatch(1);
         var finished = new CountDownLatch(1);
+        var waiting = new AtomicReference<Thread>();
         DataSource stalled = (DataSource) Proxy.newProxyInstance(
                 getClass().getClassLoader(), new Class<?>[] {DataSource.class}, (proxy, method, args) -> {
                     if (!method.getName().equals("getConnection")) throw new UnsupportedOperationException();
                     entered.countDown();
+                    // The driver thread interrupts the reader, which is inside the bounded cache wait,
+                    // instead of racing the main test thread against the 250 ms deadline.
+                    waiting.get().interrupt();
                     try {
                         for (; ; ) {
                             try {
@@ -242,12 +261,12 @@ class LlmJdbcChatCacheTest {
         var result = new AtomicReference<LlmJdbcChatCache.Snapshot>();
         var interrupted = new AtomicBoolean();
         var reader = Thread.startVirtualThread(() -> {
+            waiting.set(Thread.currentThread());
             result.set(cache.read(FIRST, 256));
             interrupted.set(Thread.currentThread().isInterrupted());
         });
         try {
             assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
-            reader.interrupt();
             reader.join(5_000);
             assertThat(reader.isAlive()).isFalse();
             assertThat(result.get()).isNull();

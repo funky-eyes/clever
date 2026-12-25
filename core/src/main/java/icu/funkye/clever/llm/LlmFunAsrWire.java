@@ -55,7 +55,7 @@ final class LlmFunAsrWire {
     }
 
     static Start start(String text) {
-        var event = command(text);
+        var event = LlmRealtimeWire.eventObject(text);
         if (event == null) return null;
         var header = event.path("header");
         var payload = event.path("payload");
@@ -72,23 +72,16 @@ final class LlmFunAsrWire {
     }
 
     static boolean finish(String text, String id) {
-        var event = command(text);
+        var event = LlmRealtimeWire.eventObject(text);
         return event != null
                 && textEquals(event.at("/header/action"), "finish-task")
                 && textEquals(event.at("/header/task_id"), id);
     }
 
-    private static ObjectNode command(String text) {
-        byte[] bytes = text.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        return bytes.length <= icu.funkye.clever.routing.WebSocketEndpoint.MAX_MESSAGE_BYTES
-                ? OpenAiChatJson.object(bytes)
-                : null;
-    }
-
     record Event(String kind, Long durationMillis) {}
 
     static Event received(String text, String id) {
-        var event = command(text);
+        var event = LlmRealtimeWire.eventObject(text);
         if (event == null || !textEquals(event.at("/header/task_id"), id)) return null;
         String kind = event.at("/header/event").stringValue(null);
         if (kind == null) return null;
