@@ -8,6 +8,7 @@ import org.apache.hc.core5.http.ContentType;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
+import java.net.http.HttpRequest;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -179,11 +180,20 @@ final class VertexOAuth {
     }
 
     /** Each storage worker owns one fixed credential and never uses the inference cache. */
-    static final class StorageAccess {
+    static final class StorageAccess implements AutoCloseable {
         private final Credential credential;
+        private final URI metadata;
+        private final LlmCloudIdentity identity = new LlmCloudIdentity();
         private Token current;
 
+        StorageAccess(URI base) {
+            credential = null;
+            URI origin = VertexLlm.loopback(base) ? base : URI.create("http://169.254.169.254");
+            metadata = origin.resolve("/computeMetadata/v1/instance/service-accounts/default/token");
+        }
+
         StorageAccess(String raw, URI base) {
+            metadata = null;
             try {
                 credential = parse(raw);
                 validateDestination(base, credential.uri());
@@ -194,17 +204,36 @@ final class VertexOAuth {
 
         String authorize(ApacheLlmTransport http, long deadline) throws IOException, InterruptedException {
             if (current == null || current.refreshAt() - System.nanoTime() <= 0)
-                current = exchange(
-                        http,
-                        credential,
-                        "https://www.googleapis.com/auth/devstorage.read_write",
-                        deadline,
-                        RequestAbortSignal.NONE);
+                current = metadata != null
+                        ? metadataToken(deadline)
+                        : exchange(
+                                http,
+                                credential,
+                                "https://www.googleapis.com/auth/devstorage.read_write",
+                                deadline,
+                                RequestAbortSignal.NONE);
             return active(current, deadline, RequestAbortSignal.NONE);
         }
 
         void invalidate() {
             current = null;
+        }
+
+        private Token metadataToken(long deadline) throws IOException, InterruptedException {
+            var request = HttpRequest.newBuilder(metadata)
+                    .header("Metadata-Flavor", "Google")
+                    .GET()
+                    .build();
+            var response = identity.metadata(request, deadline);
+            if (!response.headers().allValues("Metadata-Flavor").equals(java.util.List.of("Google")))
+                throw Failure.provider();
+            return token(response);
+        }
+
+        @Override
+        public void close() {
+            invalidate();
+            identity.close();
         }
     }
 
@@ -247,6 +276,7 @@ final class VertexOAuth {
             throw Failure.provider();
         var body = OpenAiChatJson.object(response.body());
         if (body == null
+                || body.hasNonNull("error")
                 || !"Bearer".equalsIgnoreCase(body.path("token_type").asText(null))
                 || !OpenAiChatJson.whole(body.path("expires_in"))) throw Failure.provider();
         long seconds = body.get("expires_in").longValue();

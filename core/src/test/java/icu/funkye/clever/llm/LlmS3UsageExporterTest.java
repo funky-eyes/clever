@@ -56,6 +56,22 @@ class LlmS3UsageExporterTest {
     }
 
     @Test
+    void signsUncompressedNdjsonWithoutContentEncoding() {
+        var target = LlmS3UsageExporter.endpoint(REGION, "clever-test")
+                .resolve("/data/v2/dt%3D2026-10-05/hh%3D11/object.ndjson");
+        // Independent Python hashlib and hmac vector for this exact path, date and plain UTF-8 entity.
+        byte[] bytes = "{}\n".getBytes(StandardCharsets.UTF_8);
+        var signed = LlmS3UsageExporter.signedHeaders(target, bytes, REGION, KEY, SECRET, TOKEN, START, false);
+        assertThat(signed)
+                .doesNotContainKey("content-encoding")
+                .containsEntry(
+                        "x-amz-content-sha256", "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356");
+        assertThat(signed.get("authorization"))
+                .doesNotContain("content-encoding")
+                .endsWith("Signature=6482533a00963f7031a4996bfb67c2a91518ab297a0b4c0be25c318fd457e7ab");
+    }
+
+    @Test
     void signsConditionalPutWithSingleEncodedPartitionAndCompressedPayloadDigest() {
         var endpoint = LlmS3UsageExporter.endpoint(REGION, "clever-test");
         assertThat(endpoint).isEqualTo(URI.create("https://clever-test.s3.us-east-1.amazonaws.com"));

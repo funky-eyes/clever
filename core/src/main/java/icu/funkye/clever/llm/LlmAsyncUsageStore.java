@@ -33,6 +33,10 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
     private final boolean bestEffort;
     private final LongSupplier quotaClock;
 
+    LlmUsageObjectEvents objectEvents() {
+        return durable.objectEvents();
+    }
+
     private record AccountGroup(String providerId, String accountId) {}
 
     public LlmAsyncUsageStore(JdbcLlmUsageStore durable, LlmUsageWriteQueue queue, LlmPriceSnapshot prices) {

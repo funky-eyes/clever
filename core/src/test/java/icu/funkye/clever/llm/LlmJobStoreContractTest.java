@@ -9,6 +9,7 @@ import icu.funkye.clever.persistence.LlmJdbcModule;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.StoreRegistry;
 import icu.funkye.clever.persistence.jdbc.JdbcIdentityStore;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
 import icu.funkye.clever.security.SecretCipher;
 import org.junit.jupiter.api.Test;
 
@@ -22,6 +23,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -65,7 +67,13 @@ class LlmJobStoreContractTest {
             new JdbcSchemaMigrator(db, dialect).migrate();
             var writer = stores(db, dialect);
             var jobs = writer.require(LlmJobStore.class);
-            var replica = stores(second, dialect).require(LlmJobStore.class);
+            var reader = stores(second, dialect);
+            var replica = reader.require(LlmJobStore.class);
+            var summaries = new ConcurrentLinkedQueue<LlmUsageObjectEvents.Event>();
+            var producer = ((JdbcLlmUsageStore) writer.require(LlmUsageStore.class)).objectEvents();
+            var subscriber = ((JdbcLlmUsageStore) reader.require(LlmUsageStore.class)).objectEvents();
+            var detachWriter = producer.subscribeJobs(summaries::add);
+            var detachReader = subscriber.subscribeJobs(summaries::add);
             var files = writer.require(LlmFileStore.class);
             var registry = writer.require(LlmRegistry.class);
             var callers = writer.require(LlmCallerStore.class);
@@ -219,6 +227,11 @@ class LlmJobStoreContractTest {
                     .isFalse();
             var completed =
                     new LlmJobStore.Snapshot("{\"status\":\"completed\"}", "completed", true, 120L, 67L, null, null);
+            // A failed output binding rolls back the terminal transition. No notification may escape.
+            assertThatThrownBy(() -> jobs.update(a, completed, List.of(collision)))
+                    .isInstanceOf(SQLException.class);
+            assertThat(replica.findBound(team, a.kind(), a.id())).contains(newer);
+            assertThat(summaries).isEmpty();
             var winner = jobs.update(a, completed, List.of(output));
             assertThat(winner.revision()).isEqualTo(2);
             assertThat(files.find(team, output.id())).isEmpty();
@@ -227,6 +240,15 @@ class LlmJobStoreContractTest {
             var ignored = output(file, "wire-stale-" + id(), now);
             assertThat(replica.update(newer, running(), List.of(ignored))).isEqualTo(winner);
             assertThat(files.find(team, ignored.id())).isEmpty();
+
+            assertThat(replica.update(a, completed, List.of())).isEqualTo(winner);
+            assertThat(summaries).hasSize(1);
+            var batchSummary = (LlmUsageObjectEvents.JobTerminal) summaries.remove();
+            assertThat(batchSummary.kind()).isEqualTo("batch");
+            assertThat(batchSummary.status()).isEqualTo("completed");
+            assertThat(batchSummary.input()).isEqualTo(120L);
+            assertThat(batchSummary.output()).isEqualTo(67L);
+            assertThat(batchSummary.trained()).isNull();
 
             var success = new LlmJobStore.Snapshot(
                     "{\"status\":\"succeeded\"}", "succeeded", true, null, null, 961L, "ft:private");
@@ -242,9 +264,26 @@ class LlmJobStoreContractTest {
                 assertThat(right.get(10, TimeUnit.SECONDS)).isEqualTo(result);
                 assertThat(result.revision()).isOne();
                 assertThat(result.snapshot()).isIn(success, failed);
+                assertThat(summaries).hasSize(1);
+                var terminal = (LlmUsageObjectEvents.JobTerminal) summaries.remove();
+                assertThat(terminal.kind()).isEqualTo("fine_tuning");
+                assertThat(terminal.status()).isEqualTo(result.snapshot().status());
+                assertThat(terminal.trained()).isEqualTo(result.snapshot().trainedTokens());
+                assertThat(terminal.toString()).doesNotContain("ft:private", training.upstreamId(), team);
                 assertThat(replica.findBound(team, "fine_tuning", training.id()))
                         .contains(result);
             }
+            var immediate = job(batch, caller, "native-immediate", inputs, now + 2, completed);
+            assertThatThrownBy(() -> jobs.insert(immediate, List.of(collision))).isInstanceOf(SQLException.class);
+            assertThat(summaries).isEmpty();
+            jobs.insert(immediate);
+            assertThatThrownBy(() -> replica.insert(immediate)).isInstanceOf(SQLException.class);
+            assertThat(jobs.update(immediate, failed)).isEqualTo(immediate);
+            assertThat(summaries).hasSize(1);
+            assertThat(((LlmUsageObjectEvents.JobTerminal) summaries.remove()).status())
+                    .isEqualTo("completed");
+            detachReader.run();
+            detachWriter.run();
             registry.updateProvider(provider, true, "rotated-test-only");
             assertThat(replica.find(team, caller.jti(), "batch", a.id())).isEmpty();
             assertThat(replica.list(team, caller.jti(), "fine_tuning", null, 1).data())
@@ -291,6 +330,22 @@ class LlmJobStoreContractTest {
             String upstream,
             Map<String, LlmJobStore.Input> inputs,
             long now) {
+        return job(
+                model,
+                caller,
+                upstream,
+                inputs,
+                now,
+                new LlmJobStore.Snapshot("{\"status\":\"queued\"}", "queued", false, null, null, null, null));
+    }
+
+    private static LlmJobStore.Entry job(
+            LlmRegistry.Model model,
+            ApiTokenRecord caller,
+            String upstream,
+            Map<String, LlmJobStore.Input> inputs,
+            long now,
+            LlmJobStore.Snapshot snapshot) {
         return new LlmJobStore.Entry(
                 "job-" + id(),
                 model.capability().wireName(),
@@ -305,7 +360,7 @@ class LlmJobStoreContractTest {
                 inputs,
                 now,
                 0,
-                new LlmJobStore.Snapshot("{\"status\":\"queued\"}", "queued", false, null, null, null, null));
+                snapshot);
     }
 
     private static LlmFileStore.Entry output(LlmRegistry.Model file, String nativeId, long now) {

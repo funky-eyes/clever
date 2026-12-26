@@ -402,6 +402,16 @@ Responses 모델 별칭의 **Headroom policy** 에서 신뢰할 수 있는 압�
 
 [사용량 내보내기](../../llm-registry.md#object-storage-usage-export)에서 S3 호환 HTTPS 엔드포인트, Google Cloud Storage, Azure Blob을 각각 설정할 수 있습니다. 전용 자격 증명을 사용하세요. 비동기 전송 시 이벤트가 누락될 수 있습니다. Azure Blob 기본 주소를 변경할 때만 `CLEVER_LLM_AZURE_BLOB_ENDPOINT`에 신뢰할 수 있는 HTTPS 오리진을 지정하세요. GCS XML API 주소를 변경하려면 `CLEVER_LLM_GCS_ENDPOINT`에 신뢰할 수 있는 HTTPS 오리진만 지정하세요. Google에서 발급한 스토리지 액세스 토큰이 이 주소로 전송됩니다.
 
+기본 Amazon S3와 GCS만 [워크로드 ID](../../llm-registry.md#cloud-identity-for-usage-export)를 지원합니다. `CLEVER_LLM_S3_AUTH_MODE` 또는 `CLEVER_LLM_GCS_AUTH_MODE`를 `cloud_identity`로 설정하고 해당 대상의 명시적 내보내기 자격 증명과 사용자 지정 엔드포인트를 제거하세요. 워크로드에 대상 버킷에서 객체를 생성할 권한이 있는지 확인하세요.
+
+객체 저장소 대상별로 [경로 접두사와 압축 방식](../../llm-registry.md#object-prefixes-and-compression)을 설정할 수 있습니다. Amazon S3에 압축하지 않은 NDJSON을 쓰려면 `CLEVER_LLM_S3_COMPRESSION=none`을 설정하세요.
+
+[객체 업로드 재시도](../../llm-registry.md#object-upload-retries)는 기본적으로 꺼져 있습니다. `CLEVER_LLM_S3_MAX_RETRIES=1`을 설정하면 지정된 일시적 HTTP 오류가 발생했을 때 한 번 더 시도합니다. 모든 시도는 2초의 제한 시간과 새로 만들기 전용 객체 키를 공유합니다. 쓰기 결과가 불확실하면 실패로 기록될 수 있습니다.
+
+[캐시 적중 기록](../../llm-registry.md#cache-hit-objects)은 기본적으로 꺼져 있습니다. `CLEVER_LLM_S3_CACHE_EVENTS=true`를 설정하면 최종 검사를 통과한 Chat의 정확 일치 및 의미 기반 캐시 적중을 `cache_hit/`에 따로 기록합니다. 토큰 수가 있다면 원래 응답의 값이므로 청구 내역과 분리하여 집계하세요. 임베딩 조회에는 여전히 비용이 발생할 수 있습니다.
+
+`CLEVER_LLM_S3_JOB_EVENTS=true`를 설정하면 [작업 종료 요약](../../llm-registry.md#terminal-job-objects)을 `job_terminal/`에 기록합니다. 기본적으로 꺼져 있습니다. 배치 또는 미세 조정 작업의 종료 상태가 처음으로 커밋된 후 기록합니다. 폴링으로 추론 요금이 추가되지 않으며 보고되지 않은 토큰 수는 생략합니다.
+
 비용 및 예산에서 업스트림 모델 요금, 시도당 예약액, 팀의 일일, 주간, 월간 또는 분기 한도를 설정하고 통화별 비용 추정치와 진행 중이거나 미확정인 예약액을 확인합니다. JDBC 백엔드는 MCP 프로덕션 스냅샷을 비활성화해도 LLM 스냅샷을 사용합니다. 스토리지 트랜잭션 영역을 검증할 수 없으면 시작이 실패합니다. `local` 모드에서는 각 게이트웨이는 마지막으로 읽은 정책에 따라 금액을 로컬에서 예약합니다. 다른 복제본은 다음 스냅샷 갱신에 성공하면 커밋된 요금을 반영합니다.
 
 `clever.properties`에서 `clever.llm.accounting.mode=local`(기본값)을 설정합니다. 환경 변수 `CLEVER_LLM_ACCOUNTING_MODE=database`가 우선하며 여러 게이트웨이가 같은 기본 데이터베이스에서 TPM, 일일 토큰 한도 및 예산을 예약합니다. 한도를 소진하면 429를, 승인을 확인할 수 없으면 503을 반환합니다. 실제 사용량은 예약량을 초과할 수 있습니다. 두 모드 모두 RPM, 조건부 속도 제한 및 동시 요청 수는 프로세스별로 집계합니다. 전환 전에 진행 중인 요청을 마치고 로컬 저널을 재생한 뒤 원장과 대조합니다. 모든 복제본에 같은 모드를 설정하고 `database`를 활성화하기 전에 저널 설정을 제거합니다. 아래 비동기 전송 및 저널 안내는 `local`에 적용됩니다. [과금 모드 및 복구](../../llm-replica-contract.md#choose-a-billing-topology)를 참조하세요.

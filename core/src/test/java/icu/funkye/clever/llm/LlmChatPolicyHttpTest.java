@@ -113,7 +113,9 @@ class LlmChatPolicyHttpTest {
                 var router = new Router();
                 new OpenAiApi(new LlmCallerAccess(auth, registry, target), adapter, 65536).register(router);
                 new LlmManagementApi(auth, registry, target, null).register(router, usage);
-                try (var gateway = new NettyHttp1TestServer(router)) {
+                try (var gateway = new NettyHttp1TestServer(router);
+                        var exports = new LlmCloudUsageCapture(transport, usage);
+                        var cacheExports = new LlmCloudUsageCapture(transport, usage, true)) {
                     var original = gateway.post(CHAT, first, prompt("hello"));
                     var equivalent = gateway.post(
                             CHAT,
@@ -129,6 +131,37 @@ class LlmChatPolicyHttpTest {
                     assertThat(original.headers().firstValue("x-clever-request-id"))
                             .isNotEqualTo(equivalent.headers().firstValue("x-clever-request-id"));
                     assertThat(hits).hasValue(1);
+                    var event = exports.finish(1).getFirst();
+                    var combined = cacheExports.finish(2);
+                    assertThat(combined).containsOnlyOnce(event);
+                    var saved = combined.stream()
+                            .filter(n -> !n.equals(event))
+                            .findFirst()
+                            .orElseThrow();
+                    assertThat(saved.propertyNames())
+                            .containsExactlyInAnyOrder(
+                                    "schema_version",
+                                    "event_type",
+                                    "cache_layer",
+                                    "occurred_at",
+                                    "saved_input_tokens",
+                                    "saved_output_tokens",
+                                    "saved_total_tokens");
+                    assertThat(saved.path("event_type").asString()).isEqualTo("cache_hit");
+                    assertThat(saved.path("cache_layer").asString()).isEqualTo("exact");
+                    assertThat(saved.path("schema_version").asString()).isEqualTo("1.0");
+                    assertThat(Instant.parse(saved.path("occurred_at").asString())
+                                    .toEpochMilli())
+                            .isPositive();
+                    assertThat(saved.path("saved_input_tokens").longValue()).isEqualTo(5);
+                    assertThat(saved.path("saved_output_tokens").longValue()).isEqualTo(3);
+                    assertThat(saved.path("saved_total_tokens").longValue()).isEqualTo(8);
+                    assertThat(saved.toString())
+                            .doesNotContain(first, team, "test-provider-only-secret", "hello", "answer", "provider-id");
+                    assertThat(event.path("total_tokens").longValue()).isEqualTo(8);
+                    assertThat(event.path("stream").booleanValue()).isFalse();
+                    assertThat(event.toString())
+                            .doesNotContain(first, team, "test-provider-only-secret", "hello", "answer", "provider-id");
                     assertThat(message(gateway.post(CHAT, second, prompt("hello"))))
                             .isEqualTo("answer");
                     assertThat(message(gateway.post(CHAT, foreign, prompt("hello"))))

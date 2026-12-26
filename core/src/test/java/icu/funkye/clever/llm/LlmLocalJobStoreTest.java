@@ -6,6 +6,7 @@ import icu.funkye.clever.auth.IdentityStore;
 import icu.funkye.clever.persistence.JdbcStorageBackend;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmCompositeSnapshotLoader;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmResourceSnapshotLoader;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
 import icu.funkye.clever.security.SecretCipher;
 import org.junit.jupiter.api.Test;
 
@@ -15,6 +16,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -166,6 +168,10 @@ class LlmLocalJobStoreTest {
             var authLoader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
             var auth = new AtomicReference<>(authLoader.load());
             var durable = stores.require(LlmJobStore.class);
+            var summaries = new LinkedBlockingQueue<LlmUsageObjectEvents.Event>();
+            var detach = ((JdbcLlmUsageStore) stores.require(LlmUsageStore.class))
+                    .objectEvents()
+                    .subscribeJobs(summaries::add);
             var unavailable = new AtomicBoolean(true);
             var unknownCommit = new AtomicBoolean(true);
             var failEventOnce = new AtomicBoolean();
@@ -265,12 +271,21 @@ class LlmLocalJobStoreTest {
                             .isInstanceOf(IllegalStateException.class);
                 }
                 try (var ticket = reserve(local, deadline)) {
+                    unavailable.set(true);
                     var completed = new LlmJobStore.Snapshot("{}", "succeeded", true, null, null, 5L, "trained");
                     assertThat(local.update(entry, completed, List.of(output), ticket)
                                     .snapshot()
                                     .terminal())
                             .isTrue();
                 }
+                // The local overlay may be terminal before the write succeeds. Only a committed row can publish.
+                assertThat(summaries).isEmpty();
+                unavailable.set(false);
+                var saved = (LlmUsageObjectEvents.JobTerminal) summaries.poll(10, TimeUnit.SECONDS);
+                assertThat(saved).isNotNull();
+                assertThat(saved.kind()).isEqualTo("fine_tuning");
+                assertThat(saved.status()).isEqualTo("succeeded");
+                assertThat(saved.trained()).isEqualTo(5);
                 while (System.nanoTime() < deadline
                         && durable.findBound(team, entry.kind(), entry.id())
                                 .map(e -> !e.snapshot().terminal())
@@ -374,6 +389,9 @@ class LlmLocalJobStoreTest {
                 }
                 assertThat(durable.eventCursor(team, otherJob.id(), "removed-event"))
                         .isEmpty();
+                // The repeated terminal update and the second job's conflicting output add no event.
+                assertThat(summaries).isEmpty();
+                detach.run();
                 // Another replica may have persisted the same native identifier after this snapshot.
                 resources.set(stale);
                 var duplicate = new LlmJobStore.Entry(

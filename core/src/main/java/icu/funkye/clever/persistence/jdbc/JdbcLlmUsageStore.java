@@ -6,6 +6,7 @@ import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmRoutingSignal;
 import icu.funkye.clever.llm.LlmSpendStore;
+import icu.funkye.clever.llm.LlmUsageObjectEvents;
 import icu.funkye.clever.llm.LlmUsageStore;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
 import icu.funkye.clever.persistence.StableKeyHash;
@@ -31,6 +32,12 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
     private final LlmSpendStore spend;
     private volatile Consumer<Key> settledUsageObserver;
     private final CopyOnWriteArrayList<Consumer<Key>> exporters = new CopyOnWriteArrayList<>();
+
+    private final LlmUsageObjectEvents objectEvents = new LlmUsageObjectEvents();
+
+    public LlmUsageObjectEvents objectEvents() {
+        return objectEvents;
+    }
 
     public JdbcLlmUsageStore(DataSource db) {
         this.db = db;

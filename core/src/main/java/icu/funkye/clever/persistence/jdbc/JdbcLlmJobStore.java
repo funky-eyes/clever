@@ -2,6 +2,7 @@ package icu.funkye.clever.persistence.jdbc;
 
 import icu.funkye.clever.llm.LlmFileStore;
 import icu.funkye.clever.llm.LlmJobStore;
+import icu.funkye.clever.llm.LlmUsageObjectEvents;
 import icu.funkye.clever.persistence.StableKeyHash;
 
 import javax.sql.DataSource;
@@ -20,9 +21,15 @@ import java.util.Optional;
 
 public final class JdbcLlmJobStore implements LlmJobStore {
     private final DataSource db;
+    private final LlmUsageObjectEvents objectEvents;
 
     public JdbcLlmJobStore(DataSource db) {
+        this(db, new LlmUsageObjectEvents());
+    }
+
+    public JdbcLlmJobStore(DataSource db, LlmUsageObjectEvents objectEvents) {
         this.db = db;
+        this.objectEvents = java.util.Objects.requireNonNull(objectEvents);
     }
 
     boolean usesDataSource(DataSource candidate) {
@@ -116,6 +123,7 @@ public final class JdbcLlmJobStore implements LlmJobStore {
                 throw failure;
             }
         }
+        objectEvents.jobTerminal(job.kind(), job.snapshot());
     }
 
     private static void bindOutputs(Connection c, Entry job, List<LlmFileStore.Entry> outputs) throws SQLException {
@@ -143,6 +151,8 @@ public final class JdbcLlmJobStore implements LlmJobStore {
 
     @Override
     public Entry update(Entry observed, Snapshot value, List<LlmFileStore.Entry> outputs) throws SQLException {
+        boolean changed;
+        Entry winner;
         try (var c = db.getConnection()) {
             c.setAutoCommit(false);
             try (var s = c.prepareStatement(
@@ -157,16 +167,19 @@ public final class JdbcLlmJobStore implements LlmJobStore {
                 s.setString(9, observed.teamId());
                 s.setString(10, observed.kind());
                 if (!value.terminal()) s.setLong(11, observed.revision());
-                if (s.executeUpdate() == 1) bindOutputs(c, observed, outputs);
-                var winner = findBound(c, observed.teamId(), observed.kind(), observed.id())
+                changed = s.executeUpdate() == 1;
+                if (changed) bindOutputs(c, observed, outputs);
+                winner = findBound(c, observed.teamId(), observed.kind(), observed.id())
                         .orElseThrow();
                 c.commit();
-                return winner;
             } catch (SQLException | RuntimeException failure) {
                 c.rollback();
                 throw failure;
             }
         }
+        // A stale poll also returns the committed winner. Only the writer that changed the row may notify.
+        if (changed) objectEvents.jobTerminal(winner.kind(), winner.snapshot());
+        return winner;
     }
 
     @Override

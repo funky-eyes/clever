@@ -1,6 +1,7 @@
 package icu.funkye.clever.llm;
 
 import icu.funkye.clever.config.RuntimeSettings;
+import icu.funkye.clever.llm.LlmUsageExportWorker.TimedWire;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore.SettledUsage;
@@ -12,14 +13,11 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
 import java.time.Instant;
-import java.time.ZoneOffset;
-import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.UUID;
 import java.util.regex.Pattern;
 
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
@@ -47,14 +45,7 @@ public final class LlmS3UsageExporter implements AutoCloseable {
     private static final Pattern BUCKET = Pattern.compile(
             "(?!xn--|sthree-)(?!.*(?:-s3alias|--ol-s3|--x-s3|--table-s3)$)[a-z0-9][a-z0-9-]{1,61}[a-z0-9]");
     static final ContentType NDJSON = ContentType.create("application/x-ndjson");
-    private static final DateTimeFormatter PARTITION =
-            DateTimeFormatter.ofPattern("'dt='uuuu-MM-dd'/hh='HH", Locale.ROOT).withZone(ZoneOffset.UTC);
 
-    private final URI intake;
-    private final String region;
-    private final String accessKey;
-    private final String secret;
-    private final String token;
     private final LlmUsageExportWorker worker;
 
     public static LlmS3UsageExporter fromSystem(
@@ -67,22 +58,37 @@ public final class LlmS3UsageExporter implements AutoCloseable {
             ApacheLlmTransport transport,
             JdbcLlmUsageStore usage,
             PlatformRuntimeMetrics metrics) {
+        var wire = wire(settings, transport, null);
+        return wire == null
+                ? null
+                : new LlmS3UsageExporter(
+                        transport, usage, wire, LlmUsageExportWorker.QUEUE_CAPACITY, metrics.s3Export());
+    }
+
+    static TimedWire wire(Map<String, String> settings, ApacheLlmTransport transport, URI fixture) {
+        boolean cloud = LlmCloudIdentity.enabled(settings, "S3");
         String region = settings.getOrDefault("CLEVER_LLM_S3_REGION", "");
         String bucket = settings.getOrDefault("CLEVER_LLM_S3_BUCKET", "");
+        var format = LlmUsageObjectFormat.from(settings, "S3", bucket);
         String key = settings.getOrDefault("CLEVER_LLM_S3_ACCESS_KEY_ID", "");
         String secret = settings.getOrDefault("CLEVER_LLM_S3_SECRET_ACCESS_KEY", "");
         String token = settings.getOrDefault("CLEVER_LLM_S3_SESSION_TOKEN", "");
-        if (region.isEmpty() && bucket.isEmpty() && key.isEmpty() && secret.isEmpty() && token.isEmpty()) return null;
-        return new LlmS3UsageExporter(
-                transport,
-                usage,
-                endpoint(region, bucket),
-                region,
-                key,
-                secret,
-                token.isEmpty() ? null : token,
-                LlmUsageExportWorker.QUEUE_CAPACITY,
-                metrics.s3Export());
+        if (!cloud && region.isEmpty() && bucket.isEmpty() && key.isEmpty() && secret.isEmpty() && token.isEmpty())
+            return null;
+        var nativeOrigin = endpoint(region, bucket);
+        if (fixture != null && !VertexLlm.loopback(fixture))
+            throw new IllegalArgumentException("Invalid S3 fixture origin");
+        URI intake = fixture == null ? nativeOrigin : fixture;
+        if (cloud) {
+            if (!key.isEmpty()
+                    || !secret.isEmpty()
+                    || !token.isEmpty()
+                    || !settings.getOrDefault("CLEVER_LLM_S3_ENDPOINT", "").isEmpty())
+                throw new IllegalArgumentException(
+                        "S3 cloud identity requires a native destination and no explicit credential");
+            return authenticated(intake, region, LlmAwsIdentity.cloud(settings, transport, region, fixture), format);
+        }
+        return authenticated(intake, region, LlmAwsIdentity.fixed(key, secret, token.isEmpty() ? null : token), format);
     }
 
     static URI endpoint(String region, String bucket) {
@@ -101,40 +107,78 @@ public final class LlmS3UsageExporter implements AutoCloseable {
             String token,
             int capacity,
             PlatformRuntimeMetrics.UsageExport metrics) {
-        if (!accessKey.matches("[A-Z0-9]{16,128}")
-                || !secret.matches("[A-Za-z0-9/+=]{40}")
-                || token != null && !token.matches("[A-Za-z0-9/+_.=-]{1,4096}"))
-            throw new IllegalArgumentException("Invalid Amazon S3 usage credential");
-        this.intake = intake;
-        this.region = region;
-        this.accessKey = accessKey;
-        this.secret = secret;
-        this.token = token;
-        worker = new LlmUsageExportWorker("Amazon S3", transport, usage, capacity, this::request, metrics);
+        this(
+                transport,
+                usage,
+                authenticated(
+                        intake, region, LlmAwsIdentity.fixed(accessKey, secret, token), LlmUsageObjectFormat.DEFAULT),
+                capacity,
+                metrics);
     }
 
-    static String objectPath(List<SettledUsage> events) {
-        var partition = PARTITION.format(Instant.ofEpochMilli(events.getFirst().startedMillis()));
-        // Distinct redacted batches can have identical bytes. Never collapse them into the same object.
-        var path = "/clever/llm-usage/" + partition + "/" + UUID.randomUUID() + ".ndjson.gz";
-        return BedrockSigV4.encode(path, true);
+    private LlmS3UsageExporter(
+            ApacheLlmTransport transport,
+            JdbcLlmUsageStore usage,
+            TimedWire wire,
+            int capacity,
+            PlatformRuntimeMetrics.UsageExport metrics) {
+        worker = new LlmUsageExportWorker("Amazon S3", transport, usage, capacity, wire, metrics);
     }
 
-    private ApacheLlmTransport.Request request(List<SettledUsage> events) throws IOException {
-        URI target = intake.resolve(objectPath(events));
-        byte[] body = encode(events);
-        return new ApacheLlmTransport.Request(
-                target,
-                signedHeaders(target, body, region, accessKey, secret, token, Instant.now()),
-                body,
-                NDJSON,
-                "PUT");
+    private static TimedWire authenticated(
+            URI intake, String region, LlmAwsIdentity identity, LlmUsageObjectFormat format) {
+        return format.objectWire(
+                new LlmUsageObjectFormat.Target() {
+                    @Override
+                    public ApacheLlmTransport.Request request(String path, byte[] body, long deadline)
+                            throws IOException, InterruptedException {
+                        URI target = intake.resolve(path);
+                        var keys = identity.credentials(deadline);
+                        return new ApacheLlmTransport.Request(
+                                target,
+                                signedHeaders(
+                                        target,
+                                        body,
+                                        region,
+                                        keys.id(),
+                                        keys.secret(),
+                                        keys.session(),
+                                        Instant.now(),
+                                        format.gzip()),
+                                body,
+                                NDJSON,
+                                "PUT");
+                    }
+
+                    @Override
+                    public void onUnauthorized() {
+                        identity.invalidate();
+                    }
+
+                    @Override
+                    public void close() {
+                        identity.close();
+                    }
+                },
+                null);
     }
 
     static Map<String, String> signedHeaders(
             URI uri, byte[] body, String region, String accessKey, String secret, String token, Instant now) {
+        return signedHeaders(uri, body, region, accessKey, secret, token, now, true);
+    }
+
+    static Map<String, String> signedHeaders(
+            URI uri,
+            byte[] body,
+            String region,
+            String accessKey,
+            String secret,
+            String token,
+            Instant now,
+            boolean gzip) {
         var fields = new TreeMap<String, String>();
-        fields.put("content-encoding", "gzip");
+        if (gzip) fields.put("content-encoding", "gzip");
         fields.put("content-type", NDJSON.getMimeType());
         fields.put("if-none-match", "*");
         // S3 signs the exact escaped path, with no second encoding pass.
@@ -143,6 +187,10 @@ public final class LlmS3UsageExporter implements AutoCloseable {
     }
 
     static byte[] encode(List<SettledUsage> events) throws IOException {
+        return encode(events, true);
+    }
+
+    static byte[] encode(List<SettledUsage> events, boolean gzip) throws IOException {
         var bytes = new ByteArrayOutputStream();
         for (var event : events) {
             var line = JSON.createObjectNode();
@@ -173,7 +221,7 @@ public final class LlmS3UsageExporter implements AutoCloseable {
             bytes.writeBytes(JSON.writeValueAsBytes(line.removeIf(JsonNode::isNull)));
             bytes.write('\n');
         }
-        return LlmUsageExportWorker.gzip(bytes.toByteArray());
+        return gzip ? LlmUsageExportWorker.gzip(bytes.toByteArray()) : bytes.toByteArray();
     }
 
     @Override

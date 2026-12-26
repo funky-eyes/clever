@@ -672,7 +672,7 @@ class AzureOpenAiMediaContractTest {
             new LlmManagementApi(auth, registry, targets, audit).register(router, usage);
             new TokenApi(auth, tokens, jwt, audit, registry).register(router);
             new OpenAiApi(new LlmCallerAccess(auth, registry, targets), adapter, LIMIT)
-                    .register(router, new JdbcLlmFileStore(db), new JdbcLlmJobStore(db));
+                    .register(router, new JdbcLlmFileStore(db), new JdbcLlmJobStore(db, usage.objectEvents()));
             gateway = new NettyHttp1TestServer(router);
             long now = Instant.now().getEpochSecond();
             session = sessions.issue(jwt, owner.id(), null, owner.version(), now, now + 3600)

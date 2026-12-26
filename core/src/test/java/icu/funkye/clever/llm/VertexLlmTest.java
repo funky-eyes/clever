@@ -368,6 +368,27 @@ class VertexLlmTest {
     }
 
     @Test
+    void rejectsMixedGoogleTokenErrorsBeforeVertexDispatch() throws Exception {
+        var adapter = new VertexLlm();
+        try (var fixture = new Fixture();
+                var http = new ApacheLlmTransport(2, BUDGET)) {
+            var model = newModel("mixed-error", CHAT_MODEL, CHAT);
+            fixture.mixedTokenError = true;
+            assertThatThrownBy(() -> invokeChat(adapter, fixture, http, model, fixture.secret("key-one"), () -> {}))
+                    .isInstanceOf(OpenAiApi.Failure.class)
+                    .hasMessageNotContaining("fixture-token")
+                    .hasMessageNotContaining("private-denial");
+            assertThat(fixture.calls).extracting(Call::path).containsExactly("/token");
+            fixture.mixedTokenError = false;
+            invokeChat(adapter, fixture, http, model, fixture.secret("key-one"), () -> {});
+            assertThat(fixture.calls)
+                    .extracting(Call::path)
+                    .containsExactly("/token", "/token", MODEL_PATH + CHAT_MODEL + ":generateContent");
+            assertThat(fixture.lastCall().authorization()).isEqualTo("Bearer fixture-token-2");
+        }
+    }
+
+    @Test
     void exchangesRsaAssertionsAndRefreshesOrIsolatesTokensBeforeSendingRealVertexRequests() throws Exception {
         var adapter = new VertexLlm();
         try (var fixture = new Fixture();
@@ -1458,6 +1479,7 @@ class VertexLlmTest {
     private static final class Fixture implements AutoCloseable {
         private final HttpServer server;
         private final AtomicInteger tokens = new AtomicInteger();
+        private volatile boolean mixedTokenError;
         final ConcurrentLinkedQueue<Call> calls = new ConcurrentLinkedQueue<>();
         final CountDownLatch countEntered = new CountDownLatch(1);
         volatile CountDownLatch countBlock;
@@ -1503,6 +1525,7 @@ class VertexLlmTest {
                             .put("access_token", "fixture-token-" + attempt)
                             .put("token_type", "Bearer")
                             .put("expires_in", attempt == 1 ? 1 : 90);
+                    if (mixedTokenError) token.put("error", "private-denial");
                     reply(exchange, "application/json; charset=utf-8", token.toString());
                 } else if (target.endsWith(ANTHROPIC_PATH + "count-tokens:rawPredict")) {
                     countEntered.countDown();
