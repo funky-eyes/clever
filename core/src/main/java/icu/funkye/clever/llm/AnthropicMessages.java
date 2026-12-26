@@ -114,7 +114,7 @@ final class AnthropicMessages {
 
     static ObjectNode countResponse(byte[] bytes, String field) {
         var body = OpenAiChatJson.object(bytes);
-        if (body == null) throw Failure.provider();
+        if (body == null || body.hasNonNull("error")) throw Failure.provider();
         var tokens = body.path(field);
         if (!tokens.isIntegralNumber() || !tokens.canConvertToLong() || tokens.longValue() < 0)
             throw Failure.provider();

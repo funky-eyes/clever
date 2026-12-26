@@ -430,7 +430,18 @@ class LlmHeadroomHttpTest {
                 .isFalse();
         assertThat(fixture.sidecar.get().at("/gateway/can_relay_response").booleanValue())
                 .isFalse();
-        assertThat(fixture.sidecar.get().toString()).doesNotContain("private-data", "temperature", "tools\":");
+        assertThat(fixture.sidecar.get().toString())
+                .doesNotContain(
+                        "private-data",
+                        "temperature",
+                        "tools\":",
+                        "latest tool result",
+                        "latest request",
+                        "original instruction");
+        assertThat(fixture.sidecar.get().at("/messages/1/content").asText())
+                .isEqualTo(OLD.replace("private-data", "[REDACTED]"));
+        assertThat(fixture.sidecar.get().at("/messages/2/tool_calls/0/id").asText())
+                .isEqualTo("call_1");
         assertThat(fixture.sidecarAuth.get()).isEqualTo("Bearer " + SIDECAR_TOKEN);
         assertThat(fixture.upstreamAuth.get()).isEqualTo("Bearer test-provider-credential");
         assertThat(fixture.upstream.get().at("/messages/1/content").asText()).isEqualTo("short note");

@@ -29,12 +29,14 @@ class AnthropicMessagesTest {
             assertThatThrownBy(() -> AnthropicMessages.countRequest(bytes("{" + field + "," + input.substring(1))))
                     .isInstanceOf(OpenAiApi.Failure.class);
         }
-        assertThat(AnthropicMessages.countResponse(bytes("{\"input_tokens\":0,\"other\":\"private\"}"))
+        assertThat(AnthropicMessages.countResponse(bytes("{\"input_tokens\":0,\"error\":null,\"other\":\"private\"}"))
                         .toString())
                 .isEqualTo("{\"input_tokens\":0}");
         for (var response : Set.of(
                 "{}",
                 "{\"input_tokens\":-1}",
+                "{\"input_tokens\":17,\"error\":{\"type\":\"api_error\",\"message\":\"private\"}}",
+                "{\"input_tokens\":17,\"error\":\"private\"}",
                 "{\"input_tokens\":\"3\"}",
                 "{\"input_tokens\":1.5}",
                 "{\"input_tokens\":9223372036854775808}",

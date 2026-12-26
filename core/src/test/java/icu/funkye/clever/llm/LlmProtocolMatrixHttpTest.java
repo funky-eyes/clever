@@ -163,6 +163,31 @@ class LlmProtocolMatrixHttpTest {
         });
     }
 
+    @Test
+    void mixedCountResponseFailsWithoutReportingTokensOrProviderDetails() throws Exception {
+        exercise((gateway, token, usage, team) -> {
+            countReply =
+                    "{\"input_tokens\":17,\"error\":{\"type\":\"api_error\",\"message\":\"private-count-detail\"}}";
+            var failed = gateway.post(
+                    COUNT,
+                    token,
+                    """
+                    {"model":"claude","messages":[{"role":"user","content":"count this"}]}
+                    """);
+            assertThat(calls).singleElement().satisfies(call -> assertThat(call.path())
+                    .isEqualTo(COUNT));
+            assertThat(failed.statusCode()).as(failed.body()).isEqualTo(502);
+            assertThat(failed.body()).doesNotContain("private-count-detail", "vendor-claude", "input_tokens");
+            var receipt = failed.headers().firstValue("x-clever-request-id").orElseThrow();
+            assertThat(usage.diagnostics(team, receipt)).singleElement().satisfies(attempt -> {
+                assertThat(attempt.operation()).isEqualTo("COUNT");
+                assertThat(attempt.outcome()).isEqualTo("UPSTREAM_ERROR");
+                assertThat(attempt.inputTokens()).isNull();
+                assertThat(attempt.totalTokens()).isNull();
+            });
+        });
+    }
+
     private static void assertUsage(JdbcLlmUsageStore usage, String team, HttpResponse<?> response) throws Exception {
         var receipt = response.headers().firstValue("x-clever-request-id").orElseThrow();
         assertThat(usage.diagnostics(team, receipt)).singleElement().satisfies(attempt -> {
@@ -172,6 +197,8 @@ class LlmProtocolMatrixHttpTest {
     }
 
     private record Call(String path, String authorization, String apiKey, JsonNode body) {}
+
+    private volatile String countReply = "{\"input_tokens\":17,\"provider_only\":true}";
 
     private void respond(HttpExchange exchange) throws IOException {
         try (exchange) {
@@ -185,7 +212,7 @@ class LlmProtocolMatrixHttpTest {
             boolean stream = request.path("stream").asBoolean(false);
             String reply =
                     switch (exchange.getRequestURI().getPath()) {
-                        case COUNT -> "{\"input_tokens\":17,\"provider_only\":true}";
+                        case COUNT -> countReply;
                         case LEGACY -> stream ? choiceStream() : CHOICES;
                         default -> "{}";
                     };

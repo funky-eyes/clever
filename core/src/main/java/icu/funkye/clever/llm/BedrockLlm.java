@@ -473,8 +473,7 @@ final class BedrockLlm implements NativeLlmProvider {
     public ObjectNode embeddingsResponse(byte[] bytes, OpenAiEmbeddings.Request input, String model) {
         var result = JSON.createObjectNode().put("object", "list").put("model", model);
         ArrayNode data = result.putArray("data");
-        var source = OpenAiChatJson.object(bytes);
-        if (source == null) throw Failure.provider();
+        var source = NativeLlmProvider.embeddingEnvelope(bytes);
         boolean cohereV4 = COHERE_V4_MODELS.contains(model);
         int dimensions =
                 input.dimensions() != 0 ? input.dimensions() : TITAN_G1.equals(model) || cohereV4 ? 1536 : 1024;
