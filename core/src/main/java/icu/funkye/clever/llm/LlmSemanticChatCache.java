@@ -8,7 +8,6 @@ import tools.jackson.databind.node.ObjectNode;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
@@ -125,14 +124,18 @@ public final class LlmSemanticChatCache {
                 squares += (double) saved * saved;
             }
             if (squares == 0) return Double.NaN;
-            return identical ? 1 : Math.min(1, dot / Math.sqrt(squares));
+            return identical ? 1 : Math.min(Math.nextDown(1d), dot / Math.sqrt(squares));
         }
 
         private double similarity(Vector other) {
-            if (Arrays.equals(coordinates, other.coordinates)) return 1;
             double dot = 0;
-            for (int i = 0; i < coordinates.length; i++) dot += coordinates[i] * other.coordinates[i];
-            return Math.min(1, dot);
+            boolean identical = true;
+            for (int i = 0; i < coordinates.length; i++) {
+                identical &= coordinates[i] == other.coordinates[i];
+                dot += coordinates[i] * other.coordinates[i];
+            }
+            // Rounding a near match up to one must not satisfy an exact threshold.
+            return identical ? 1 : Math.min(Math.nextDown(1d), dot);
         }
     }
 
@@ -303,7 +306,7 @@ public final class LlmSemanticChatCache {
                 || values.isEmpty()
                 || values.size() > MAX_DIMENSIONS) return null;
         var coordinates = new double[values.size()];
-        double squares = 0;
+        double scale = 0;
         for (int i = 0; i < coordinates.length; i++) {
             JsonNode coordinate = values.get(i);
             if (!coordinate.isNumber()) return null;
@@ -315,9 +318,15 @@ public final class LlmSemanticChatCache {
             }
             if (!Float.isFinite(value)) return null;
             coordinates[i] = value;
-            squares += (double) value * value;
+            scale = Math.max(scale, Math.abs(value));
         }
-        if (squares == 0) return null;
+        if (scale == 0) return null;
+        // Start with the same ratios for proportional inputs, even when their norms round differently.
+        double squares = 0;
+        for (int i = 0; i < coordinates.length; i++) {
+            coordinates[i] /= scale;
+            squares += coordinates[i] * coordinates[i];
+        }
         double norm = Math.sqrt(squares);
         for (int i = 0; i < coordinates.length; i++) coordinates[i] /= norm;
         return new Vector(coordinates);

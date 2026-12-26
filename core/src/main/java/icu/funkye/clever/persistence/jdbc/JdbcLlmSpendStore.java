@@ -366,10 +366,61 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
     }
 
     static void lockTeam(Connection c, String team) throws SQLException {
+        lockTeam(c, team, false);
+    }
+
+    private static void lockTeam(Connection c, String team, boolean shared) throws SQLException {
         if (LlmRegistry.PLATFORM.equals(team)) return;
-        try (var s = statement(c, "SELECT id FROM clever_team WHERE id=? FOR UPDATE", team);
+        String sql = "SELECT id FROM clever_team WHERE id=? " + (shared ? "FOR SHARE" : "FOR UPDATE");
+        try (var s = statement(c, sql, team);
                 var row = s.executeQuery()) {
             if (!row.next() || !team.equals(row.getString(1))) throw new NoSuchElementException();
+        }
+    }
+
+    /**
+     * Policy writers take the exclusive team lock, including for first publication. On PostgreSQL, accounting
+     * can share that fence. Read the policy rows in a subsequent statement so READ COMMITTED sees a writer
+     * that committed while we waited. Likewise, charge queries must run after the budget locks are acquired.
+     */
+    private static void lockAccounting(Connection c, String team, String caller, String provider) throws SQLException {
+        boolean shared = !LlmRegistry.PLATFORM.equals(team)
+                && "PostgreSQL".equals(c.getMetaData().getDatabaseProductName());
+        lockTeam(c, team, shared);
+        if (shared) lockBudgetRows(c, team, caller, provider);
+    }
+
+    private static boolean lockCommonBudget(Connection c, String sql, String team) throws SQLException {
+        try (var s = statement(c, sql, team);
+                var row = s.executeQuery()) {
+            return row.next();
+        }
+    }
+
+    /**
+     * An active team budget or the first active conditional policy gives every transaction a common lock.
+     * Otherwise lock all overlapping scoped budgets in the same order, including WARN thresholds.
+     */
+    static void lockBudgetRows(Connection c, String team, String caller, String provider) throws SQLException {
+        if (lockCommonBudget(
+                c,
+                "SELECT team_id FROM clever_llm_team_budget WHERE team_id=? AND daily_limit IS NOT NULL FOR UPDATE",
+                team)) return;
+        if (lockCommonBudget(
+                c,
+                "SELECT id FROM clever_llm_conditional_budget WHERE team_id=? AND spend_limit IS NOT NULL ORDER BY id LIMIT 1 FOR UPDATE",
+                team)) return;
+        // Settlement has no member ID here. Conservatively serialize every member budget in this team.
+        String sql =
+                "SELECT scope_kind, target_key FROM clever_llm_scoped_budget WHERE team_id=? AND daily_limit IS NOT NULL"
+                        + " AND ((scope_kind='CALLER' AND target_key=?) OR (scope_kind='PROVIDER' AND target_key=?)"
+                        + " OR scope_kind='MEMBER') ORDER BY scope_kind, target_key FOR UPDATE";
+        try (var s = statement(c, sql, team, StableKeyHash.sha256(caller), StableKeyHash.sha256(provider));
+                var row = s.executeQuery()) {
+            // Every row is consumed so that each lock is held until the transaction ends.
+            while (row.next()) {
+                // Nothing to collect: the rows are locked by the statement itself.
+            }
         }
     }
 
@@ -425,8 +476,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             Long expectedPriceVersion)
             throws SQLException {
         String team = model.teamId();
-        // The team row exists independently of its budget policies and serializes first publication too.
-        lockTeam(c, team);
+        lockAccounting(c, team, caller, model.providerId());
         var stored = readTeamBudget(c, team);
         var budget = stored.terms();
         if (budget.limit() != null && budget.limit().signum() == 0)
@@ -721,8 +771,8 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             provider = r.getString(10);
             admittedMillis = r.getLong(11);
         }
-        // Use the same per-team lock as admission. The usage row is already fenced in this transaction.
-        lockTeam(c, team);
+        // The usage row is already fenced. Serialize changes to holds with the same budgets as admission.
+        lockAccounting(c, team, caller, provider);
         String state = estimated != null ? "estimated" : refundable ? "refunded" : "uncertain";
         try (var s = statement(
                 c,

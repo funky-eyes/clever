@@ -23,7 +23,7 @@ Before dispatch, a transaction reserves the applicable token windows and budget 
 
 LLM migration 50 adds an index and a subtotal for the active team budget. Allow maintenance time for index creation on large ledgers. The first successful admission for a new policy revision, currency or window rebuilds the subtotal from terminal quotes. Rebuilds can scan and update a large window. Rejected requests leave a cold window cold.
 
-Subsequent checks add all unposted charges and every pending hold, including expired holds. When at least 64 terminal quotes await posting, each successful admission adds one batch of 64 to the subtotal under the team lock. A rollback discards both the subtotal change and the posting markers. Any remaining quotes still count toward the next admission. A large backlog can therefore increase read cost across many requests, especially after deferred writes. Scoped and conditional budgets still read the ledger.
+Subsequent checks add all unposted charges and every pending hold, including expired holds. When at least 64 terminal quotes await posting, each successful admission adds one batch of 64 to the subtotal while holding the team budget lock. A rollback discards both the subtotal change and the posting markers. Any remaining quotes still count toward the next admission. A large backlog can therefore increase read cost across many requests, especially after deferred writes. Scoped and conditional budgets still read the ledger.
 
 Budget reports always read the ledger. Treat terminal quotes as immutable. To rebuild after a suspected discrepancy, pause writers, reconcile the ledger, save the team budget with its current settings and version, then verify a controlled admission before reopening traffic. A failed admission leaves the rebuild pending. Continue to drain old writers before switching accounting modes.
 
@@ -87,7 +87,17 @@ To isolate history size, a separate SQL comparison used one team and currency wi
 
 #### Separate caller budgets and model quotas
 
-A scoped budget per caller and a separate quota per model still share a team lock. Database accounting takes the [team row during spend reservation](../core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmSpendStore.java#L401-L419) and [again during settlement](../core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmSpendStore.java#L566-L578). With a shared model quota, sampled waits concentrated on quota SQL earlier in the transaction. The team lock still applies in that case.
+On PostgreSQL, [spend reservation and settlement](../core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmSpendStore.java#L368-L425) both take a shared lock on the team row. Publishing a budget or changing its selectors still requires the exclusive lock. This also protects the first policy publication. At READ COMMITTED, the next statement sees a policy committed while accounting waited. After locking the budget rows, the transaction reads charges in a separate statement so it sees holds and settlements committed by a previous lock holder.
+
+- An active team budget serializes accounting on its own row. Otherwise, if any conditional budget is active, every caller locks the same first active policy in ID order, even when that policy applies to only some requests.
+- In the remaining case, the transaction locks matching caller and provider budgets plus all active member budgets in scope and key order. This includes warning thresholds. Settlement has no member ID at this point, so a member budget still serializes the team.
+- Callers with independent budgets and model quotas can now proceed together within one team. A shared quota can still serialize requests before they reach spend reservation. The extra one to three locking queries per transaction can increase latency when contention is low. MySQL and H2 retain the exclusive team lock.
+
+The change applies to synchronous database accounting. It does not change deferred quote insertion, bound the number of unposted ledger rows read, or change the reservation size. An older replica requesting an exclusive team lock can still serialize accounting during a rolling update.
+
+##### Earlier measurements with an exclusive team lock
+
+The following measurements predate the PostgreSQL change. Each admission and settlement took the same exclusive team lock even with separate caller budgets and model quotas. When workers shared a model quota, sampled waits concentrated on quota SQL earlier in the transaction.
 
 For [#429](https://github.com/funky-eyes/clever/issues/429), a separate k3s trial used the database-mode admission and completion calls from the [accounting benchmark](../core/src/test/java/icu/funkye/clever/llm/LlmAccountingBenchmark.java). The trial varied caller and model sharing independently. The benchmark's built-in team sweep does not select these layouts.
 
@@ -105,7 +115,7 @@ To repeat the comparison, use three fresh PostgreSQL 16.16 databases, one per Gr
 
 #### Cost of aggregating an active budget window
 
-A separate SQL probe used [the team and caller sums](../core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmSpendStore.java#L722-L768) with one matching team, caller, currency and window. The [team sum](../core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmSpendStore.java#L45-L60) reads spend alone. The caller sum joins usage on request ID and attempt. Both processed the full matching history.
+A separate SQL probe used [the team and caller sums](../core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmSpendStore.java#L941-L990) with one matching team, caller, currency and window. The [team sum](../core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmSpendStore.java#L45-L60) reads spend alone. The caller sum joins usage on request ID and attempt. Both processed the full matching history.
 
 | Query and PostgreSQL plan | 100,000 charges (ms) | 1,000,000 charges (ms) |
 | --- | ---: | ---: |

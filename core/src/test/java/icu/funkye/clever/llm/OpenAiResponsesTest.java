@@ -1,12 +1,16 @@
 package icu.funkye.clever.llm;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.SUCCESS;
+import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.UPSTREAM_ERROR;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -194,6 +198,78 @@ class OpenAiResponsesTest {
         assertThatThrownBy(() -> project(events, early)).isInstanceOf(OpenAiApi.Failure.class);
         assertThat(new String(events.error(false), StandardCharsets.UTF_8))
                 .contains("event: error", "\"type\":\"error\"", "\"sequence_number\":0");
+    }
+
+    @Test
+    void aCompletedResponseCarryingAnErrorIsNotASuccess() {
+        var request = request("\"input\":\"hello\"");
+        var completed = object(RESPONSE.formatted("completed", "[]"));
+        completed
+                .putObject("usage")
+                .put("input_tokens", 6)
+                .put("output_tokens", 4)
+                .put("total_tokens", 10);
+        for (var valid : List.of(completed, completed.deepCopy().putNull("error"))) {
+            assertThat(OpenAiResponses.response(JSON.writeValueAsBytes(valid), "public", request)
+                            .counts())
+                    .isEqualTo(new LlmUsageStore.Counts(6, 4, null, 10));
+        }
+        var mixed = completed.deepCopy();
+        mixed.putObject("error").put("code", "server_error").put("message", "private-error-detail");
+        for (var invalid : List.of(
+                mixed,
+                completed.deepCopy().put("error", false),
+                mixed.deepCopy().put("status", "failed"))) {
+            assertThatThrownBy(() -> OpenAiResponses.response(JSON.writeValueAsBytes(invalid), "public", request))
+                    .isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> {
+                        assertThat(failure.status).isEqualTo(502);
+                        assertThat(failure.code).isEqualTo("upstream_error");
+                        assertThat(failure.getMessage()).doesNotContain("private-error-detail");
+                    });
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aCompletedStreamEventCarryingAnErrorFailsWithoutLeakingItOrTheUsage(boolean outer) {
+        var response = object(RESPONSE.formatted("completed", "[]")).putNull("error");
+        response.putObject("usage")
+                .put("input_tokens", 6)
+                .put("output_tokens", 4)
+                .put("total_tokens", 10);
+        var complete = event("response.completed", 1).putNull("error").set("response", response);
+        var valid = startedStream();
+        assertThat(project(valid, complete)).contains("event: response.completed");
+        assertThat(valid.terminal()).isEqualTo(SUCCESS);
+        assertThat(valid.counts).isEqualTo(new LlmUsageStore.Counts(6, 4, null, 10));
+
+        var events = startedStream();
+        var mixed = complete.deepCopy();
+        var target = outer ? mixed : mixed.withObjectProperty("response");
+        target.putObject("error").put("code", "server_error").put("message", "private-error-detail");
+        assertThatThrownBy(() -> project(events, mixed)).isInstanceOf(OpenAiApi.Failure.class);
+        assertThat(events.terminal()).isNull();
+        assertThat(events.counts).isNull();
+        assertThat(new String(events.error(false), StandardCharsets.UTF_8))
+                .contains("event: error", "\"code\":\"upstream_error\"", "\"sequence_number\":1")
+                .doesNotContain("private-error-detail", "response.completed", "total_tokens");
+    }
+
+    @Test
+    void aFailedResponseEventRetainsItsSanitizedFailure() {
+        var events = startedStream();
+        var failed = object(RESPONSE.formatted("failed", "[]"));
+        failed.putObject("error").put("code", "private-code").put("message", "private-failed-detail");
+        assertThat(project(events, event("response.failed", 1).set("response", failed)))
+                .contains("event: response.failed", "\"code\":\"server_error\"")
+                .doesNotContain("private-code", "private-failed-detail", "response.completed");
+        assertThat(events.terminal()).isEqualTo(UPSTREAM_ERROR);
+    }
+
+    private static OpenAiResponseEvents startedStream() {
+        var events = new OpenAiResponseEvents("public", request("\"input\":\"hello\""), null);
+        project(events, event("response.created", 0).set("response", object(RESPONSE.formatted("in_progress", "[]"))));
+        return events;
     }
 
     private static OpenAiResponses.Request request(String fields) {

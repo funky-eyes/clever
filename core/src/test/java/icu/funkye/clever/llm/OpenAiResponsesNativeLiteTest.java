@@ -13,6 +13,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static icu.funkye.clever.llm.LlmRegistry.Capability.RESPONSES_AUTO;
@@ -191,11 +192,15 @@ class OpenAiResponsesNativeLiteTest {
     @Test
     void sendsOriginalValidatedDeclarationsAndValidatesNativeToolOutputOverHttp() throws Exception {
         var seen = new AtomicReference<ObjectNode>();
-        var reply = new AtomicReference<>(envelope("completed")
-                .set("output", JSON.createArrayNode().add(custom("exact query")).add(function("{}"))));
+        var calls = new AtomicInteger();
+        var completed = envelope("completed").putNull("error");
+        completed.set(
+                "output", JSON.createArrayNode().add(custom("exact query")).add(function("{}")));
+        var reply = new AtomicReference<>(completed);
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/responses", exchange -> {
             try (exchange) {
+                calls.incrementAndGet();
                 seen.set(OpenAiChatJson.object(exchange.getRequestBody().readAllBytes()));
                 var body = JSON.writeValueAsBytes(reply.get());
                 exchange.getResponseHeaders().set("Content-Type", "application/json");
@@ -249,6 +254,26 @@ class OpenAiResponsesNativeLiteTest {
                             adapter.deadline(),
                             OpenAiResponses.NativeIds.UNCHANGED))
                     .isInstanceOf(OpenAiApi.Failure.class);
+
+            var mixed = completed.deepCopy();
+            mixed.putObject("error").put("code", "server_error").put("message", "private-lite-error");
+            reply.set(mixed);
+            assertThatThrownBy(() -> adapter.respond(
+                            nativeRequest,
+                            model,
+                            target,
+                            "fixture",
+                            RequestAbortSignal.NONE,
+                            new LlmUsageStore.Key("lite-error", 1),
+                            "caller",
+                            adapter.deadline(),
+                            OpenAiResponses.NativeIds.UNCHANGED))
+                    .isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> {
+                        assertThat(failure.status).isEqualTo(502);
+                        assertThat(failure.code).isEqualTo("upstream_error");
+                        assertThat(failure.getMessage()).doesNotContain("private-lite-error");
+                    });
+            assertThat(calls).hasValue(3);
         } finally {
             server.stop(0);
         }
@@ -418,12 +443,14 @@ class OpenAiResponsesNativeLiteTest {
                         .put("namespace", "workspace")
                         .put("arguments", arguments),
                 event("response.output_item.done", 5).put("output_index", 0).set("item", function(arguments)));
-        var providerReply =
-                new AtomicReference<>(sse(prefix, event("response.completed", 6).set("response", completed)));
+        var calls = new AtomicInteger();
+        var terminal = event("response.completed", 6).putNull("error").set("response", completed.putNull("error"));
+        var providerReply = new AtomicReference<>(sse(prefix, terminal));
         var observed = new AtomicReference<ObjectNode>();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/responses", exchange -> {
             try (exchange) {
+                calls.incrementAndGet();
                 observed.set(OpenAiChatJson.object(exchange.getRequestBody().readAllBytes()));
                 var wire = providerReply.get().getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
@@ -459,6 +486,17 @@ class OpenAiResponsesNativeLiteTest {
             assertThat(stream(adapter, nativeRequest, target))
                     .contains("event: error", "\"code\":\"upstream_error\"", "\"sequence_number\":3")
                     .doesNotContain("raw-provider-error", "response.unsupported", "response.completed");
+
+            for (boolean outer : new boolean[] {false, true}) {
+                var mixed = terminal.deepCopy();
+                var location = outer ? mixed : mixed.withObjectProperty("response");
+                location.putObject("error").put("message", "private-terminal-error");
+                providerReply.set(sse(prefix, mixed));
+                assertThat(stream(adapter, nativeRequest, target))
+                        .contains("event: error", "\"code\":\"upstream_error\"", "\"sequence_number\":6")
+                        .doesNotContain("private-terminal-error", "response.completed", "total_tokens");
+            }
+            assertThat(calls).hasValue(4);
         } finally {
             server.stop(0);
         }

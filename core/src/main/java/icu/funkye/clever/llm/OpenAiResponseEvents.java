@@ -78,6 +78,7 @@ final class OpenAiResponseEvents {
                 || number.intValue() <= sequence
                 || number.intValue() == Integer.MAX_VALUE) throw Failure.provider();
         String event = type.textValue();
+        if (!"response.failed".equals(event) && source.hasNonNull("error")) throw Failure.provider();
         if (responseId == null && !"response.created".equals(event)) throw Failure.provider();
         var result = JSON.createObjectNode().put("type", event).put("sequence_number", number.intValue());
         switch (event) {

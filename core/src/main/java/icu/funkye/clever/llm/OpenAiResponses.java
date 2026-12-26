@@ -327,6 +327,9 @@ final class OpenAiResponses {
         var created = source.path("created_at");
         var items = source.path("output");
         boolean stored = request.body().path("store").asBoolean(false);
+        // Only a failed response may carry an error, which is replaced below by a sanitized one. A non-null
+        // error on any other status is a malformed success, whether from JSON or from a stream event.
+        if (!"failed".equals(status) && source.hasNonNull("error")) throw Failure.provider();
         if (!id(id)
                 || !whole(created)
                 || !text(source.path("model"), 255)
