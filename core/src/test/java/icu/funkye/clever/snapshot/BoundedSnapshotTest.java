@@ -21,6 +21,24 @@ class BoundedSnapshotTest {
     private static final long FIVE_SECONDS = Duration.ofSeconds(5).toNanos();
 
     @Test
+    void wallClockObservationAdvancesEqualsAndRejectsRegression() {
+        // The witness is already 20 while the caller's sampled maximum is 10.
+        var latest = new AtomicLong(20);
+        assertThat(BoundedSnapshot.observeWallTime(latest, 15, 10)).isFalse();
+        assertThat(latest).hasValue(20);
+        assertThat(BoundedSnapshot.observeWallTime(latest, 20, 10)).isTrue();
+        assertThat(latest).hasValue(20);
+        assertThat(BoundedSnapshot.observeWallTime(latest, 25, 10)).isTrue();
+        assertThat(latest).hasValue(25);
+        // An equal sample neither moves the witness nor is refused.
+        assertThat(BoundedSnapshot.observeWallTime(latest, 25, 25)).isTrue();
+        assertThat(latest).hasValue(25);
+        // A sample behind the witness is refused and leaves it untouched.
+        assertThat(BoundedSnapshot.observeWallTime(latest, 24, 25)).isFalse();
+        assertThat(latest).hasValue(25);
+    }
+
+    @Test
     void publicationRechecksPredecessorAfterPreparationAndExpiry() {
         class Value {
             Object epoch = new Object();

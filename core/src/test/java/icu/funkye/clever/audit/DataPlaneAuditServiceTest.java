@@ -192,6 +192,36 @@ class DataPlaneAuditServiceTest {
         assertThat(store.records).isEmpty();
     }
 
+    @Test
+    void capacityReservationRetriesFromTheWitnessAndStopsAtCapacity() {
+        var pending = new java.util.concurrent.atomic.AtomicInteger(1);
+        var closed = new java.util.concurrent.atomic.AtomicBoolean();
+        // The caller sampled 0 while the count is already 1. The exchange returns 1 as its witness.
+        // With one slot there is no room behind the witness, so the reservation is refused.
+        assertThat(DataPlaneAuditService.reserve(pending, 1, 0, closed)).isFalse();
+        assertThat(pending).hasValue(1);
+        // With two slots the retry reserves from the witnessed count.
+        assertThat(DataPlaneAuditService.reserve(pending, 2, 0, closed)).isTrue();
+        assertThat(pending).hasValue(2);
+        // A later reservation at capacity is refused and leaves the count unchanged.
+        assertThat(DataPlaneAuditService.reserve(pending, 2, 0, closed)).isFalse();
+        assertThat(pending).hasValue(2);
+    }
+
+    @Test
+    void capacityReservationRefusesOnceClosedWithoutChangingTheCount() {
+        var pending = new java.util.concurrent.atomic.AtomicInteger();
+        var closed = new java.util.concurrent.atomic.AtomicBoolean(true);
+        assertThat(DataPlaneAuditService.reserve(pending, 4, 0, closed)).isFalse();
+        assertThat(pending).hasValue(0);
+        closed.set(false);
+        assertThat(DataPlaneAuditService.reserve(pending, 4, 0, closed)).isTrue();
+        assertThat(pending).hasValue(1);
+        closed.set(true);
+        assertThat(DataPlaneAuditService.reserve(pending, 4, 1, closed)).isFalse();
+        assertThat(pending).hasValue(1);
+    }
+
     private static GatewayRequest delegatedRequest() {
         Principal principal = new Principal(
                 "user-1",
