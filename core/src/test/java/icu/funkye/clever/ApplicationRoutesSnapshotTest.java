@@ -2081,7 +2081,69 @@ class ApplicationRoutesSnapshotTest {
         verifyOidcSnapshotChangeDuringKeyFetch(true);
     }
 
+    @Test
+    void promptOidcGenerationChangeNeverFallsBackDuringVerification() throws Exception {
+        verifyOidcSnapshotChangeDuringKeyFetch(true, true);
+    }
+
+    private static void assertPromptOidcSelection(
+            icu.funkye.clever.routing.Router router,
+            String token,
+            Gate jwksGate,
+            ProbeDriver driver,
+            javax.sql.DataSource dataSource,
+            String userId)
+            throws Exception {
+        // Exercise the registered MCP handler directly. Otherwise the outer HTTP plugin hook
+        // can consume the first JWKS fetch before the prompt snapshot verifies this token.
+        var promptRouter = new icu.funkye.clever.routing.Router();
+        promptRouter.post("/mcp", router.lookup("POST", "/mcp").handler());
+        try (var netty = new NettyHttp1TestServer(promptRouter)) {
+            driver.listCommits = new CountDownLatch(2);
+            assertThat(driver.listCommits.await(6, TimeUnit.SECONDS)).isTrue();
+            var pending = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                try {
+                    return postPrompt(netty, token);
+                } catch (Exception failure) {
+                    throw new java.util.concurrent.CompletionException(failure);
+                }
+            });
+            try {
+                assertThat(jwksGate.reached.await(5, TimeUnit.SECONDS)).isTrue();
+                try (var connection = dataSource.getConnection();
+                        var disable = connection.prepareStatement("UPDATE clever_user SET enabled=FALSE WHERE id=?")) {
+                    disable.setString(1, userId);
+                    assertThat(disable.executeUpdate()).isOne();
+                }
+                // The first read may predate the update. The third commit follows publication
+                // of the second list snapshot, independently of the Tool refresh cadence.
+                driver.listCommits = new CountDownLatch(3);
+                assertThat(driver.listCommits.await(4, TimeUnit.SECONDS)).isTrue();
+                driver.executions.set(0);
+                driver.borrows.set(0);
+                driver.measuring.set(true);
+            } finally {
+                jwksGate.resume.countDown();
+            }
+            try {
+                var stale = pending.get(10, TimeUnit.SECONDS);
+                assertThat(stale.statusCode()).as(stale.body()).isEqualTo(503);
+                assertThat(JSON.readTree(stale.body()).path("detail").asText())
+                        .isEqualTo("Data-plane snapshot unavailable");
+                assertThat(postPrompt(netty, token).statusCode()).isEqualTo(401);
+                assertThat(driver.executions).hasValue(0);
+                assertThat(driver.borrows).hasValue(0);
+            } finally {
+                driver.measuring.set(false);
+            }
+        }
+    }
+
     private void verifyOidcSnapshotChangeDuringKeyFetch(boolean mcp) throws Exception {
+        verifyOidcSnapshotChangeDuringKeyFetch(mcp, false);
+    }
+
+    private void verifyOidcSnapshotChangeDuringKeyFetch(boolean mcp, boolean promptOnly) throws Exception {
         String rawUrl =
                 "jdbc:h2:mem:oidc-routes-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1";
         var driver = new ProbeDriver(rawUrl);
@@ -2296,6 +2358,12 @@ class ApplicationRoutesSnapshotTest {
                         new DirectProxySettings(false),
                         new SecurityAuditService(gateway.dataPlaneAudit(), true, false));
                 String token = oidcRouteToken(keys, issuer);
+                if (promptOnly) {
+                    assertPromptOidcSelection(routes.router(), token, jwksGate, driver, dataSource, user.id());
+                    assertThat(a2aUpstreamCalls).hasValue(0);
+                    assertThat(upstreamCalls).hasValue(0);
+                    return;
+                }
                 try (var netty = new NettyHttp1TestServer(routes.router())) {
                     awaitRefreshes(driver, 2);
                     // The bootstrap caller does not need JWKS. A2A resolves the Agent before rejecting
@@ -8291,6 +8359,7 @@ class ApplicationRoutesSnapshotTest {
         final AtomicInteger auditExecutions = new AtomicInteger();
         final AtomicInteger refreshCommits = new AtomicInteger();
         volatile CountDownLatch toolCommits = new CountDownLatch(0);
+        volatile CountDownLatch listCommits = new CountDownLatch(0);
         final AtomicReference<Gate> afterToolCommit = new AtomicReference<>();
         // A second load cannot commit until the previous refresh has published.
         // Classify each scheduler by its query because both threads share a name.
@@ -8417,7 +8486,9 @@ class ApplicationRoutesSnapshotTest {
                                                             .equals(
                                                                     "icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotLoader"))) {
                                 refreshCommits.incrementAndGet();
-                                if (!listRefreshThreads.contains(Thread.currentThread())) {
+                                if (listRefreshThreads.contains(Thread.currentThread())) {
+                                    listCommits.countDown();
+                                } else {
                                     toolCommits.countDown();
                                     var gate = afterToolCommit.getAndSet(null);
                                     if (gate != null) {

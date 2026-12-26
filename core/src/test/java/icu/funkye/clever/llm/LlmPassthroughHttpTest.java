@@ -852,6 +852,125 @@ class LlmPassthroughHttpTest {
         }
     }
 
+    private static final String REWRITES =
+            """
+            [{"name":"chat","hosts":["127.0.0.1"],"match":"^/(?:pjt/)?chat$","rewrite":"/v1/chat/completions"},
+            {"name":"alias","hosts":["*.api.example.test"],"match":"^/legacy/(.+)$","rewrite":"/mounted/$1"},
+            {"hosts":["*.api.example.test"],"match":"^/legacy/(.+)$","rewrite":"/wrong/$1"},
+            {"hosts":["*.api.example.test"],"match":"^/mounted/(.+)$","rewrite":"/wrong/$1"},
+            {"hosts":["*.api.example.test"],"match":"^/invalid/(.*)$","rewrite":"/mounted/$1/extra"},
+            {"hosts":["*.api.example.test"],"match":"^/private/(.*)$","rewrite":"/control/$1"},
+            {"hosts":["*.api.example.test"],"match":"^/(?:control/prompt/?|v1beta1/.*|v1/.*|admin/.*|mcp/.*)$","rewrite":"/mounted/sub"}]
+            """;
+
+    @Test
+    @Timeout(20)
+    void routesTypedAliasesThroughTheRegisteredChatHandlerOnceWithNormalGrantsAndAccounting() throws Exception {
+        try (var fixture = new Fixture(LlmGuardrailBindings.parse(null), REWRITES)) {
+            var model =
+                    new LlmRegistry.Model(id(), fixture.team, "chat", fixture.registration.id(), "upstream", true, 0);
+            fixture.registry.createModel(model);
+            var other = fixture.alias("native", "GET /native/read");
+            String token = fixture.issue(fixture.team, Set.of(model.id()));
+            String denied = fixture.issue(fixture.team, Set.of(other.id()));
+            String body =
+                    """
+                    {"model":"chat","messages":[{"role":"user","content":"hello"}]}
+                    """;
+            assertThat(fixture.gateway.post("/chat", null, body).statusCode()).isEqualTo(401);
+            assertThat(fixture.gateway.post("/chat", denied, body).statusCode()).isEqualTo(403);
+            assertThat(fixture.gateway.post("/chat", token, "{}").statusCode()).isEqualTo(400);
+            assertThat(fixture.provider.calls).hasValue(0);
+            fixture.provider.mode.set("guard-json");
+            fixture.provider.usageReply.set(
+                    """
+                    {"id":"ok","object":"chat.completion","created":1,"model":"upstream",
+                     "choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],
+                     "usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}
+                    """
+                            .getBytes(StandardCharsets.UTF_8));
+            var response = fixture.gateway.post("/pjt/chat", token, body);
+            assertThat(response.statusCode()).isEqualTo(200);
+            assertThat(fixture.provider.request).hasValue("POST /upstream/chat/completions");
+            assertThat(fixture.provider.authorization.get()).containsExactly("Bearer " + PRIVATE_KEY);
+            assertThat(fixture.provider.calls).hasValue(1);
+            var usage = fixture.awaitAttempt(response);
+            assertThat(usage.alias()).isEqualTo("chat");
+            assertThat(usage.totalTokens()).isEqualTo(3);
+            var key = response.headers().firstValue("x-clever-request-id").orElseThrow();
+            assertThat(fixture.usage.diagnostics(fixture.team, key)).containsExactly(usage);
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    void rewritesOneOrderedHostAndPathMatchBeforeResolvingTheScopedMount() throws Exception {
+        try (var fixture = new Fixture(LlmGuardrailBindings.parse(null), REWRITES)) {
+            String host = "ONE.API.EXAMPLE.TEST:443";
+            var model = fixture.alias(
+                    "rewritten",
+                    "GET /native/ordered",
+                    new LlmPassthroughMatch("/mounted", List.of("*.api.example.test"), List.of("cursor", "model")));
+            var other = fixture.alias("wrong", "GET /native/wrong", new LlmPassthroughMatch("/wrong", List.of()));
+            String all = fixture.issue(fixture.team, Set.of(model.id(), other.id()));
+            String denied = fixture.issue(fixture.team, Set.of(other.id()));
+            String foreign = fixture.issue(fixture.other, Set.of());
+            String path = "/legacy/files/one?model=a%2Bb&cursor=%E4%B8%AD";
+            assertThat(fixture.raw("GET", path, host, null)).startsWith("HTTP/1.1 404");
+            assertThat(fixture.raw("GET", path, host, foreign)).startsWith("HTTP/1.1 404");
+            assertThat(fixture.raw("GET", path, host, denied)).startsWith("HTTP/1.1 403");
+            assertThat(fixture.raw("POST", path, host, all)).startsWith("HTTP/1.1 405");
+            for (String invalid : List.of("token=sensitive", "cursor=a&cursor=b", "model=%FF")) {
+                assertThat(fixture.raw("GET", "/legacy/files?" + invalid, host, all))
+                        .startsWith("HTTP/1.1 400")
+                        .doesNotContain("sensitive");
+            }
+            assertThat(fixture.provider.calls).hasValue(0);
+            assertThat(fixture.raw("GET", path, host, all)).startsWith("HTTP/1.1 202");
+            assertThat(fixture.provider.request)
+                    .hasValue("GET /upstream/native/ordered/files/one?model=a%2Bb&cursor=%E4%B8%AD");
+            assertThat(fixture.provider.authorization.get()).containsExactly("Bearer " + PRIVATE_KEY);
+            assertThat(fixture.provider.callerHeaders.get()).isEmpty();
+            assertThat(fixture.provider.calls).hasValue(1);
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    void protectsRegisteredAndReservedRoutesOnBothSidesOfTheRewrite() throws Exception {
+        try (var fixture = new Fixture(LlmGuardrailBindings.parse(null), REWRITES)) {
+            String host = "one.api.example.test";
+            var model = fixture.alias("protected", "GET /native/read", new LlmPassthroughMatch("/mounted", List.of()));
+            String token = fixture.issue(fixture.team, Set.of(model.id()));
+            for (String invalid : List.of("api.example.test", "two.one.api.example.test", "other.test")) {
+                assertThat(fixture.raw("GET", "/legacy/a", invalid, token)).startsWith("HTTP/1.1 404");
+            }
+            assertThat(fixture.raw("GET", "/legacy/a", host + "\r\nhost: other.test", token))
+                    .startsWith("HTTP/1.1 400");
+            assertThat(fixture.raw("GET", "/legacy/a", host + "\r\nauthorization: Bearer duplicate", token))
+                    .startsWith("HTTP/1.1 400");
+            assertThat(fixture.raw("GET", "/legacy/a", host + "\r\norigin: null", token))
+                    .startsWith("HTTP/1.1 403");
+            assertThat(fixture.raw("POST", "/control/prompt", host, token)).startsWith("HTTP/1.1 204");
+            for (String path : List.of(
+                    "/control/prompt",
+                    "/control/prompt/",
+                    "/v1/unknown",
+                    "/v1beta1/unknown",
+                    "/admin/unknown",
+                    "/legacy//a",
+                    "/legacy/%61",
+                    "/legacy%2Fa",
+                    "/legacy/../a")) {
+                assertThat(fixture.raw("GET", path, host, token)).as(path).startsWith("HTTP/1.1 404");
+            }
+            assertThat(fixture.raw("GET", "/invalid/", host, token)).startsWith("HTTP/1.1 400");
+            assertThat(fixture.raw("POST", "/private/prompt", host, token)).startsWith("HTTP/1.1 400");
+            assertThat(fixture.raw("GET", "/private/prompt", host, token)).startsWith("HTTP/1.1 400");
+            assertThat(fixture.provider.calls).hasValue(0);
+        }
+    }
+
     private static final class Fixture implements AutoCloseable {
         final HikariDataSource db = database();
         final Provider provider = new Provider();
@@ -875,6 +994,10 @@ class LlmPassthroughHttpTest {
         }
 
         Fixture(LlmGuardrailBindings bindings) throws Exception {
+            this(bindings, null);
+        }
+
+        Fixture(LlmGuardrailBindings bindings, String rewrites) throws Exception {
             new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
             var identities = new JdbcIdentityStore(db);
             identities.ensureBuiltInRoles();
@@ -907,6 +1030,7 @@ class LlmPassthroughHttpTest {
                             icu.funkye.clever.observability.TelemetryTracer.disabled(),
                             new LlmChatGuardrails(null, bindings))
                     .register(router);
+            LlmUrlRewrites.configure(router, rewrites);
             gateway = new NettyHttp1TestServer(router);
             gatewayBase = gateway.get("/passthrough-fixture-probe", null).uri();
         }

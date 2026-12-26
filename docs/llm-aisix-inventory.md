@@ -25,7 +25,7 @@ The two products order host-matched passthrough traffic differently, and the dif
 
 | Step | AISIX OSS | Clever |
 | --- | --- | --- |
-| 1 | URL rewrite, when rules are configured ([`lib.rs` L328–345](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/lib.rs#L328-L345)) | No equivalent step was found in `OpenAiApi.register` |
+| 1 | URL rewrite, when rules are configured ([`lib.rs` L328–345](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/lib.rs#L328-L345)) | Optional [host-scoped rewrites](llm-registry.md#llm-url-rewrites) run once after wire validation and before HTTP snapshots, plugins and typed dispatch. Default off. Only canonical paths and supported LLM destinations qualify. Existing routes take precedence over rewrite sources. |
 | 2 | Host dispatch. A request whose `Host` matches an enabled passthrough route goes to the passthrough entry stack before any typed route is tried ([`lib.rs` L310–326](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/lib.rs#L310-L326), [`passthrough_route.rs` L177–205](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/passthrough_route.rs#L177-L205)) | Typed routes are matched first. The passthrough mount is the router fallback ([`OpenAiApi.java` L235–236](https://github.com/funky-eyes/clever/blob/fcf36c044b72f229c039e159432e1573790f9f3b/core/src/main/java/icu/funkye/clever/llm/OpenAiApi.java#L235-L236)) |
 | 3 | Typed routes | Router fallback to the mounted passthrough alias |
 

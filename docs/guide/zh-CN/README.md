@@ -358,6 +358,8 @@ Realtime 默认拒绝二进制消息。仅在无需内容检查时，才为受�
 
 在 `passthrough_match` 中设置路径前缀、入站 Host 或两者，即可用自定义路径调用已授权的透传操作。[挂载供应商操作](../../llm-registry.md#mount-a-provider-operation)
 
+如需沿用客户端原路径，在所有副本设置 `CLEVER_LLM_URL_REWRITES` 并重启。首条同时匹配入站 Host 和路径的规则会将请求交给已有的推理入口或已授权挂载。默认关闭。[LLM 路径改写](../../llm-registry.md#llm-url-rewrites)
+
 配置向量模型别名时，将**模型能力**设为**向量嵌入**，并向调用令牌授权该别名。SDK 可调用 `client.embeddings.create(model="search-embedding", input=["第一篇", "第二篇"])`。用量按令牌、别名和实际供应商归集。 [Embeddings API](../../llm-registry.md#embeddings)
 
 将模型能力设为**重排序**，选择提供兼容 `/rerank` 端点的供应商，并向调用令牌授权该别名。请求包含查询、文本文档列表和可选的 `top_n`。结果通过原始下标标识排序后的文档。 [Rerank API](../../llm-registry.md#rerank)

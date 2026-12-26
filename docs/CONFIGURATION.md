@@ -244,6 +244,8 @@ Upstream target security validation does a separate DNS lookup.
 Clever retains its route-specific authorization checks before dispatch and its explicit OAuth
 and OTLP retry policies. The client bounds responses by deadline and size and disables automatic replay.
 
+`CLEVER_LLM_URL_REWRITES` (`clever.llm.url.rewrites`) accepts an ordered JSON array of host-scoped LLM path rules. It defaults to `[]`. Invalid rules stop registration. Set the same value on all replicas and restart each one. See [LLM URL rewrites](llm-registry.md#llm-url-rewrites) for the target allowlist, query handling and a configuration example.
+
 ### Video asset delivery
 
 Video generation uses `CLEVER_LLM_VIDEO_JOB_TTL_SECONDS` for public job handles

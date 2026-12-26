@@ -130,6 +130,7 @@ class LlmHeadroomHttpTest {
             try (var adapter =
                     new OpenAiChatAdapter(transport, timeout, 65536, 65536, PlatformRuntimeMetrics.disabled(), usage)) {
                 new OpenAiApi(new LlmCallerAccess(auth, replica, target), adapter, 65536).register(router);
+                LlmUrlRewrites.configure(router, LlmUrlRewritesTest.CHAT);
                 try (var gateway = new NettyHttp1TestServer(router)) {
                     exercise(fixture, router, gateway, path, admin, bearer, registry, replica, usage, model);
                 }
@@ -461,6 +462,7 @@ class LlmHeadroomHttpTest {
 
         String blocked = CHAT_BODY.formatted(false, "do-not-send");
         assertThat(gateway.post(CHAT, bearer, blocked).statusCode()).isEqualTo(422);
+        assertThat(gateway.post("/chat", bearer, blocked).statusCode()).isEqualTo(422);
         assertThat(fixture.sidecarCalls).hasValue(2);
         var shortRequest = gateway.post(
                 CHAT, bearer, "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\",\"content\":\"only turn\"}]}");
@@ -490,6 +492,10 @@ class LlmHeadroomHttpTest {
 
         fixture.mode.set(Mode.GUARD);
         assertThat(gateway.post(CHAT, bearer, original).statusCode()).isEqualTo(422);
+        int guarded = fixture.sidecarCalls.get();
+        assertThat(gateway.post("/chat", bearer, original).statusCode()).isEqualTo(422);
+        assertThat(fixture.sidecarCalls).hasValue(guarded + 1);
+        assertThat(fixture.sidecar.get().toString()).doesNotContain("private-data");
         assertThat(fixture.upstreamCalls).hasValue(3);
 
         manage(router, "PUT", path, admin, policy(1, config, true, null), 200);

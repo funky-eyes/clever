@@ -358,6 +358,8 @@ Realtime은 기본적으로 바이너리 메시지를 거부합니다. 콘텐츠
 
 `passthrough_match`에 경로 접두사, 인바운드 Host 또는 둘 다를 설정하면 허용된 패스스루 작업을 사용자 지정 경로에서 호출할 수 있습니다. [공급자 작업 마운트](../../llm-registry.md#mount-a-provider-operation)
 
+기존 클라이언트 경로를 유지하려면 모든 복제본에서 `CLEVER_LLM_URL_REWRITES`를 설정하고 다시 시작하세요. 수신 Host와 경로가 모두 일치하는 첫 번째 규칙이 기존 추론 엔드포인트 또는 허가된 마운트를 선택합니다. 기본값은 꺼짐입니다. [LLM URL 다시 쓰기](../../llm-registry.md#llm-url-rewrites)
+
 임베딩 모델 별칭을 설정할 때 모델 기능을 **Embeddings**로 지정하고 호출 토큰에 해당 별칭을 부여합니다. SDK에서 `client.embeddings.create(model="search-embedding", input=["문서 1", "문서 2"])`를 호출합니다. 사용량은 토큰, 별칭, 실제 사용한 공급자별로 집계합니다. [Embeddings API](../../llm-registry.md#embeddings)
 
 모델 기능을 **Rerank**로 설정하고 호환되는 `/rerank` 엔드포인트를 제공하는 공급자를 선택한 다음 호출 토큰에 별칭을 부여합니다. 쿼리, 텍스트 문서 목록 및 선택 사항인 `top_n`을 보냅니다. 결과는 원본 문서의 인덱스로 표시됩니다. [Rerank API](../../llm-registry.md#rerank)

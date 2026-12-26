@@ -358,6 +358,8 @@ Realtime は既定でバイナリメッセージを拒否します。内容の�
 
 `passthrough_match` にパス接頭辞、受信 Host、または両方を設定すると、許可されたパススルー操作を独自のパスで呼び出せます。[プロバイダー操作のマウント](../../llm-registry.md#mount-a-provider-operation)
 
+既存のクライアントパスを使うには、すべてのレプリカで `CLEVER_LLM_URL_REWRITES` を設定して再起動します。受信 Host とパスの両方に一致した最初のルールが、既存の推論エンドポイントまたは許可されたマウントを選択します。既定では無効です。[LLM URL の書き換え](../../llm-registry.md#llm-url-rewrites)
+
 埋め込みモデルのエイリアスを設定するときは、モデルの機能を **Embeddings** にし、呼び出しトークンにそのエイリアスを許可します。SDK では `client.embeddings.create(model="search-embedding", input=["文書1", "文書2"])` を使用できます。使用量はトークン、エイリアス、実際のプロバイダー別に集計されます。 [Embeddings API](../../llm-registry.md#embeddings)
 
 モデル機能を **Rerank** に設定し、互換性のある `/rerank` エンドポイントを提供するプロバイダーを選びます。呼び出しトークンにエイリアスを許可し、クエリ、テキスト文書の一覧、必要に応じて `top_n` を送信します。結果は並べ替え前の文書インデックスで示されます。 [Rerank API](../../llm-registry.md#rerank)

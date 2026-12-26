@@ -133,6 +133,22 @@ public record GatewayRequest(
         requestAborted = requestAborted == null ? RequestAbortSignal.NONE : requestAborted;
     }
 
+    GatewayRequest withRoutedPath(String canonicalPath) {
+        return new GatewayRequest(
+                method,
+                canonicalPath,
+                query,
+                headers,
+                body,
+                remoteAddress,
+                Map.of(),
+                principal,
+                requestAborted,
+                canonicalPath,
+                transportForwardedFor,
+                transportHosts);
+    }
+
     public GatewayRequest withPathParams(Map<String, String> params) {
         return new GatewayRequest(
                 method,

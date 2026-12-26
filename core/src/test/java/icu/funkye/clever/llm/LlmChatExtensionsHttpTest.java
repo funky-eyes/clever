@@ -129,6 +129,7 @@ class LlmChatExtensionsHttpTest {
                                     TelemetryTracer.disabled(),
                                     guardrails)
                             .register(router);
+                    LlmUrlRewrites.configure(router, LlmUrlRewritesTest.CHAT);
                     try (var gateway = new NettyHttp1TestServer(router)) {
                         for (String changedPrompt :
                                 List.of("policy changed during inspection", "malformed policy change")) {
@@ -300,9 +301,11 @@ class LlmChatExtensionsHttpTest {
                         int beforeRotation = fixture.chatCalls.get();
                         try (var replays = new LlmCloudUsageCapture(transport, usage, true)) {
                             // The reply is served from the cache before any inspection hook is installed.
-                            var warmHit = gateway.post(CHAT, caller, rotated);
+                            var warmHit = gateway.post("/chat", caller, rotated);
                             assertThat(warmHit.headers().firstValue("x-clever-cache"))
                                     .contains("hit");
+                            assertThat(answer(warmHit)).isEqualTo(warmAnswer);
+                            assertThat(fixture.chatCalls).hasValue(beforeRotation);
                             fixture.presidioBeforeReply.set(() -> {
                                 fixture.presidioBeforeReply.set(() -> {
                                     try {

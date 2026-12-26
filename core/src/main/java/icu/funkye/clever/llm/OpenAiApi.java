@@ -227,6 +227,7 @@ public final class OpenAiApi {
             LlmJobStore jobStore,
             UpstreamTargetPolicy targets,
             LlmJobStore videoStore) {
+        LlmUrlRewrites.configure(router, RuntimeSettings.getenv(LlmUrlRewrites.SETTING));
         var nativeOperation = adapter.passthrough(callers, maxUploadBytes, telemetry, guardrails);
         var passthrough = correlated(
                 guarded(request -> nativeOperation.invoke(request, new LlmUsageStore.Key(REQUEST_ID.get(), 1))));

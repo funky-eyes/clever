@@ -358,6 +358,8 @@ Realtime 預設拒絕二進位訊息。僅在無需檢查內容時，才為受�
 
 在 `passthrough_match` 中設定路徑前綴、入站 Host 或兩者，即可用自訂路徑呼叫已授權的透傳操作。[掛載供應商操作](../../llm-registry.md#mount-a-provider-operation)
 
+若要沿用用戶端的原始路徑，請在所有副本設定 `CLEVER_LLM_URL_REWRITES` 並重新啟動。第一條同時符合傳入 Host 和路徑的規則會將要求交給現有的推論端點或已授權的掛載。預設關閉。[LLM 路徑改寫](../../llm-registry.md#llm-url-rewrites)
+
 設定向量模型別名時，將**模型能力**設為**向量嵌入**，並授權呼叫權杖使用該別名。SDK 可呼叫 `client.embeddings.create(model="search-embedding", input=["第一篇", "第二篇"])`。用量依權杖、別名和實際供應商彙整。 [Embeddings API](../../llm-registry.md#embeddings)
 
 將模型能力設為**重新排序**，選擇提供相容 `/rerank` 端點的供應商，並將別名授權給呼叫權杖。請求包含查詢、文字文件清單及選填的 `top_n`。結果使用原始索引識別排序後的文件。 [Rerank API](../../llm-registry.md#rerank)
