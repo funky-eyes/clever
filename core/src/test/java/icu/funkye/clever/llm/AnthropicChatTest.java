@@ -137,6 +137,24 @@ class AnthropicChatTest {
     }
 
     @Test
+    void rejectsAnErrorAlongsideAPlausibleMessageBeforeDroppingProviderFields() {
+        String envelope =
+                """
+                {"type":"message","id":"msg_1","role":"assistant","model":"private","stop_reason":"end_turn",
+                 "content":[{"type":"text","text":"hi"}],"usage":{"input_tokens":5,"output_tokens":3},"error":%s}
+                """;
+        for (boolean legacy : List.of(false, true)) {
+            assertThat(AnthropicChat.response(bytes(envelope.formatted("null")), legacy)
+                            .at("/choices/0/message/content")
+                            .textValue())
+                    .isEqualTo("hi");
+            assertThatThrownBy(() -> AnthropicChat.response(bytes(envelope.formatted("{}")), legacy))
+                    .isInstanceOfSatisfying(
+                            OpenAiApi.Failure.class, e -> assertThat(e.status).isEqualTo(502));
+        }
+    }
+
+    @Test
     void normalizesCachedAndCacheCreationTokensAndDropsProviderFields() {
         var nativeResponse = AnthropicChat.response(
                 bytes(

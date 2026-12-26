@@ -162,7 +162,10 @@ public final class OpenAiApi {
                 secretCipher,
                 telemetry,
                 guardrails,
-                new LlmExactChatCache(sharedCache),
+                new LlmExactChatCache(
+                        sharedCache,
+                        LlmExactChatCache.exactExtendedText(
+                                RuntimeSettings.getenv(LlmExactChatCache.EXTENDED_TEXT_SETTING))),
                 remoteMedia,
                 securityAudit,
                 LlmCacheHeaders.configured(RuntimeSettings.getenv(LlmCacheHeaders.SETTING)),
@@ -711,6 +714,7 @@ public final class OpenAiApi {
             routes = trace.filter(
                     routes,
                     route -> LlmRegistry.openAiChatWire(route.adapter())
+                            || LlmStructuredOutput.translated(route.adapter(), route.providerModel(), body)
                             || gemini != null && GoogleGemini.ADAPTER.equals(route.adapter()),
                     "protocol_incompatible");
             if (routes.isEmpty()) {
@@ -785,7 +789,7 @@ public final class OpenAiApi {
                         && (protocolGuard == null || !protocolGuard.active())
                         && request.headerValues(LlmTargetSelection.SESSION_HEADER)
                                 .isEmpty()
-                ? LlmExactChatCache.key(
+                ? chatCache.requestKey(
                         body, caller.cacheIdentity(), routes, chatPolicy, exactTextBlocks, exactJsonObject)
                 : null;
         var cacheRoutes = routes;
@@ -1021,6 +1025,20 @@ public final class OpenAiApi {
             var route = routes.get(index);
             boolean last = index + 1 == routes.size();
             var key = new LlmUsageStore.Key(requestId, attempt + embeddingOrdinal);
+            var titan = BedrockTitanBatch.select(route, embeddings);
+            if (titan != null && !titan.fits(attempt)) {
+                trace.skip(route, "fallback_limit");
+                if (last) {
+                    if (retryFailure != null) throw retryFailure;
+                    throw upstreamUnavailable();
+                }
+                index++;
+                repeats = 0;
+                retryAccountId = null;
+                accountFallback = false;
+                accountRefreshes = 0;
+                continue;
+            }
             adapter.remaining(deadline);
             if (request.requestAborted().isAborted()) throw new IOException("Request aborted");
             LlmProviderAccountStore.Plan accountPlan;
@@ -1187,7 +1205,10 @@ public final class OpenAiApi {
                             attemptDeadline,
                             nativeRecheck(caller, route, model, wire, base, secret, generationPolicy, true));
                 }
-                if (openAiParameter != null && !LlmRegistry.openAiChatWire(wire)) throw new LlmCallerAccess.Denied();
+                if (openAiParameter != null
+                        && !LlmRegistry.openAiChatWire(wire)
+                        && !LlmStructuredOutput.translated(wire, model.providerModel(), outboundBody))
+                    throw new LlmCallerAccess.Denied();
                 if (speech != null || audio != null || imageEdit != null || image != null) {
                     var provider = new OpenAiChatAdapter.MediaProvider(
                             base,
@@ -1353,10 +1374,11 @@ public final class OpenAiApi {
                             callers.targetPolicy());
                 }
                 if (nativeProvider != null) {
+                    var item = titan == null ? embeddings : titan.item(dispatchKey.attempt() - key.attempt());
                     return adapter.invokeNative(
                             nativeProvider,
                             outboundBody,
-                            embeddings,
+                            item,
                             model,
                             base,
                             secret,
@@ -1611,8 +1633,9 @@ public final class OpenAiApi {
                     accountFallback = true;
                     continue;
                 }
-                boolean sameTarget =
-                        !pooledThrottle && repeats < route.routingOptions().retries(route);
+                boolean sameTarget = !pooledThrottle
+                        && repeats < route.routingOptions().retries(route)
+                        && (titan == null || titan.fits(attempt + 1));
                 if (!sameTarget && (last || fallbacksTried >= policy.maxFallbacks())) {
                     trace.skipRemaining(routes, index + 1, "fallback_limit");
                     throw e;
@@ -1637,6 +1660,20 @@ public final class OpenAiApi {
                     accountRefreshes = 0;
                 }
                 continue;
+            }
+            if (titan != null) {
+                // Leave the retry loop after the first success. Each subsequent input retains the
+                // same target but obtains a new health permit, caller check, admission and ledger key.
+                response = titan.complete(response, adapter.maxResponseBytes(), item -> {
+                    var partKey = new LlmUsageStore.Key(key.requestId(), key.attempt() + item);
+                    var permit = continuationHealth(route, accountPlan.pooled(), deadline, abort);
+                    try {
+                        return dispatch.run(prepared.body(), partKey, permit);
+                    } catch (LlmProviderAccountStore.Unavailable
+                            | OpenAiChatAdapter.AccountUnavailableAfterAdmission stale) {
+                        throw new LlmRegistry.Conflict();
+                    }
+                });
             }
             if (prepared.turn() != null) {
                 response = continueHeadroom(
@@ -1790,15 +1827,7 @@ public final class OpenAiApi {
                     throw LlmHeadroom.error();
                 }
             }
-            if (abort.isAborted()) throw new IOException("Request aborted");
-            long lease = adapter.remaining(deadline).toMillis() + 1_000;
-            LlmHealthAttempt health = null;
-            if (route.health() != null) {
-                var store = callers.healthStore();
-                var permit = store.acquire(route.health().target(), lease);
-                if (permit == null) throw upstreamUnavailable();
-                health = new LlmHealthAttempt(store, permit, abort, pooled);
-            }
+            var health = continuationHealth(route, pooled, deadline, abort);
             var key = new LlmUsageStore.Key(first.requestId(), first.attempt() + round + 1);
             started = System.nanoTime();
             try {
@@ -1808,6 +1837,17 @@ public final class OpenAiApi {
             }
             payload = continuation;
         }
+    }
+
+    private LlmHealthAttempt continuationHealth(
+            LlmRegistry.Route route, boolean pooled, long deadline, RequestAbortSignal abort) throws Exception {
+        if (abort.isAborted()) throw new IOException("Request aborted");
+        long lease = adapter.remaining(deadline).toMillis() + 1_000;
+        if (route.health() == null) return null;
+        var store = callers.healthStore();
+        var permit = store.acquire(route.health().target(), lease);
+        if (permit == null) throw upstreamUnavailable();
+        return new LlmHealthAttempt(store, permit, abort, pooled);
     }
 
     private void inspectHeadroomInput(
@@ -1939,6 +1979,8 @@ public final class OpenAiApi {
                 return false;
         }
         var provider = adapter.nativeProvider(route.adapter());
+        var batch = BedrockTitanBatch.select(route, embeddings);
+        if (batch != null) return batch.supported(provider, route.providerModel());
         return provider == null
                 || LlmRegistry.supportsModel(route.adapter(), route.capability(), route.providerModel())
                         && provider.supportsRequest(body, embeddings, route.providerModel());
@@ -2150,7 +2192,7 @@ public final class OpenAiApi {
                 .filter(candidate -> supportsNativeRequest(candidate, body, null))
                 .toList();
         var currentKey =
-                LlmExactChatCache.key(body, caller.cacheIdentity(), eligible, policy, exactTextBlocks, exactJsonObject);
+                chatCache.requestKey(body, caller.cacheIdentity(), eligible, policy, exactTextBlocks, exactJsonObject);
         if (!requestKey.equals(currentKey)) throw new LlmCallerAccess.Denied();
         requireCurrentChatPolicy(caller, route, policy);
     }

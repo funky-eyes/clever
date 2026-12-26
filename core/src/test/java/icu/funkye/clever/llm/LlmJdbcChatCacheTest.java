@@ -307,6 +307,52 @@ class LlmJdbcChatCacheTest {
     }
 
     @Test
+    void extendedSharedReplyCannotEscapeIntoSemanticOrDefaultReplay() throws Exception {
+        try (var db = database()) {
+            try (var c = db.getConnection();
+                    var s = c.createStatement()) {
+                s.execute("CREATE TABLE clever_llm_chat_cache (slot INTEGER PRIMARY KEY, digest VARCHAR(64),"
+                        + " generation VARCHAR(36), expires_at BIGINT, reply BLOB, partition_digest VARCHAR(64),"
+                        + " embedding BLOB)");
+            }
+            var writer = new LlmJdbcChatCache(db, true);
+            var reader = new LlmJdbcChatCache(db, true);
+            var key = new LlmExactChatCache.Key(FIRST.digest(), false, true);
+            var query = new LlmSemanticChatCache.Query(
+                    new LlmSemanticChatCache.Namespace(
+                            FIRST, "model", 1, "provider", 1, "openai", "https://example.test", "embed"),
+                    "hello");
+            var vector = vector("[1,0]");
+            var semantic = new LlmSemanticProbe.Result(query, vector);
+            var shared = LlmRegistry.CacheBackend.SHARED;
+            var input = new LlmExactChatCache(writer, true);
+            var output = new LlmExactChatCache(reader, true);
+            var body =
+                    """
+                    {"object":"chat.completion","model":"alias","choices":[{"index":0,"finish_reason":"stop",
+                    "message":{"role":"assistant","content":null,"refusal":"declined"}}]}
+                    """;
+            var response =
+                    GatewayResponse.json(200, body.replace("{\"object\"", "{\"id\":\"r\",\"created\":7,\"object\""));
+            assertThat(writer.put(key, body.getBytes(java.nio.charset.StandardCharsets.UTF_8), 60, semantic))
+                    .isTrue();
+            var stale = reader.find(query, vector, 1);
+            assertThat(stale).isNotNull();
+            assertThat(output.readShared(stale)).isNull();
+            assertThat(input.put(key, response, 60, shared, semantic)).isTrue();
+            assertThat(reader.find(query, vector, 1)).isNull();
+            assertThat(output.get(key, shared)).isNotNull();
+            assertThat(output.get(FIRST, shared)).isNull();
+            assertThat(output.get(new LlmExactChatCache.Key(FIRST.digest(), true), shared))
+                    .isNull();
+            var invalid = body.replace("null", "\"ambiguous\"");
+            assertThat(writer.put(key, invalid.getBytes(java.nio.charset.StandardCharsets.UTF_8), 60, null))
+                    .isTrue();
+            assertThat(output.get(key, shared)).isNull();
+        }
+    }
+
+    @Test
     void corruptSharedReplayIsAMissButValidCompletionIsServed() throws Exception {
         try (var db = database()) {
             try (var c = db.getConnection();

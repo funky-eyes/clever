@@ -21,8 +21,69 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.SUCCESS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class LlmAsyncExplanationLookupTest {
+    @Test
+    void explanationRetryCannotAcknowledgeADuplicateAfterRollbackFails() throws Exception {
+        String url = "jdbc:h2:mem:explanation-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        try (var backend = new JdbcStorageBackend(LlmSnapshotCallerTest.config(url), cipher)) {
+            var stores = backend.stores();
+            var identity = stores.require(IdentityStore.class);
+            identity.ensureBuiltInRoles();
+            var team = identity.createTeam("team", "", null, List.of()).id();
+            var registry = stores.require(LlmRegistry.class);
+            registry.createProvider(
+                    new LlmRegistry.Provider(
+                            "provider", team, "provider", "https://example.test", "openai", true, false, 0),
+                    null);
+            var writer = stores.require(LlmUsageStore.class);
+            var owner = new LlmUsageStore.ExplanationOwner(team, "caller", "1".repeat(64), true);
+            var id = UUID.randomUUID().toString();
+            var entry =
+                    new LlmUsageStore.RouteExplanation("chat", "failover", 200, "stream_opened", List.of(), List.of());
+            writer.saveExplanation(id, owner, entry);
+
+            var source = JdbcCompositeSnapshotStoreDomain.verify(stores).primary();
+            var rollback = new SQLException("rollback acknowledgement lost", "08006");
+            var unavailable = new JdbcLlmUsageStore(failingRollback(source, rollback));
+            assertThatThrownBy(() -> unavailable.saveExplanation(id, owner, entry))
+                    .isSameAs(rollback);
+            assertThat(rollback.getSuppressed())
+                    .singleElement()
+                    .isInstanceOfSatisfying(SQLException.class, duplicate -> assertThat(duplicate.getSQLState())
+                            .isEqualTo("23505"));
+
+            // A fresh connection can acknowledge the identical entry, without altering its ownership.
+            writer.saveExplanation(id, owner, entry);
+            assertThat(writer.explanation(team, id, owner.identityKey(), null)).isEqualTo(entry);
+            assertThat(writer.explanation(team, id, "2".repeat(64), null)).isNull();
+        }
+    }
+
+    private static DataSource failingRollback(DataSource source, SQLException rollback) {
+        var loader = LlmAsyncExplanationLookupTest.class.getClassLoader();
+        return (DataSource) Proxy.newProxyInstance(loader, new Class<?>[] {DataSource.class}, (proxy, method, args) -> {
+            if (!method.getName().equals("getConnection")) return invoke(source, method, args);
+            var connection = source.getConnection();
+            return Proxy.newProxyInstance(
+                    loader, new Class<?>[] {java.sql.Connection.class}, (wrapper, operation, values) -> {
+                        Object result = invoke(connection, operation, values);
+                        if (operation.getName().equals("rollback")) throw rollback;
+                        return result;
+                    });
+        });
+    }
+
+    private static Object invoke(Object target, java.lang.reflect.Method method, Object[] args) throws Throwable {
+        try {
+            return method.invoke(target, args);
+        } catch (InvocationTargetException failure) {
+            throw failure.getCause();
+        }
+    }
+
     @Test
     void servesLocalAndCrossReplicaOwnerWithoutRequestThreadJdbc() throws Exception {
         String url = "jdbc:h2:mem:explanation-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";

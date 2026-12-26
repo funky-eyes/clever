@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from google import genai
 from google.genai import errors, types
 from google.oauth2.credentials import Credentials
+from openai import OpenAI
 
 from smoke_llm_batch_jobs import job_gateways
 from smoke_llm_files import Provider as FileProvider
@@ -23,6 +24,7 @@ from smoke_llm_openai_sdk import api, wait_attempt_diagnostics, wait_caller_snap
 PUBLIC_ALIAS = "gemini-parity"
 NATIVE_MODEL = "provider-chat"
 VERTEX_ALIAS = "gemini-vertex"
+VERTEX_CHAT = "structured-vertex"
 VERTEX_MODEL = "gemini-2.5-flash"
 VERTEX_PROJECT = "/v1/projects/fixture-project/locations/us-central1"
 VERTEX_MODEL_PATH = VERTEX_PROJECT + "/publishers/google/models/" + VERTEX_MODEL
@@ -97,7 +99,8 @@ class Provider(FileProvider):
         parts = payload["contents"][-1]["parts"]
         if any("functionResponse" in part for part in parts):
             assert parts[0]["functionResponse"]["response"] == {"temp": 23}
-        text = "来自 Vertex"
+        config = payload.get("generationConfig", {})
+        text = '{"city":"東京"}' if config.get("responseMimeType") == "application/json" else "来自 Vertex"
         answer = [{"text": text}]
         if any(part.get("text") == "weather" for part in parts):
             answer.append({"functionCall": {"name": "weather", "args": {"city": "東京"}}})
@@ -187,11 +190,14 @@ def verify(jar, engine):
         vertex_id = manage(vertex_route + "models", {
             "provider_id": vertex["id"], "name": VERTEX_ALIAS,
             "capability": "gemini_generate", "provider_model": VERTEX_MODEL})["id"]
+        chat_id = manage(vertex_route + "models", {
+            "provider_id": vertex["id"], "name": VERTEX_CHAT,
+            "capability": "chat", "provider_model": VERTEX_MODEL})["id"]
         vertex_token = manage("/tokens", {"name": "gemini-vertex-" + secrets.token_hex(5), "team_id": team,
-                             "permissions": ["llm.invoke"], "allowed_model_ids": [vertex_id]})["access_token"]
+                             "permissions": ["llm.invoke"], "allowed_model_ids": [vertex_id, chat_id]})["access_token"]
 
         for caller, aliases in ((token, ("plain", PUBLIC_ALIAS)), (foreign_token, ("plain",)),
-                                (vertex_token, (VERTEX_ALIAS,))):
+                                (vertex_token, (VERTEX_ALIAS, VERTEX_CHAT))):
             wait_caller_snapshots((first, second), caller, aliases)
 
         def client(base, key, version):
@@ -295,6 +301,30 @@ def verify(jar, engine):
         assert published_events[-1].usage_metadata.total_token_count == 6
         assert [path for path, _ in provider.vertex_requests[3:]] == [
             VERTEX_MODEL_PATH + ":generateContent", VERTEX_MODEL_PATH + ":streamGenerateContent?alt=sse"]
+        schema = {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}
+        for stream, gateway in ((False, first), (True, second)):
+            with OpenAI(base_url=gateway + "/v1", api_key=vertex_token, max_retries=0, timeout=8,
+                        http_client=httpx.Client(trust_env=False, follow_redirects=False)) as client:
+                completion = client.chat.completions.create(
+                    model=VERTEX_CHAT, messages=[{"role": "user", "content": "Return a city in JSON"}],
+                    response_format={"type": "json_schema", "json_schema": {
+                        "name": "city", "schema": schema, "strict": True}},
+                    stream=stream, **({"stream_options": {"include_usage": True}} if stream else {}))
+                if stream:
+                    events = list(completion)
+                    answer = "".join(c.delta.content or "" for event in events for c in event.choices)
+                    assert events[-1].usage.total_tokens == 6
+                else:
+                    answer = completion.choices[0].message.content
+                    assert completion.usage.total_tokens == 6
+                assert json.loads(answer) == {"city": "東京"}
+            path, sent = provider.vertex_requests[-1]
+            assert path == VERTEX_MODEL_PATH + (":streamGenerateContent?alt=sse" if stream else ":generateContent")
+            assert "response_format" not in sent
+            generation = sent["generationConfig"]
+            assert generation["responseMimeType"] == "application/json"
+            assert generation["responseJsonSchema"] == schema and "responseSchema" not in generation
+        assert len(provider.vertex_requests) == 7
         baseline = len(provider.calls)
         wrong_project = publisher(second, "other-project")
         denied(lambda: wrong_project.models.generate_content(model=VERTEX_ALIAS, contents="denied"),
@@ -334,7 +364,7 @@ def verify(jar, engine):
         denied(lambda: origin.models.generate_content(model=PUBLIC_ALIAS, contents="bad arguments", config=TOOLS),
                502, "UNAVAILABLE")
         print(f"PASS {engine}: Gemini SDK v1/v1beta and Vertex v1beta1 publisher JSON and SSE, function ID round trip, usage, "
-              "native Vertex OAuth, scope and credential isolation, unsupported inputs and errors", flush=True)
+              "OpenAI structured Chat, native Vertex OAuth, scope and credential isolation, unsupported inputs and errors", flush=True)
 
 
 if __name__ == "__main__":

@@ -34,12 +34,16 @@ final class BedrockConverse {
     }
 
     static ObjectNode request(ObjectNode body, boolean pdfs) {
+        return request(body, pdfs, null);
+    }
+
+    static ObjectNode request(ObjectNode body, boolean pdfs, String model) {
         if (body.hasNonNull("functions")) body = legacyRequest(body);
-        if (body.has("audio") || body.has("modalities") || body.has("reasoning_effort"))
+        if (body.has("audio")
+                || body.has("modalities")
+                || body.has("reasoning_effort")
+                || OpenAiChatLogprobs.requested(body))
             throw Failure.invalid("model", "Unsupported Bedrock Chat option.");
-        if (body.has("response_format")
-                && !textEquals(body.path("response_format").path("type"), "text"))
-            throw Failure.invalid("response_format", "Bedrock Converse supports the text response format.");
         for (String key : new String[] {"presence_penalty", "frequency_penalty"})
             if (body.path(key).asDouble(0) != 0)
                 throw Failure.invalid(key, "Bedrock Converse does not accept this penalty.");
@@ -97,6 +101,9 @@ final class BedrockConverse {
         if (system != null && system.isEmpty()) result.remove("system");
         inferenceConfig(body, result);
         tools(body, result);
+        // Keep the same Bedrock media, history and tool validation on the buffered Claude wire.
+        if (LlmStructuredOutput.bufferedClaude(body, model)) return LlmStructuredOutput.messages(body, model);
+        LlmStructuredOutput.converse(body.get("response_format"), model, result);
         return result;
     }
 
@@ -245,7 +252,7 @@ final class BedrockConverse {
     static ObjectNode response(byte[] body, boolean legacy) {
         // Legacy exact decimals must survive translation; plain requests keep the lenient parser.
         var src = legacy ? OpenAiChatJson.requestObject(body) : OpenAiChatJson.object(body);
-        if (src == null) throw Failure.provider();
+        if (src == null || src.hasNonNull("error")) throw Failure.provider();
         var message = src.path("output").path("message");
         if (!textEquals(message.path("role"), "assistant")
                 || !message.path("content").isArray()) throw Failure.provider();

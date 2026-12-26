@@ -86,6 +86,57 @@ class ReplicaToolCircuitBreakerStoreTest {
     }
 
     @Test
+    void everyConcurrentCooldownAllowsExactlyOneProbeAndPublishesItsOutcome() throws Exception {
+        int clients = 6;
+        try (var circuit = new ReplicaToolCircuitBreakerStore();
+                var workers = Executors.newFixedThreadPool(clients)) {
+            var policy = new ToolCircuitBreakerStore.Policy(1, 60, 100, 1, 1);
+            var opened = circuit.record("service", policy, 1_000, false);
+            for (int cycle = 0; cycle < 12; cycle++) {
+                long now = opened.openUntilEpochMillis();
+                assertThat(opened.state()).isEqualTo(ToolCircuitBreakerStore.State.OPEN);
+                assertThat(circuit.acquire("service", policy, now - 1).allowed())
+                        .isFalse();
+                var start = new java.util.concurrent.CyclicBarrier(clients);
+                var results = java.util.stream.IntStream.range(0, clients)
+                        .mapToObj(i -> workers.submit(() -> {
+                            start.await(5, TimeUnit.SECONDS);
+                            int granted = 0;
+                            // Contending clients must observe the winning probe on every retry.
+                            for (int retry = 0; retry < 128; retry++) {
+                                var permit = circuit.acquire("service", policy, now);
+                                assertThat(permit.state()).isEqualTo(ToolCircuitBreakerStore.State.HALF_OPEN);
+                                if (permit.allowed()) {
+                                    assertThat(retry).isZero();
+                                    assertThat(permit.retryAtEpochMillis()).isZero();
+                                    granted++;
+                                } else {
+                                    assertThat(permit.retryAtEpochMillis()).isEqualTo(now + 1_000);
+                                }
+                            }
+                            return granted;
+                        }))
+                        .toList();
+                int total = 0;
+                for (var result : results) total += result.get(10, TimeUnit.SECONDS);
+                assertThat(total).isOne();
+                var probing = circuit.snapshot("service", policy, now);
+                assertThat(probing.probeStartedAtEpochMillis()).isEqualTo(now);
+                assertThat(probing.callsInWindow()).isEqualTo(cycle + 1);
+                opened = circuit.record("service", policy, now + 1, false);
+                assertThat(opened.openUntilEpochMillis()).isEqualTo(now + 1_001);
+                assertThat(opened.probeStartedAtEpochMillis()).isZero();
+            }
+            long last = opened.openUntilEpochMillis();
+            assertThat(circuit.acquire("service", policy, last).allowed()).isTrue();
+            var recovered = circuit.record("service", policy, last + 1, true);
+            assertThat(recovered.state()).isEqualTo(ToolCircuitBreakerStore.State.CLOSED);
+            assertThat(recovered.consecutiveFailures()).isZero();
+            assertThat(circuit.acquire("service", policy, last + 2).allowed()).isTrue();
+        }
+    }
+
+    @Test
     void idleCleanupReleasesEventsWithoutForgettingOpenCircuit() {
         try (var circuit = new ReplicaToolCircuitBreakerStore()) {
             var policy = new ToolCircuitBreakerStore.Policy(1, 1, 100, 1, 1);

@@ -730,7 +730,113 @@ class VertexLlmTest {
         exerciseLegacyCalls(CLAUDE_MODEL, true);
     }
 
-    private void exerciseLegacyCalls(String targetModel, boolean guarded) throws Exception {
+    @Test
+    void translatesStructuredOutputOnBothChatTransportsAndRejectsUnsupportedOptionsBeforeOAuth() throws Exception {
+        withChatGateway(TOOL_MODEL, ChatMode.DEFAULT, (fixture, gateway, bearer, usage, team) -> {
+            String path = "/v1/chat/completions";
+            String request =
+                    """
+                    {"model":"tools","messages":[{"role":"user","content":"Return JSON"}],
+                     "response_format":{"type":"json_schema","json_schema":{"name":"answer","strict":true,
+                      "schema":{"type":"object","properties":{"value":{"type":"string"}},"required":["value"]}}}}
+                    """;
+            for (String extra : List.of("\"logprobs\":true", "\"reasoning_effort\":\"low\"")) {
+                var denied = gateway.post(path, bearer, request.replace("\"messages\"", extra + ",\"messages\""));
+                assertThat(denied.statusCode()).as(denied.body()).isEqualTo(400);
+            }
+            assertThat(fixture.calls).isEmpty();
+            fixture.toolBuffered =
+                    """
+                    {"candidates":[{"content":{"role":"model","parts":[{"text":"{\\"value\\":\\"東京\\"}"}]},"finishReason":"STOP"}],
+                     "usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}
+                    """;
+            fixture.toolStream =
+                    """
+                    data: {"candidates":[{"content":{"role":"model","parts":[{"text":"{\\"value\\":\\"東京\\"}"}]}}]}
+
+                    data: {"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}
+
+                    """;
+            for (boolean stream : List.of(false, true)) {
+                var outbound = json(request).put("stream", stream);
+                if (stream) outbound.putObject("stream_options").put("include_usage", true);
+                var result = gateway.post(path, bearer, outbound.toString());
+                assertThat(result.statusCode()).as(result.body()).isEqualTo(200);
+                assertThat(result.body()).contains("東京").doesNotContain("private_key", "fixture-token");
+                if (stream) assertThat(result.body()).contains("data: [DONE]", "\"total_tokens\":5");
+                else
+                    assertThat(json(result.body())
+                                    .at("/choices/0/message/content")
+                                    .textValue())
+                            .isEqualTo("{\"value\":\"東京\"}");
+                var sent = fixture.lastCall();
+                assertThat(sent.path())
+                        .isEqualTo(MODEL_PATH
+                                + TOOL_MODEL
+                                + (stream ? ":streamGenerateContent?alt=sse" : ":generateContent"));
+                assertThat(sent.authorization()).startsWith("Bearer fixture-token-");
+                var body = json(sent.body());
+                assertThat(body.at("/generationConfig/responseMimeType").textValue())
+                        .isEqualTo("application/json");
+                assertThat(body.at("/generationConfig/responseJsonSchema"))
+                        .isEqualTo(outbound.at("/response_format/json_schema/schema"));
+                assertThat(body.has("response_format")).isFalse();
+                assertThat(settled(
+                                        usage,
+                                        team,
+                                        result.headers()
+                                                .firstValue("x-clever-request-id")
+                                                .orElseThrow())
+                                .totalTokens())
+                        .isEqualTo(5L);
+            }
+            assertThat(fixture.calls.stream().filter(sent -> !sent.path().equals("/token")))
+                    .hasSize(2);
+        });
+    }
+
+    @Test
+    void jsonObjectReplayUsesOnlyCompatibleTargetsAndRechecksTheSameVertexKey() throws Exception {
+        withChatGateway(TOOL_MODEL, ChatMode.JSON_CACHE, (fixture, gateway, bearer, usage, team) -> {
+            String body =
+                    """
+                    {"model":"tools","messages":[{"role":"user","content":"Return JSON"}],
+                     "response_format":{"type":"json_object"}}
+                    """;
+            fixture.toolBuffered =
+                    """
+                    {"candidates":[{"content":{"role":"model","parts":[{"text":"{\\"value\\":\\"東京\\"}"}]},"finishReason":"STOP"}],
+                     "usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}
+                    """;
+            for (String expected : List.of("miss", "hit")) {
+                var result = gateway.post("/v1/chat/completions", bearer, body);
+                assertThat(result.statusCode()).as(result.body()).isEqualTo(200);
+                assertThat(result.body()).contains("東京");
+                assertThat(result.headers().firstValue("x-clever-cache")).contains(expected);
+                var sent = json(fixture.lastCall().body());
+                assertThat(sent.at("/generationConfig/responseMimeType").textValue())
+                        .isEqualTo("application/json");
+                assertThat(sent.path("generationConfig").has("responseJsonSchema"))
+                        .isFalse();
+                assertThat(fixture.calls.stream().filter(call -> !call.path().equals("/token")))
+                        .hasSize(1);
+            }
+        });
+    }
+
+    private enum ChatMode {
+        DEFAULT,
+        GUARDED,
+        JSON_CACHE
+    }
+
+    @FunctionalInterface
+    private interface ChatScenario {
+        void run(Fixture fixture, NettyHttp1TestServer gateway, String bearer, JdbcLlmUsageStore usage, String team)
+                throws Exception;
+    }
+
+    private void withChatGateway(String targetModel, ChatMode mode, ChatScenario scenario) throws Exception {
         var config = new HikariConfig();
         config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
         config.setUsername("sa");
@@ -752,6 +858,27 @@ class VertexLlmTest {
             var model = new LlmRegistry.Model(
                     UUID.randomUUID().toString(), team, "tools", provider.id(), targetModel, true, 0, CHAT);
             registry.createModel(model);
+            if (mode == ChatMode.JSON_CACHE) {
+                var other = new LlmRegistry.Provider(
+                        UUID.randomUUID().toString(),
+                        team,
+                        "messages",
+                        fixture.origin() + "/v1",
+                        "anthropic",
+                        true,
+                        true,
+                        0);
+                registry.createProvider(other, "messages-only-key");
+                registry.replaceFallbacks(
+                        team,
+                        model.id(),
+                        new LlmRegistry.Fallbacks(0, List.of(new LlmRegistry.Target(other.id(), "claude-3-5-sonnet"))));
+                registry.replaceChatPolicy(
+                        team,
+                        model.id(),
+                        new LlmRegistry.ChatPolicy(
+                                registry.chatPolicy(team, model.id()).version(), null, 60));
+            }
             if (CLAUDE_MODEL.equals(targetModel)) {
                 registry.replaceFallbacks(
                         team,
@@ -789,7 +916,23 @@ class VertexLlmTest {
                             http, BUDGET, 65536, 65536, PlatformRuntimeMetrics.disabled(), usage);
                     var gateway = new NettyHttp1TestServer(router)) {
                 var access = new LlmCallerAccess(auth, registry, targets);
-                if (guarded) {
+                if (mode == ChatMode.JSON_CACHE) {
+                    new OpenAiApi(
+                                    access,
+                                    adapter,
+                                    65536,
+                                    65536,
+                                    null,
+                                    TelemetryTracer.disabled(),
+                                    new LlmChatGuardrails(),
+                                    new LlmExactChatCache(null),
+                                    null,
+                                    icu.funkye.clever.audit.SecurityAuditService.disabled(),
+                                    LlmCacheHeaders.configured("true"),
+                                    true,
+                                    true)
+                            .register(router);
+                } else if (mode == ChatMode.GUARDED) {
                     var bindings = LlmGuardrailBindings.parse(
                             """
                             {"definitions":[{"id":"guard","local":{"mode":"enforce",
@@ -809,137 +952,151 @@ class VertexLlmTest {
                 } else {
                     new OpenAiApi(access, adapter, 65536).register(router);
                 }
-                String bearer = jwt.issueApiToken(token);
-                String completions = "/v1/chat/completions";
-                String declaration =
-                        """
+                scenario.run(fixture, gateway, jwt.issueApiToken(token), usage, team);
+            }
+        }
+    }
+
+    private void exerciseLegacyCalls(String targetModel, boolean guarded) throws Exception {
+        withChatGateway(
+                targetModel, guarded ? ChatMode.GUARDED : ChatMode.DEFAULT, (fixture, gateway, bearer, usage, team) -> {
+                    String completions = "/v1/chat/completions";
+                    String declaration =
+                            """
                         {"name":"lookup","description":"Find a record",
                          "parameters":{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"]}}
                         """;
-                String history =
-                        """
+                    String history =
+                            """
                         {"role":"assistant","content":null,"function_call":{"name":"lookup","arguments":"{\\"id\\":1}"}},
                          {"role":"function","name":"lookup","content":"record 1"}
                         """;
-                String valid =
-                        """
+                    String valid =
+                            """
                         {"model":"tools","stream":%b,"messages":[
                           {"role":"user","content":"look up record 3"},%s],
                          "functions":[%s],"function_call":"auto"}
                         """
-                                .formatted(false, history, declaration);
-                String mismatch =
-                        """
+                                    .formatted(false, history, declaration);
+                    String mismatch =
+                            """
                         {"model":"tools","stream":false,"messages":[
                           {"role":"user","content":"look up record 3"},
                           {"role":"assistant","content":null,"function_call":{"name":"lookup","arguments":"{\\"id\\":1}"}},
                           {"role":"function","name":"other","content":"record 1"}],
                          "functions":[%s],"function_call":"auto"}
                         """
-                                .formatted(declaration);
+                                    .formatted(declaration);
 
-                var invalid = gateway.post(completions, bearer, mismatch);
-                assertThat(invalid.statusCode()).as(invalid.body()).isEqualTo(400);
-                assertThat(fixture.calls).isEmpty();
-                assertThat(json(invalid.body()).path("error").has("message")).isTrue();
+                    var invalid = gateway.post(completions, bearer, mismatch);
+                    assertThat(invalid.statusCode()).as(invalid.body()).isEqualTo(400);
+                    assertThat(fixture.calls).isEmpty();
+                    assertThat(json(invalid.body()).path("error").has("message"))
+                            .isTrue();
 
-                String strictLegacy = valid.replace(
-                        "\"description\":\"Find a record\"", "\"description\":\"Find a record\",\"strict\":true");
-                var strictRejected = gateway.post(completions, bearer, strictLegacy);
-                assertThat(strictRejected.statusCode())
-                        .as(strictRejected.body())
-                        .isEqualTo(400);
-                assertThat(fixture.calls).isEmpty();
+                    String strictLegacy = valid.replace(
+                            "\"description\":\"Find a record\"", "\"description\":\"Find a record\",\"strict\":true");
+                    var strictRejected = gateway.post(completions, bearer, strictLegacy);
+                    assertThat(strictRejected.statusCode())
+                            .as(strictRejected.body())
+                            .isEqualTo(400);
+                    assertThat(fixture.calls).isEmpty();
 
-                if (CLAUDE_MODEL.equals(targetModel)) {
-                    verifyLegacyClaude(fixture, gateway, bearer, usage, team, valid, guarded);
-                    return;
-                }
+                    if (CLAUDE_MODEL.equals(targetModel)) {
+                        verifyLegacyClaude(fixture, gateway, bearer, usage, team, valid, guarded);
+                        return;
+                    }
 
-                var buffered = gateway.post(completions, bearer, valid);
-                assertThat(buffered.statusCode()).as(buffered.body()).isEqualTo(200);
-                var reply = json(buffered.body());
-                assertThat(reply.path("model").textValue()).isEqualTo("tools");
-                assertThat(reply.at("/choices/0/finish_reason").textValue()).isEqualTo("function_call");
-                var call = reply.at("/choices/0/message/function_call");
-                assertThat(call.path("name").textValue()).isEqualTo("lookup");
-                assertThat(json(call.path("arguments").textValue()).path("id").intValue())
-                        .isEqualTo(3);
-                assertThat(reply.at("/choices/0/message").has("tool_calls")).isFalse();
-                assertThat(reply.at("/choices/0/message/content").isNull()).isTrue();
-                assertToolRequest(fixture.lastCall(), false);
-                var requestId =
-                        buffered.headers().firstValue("x-clever-request-id").orElseThrow();
-                assertThat(usage.diagnostics(team, requestId)).hasSize(1);
-                assertThat(usage.diagnostics(team, requestId).getFirst().totalTokens())
-                        .isEqualTo(5L);
+                    var buffered = gateway.post(completions, bearer, valid);
+                    assertThat(buffered.statusCode()).as(buffered.body()).isEqualTo(200);
+                    var reply = json(buffered.body());
+                    assertThat(reply.path("model").textValue()).isEqualTo("tools");
+                    assertThat(reply.at("/choices/0/finish_reason").textValue()).isEqualTo("function_call");
+                    var call = reply.at("/choices/0/message/function_call");
+                    assertThat(call.path("name").textValue()).isEqualTo("lookup");
+                    assertThat(json(call.path("arguments").textValue())
+                                    .path("id")
+                                    .intValue())
+                            .isEqualTo(3);
+                    assertThat(reply.at("/choices/0/message").has("tool_calls")).isFalse();
+                    assertThat(reply.at("/choices/0/message/content").isNull()).isTrue();
+                    assertToolRequest(fixture.lastCall(), false);
+                    var requestId =
+                            buffered.headers().firstValue("x-clever-request-id").orElseThrow();
+                    assertThat(usage.diagnostics(team, requestId)).hasSize(1);
+                    assertThat(usage.diagnostics(team, requestId).getFirst().totalTokens())
+                            .isEqualTo(5L);
 
-                String streaming =
-                        """
+                    String streaming =
+                            """
                         {"model":"tools","stream":true,"stream_options":{"include_usage":true},"messages":[
                           {"role":"user","content":"look up record 3"},%s],
                          "functions":[%s],"function_call":"auto"}
                         """
-                                .formatted(history, declaration);
-                var streamed = gateway.post(completions, bearer, streaming);
-                assertThat(streamed.statusCode()).as(streamed.body()).isEqualTo(200);
-                var events = new java.util.ArrayList<ObjectNode>();
-                for (String line : streamed.body().split("\\R")) {
-                    if (line.startsWith("data:") && !line.contains("[DONE]")) {
-                        events.add(json(line.substring("data:".length()).trim()));
+                                    .formatted(history, declaration);
+                    var streamed = gateway.post(completions, bearer, streaming);
+                    assertThat(streamed.statusCode()).as(streamed.body()).isEqualTo(200);
+                    var events = new java.util.ArrayList<ObjectNode>();
+                    for (String line : streamed.body().split("\\R")) {
+                        if (line.startsWith("data:") && !line.contains("[DONE]")) {
+                            events.add(json(line.substring("data:".length()).trim()));
+                        }
                     }
-                }
-                assertThat(events).isNotEmpty();
-                assertThat(events.stream()
-                                .flatMap(event -> java.util.stream.StreamSupport.stream(
-                                        event.path("choices").spliterator(), false)))
-                        .anySatisfy(choice -> {
-                            assertThat(choice.path("finish_reason").textValue()).isEqualTo("function_call");
-                            assertThat(choice.at("/delta/function_call/name").textValue())
-                                    .isEqualTo("lookup");
-                            assertThat(json(choice.at("/delta/function_call/arguments")
-                                                    .textValue())
-                                            .path("id")
-                                            .intValue())
-                                    .isEqualTo(3);
-                            assertThat(choice.path("delta").has("tool_calls")).isFalse();
-                        });
-                assertThat(streamed.body()).contains("data: [DONE]").doesNotContain("\"content\":\"你好\"");
-                assertThat(events.stream()
-                                .filter(event -> event.path("usage").isObject())
-                                .map(event ->
-                                        event.path("usage").path("total_tokens").intValue()))
-                        .containsExactly(5);
-                var streamedRequestId =
-                        streamed.headers().firstValue("x-clever-request-id").orElseThrow();
-                assertThat(settled(usage, team, streamedRequestId).totalTokens())
-                        .isEqualTo(5L);
-                assertToolRequest(fixture.lastCall(), true);
-                assertThat(fixture.calls.stream()
-                                .filter(sent -> !"/token".equals(sent.path()))
-                                .map(Call::path))
-                        .containsExactly(
-                                MODEL_PATH + TOOL_MODEL + ":generateContent",
-                                MODEL_PATH + TOOL_MODEL + ":streamGenerateContent?alt=sse");
+                    assertThat(events).isNotEmpty();
+                    assertThat(events.stream()
+                                    .flatMap(event -> java.util.stream.StreamSupport.stream(
+                                            event.path("choices").spliterator(), false)))
+                            .anySatisfy(choice -> {
+                                assertThat(choice.path("finish_reason").textValue())
+                                        .isEqualTo("function_call");
+                                assertThat(choice.at("/delta/function_call/name")
+                                                .textValue())
+                                        .isEqualTo("lookup");
+                                assertThat(json(choice.at("/delta/function_call/arguments")
+                                                        .textValue())
+                                                .path("id")
+                                                .intValue())
+                                        .isEqualTo(3);
+                                assertThat(choice.path("delta").has("tool_calls"))
+                                        .isFalse();
+                            });
+                    assertThat(streamed.body()).contains("data: [DONE]").doesNotContain("\"content\":\"你好\"");
+                    assertThat(events.stream()
+                                    .filter(event -> event.path("usage").isObject())
+                                    .map(event -> event.path("usage")
+                                            .path("total_tokens")
+                                            .intValue()))
+                            .containsExactly(5);
+                    var streamedRequestId =
+                            streamed.headers().firstValue("x-clever-request-id").orElseThrow();
+                    assertThat(settled(usage, team, streamedRequestId).totalTokens())
+                            .isEqualTo(5L);
+                    assertToolRequest(fixture.lastCall(), true);
+                    assertThat(fixture.calls.stream()
+                                    .filter(sent -> !"/token".equals(sent.path()))
+                                    .map(Call::path))
+                            .containsExactly(
+                                    MODEL_PATH + TOOL_MODEL + ":generateContent",
+                                    MODEL_PATH + TOOL_MODEL + ":streamGenerateContent?alt=sse");
 
-                String undeclared = valid.replace("lookup", "notDeclaredByModel");
-                var undeclaredReply = gateway.post(completions, bearer, undeclared);
-                assertThat(undeclaredReply.statusCode())
-                        .as(undeclaredReply.body())
-                        .isEqualTo(502);
-                assertThat(undeclaredReply.body()).doesNotContain("lookup").doesNotContain("{\"id\":3}");
+                    String undeclared = valid.replace("lookup", "notDeclaredByModel");
+                    var undeclaredReply = gateway.post(completions, bearer, undeclared);
+                    assertThat(undeclaredReply.statusCode())
+                            .as(undeclaredReply.body())
+                            .isEqualTo(502);
+                    assertThat(undeclaredReply.body()).doesNotContain("lookup").doesNotContain("{\"id\":3}");
 
-                // A buffered partialArgs fragment must not be projected as a legacy call.
-                fixture.toolBuffered =
-                        """
+                    // A buffered partialArgs fragment must not be projected as a legacy call.
+                    fixture.toolBuffered =
+                            """
                         {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"lookup","partialArgs":[{"stringValue":"PRIVATE-GEMINI-FRAGMENT"}]}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}
                         """;
-                var partial = gateway.post(completions, bearer, valid);
-                fixture.toolBuffered = null;
+                    var partial = gateway.post(completions, bearer, valid);
+                    fixture.toolBuffered = null;
 
-                // A streamed functionCall marked willContinue is a fragment, not a complete call.
-                fixture.toolStream =
-                        """
+                    // A streamed functionCall marked willContinue is a fragment, not a complete call.
+                    fixture.toolStream =
+                            """
                         data: {"candidates":[{"content":{"role":"model","parts":[{"text":"ordinary visible text"}]}}]}
 
                         data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"lookup","args":{"secret":"PRIVATE-GEMINI-STREAM"},"willContinue":true}}]}}]}
@@ -947,30 +1104,32 @@ class VertexLlmTest {
                         data: {"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}
 
                         """;
-                long beforeStream = fixture.calls.stream()
-                        .filter(sent -> !"/token".equals(sent.path()))
-                        .count();
-                var fragmented = gateway.post(completions, bearer, streaming);
-                assertThat(fragmented.statusCode()).as(fragmented.body()).isEqualTo(200);
-                assertThat(fragmented.body())
-                        .contains("ordinary visible text", "upstream_error")
-                        .doesNotContain("lookup", "arguments", "PRIVATE-GEMINI-STREAM", "[DONE]");
-                assertThat(fixture.calls.stream()
-                                .filter(sent -> !"/token".equals(sent.path()))
-                                .count())
-                        .isEqualTo(beforeStream + 1);
-                var fragmentedAttempt = settled(
-                        usage,
-                        team,
-                        fragmented.headers().firstValue("x-clever-request-id").orElseThrow());
-                assertThat(fragmentedAttempt.outcome()).isEqualTo("UPSTREAM_ERROR");
-                assertThat(fragmentedAttempt.usageState()).isEqualTo("incomplete");
-                fixture.toolStream = null;
+                    long beforeStream = fixture.calls.stream()
+                            .filter(sent -> !"/token".equals(sent.path()))
+                            .count();
+                    var fragmented = gateway.post(completions, bearer, streaming);
+                    assertThat(fragmented.statusCode()).as(fragmented.body()).isEqualTo(200);
+                    assertThat(fragmented.body())
+                            .contains("ordinary visible text", "upstream_error")
+                            .doesNotContain("lookup", "arguments", "PRIVATE-GEMINI-STREAM", "[DONE]");
+                    assertThat(fixture.calls.stream()
+                                    .filter(sent -> !"/token".equals(sent.path()))
+                                    .count())
+                            .isEqualTo(beforeStream + 1);
+                    var fragmentedAttempt = settled(
+                            usage,
+                            team,
+                            fragmented
+                                    .headers()
+                                    .firstValue("x-clever-request-id")
+                                    .orElseThrow());
+                    assertThat(fragmentedAttempt.outcome()).isEqualTo("UPSTREAM_ERROR");
+                    assertThat(fragmentedAttempt.usageState()).isEqualTo("incomplete");
+                    fixture.toolStream = null;
 
-                assertThat(partial.statusCode()).as(partial.body()).isEqualTo(502);
-                assertThat(partial.body()).doesNotContain("lookup").doesNotContain("PRIVATE-GEMINI-FRAGMENT");
-            }
-        }
+                    assertThat(partial.statusCode()).as(partial.body()).isEqualTo(502);
+                    assertThat(partial.body()).doesNotContain("lookup").doesNotContain("PRIVATE-GEMINI-FRAGMENT");
+                });
     }
 
     private static void verifyLegacyClaude(

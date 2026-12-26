@@ -420,7 +420,9 @@ Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat
 
 在 `/v1/chat/completions` 中通过 `tools` 声明函数，从返回的 `tool_calls` 读取调用。应用校验参数后自行执行，并用携带 `tool_call_id` 的 `tool` 消息提交结果。[函数调用格式](../../llm-registry.md#function-tools) 顶层 `functions: null`、`function_call: null` 和 assistant 历史中的 `function_call: null` 会按未提供处理。只有 OpenAI 兼容目标、专用 Anthropic 适配器、Vertex Claude、具备现代函数调用能力的 Vertex AI Gemini 2.0 和 2.5 模型，以及 Bedrock Converse Chat 支持部分旧版 `functions` 和 `function_call` 格式。专用 Anthropic 适配器、Vertex Gemini 路径和 Bedrock Converse Chat 仅支持单个 choice。Bedrock Converse Chat 每次响应只接受一次函数调用，拒绝 `strict: true`，旧版字段与现代函数调用字段不可混用，缓冲响应和二进制流都会映射为旧版 Chat 结果和 SSE。Vertex Claude 要求显式声明 `functions`，只支持单个 choice，每次响应最多返回一次函数调用。它拒绝远程图片和 `strict: true`。普通 Claude 对话和现代工具调用请使用 Messages 接口。Vertex Gemini 3.x 等其他转换适配器不支持旧版格式。
 
-需要 JSON 输出时，在 `/v1/chat/completions` 中选择支持 `response_format` 的 OpenAI 兼容模型，使用 `json_object` 启用 JSON 模式，或用 `json_schema` 指定输出结构。SSE 使用相同参数。[结构化输出](../../llm-registry.md#structured-output)
+需要 JSON 输出时，在 `/v1/chat/completions` 中选择支持 `response_format` 的 OpenAI 兼容模型，使用 `json_object` 启用 JSON 模式，或用 `json_schema` 指定输出结构。SSE 使用相同参数。[结构化输出](../../llm-registry.md#structured-output) Vertex Gemini 也支持这两种格式，部分 Bedrock Converse 模型支持 `json_schema`。请先确认目标模型，并在应用中校验完整的 JSON 输出。
+
+[Bedrock Titan](../../llm-registry.md#aws-bedrock-provider) 每次向量请求可提交 1–9 条文本，逐条检查配额和费用。首条成功后若后续调用失败，网关将停止处理且不返回任何向量。已完成的调用仍会计费。
 
 在 `/v1/chat/completions` 中调用推理模型时，选择 OpenAI 兼容目标，并按模型支持范围设置 `reasoning_effort`。单独读取 `reasoning_content`。供应商要求在工具调用后重传推理内容时，将它保留在助手历史中。[推理模型](../../llm-registry.md#reasoning-models)
 
@@ -441,6 +443,8 @@ Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat
 Chat 缓存默认仅作用于调用方。只有经过授权、可在同一团队使用该别名的可信调用方，才应通过管理 API 将 `cache_scope` 设为 `team`，因为语义复用可能在不同提示下也暴露队友的响应。PUT 时省略该字段会保留现有作用域，设为 `caller` 即可恢复。
 
 如需向调用方展示 Chat 缓存诊断信息，在各副本启动时设置 `CLEVER_LLM_CACHE_DEBUG_HEADERS=true`，默认关闭。命中时返回 `x-clever-cache-layer`，仅语义命中返回 `x-clever-cache-similarity`。即使未写入缓存，新生成的响应也可能带有 `x-clever-cache: miss`。如需将符合条件的有序纯文本内容块数组纳入 TTL 为正值的 Chat 别名的精确缓存，请在每个副本启动时设置 `CLEVER_LLM_CACHE_EXACT_TEXT_BLOCKS=true`，默认关闭。该选项不要求语义缓存，不会启用嵌入调用，也不会改变现有的 include_history 行为。如需将纯字符串提示且 `response_format.type=json_object` 的请求纳入 TTL 为正值的 Chat 别名的精确缓存，请在每个副本启动时设置 `CLEVER_LLM_CACHE_EXACT_JSON_OBJECT=true`（对应 `clever.llm.cache.exact.json.object=true`），默认关闭。该选项只做精确匹配，使用内存或 JDBC 缓存，不会启用嵌入或语义匹配，不支持工具、媒体、流式或 `json_schema`。只有当助手内容恰好是一个有效的 JSON 对象时才会写入缓存，重放时会再次校验，且不改变任何 schema。JSON 模式下，纯文本块数组需要同时开启上述两个选项，文本长度限制不变。语义缓存的 `include_history` 不能替代文本块开关。
+
+若要复用空回答、正文为 null 的明确拒答，以及因 `length` 截断的非空白文本，可在各副本启动时设置 `CLEVER_LLM_CACHE_EXACT_EXTENDED_TEXT=true`。此项默认关闭，要求有效期为正且范围为调用方。仅相同调用方的精确文本请求可复用这些回答，到期前可能再次收到同一拒答或不完整答案。JSON 对象和团队范围的规则保持不变。
 
 Chat 输出护栏会分别检查每个返回工具调用的参数，包括跨流式片段的参数。执行模式下，结构化参数命中脱敏规则时会阻止响应，而不是修改参数。输入护栏也会检查所选历史中的函数名和参数，不检查工具调用 ID。结构化字段命中执行模式的脱敏规则时会阻止请求。外部或语义输入检查可能把这些值发送到配置的服务。工具调用的参数是一段以字符串承载的 JSON 文档，因此还会在解析 JSON 字符串转义后再检查一次，以 Unicode 转义隐藏在参数中的词同样会被发现。只有参数会这样检查；函数名、消息内容和其他字段都按原文检查。解析后的文本只用于匹配：命中的参数会被拒绝，不会被改写。配置外部或语义检查时，每个字段仍作为一条文本发送；含有转义的参数以解析后的文本代替原文发送，因此发送的文本数量和总长度不会增加。监控模式下，流式响应逐帧检查并原样交付：关键词规则既匹配原文，也匹配解析后的文本，且结果与提供方如何分帧无关；正则规则对完整的参数同时匹配原文和解析后的文本。 配置外部或语义输出检查时，工具参数可能发送到选定的检查或向量服务。
 
