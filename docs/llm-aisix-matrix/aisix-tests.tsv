@@ -1,0 +1,540 @@
+Path	Kind	Review checks	Scope	Git blob
+tests/e2e/.gitignore	Other tests and fixtures		Inventory only	6bd516c25e140a89f9b382beb08d193577b0782f
+tests/e2e/AGENTS.md	Other tests and fixtures		Inventory only	66635784d5e85008c4db5c404da985e5d0caf1b7
+tests/e2e/CLAUDE.md	Other tests and fixtures		Inventory only	47dc3e3d863cfb5727b87d785d09abf9743c0a72
+tests/e2e/package.json	Other tests and fixtures		Inventory only	955f71c5852348ef9fe36a8b940ba1888e5cdbab
+tests/e2e/pnpm-lock.yaml	Other tests and fixtures		Inventory only	4f1ceea41deaedc0bfe64d57140a4bb91bc64c12
+tests/e2e/pnpm-workspace.yaml	Other tests and fixtures		Inventory only	3b6c36d99f5b86f7963f68a5dc998846c2e02605
+tests/e2e/src/cases/a2a-card-scheme-e2e.test.ts	E2E case		Inventory only	3bd1991574df87bac513c461bd6abe76e2152688
+tests/e2e/src/cases/a2a-gateway-e2e.test.ts	E2E case		Inventory only	25f6b52660086f1a7962249633c65d9a91910821
+tests/e2e/src/cases/a2a-json-rpc-error-telemetry-e2e.test.ts	E2E case		Inventory only	fa874af48b173e79c92be0f85be8e93c89042ece
+tests/e2e/src/cases/a2a-protocol-telemetry-e2e.test.ts	E2E case		Inventory only	ae75d35177f3f57d02fdea619363a63ba8a83a64
+tests/e2e/src/cases/access-log-auth-denial-e2e.test.ts	E2E case	L04	Referenced in review	eadc394dfef8914efc7082cd565b6c7acf1d3f1e
+tests/e2e/src/cases/access-log-body-bytes-e2e.test.ts	E2E case	L04	Referenced in review	d64a7481cc7b2a803f2f9a0db8202b96eedb0c5d
+tests/e2e/src/cases/access-log-switch-e2e.test.ts	E2E case		Inventory only	2c1d8f396a9c5441422b7a31054868bd3964aec2
+tests/e2e/src/cases/access-log-token-columns-e2e.test.ts	E2E case	L04	Referenced in review	5b1098c3a1746fd9ef5ff2e73016e3e2641784ef
+tests/e2e/src/cases/access-log-unrouted-e2e.test.ts	E2E case		Inventory only	e359f8bef896ba460af5ca3c44dea384f456c632
+tests/e2e/src/cases/admin-disabled-e2e.test.ts	E2E case		Inventory only	f303e0f9140cd3b4579822149a6854998b9bdd2b
+tests/e2e/src/cases/aliyun-sls-content-capture-e2e.test.ts	E2E case		Inventory only	6d86d74d3a6ecc8b23ee312ab9009a3e87a612d0
+tests/e2e/src/cases/aliyun-sls-exporter-e2e.test.ts	E2E case	T08	Referenced in review	aefa432068809a54676de6e449b516e1ee5a01dc
+tests/e2e/src/cases/allowed-models-e2e.test.ts	E2E case		Inventory only	2587a5442d05f5b857736d8d6e9b75963645916a
+tests/e2e/src/cases/anthropic-cache-tpm-commit-e2e.test.ts	E2E case		Inventory only	795d7f44e058670966d772bee759ce5967fcad9d
+tests/e2e/src/cases/anthropic-content-blocks-cross-provider-e2e.test.ts	E2E case	H18	Referenced in review	30f275f410f98d1556b822bf917d0715f18fe822
+tests/e2e/src/cases/anthropic-count-tokens-e2e.test.ts	E2E case	P01 H21 E09	Referenced in review	cd4e0496ea76b6336a4495dddf9e4ba8932e6625
+tests/e2e/src/cases/anthropic-effort-output-config-e2e.test.ts	E2E case		Inventory only	b153d47b40c85034a5d838fa4b4fda1fbb156bc6
+tests/e2e/src/cases/anthropic-stream-tool-calls-e2e.test.ts	E2E case	H08	Referenced in review	8f472337ca9246f59b6c5907302fc6c92019c792
+tests/e2e/src/cases/anthropic-streaming-usage-e2e.test.ts	E2E case		Inventory only	1c07206afb2183099a3f35f5de35197a806c5e80
+tests/e2e/src/cases/anthropic-structured-output-e2e.test.ts	E2E case		Inventory only	de76c22126f0c9f962712f4d789ff5bcd900b267
+tests/e2e/src/cases/anthropic-tools-cross-provider-e2e.test.ts	E2E case	H18	Referenced in review	b2af61c929f01569fbb60483f014043b1d69530e
+tests/e2e/src/cases/anthropic-upstream-e2e.test.ts	E2E case	B23 B25 E08	Referenced in review	cd06b4949c60c6e7186d03f6821cfa85e5847658
+tests/e2e/src/cases/api-base-path-prefix-e2e.test.ts	E2E case	B03	Referenced in review	be9beed2d9f06f0a6ef600dc5baa34827d479f39
+tests/e2e/src/cases/api-base-tolerance-e2e.test.ts	E2E case	B03	Referenced in review	001c65f57fa37efb7a901ec768e69e847f9a69dc
+tests/e2e/src/cases/apikey-allow-all-models-e2e.test.ts	E2E case		Inventory only	801811d96aa82fcf3b4f26e246e9266afcea93bb
+tests/e2e/src/cases/apikey-allowed-model-ids-e2e.test.ts	E2E case	B13 Q02	Referenced in review	c16aefea5ec191bdd77566f21f2f80bc1e909850
+tests/e2e/src/cases/apikey-lifecycle-e2e.test.ts	E2E case	B13	Referenced in review	4d1123422f939821d2c8b884a7bc924290e9ee4b
+tests/e2e/src/cases/array-content-answer-e2e.test.ts	E2E case		Inventory only	4e82a2cc6a95559cc27e1ecc96c41fc4102aaae3
+tests/e2e/src/cases/audio-chat-style-usage-e2e.test.ts	E2E case	H12	Referenced in review	3d94d410618d9137ada75306314e8ea9d0c2316e
+tests/e2e/src/cases/audio-duration-cost-basis-e2e.test.ts	E2E case	M02 A12	Referenced in review	c35610d1210070c540f9418f95419d5107724fd7
+tests/e2e/src/cases/audio-images-usage-e2e.test.ts	E2E case	M03 E15 E16	Referenced in review	63bbe6f9ac6e7f841b6a8537e0301d5dd73bf439
+tests/e2e/src/cases/audio-stream-relay-e2e.test.ts	E2E case	M01 E14	Referenced in review	bdc2f4a06f9c0f1ff4a32bb3ef2375c0b6e4f27b
+tests/e2e/src/cases/audio-streaming-duration-e2e.test.ts	E2E case	M02	Referenced in review	b3ed45c88bea3cf38b4d3ff04ec77f85f6b26dcf
+tests/e2e/src/cases/audio-streaming-usage-e2e.test.ts	E2E case	M01	Referenced in review	2f516ed7908054784308087e9561a80b76e07999
+tests/e2e/src/cases/audio-timeout-e2e.test.ts	E2E case	M02 M03	Referenced in review	8a5d37b7f2c236ad714fb2d1dcf91c667f8143cf
+tests/e2e/src/cases/audio-unscannable-transcript-e2e.test.ts	E2E case	G12	Referenced in review	6b28f2d1896bd0390a869fe2937a77ea988c0977
+tests/e2e/src/cases/auth-baseline-e2e.test.ts	E2E case		Inventory only	6ffd9bdf53ebe99e2e0245a04718077e9219d1c2
+tests/e2e/src/cases/azure-openai-api-base-e2e.test.ts	E2E case	B15	Referenced in review	4d8dab816fc99e2e70faef33cb8cb990d9e34b86
+tests/e2e/src/cases/azure-openai-dotted-deployment-e2e.test.ts	E2E case	B14	Referenced in review	b8d1326ce9e986a35fcf445baf5aeee63dbde52f
+tests/e2e/src/cases/azure-openai-endpoints-e2e.test.ts	E2E case	B15 M05	Referenced in review	04afc0381bd558291823ff58fd03c3f86598caf6
+tests/e2e/src/cases/azure-openai-realtime-jobs-e2e.test.ts	E2E case	B15 J04 W04	Referenced in review	0d557e3026f87fdca109b15f63db2d278a339d17
+tests/e2e/src/cases/background-health-e2e.test.ts	E2E case	R10	Referenced in review	db81abc3013c777c4332e13e6bf43deeb9be6b1b
+tests/e2e/src/cases/batch-files-finetuning-e2e.test.ts	E2E case	F11 J04 J05 J06 E22 E26 E27 E29 E30 E31 E33 E34	Referenced in review	b13bb39328cdff1d032ad1b1d9ceb91171a44032
+tests/e2e/src/cases/bedrock-anonymize-mask-e2e.test.ts	E2E case	X01	Referenced in review	b14b4da21f34269421e2d41ce02ff7521b7774fc
+tests/e2e/src/cases/bedrock-auth-modes-e2e.test.ts	E2E case	B17	Referenced in review	592baabcba7766fb01f5a54fa3c1db33936a54ae
+tests/e2e/src/cases/bedrock-converse-and-chat-completions-e2e.test.ts	E2E case	B18	Referenced in review	7ab0df1a061aa94129ef35251a2b0431e948aa9e
+tests/e2e/src/cases/bedrock-converse-stable-body-e2e.test.ts	E2E case	B18	Referenced in review	eaf1e8c207afa973a7003f206713a2aeffada7d8
+tests/e2e/src/cases/bedrock-converse-stream-reasoning-e2e.test.ts	E2E case	B19	Referenced in review	671fecf24f2ea0ead8391628c5790c30ce65b2ed
+tests/e2e/src/cases/bedrock-converse-unnamed-tool-result-e2e.test.ts	E2E case	B19	Referenced in review	b92281413b1e974caefc65b73ee879152aa225a0
+tests/e2e/src/cases/bedrock-credential-isolation-e2e.test.ts	E2E case	B17	Referenced in review	e249c2e802a8e787d2977b65292e1499bd374e96
+tests/e2e/src/cases/bedrock-env-proxy-e2e.test.ts	E2E case		Inventory only	c33564babca2e44b5f4c452b2931540ae0891c57
+tests/e2e/src/cases/bedrock-forward-header-precedence-e2e.test.ts	E2E case	B06	Referenced in review	64e151a53469b8d5678ee48ee55af3fe6c1276f4
+tests/e2e/src/cases/bedrock-guardrail-failure-tag-e2e.test.ts	E2E case	X01	Referenced in review	3473773cf24a9917f2b440b94d2a03cc2b8de000
+tests/e2e/src/cases/body-edges-e2e.test.ts	E2E case		Inventory only	88ece2ab1709f9efdab77402750e1605136ceeb1
+tests/e2e/src/cases/budget-conditional-e2e.test.ts	E2E case	A05 A06 A07	Referenced in review	b64ac75ea267aafcb4185d37ec90933c235d3fe5
+tests/e2e/src/cases/budget-documents-e2e.test.ts	E2E case	A02 A08	Referenced in review	d41172b4af8c50d1b58b8461a62cc324e9da911e
+tests/e2e/src/cases/budget-quarterly-e2e.test.ts	E2E case	A03 A04	Referenced in review	8a678e86d1b9e305163a2f63714716ab65c47697
+tests/e2e/src/cases/budget-strict-mode-e2e.test.ts	E2E case	A02 A10	Referenced in review	4ab6a8489bc2aab9a76f367690b614b7baa6da6e
+tests/e2e/src/cases/budget-timezone-e2e.test.ts	E2E case	A03	Referenced in review	3bf012afc7a64e851a41aecaa645c91edefcbf42
+tests/e2e/src/cases/byo-anthropic-adapter-e2e.test.ts	E2E case		Inventory only	3c29378b8df30d23b9b5a8864c6a1e1b40232353
+tests/e2e/src/cases/cache-creation-ttl-usage-event-e2e.test.ts	E2E case		Inventory only	65b62406077b68e9ac7f0b2c76e84e06417c45e5
+tests/e2e/src/cases/cache-edges-model-and-disabled-e2e.test.ts	E2E case	K01	Referenced in review	cafef9694e9c8f914734a94901decdf51e732c9f
+tests/e2e/src/cases/cache-env-namespace-e2e.test.ts	E2E case	C01 K01	Referenced in review	8195629829802f1b3399aad0fe5a5df98b6ed720
+tests/e2e/src/cases/cache-fingerprint-collision-e2e.test.ts	E2E case	K01	Referenced in review	1d8602fe3ca3368298fb36942f43afae05ab6f25
+tests/e2e/src/cases/cache-hit-attribution-1571-e2e.test.ts	E2E case	T04 K06	Referenced in review	6ecd948a66af3c8f5f24d533afb6d2fbee21cf7e
+tests/e2e/src/cases/cache-hit-latency-floor-e2e.test.ts	E2E case	K06	Referenced in review	46aeffbe05d76e6fe082c4b9996dfc68b9abfa3f
+tests/e2e/src/cases/cache-hit-output-guardrail-e2e.test.ts	E2E case	C09	Referenced in review	6809e076e86672c493d69bb592c0fe0d8c212adb
+tests/e2e/src/cases/cache-hit-reported-usage-e2e.test.ts	E2E case	K06	Referenced in review	bf781a3311498cbd46fd720fb837de2d7d9d1225
+tests/e2e/src/cases/cache-policy-backend-e2e.test.ts	E2E case	K05	Referenced in review	ebc78eafd96c3ebb5522c6f11b8e165e58cc6e62
+tests/e2e/src/cases/cache-policy-e2e.test.ts	E2E case	C04	Referenced in review	7b926169ed7a1cedc07fde660f588b20d1fbd341
+tests/e2e/src/cases/cache-redis-outage-e2e.test.ts	E2E case	C03 K05	Referenced in review	f332b30e9c2e35bebd2816f032e9263a0eb6acf9
+tests/e2e/src/cases/cache-scenarios-e2e.test.ts	E2E case	C05 K03	Referenced in review	e5c77cbb65bc94e8bffaa8cb34845aa097576312
+tests/e2e/src/cases/cache-semantic-e2e.test.ts	E2E case	C06 K04	Referenced in review	480a6caeac58ad549e399bbd808d3a343d4f03bf
+tests/e2e/src/cases/cache-semantic-redis-e2e.test.ts	E2E case	K04	Referenced in review	2f2e13376684866819d3163fa317e67ee4149a73
+tests/e2e/src/cases/cache-streaming-not-cached-e2e.test.ts	E2E case	K02	Referenced in review	3589af9250895ab2486cfa71eaf9522707cc4530
+tests/e2e/src/cases/cache-ttl-eviction-e2e.test.ts	E2E case	C02 C08 K03	Referenced in review	ca979a5ec58883d2da2d59a4a166846ff827aefe
+tests/e2e/src/cases/caller-credential-isolation-e2e.test.ts	E2E case		Inventory only	0b2cb76005dbe67e52f5111af1288e1059a24002
+tests/e2e/src/cases/caller-shape-refusal-message-e2e.test.ts	E2E case		Inventory only	89ae535b95b534e9b38d136ee1d33661517bd6d1
+tests/e2e/src/cases/chat-anthropic-stream-input-tokens-e2e.test.ts	E2E case		Inventory only	86ef9cab259144eb57c13f8a4af0be733d4a3cc0
+tests/e2e/src/cases/chat-bridge-include-usage-abort-e2e.test.ts	E2E case	H14	Referenced in review	11c8ccfacc203d227f7a213fb02cadf57084ac01
+tests/e2e/src/cases/chat-bridge-include-usage-e2e.test.ts	E2E case	H14	Referenced in review	d51ef20a0b1f345b7ff4b09072dc181773326440
+tests/e2e/src/cases/chat-claude-stream-early-stop-usage-e2e.test.ts	E2E case		Inventory only	3843e10c00412eba24bb585451daf46aad0860c6
+tests/e2e/src/cases/chat-completions-surface-e2e.test.ts	E2E case	E03	Referenced in review	7b2bc76e0417b7d87b9ded24b4bdfd92cacc838a
+tests/e2e/src/cases/chat-developer-role-native-providers-e2e.test.ts	E2E case	H04	Referenced in review	40725a14cdabe83e1282066f2c24c7984f47ccec
+tests/e2e/src/cases/chat-media-parts-native-providers-e2e.test.ts	E2E case	H11 F08 F09 F10	Referenced in review	8937ed92019b399756657196b3336c1168c80416
+tests/e2e/src/cases/chat-stream-audio-e2e.test.ts	E2E case	H13	Referenced in review	10ee2ba824448b394dc61dcbef90555aa35012c1
+tests/e2e/src/cases/chat-stream-forced-include-usage-2028-e2e.test.ts	E2E case	H14	Referenced in review	6ed777f68e3cc90a2a7b4642a34be3b189012c67
+tests/e2e/src/cases/chat-usage-audio-tokens-e2e.test.ts	E2E case	H12 H13	Referenced in review	b2691a68dccc355c3b6b2d6f49284686c0532063
+tests/e2e/src/cases/chat-usage-details-as-reported-e2e.test.ts	E2E case		Inventory only	e62f2c4eca76b37a5c436572da90076087ebde22
+tests/e2e/src/cases/claim-mapping-e2e.test.ts	E2E case	R12 Q08	Referenced in review	7982726f677a01ce4d210c3c9adfde17ee9386f1
+tests/e2e/src/cases/claude-platform-native-messages-e2e.test.ts	E2E case	B24	Referenced in review	87363b3dce49eaacbe81eee33a1c99fb4081033b
+tests/e2e/src/cases/claude-platform-prompt-caching-e2e.test.ts	E2E case		Inventory only	3e2a6774c2427627d439db43d9736e1539e48d88
+tests/e2e/src/cases/claude-thinking-continuity-e2e.test.ts	E2E case		Inventory only	866402a9fae138dfdbc2189ffddaec21dcba95de
+tests/e2e/src/cases/client-cancel-usage-1571-e2e.test.ts	E2E case	H15	Referenced in review	b6981852747b43fd54706a507a0555b13e931cc1
+tests/e2e/src/cases/client-facing-model-echo-e2e.test.ts	E2E case		Inventory only	8bc0ad63c20ad1eb1692a34d0f526f0a653a75a7
+tests/e2e/src/cases/client-facing-usage-protocol-matrix-e2e.test.ts	E2E case		Inventory only	ead5fab95959cb9d4fd337d3dc78f0bcfa71ac9a
+tests/e2e/src/cases/client-request-id-e2e.test.ts	E2E case	W13	Referenced in review	0e74d7c59adbe110f3372e41e1ff8e00b4459aaf
+tests/e2e/src/cases/client-type-1045-e2e.test.ts	E2E case		Inventory only	aefb7f03098361a7f2b63a2693e8834f90d002e6
+tests/e2e/src/cases/cohere-provider-routes-e2e.test.ts	E2E case	P06 P07 B16 B27 V07	Referenced in review	7b2bb4a92cbfda4dabc162f2e0f3903c7809480d
+tests/e2e/src/cases/cohere-upstream-urls-e2e.test.ts	E2E case	V06	Referenced in review	3cc72d3ab4e18404798fb3057ef0153a3b987c8b
+tests/e2e/src/cases/completions-legacy-e2e.test.ts	E2E case	H16 E04	Referenced in review	6c2a67bcbfc813e51e0fbe0277605f1a7341614f
+tests/e2e/src/cases/completions-output-guardrail-e2e.test.ts	E2E case	G11	Referenced in review	b9c7134678b0d340bf5d827fdc18e295ca45c82c
+tests/e2e/src/cases/completions-tpm-commit-e2e.test.ts	E2E case		Inventory only	c3c8615ffd535fc3cfeccfbe56e9cf85da0b2984
+tests/e2e/src/cases/concurrency-e2e.test.ts	E2E case		Inventory only	61f5b1b44c6771d14759e7b9824d9a4e459a5959
+tests/e2e/src/cases/config-error-key-path-e2e.test.ts	E2E case		Inventory only	9f62f364971d9a83bf98833771432a5b5afaad07
+tests/e2e/src/cases/config-forward-compat-e2e.test.ts	E2E case	Q07	Referenced in review	93469b3f57c8e8f4843dd6cf0ba37f61befa77f8
+tests/e2e/src/cases/config-last-known-good-e2e.test.ts	E2E case	Q07 L11	Referenced in review	afa695228bd3f35ab3c34be47ef54cd43fafc031
+tests/e2e/src/cases/consistent-hash-routing-e2e.test.ts	E2E case	R07 D03	Referenced in review	1cef0d01f006ffec2ce171867103ea8dde4918a2
+tests/e2e/src/cases/content-capture-base64-media-e2e.test.ts	E2E case	L04	Referenced in review	cbef9da60b207cfe22fd9cd274a40d07e2aaaf2b
+tests/e2e/src/cases/cooldown-contract-e2e.test.ts	E2E case	D07	Referenced in review	cf931279b6e801d08ae1c313aaef85243c953f58
+tests/e2e/src/cases/cooldown-opt-in-e2e.test.ts	E2E case	D07	Referenced in review	fb7af07ab6b37215ab886e91299ce387a8ff269b
+tests/e2e/src/cases/cost-attribution-tags-e2e.test.ts	E2E case	A01	Referenced in review	371f8fcd7d4df81242a4b6919169550bcd1db786
+tests/e2e/src/cases/cost-aware-routing-e2e.test.ts	E2E case	D04 A07	Referenced in review	b758b74156e2ec731ef5a80abc50435566ec1581
+tests/e2e/src/cases/count-tokens-usage-event-e2e.test.ts	E2E case		Inventory only	34953df0eb64e5a393b055c3b61685d5fec79a65
+tests/e2e/src/cases/cross-provider-matrix-e2e.test.ts	E2E case	B01 L11	Referenced in review	ac9ad8b9fe08bc537afd4e2cff6987c67a184d3c
+tests/e2e/src/cases/datadog-exporter-e2e.test.ts	E2E case	T07	Referenced in review	40a39db1f708c8a3d718d8376b8fb3994f94f0fc
+tests/e2e/src/cases/debug-headers-opt-in-e2e.test.ts	E2E case		Inventory only	63b01148887466783362421c65c8a7c594566bf0
+tests/e2e/src/cases/decisions-e2e.test.ts	E2E case	P05 V08 E11 E12	Referenced in review	a76e7f2243f1c15acd924e90c9475ee8bbd402d8
+tests/e2e/src/cases/deepseek-reasoning-content-e2e.test.ts	E2E case	H10	Referenced in review	67b4553626b6994f490b0b807ae03a53bef483ca
+tests/e2e/src/cases/default-log-level-e2e.test.ts	E2E case		Inventory only	80b729955b34ba0f6c7b9f41720861f0f416860c
+tests/e2e/src/cases/default-upstream-base-e2e.test.ts	E2E case	B03	Referenced in review	8e255cd9c28c496e0451b0ed1542039b1652d4bd
+tests/e2e/src/cases/direct-model-retries-e2e.test.ts	E2E case		Inventory only	abbbd6d913ae3ac92386363fc2269a7ebfa3514c
+tests/e2e/src/cases/dispatched-provenance-e2e.test.ts	E2E case		Inventory only	86ef1860fc4492fdc61e142e7fc94223c0b86104
+tests/e2e/src/cases/downstream-connection-e2e.test.ts	E2E case		Inventory only	33680d751acbe6448f4fbfa1483006462a29c31d
+tests/e2e/src/cases/downstream-new-connection-timeout-e2e.test.ts	E2E case	B30	Referenced in review	f71f0d34735ca25d8490db22eb55dce0a0ca4de1
+tests/e2e/src/cases/drain-late-request-e2e.test.ts	E2E case		Inventory only	758ea389799aac8232db2a0ddaacef8028c44b9c
+tests/e2e/src/cases/drain-observability-e2e.test.ts	E2E case	L07 L09	Referenced in review	5cbf658969eaf383e7b775ebdbfffebef923ab7d
+tests/e2e/src/cases/drain-websocket-upgrade-e2e.test.ts	E2E case		Inventory only	da7f4a93f372bc6434101844a9fa2228328ecd31
+tests/e2e/src/cases/effort-mapping-e2e.test.ts	E2E case	R11	Referenced in review	e5d6443a64728eabc3ecfac8ac317abf31510e75
+tests/e2e/src/cases/embedding-failure-log-redaction-e2e.test.ts	E2E case	V02	Referenced in review	faff35a0febf4e6124c9f1000f6998cf8d6f78c8
+tests/e2e/src/cases/embeddings-e2e.test.ts	E2E case	V01 V02 E05	Referenced in review	fd4fe74819a6b1d2c7c8650be7c620c15ba64879
+tests/e2e/src/cases/embeddings-missing-prompt-tokens-e2e.test.ts	E2E case	V02	Referenced in review	9cd2febc7c83a7933eea3ea5ef5736a131ca8cf7
+tests/e2e/src/cases/embeddings-native-providers-e2e.test.ts	E2E case	V04 V05	Referenced in review	ddcd1f997c9fcc155392212e047c0e865ff8ef93
+tests/e2e/src/cases/ensemble-cancel-usage-e2e.test.ts	E2E case	D14	Referenced in review	02662aac560e1f37c89ff165f393b3535e6818ae
+tests/e2e/src/cases/ensemble-failed-subcall-usage-e2e.test.ts	E2E case	D12 D14	Referenced in review	b6bd89c67117bf35276a5559136e13ad7dfd44bd
+tests/e2e/src/cases/ensemble-prometheus-metrics-e2e.test.ts	E2E case		Inventory only	eb02ff53bc4ce5754a09f38b168c46ba45a7cc52
+tests/e2e/src/cases/ensemble-stream-multi-usage-frame-617-e2e.test.ts	E2E case	D13	Referenced in review	31ee91280a6987ad34987848d4ef3e7f223f3659
+tests/e2e/src/cases/ensemble-stream-options-panel-e2e.test.ts	E2E case	D13	Referenced in review	8270a68197e13d716faafc339e176d1520df2c8a
+tests/e2e/src/cases/ensemble-usage-estimation-796-e2e.test.ts	E2E case	D14	Referenced in review	4fab697e2eb96b152b33df42dd46c4eb4e9b032f
+tests/e2e/src/cases/env-var-tolerance-e2e.test.ts	E2E case		Inventory only	ec12c8e35a4b51f0253605c26bccf6edd45d4da2
+tests/e2e/src/cases/error-envelope-normalization-e2e.test.ts	E2E case		Inventory only	a77f56e2ea150268f27cd69cf94d7edd34151aaf
+tests/e2e/src/cases/error-source-metric-e2e.test.ts	E2E case		Inventory only	506cd343b34624d0b370b317855fc1df4421d98a
+tests/e2e/src/cases/estimate-pool-size-e2e.test.ts	E2E case		Inventory only	6f8b06f36e88d4c139751a4f64e9f0d0a767135a
+tests/e2e/src/cases/etcd-auth-connect-e2e.test.ts	E2E case		Inventory only	fdb877f5fe8ce4e643bb3520c5aabdd8da20c84e
+tests/e2e/src/cases/etcd-compaction-resync-e2e.test.ts	E2E case	Q07	Referenced in review	1bbcd74e36292db21b7da778065728258f319e1b
+tests/e2e/src/cases/etcd-large-config-e2e.test.ts	E2E case		Inventory only	6ee921320cc72768f9b501ddf0d33949db492cf6
+tests/e2e/src/cases/etcd-reconnect-blackhole-e2e.test.ts	E2E case		Inventory only	152e48f50be23015ba162a3d082976e69754b609
+tests/e2e/src/cases/etcd-timeouts-e2e.test.ts	E2E case		Inventory only	d9204c46edfe7e3d0add5c6369b30720f1f672e3
+tests/e2e/src/cases/etcd-watch-keepalive-e2e.test.ts	E2E case		Inventory only	d6931aa6aaaa000f7ad47c9bf54326119c1a9e77
+tests/e2e/src/cases/export-classifier-model-ref-e2e.test.ts	E2E case	D11	Referenced in review	edc5213f5c159c2714696601ecdc0fb34587e2ab
+tests/e2e/src/cases/export-mcp-anonymous-key-e2e.test.ts	E2E case		Inventory only	c4a9efb15895cf0c6f77c03515b0405da58d3829
+tests/e2e/src/cases/export-ratelimit-conditions-e2e.test.ts	E2E case	R01	Referenced in review	c2dfcabb7ec5ff8b802621920782e695425b0520
+tests/e2e/src/cases/export-roundtrip-e2e.test.ts	E2E case		Inventory only	5be354ac2297060720361a12b714ac39052461b3
+tests/e2e/src/cases/exporter-endpoint-userinfo-e2e.test.ts	E2E case	L05	Referenced in review	1df3a66c7809460c7c68cb40a7c0381e8af89d76
+tests/e2e/src/cases/exporter-error-redaction-e2e.test.ts	E2E case	L05	Referenced in review	b10038a838edbc2e43a8ab0ceff9ad556f4f14a4
+tests/e2e/src/cases/exporter-pipeline-control-runtime-901-e2e.test.ts	E2E case	T06	Referenced in review	62ee537b9c3b4574412d63222155b5bc4e94b3c6
+tests/e2e/src/cases/exporter-pipeline-reap-954-e2e.test.ts	E2E case	L07	Referenced in review	36acd2e09adace1be455e1f018e3025eb1da166d
+tests/e2e/src/cases/exporter-plain-http-endpoint-e2e.test.ts	E2E case	L06	Referenced in review	96726bb9d4469f605e89ffe4fa11f942dda29178
+tests/e2e/src/cases/failed-request-attribution-1325-e2e.test.ts	E2E case		Inventory only	249f0772c2d8a1c599666eaa035188cd3dc24e20
+tests/e2e/src/cases/failure-row-block-mask-parity-e2e.test.ts	E2E case		Inventory only	ead76e5f23620233c0fff8d243ca4d87a651dc7a
+tests/e2e/src/cases/failure-row-content-e2e.test.ts	E2E case		Inventory only	9d569de92f81499ba2626916c85efe5908338053
+tests/e2e/src/cases/failure-row-metadata-only-e2e.test.ts	E2E case		Inventory only	3fb5950d186ea6bd363cc39efd9bef593a6927ad
+tests/e2e/src/cases/fallback-e2e.test.ts	E2E case		Inventory only	017801f4b053990bf345f58f2d9dd5264f48d7b3
+tests/e2e/src/cases/fallback-edges-e2e.test.ts	E2E case		Inventory only	760f8e8b292265eb835bb5b33504f50b5591fe1b
+tests/e2e/src/cases/fallback-on-statuses-e2e.test.ts	E2E case	R09 D08	Referenced in review	41495f4bfcdbe0c935838cf4c9ba0691c1f08b75
+tests/e2e/src/cases/file-resource-source-e2e.test.ts	E2E case		Inventory only	6f84adb6a8723250ab9ba9bbce483dcc7d63e413
+tests/e2e/src/cases/files-guardrail-scope-e2e.test.ts	E2E case	J03 G12	Referenced in review	965afdae689745217ddc76c3a0cc8b916c1d47e7
+tests/e2e/src/cases/final-attempt-marker-e2e.test.ts	E2E case		Inventory only	587e544705dff6159478a2994d138c9bf56441bd
+tests/e2e/src/cases/forward-client-headers-e2e.test.ts	E2E case		Inventory only	0429e1c054c02eeb6b0bc846b00e2e051e545bde
+tests/e2e/src/cases/fun-asr-e2e.test.ts	E2E case	C13 W05 A12 E21	Referenced in review	e24a2e08e9f9256d23231c4a2f33d75d2eb03ff7
+tests/e2e/src/cases/gateway-error-message-usage-e2e.test.ts	E2E case		Inventory only	2534c5c5a672db959e2c522a46611230cc57ce4d
+tests/e2e/src/cases/gateway-key-header-oauth-delegate-e2e.test.ts	E2E case		Inventory only	1b914002a9a479eddc8677b5b7e05fb4b982d8e8
+tests/e2e/src/cases/gauge-retirement-e2e.test.ts	E2E case		Inventory only	da10eaf60de217827f618e8045b3eeef726a04bb
+tests/e2e/src/cases/gemini-chat-close-e2e.test.ts	E2E case	H24	Referenced in review	57454bddf5e1c32d4e70d46e7073897d7c76e797
+tests/e2e/src/cases/gemini-chat-e2e.test.ts	E2E case		Inventory only	b03134fd0076272cea1946dc8423efebe197be98
+tests/e2e/src/cases/gemini-content-e2e.test.ts	E2E case	B26 H22 H24 W12 E02 E35	Referenced in review	dc03ebe8e04fef1053a24b70274fa906f210c7ea
+tests/e2e/src/cases/gemini-ingress-thought-signature-origin-e2e.test.ts	E2E case	H23	Referenced in review	d69461c433f81a115eaf227fd842e9dab4f1dc10
+tests/e2e/src/cases/gemini-native-e2e.test.ts	E2E case	B26 H22 H24	Referenced in review	53fc39c57113aaab0c736dad387c00780d9304f9
+tests/e2e/src/cases/gemini-openai-compat-embeddings-e2e.test.ts	E2E case	V03	Referenced in review	287ba2e528bdba856caecc2ceb07c0001c648d59
+tests/e2e/src/cases/gemini-openai-compat-parallel-tool-calls-e2e.test.ts	E2E case	H08 H22	Referenced in review	e5006685f3544ce3757dacd6614754602bf90a7f
+tests/e2e/src/cases/gemini-openai-compat-thought-signature-e2e.test.ts	E2E case	H23	Referenced in review	7fa3e67a74b6e7749c9fde88df48120ffc3165e7
+tests/e2e/src/cases/global-catalog-watch-e2e.test.ts	E2E case		Inventory only	08315e14c05df3d66c269bac87edf8526255bf5f
+tests/e2e/src/cases/global-pricing-e2e.test.ts	E2E case	A01	Referenced in review	2c2115da2c3340776160ae31cedd9bd0b0a1843a
+tests/e2e/src/cases/graceful-drain-e2e.test.ts	E2E case		Inventory only	88e2be63a182b3a4eb4ffe37b74f2b593f331982
+tests/e2e/src/cases/graceful-drain-h2-e2e.test.ts	E2E case		Inventory only	8486d57738b6d6693bac74f17317a31a25d15080
+tests/e2e/src/cases/graceful-drain-sse-e2e.test.ts	E2E case		Inventory only	16c41f9934111c885dd6ebe5b66c0b74f8469aaa
+tests/e2e/src/cases/group-model-condition-ratelimit-e2e.test.ts	E2E case		Inventory only	4f5591d9d2845a9c82037d1228fd48a7742f2a8a
+tests/e2e/src/cases/guardrail-aliyun-ai-guardrail-e2e.test.ts	E2E case	X05	Referenced in review	81e70a2ff76f17bd5930df1c7ae82d23510610ed
+tests/e2e/src/cases/guardrail-aliyun-body-code-e2e.test.ts	E2E case	X04	Referenced in review	e874ef7e5ec2d8e8d7b70514414f848c6065e562
+tests/e2e/src/cases/guardrail-aliyun-e2e.test.ts	E2E case	X04	Referenced in review	9b7410b8c560371299a37e5b477aebc36c63dd24
+tests/e2e/src/cases/guardrail-aliyun-request-id-e2e.test.ts	E2E case	X04	Referenced in review	e544850e65f6a621871022e88c16dc226f66b674
+tests/e2e/src/cases/guardrail-applied-set-e2e.test.ts	E2E case	C10 G14	Referenced in review	4774bab9845d69542095d1560d4cbcb6d20bb3f9
+tests/e2e/src/cases/guardrail-block-log-name-e2e.test.ts	E2E case		Inventory only	f1922de79c1eb73c78da02aa92b8c4476c8b4611
+tests/e2e/src/cases/guardrail-blocked-usage-flag-e2e.test.ts	E2E case		Inventory only	e4fff59f6a6bf8de864c9fe84613d00d44289617
+tests/e2e/src/cases/guardrail-buffer-cap-enforced-hit-e2e.test.ts	E2E case	G08	Referenced in review	e9c7d5303c91a59611408801bd13351f67df81bc
+tests/e2e/src/cases/guardrail-bypass-reason-e2e.test.ts	E2E case	G09	Referenced in review	d1921080379e62a7e5cbcd0ca8f175d2eddae10a
+tests/e2e/src/cases/guardrail-call-failure-cause-e2e.test.ts	E2E case	X06	Referenced in review	520feec106a6343a657180f01a510065e30ba063
+tests/e2e/src/cases/guardrail-custom-script-e2e.test.ts	E2E case	C15 X07 X09	Referenced in review	ca164e5da97a106eb3124bd71e71e3cfaf51c7e6
+tests/e2e/src/cases/guardrail-custom-script-model-e2e.test.ts	E2E case	X08	Referenced in review	b1d532eaf6ddb5326e0c1be12951cffed9792895
+tests/e2e/src/cases/guardrail-custom-streamed-output-e2e.test.ts	E2E case	C15 X08 X09	Referenced in review	e4a7c2923f46927cc6b23113be59f4e80ac98681
+tests/e2e/src/cases/guardrail-custom-verdict-diagnostics-e2e.test.ts	E2E case	X07	Referenced in review	35a1d1e7845c01463fd6205c06972366b9199c6a
+tests/e2e/src/cases/guardrail-disabled-bypass-e2e.test.ts	E2E case	G14	Referenced in review	87d1e328ca90689167796c668d35326b4138c02e
+tests/e2e/src/cases/guardrail-enforced-hits-llm-family-e2e.test.ts	E2E case	G11	Referenced in review	e7ad749d0404ba738b0c97dc321bd987a1dabbfc
+tests/e2e/src/cases/guardrail-index-invalidation-e2e.test.ts	E2E case	G14	Referenced in review	3aef7ebd0819a1943c52d760afdf7ce1458459b7
+tests/e2e/src/cases/guardrail-input-messages-latest-turn-e2e.test.ts	E2E case	G04	Referenced in review	ad130287b7c760eeaee055b1e9ed2d8c1c47a6e9
+tests/e2e/src/cases/guardrail-keyword-e2e.test.ts	E2E case	G01	Referenced in review	8f86da5c92de007c5f5561b1e5836d98666daa3c
+tests/e2e/src/cases/guardrail-keyword-message-locations-e2e.test.ts	E2E case	G01 G04	Referenced in review	89aa86130b8d121b9bffab107e93cae680ade0ac
+tests/e2e/src/cases/guardrail-lakera-e2e.test.ts	E2E case	C16	Referenced in review	ff1de0372310f2a53d9cfaa986ac3c43df97760b
+tests/e2e/src/cases/guardrail-mcp-mask-writeback-e2e.test.ts	E2E case		Inventory only	52273ba81dff92837de43633257fee0691b6a360
+tests/e2e/src/cases/guardrail-metrics-e2e.test.ts	E2E case		Inventory only	6e92854405dacc87672d4a52ac60affa5dec2bca
+tests/e2e/src/cases/guardrail-model-scope-e2e.test.ts	E2E case		Inventory only	0111c34ceb4f16ac2fd7ff56c0724fcb010fa0da
+tests/e2e/src/cases/guardrail-monitor-full-output-scan-e2e.test.ts	E2E case	G07	Referenced in review	fe403b3a50deaf9ef1a5dc58cf4bb066510146ca
+tests/e2e/src/cases/guardrail-monitor-mode-e2e.test.ts	E2E case	G07	Referenced in review	023cbb9ea766211d9468eeaf533c69b275f85232
+tests/e2e/src/cases/guardrail-monitor-provider-failure-e2e.test.ts	E2E case	G07 X06	Referenced in review	02eacec46248945a1c238879c97134c7737832ce
+tests/e2e/src/cases/guardrail-monitor-telemetry-e2e.test.ts	E2E case	G07	Referenced in review	7def4808b42cdb090f7adcb524bddccb8150ac2e
+tests/e2e/src/cases/guardrail-openai-moderation-e2e.test.ts	E2E case	C17	Referenced in review	fe4058550d69e10cf582fa15cdbc5b853a1945c3
+tests/e2e/src/cases/guardrail-output-e2e.test.ts	E2E case	G06	Referenced in review	027a598f5eeb92bde7a286e8e64da046891f7c9d
+tests/e2e/src/cases/guardrail-phase-applicability-e2e.test.ts	E2E case	G11 G12	Referenced in review	a4df2108743bb4217f0d9fe4bbfe98c1b60ba396
+tests/e2e/src/cases/guardrail-pii-capture-group-e2e.test.ts	E2E case	G02	Referenced in review	d22e27fb8f8a9ee81f5abe80d7855a9be55f660a
+tests/e2e/src/cases/guardrail-pii-grouped-card-e2e.test.ts	E2E case	G02	Referenced in review	cbce866eb90f026f310d7af883f0cae11abfae6e
+tests/e2e/src/cases/guardrail-pii-mask-unsupported-e2e.test.ts	E2E case	G02	Referenced in review	99411de1eb830d204d398a2dad810a8d125f217d
+tests/e2e/src/cases/guardrail-pii-redaction-e2e.test.ts	E2E case	G02	Referenced in review	4074ee328290260cef4213bd87a964dc8555db3f
+tests/e2e/src/cases/guardrail-presidio-e2e.test.ts	E2E case	C18	Referenced in review	5644627485c7fbcb262ecea70f99ef75c8ee3e95
+tests/e2e/src/cases/guardrail-reasoning-parts-e2e.test.ts	E2E case		Inventory only	770e7031f31e634bf7c52d8c4563a4ad7c38d84a
+tests/e2e/src/cases/guardrail-scan-no-tool-call-ids-e2e.test.ts	E2E case	C11 G05	Referenced in review	455bdcdc636d676f8c4267c128922c85bf95732a
+tests/e2e/src/cases/guardrail-segment-parity-e2e.test.ts	E2E case	G06	Referenced in review	44fc030b280d8d596f6f090d09e16f85361ce939
+tests/e2e/src/cases/guardrail-semantic-e2e.test.ts	E2E case	G03	Referenced in review	b3be5094a5c8e0a5c0c385f37c8c2927d5f13289
+tests/e2e/src/cases/guardrail-semantic-score-e2e.test.ts	E2E case	G03	Referenced in review	163a4858c6a71651a1d3fc54e202c6813afca2d1
+tests/e2e/src/cases/guardrail-textless-request-e2e.test.ts	E2E case	G09	Referenced in review	40029da73211439cbbfb96a334fbde1b267133ef
+tests/e2e/src/cases/guardrail-textless-streamed-output-e2e.test.ts	E2E case	G09	Referenced in review	f2581be7b5f86e2681a3238405d43be548a2af7d
+tests/e2e/src/cases/guardrail-unattached-notice-e2e.test.ts	E2E case	G14	Referenced in review	331104bf1ecf20a47fea1f8bb557bc4511c6c52a
+tests/e2e/src/cases/guardrail-window-chat-tool-call-cap-e2e.test.ts	E2E case	G05	Referenced in review	1ebaf2a41638000048b8de26c61135ade18e507f
+tests/e2e/src/cases/guardrail-window-stream-hold-e2e.test.ts	E2E case	G08	Referenced in review	40d912215937fa2b368dc61bcd236aad48b1b8d8
+tests/e2e/src/cases/headroom-e2e.test.ts	E2E case	P14 P15 P16 P17 P18 P19 P20	Referenced in review	2f93b532bd24d3605b5fcfa60e2ea20d11eb922f
+tests/e2e/src/cases/health-minimal-e2e.test.ts	E2E case		Inventory only	9a8be9908d0012fc9ee04c54ff26920245e2f24c
+tests/e2e/src/cases/heartbeat-applied-revision-e2e.test.ts	E2E case		Inventory only	ba6fe03343e215a7047edbd356010502391e638b
+tests/e2e/src/cases/image-without-pr-get-auxv-e2e.test.ts	E2E case		Inventory only	5f1172d241c7c8f4c5dfd25efaca1e15a95d4ec9
+tests/e2e/src/cases/images-edits-e2e.test.ts	E2E case	M06 E07	Referenced in review	508e5dbd30e09ccc0ed6cb458ab6a14fc0bc66b7
+tests/e2e/src/cases/images-generations-e2e.test.ts	E2E case	M04 M05 E06	Referenced in review	ad793800b1a7f6b858a8a6a7797a045fe4c74690
+tests/e2e/src/cases/in-band-error-200-e2e.test.ts	E2E case		Inventory only	3e961f36f6ff6b6004d8feb9bfa2afea01e2f9be
+tests/e2e/src/cases/internal-call-usage-2075-e2e.test.ts	E2E case	D14	Referenced in review	8d58d535cc43ce63d0e546f37d42e3b683f133e9
+tests/e2e/src/cases/invalid-upstream-config-400-e2e.test.ts	E2E case		Inventory only	c4903bf64c3b7671758e6dca0dee4c477c62d222
+tests/e2e/src/cases/invalid-upstream-credentials-401-e2e.test.ts	E2E case	B28	Referenced in review	2e4e01e680ced2475ecb7f7f0d6c4b2e6db3cb55
+tests/e2e/src/cases/jobs-owner-scope-e2e.test.ts	E2E case	F11 J01 J02 J03 J05 J07 E23 E24 E25 E28 E32	Referenced in review	d85cd95d7028b65d46d4e0df3073330a655d9412
+tests/e2e/src/cases/json-mode-e2e.test.ts	E2E case		Inventory only	5adcd1a7543287d3944512d3b0d48caaa5093b66
+tests/e2e/src/cases/jwt-auth-e2e.test.ts	E2E case	Q01	Referenced in review	af63cc22a0ec8a5f2d50357c1154a8b63dfdde8f
+tests/e2e/src/cases/jwt-binding-updates-e2e.test.ts	E2E case	Q01 Q08	Referenced in review	40183bc5028253c6884020bb70db1c8bcaffeacf
+tests/e2e/src/cases/jwt-fetch-concurrency-e2e.test.ts	E2E case		Inventory only	a9d42861dad5a4869008bc5ce0a62491b313c4d1
+tests/e2e/src/cases/jwt-hmac-auth-e2e.test.ts	E2E case	Q01	Referenced in review	e1ba7fc1b3b849d1db1e06f473b7f6636f12819d
+tests/e2e/src/cases/jwt-tag-claims-e2e.test.ts	E2E case	R03 R13	Referenced in review	a0223aa30ce81175823867ca4570633ed8919eb3
+tests/e2e/src/cases/latency-aware-routing-e2e.test.ts	E2E case	D05	Referenced in review	ef60c5bbd7cc569b392dd8cf7d8bce888407fa4f
+tests/e2e/src/cases/latency-guardrail-holdback-e2e.test.ts	E2E case		Inventory only	8930facbe7f075a0af226fea394cebb65d4d1382
+tests/e2e/src/cases/latency-histograms-e2e.test.ts	E2E case	L02	Referenced in review	9780cea148535bdd167256ed93234ffa78a0aa92
+tests/e2e/src/cases/latency-upstream-downstream-e2e.test.ts	E2E case	L02 L10	Referenced in review	413ec0a525a1371ccdf8c1b1673c542353d75c8a
+tests/e2e/src/cases/least-busy-passthrough-endpoints-e2e.test.ts	E2E case	D06	Referenced in review	f000d8dd1edae57b9cb9abc33cbb1346d36678bc
+tests/e2e/src/cases/least-busy-routing-e2e.test.ts	E2E case	D06	Referenced in review	36b984200ea8341d3b5c14f56a0b5cb7a8138215
+tests/e2e/src/cases/listener-tls-e2e.test.ts	E2E case		Inventory only	02c59bd1bb684d330afce748bbe3bd56a8595797
+tests/e2e/src/cases/log-sink-backpressure-e2e.test.ts	E2E case	A10 L07	Referenced in review	45e7d3a854d54b197a17cd9cc200919c5432584d
+tests/e2e/src/cases/managed-cp-base-url-e2e.test.ts	E2E case		Inventory only	63bab544624cedc0b2344e30c5a265e6d0ed1478
+tests/e2e/src/cases/mcp-access-policy-e2e.test.ts	E2E case		Inventory only	9004ed24259dbd10e35cde967bf4917237898059
+tests/e2e/src/cases/mcp-anonymous-access-e2e.test.ts	E2E case		Inventory only	e89b984a11bea202775e94ab2a70e55d7e27cdc4
+tests/e2e/src/cases/mcp-anonymous-server-ids-e2e.test.ts	E2E case		Inventory only	f6b648778e4b2a34294a2ce9969e7a959e2fe9ad
+tests/e2e/src/cases/mcp-cleartext-credential-warn-e2e.test.ts	E2E case		Inventory only	31b82baacf3cfd130df6e100d83aaa5fa7f34f31
+tests/e2e/src/cases/mcp-client-credentials-e2e.test.ts	E2E case		Inventory only	a7988126dea8bd6439a910d28e5e808a3cc61aad
+tests/e2e/src/cases/mcp-guardrail-e2e.test.ts	E2E case		Inventory only	1f3c25b6cc46f6891eb94e739cb8ae02f92aab66
+tests/e2e/src/cases/mcp-oauth-advertised-scopes-e2e.test.ts	E2E case		Inventory only	a9dbfad4f6623bc45e26b7f3f0309da5fb8d9a4b
+tests/e2e/src/cases/mcp-openapi-e2e.test.ts	E2E case		Inventory only	687988df9672c7e90611609622dee7cf10461cd4
+tests/e2e/src/cases/mcp-request-logging-e2e.test.ts	E2E case		Inventory only	852666ee0cc0b6ca530025c6d314cf1e80709e8b
+tests/e2e/src/cases/mcp-resource-url-path-prefix-e2e.test.ts	E2E case		Inventory only	a3a5b38b0f628944ace220c4e94e874ba74fa372
+tests/e2e/src/cases/mcp-scoped-endpoint-e2e.test.ts	E2E case		Inventory only	1b3705c7d6d9d92eaed1b60e483c31a025d35258
+tests/e2e/src/cases/mcp-server-ratelimit-e2e.test.ts	E2E case		Inventory only	2d7ec0caeedd875736aa4c8b417b70d6453a13d9
+tests/e2e/src/cases/mcp-server-reference-ids-e2e.test.ts	E2E case		Inventory only	71496fd3605cf69290617c0fd69c088407505c92
+tests/e2e/src/cases/mcp-token-exchange-obo-e2e.test.ts	E2E case		Inventory only	cd84145b20d79330ba5a24b54fc9d25a4449ea1c
+tests/e2e/src/cases/mcp-tool-failure-telemetry-e2e.test.ts	E2E case		Inventory only	8bf1cdcdc6006ad70a884171b955858fbe1e0a93
+tests/e2e/src/cases/mcp-upstream-message-cap-e2e.test.ts	E2E case		Inventory only	ac3553528686e28e8c02758253a807f288147169
+tests/e2e/src/cases/mcp-user-oauth-e2e.test.ts	E2E case		Inventory only	3bcd195f8ada8a9a53c0a3ba27e160ac4fae20d7
+tests/e2e/src/cases/mcp-user-oauth-keyless-e2e.test.ts	E2E case		Inventory only	f0456c8d80e0b984a6d0f6c27e73ec95fa637b29
+tests/e2e/src/cases/mcp-user-oauth-managed-e2e.test.ts	E2E case		Inventory only	2348e53b9975ba30717cf7d19357147e324a6a31
+tests/e2e/src/cases/memory-observability-e2e.test.ts	E2E case		Inventory only	3979ff30a63b01e8b1882cf9a7dbfa7385e8f5d6
+tests/e2e/src/cases/messages-cross-provider-extras-e2e.test.ts	E2E case	B22 H17	Referenced in review	133d1d4e29b5b9f3385507f04f01f69984885a24
+tests/e2e/src/cases/messages-cross-provider-stream-usage-e2e.test.ts	E2E case	H19	Referenced in review	8cad8c4e5d0accd5f6edb96d6d3f4fc2f3207618
+tests/e2e/src/cases/messages-guardrail-error-code-726-e2e.test.ts	E2E case	H17	Referenced in review	f105b690b4e9c5eb2ede1c2a53873514958714b6
+tests/e2e/src/cases/messages-input-guardrail-e2e.test.ts	E2E case	G10	Referenced in review	93b2e31d5e5dc063200a0c72a86dca7d41ac03a8
+tests/e2e/src/cases/messages-model-group-e2e.test.ts	E2E case		Inventory only	58598e361f7e63b0c37358372b64777ae897b7a2
+tests/e2e/src/cases/messages-openai-cache-tokens-e2e.test.ts	E2E case	H19	Referenced in review	d2e893458c681579ee95d117a67c4f87811206df
+tests/e2e/src/cases/messages-output-guardrail-e2e.test.ts	E2E case	G10	Referenced in review	7ed7e5ec602bac7738de5fd5cd60e14dc925c311
+tests/e2e/src/cases/messages-reasoning-state-envelope-e2e.test.ts	E2E case	H20	Referenced in review	9728ca4b0812f4c7f9388d25c6949d1b0b43426c
+tests/e2e/src/cases/messages-stream-delta-only-usage-e2e.test.ts	E2E case	H19	Referenced in review	ba8a58e3819f93236f779698abe2427cca7661e5
+tests/e2e/src/cases/messages-streaming-output-guardrail-e2e.test.ts	E2E case		Inventory only	0a29d09ad5ea9e84bff4d985dd99efcb6e965129
+tests/e2e/src/cases/messages-streaming-toolcall-guardrail-e2e.test.ts	E2E case	G10	Referenced in review	b5ad135eef866e4c14283c04e5e7783fb564fd58
+tests/e2e/src/cases/messages-system-role-e2e.test.ts	E2E case	H04	Referenced in review	aecdf59bb1d0112315312650322f69f6852b3c9f
+tests/e2e/src/cases/metric-cardinality-model-label-e2e.test.ts	E2E case	L03	Referenced in review	9edb71437c681ab88286f8c3b142c3d1a0c96461
+tests/e2e/src/cases/metric-cardinality-passthrough-e2e.test.ts	E2E case		Inventory only	e30d21544cbf51a6745011f9362b646a724668b6
+tests/e2e/src/cases/metric-endpoint-parity-e2e.test.ts	E2E case		Inventory only	82442de6f64d18d66a3fd8171bc0e98a369f2325
+tests/e2e/src/cases/metric-label-selection-e2e.test.ts	E2E case	T12	Referenced in review	be6c7a45eb6f6d34f62a4d4a8b61b5322c1e7be7
+tests/e2e/src/cases/metric-name-labels-e2e.test.ts	E2E case		Inventory only	a936317aa68f4273a45e405230e72bb1dbd95000
+tests/e2e/src/cases/metrics-concurrent-scrapes-e2e.test.ts	E2E case	L03 L09	Referenced in review	f5ab646964b51d6601b854c3b71516b699f51d92
+tests/e2e/src/cases/metrics-dimensions-890-e2e.test.ts	E2E case		Inventory only	a1105ccc493ce54c369f23250323f7997e509d49
+tests/e2e/src/cases/metrics-histogram-buckets-e2e.test.ts	E2E case	L03	Referenced in review	39344dd7ee1cbe940dcea2bc7e801fdc35e56b18
+tests/e2e/src/cases/model-group-member-ratelimit-e2e.test.ts	E2E case	Q05	Referenced in review	baa2a3e62e2156c087394a81d317ad3892c8cab4
+tests/e2e/src/cases/model-group-single-shot-endpoints-e2e.test.ts	E2E case		Inventory only	755f2fbb24b00ec2e7afb768fd46583da0c6de8e
+tests/e2e/src/cases/model-ip-restriction-e2e.test.ts	E2E case	Q02	Referenced in review	0e42e2bddf20d6316f5652354d642b8c8f46f3b0
+tests/e2e/src/cases/model-kind-dead-knobs-e2e.test.ts	E2E case		Inventory only	ffae0d023fa0acaf0ea9dd9e98c0e63d5ebdcb0f
+tests/e2e/src/cases/model-reference-ids-e2e.test.ts	E2E case		Inventory only	4a0ab99ad69e8d638770e21e9673b8887dc35fdb
+tests/e2e/src/cases/models-list-model-group-e2e.test.ts	E2E case	B12 E01	Referenced in review	b374bd29d5fe8ba68136e4534270208ad384af4c
+tests/e2e/src/cases/multidim-ratelimit-policy-e2e.test.ts	E2E case	R02	Referenced in review	fd414d823aef7c420481e5accd3dc4a938a70544
+tests/e2e/src/cases/non-utf8-prompt-reject-e2e.test.ts	E2E case		Inventory only	6f77330c386af23e17a50ff9d372cd1b5dd98606
+tests/e2e/src/cases/nondispatched-upstream-latency-e2e.test.ts	E2E case	L02	Referenced in review	3a61341d853d2a502afbbd936ff27589e39de7c5
+tests/e2e/src/cases/object-store-gcs-endpoint-585-e2e.test.ts	E2E case		Inventory only	55401e95c8ff14510de403caf9d9f314ca93a908
+tests/e2e/src/cases/oidc-discovery-tls-diagnostics-e2e.test.ts	E2E case		Inventory only	b53d6daea901146779e9480ca387af569d897af8
+tests/e2e/src/cases/openai-bridge-tool-call-finish-reason-e2e.test.ts	E2E case		Inventory only	c0ead51af05b6ff949cc757e4e037bbcbc302afa
+tests/e2e/src/cases/openai-cache-write-ttl-usage-event-e2e.test.ts	E2E case		Inventory only	6da44032fab8e577dd56bf53e1bfee8c3a952bad
+tests/e2e/src/cases/openai-cache-write-usage-e2e.test.ts	E2E case		Inventory only	8cbd23a390f075d5fe1da6769d40d056b141b521
+tests/e2e/src/cases/openai-embeddings-base64-e2e.test.ts	E2E case	V01	Referenced in review	d267e4b4c2e97fe6897adc658ac9af34459892de
+tests/e2e/src/cases/openai-sdk-compat.test.ts	E2E case		Inventory only	8aff428793c63f0c7fd5a299ed2a4d1f20f47260
+tests/e2e/src/cases/openai-tools-roundtrip-e2e.test.ts	E2E case		Inventory only	72161c0c8a0f68d34bbba388a8de7b654147429b
+tests/e2e/src/cases/openrouter-stream-reasoning-e2e.test.ts	E2E case	B08	Referenced in review	579a31ce69755aed65e96420cd75f55425c9ef40
+tests/e2e/src/cases/otlp-genai-semconv-e2e.test.ts	E2E case	L08	Referenced in review	fd9a5f466118a5460b5d5e2d237e87a1bab19af0
+tests/e2e/src/cases/otlp-knobs-e2e.test.ts	E2E case	L08	Referenced in review	560d1f42afee8d92e475001d5afa4fdbe79ba30e
+tests/e2e/src/cases/otlp-requested-model-id-e2e.test.ts	E2E case	L08	Referenced in review	05696e7a15f95bb26d90bc1b801712307f1f458c
+tests/e2e/src/cases/otlp-structured-output-e2e.test.ts	E2E case		Inventory only	dcc91d88d068a98bfb96edb2d1593c9ead88cccd
+tests/e2e/src/cases/param-handling-bedrock-e2e.test.ts	E2E case	B07	Referenced in review	623b6b7d42b9a3b37ceca26f33f556761ed365ce
+tests/e2e/src/cases/param-handling-by-target-contract-e2e.test.ts	E2E case	H01 H02 H03 H06	Referenced in review	8a2caf8dbe69ba3e18b55351ad5fb65e8a478dab
+tests/e2e/src/cases/param-handling-claude-bridges-e2e.test.ts	E2E case	H07	Referenced in review	d2c41ec74329b414025e0209f0a33b89828fe326
+tests/e2e/src/cases/param-handling-vertex-gemini-e2e.test.ts	E2E case	B07 H07	Referenced in review	e13c0d281faaeb36b4bfb670933d83f5c33d5ae2
+tests/e2e/src/cases/passthrough-chat-media-guardrail-e2e.test.ts	E2E case	G13	Referenced in review	10dede88c0e865c118f47e0624a70c0bac5902d2
+tests/e2e/src/cases/passthrough-guardrail-e2e.test.ts	E2E case	G13	Referenced in review	c101aaeb9b2a811015ac94e06e61de51402964ad
+tests/e2e/src/cases/passthrough-model-acl-e2e.test.ts	E2E case	W09	Referenced in review	69c4b63173fb565ad2d490a4c4c0e72430831439
+tests/e2e/src/cases/passthrough-model-rate-limit-e2e.test.ts	E2E case	W09	Referenced in review	70ab6b883c7fdeded01d352aec608323a57aba91
+tests/e2e/src/cases/passthrough-redirect-boundary-e2e.test.ts	E2E case	W10	Referenced in review	951434774c27d43fe163ff6730edee33c187bd59
+tests/e2e/src/cases/passthrough-rerank-dashscope-usage-e2e.test.ts	E2E case	V07 W11	Referenced in review	ebe053b18fedbe5d04876339531fe5a5df55b22d
+tests/e2e/src/cases/passthrough-responses-media-guardrail-e2e.test.ts	E2E case	G13	Referenced in review	8b1012906ae417a028a994d4215e09458783d77f
+tests/e2e/src/cases/passthrough-route-e2e.test.ts	E2E case	W07 W08 W10	Referenced in review	48ef40222d659d7a06243c31d5f512551fbbe60f
+tests/e2e/src/cases/passthrough-scan-coverage-e2e.test.ts	E2E case	G13	Referenced in review	65943d10a6c4dc61004d598346389afcde77b882
+tests/e2e/src/cases/passthrough-usage-dimensions-e2e.test.ts	E2E case	W11	Referenced in review	b8ff0591514c08b1072cee663ef62d15fec6d43f
+tests/e2e/src/cases/path-param-reject-e2e.test.ts	E2E case		Inventory only	e41914878c0f9c91edd55bc9fc82876563aaf5f5
+tests/e2e/src/cases/per-attempt-telemetry-e2e.test.ts	E2E case	T02	Referenced in review	dce8d6c02a2ec4d8e5137436c14d243db261df18
+tests/e2e/src/cases/policy-candidate-index-e2e.test.ts	E2E case		Inventory only	8589cc914672134d1c610863b66d4537b5b94609
+tests/e2e/src/cases/prometheus-metrics-e2e.test.ts	E2E case	L03	Referenced in review	095c2a152faf94809ebf1bf39fdb5dda8cd6aa99
+tests/e2e/src/cases/provider-key-api-base-repoint-e2e.test.ts	E2E case	B09	Referenced in review	10fb2a75c6756a465187ef7e79d94557f8f136ba
+tests/e2e/src/cases/provider-key-apis-e2e.test.ts	E2E case	B02 H21 F01	Referenced in review	1f07a901e56031b02af405f5ec46a4f3dc148ce6
+tests/e2e/src/cases/provider-key-name-pairing-e2e.test.ts	E2E case		Inventory only	908455112a122f897b69700846e09abfb562f015
+tests/e2e/src/cases/provider-key-resolve-addresses-e2e.test.ts	E2E case	B05	Referenced in review	daf5093fe8983fa4af116ab2557beb928655c057
+tests/e2e/src/cases/provider-key-rotation-e2e.test.ts	E2E case	B09 B10	Referenced in review	e8928534ebed66d5531a7bcfecf02a7c31f6fd5e
+tests/e2e/src/cases/provider-key-tls-e2e.test.ts	E2E case	B04	Referenced in review	49b45d81aa131dd99e1dfea1fb1988d5968128fe
+tests/e2e/src/cases/provider-request-id-logging-e2e.test.ts	E2E case	B29	Referenced in review	b2bc4fd47259e89c3d4307dad5b45931d09db389
+tests/e2e/src/cases/provider-structured-output-e2e.test.ts	E2E case	H09	Referenced in review	370ae0169712260633adb66167272d0113b2b580
+tests/e2e/src/cases/proxy-listeners-e2e.test.ts	E2E case		Inventory only	30a62d7f0bc50be14a78e82fd5ff56596357dd36
+tests/e2e/src/cases/proxy-protocol-e2e.test.ts	E2E case		Inventory only	e7de9a9f739dd07c1917beb002a275da4f45613c
+tests/e2e/src/cases/ratelimit-attempt-counting-1954-e2e.test.ts	E2E case	Q05 A09	Referenced in review	f340d53020f5b37147391865c72b89fae64f6fad
+tests/e2e/src/cases/ratelimit-cluster-e2e.test.ts	E2E case	Q03 A11	Referenced in review	0392b564b293d1db02ddb82c841b0afd6f3d295a
+tests/e2e/src/cases/ratelimit-day-window-e2e.test.ts	E2E case	Q04	Referenced in review	0c0238b9408dea3325eda2ed0f91af1b33130bb6
+tests/e2e/src/cases/ratelimit-e2e.test.ts	E2E case	Q06	Referenced in review	967b0ed56c96e626933b707541869b0ca83f2be0
+tests/e2e/src/cases/ratelimit-exclude-estimated-usage-e2e.test.ts	E2E case	T01	Referenced in review	610b7775b60f3316a4c0d1ef2d5c102a7b3aa1b4
+tests/e2e/src/cases/ratelimit-sliding-window-e2e.test.ts	E2E case	R05 Q04	Referenced in review	a76a56f98ed6327179a36f4fcb79cfde10394cf3
+tests/e2e/src/cases/ratelimit-standard-headers-e2e.test.ts	E2E case	Q06	Referenced in review	5a2e4a1f594b936682ca07aaf0c448cbed8c1131
+tests/e2e/src/cases/realtime-close-e2e.test.ts	E2E case	W03	Referenced in review	b94a63f7628ad6f9aee69f5c480fff45cefff67e
+tests/e2e/src/cases/realtime-env-proxy-e2e.test.ts	E2E case		Inventory only	4cd5816ccf4de3f94c4edb2b686628daae95ee5d
+tests/e2e/src/cases/realtime-model-echo-e2e.test.ts	E2E case	W03	Referenced in review	a5054a357bbdde65d9bd062adcb582d3d2339922
+tests/e2e/src/cases/realtime-refused-handshake-e2e.test.ts	E2E case	W03	Referenced in review	73462040fd5796ce6022a48c7f01c281b676c3cc
+tests/e2e/src/cases/realtime-ws-e2e.test.ts	E2E case	C12 C14 W01 W02 E20	Referenced in review	ff8bfb0a11c4639d2b5ebf3e64970086b2571288
+tests/e2e/src/cases/reasoning-effort-translation-e2e.test.ts	E2E case	H10	Referenced in review	cd36844da291f0ed4b5f2128bbc4b3fa40ca9196
+tests/e2e/src/cases/reasoning-model-token-cap-936-e2e.test.ts	E2E case	H10	Referenced in review	ad55cc7eb44a1fa161ef266359913b21e952e54f
+tests/e2e/src/cases/recorded-usage-raw-e2e.test.ts	E2E case		Inventory only	fa824c125e26a35e93e31720be580f58b06102af
+tests/e2e/src/cases/request-e2e-latency-side-e2e.test.ts	E2E case	L02 L10	Referenced in review	fd31700190dd5fc4f49b4002a6abe5ca6562abfc
+tests/e2e/src/cases/request-id-header-e2e.test.ts	E2E case	L01	Referenced in review	1ad59461b1288b0eab3da16f1e4f27fac308ba6a
+tests/e2e/src/cases/request-id-uuid-e2e.test.ts	E2E case	L01	Referenced in review	15a8435e6b7258bdf60bc65fbe855b49351c5422
+tests/e2e/src/cases/request-latency-label-lifetime-e2e.test.ts	E2E case		Inventory only	8e64a04d53892f59bf429c0221088b4164416b76
+tests/e2e/src/cases/request-metrics-endpoint-coverage-e2e.test.ts	E2E case		Inventory only	83182b895bd188d0c8853e1ef1cf4e07019f23a2
+tests/e2e/src/cases/rerank-e2e.test.ts	E2E case	V06 E10	Referenced in review	c6b6512c9218a84455d85aa13ffba447e6b91347
+tests/e2e/src/cases/resource-tags-e2e.test.ts	E2E case	A06	Referenced in review	99478ab66486a269589d365421e10e5d6dc3116c
+tests/e2e/src/cases/response-id-never-empty-e2e.test.ts	E2E case		Inventory only	d251d13c70b3ff233b7c79791aa4070b7137f403
+tests/e2e/src/cases/responses-azure-native-e2e.test.ts	E2E case	P04	Referenced in review	80969a50a66cae41c22779936bdf0b93a7e94a92
+tests/e2e/src/cases/responses-bridge-additional-tools-e2e.test.ts	E2E case	F02	Referenced in review	b396e55031c2fe2056dd596ed1d4dd82ea031124
+tests/e2e/src/cases/responses-bridge-codex-parity-e2e.test.ts	E2E case	F04	Referenced in review	227d98d297cdd5780d846ccd9a9a4561d56fe2ce
+tests/e2e/src/cases/responses-bridge-custom-tool-reply-e2e.test.ts	E2E case	F04	Referenced in review	48654e17814400e81d9d3201a89f8421daa1addc
+tests/e2e/src/cases/responses-bridge-reasoning-e2e.test.ts	E2E case	F05	Referenced in review	8a663598a2ebc2f87a23f55d71c47b8501b9a832
+tests/e2e/src/cases/responses-bridge-request-parity-e2e.test.ts	E2E case	F05	Referenced in review	7a8f3dc4fda80d9d898ced1d0c6d8fad75550617
+tests/e2e/src/cases/responses-bridge-tool-parameters-e2e.test.ts	E2E case	F03	Referenced in review	5a87807a850becf0164a5fcf05f2da50577507b9
+tests/e2e/src/cases/responses-bridge-tool-search-e2e.test.ts	E2E case	F03	Referenced in review	dde6cd3d365209b02c10f5b79a8a68b32447c0be
+tests/e2e/src/cases/responses-bridge-unknown-fields-e2e.test.ts	E2E case	F05	Referenced in review	934dfdcaa458a33c94aa64131828ffe9305bbb3a
+tests/e2e/src/cases/responses-context-affinity-e2e.test.ts	E2E case	F06	Referenced in review	e9399f0c3e6fdc38d4e7c7a061ff4685723afef7
+tests/e2e/src/cases/responses-cross-provider-e2e.test.ts	E2E case	F01	Referenced in review	d6345683d296d8b76f4a3bd92dd44fcb30c55d5f
+tests/e2e/src/cases/responses-endpoint-e2e.test.ts	E2E case	E13	Referenced in review	3a974fb67fd9c1952d797a2340718471b339e631
+tests/e2e/src/cases/responses-lite-tools-native-key-e2e.test.ts	E2E case	F02	Referenced in review	26d2e468acd49b9443db60d92b22a14a5da67548
+tests/e2e/src/cases/responses-mcp-call-arguments-mask-1621-e2e.test.ts	E2E case		Inventory only	802d9df3041c931a97b855590f3cebadcc144abb
+tests/e2e/src/cases/responses-reasoning-state-envelope-e2e.test.ts	E2E case	F06	Referenced in review	535a2f883d9e8817fa5301da69e41437cacf5a8e
+tests/e2e/src/cases/responses-stream-reasoning-part-scope-e2e.test.ts	E2E case	F07	Referenced in review	e7291bf2c362ec6a3155a3df527a44dc73fde72a
+tests/e2e/src/cases/responses-streaming-monitor-guardrail-e2e.test.ts	E2E case	G10	Referenced in review	d234fd2ce9d67318c48a4f81e0e8d4feda2c4982
+tests/e2e/src/cases/responses-streaming-usage-e2e.test.ts	E2E case	F07	Referenced in review	9c39e8025f323d466f0cf68bc61a90d300726293
+tests/e2e/src/cases/retried-attempt-usage-1136-e2e.test.ts	E2E case	A09	Referenced in review	d3a3ee59a6bbf8b7cfbdc2e93795d0e6b881f65f
+tests/e2e/src/cases/retry-backoff-e2e.test.ts	E2E case	D08	Referenced in review	593cfc2b139b7a1f13908b226423ea5b9386cd40
+tests/e2e/src/cases/retry-on-429-vs-background-ignore-e2e.test.ts	E2E case	D07	Referenced in review	1f1fcfc83933002c4364b8b008ac33900bee433c
+tests/e2e/src/cases/routing-priority-edit-e2e.test.ts	E2E case	D01	Referenced in review	006b8fcb18619746874371096dacd1f62d5783aa
+tests/e2e/src/cases/routing-strategies-e2e.test.ts	E2E case	D01	Referenced in review	390c4bb2327be7d2b314c4d9db54f6c47b22a3ff
+tests/e2e/src/cases/runtime-mixed-filtering-e2e.test.ts	E2E case		Inventory only	b30c7e82c9634eaa4c62bf3ded8473545bfe6b73
+tests/e2e/src/cases/runtime-status-e2e.test.ts	E2E case		Inventory only	46c27a6f48ee799f237027cb76e8ffe942e59687
+tests/e2e/src/cases/semantic-classifier-e2e.test.ts	E2E case		Inventory only	90bba305c610b6678648b680ec4ac42e68f4949c
+tests/e2e/src/cases/semantic-member-gates-e2e.test.ts	E2E case		Inventory only	f5a272fec6c5fc2cf6032fd99da9d1042dfa6ae5
+tests/e2e/src/cases/semantic-model-acl-e2e.test.ts	E2E case		Inventory only	f3d615eada4603b249ff6918545b81070bb82847
+tests/e2e/src/cases/semantic-protocols-groups-e2e.test.ts	E2E case		Inventory only	5eacd1f3c9e03f9dc91434bb080f4d178e046173
+tests/e2e/src/cases/semantic-routing-e2e.test.ts	E2E case	D09 D11	Referenced in review	fe9ef3c8941ebcd22f0abf80394dcc98258b91a5
+tests/e2e/src/cases/semantic-session-affinity-e2e.test.ts	E2E case	D10	Referenced in review	ce5c336d21523cf999b94eb1f4810029a16bb372
+tests/e2e/src/cases/server-header-identity-e2e.test.ts	E2E case		Inventory only	2100f4ca92719bf3b0ed840b392f7d6060958f58
+tests/e2e/src/cases/shutdown-drain-e2e.test.ts	E2E case		Inventory only	3eaea00669a32b25425c6e74e1f16a4650cecdd6
+tests/e2e/src/cases/sls-content-capture-masked-e2e.test.ts	E2E case	L04	Referenced in review	534ba5fae45e194d7f57ad0a2412396745dd4e4e
+tests/e2e/src/cases/sls-content-capture-nontext-e2e.test.ts	E2E case		Inventory only	70dfda0751dc5f6bbff91377deaa1f40ef68ad2f
+tests/e2e/src/cases/sls-content-capture-responses-completions-e2e.test.ts	E2E case		Inventory only	b164e12749f8ae9a2508f98db0eb7c2c49a4dfee
+tests/e2e/src/cases/sls-failure-content-e2e.test.ts	E2E case		Inventory only	e144e1159e7e3c5005d56ad4e684f38c621413e7
+tests/e2e/src/cases/sls-structured-truncation-e2e.test.ts	E2E case		Inventory only	d75a8ff86d8611145d70ed92a8df8b0512f6ccdc
+tests/e2e/src/cases/smoke.test.ts	E2E case		Inventory only	31021d369e5f9e808d6bf657451aad2b844cf3b6
+tests/e2e/src/cases/snapshot-retirement-e2e.test.ts	E2E case		Inventory only	32c757984c257f283c489aeead4190fd1134a28c
+tests/e2e/src/cases/sse-exporter-diagnostics-e2e.test.ts	E2E case	L08	Referenced in review	2e6893349bb3fde3ee9fc20197015a03364286db
+tests/e2e/src/cases/sse-frames-and-reasoning-scope-e2e.test.ts	E2E case		Inventory only	49bd29297afb12e9c0abe0712abf4b4d4791ff37
+tests/e2e/src/cases/sse-line-terminators-e2e.test.ts	E2E case		Inventory only	fb65a42389b7113b2afd1f8f7bc636fa926580bc
+tests/e2e/src/cases/startup-config-gate-e2e.test.ts	E2E case		Inventory only	a49b0816043af8fd4ed8e01df75398b5f8c49683
+tests/e2e/src/cases/status-config-e2e.test.ts	E2E case		Inventory only	74b1a62bed3d7abfb9bf281123f3981ce3f17f2b
+tests/e2e/src/cases/status-config-hash-e2e.test.ts	E2E case		Inventory only	404f77ddddadd0ed25ed7d6033d0cb6c6e3b6a67
+tests/e2e/src/cases/status-models-e2e.test.ts	E2E case		Inventory only	00106ae72e0aa0ce5a5f9073562968e0a9614419
+tests/e2e/src/cases/stream-chunk-without-model-e2e.test.ts	E2E case		Inventory only	f03c11dc6e2b956a3a6ea17919c259963d1b029e
+tests/e2e/src/cases/stream-failure-usage-status-e2e.test.ts	E2E case		Inventory only	c0557027fbcc665f5b0a0c3ef82a8327affbc352
+tests/e2e/src/cases/stream-output-buffer-cap-e2e.test.ts	E2E case		Inventory only	05a65296c1fece7a9a1d79c951d5cb077c906915
+tests/e2e/src/cases/stream-output-raw-hold-cap-e2e.test.ts	E2E case	G08	Referenced in review	cb5b4bb6c78907f52191f772c04ccac8c77890c1
+tests/e2e/src/cases/stream-reasoning-parts-e2e.test.ts	E2E case		Inventory only	d2bd1b4fbb02f8aaa53e01ff693436672bf50ae7
+tests/e2e/src/cases/stream-terminal-status-e2e.test.ts	E2E case	H15	Referenced in review	b25b223f6a825576e83cf0b2fbcf184dbc29ba5f
+tests/e2e/src/cases/streaming-edges-e2e.test.ts	E2E case	H15	Referenced in review	37594d51b5b824e31481ce724c3ab38397b1e53f
+tests/e2e/src/cases/streaming-tpm-commit-e2e.test.ts	E2E case		Inventory only	8d5c4dd5e477efcd93a59919c2fb4d4cfed5717f
+tests/e2e/src/cases/streaming-usage-accumulation-e2e.test.ts	E2E case		Inventory only	7b936b9b8c19d79478e64fc36c8d4ca37945ed65
+tests/e2e/src/cases/tag-routing-e2e.test.ts	E2E case	R08	Referenced in review	a1516f895b5f033d2e9d92792660ac8f0a3240e7
+tests/e2e/src/cases/team-member-ratelimit-e2e.test.ts	E2E case	Q05	Referenced in review	f5d323d11db209c01b9f5be7d910d649ffabf147
+tests/e2e/src/cases/telemetry-admission-e2e.test.ts	E2E case		Inventory only	6055f2da7963235adcd8d0f660cd03d0f36f258d
+tests/e2e/src/cases/telemetry-cp-bounds-e2e.test.ts	E2E case		Inventory only	fa236db1860d8bd4e21f7f8c490a701c22faf067
+tests/e2e/src/cases/telemetry-cp-floats-e2e.test.ts	E2E case		Inventory only	09312331385e7e0cab65ebcc898d0eccef92d3d7
+tests/e2e/src/cases/thinking-cross-protocol-e2e.test.ts	E2E case		Inventory only	9addb0433ac1cf39e93abbd3c3722a4db480711f
+tests/e2e/src/cases/timeout-fallback-e2e.test.ts	E2E case	D08	Referenced in review	6930cec2fef9ac08fc81cf6c2eac8d55647dd188
+tests/e2e/src/cases/token-metrics-endpoint-coverage-e2e.test.ts	E2E case		Inventory only	615a40dc9d3d3db06cec8a79b42f4db53b18de39
+tests/e2e/src/cases/token-usage-passthrough-e2e.test.ts	E2E case	W11	Referenced in review	d2f36a1693ede3a2829106b56994f93cab709e7d
+tests/e2e/src/cases/tokens-by-client-model-1044-e2e.test.ts	E2E case		Inventory only	1153395a57dcc0b486f84ff5d3a2d442f70dbb63
+tests/e2e/src/cases/tokens-by-client-total-1002-e2e.test.ts	E2E case		Inventory only	85314c166515c4706e23f968c51b23472b5153b4
+tests/e2e/src/cases/tool-choice-without-tools-e2e.test.ts	E2E case	H05	Referenced in review	02827e53f8c5db7eb376bade4b21970607d6fd54
+tests/e2e/src/cases/tool-result-media-cross-protocol-e2e.test.ts	E2E case	F08	Referenced in review	18bd903a760f090ccf1ff2bc342f25c02067d186
+tests/e2e/src/cases/tools-cross-provider-e2e.test.ts	E2E case	H05	Referenced in review	8fe973d28e9bd975072c2c29604188deac6d43ba
+tests/e2e/src/cases/top-level-conversation-field-e2e.test.ts	E2E case		Inventory only	13bbcd39870cef098b8ab632bd30eedad2525714
+tests/e2e/src/cases/tpc-shared-pool-drain-e2e.test.ts	E2E case		Inventory only	2d0bbbf9879a13f24052e3174da530aa50bed285
+tests/e2e/src/cases/trace-hierarchy-e2e.test.ts	E2E case	T11	Referenced in review	6f3eea21392896c5a68dbdd07c66de70d1e41576
+tests/e2e/src/cases/ttft-first-frame-e2e.test.ts	E2E case		Inventory only	794417f5538723fe3275afd7841694e2b250832d
+tests/e2e/src/cases/ttft-side-e2e.test.ts	E2E case		Inventory only	5e20f2601734e7c7392a367be906d6f71a95b939
+tests/e2e/src/cases/unsupported-capability-501-e2e.test.ts	E2E case		Inventory only	6cb183958e816d89ac001950f5d6c215bd2df182
+tests/e2e/src/cases/upstream-401-error-code-e2e.test.ts	E2E case	B28	Referenced in review	692ffa2e32c4d41f0a621ac64acd4aa7dff5283a
+tests/e2e/src/cases/upstream-empty-error-body-e2e.test.ts	E2E case	B28	Referenced in review	76479e2b67ee285b14106ce4db71b6f37635dafc
+tests/e2e/src/cases/upstream-error-body-stall-e2e.test.ts	E2E case	B28	Referenced in review	b0dd58e30e98e60a0e9260453635c98df305beb2
+tests/e2e/src/cases/upstream-error-text-family-e2e.test.ts	E2E case		Inventory only	a724eccf2205c4a624cb29955b1e7ae8dd2ff42c
+tests/e2e/src/cases/upstream-header-context-e2e.test.ts	E2E case		Inventory only	6ea91c15c90ff753cafeaecf342b4aaf0839c1d7
+tests/e2e/src/cases/upstream-pool-idle-e2e.test.ts	E2E case		Inventory only	b1aac59c6145a886924c5ddff24f7d9b98114147
+tests/e2e/src/cases/upstream-protocol-cache-tokens-e2e.test.ts	E2E case		Inventory only	196e6553f20197e51b80308ac108ec6a928e7c11
+tests/e2e/src/cases/upstream-request-id-on-errors-e2e.test.ts	E2E case	B29	Referenced in review	482a96ad62db2fda5a15f0614c9b185ed86f65d4
+tests/e2e/src/cases/upstream-retry-after-passthrough-e2e.test.ts	E2E case	B29	Referenced in review	877e69f83022606fb18db2977a14d2c0e669feff
+tests/e2e/src/cases/upstream-timeout-defaults-e2e.test.ts	E2E case	B30	Referenced in review	fa1f092f8a4e908bb80a33d2348321416af4213e
+tests/e2e/src/cases/upstream-tls-trust-e2e.test.ts	E2E case	B04	Referenced in review	b74c6c3ed1a95ecff4979b303d3031fabac2b3d2
+tests/e2e/src/cases/upstream-url-userinfo-e2e.test.ts	E2E case		Inventory only	c46d8da8663f0cd83e7af590dd0446da94952dfe
+tests/e2e/src/cases/upstream-user-agent-e2e.test.ts	E2E case		Inventory only	a4062517a901f7d25b00b4550f6294309bd662f9
+tests/e2e/src/cases/url-rewrite-e2e.test.ts	E2E case		Inventory only	e288782895d2c3fce9646f7dbfcf86877303dd7f
+tests/e2e/src/cases/url-rewrite-routing-e2e.test.ts	E2E case	W06	Referenced in review	399cabef978b2856f3a8390dd5438be284370cdc
+tests/e2e/src/cases/usage-cache-counters-e2e.test.ts	E2E case	K06	Referenced in review	e9844802a519726e4961c7e94e710a1664532c0d
+tests/e2e/src/cases/usage-client-source-e2e.test.ts	E2E case		Inventory only	3c7c9827db7b111c6ef359ec5d123d7db01109e7
+tests/e2e/src/cases/usage-estimated-total-e2e.test.ts	E2E case		Inventory only	28c62b0a1c57005828ddc64d94c4314f44dbf2ff
+tests/e2e/src/cases/usage-estimation-1074-e2e.test.ts	E2E case		Inventory only	6eda09c8a68986d914982517622ffbf9b71c8e61
+tests/e2e/src/cases/usage-estimation-opaque-payloads-1816-e2e.test.ts	E2E case		Inventory only	f387d33f36c0c3f02a98529240b3bd2f22f6754a
+tests/e2e/src/cases/usage-event-attribution-1317-e2e.test.ts	E2E case	L01	Referenced in review	ed4992dfe547c1cc88daa41ced0f1e1539bb21de
+tests/e2e/src/cases/usage-event-every-request-e2e.test.ts	E2E case	L01	Referenced in review	acb75c1294c4477f886f50f07934f9bcee36237b
+tests/e2e/src/cases/usage-event-latency-modality-e2e.test.ts	E2E case		Inventory only	e46fb68bd7b4a4edca4a628cf9dd57a69fdd5661
+tests/e2e/src/cases/usage-event-request-headers-e2e.test.ts	E2E case		Inventory only	107475c6cdaecb44327adf1c3d887ff5e92d0166
+tests/e2e/src/cases/usage-member-attribution-e2e.test.ts	E2E case	T03 Q08 A04	Referenced in review	82f858e478d6b008df3d71826c55014ee4ce79d4
+tests/e2e/src/cases/usage-occurred-at-millis-e2e.test.ts	E2E case	T02	Referenced in review	6caafb11aeb877479ff5144d64e22229764539a3
+tests/e2e/src/cases/usage-operation-e2e.test.ts	E2E case		Inventory only	20eaef13f067d2450f5ee873b9da7bd7e1ae5b75
+tests/e2e/src/cases/usage-provider-key-e2e.test.ts	E2E case		Inventory only	2f05cd5e2fc138346b709ca8f177a7312e7d0dda
+tests/e2e/src/cases/usage-service-tier-e2e.test.ts	E2E case		Inventory only	16f8e544c964bae661f7f44666e187b3388906a8
+tests/e2e/src/cases/usage-total-tokens-every-family-e2e.test.ts	E2E case		Inventory only	dcf69214c2bc8a7d8ac24343707218d0a123c342
+tests/e2e/src/cases/vertex-gemini-function-calling-e2e.test.ts	E2E case	B21	Referenced in review	6d142beeb01d857f32404e9da9b192db487d8ed1
+tests/e2e/src/cases/vertex-gemini-system-only-e2e.test.ts	E2E case		Inventory only	acf91739920a787525147c7db887576c8827deda
+tests/e2e/src/cases/vertex-secret-shape-error-e2e.test.ts	E2E case	B20	Referenced in review	630e9a5a51eec5d52fecd6d0d681539594a4f86b
+tests/e2e/src/cases/video-followup-failure-labels-e2e.test.ts	E2E case	J09	Referenced in review	e8f535dc72b2c2642d3735ee3ccb1017b514e7c3
+tests/e2e/src/cases/videos-e2e.test.ts	E2E case	P11 E17	Referenced in review	5bc763c352c4086926efb24fd8979efe10b7c927
+tests/e2e/src/cases/videos-providers-e2e.test.ts	E2E case	P08 P09 P10 P12 J09 E18 E19	Referenced in review	4ea570ea79e0cfa6c0439f1bbe874a7423928331
+tests/e2e/src/cases/videos-sora-content-proxy-e2e.test.ts	E2E case	P13 J08	Referenced in review	736f0095dc1aec824bf10341f0d39893592941ce
+tests/e2e/src/cases/vision-input-e2e.test.ts	E2E case		Inventory only	b4d0ec5388bd5560dccc8a8cbd5e7ac3358cde34
+tests/e2e/src/cases/vision-messages-e2e.test.ts	E2E case		Inventory only	319437fb5917a8e6c4fa7d6e5b4a88b1d119308a
+tests/e2e/src/cases/vision-messages-edges-e2e.test.ts	E2E case	H11	Referenced in review	376d06a1ea43e282670f218c2d59593aab833ff7
+tests/e2e/src/cases/weighted-routing-distribution-e2e.test.ts	E2E case	R06 D02	Referenced in review	443995b49a0fec7ad64521878741e415e54fff68
+tests/e2e/src/cases/wildcard-identity-e2e.test.ts	E2E case		Inventory only	fe326f32ac12405403ea8ea761718301c373b619
+tests/e2e/src/cases/wildcard-metric-label-family-e2e.test.ts	E2E case		Inventory only	17880fd62f118d972a3c4fa9f95fc4e722005313
+tests/e2e/src/cases/wildcard-routing-e2e.test.ts	E2E case	B11	Referenced in review	adfca76398a9b123b61076c3f3b361767ff4a450
+tests/e2e/src/harness/admin.ts	Other tests and fixtures		Inventory only	508e3aef6e36bb4854e6bd861e22a15a67feb32f
+tests/e2e/src/harness/app-output.test.ts	Other tests and fixtures		Inventory only	026167387981672050050f83951d838533707854
+tests/e2e/src/harness/app.ts	Other tests and fixtures		Inventory only	36be412d81f29774d64fd4e9b9d17a4c760e76e0
+tests/e2e/src/harness/aws-eventstream.ts	Other tests and fixtures		Inventory only	8a54999a24617af73d10e9bb972ac7c5a8987a10
+tests/e2e/src/harness/datadog-mock.ts	Other tests and fixtures		Inventory only	3e61f6b1d5aeba572204643dd85942ca63f41866
+tests/e2e/src/harness/etcd-endpoint.test.ts	Other tests and fixtures		Inventory only	9beb885e5c1e6906d2c8664764faf5b18ffa4016
+tests/e2e/src/harness/etcd-relay.ts	Other tests and fixtures		Inventory only	d929138bb3d6ecb7e8b9c45d2a9050d7443de23f
+tests/e2e/src/harness/etcd.ts	Other tests and fixtures		Inventory only	debb6ec625993f925af1f966424935e16c0aa521
+tests/e2e/src/harness/forks.ts	Other tests and fixtures		Inventory only	a870d68888bf8a0984b5f80ae43743cf0da23e2f
+tests/e2e/src/harness/fun-asr.ts	Other tests and fixtures		Inventory only	d40145710e1af4049ecf63b9e4076311cceb1421
+tests/e2e/src/harness/global-setup.ts	Other tests and fixtures		Inventory only	fb69abdfea02cd4fdae9f7bb3311908b57bd47a5
+tests/e2e/src/harness/headroom-fixture.ts	Other tests and fixtures		Inventory only	b3eb1c1a03bb12e68e7c58f50d7e4259afd24377
+tests/e2e/src/harness/http.ts	Other tests and fixtures		Inventory only	29eee70620fe77330bc19ba206e4bc41883180f7
+tests/e2e/src/harness/index.ts	Other tests and fixtures		Inventory only	196f4064216988a9c864817e73b7d851ea11e303
+tests/e2e/src/harness/job-ids.ts	Other tests and fixtures		Inventory only	e5e4a3ad01a2586fa4a72d531439e44c468f016a
+tests/e2e/src/harness/jwks-mock.ts	Other tests and fixtures		Inventory only	ff93cec25912ca3400209e24436a0e98f7b4006e
+tests/e2e/src/harness/logs.test.ts	Other tests and fixtures		Inventory only	8f558301e4f63618e775ce663d3fb86ba319ec1c
+tests/e2e/src/harness/logs.ts	Other tests and fixtures		Inventory only	5b45ba4866003c49d699c3bbae16c8baff81f61d
+tests/e2e/src/harness/managed-cp.ts	Other tests and fixtures		Inventory only	34801ca24a877feb1c4ef4c7d18d3ebdb974b5e6
+tests/e2e/src/harness/mcp-oauth-client.ts	Other tests and fixtures		Inventory only	5d346188707183bc9b054b5563d3b2fb0f2e8b8c
+tests/e2e/src/harness/metrics.ts	Other tests and fixtures		Inventory only	a148f6569cce81d37640cc20c155ddb161341bde
+tests/e2e/src/harness/mock-oidc-provider.ts	Other tests and fixtures		Inventory only	444159ef9dbc9a4236e1790cbbb87219c1edc282
+tests/e2e/src/harness/otlp-mock.ts	Other tests and fixtures		Inventory only	5d7eab610d6f4c2431b14b2a1f7bb6763896d7a8
+tests/e2e/src/harness/ports.test.ts	Other tests and fixtures		Inventory only	2610bac249b9defb380ebc686b086a2010619724
+tests/e2e/src/harness/ports.ts	Other tests and fixtures		Inventory only	08ee39901d97cf3c744c4a5ad5967aa291c23b7e
+tests/e2e/src/harness/prefix-proxy.ts	Other tests and fixtures		Inventory only	c5f791e1f2a1abcbf29b9345995be4a7971b2ce0
+tests/e2e/src/harness/proxy.ts	Other tests and fixtures		Inventory only	a0ea56f38d97bb8f280bf2422ea5ca462c85511e
+tests/e2e/src/harness/resources-file.ts	Other tests and fixtures		Inventory only	308fdda255cb9d352f3cbb740e941e46fb5f942e
+tests/e2e/src/harness/seed.ts	Other tests and fixtures		Inventory only	625bb1ba052a5e924cbb2ce448d624e8fb35a144
+tests/e2e/src/harness/sls-mock.ts	Other tests and fixtures		Inventory only	7ff59ed46de789e9d7a05a1d6a44acae85b58171
+tests/e2e/src/harness/thought-signatures.ts	Other tests and fixtures		Inventory only	22372dc65d4f9350220ecd0124aa512ffc6e198d
+tests/e2e/src/harness/upstream-a2a.ts	Other tests and fixtures		Inventory only	70b26c61f2962eed276d0d2f84cf6e3a2061e01d
+tests/e2e/src/harness/upstream-mcp.ts	Other tests and fixtures		Inventory only	319935e664099a53cb798b750e300a7bd1d9c4d7
+tests/e2e/src/harness/upstream-oauth-mcp.ts	Other tests and fixtures		Inventory only	7aed6b8a47f0da643f70ff9f5f6a0e0955067b7e
+tests/e2e/src/harness/upstream-openai.ts	Other tests and fixtures		Inventory only	5a5a99e4bbb103e6aa84c7b0fbb4886e73b9444d
+tests/e2e/src/harness/upstream-rest.ts	Other tests and fixtures		Inventory only	26a942c8e222da1bee8c2f066db51a74c70c2a53
+tests/e2e/src/harness/window-headroom.test.ts	Other tests and fixtures		Inventory only	740159015ece9bcc9df6bf6555601855808862a5
+tests/e2e/src/real-provider/semantic-embedding-usage-1747-real-provider.smoke.ts	Other tests and fixtures		Inventory only	a2d961ef5abc10f5af5c3341a9745a86c68cef21
+tests/e2e/tsconfig.json	Other tests and fixtures		Inventory only	73e047ee18f05cd8b771bcb8d56898908ac9e068
+tests/e2e/vitest.config.ts	Other tests and fixtures		Inventory only	2dc3bbc22a5402416b91c19f716fe5002fccb7fd
+tests/e2e/vitest.real-provider.config.ts	Other tests and fixtures		Inventory only	b76b9f4ad8b51054c816c1f26e9a9c47d450e836

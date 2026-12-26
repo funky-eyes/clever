@@ -6,6 +6,8 @@ For a team Chat alias, read its current policy and submit the current version, g
 
 Each heading identifies its P1 issue. Labels apply to the specific source comparison. Verified covers only the shared behavior named in the entry. Runtime interoperability remains unverified.
 
+See the [mapping of historical checks](llm-aisix-matrix/previous.md) and [inspection and cache checks](llm-aisix-matrix/checks-4-policies.md) for the later comparison. The [revision log](llm-aisix-matrix/evidence.md) identifies newer changes to retest.
+
 ## Where older comparisons need a date
 
 - The opening table in `docs/llm-aisix-cache-matrix.md` describes `bcb2122`. Its one-hour maximum, caller-only key and single-message summary have changed. Keep the old experimental counts tied to their original revisions. See items 1, 2, 5 and 6.

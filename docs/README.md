@@ -21,6 +21,7 @@ This is the **single navigation entry point** for active project documentation. 
 | Metrics, tracing, audit retention | [OPERATIONS.md](OPERATIONS.md) |
 | Notification-outbox performance decision gate | [NOTIFICATION_OUTBOX_PERFORMANCE.md](NOTIFICATION_OUTBOX_PERFORMANCE.md) |
 | ContextForge comparison, not parity certification | [COMPATIBILITY.md](COMPATIBILITY.md) |
+| AISIX OSS LLM migration checks and evidence | [Source-linked comparison](llm-aisix-matrix/README.md) |
 | Native Image engineering invariants | [NATIVE_IMAGE.md](NATIVE_IMAGE.md) |
 
 ## Release and validation

@@ -1,0 +1,40 @@
+# Topic|Matrix IDs or excluded|Names without the -e2e.test.ts suffix
+A2A|excluded|a2a-card-scheme a2a-gateway a2a-json-rpc-error-telemetry a2a-protocol-telemetry
+MCP|excluded|export-mcp-anonymous-key guardrail-mcp-mask-writeback mcp-access-policy mcp-anonymous-access mcp-anonymous-server-ids mcp-cleartext-credential-warn mcp-client-credentials mcp-guardrail mcp-oauth-advertised-scopes mcp-openapi mcp-request-logging mcp-resource-url-path-prefix mcp-scoped-endpoint mcp-server-ratelimit mcp-server-reference-ids mcp-token-exchange-obo mcp-tool-failure-telemetry mcp-upstream-message-cap mcp-user-oauth mcp-user-oauth-keyless mcp-user-oauth-managed
+Administration and deployment|adjacent|admin-disabled default-log-level downstream-connection env-var-tolerance export-roundtrip health-minimal image-without-pr-get-auxv listener-tls managed-cp-base-url proxy-listeners proxy-protocol runtime-status server-header-identity smoke.test.ts status-config status-config-hash
+Shutdown and connection pools|adjacent|drain-late-request drain-websocket-upgrade graceful-drain graceful-drain-h2 graceful-drain-sse shutdown-drain tpc-shared-pool-drain upstream-pool-idle
+Access logs and privacy|L04 T02|access-log-switch access-log-unrouted failure-row-block-mask-parity failure-row-content failure-row-metadata-only
+SLS privacy and truncation|T08 L04|aliyun-sls-content-capture sls-content-capture-nontext sls-content-capture-responses-completions sls-failure-content sls-structured-truncation
+Caller and model permission|B12 Q08 R12|allowed-models apikey-allow-all-models auth-baseline caller-credential-isolation gateway-key-header-oauth-delegate
+Prompt cache attribution|B25 T01 H19|anthropic-cache-tpm-commit cache-creation-ttl-usage-event claude-platform-prompt-caching openai-cache-write-ttl-usage-event openai-cache-write-usage upstream-protocol-cache-tokens
+Anthropic translation|H09 H10 H18 H20|anthropic-effort-output-config anthropic-structured-output byo-anthropic-adapter claude-thinking-continuity
+Streaming usage|H14 H19 T01|anthropic-streaming-usage chat-anthropic-stream-input-tokens chat-claude-stream-early-stop-usage streaming-usage-accumulation
+Chat response shapes|H03 H14 B28|array-content-answer caller-shape-refusal-message chat-usage-details-as-reported response-id-never-empty
+Cloud endpoint transport|B03 B04 B17 W04|bedrock-env-proxy realtime-env-proxy
+Request body and route validation|H17 E03 E13|body-edges non-utf8-prompt-reject path-param-reject top-level-conversation-field
+Client identity and attribution|B12 T02 L01|client-facing-model-echo client-facing-usage-protocol-matrix client-type-1045 usage-client-source usage-event-request-headers usage-provider-key usage-service-tier
+Rate limit accounting|Q03 Q04 Q05 R01|completions-tpm-commit concurrency group-model-condition-ratelimit streaming-tpm-commit
+Configuration and snapshot changes|Q07 B12|config-error-key-path etcd-auth-connect etcd-large-config etcd-reconnect-blackhole etcd-timeouts etcd-watch-keepalive file-resource-source global-catalog-watch heartbeat-applied-revision runtime-mixed-filtering snapshot-retirement startup-config-gate status-models
+Usage estimates|T01 P01|count-tokens-usage-event estimate-pool-size recorded-usage-raw usage-estimated-total usage-estimation-1074 usage-estimation-opaque-payloads-1816 usage-total-tokens-every-family
+Routing attempts|R09 D01 D08 L01|direct-model-retries fallback fallback-edges final-attempt-marker dispatched-provenance failed-request-attribution-1325
+Exported metrics|L02 L03 T12|ensemble-prometheus-metrics error-source-metric gauge-retirement guardrail-metrics memory-observability metric-cardinality-passthrough metric-endpoint-parity metric-name-labels metrics-dimensions-890 request-latency-label-lifetime request-metrics-endpoint-coverage token-metrics-endpoint-coverage tokens-by-client-model-1044 tokens-by-client-total-1002 wildcard-metric-label-family
+Error conversion and usage|B28 B29 T01|error-envelope-normalization gateway-error-message-usage in-band-error-200 invalid-upstream-config-400 unsupported-capability-501 upstream-error-text-family
+Request headers and rewrites|B03 B06 W06 W10|debug-headers-opt-in forward-client-headers upstream-header-context upstream-url-userinfo upstream-user-agent url-rewrite
+Gemini calls|H22 H23 B26|gemini-chat vertex-gemini-system-only
+Guardrail attribution and selection|C10 G04 G10 T02|guardrail-block-log-name guardrail-blocked-usage-flag guardrail-model-scope guardrail-reasoning-parts policy-candidate-index
+Held output|G08 G10 L02|latency-guardrail-holdback messages-streaming-output-guardrail stream-output-buffer-cap
+Structured outputs|H09 K03|json-mode
+JWT and issuer metadata|Q01 R12|jwt-fetch-concurrency oidc-discovery-tls-diagnostics
+Groups and provider selection|B01 B02 B10 R06|messages-model-group model-group-single-shot-endpoints model-kind-dead-knobs model-reference-ids provider-key-name-pairing
+GCS endpoint|T09 L06|object-store-gcs-endpoint-585
+OpenAI client and tools|H05 H08 E03|openai-bridge-tool-call-finish-reason openai-sdk-compat.test.ts openai-tools-roundtrip
+Trace field projection|T11 L08|otlp-structured-output
+Responses tool arguments|C11 G05 F02|responses-mcp-call-arguments-mask-1621
+Semantic routing|D09 D10 D11|semantic-classifier semantic-member-gates semantic-model-acl semantic-protocols-groups
+Server sent events|H14 H15 F07 T11|sse-frames-and-reasoning-scope sse-line-terminators stream-chunk-without-model stream-failure-usage-status stream-reasoning-parts
+Exporter configuration bounds|T06 L07|telemetry-admission telemetry-cp-bounds telemetry-cp-floats
+Cross-protocol reasoning|H10 H20 H23|thinking-cross-protocol
+First token and latency|L02 T02|ttft-first-frame ttft-side usage-event-latency-modality
+Operation identity|L01 T02|usage-operation
+Vision input|H11 F08|vision-input vision-messages
+Wildcard alias identity|B11 B12|wildcard-identity

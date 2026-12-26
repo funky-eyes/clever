@@ -21,6 +21,7 @@
 | メトリクス、トレーシング、監査ログの保持 | [OPERATIONS.md](OPERATIONS.md) |
 | 通知 outbox の性能に関する判断根拠 | [NOTIFICATION_OUTBOX_PERFORMANCE.md](NOTIFICATION_OUTBOX_PERFORMANCE.md) |
 | ContextForge との比較（互換性認証ではない） | [COMPATIBILITY.md](COMPATIBILITY.md) |
+| AISIX OSS の LLM 移行時の確認項目と検証結果 | [ソースコード比較表](llm-aisix-matrix/README.md) |
 | Native Image のエンジニアリング制約 | [NATIVE_IMAGE.md](NATIVE_IMAGE.md) |
 
 ## リリースと検証

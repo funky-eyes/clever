@@ -1,0 +1,918 @@
+Resource	Level	JSON pointer	Field	Write shape	Required in write object	Read shape	Related issues	Related checks	Mapping scope
+a2a_agent	Nested	/allOf/0/if/properties/auth_type	auth_type	any	yes	any			Outside LLM
+a2a_agent	Nested	/allOf/0/then/properties/secret	secret	string	yes	string			Outside LLM
+a2a_agent	Nested	/allOf/1/if/properties/auth_type	auth_type	any	yes	any			Outside LLM
+a2a_agent	Nested	/allOf/1/then/properties/secret	secret	string	yes	string			Outside LLM
+a2a_agent	Top level	/properties/auth_type	auth_type	allOf(A2aAuthType)	no	allOf(A2aAuthType)			Outside LLM
+a2a_agent	Top level	/properties/enabled	enabled	boolean	no	boolean			Outside LLM
+a2a_agent	Top level	/properties/forward_client_headers	forward_client_headers	array	no	array			Outside LLM
+a2a_agent	Top level	/properties/name	name	string	yes	string			Outside LLM
+a2a_agent	Top level	/properties/protocol_version	protocol_version	allOf(A2aProtocolVersion)	no	allOf(A2aProtocolVersion)			Outside LLM
+a2a_agent	Top level	/properties/secret	secret	string/null	no	string/null			Outside LLM
+a2a_agent	Top level	/properties/timeout_ms	timeout_ms	integer/null	no	integer/null			Outside LLM
+a2a_agent	Top level	/properties/url	url	string	yes	string			Outside LLM
+api_key	Nested	/allOf/0/if/properties/mcp_rate_limits_by_id	mcp_rate_limits_by_id	object	yes	absent	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Nested	/definitions/McpAccess/allOf/0/if/properties/deny_ids	deny_ids	array	yes	absent	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Nested	/definitions/McpAccess/properties/allow	allow	array	yes	array	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Nested	/definitions/McpAccess/properties/allow_ids	allow_ids	array/null	no	array/null	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Nested	/definitions/McpAccess/properties/deny	deny	array	no	array	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Nested	/definitions/McpAccess/properties/deny_ids	deny_ids	array/null	no	array/null	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Nested	/definitions/McpRateLimit/properties/concurrency	concurrency	integer/null	no	integer/null	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Nested	/definitions/McpRateLimit/properties/rpd	rpd	integer/null	no	integer/null	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Nested	/definitions/McpRateLimit/properties/rph	rph	integer/null	no	integer/null	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Nested	/definitions/McpRateLimit/properties/rpm	rpm	integer/null	no	integer/null	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Nested	/definitions/McpRateLimit/properties/rps	rps	integer/null	no	integer/null	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Nested	/definitions/McpRateLimit/properties/window_type	window_type	allOf(RateLimitWindowType)	no	allOf(RateLimitWindowType)	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Nested	/definitions/McpToolRef/properties/server_id	server_id	string	yes	string	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Nested	/definitions/McpToolRef/properties/tool	tool	string	yes	string	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Nested	/definitions/RateLimit/properties/concurrency	concurrency	integer/null	no	integer/null	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Nested	/definitions/RateLimit/properties/rpd	rpd	integer/null	no	integer/null	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Nested	/definitions/RateLimit/properties/rph	rph	integer/null	no	integer/null	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Nested	/definitions/RateLimit/properties/rpm	rpm	integer/null	no	integer/null	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Nested	/definitions/RateLimit/properties/rps	rps	integer/null	no	integer/null	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Nested	/definitions/RateLimit/properties/tpd	tpd	integer/null	no	integer/null	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Nested	/definitions/RateLimit/properties/tpm	tpm	integer/null	no	integer/null	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Nested	/definitions/RateLimit/properties/window_type	window_type	allOf(RateLimitWindowType)	no	allOf(RateLimitWindowType)	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Top level	/properties/allow_all_models	allow_all_models	boolean	no	boolean	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Top level	/properties/allowed_agents	allowed_agents	array/null	no	array/null	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Top level	/properties/allowed_model_ids	allowed_model_ids	array/null	no	array/null	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Top level	/properties/allowed_models	allowed_models	array	no	array	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Top level	/properties/allowed_routes	allowed_routes	array/null	no	array/null	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Top level	/properties/disabled	disabled	boolean	no	boolean	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Top level	/properties/display_name	display_name	string/null	no	string/null	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Top level	/properties/expires_at	expires_at	string/null	no	string/null	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Top level	/properties/jwt_provider	jwt_provider	string/null	no	string/null	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Top level	/properties/jwt_subject	jwt_subject	string/null	no	string/null	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Top level	/properties/key_hash	key_hash	string	yes	string	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Top level	/properties/mcp_access	mcp_access	anyOf(McpAccess, null)	no	anyOf(McpAccess, null)	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Top level	/properties/mcp_rate_limits	mcp_rate_limits	object/null	no	object/null	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Top level	/properties/mcp_rate_limits_by_id	mcp_rate_limits_by_id	object/null	no	object/null	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Top level	/properties/rate_limit	rate_limit	anyOf(RateLimit, null)	no	anyOf(RateLimit, null)	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Top level	/properties/tags	tags	object	no	object/null	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Top level	/properties/team_id	team_id	string/null	no	string/null	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Top level	/properties/user_id	user_id	string/null	no	string/null	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+api_key	Top level	/properties/user_name	user_name	string/null	no	string/null	#449	B11 B12 B13 R12 R13 Q01 Q02 Q05 Q08	Resource context only
+budget	Nested	/allOf/0/if/properties/scope	scope	any	no	absent	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/allOf/1/else/properties/quarterly	quarterly	any	no	absent	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/allOf/1/if/properties/scope	scope	any	no	absent	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/allOf/2/if/properties/resource_tag	resource_tag	object	yes	absent	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/allOf/2/then/properties/quarterly	quarterly	any	no	absent	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/allOf/2/then/properties/scope	scope	any	no	absent	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/allOf/2/then/properties/scope_ref	scope_ref	string	no	absent	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/BudgetCondition/allOf/0/if/properties/dimension	dimension	enum	no	enum	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/BudgetCondition/allOf/0/then/properties/value	value	any	no	any	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/BudgetCondition/properties/dimension	dimension	oneOf(string, string)	yes	oneOf(string, string)	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/BudgetCondition/properties/operator	operator	BudgetOperator	yes	BudgetOperator	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/BudgetCondition/properties/value	value	string	yes	string	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/BudgetExhausted/properties/period_end	period_end	string	no	string	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/BudgetExhausted/properties/period_start	period_start	string	no	string	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/BudgetExhausted/properties/reason	reason	allOf(BudgetReason)	yes	allOf(BudgetReason)	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/BudgetMemberExhausted/properties/period_end	period_end	string	no	string	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/BudgetMemberExhausted/properties/period_start	period_start	string	yes	string	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/BudgetMemberExhausted/properties/reason	reason	allOf(BudgetReason)	yes	allOf(BudgetReason)	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/BudgetReason/properties/code	code	string	no	string	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/BudgetReason/properties/limit	limit	string	no	string	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/BudgetReason/properties/message	message	string	no	string	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/BudgetReason/properties/message_prefix	message_prefix	string	no	string	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/BudgetReason/properties/period	period	string	no	string	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/BudgetReason/properties/period_resets_at	period_resets_at	any	no	any	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/BudgetReason/properties/remaining	remaining	string	no	string	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/BudgetReason/properties/retry_after_seconds	retry_after_seconds	any	no	any	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/BudgetReason/properties/scope	scope	string	no	string	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/BudgetReason/properties/scope_ref	scope_ref	string	no	string	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/BudgetReason/properties/spent	spent	string	no	string	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/BudgetReason/properties/type	type	string	no	string	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/BudgetTag/properties/key	key	string	yes	string	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/BudgetTag/properties/value	value	string	yes	string	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/ConditionalBudget/properties/conditions	conditions	array	yes	array	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/ConditionalBudget/properties/exhausted	exhausted	allOf(BudgetExhausted)	no	allOf(BudgetExhausted)	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/QuarterlyBudgetState/properties/exhausted	exhausted	allOf(BudgetExhausted)	no	allOf(BudgetExhausted)	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/QuarterlyBudgetState/properties/exhausted_members	exhausted_members	object	no	object	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/ResourceTagBudget/properties/exhausted	exhausted	BudgetExhausted	no	BudgetExhausted	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/ResourceTagBudget/properties/key	key	string	yes	string	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/ResourceTagBudget/properties/kind	kind	ResourceTagBudgetKind	yes	ResourceTagBudgetKind	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Nested	/definitions/ResourceTagBudget/properties/value	value	string	yes	string	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Top level	/properties/conditional	conditional	allOf(ConditionalBudget)	no	allOf(ConditionalBudget)	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Top level	/properties/exhausted	exhausted	allOf(BudgetExhausted)	no	allOf(BudgetExhausted)	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Top level	/properties/exhausted_members	exhausted_members	object	no	object	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Top level	/properties/period	period	allOf(BudgetPeriod)	yes	allOf(BudgetPeriod)	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Top level	/properties/quarterly	quarterly	allOf(QuarterlyBudgetState)	no	allOf(QuarterlyBudgetState)	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Top level	/properties/resource_tag	resource_tag	anyOf(allOf(ResourceTagBudget), null)	no	anyOf(allOf(ResourceTagBudget), null)	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Top level	/properties/scope	scope	allOf(BudgetScope)	yes	allOf(BudgetScope)	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Top level	/properties/scope_ref	scope_ref	string	no	string	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget	Top level	/properties/tag	tag	allOf(BudgetTag)	no	allOf(BudgetTag)	#429 #446 #449	A02 A03 A04 A05 A06 A07 A08 A09 A11	Resource context only
+budget_policy	Top level	/properties/closed_grace_seconds	closed_grace_seconds	integer	yes	integer	#429 #446	A02 A03 A09 A10	Resource context only
+budget_policy	Top level	/properties/fail_mode	fail_mode	allOf(BudgetFailMode)	yes	allOf(BudgetFailMode)	#429 #446	A02 A03 A09 A10	Resource context only
+budget_policy	Top level	/properties/timezone	timezone	string	no	string	#429 #446	A02 A03 A09 A10	Resource context only
+cache_policy	Nested	/definitions/SemanticCacheConfig/allOf/0/anyOf/0/properties/embedding_model	embedding_model	string	yes	string	#445 #446 #447	C01 C02 C03 C04 C05 C06 C07 C08 C09 K01 K02 K03 K04 K05 K06	Resource context only
+cache_policy	Nested	/definitions/SemanticCacheConfig/allOf/0/anyOf/1/properties/embedding_model_id	embedding_model_id	string	yes	string	#445 #446 #447	C01 C02 C03 C04 C05 C06 C07 C08 C09 K01 K02 K03 K04 K05 K06	Resource context only
+cache_policy	Nested	/definitions/SemanticCacheConfig/properties/embedding_model	embedding_model	string	no	string	#445 #446 #447	C01 C02 C03 C04 C05 C06 C07 C08 C09 K01 K02 K03 K04 K05 K06	Resource context only
+cache_policy	Nested	/definitions/SemanticCacheConfig/properties/embedding_model_id	embedding_model_id	string/null	no	string/null	#445 #446 #447	C01 C02 C03 C04 C05 C06 C07 C08 C09 K01 K02 K03 K04 K05 K06	Resource context only
+cache_policy	Nested	/definitions/SemanticCacheConfig/properties/embedding_timeout_ms	embedding_timeout_ms	integer	no	integer	#445 #446 #447	C01 C02 C03 C04 C05 C06 C07 C08 C09 K01 K02 K03 K04 K05 K06	Resource context only
+cache_policy	Nested	/definitions/SemanticCacheConfig/properties/max_entries	max_entries	integer	no	integer	#445 #446 #447	C01 C02 C03 C04 C05 C06 C07 C08 C09 K01 K02 K03 K04 K05 K06	Resource context only
+cache_policy	Nested	/definitions/SemanticCacheConfig/properties/threshold	threshold	number	yes	number	#445 #446 #447	C01 C02 C03 C04 C05 C06 C07 C08 C09 K01 K02 K03 K04 K05 K06	Resource context only
+cache_policy	Top level	/properties/applies_to	applies_to	string	no	string	#445 #446 #447	C01 C02 C03 C04 C05 C06 C07 C08 C09 K01 K02 K03 K04 K05 K06	Resource context only
+cache_policy	Top level	/properties/applies_to_model_id	applies_to_model_id	string/null	no	string/null	#445 #446 #447	C01 C02 C03 C04 C05 C06 C07 C08 C09 K01 K02 K03 K04 K05 K06	Resource context only
+cache_policy	Top level	/properties/backend	backend	allOf(CacheBackend)	no	allOf(CacheBackend)	#445 #446 #447	C01 C02 C03 C04 C05 C06 C07 C08 C09 K01 K02 K03 K04 K05 K06	Resource context only
+cache_policy	Top level	/properties/enabled	enabled	boolean	no	boolean	#445 #446 #447	C01 C02 C03 C04 C05 C06 C07 C08 C09 K01 K02 K03 K04 K05 K06	Resource context only
+cache_policy	Top level	/properties/name	name	string	yes	string	#445 #446 #447	C01 C02 C03 C04 C05 C06 C07 C08 C09 K01 K02 K03 K04 K05 K06	Resource context only
+cache_policy	Top level	/properties/purge_generation	purge_generation	integer	no	integer	#445 #446 #447	C01 C02 C03 C04 C05 C06 C07 C08 C09 K01 K02 K03 K04 K05 K06	Resource context only
+cache_policy	Top level	/properties/scope	scope	allOf(CacheScope)	no	allOf(CacheScope)	#445 #446 #447	C01 C02 C03 C04 C05 C06 C07 C08 C09 K01 K02 K03 K04 K05 K06	Resource context only
+cache_policy	Top level	/properties/semantic	semantic	allOf(SemanticCacheConfig)	no	allOf(SemanticCacheConfig)	#445 #446 #447	C01 C02 C03 C04 C05 C06 C07 C08 C09 K01 K02 K03 K04 K05 K06	Resource context only
+cache_policy	Top level	/properties/ttl_seconds	ttl_seconds	integer	no	integer	#445 #446 #447	C01 C02 C03 C04 C05 C06 C07 C08 C09 K01 K02 K03 K04 K05 K06	Resource context only
+claim_mapping	Nested	/definitions/ClaimMatch/properties/claim	claim	string	yes	string	#449	R12 R13	Resource context only
+claim_mapping	Nested	/definitions/ClaimMatch/properties/op	op	allOf(ClaimMatchOp)	yes	allOf(ClaimMatchOp)	#449	R12 R13	Resource context only
+claim_mapping	Nested	/definitions/ClaimMatch/properties/values	values	array	yes	array	#449	R12 R13	Resource context only
+claim_mapping	Nested	/definitions/ClaimResolve/properties/api_key_id	api_key_id	string	yes	string	#449	R12 R13	Resource context only
+claim_mapping	Top level	/properties/enabled	enabled	boolean	no	boolean	#449	R12 R13	Resource context only
+claim_mapping	Top level	/properties/jwt_provider	jwt_provider	string	yes	string	#449	R12 R13	Resource context only
+claim_mapping	Top level	/properties/match	match	array	yes	array	#449	R12 R13	Resource context only
+claim_mapping	Top level	/properties/name	name	string	yes	string	#449	R12 R13	Resource context only
+claim_mapping	Top level	/properties/priority	priority	integer	no	integer	#449	R12 R13	Resource context only
+claim_mapping	Top level	/properties/resolve	resolve	allOf(ClaimResolve)	yes	allOf(ClaimResolve)	#449	R12 R13	Resource context only
+embedding	Top level	/properties/dimensions	dimensions	integer	yes	integer	#447 #450	C06 C07 V01 V02 V03 V04 V05	Resource context only
+embedding	Top level	/properties/normalize	normalize	boolean	no	boolean	#447 #450	C06 C07 V01 V02 V03 V04 V05	Resource context only
+ensemble	Nested	/definitions/Judge/allOf/0/anyOf/0/properties/model	model	string	yes	string	#446 #449	D12 D13 D14	Resource context only
+ensemble	Nested	/definitions/Judge/allOf/0/anyOf/1/properties/model_id	model_id	string	yes	string	#446 #449	D12 D13 D14	Resource context only
+ensemble	Nested	/definitions/Judge/properties/model	model	string	no	string	#446 #449	D12 D13 D14	Resource context only
+ensemble	Nested	/definitions/Judge/properties/model_id	model_id	string/null	no	string/null	#446 #449	D12 D13 D14	Resource context only
+ensemble	Nested	/definitions/Judge/properties/synthesis_prompt	synthesis_prompt	string/null	no	string/null	#446 #449	D12 D13 D14	Resource context only
+ensemble	Nested	/definitions/PanelMember/allOf/0/anyOf/0/properties/model	model	string	yes	string	#446 #449	D12 D13 D14	Resource context only
+ensemble	Nested	/definitions/PanelMember/allOf/0/anyOf/1/properties/model_id	model_id	string	yes	string	#446 #449	D12 D13 D14	Resource context only
+ensemble	Nested	/definitions/PanelMember/properties/model	model	string	no	string	#446 #449	D12 D13 D14	Resource context only
+ensemble	Nested	/definitions/PanelMember/properties/model_id	model_id	string/null	no	string/null	#446 #449	D12 D13 D14	Resource context only
+ensemble	Nested	/definitions/PanelMember/properties/seed	seed	integer/null	no	integer/null	#446 #449	D12 D13 D14	Resource context only
+ensemble	Nested	/definitions/PanelMember/properties/temperature	temperature	number/null	no	number/null	#446 #449	D12 D13 D14	Resource context only
+ensemble	Nested	/definitions/PanelMember/properties/weight	weight	integer/null	no	integer/null	#446 #449	D12 D13 D14	Resource context only
+ensemble	Top level	/properties/judge	judge	allOf(Judge)	yes	allOf(Judge)	#446 #449	D12 D13 D14	Resource context only
+ensemble	Top level	/properties/min_responses	min_responses	integer/null	no	integer/null	#446 #449	D12 D13 D14	Resource context only
+ensemble	Top level	/properties/panel	panel	array	yes	array	#446 #449	D12 D13 D14	Resource context only
+ensemble	Top level	/properties/timeout_ms	timeout_ms	integer/null	no	integer/null	#446 #449	D12 D13 D14	Resource context only
+guardrail	Nested	/definitions/BedrockAWSCredentials/oneOf/0/properties/access_key_id	access_key_id	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/definitions/BedrockAWSCredentials/oneOf/0/properties/external_id	external_id	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/definitions/BedrockAWSCredentials/oneOf/0/properties/kind	kind	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/definitions/BedrockAWSCredentials/oneOf/0/properties/role_arn	role_arn	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/definitions/BedrockAWSCredentials/oneOf/0/properties/role_session_name	role_session_name	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/definitions/BedrockAWSCredentials/oneOf/0/properties/secret_access_key	secret_access_key	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/definitions/BedrockAWSCredentials/oneOf/0/properties/session_token	session_token	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/definitions/BedrockAWSCredentials/oneOf/1/properties/api_key	api_key	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/definitions/BedrockAWSCredentials/oneOf/1/properties/kind	kind	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/definitions/BedrockAWSCredentials/oneOf/2/properties/external_id	external_id	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/definitions/BedrockAWSCredentials/oneOf/2/properties/kind	kind	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/definitions/BedrockAWSCredentials/oneOf/2/properties/role_arn	role_arn	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/definitions/BedrockAWSCredentials/oneOf/2/properties/role_session_name	role_session_name	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/definitions/BedrockLatencyMode/oneOf/0/properties/kind	kind	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/definitions/BedrockLatencyMode/oneOf/1/properties/kind	kind	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/definitions/BedrockLatencyMode/oneOf/1/properties/timeout_ms	timeout_ms	integer	yes	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/definitions/KeywordPattern/oneOf/0/properties/kind	kind	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/definitions/KeywordPattern/oneOf/0/properties/value	value	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/definitions/KeywordPattern/oneOf/1/properties/kind	kind	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/definitions/KeywordPattern/oneOf/1/properties/value	value	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/definitions/PiiCustomPattern/properties/action	action	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/definitions/PiiCustomPattern/properties/name	name	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/definitions/PiiCustomPattern/properties/regex	regex	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/definitions/PiiCustomPattern/properties/replacement	replacement	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/definitions/PiiDetectorConfig/properties/action	action	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/definitions/PiiDetectorConfig/properties/type	type	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/definitions/PresidioEntityConfig/properties/action	action	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/definitions/PresidioEntityConfig/properties/type	type	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/0/properties/created_at	created_at	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/0/properties/direction	direction	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/0/properties/enabled	enabled	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/0/properties/enforcement_mode	enforcement_mode	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/0/properties/fail_open	fail_open	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/0/properties/hook_point	hook_point	allOf(GuardrailHookPoint)	no	allOf(GuardrailHookPoint)	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/0/properties/input_messages	input_messages	allOf(GuardrailInputMessages)	no	allOf(GuardrailInputMessages)	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/0/properties/kind	kind	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/0/properties/name	name	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/0/properties/patterns	patterns	array	yes	array	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/1/properties/aws_credentials	aws_credentials	allOf(BedrockAWSCredentials)	yes	allOf(BedrockAWSCredentials)	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/1/properties/created_at	created_at	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/1/properties/direction	direction	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/1/properties/enabled	enabled	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/1/properties/enforcement_mode	enforcement_mode	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/1/properties/fail_open	fail_open	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/1/properties/guardrail_id	guardrail_id	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/1/properties/guardrail_version	guardrail_version	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/1/properties/hook_point	hook_point	allOf(GuardrailHookPoint)	no	allOf(GuardrailHookPoint)	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/1/properties/input_messages	input_messages	allOf(GuardrailInputMessages)	no	allOf(GuardrailInputMessages)	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/1/properties/kind	kind	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/1/properties/latency_mode	latency_mode	allOf(BedrockLatencyMode)	yes	allOf(BedrockLatencyMode)	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/1/properties/name	name	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/1/properties/output_fail_open	output_fail_open	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/1/properties/region	region	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/10/allOf/0/if/properties/deny_examples	deny_examples	any	yes	any	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/10/allOf/1/if/properties/allow_examples	allow_examples	any	yes	any	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/10/allOf/2/anyOf/0/properties/embedding_model	embedding_model	string	yes	absent	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/10/allOf/2/anyOf/1/properties/embedding_model_id	embedding_model_id	string	yes	absent	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/10/properties/allow_examples	allow_examples	array	no	array	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/10/properties/allow_threshold	allow_threshold	number	no	number	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/10/properties/created_at	created_at	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/10/properties/deny_examples	deny_examples	array	no	array	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/10/properties/deny_threshold	deny_threshold	number	no	number	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/10/properties/direction	direction	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/10/properties/embedding_model	embedding_model	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/10/properties/embedding_model_id	embedding_model_id	string/null	no	string/null	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/10/properties/enabled	enabled	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/10/properties/enforcement_mode	enforcement_mode	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/10/properties/fail_open	fail_open	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/10/properties/hook_point	hook_point	allOf(GuardrailHookPoint)	no	allOf(GuardrailHookPoint)	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/10/properties/input_messages	input_messages	allOf(GuardrailInputMessages)	no	allOf(GuardrailInputMessages)	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/10/properties/kind	kind	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/10/properties/max_buffer_bytes	max_buffer_bytes	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/10/properties/max_screened_texts	max_screened_texts	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/10/properties/name	name	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/10/properties/on_buffer_exceeded	on_buffer_exceeded	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/10/properties/output_fail_open	output_fail_open	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/10/properties/text_source	text_source	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/10/properties/timeout_ms	timeout_ms	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/11/properties/created_at	created_at	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/11/properties/direction	direction	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/11/properties/enabled	enabled	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/11/properties/enforcement_mode	enforcement_mode	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/11/properties/fail_open	fail_open	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/11/properties/hook_point	hook_point	allOf(GuardrailHookPoint)	no	allOf(GuardrailHookPoint)	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/11/properties/input_messages	input_messages	allOf(GuardrailInputMessages)	no	allOf(GuardrailInputMessages)	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/11/properties/kind	kind	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/11/properties/max_buffer_bytes	max_buffer_bytes	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/11/properties/max_memory_bytes	max_memory_bytes	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/11/properties/name	name	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/11/properties/on_buffer_exceeded	on_buffer_exceeded	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/11/properties/output_fail_open	output_fail_open	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/11/properties/script	script	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/11/properties/secrets	secrets	object	no	object	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/11/properties/stream_processing_mode	stream_processing_mode	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/11/properties/timeout_ms	timeout_ms	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/11/properties/window_overlap_size	window_overlap_size	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/11/properties/window_size	window_size	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/12/properties/api_base	api_base	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/12/properties/api_key	api_key	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/12/properties/ccr_retrieval	ccr_retrieval	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/12/properties/created_at	created_at	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/12/properties/direction	direction	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/12/properties/enabled	enabled	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/12/properties/enforcement_mode	enforcement_mode	any	no	any	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/12/properties/fail_open	fail_open	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/12/properties/hook_point	hook_point	any	yes	any	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/12/properties/input_messages	input_messages	any	no	any	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/12/properties/kind	kind	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/12/properties/name	name	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/12/properties/timeout_ms	timeout_ms	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/2/properties/api_key	api_key	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/2/properties/created_at	created_at	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/2/properties/direction	direction	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/2/properties/enabled	enabled	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/2/properties/endpoint	endpoint	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/2/properties/enforcement_mode	enforcement_mode	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/2/properties/fail_open	fail_open	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/2/properties/hook_point	hook_point	allOf(GuardrailHookPoint)	no	allOf(GuardrailHookPoint)	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/2/properties/input_messages	input_messages	allOf(GuardrailInputMessages)	no	allOf(GuardrailInputMessages)	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/2/properties/kind	kind	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/2/properties/name	name	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/2/properties/output_fail_open	output_fail_open	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/2/properties/timeout_ms	timeout_ms	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/3/properties/api_key	api_key	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/3/properties/blocklist_names	blocklist_names	array	no	array	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/3/properties/categories	categories	array	no	array	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/3/properties/created_at	created_at	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/3/properties/direction	direction	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/3/properties/enabled	enabled	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/3/properties/endpoint	endpoint	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/3/properties/enforcement_mode	enforcement_mode	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/3/properties/fail_open	fail_open	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/3/properties/halt_on_blocklist_hit	halt_on_blocklist_hit	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/3/properties/hook_point	hook_point	allOf(GuardrailHookPoint)	no	allOf(GuardrailHookPoint)	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/3/properties/input_messages	input_messages	allOf(GuardrailInputMessages)	no	allOf(GuardrailInputMessages)	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/3/properties/kind	kind	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/3/properties/max_buffer_bytes	max_buffer_bytes	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/3/properties/name	name	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/3/properties/on_buffer_exceeded	on_buffer_exceeded	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/3/properties/output_fail_open	output_fail_open	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/3/properties/output_type	output_type	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/3/properties/severity_threshold	severity_threshold	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/3/properties/severity_threshold_by_category	severity_threshold_by_category	object	no	object	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/3/properties/stream_processing_mode	stream_processing_mode	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/3/properties/text_source	text_source	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/3/properties/timeout_ms	timeout_ms	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/3/properties/window_overlap_size	window_overlap_size	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/3/properties/window_size	window_size	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/4/properties/access_key_id	access_key_id	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/4/properties/access_key_secret	access_key_secret	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/4/properties/created_at	created_at	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/4/properties/direction	direction	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/4/properties/enabled	enabled	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/4/properties/endpoint	endpoint	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/4/properties/enforcement_mode	enforcement_mode	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/4/properties/fail_open	fail_open	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/4/properties/hook_point	hook_point	allOf(GuardrailHookPoint)	no	allOf(GuardrailHookPoint)	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/4/properties/input_messages	input_messages	allOf(GuardrailInputMessages)	no	allOf(GuardrailInputMessages)	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/4/properties/kind	kind	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/4/properties/max_buffer_bytes	max_buffer_bytes	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/4/properties/name	name	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/4/properties/on_buffer_exceeded	on_buffer_exceeded	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/4/properties/output_fail_open	output_fail_open	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/4/properties/region	region	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/4/properties/risk_level_threshold	risk_level_threshold	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/4/properties/stream_processing_mode	stream_processing_mode	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/4/properties/timeout_ms	timeout_ms	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/4/properties/window_overlap_size	window_overlap_size	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/4/properties/window_size	window_size	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/5/properties/access_key_id	access_key_id	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/5/properties/access_key_secret	access_key_secret	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/5/properties/created_at	created_at	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/5/properties/direction	direction	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/5/properties/enabled	enabled	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/5/properties/endpoint	endpoint	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/5/properties/enforcement_mode	enforcement_mode	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/5/properties/fail_open	fail_open	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/5/properties/hook_point	hook_point	allOf(GuardrailHookPoint)	no	allOf(GuardrailHookPoint)	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/5/properties/input_messages	input_messages	allOf(GuardrailInputMessages)	no	allOf(GuardrailInputMessages)	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/5/properties/kind	kind	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/5/properties/max_buffer_bytes	max_buffer_bytes	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/5/properties/name	name	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/5/properties/on_buffer_exceeded	on_buffer_exceeded	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/5/properties/output_fail_open	output_fail_open	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/5/properties/region	region	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/5/properties/service_level	service_level	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/5/properties/stream_processing_mode	stream_processing_mode	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/5/properties/timeout_ms	timeout_ms	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/5/properties/window_overlap_size	window_overlap_size	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/5/properties/window_size	window_size	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/6/properties/created_at	created_at	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/6/properties/custom_patterns	custom_patterns	array	no	array	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/6/properties/default_action	default_action	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/6/properties/detectors	detectors	array	no	array	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/6/properties/direction	direction	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/6/properties/enabled	enabled	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/6/properties/enforcement_mode	enforcement_mode	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/6/properties/fail_open	fail_open	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/6/properties/headroom	headroom	absent	n/a	object	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/6/properties/headroom/properties/api_base	api_base	absent	n/a	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/6/properties/headroom/properties/api_key	api_key	absent	n/a	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/6/properties/headroom/properties/ccr_retrieval	ccr_retrieval	absent	n/a	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/6/properties/headroom/properties/timeout_ms	timeout_ms	absent	n/a	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/6/properties/hook_point	hook_point	allOf(GuardrailHookPoint)	no	allOf(GuardrailHookPoint)	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/6/properties/input_messages	input_messages	allOf(GuardrailInputMessages)	no	allOf(GuardrailInputMessages)	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/6/properties/kind	kind	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/6/properties/max_buffer_bytes	max_buffer_bytes	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/6/properties/name	name	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/6/properties/on_buffer_exceeded	on_buffer_exceeded	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/7/properties/api_key	api_key	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/7/properties/created_at	created_at	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/7/properties/direction	direction	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/7/properties/enabled	enabled	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/7/properties/endpoint	endpoint	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/7/properties/enforcement_mode	enforcement_mode	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/7/properties/fail_open	fail_open	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/7/properties/hook_point	hook_point	allOf(GuardrailHookPoint)	no	allOf(GuardrailHookPoint)	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/7/properties/input_messages	input_messages	allOf(GuardrailInputMessages)	no	allOf(GuardrailInputMessages)	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/7/properties/kind	kind	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/7/properties/max_buffer_bytes	max_buffer_bytes	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/7/properties/name	name	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/7/properties/on_buffer_exceeded	on_buffer_exceeded	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/7/properties/output_fail_open	output_fail_open	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/7/properties/project_id	project_id	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/7/properties/timeout_ms	timeout_ms	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/8/properties/api_key	api_key	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/8/properties/category_thresholds	category_thresholds	object	no	object	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/8/properties/created_at	created_at	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/8/properties/direction	direction	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/8/properties/enabled	enabled	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/8/properties/endpoint	endpoint	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/8/properties/enforcement_mode	enforcement_mode	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/8/properties/fail_open	fail_open	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/8/properties/hook_point	hook_point	allOf(GuardrailHookPoint)	no	allOf(GuardrailHookPoint)	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/8/properties/input_messages	input_messages	allOf(GuardrailInputMessages)	no	allOf(GuardrailInputMessages)	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/8/properties/kind	kind	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/8/properties/model	model	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/8/properties/name	name	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/8/properties/output_fail_open	output_fail_open	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/8/properties/timeout_ms	timeout_ms	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/9/properties/analyzer_url	analyzer_url	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/9/properties/anonymizer_url	anonymizer_url	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/9/properties/created_at	created_at	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/9/properties/default_action	default_action	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/9/properties/direction	direction	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/9/properties/enabled	enabled	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/9/properties/enforcement_mode	enforcement_mode	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/9/properties/entities	entities	array	no	array	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/9/properties/fail_open	fail_open	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/9/properties/hook_point	hook_point	allOf(GuardrailHookPoint)	no	allOf(GuardrailHookPoint)	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/9/properties/input_messages	input_messages	allOf(GuardrailInputMessages)	no	allOf(GuardrailInputMessages)	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/9/properties/kind	kind	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/9/properties/language	language	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/9/properties/max_buffer_bytes	max_buffer_bytes	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/9/properties/name	name	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/9/properties/on_buffer_exceeded	on_buffer_exceeded	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/9/properties/operator	operator	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/9/properties/output_fail_open	output_fail_open	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/9/properties/score_threshold	score_threshold	number	no	number	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Nested	/oneOf/9/properties/timeout_ms	timeout_ms	integer	no	integer	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Top level	/properties/created_at	created_at	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Top level	/properties/direction	direction	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Top level	/properties/enabled	enabled	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Top level	/properties/enforcement_mode	enforcement_mode	string	no	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Top level	/properties/fail_open	fail_open	boolean	no	boolean	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Top level	/properties/hook_point	hook_point	allOf(GuardrailHookPoint)	no	allOf(GuardrailHookPoint)	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Top level	/properties/input_messages	input_messages	allOf(GuardrailInputMessages)	no	allOf(GuardrailInputMessages)	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail	Top level	/properties/name	name	string	yes	string	#444 #445 #452 #467	G01 G02 G03 G04 G05 G06 G07 G08 G09 G10 G11 G12 G13 G14 C15 C16 C17 C18 X01 X02 X03 X04 X05 P14	Resource context only
+guardrail_attachment	Nested	/allOf/0/if/properties/model_tag	model_tag	object	yes	object	#445	C10 C11 C12 C13	Resource context only
+guardrail_attachment	Nested	/allOf/0/then/properties/exclusion	exclusion	null	no	null	#445	C10 C11 C12 C13	Resource context only
+guardrail_attachment	Nested	/allOf/0/then/properties/scope_id	scope_id	null	yes	null	#445	C10 C11 C12 C13	Resource context only
+guardrail_attachment	Nested	/allOf/0/then/properties/scope_type	scope_type	any	no	any	#445	C10 C11 C12 C13	Resource context only
+guardrail_attachment	Nested	/allOf/1/if/properties/exclusion	exclusion	object	yes	object	#445	C10 C11 C12 C13	Resource context only
+guardrail_attachment	Nested	/allOf/1/then/properties/enabled	enabled	any	yes	any	#445	C10 C11 C12 C13	Resource context only
+guardrail_attachment	Nested	/allOf/1/then/properties/scope_id	scope_id	null	yes	null	#445	C10 C11 C12 C13	Resource context only
+guardrail_attachment	Nested	/allOf/1/then/properties/scope_type	scope_type	any	no	any	#445	C10 C11 C12 C13	Resource context only
+guardrail_attachment	Nested	/definitions/GuardrailExclusion/allOf/0/else/properties/model_tag	model_tag	null	no	null	#445	C10 C11 C12 C13	Resource context only
+guardrail_attachment	Nested	/definitions/GuardrailExclusion/allOf/0/else/properties/scope_id	scope_id	string	yes	string	#445	C10 C11 C12 C13	Resource context only
+guardrail_attachment	Nested	/definitions/GuardrailExclusion/allOf/0/if/properties/scope_type	scope_type	any	no	any	#445	C10 C11 C12 C13	Resource context only
+guardrail_attachment	Nested	/definitions/GuardrailExclusion/allOf/0/then/properties/model_tag	model_tag	object	yes	object	#445	C10 C11 C12 C13	Resource context only
+guardrail_attachment	Nested	/definitions/GuardrailExclusion/allOf/0/then/properties/scope_id	scope_id	null	no	null	#445	C10 C11 C12 C13	Resource context only
+guardrail_attachment	Nested	/definitions/GuardrailExclusion/properties/enabled	enabled	boolean	no	boolean	#445	C10 C11 C12 C13	Resource context only
+guardrail_attachment	Nested	/definitions/GuardrailExclusion/properties/model_tag	model_tag	anyOf(GuardrailModelTag, null)	no	anyOf(GuardrailModelTag, null)	#445	C10 C11 C12 C13	Resource context only
+guardrail_attachment	Nested	/definitions/GuardrailExclusion/properties/scope_id	scope_id	string/null	no	string/null	#445	C10 C11 C12 C13	Resource context only
+guardrail_attachment	Nested	/definitions/GuardrailExclusion/properties/scope_type	scope_type	GuardrailExclusionScope	yes	GuardrailExclusionScope	#445	C10 C11 C12 C13	Resource context only
+guardrail_attachment	Nested	/definitions/GuardrailModelTag/properties/key	key	string	yes	string	#445	C10 C11 C12 C13	Resource context only
+guardrail_attachment	Nested	/definitions/GuardrailModelTag/properties/value	value	string	yes	string	#445	C10 C11 C12 C13	Resource context only
+guardrail_attachment	Top level	/properties/enabled	enabled	boolean	no	boolean	#445	C10 C11 C12 C13	Resource context only
+guardrail_attachment	Top level	/properties/env_id	env_id	string/null	no	string/null	#445	C10 C11 C12 C13	Resource context only
+guardrail_attachment	Top level	/properties/exclusion	exclusion	anyOf(GuardrailExclusion, null)	no	anyOf(GuardrailExclusion, null)	#445	C10 C11 C12 C13	Resource context only
+guardrail_attachment	Top level	/properties/guardrail_id	guardrail_id	string	yes	string	#445	C10 C11 C12 C13	Resource context only
+guardrail_attachment	Top level	/properties/model_tag	model_tag	anyOf(GuardrailModelTag, null)	no	anyOf(GuardrailModelTag, null)	#445	C10 C11 C12 C13	Resource context only
+guardrail_attachment	Top level	/properties/priority	priority	integer	yes	integer	#445	C10 C11 C12 C13	Resource context only
+guardrail_attachment	Top level	/properties/scope_id	scope_id	string/null	no	string/null	#445	C10 C11 C12 C13	Resource context only
+guardrail_attachment	Top level	/properties/scope_type	scope_type	allOf(GuardrailScopeType)	yes	allOf(GuardrailScopeType)	#445	C10 C11 C12 C13	Resource context only
+id_signing_key	Top level	/properties/secret	secret	string	yes	string	#450	J01 P08	Resource context only
+mcp_auth_settings	Nested	/definitions/McpAnonymousAccess/properties/aggregate_entry	aggregate_entry	boolean	no	boolean			Outside LLM
+mcp_auth_settings	Nested	/definitions/McpAnonymousAccess/properties/api_key_id	api_key_id	string	yes	string			Outside LLM
+mcp_auth_settings	Nested	/definitions/McpAnonymousAccess/properties/enabled	enabled	boolean	no	boolean			Outside LLM
+mcp_auth_settings	Nested	/definitions/McpAnonymousAccess/properties/server_ids	server_ids	array/null	no	array/null			Outside LLM
+mcp_auth_settings	Nested	/definitions/McpAnonymousAccess/properties/servers	servers	array	yes	array			Outside LLM
+mcp_auth_settings	Nested	/definitions/McpAnonymousAccess/properties/source_cidrs	source_cidrs	array	yes	array			Outside LLM
+mcp_auth_settings	Top level	/properties/anonymous	anonymous	allOf(McpAnonymousAccess)	no	allOf(McpAnonymousAccess)			Outside LLM
+mcp_auth_settings	Top level	/properties/resource_url	resource_url	string	no	string			Outside LLM
+mcp_policy	Nested	/allOf/0/if/properties/scope	scope	any	no	any			Outside LLM
+mcp_policy	Nested	/allOf/0/then/properties/scope_ref	scope_ref	string	yes	string			Outside LLM
+mcp_policy	Nested	/allOf/1/if/properties/deny_ids	deny_ids	array	yes	absent			Outside LLM
+mcp_policy	Nested	/definitions/McpToolRef/properties/server_id	server_id	string	yes	string			Outside LLM
+mcp_policy	Nested	/definitions/McpToolRef/properties/tool	tool	string	yes	string			Outside LLM
+mcp_policy	Top level	/properties/allow	allow	array	yes	array			Outside LLM
+mcp_policy	Top level	/properties/allow_ids	allow_ids	array/null	no	array/null			Outside LLM
+mcp_policy	Top level	/properties/deny	deny	array	no	array			Outside LLM
+mcp_policy	Top level	/properties/deny_ids	deny_ids	array/null	no	array/null			Outside LLM
+mcp_policy	Top level	/properties/enabled	enabled	boolean	no	boolean			Outside LLM
+mcp_policy	Top level	/properties/scope	scope	allOf(McpPolicyScope)	yes	allOf(McpPolicyScope)			Outside LLM
+mcp_policy	Top level	/properties/scope_ref	scope_ref	string/null	no	string/null			Outside LLM
+mcp_server	Nested	/allOf/0/if/properties/auth_type	auth_type	any	yes	any			Outside LLM
+mcp_server	Nested	/allOf/0/then/properties/secret	secret	string	yes	string			Outside LLM
+mcp_server	Nested	/allOf/1/if/properties/auth_type	auth_type	any	yes	any			Outside LLM
+mcp_server	Nested	/allOf/1/then/properties/secret	secret	string	yes	string			Outside LLM
+mcp_server	Nested	/allOf/2/if/properties/auth_type	auth_type	any	yes	any			Outside LLM
+mcp_server	Nested	/allOf/2/then/properties/client_id	client_id	string	yes	string			Outside LLM
+mcp_server	Nested	/allOf/2/then/properties/secret	secret	string	yes	string			Outside LLM
+mcp_server	Nested	/allOf/2/then/properties/token_url	token_url	string	yes	string			Outside LLM
+mcp_server	Nested	/allOf/3/if/properties/auth_type	auth_type	any	yes	any			Outside LLM
+mcp_server	Nested	/allOf/3/then/properties/client_id	client_id	string	yes	string			Outside LLM
+mcp_server	Nested	/allOf/3/then/properties/scopes	scopes	array	yes	array			Outside LLM
+mcp_server	Nested	/allOf/3/then/properties/secret	secret	string	yes	string			Outside LLM
+mcp_server	Nested	/allOf/3/then/properties/token_exchange_profile	token_exchange_profile	string	yes	string			Outside LLM
+mcp_server	Nested	/allOf/3/then/properties/token_url	token_url	string	yes	string			Outside LLM
+mcp_server	Nested	/allOf/4/if/properties/auth_type	auth_type	any	yes	any			Outside LLM
+mcp_server	Nested	/allOf/4/then/properties/type	type	any	no	any			Outside LLM
+mcp_server	Nested	/allOf/5/if/properties/type	type	any	yes	any			Outside LLM
+mcp_server	Nested	/allOf/5/then/allOf/0/if/properties/api_key_header	api_key_header	string	yes	string			Outside LLM
+mcp_server	Nested	/allOf/5/then/allOf/0/then/properties/auth_type	auth_type	any	yes	any			Outside LLM
+mcp_server	Nested	/allOf/5/then/properties/api_key_header	api_key_header	any	no	any			Outside LLM
+mcp_server	Nested	/allOf/5/then/properties/spec	spec	object	yes	object			Outside LLM
+mcp_server	Nested	/allOf/6/if/anyOf/0/properties/type	type	any	yes	any			Outside LLM
+mcp_server	Nested	/allOf/6/then/properties/api_key_header	api_key_header	null	no	null			Outside LLM
+mcp_server	Nested	/allOf/6/then/properties/spec	spec	null	no	null			Outside LLM
+mcp_server	Top level	/properties/api_key_header	api_key_header	string/null	no	string/null			Outside LLM
+mcp_server	Top level	/properties/auth_type	auth_type	allOf(McpAuthType)	no	allOf(McpAuthType)			Outside LLM
+mcp_server	Top level	/properties/authorization_url	authorization_url	string/null	no	string/null			Outside LLM
+mcp_server	Top level	/properties/client_id	client_id	string/null	no	string/null			Outside LLM
+mcp_server	Top level	/properties/enabled	enabled	boolean	no	boolean			Outside LLM
+mcp_server	Top level	/properties/forward_client_headers	forward_client_headers	array	no	array			Outside LLM
+mcp_server	Top level	/properties/name	name	string	yes	string			Outside LLM
+mcp_server	Top level	/properties/protocol_version	protocol_version	anyOf(McpProtocolVersion, null)	no	anyOf(McpProtocolVersion, null)			Outside LLM
+mcp_server	Top level	/properties/registration_url	registration_url	string/null	no	string/null			Outside LLM
+mcp_server	Top level	/properties/scopes	scopes	array/null	no	array/null			Outside LLM
+mcp_server	Top level	/properties/secret	secret	string/null	no	string/null			Outside LLM
+mcp_server	Top level	/properties/spec	spec	any	no	any			Outside LLM
+mcp_server	Top level	/properties/timeout_ms	timeout_ms	integer/null	no	integer/null			Outside LLM
+mcp_server	Top level	/properties/token_endpoint_auth_method	token_endpoint_auth_method	allOf(McpTokenEndpointAuthMethod)	no	allOf(McpTokenEndpointAuthMethod)			Outside LLM
+mcp_server	Top level	/properties/token_exchange_profile	token_exchange_profile	anyOf(McpTokenExchangeProfile, null)	no	anyOf(McpTokenExchangeProfile, null)			Outside LLM
+mcp_server	Top level	/properties/token_url	token_url	string/null	no	string/null			Outside LLM
+mcp_server	Top level	/properties/transport	transport	allOf(McpTransport)	no	allOf(McpTransport)			Outside LLM
+mcp_server	Top level	/properties/type	type	allOf(McpServerType)	no	allOf(McpServerType)			Outside LLM
+mcp_server	Top level	/properties/url	url	string	yes	string			Outside LLM
+model	Nested	/definitions/AutoPromptCaching/properties/enabled	enabled	boolean	yes	boolean	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/AutoPromptCaching/properties/ttl	ttl	allOf(CacheTtl)	no	allOf(CacheTtl)	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/BackgroundModelCheck/properties/enabled	enabled	boolean	yes	boolean	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/BackgroundModelCheck/properties/ignore_statuses	ignore_statuses	array	no	array	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/BackgroundModelCheck/properties/interval_seconds	interval_seconds	integer	yes	integer	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/BackgroundModelCheck/properties/max_tokens	max_tokens	integer	yes	integer	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/BackgroundModelCheck/properties/prompt	prompt	string	yes	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/BackgroundModelCheck/properties/stale_after_seconds	stale_after_seconds	integer	yes	integer	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/BackgroundModelCheck/properties/timeout_seconds	timeout_seconds	integer	yes	integer	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/CooldownConfig/properties/default_seconds	default_seconds	integer	no	integer	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/CooldownConfig/properties/enabled	enabled	boolean	no	boolean	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/CooldownConfig/properties/honor_retry_after	honor_retry_after	boolean	no	boolean	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/CooldownConfig/properties/max_seconds	max_seconds	integer	no	integer	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/CooldownConfig/properties/trigger_on_timeout	trigger_on_timeout	boolean	no	boolean	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/CooldownConfig/properties/trigger_on_transport	trigger_on_transport	boolean	no	boolean	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/CooldownConfig/properties/trigger_statuses	trigger_statuses	array	no	array	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/EmbeddingConfig/properties/dimensions	dimensions	integer	yes	integer	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/EmbeddingConfig/properties/normalize	normalize	boolean	no	boolean	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/EnsembleConfig/properties/judge	judge	allOf(Judge)	yes	allOf(Judge)	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/EnsembleConfig/properties/min_responses	min_responses	integer	no	integer	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/EnsembleConfig/properties/panel	panel	array	yes	array	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/EnsembleConfig/properties/timeout_ms	timeout_ms	integer	no	integer	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/HashOnSource/properties/name	name	string	no	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/HashOnSource/properties/type	type	allOf(HashOnType)	yes	allOf(HashOnType)	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Judge/allOf/0/anyOf/0/properties/model	model	string	yes	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Judge/allOf/0/anyOf/1/properties/model_id	model_id	string	yes	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Judge/properties/model	model	string	no	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Judge/properties/model_id	model_id	string/null	no	string/null	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Judge/properties/synthesis_prompt	synthesis_prompt	string	no	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/ModelCost/properties/input_per_1k	input_per_1k	number	yes	number	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/ModelCost/properties/output_per_1k	output_per_1k	number	yes	number	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/OnEmbeddingFailure/anyOf/1/allOf/0/anyOf/0/properties/target	target	string	yes	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/OnEmbeddingFailure/anyOf/1/allOf/0/anyOf/1/properties/target_id	target_id	string	yes	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/OnEmbeddingFailure/anyOf/1/properties/target	target	string	no	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/OnEmbeddingFailure/anyOf/1/properties/target_id	target_id	string/null	no	string/null	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/PanelMember/allOf/0/anyOf/0/properties/model	model	string	yes	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/PanelMember/allOf/0/anyOf/1/properties/model_id	model_id	string	yes	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/PanelMember/properties/model	model	string	no	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/PanelMember/properties/model_id	model_id	string/null	no	string/null	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/PanelMember/properties/seed	seed	integer	no	integer	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/PanelMember/properties/temperature	temperature	number	no	number	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/PanelMember/properties/weight	weight	integer	no	integer	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/RateLimit/properties/concurrency	concurrency	integer	no	integer	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/RateLimit/properties/rpd	rpd	integer	no	integer	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/RateLimit/properties/rph	rph	integer	no	integer	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/RateLimit/properties/rpm	rpm	integer	no	integer	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/RateLimit/properties/rps	rps	integer	no	integer	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/RateLimit/properties/tpd	tpd	integer	no	integer	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/RateLimit/properties/tpm	tpm	integer	no	integer	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/RateLimit/properties/window_type	window_type	allOf(RateLimitWindowType)	no	allOf(RateLimitWindowType)	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Routing/properties/fallback_on_statuses	fallback_on_statuses	array	no	array	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Routing/properties/hash_on	hash_on	array	no	array	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Routing/properties/max_fallbacks	max_fallbacks	integer	no	integer	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Routing/properties/retries	retries	integer	no	integer	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Routing/properties/retry_on_429	retry_on_429	boolean	no	boolean	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Routing/properties/strategy	strategy	allOf(RoutingStrategy)	no	allOf(RoutingStrategy)	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Routing/properties/targets	targets	array	yes	array	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Routing/properties/when_all_unavailable	when_all_unavailable	allOf(WhenAllUnavailablePolicy)	no	allOf(WhenAllUnavailablePolicy)	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/RoutingTarget/allOf/0/anyOf/0/properties/model	model	string	yes	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/RoutingTarget/allOf/0/anyOf/1/properties/model_id	model_id	string	yes	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/RoutingTarget/properties/model	model	string	no	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/RoutingTarget/properties/model_id	model_id	string/null	no	string/null	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/RoutingTarget/properties/priority	priority	integer	no	integer	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/RoutingTarget/properties/tags	tags	array	no	array	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/RoutingTarget/properties/weight	weight	integer	no	integer	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Semantic/allOf/0/anyOf/0/properties/default	default	string	yes	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Semantic/allOf/0/anyOf/1/properties/default_id	default_id	string	yes	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Semantic/allOf/1/else/allOf/0/anyOf/0/properties/embedding_model	embedding_model	string	yes	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Semantic/allOf/1/else/allOf/0/anyOf/1/properties/embedding_model_id	embedding_model_id	string	yes	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Semantic/allOf/1/else/properties/match	match	object	yes	object	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Semantic/allOf/1/else/properties/routes	routes	any	no	any	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Semantic/allOf/1/if/properties/classifier	classifier	object	yes	object	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Semantic/allOf/1/then/if/properties/classifier	classifier	any	no	any	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Semantic/allOf/1/then/if/properties/classifier/properties/type	type	any	no	any	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Semantic/allOf/1/then/not/anyOf/1/properties/embedding_model_id	embedding_model_id	string	yes	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Semantic/allOf/1/then/properties/routes	routes	any	no	any	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Semantic/allOf/1/then/then/properties/classifier	classifier	any	no	any	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Semantic/allOf/1/then/then/properties/classifier/properties/model_id	model_id	string	yes	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Semantic/allOf/1/then/then/properties/routes	routes	any	no	any	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Semantic/properties/classifier	classifier	allOf(SemanticClassifier)	no	allOf(SemanticClassifier)	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Semantic/properties/default	default	string	no	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Semantic/properties/default_id	default_id	string/null	no	string/null	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Semantic/properties/embedding_model	embedding_model	string	no	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Semantic/properties/embedding_model_id	embedding_model_id	string/null	no	string/null	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Semantic/properties/embedding_timeout_ms	embedding_timeout_ms	integer	no	integer	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Semantic/properties/match	match	allOf(SemanticMatch)	no	allOf(SemanticMatch)	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Semantic/properties/on_embedding_failure	on_embedding_failure	allOf(OnEmbeddingFailure)	no	allOf(OnEmbeddingFailure)	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Semantic/properties/routes	routes	array	yes	array	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/Semantic/properties/session_affinity	session_affinity	allOf(SemanticSessionAffinity)	no	allOf(SemanticSessionAffinity)	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/SemanticClassifier/allOf/0/anyOf/0/properties/provider_key_id	provider_key_id	string	yes	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/SemanticClassifier/allOf/0/anyOf/1/properties/model_id	model_id	string	yes	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/SemanticClassifier/properties/min_confidence	min_confidence	number	no	number	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/SemanticClassifier/properties/model	model	string	no	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/SemanticClassifier/properties/model_id	model_id	string/null	no	string/null	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/SemanticClassifier/properties/on_failure	on_failure	allOf(OnEmbeddingFailure)	no	allOf(OnEmbeddingFailure)	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/SemanticClassifier/properties/provider_key_id	provider_key_id	string	no	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/SemanticClassifier/properties/timeout_ms	timeout_ms	integer	no	integer	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/SemanticClassifier/properties/type	type	allOf(ClassifierType)	yes	allOf(ClassifierType)	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/SemanticMatch/properties/aggregation	aggregation	allOf(Aggregation)	no	allOf(Aggregation)	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/SemanticMatch/properties/distance_metric	distance_metric	allOf(DistanceMetric)	no	allOf(DistanceMetric)	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/SemanticMatch/properties/threshold	threshold	number	yes	number	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/SemanticRoute/allOf/0/anyOf/0/properties/target	target	string	yes	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/SemanticRoute/allOf/0/anyOf/1/properties/target_id	target_id	string	yes	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/SemanticRoute/properties/description	description	string	no	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/SemanticRoute/properties/examples	examples	array	no	array	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/SemanticRoute/properties/name	name	string	yes	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/SemanticRoute/properties/target	target	string	no	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/SemanticRoute/properties/target_id	target_id	string/null	no	string/null	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/SemanticRoute/properties/threshold	threshold	number	no	number	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/SemanticSessionAffinity/properties/enabled	enabled	boolean	no	boolean	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/definitions/SemanticSessionAffinity/properties/ttl_seconds	ttl_seconds	integer	no	integer	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Top level	/properties/allowed_cidrs	allowed_cidrs	array	no	array	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Top level	/properties/auto_prompt_caching	auto_prompt_caching	allOf(AutoPromptCaching)	no	allOf(AutoPromptCaching)	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Top level	/properties/background_model_check	background_model_check	allOf(BackgroundModelCheck)	no	allOf(BackgroundModelCheck)	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Top level	/properties/cooldown	cooldown	allOf(CooldownConfig)	no	allOf(CooldownConfig)	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Top level	/properties/cost	cost	allOf(ModelCost)	no	allOf(ModelCost)	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Top level	/properties/display_name	display_name	string	yes	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Top level	/properties/effort_mapping	effort_mapping	object	no	object	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Nested	/properties/effort_mapping/properties/		string	no	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Top level	/properties/embedding	embedding	allOf(EmbeddingConfig)	no	allOf(EmbeddingConfig)	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Top level	/properties/ensemble	ensemble	allOf(EnsembleConfig)	no	allOf(EnsembleConfig)	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Top level	/properties/mid_conversation_system	mid_conversation_system	allOf(MidConversationSystem)	no	allOf(MidConversationSystem)	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Top level	/properties/model_name	model_name	string	no	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Top level	/properties/pricing_key	pricing_key	string	no	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Top level	/properties/provider	provider	string	no	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Top level	/properties/provider_key_id	provider_key_id	string	no	string	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Top level	/properties/rate_limit	rate_limit	allOf(RateLimit)	no	allOf(RateLimit)	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Top level	/properties/retries	retries	integer	no	integer	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Top level	/properties/routing	routing	allOf(Routing)	no	allOf(Routing)	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Top level	/properties/semantic	semantic	allOf(Semantic)	no	allOf(Semantic)	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Top level	/properties/stream_timeout	stream_timeout	integer	no	integer	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Top level	/properties/tags	tags	object	no	object/null	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+model	Top level	/properties/timeout	timeout	integer	no	integer	#449 #450	B01 B02 B11 R06 R07 R08 R09 R10 R11 H04	Resource context only
+observability_exporter	Nested	/definitions/ConditionGroup/properties/children	children	array	yes	array	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/definitions/ConditionGroup/properties/logic	logic	ConditionLogic	yes	ConditionLogic	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/definitions/ConditionGroup/properties/negate	negate	boolean	no	boolean	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/definitions/PolicyCondition/properties/dimension	dimension	SseDebugDimension	yes	SseDebugDimension	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/definitions/PolicyCondition/properties/negate	negate	boolean	no	boolean	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/definitions/PolicyCondition/properties/operator	operator	ConditionOperator	yes	ConditionOperator	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/definitions/PolicyCondition/properties/value	value	ConditionValue	yes	ConditionValue	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/definitions/SseDebug/properties/conditions	conditions	array	yes	array	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/definitions/SseDebug/properties/expires_at	expires_at	string	yes	string	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/definitions/SseDebug/properties/max_bytes	max_bytes	integer	no	integer	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/definitions/SseDebug/properties/max_requests	max_requests	integer	no	integer	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/definitions/SseDebug/properties/sample_rate	sample_rate	number	no	number	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/definitions/SseTail/properties/max_bytes	max_bytes	integer	no	integer	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/definitions/SseTail/properties/max_events	max_events	integer	no	integer	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/0/properties/content_max_bytes	content_max_bytes	integer	no	integer	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/0/properties/content_mode	content_mode	allOf(SlsContentMode)	no	allOf(SlsContentMode)	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/0/properties/enabled	enabled	boolean	no	boolean	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/0/properties/endpoint	endpoint	string	yes	string	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/0/properties/headers	headers	object	no	object	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/0/properties/kind	kind	string	yes	string	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/0/properties/name	name	string	no	string	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/0/properties/request_headers	request_headers	array	no	array	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/0/properties/sample_rate	sample_rate	number	no	number	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/0/properties/sse_debug	sse_debug	allOf(SseDebug)	no	allOf(SseDebug)	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/0/properties/sse_tail	sse_tail	allOf(SseTail)	no	allOf(SseTail)	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/0/properties/upstream_response_headers	upstream_response_headers	array	no	array	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/1/properties/content_max_bytes	content_max_bytes	integer	no	integer	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/1/properties/content_mode	content_mode	allOf(SlsContentMode)	no	allOf(SlsContentMode)	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/1/properties/credential_ref	credential_ref	string	yes	string	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/1/properties/enabled	enabled	boolean	no	boolean	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/1/properties/endpoint	endpoint	string	yes	string	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/1/properties/kind	kind	string	yes	string	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/1/properties/logstore	logstore	string	yes	string	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/1/properties/name	name	string	no	string	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/1/properties/project	project	string	yes	string	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/1/properties/request_headers	request_headers	array	no	array	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/1/properties/sse_debug	sse_debug	allOf(SseDebug)	no	allOf(SseDebug)	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/1/properties/sse_tail	sse_tail	allOf(SseTail)	no	allOf(SseTail)	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/1/properties/upstream_response_headers	upstream_response_headers	array	no	array	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/2/allOf/0/if/properties/auth_mode	auth_mode	any	yes	any	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/2/allOf/0/then/properties/provider	provider	enum	no	enum	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/2/properties/auth_mode	auth_mode	allOf(ObjectStoreAuthMode)	no	allOf(ObjectStoreAuthMode)	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/2/properties/bucket	bucket	string	yes	string	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/2/properties/compression	compression	allOf(ObjectStoreCompression)	no	allOf(ObjectStoreCompression)	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/2/properties/credential_ref	credential_ref	string	no	string	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/2/properties/enabled	enabled	boolean	no	boolean	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/2/properties/endpoint	endpoint	string	no	string	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/2/properties/kind	kind	string	yes	string	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/2/properties/name	name	string	no	string	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/2/properties/prefix	prefix	string	yes	string	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/2/properties/provider	provider	allOf(ObjectStoreProvider)	yes	allOf(ObjectStoreProvider)	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/2/properties/region	region	string	no	string	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/2/properties/request_headers	request_headers	array	no	array	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/2/properties/sse_debug	sse_debug	allOf(SseDebug)	no	allOf(SseDebug)	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/2/properties/sse_tail	sse_tail	allOf(SseTail)	no	allOf(SseTail)	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/2/properties/upstream_response_headers	upstream_response_headers	array	no	array	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/3/properties/content_max_bytes	content_max_bytes	integer	no	integer	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/3/properties/content_mode	content_mode	allOf(SlsContentMode)	no	allOf(SlsContentMode)	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/3/properties/credential_ref	credential_ref	string	yes	string	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/3/properties/ddsource	ddsource	string	no	string	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/3/properties/enabled	enabled	boolean	no	boolean	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/3/properties/kind	kind	string	yes	string	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/3/properties/name	name	string	no	string	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/3/properties/request_headers	request_headers	array	no	array	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/3/properties/service	service	string	yes	string	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/3/properties/site	site	string	yes	string	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/3/properties/sse_debug	sse_debug	allOf(SseDebug)	no	allOf(SseDebug)	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/3/properties/sse_tail	sse_tail	allOf(SseTail)	no	allOf(SseTail)	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/3/properties/tags	tags	array	no	array	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Nested	/oneOf/3/properties/upstream_response_headers	upstream_response_headers	array	no	array	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Top level	/properties/enabled	enabled	boolean	no	boolean	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Top level	/properties/name	name	string	yes	string	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Top level	/properties/request_headers	request_headers	array	no	array	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Top level	/properties/sse_debug	sse_debug	allOf(SseDebug)	no	allOf(SseDebug)	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Top level	/properties/sse_tail	sse_tail	allOf(SseTail)	no	allOf(SseTail)	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+observability_exporter	Top level	/properties/upstream_response_headers	upstream_response_headers	array	no	array	#446	T02 T06 T07 T08 T09 T10 T11 T12 L01 L02 L03 L04 L05 L06 L07 L08	Resource context only
+oidc_provider	Nested	/definitions/OidcLogin/properties/client_id	client_id	string	yes	string	#449	R12 R13 Q01 Q08	Resource context only
+oidc_provider	Nested	/definitions/OidcLogin/properties/client_secret	client_secret	string	no	string	#449	R12 R13 Q01 Q08	Resource context only
+oidc_provider	Nested	/definitions/OidcLogin/properties/scopes	scopes	array	no	array	#449	R12 R13 Q01 Q08	Resource context only
+oidc_provider	Top level	/properties/audiences	audiences	array	no	array	#449	R12 R13 Q01 Q08	Resource context only
+oidc_provider	Top level	/properties/bound_claims	bound_claims	object	no	object	#449	R12 R13 Q01 Q08	Resource context only
+oidc_provider	Top level	/properties/enabled	enabled	boolean	no	boolean	#449	R12 R13 Q01 Q08	Resource context only
+oidc_provider	Top level	/properties/hmac_secret	hmac_secret	string	no	string	#449	R12 R13 Q01 Q08	Resource context only
+oidc_provider	Top level	/properties/identity_claim	identity_claim	string	no	string	#449	R12 R13 Q01 Q08	Resource context only
+oidc_provider	Top level	/properties/issuer	issuer	string	no	string	#449	R12 R13 Q01 Q08	Resource context only
+oidc_provider	Top level	/properties/jwks_uri	jwks_uri	string	no	string	#449	R12 R13 Q01 Q08	Resource context only
+oidc_provider	Top level	/properties/leeway_secs	leeway_secs	integer	no	integer	#449	R12 R13 Q01 Q08	Resource context only
+oidc_provider	Top level	/properties/login	login	allOf(OidcLogin)	no	allOf(OidcLogin)	#449	R12 R13 Q01 Q08	Resource context only
+oidc_provider	Top level	/properties/name	name	string	yes	string	#449	R12 R13 Q01 Q08	Resource context only
+oidc_provider	Top level	/properties/required_scopes	required_scopes	array	no	array	#449	R12 R13 Q01 Q08	Resource context only
+oidc_provider	Top level	/properties/tag_claims	tag_claims	object	no	object/null	#449	R12 R13 Q01 Q08	Resource context only
+passthrough_route	Nested	/allOf/1/then/properties/path_prefix	path_prefix	string	no	string	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Nested	/allOf/10/if/properties/auth_mode	auth_mode	any	yes	any	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Nested	/allOf/10/then/properties/anonymous_key_id	anonymous_key_id	string	yes	string	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Nested	/allOf/10/then/properties/source_cidrs	source_cidrs	array	yes	array	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Nested	/allOf/11/if/anyOf/1/properties/auth_mode	auth_mode	enum	yes	enum	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Nested	/allOf/12/if/anyOf/1/properties/auth_mode	auth_mode	enum	yes	enum	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Nested	/allOf/13/if/anyOf/1/properties/credential_mode	credential_mode	any	yes	any	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Nested	/allOf/13/then/properties/provider_key_id	provider_key_id	string	yes	string	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Nested	/allOf/14/if/properties/credential_mode	credential_mode	any	yes	any	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Nested	/allOf/2/then/properties/hosts	hosts	array	no	array	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Nested	/allOf/3/then/properties/path_prefix	path_prefix	any	no	any	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Nested	/allOf/4/oneOf/0/not/properties/preserve_host	preserve_host	any	yes	any	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Nested	/allOf/4/oneOf/1/properties/preserve_host	preserve_host	any	yes	any	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Nested	/allOf/5/if/properties/preserve_host	preserve_host	any	yes	any	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Nested	/allOf/6/then/properties/target_url	target_url	string	no	string	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Nested	/allOf/7/then/properties/auth_header_name	auth_header_name	string	no	string	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Nested	/allOf/8/then/properties/identity_header	identity_header	any	no	any	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Nested	/allOf/9/if/properties/auth_mode	auth_mode	any	yes	any	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Nested	/allOf/9/then/properties/auth_header_name	auth_header_name	string	yes	string	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Top level	/properties/anonymous_key_id	anonymous_key_id	string/null	no	string/null	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Top level	/properties/auth_header_name	auth_header_name	string/null	no	string/null	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Top level	/properties/auth_mode	auth_mode	allOf(PassthroughAuthMode)	no	allOf(PassthroughAuthMode)	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Top level	/properties/credential_mode	credential_mode	allOf(PassthroughCredentialMode)	no	allOf(PassthroughCredentialMode)	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Top level	/properties/enabled	enabled	boolean	no	boolean	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Top level	/properties/forward_client_headers	forward_client_headers	array	no	array	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Top level	/properties/hosts	hosts	array/null	no	array/null	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Top level	/properties/identity_header	identity_header	string/null	no	string/null	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Top level	/properties/name	name	string	yes	string	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Top level	/properties/path_prefix	path_prefix	string/null	no	string/null	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Top level	/properties/preserve_host	preserve_host	boolean	no	boolean	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Top level	/properties/provider_key_id	provider_key_id	string/null	no	string/null	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Top level	/properties/source_cidrs	source_cidrs	array/null	no	array/null	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Top level	/properties/target_url	target_url	string/null	no	string/null	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+passthrough_route	Top level	/properties/timeout_ms	timeout_ms	integer/null	no	integer/null	#445 #446 #449 #450	W06 W07 W08 W09 W10 W11 G13	Resource context only
+pricing	Top level	/properties/input_per_1k	input_per_1k	number	yes	number	#429 #446 #449	A01 A12 D04 T01 T04 T05	Resource context only
+pricing	Top level	/properties/key	key	string	yes	string	#429 #446 #449	A01 A12 D04 T01 T04 T05	Resource context only
+pricing	Top level	/properties/output_per_1k	output_per_1k	number	yes	number	#429 #446 #449	A01 A12 D04 T01 T04 T05	Resource context only
+provider_key	Nested	/definitions/ApiEndpoint/properties/base	base	string/null	no	string/null	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Nested	/definitions/ChatCompletionsEndpoint/properties/base	base	string/null	no	string/null	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Nested	/definitions/ChatCompletionsEndpoint/properties/enabled	enabled	boolean	no	boolean	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Nested	/definitions/ParamConstraints/properties/temperature_max	temperature_max	number/null	no	number/null	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Nested	/definitions/ParamConstraints/properties/temperature_min	temperature_min	number/null	no	number/null	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Nested	/definitions/ProviderApis/properties/chat_completions	chat_completions	anyOf(ChatCompletionsEndpoint, null)	no	anyOf(ChatCompletionsEndpoint, null)	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Nested	/definitions/ProviderApis/properties/gemini	gemini	anyOf(ApiEndpoint, null)	no	anyOf(ApiEndpoint, null)	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Nested	/definitions/ProviderApis/properties/messages	messages	anyOf(ApiEndpoint, null)	no	anyOf(ApiEndpoint, null)	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Nested	/definitions/ProviderApis/properties/responses	responses	anyOf(ApiEndpoint, null)	no	anyOf(ApiEndpoint, null)	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Nested	/definitions/ProviderKeyTls/properties/ca_cert	ca_cert	string/null	no	string/null	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Nested	/definitions/ProviderKeyTls/properties/post_quantum_key_exchange	post_quantum_key_exchange	boolean/null	no	boolean/null	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Nested	/definitions/ProviderKeyTls/properties/verify	verify	boolean	no	boolean	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Nested	/definitions/RequestOverrides/properties/default_body_fields	default_body_fields	object	no	object	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Nested	/definitions/RequestOverrides/properties/default_headers	default_headers	object	no	object	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Nested	/definitions/RequestOverrides/properties/forward_client_headers	forward_client_headers	array	no	array	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Nested	/definitions/RequestOverrides/properties/param_constraints	param_constraints	anyOf(ParamConstraints, null)	no	anyOf(ParamConstraints, null)	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Nested	/definitions/RequestOverrides/properties/param_renames	param_renames	object	no	object	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Nested	/definitions/ResponseOverrides/properties/content_list_to_string	content_list_to_string	boolean	no	boolean	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Nested	/definitions/ResponseOverrides/properties/reasoning_field	reasoning_field	string/null	no	string/null	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Nested	/definitions/TelemetryTags/properties/branded_provider	branded_provider	string/null	no	string/null	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Nested	/definitions/TelemetryTags/properties/byo_label	byo_label	string/null	no	string/null	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Nested	/definitions/TelemetryTags/properties/featured	featured	boolean	no	boolean	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Nested	/definitions/TelemetryTags/properties/kind	kind	anyOf(TelemetryKind, null)	no	anyOf(TelemetryKind, null)	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Nested	/definitions/TelemetryTags/properties/pk_label	pk_label	string/null	no	string/null	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Top level	/properties/adapter	adapter	anyOf(Adapter, null)	no	anyOf(Adapter, null)	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Top level	/properties/api_base	api_base	string/null	no	string/null	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Top level	/properties/api_key	api_key	string	yes	string	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Top level	/properties/api_version	api_version	string/null	no	string/null	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Top level	/properties/apis	apis	anyOf(ProviderApis, null)	no	anyOf(ProviderApis, null)	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Top level	/properties/azure_cohere	azure_cohere	boolean	no	boolean	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Top level	/properties/display_name	display_name	string	yes	string	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Top level	/properties/provider	provider	string	no	string	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Top level	/properties/request	request	anyOf(RequestOverrides, null)	no	anyOf(RequestOverrides, null)	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Top level	/properties/resolve_addresses	resolve_addresses	array/null	no	array/null	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Top level	/properties/response	response	anyOf(ResponseOverrides, null)	no	anyOf(ResponseOverrides, null)	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Top level	/properties/strip_headers	strip_headers	array	no	array	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Top level	/properties/tags	tags	object	no	object/null	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Top level	/properties/telemetry_tags	telemetry_tags	allOf(TelemetryTags)	no	allOf(TelemetryTags)	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+provider_key	Top level	/properties/tls	tls	anyOf(ProviderKeyTls, null)	no	anyOf(ProviderKeyTls, null)	#449 #450	B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B14 B15 B16 B17 B20 B27 P04	Resource context only
+rate_limit	Top level	/properties/concurrency	concurrency	integer/null	no	integer/null	#449	R05 Q03 Q04 Q05 Q06	Resource context only
+rate_limit	Top level	/properties/rpd	rpd	integer/null	no	integer/null	#449	R05 Q03 Q04 Q05 Q06	Resource context only
+rate_limit	Top level	/properties/rph	rph	integer/null	no	integer/null	#449	R05 Q03 Q04 Q05 Q06	Resource context only
+rate_limit	Top level	/properties/rpm	rpm	integer/null	no	integer/null	#449	R05 Q03 Q04 Q05 Q06	Resource context only
+rate_limit	Top level	/properties/rps	rps	integer/null	no	integer/null	#449	R05 Q03 Q04 Q05 Q06	Resource context only
+rate_limit	Top level	/properties/tpd	tpd	integer/null	no	integer/null	#449	R05 Q03 Q04 Q05 Q06	Resource context only
+rate_limit	Top level	/properties/tpm	tpm	integer/null	no	integer/null	#449	R05 Q03 Q04 Q05 Q06	Resource context only
+rate_limit	Top level	/properties/window_type	window_type	allOf(RateLimitWindowType)	no	allOf(RateLimitWindowType)	#449	R05 Q03 Q04 Q05 Q06	Resource context only
+rate_limit_policy	Nested	/definitions/ConditionGroup/properties/children	children	array	yes	array	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Nested	/definitions/ConditionGroup/properties/logic	logic	ConditionLogic	yes	ConditionLogic	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Nested	/definitions/ConditionGroup/properties/negate	negate	boolean	no	boolean	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Nested	/definitions/PolicyCondition/properties/dimension	dimension	PolicyDimension	yes	PolicyDimension	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Nested	/definitions/PolicyCondition/properties/negate	negate	boolean	no	boolean	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Nested	/definitions/PolicyCondition/properties/operator	operator	ConditionOperator	yes	ConditionOperator	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Nested	/definitions/PolicyCondition/properties/value	value	ConditionValue	yes	ConditionValue	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Nested	/definitions/PolicySchedule/properties/dates	dates	array	no	array	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Nested	/definitions/PolicySchedule/properties/days_of_week	days_of_week	array	no	array	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Nested	/definitions/PolicySchedule/properties/end_time	end_time	string	yes	string	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Nested	/definitions/PolicySchedule/properties/start_time	start_time	string	yes	string	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Nested	/definitions/PolicySchedule/properties/timezone	timezone	string	yes	string	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Nested	/definitions/RateLimit/properties/concurrency	concurrency	integer	no	integer	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Nested	/definitions/RateLimit/properties/rpd	rpd	integer	no	integer	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Nested	/definitions/RateLimit/properties/rph	rph	integer	no	integer	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Nested	/definitions/RateLimit/properties/rpm	rpm	integer	no	integer	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Nested	/definitions/RateLimit/properties/rps	rps	integer	no	integer	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Nested	/definitions/RateLimit/properties/tpd	tpd	integer	no	integer	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Nested	/definitions/RateLimit/properties/tpm	tpm	integer	no	integer	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Nested	/definitions/RateLimit/properties/window_type	window_type	allOf(RateLimitWindowType)	no	allOf(RateLimitWindowType)	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Top level	/properties/action	action	allOf(PolicyAction)	no	allOf(PolicyAction)	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Top level	/properties/conditions	conditions	array	no	array	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Top level	/properties/group_by	group_by	array	no	array	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Top level	/properties/limits	limits	allOf(RateLimit)	no	allOf(RateLimit)	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Top level	/properties/max_requests	max_requests	integer	no	integer	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Top level	/properties/max_tokens	max_tokens	integer	no	integer	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Top level	/properties/name	name	string	yes	string	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Top level	/properties/schedules	schedules	array	no	array	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Top level	/properties/scope	scope	PolicyScope	no	PolicyScope	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Top level	/properties/scope_ref	scope_ref	string	no	string	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+rate_limit_policy	Top level	/properties/window	window	PolicyWindow	no	PolicyWindow	#449	R01 R02 R03 R04 R05 Q03 Q05	Resource context only
+routing	Nested	/definitions/HashOnSource/properties/name	name	string/null	no	string/null	#449	R06 R07 R08 R09 R10 R11 D01 D02 D03 D04 D05 D06 D07 D08	Resource context only
+routing	Nested	/definitions/HashOnSource/properties/type	type	allOf(HashOnType)	yes	allOf(HashOnType)	#449	R06 R07 R08 R09 R10 R11 D01 D02 D03 D04 D05 D06 D07 D08	Resource context only
+routing	Nested	/definitions/RoutingTarget/allOf/0/anyOf/0/properties/model	model	string	yes	string	#449	R06 R07 R08 R09 R10 R11 D01 D02 D03 D04 D05 D06 D07 D08	Resource context only
+routing	Nested	/definitions/RoutingTarget/allOf/0/anyOf/1/properties/model_id	model_id	string	yes	string	#449	R06 R07 R08 R09 R10 R11 D01 D02 D03 D04 D05 D06 D07 D08	Resource context only
+routing	Nested	/definitions/RoutingTarget/properties/model	model	string	no	string	#449	R06 R07 R08 R09 R10 R11 D01 D02 D03 D04 D05 D06 D07 D08	Resource context only
+routing	Nested	/definitions/RoutingTarget/properties/model_id	model_id	string/null	no	string/null	#449	R06 R07 R08 R09 R10 R11 D01 D02 D03 D04 D05 D06 D07 D08	Resource context only
+routing	Nested	/definitions/RoutingTarget/properties/priority	priority	integer/null	no	integer/null	#449	R06 R07 R08 R09 R10 R11 D01 D02 D03 D04 D05 D06 D07 D08	Resource context only
+routing	Nested	/definitions/RoutingTarget/properties/tags	tags	array/null	no	array/null	#449	R06 R07 R08 R09 R10 R11 D01 D02 D03 D04 D05 D06 D07 D08	Resource context only
+routing	Nested	/definitions/RoutingTarget/properties/weight	weight	integer/null	no	integer/null	#449	R06 R07 R08 R09 R10 R11 D01 D02 D03 D04 D05 D06 D07 D08	Resource context only
+routing	Top level	/properties/fallback_on_statuses	fallback_on_statuses	array/null	no	array/null	#449	R06 R07 R08 R09 R10 R11 D01 D02 D03 D04 D05 D06 D07 D08	Resource context only
+routing	Top level	/properties/hash_on	hash_on	array/null	no	array/null	#449	R06 R07 R08 R09 R10 R11 D01 D02 D03 D04 D05 D06 D07 D08	Resource context only
+routing	Top level	/properties/max_fallbacks	max_fallbacks	integer/null	no	integer/null	#449	R06 R07 R08 R09 R10 R11 D01 D02 D03 D04 D05 D06 D07 D08	Resource context only
+routing	Top level	/properties/retries	retries	integer/null	no	integer/null	#449	R06 R07 R08 R09 R10 R11 D01 D02 D03 D04 D05 D06 D07 D08	Resource context only
+routing	Top level	/properties/retry_on_429	retry_on_429	boolean/null	no	boolean/null	#449	R06 R07 R08 R09 R10 R11 D01 D02 D03 D04 D05 D06 D07 D08	Resource context only
+routing	Top level	/properties/strategy	strategy	allOf(RoutingStrategy)	no	allOf(RoutingStrategy)	#449	R06 R07 R08 R09 R10 R11 D01 D02 D03 D04 D05 D06 D07 D08	Resource context only
+routing	Top level	/properties/targets	targets	array	yes	array	#449	R06 R07 R08 R09 R10 R11 D01 D02 D03 D04 D05 D06 D07 D08	Resource context only
+routing	Top level	/properties/when_all_unavailable	when_all_unavailable	anyOf(WhenAllUnavailablePolicy, null)	no	anyOf(WhenAllUnavailablePolicy, null)	#449	R06 R07 R08 R09 R10 R11 D01 D02 D03 D04 D05 D06 D07 D08	Resource context only
+semantic	Nested	/allOf/0/anyOf/0/properties/default	default	string	yes	string	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/allOf/0/anyOf/1/properties/default_id	default_id	string	yes	string	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/allOf/1/else/allOf/0/anyOf/0/properties/embedding_model	embedding_model	string	yes	string	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/allOf/1/else/allOf/0/anyOf/1/properties/embedding_model_id	embedding_model_id	string	yes	string	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/allOf/1/else/properties/match	match	object	yes	object	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/allOf/1/else/properties/routes	routes	any	no	any	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/allOf/1/if/properties/classifier	classifier	object	yes	object	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/allOf/1/then/if/properties/classifier	classifier	any	no	any	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/allOf/1/then/if/properties/classifier/properties/type	type	any	no	any	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/allOf/1/then/not/anyOf/1/properties/embedding_model_id	embedding_model_id	string	yes	string	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/allOf/1/then/properties/routes	routes	any	no	any	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/allOf/1/then/then/properties/classifier	classifier	any	no	any	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/allOf/1/then/then/properties/classifier/properties/model_id	model_id	string	yes	string	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/allOf/1/then/then/properties/routes	routes	any	no	any	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/definitions/OnEmbeddingFailure/anyOf/1/properties/target	target	string	no	string	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/definitions/OnEmbeddingFailure/anyOf/1/properties/target_id	target_id	string/null	no	string/null	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/definitions/SemanticClassifier/allOf/0/anyOf/0/properties/provider_key_id	provider_key_id	string	yes	string	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/definitions/SemanticClassifier/allOf/0/anyOf/1/properties/model_id	model_id	string	yes	string	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/definitions/SemanticClassifier/properties/min_confidence	min_confidence	number	no	number	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/definitions/SemanticClassifier/properties/model	model	string	no	string	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/definitions/SemanticClassifier/properties/model_id	model_id	string/null	no	string/null	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/definitions/SemanticClassifier/properties/on_failure	on_failure	allOf(OnEmbeddingFailure)	no	allOf(OnEmbeddingFailure)	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/definitions/SemanticClassifier/properties/provider_key_id	provider_key_id	string	no	string	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/definitions/SemanticClassifier/properties/timeout_ms	timeout_ms	integer	no	integer	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/definitions/SemanticClassifier/properties/type	type	allOf(ClassifierType)	yes	allOf(ClassifierType)	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/definitions/SemanticMatch/properties/aggregation	aggregation	allOf(Aggregation)	no	allOf(Aggregation)	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/definitions/SemanticMatch/properties/distance_metric	distance_metric	allOf(DistanceMetric)	no	allOf(DistanceMetric)	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/definitions/SemanticMatch/properties/threshold	threshold	number	yes	number	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/definitions/SemanticRoute/allOf/0/anyOf/0/properties/target	target	string	yes	string	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/definitions/SemanticRoute/allOf/0/anyOf/1/properties/target_id	target_id	string	yes	string	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/definitions/SemanticRoute/properties/description	description	string/null	no	string/null	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/definitions/SemanticRoute/properties/examples	examples	array	no	array	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/definitions/SemanticRoute/properties/name	name	string	yes	string	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/definitions/SemanticRoute/properties/target	target	string	no	string	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/definitions/SemanticRoute/properties/target_id	target_id	string/null	no	string/null	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/definitions/SemanticRoute/properties/threshold	threshold	number/null	no	number/null	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/definitions/SemanticSessionAffinity/properties/enabled	enabled	boolean	no	boolean	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Nested	/definitions/SemanticSessionAffinity/properties/ttl_seconds	ttl_seconds	integer	no	integer	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Top level	/properties/classifier	classifier	anyOf(SemanticClassifier, null)	no	anyOf(SemanticClassifier, null)	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Top level	/properties/default	default	string	no	string	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Top level	/properties/default_id	default_id	string/null	no	string/null	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Top level	/properties/embedding_model	embedding_model	string	no	string	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Top level	/properties/embedding_model_id	embedding_model_id	string/null	no	string/null	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Top level	/properties/embedding_timeout_ms	embedding_timeout_ms	integer/null	no	integer/null	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Top level	/properties/match	match	anyOf(SemanticMatch, null)	no	anyOf(SemanticMatch, null)	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Top level	/properties/on_embedding_failure	on_embedding_failure	allOf(OnEmbeddingFailure)	no	allOf(OnEmbeddingFailure)	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Top level	/properties/routes	routes	array	yes	array	#446 #449	D09 D10 D11 D14	Resource context only
+semantic	Top level	/properties/session_affinity	session_affinity	anyOf(SemanticSessionAffinity, null)	no	anyOf(SemanticSessionAffinity, null)	#446 #449	D09 D10 D11 D14	Resource context only
+team	Top level	/properties/name	name	string	yes	string	#429 #449	B13 R03 R12 Q08 A04 A05	Resource context only
+team	Top level	/properties/tags	tags	object	no	object/null	#429 #449	B13 R03 R12 Q08 A04 A05	Resource context only
+usage_accounting	Top level	/properties/exclude_estimated_usage	exclude_estimated_usage	boolean	yes	boolean	#429 #446	T01 T04 T05 T06 A09 A10 A11	Resource context only
+user	Top level	/properties/name	name	string	yes	string	#429 #446 #449	R12 T03 Q08 A04	Resource context only
+user	Top level	/properties/tags	tags	object	no	object/null	#429 #446 #449	R12 T03 Q08 A04	Resource context only

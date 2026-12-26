@@ -7,6 +7,10 @@ identical request get served from the cache, or is the upstream called again? It
 [AISIX OSS `3061a56`](https://github.com/api7/aisix/tree/3061a56f4bd1bdd81d026d8065b777a2e18deec3)
 against [Clever `1feb25b`](https://github.com/funky-eyes/clever/tree/1feb25b42cae1e988176dcd085d1d8a611b35983).
 
+For later changes to eligible replies, see the [cache comparison](llm-aisix-cache-matrix.md)
+and [check C05](llm-aisix-matrix/checks-1-baseline.md#c05). The observations below apply to the
+two pinned revisions.
+
 Four upstream response shapes are exercised: a plain-text reply (the control), a `tool_calls`
 reply, a `refusal` reply, and a reply with multiple `choices`. Each shape is requested twice by the
 same caller against the same product with the Chat response cache enabled and a synthetic upstream
@@ -219,8 +223,8 @@ field — is then excluded on the response side, because a completion is stored 
 reusable: a single choice at `index:0`, `finish_reason:"stop"`, an assistant message whose only
 fields are `role` and a nonempty `content`, and a choice whose only fields are `index`,
 `finish_reason` and `message`
-([`reusable`](https://github.com/funky-eyes/clever/blob/1feb25b42cae1e988176dcd085d1d8a611b35983/core/src/main/java/icu/funkye/clever/llm/LlmExactChatCache.java#L275-L308),
-[`put`](https://github.com/funky-eyes/clever/blob/1feb25b42cae1e988176dcd085d1d8a611b35983/core/src/main/java/icu/funkye/clever/llm/LlmExactChatCache.java#L241-L271)).
+([`reusable`](https://github.com/funky-eyes/clever/blob/1feb25b42cae1e988176dcd085d1d8a611b35983/core/src/main/java/icu/funkye/clever/llm/LlmExactChatCache.java#L275-L306),
+[`put`](https://github.com/funky-eyes/clever/blob/1feb25b42cae1e988176dcd085d1d8a611b35983/core/src/main/java/icu/funkye/clever/llm/LlmExactChatCache.java#L241-L273)).
 So the refusal row is the one shape where a request that reaches the cache gate is still declined for
 a response-side reason.
 A cache replay re-issues the stored body with a fresh public `id` and `created`, which is why the

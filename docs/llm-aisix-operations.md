@@ -2,6 +2,8 @@
 
 Compared [AISIX OSS 3061a56](https://github.com/api7/aisix/tree/3061a56f4bd1bdd81d026d8065b777a2e18deec3) with [Clever fcf36c044](https://github.com/funky-eyes/clever/tree/fcf36c044b72f229c039e159432e1573790f9f3b). This is a source review for [#443](https://github.com/funky-eyes/clever/issues/443). Verified covers only the stated source behavior. Difference identifies an observable mismatch in configuration, selection, delivery or exported fields. The linked tests are fixture references. This review did not execute them. HTTP denotes a local fixture, JDBC denotes a database contract, and helper links point to the corresponding assertion or helper.
 
+For later revisions, consult the [routing and telemetry checks](llm-aisix-matrix/checks-1-baseline.md#r01) and [accounting and delivery checks](llm-aisix-matrix/checks-5-operations.md). The [revision log](llm-aisix-matrix/evidence.md) separates changes from the original observations.
+
 ## Routing and policy [P2 #449](https://github.com/funky-eyes/clever/issues/449)
 
 | Behavior | Status | Operator guidance | AISIX OSS | Clever | Clever fixtures |
@@ -40,5 +42,5 @@ Compared [AISIX OSS 3061a56](https://github.com/api7/aisix/tree/3061a56f4bd1bdd8
 ## Scope and migration notes
 
 - [#446](https://github.com/funky-eyes/clever/issues/446) describes the historical state of GCS and Azure endpoints. The [current export guide](llm-aisix-usage-export.md#credentials-and-destination-trust) covers custom HTTPS origins, workload identity and credential failure behavior. Follow its source and test links for changes after the baseline above.
-- The [earlier routing comparison](https://github.com/funky-eyes/clever/blob/fcf36c044b72f229c039e159432e1573790f9f3b/docs/llm-replica-contract.md#L264-L271) leaves claims open. Direct bindings, claim operators and ordered mappings now have source and fixture evidence. Keep JWT-derived tags separate from claim-based caller resolution and from quota grouping.
+- The [earlier routing comparison](https://github.com/funky-eyes/clever/blob/fcf36c044b72f229c039e159432e1573790f9f3b/docs/llm-replica-contract.md?plain=1#L264-L271) leaves claims open. Direct bindings, claim operators and ordered mappings now have source and fixture evidence. Keep JWT-derived tags separate from claim-based caller resolution and from quota grouping.
 - Unverified areas include exact cross-product affinity placement, endpoint-wide retry and stream equivalence, identical event ordering, live cloud IAM, collector acceptance, real provider usage totals and end-to-end paired runs. Treat per-replica rate limiting as an accepted deployment constraint.

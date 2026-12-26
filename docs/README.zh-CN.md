@@ -21,6 +21,7 @@
 | 指标、链路追踪与审计保留策略 | [OPERATIONS.md](OPERATIONS.md) |
 | 通知 outbox 性能决策依据 | [NOTIFICATION_OUTBOX_PERFORMANCE.md](NOTIFICATION_OUTBOX_PERFORMANCE.md) |
 | ContextForge 对比（不代表兼容性认证） | [COMPATIBILITY.md](COMPATIBILITY.md) |
+| AISIX OSS LLM 迁移检查与验证证据 | [源码对照表](llm-aisix-matrix/README.md) |
 | Native Image 工程约束 | [NATIVE_IMAGE.md](NATIVE_IMAGE.md) |
 
 ## 发布与验证

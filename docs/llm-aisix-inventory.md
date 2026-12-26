@@ -11,6 +11,8 @@ The [OSS inventory](https://github.com/funky-eyes/clever/issues/443) compares th
 
 ## Changes after the pinned comparison
 
+For a later snapshot, inspect the [35 typed methods and routes](llm-aisix-matrix/checks-6-routes.md). The [revision log](llm-aisix-matrix/evidence.md) separates subsequent source changes from that inventory.
+
 This tree also registers `POST /v1beta1/projects/{project}/locations/{location}/publishers/google/models/{action}`. The project and location select only matching Vertex Gemini targets. [VertexLlmTest](../core/src/test/java/icu/funkye/clever/llm/VertexLlmTest.java) checks HTTP, SSE, usage and cache separation. The gateway now sends both decision formats to eligible native System One providers as well as OpenAI Decisions. See the [current operator contract](llm-registry.md#decision-models). The tables below describe the pinned sources.
 
 ## Scope and method

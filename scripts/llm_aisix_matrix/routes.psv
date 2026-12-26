@@ -1,0 +1,35 @@
+# AISIX handler|AISIX sources|Clever sources|Controlled fixtures|Operator heading|Scope and limits
+models::list_models|models e:models-list-model-group|OpenAiApi LlmCallerAccess|h:LlmRegistryContract|caller|Scoped model discovery. Compare wildcard visibility, timestamps and provider attribution separately.
+gemini::entry|gemini e:gemini-content|GeminiGenerateContent|h:GeminiGenerateHttpContract s:gemini|gemini|POST with generateContent or streamGenerateContent as a model action. Unrelated methods and actions can follow a different fallback.
+chat::chat_completions|chat e:chat-completions-surface|OpenAiApi OpenAiChatAdapter|u:OpenAiChat s:openai_sdk|chat|Typed Chat registration for buffered and streamed requests. Inspect choices, tools and the selected provider separately.
+completions::completions|completions e:completions-legacy|OpenAiTextCompletions|u:OpenAiTextCompletions h:LlmProtocolMatrixHttp|completions|Legacy text completions registration. Streaming support differs.
+embeddings::embeddings|embeddings e:embeddings|OpenAiEmbeddings|u:OpenAiEmbeddings s:embeddings|embed|Embeddings route. Vector representations and accepted inputs depend on the selected wire.
+images::image_generations|images e:images-generations|OpenAiImageGeneration|h:OpenAiImageGenerationContract|image|Image generation from a JSON body. Media types, sizes and usage have provider-specific limits.
+images_edits::image_edits|images_edits e:images-edits|OpenAiImageEdit|h:OpenAiImageEditContract s:image_edit|edit|Image editing with multipart input and masks. Verify the upload bound and actual edit result independently.
+messages::messages|messages e:anthropic-upstream|AnthropicMessages|u:AnthropicMessages s:anthropic|messages|Anthropic Messages entry. Verify native, translated and beta-only options separately.
+count_tokens::count_tokens|count_tokens e:anthropic-count-tokens|AnthropicMessages|h:LlmProtocolMatrixHttp|count|Token estimation uses a distinct endpoint and does not represent a generation.
+rerank::rerank|rerank e:rerank|OpenAiRerank|h:OpenAiRerankContract|rerank|Reranking route. Inspect structured documents and provider-specific request paths separately.
+decisions::systemone|decisions e:decisions|OpenAiDecisions|h:OpenAiDecisionsHttp s:decisions|decisions|System One caller entry. This check does not establish a native System One provider.
+decisions::decisions|decisions e:decisions|OpenAiDecisions|h:OpenAiDecisionsHttp s:decisions|decisions|Decisions caller entry. The answer and missing-key rules depend on the response shape.
+responses::responses|responses e:responses-endpoint|OpenAiResponses|h:OpenAiResponsesNativeLite s:responses|responses|Responses entry. Confirm native, stateful and translated tool eligibility on the selected alias.
+audio::transcriptions|audio e:audio-stream-relay|OpenAiAudioUpload|h:AzureOpenAiMediaContract s:audio_upload|uploads|Transcription from a multipart upload. Check stream format and partial response handling.
+audio::translations|audio e:audio-images-usage|OpenAiAudioUpload|u:OpenAiAudioUpload s:audio_upload|uploads|Translation is registered separately from transcription. Verify language and response options per target.
+audio::speech|audio e:audio-images-usage|OpenAiSpeech|h:OpenAiSpeechContract|speech|Speech generation with binary output. Validate downstream interruption separately.
+videos::create_video|videos e:videos|OpenAiVideoJobs|h:OpenAiVideoHttp s:video_jobs|video|Submit a generation task. Clever requires an enabled video store and target policy.
+videos::get_video|videos e:videos-providers|OpenAiVideoJobs|h:OpenAiVideoHttp s:video_jobs|video|Poll by a gateway-issued task ID. The configured model, provider and binding must still be valid.
+videos::video_content|videos e:videos-providers|OpenAiVideoJobs|h:OpenAiVideoHttp s:video_jobs|video|Fetch completed content. The delivery status, origin policy and redirect behavior differ.
+realtime::realtime|realtime e:realtime-ws|LlmRealtime LlmRealtimeWire|w:LlmRealtimeContract s:realtime|realtime|WebSocket handshake through the HTTP upgrade handler. JSON events and opaque frames follow distinct policies.
+realtime::fun_asr::inference|realtime/fun_asr e:fun-asr|LlmFunAsr LlmFunAsrWire|w:LlmRealtimeContract|fun|Fun-ASR WebSocket handler. A valid task and supported registration are prerequisites for forwarding.
+jobs::create_file|jobs e:batch-files-finetuning|OpenAiFiles OpenAiFilesWire|u:OpenAiFilesWire s:files|files|Upload using the file store. Enforce owner scope and file purpose at subsequent use.
+jobs::list_files|jobs e:jobs-owner-scope|OpenAiFiles|h:AzureOpenAiJobsContract s:files|files|List files. AISIX rejects unscoped collection listing. Clever can filter stored bindings.
+jobs::get_file|jobs e:jobs-owner-scope|OpenAiFiles|h:AzureOpenAiMediaContract s:files|files|Inspect a file with its public handle. Direct provider IDs must stay private.
+jobs::delete_file|jobs e:jobs-owner-scope|OpenAiFiles|u:OpenAiFilesWire s:files|files|Delete a file subject to ownership and current grants. Route registration alone cannot establish provider deletion.
+jobs::file_content|jobs e:batch-files-finetuning|OpenAiFiles|u:OpenAiFilesWire s:files|files|Download a bound file. Output files can have stronger job-related access prerequisites.
+jobs::create_batch|jobs e:batch-files-finetuning|OpenAiJobs OpenAiBatchJobs|u:OpenAiBatchJobs s:batch_jobs|jobs|Submit a batch using an authorized input file. Clever requires file and job stores.
+jobs::list_batches|jobs e:jobs-owner-scope|OpenAiJobs|h:AzureOpenAiJobsContract s:batch_jobs|jobs|List visible batches. Verify fresh file and alias authorization per record.
+jobs::get_batch|jobs e:batch-files-finetuning|OpenAiJobs OpenAiBatchJobs|h:AzureOpenAiJobsContract s:batch_jobs|jobs|Poll a batch with an owner-scoped ID. Terminal usage and result-file grants are separate checks.
+jobs::cancel_batch|jobs e:batch-files-finetuning|OpenAiJobs|h:AzureOpenAiJobsContract s:batch_jobs|jobs|Request batch cancellation. Idempotency, provider state and final charges need separate checks.
+jobs::create_ft_job|jobs e:batch-files-finetuning|OpenAiJobs OpenAiFineTuningJobs|u:OpenAiFineTuningJobs s:fine_tuning_jobs|jobs|Submit fine-tuning against authorized training files and a supported model.
+jobs::list_ft_jobs|jobs e:jobs-owner-scope|OpenAiJobs|h:AzureOpenAiJobsContract s:fine_tuning_jobs|jobs|List visible fine-tuning jobs. Authorization and pagination depend on the binding store.
+jobs::get_ft_job|jobs e:batch-files-finetuning|OpenAiJobs OpenAiFineTuningJobs|u:OpenAiFineTuningJobs s:fine_tuning_jobs|jobs|Poll the bound fine-tuning job. Reconcile trained tokens independently.
+jobs::cancel_ft_job|jobs e:batch-files-finetuning|OpenAiJobs|h:AzureOpenAiJobsContract s:fine_tuning_jobs|jobs|Cancel a fine-tuning job through the registered operation. Live cancellation and retained artifacts remain open.
