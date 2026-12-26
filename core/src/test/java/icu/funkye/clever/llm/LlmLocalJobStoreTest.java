@@ -16,6 +16,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -175,13 +176,17 @@ class LlmLocalJobStoreTest {
             var unavailable = new AtomicBoolean(true);
             var unknownCommit = new AtomicBoolean(true);
             var failEventOnce = new AtomicBoolean();
+            var updateDuringOutage = new CountDownLatch(1);
             var guarded = (LlmJobStore) Proxy.newProxyInstance(
                     LlmLocalJobStoreTest.class.getClassLoader(),
                     new Class<?>[] {LlmJobStore.class},
                     (proxy, method, args) -> {
                         if (!Thread.currentThread().getName().equals("clever-llm-resource-writes"))
                             throw new AssertionError("Request thread used JDBC");
-                        if (unavailable.get()) throw new SQLException("database outage", "08006");
+                        if (unavailable.get()) {
+                            if (method.getName().equals("update")) updateDuringOutage.countDown();
+                            throw new SQLException("database outage", "08006");
+                        }
                         if (method.getName().equals("rememberEvents") && failEventOnce.getAndSet(false))
                             throw new SQLException("transient event write failure", "08006");
                         try {
@@ -278,6 +283,9 @@ class LlmLocalJobStoreTest {
                                     .terminal())
                             .isTrue();
                 }
+                // Keep the outage active until the worker actually tries to persist the terminal update.
+                assertThat(updateDuringOutage.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(local.reserve()).isNull();
                 // The local overlay may be terminal before the write succeeds. Only a committed row can publish.
                 assertThat(summaries).isEmpty();
                 unavailable.set(false);
