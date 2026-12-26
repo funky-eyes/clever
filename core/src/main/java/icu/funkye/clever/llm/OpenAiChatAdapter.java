@@ -134,7 +134,17 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             recheck.run();
             if (abort.isAborted()) throw new IOException("Request aborted");
             return ScopedValue.where(MEDIA_USAGE, media).call(() -> {
-                if (!bridge) return respond(hydrated, model, base, secret, abort, key, credential, deadline, ids);
+                if (!bridge)
+                    return respond(
+                            hydrated,
+                            model,
+                            new MediaProvider(base, wire, secret, recheck),
+                            abort,
+                            key,
+                            credential,
+                            deadline,
+                            ids,
+                            null);
                 if (cloudBridge != null)
                     return invokeNative(
                             cloudBridge,
@@ -288,14 +298,22 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             long deadline,
             OpenAiResponses.NativeIds ids)
             throws Exception {
-        return respond(input, model, base, secret, abort, key, credential, deadline, ids, null);
+        return respond(
+                input,
+                model,
+                new MediaProvider(base, "openai", secret, null),
+                abort,
+                key,
+                credential,
+                deadline,
+                ids,
+                null);
     }
 
     GatewayResponse respond(
             OpenAiResponses.Request input,
             LlmRegistry.Model model,
-            URI base,
-            String secret,
+            MediaProvider provider,
             RequestAbortSignal abort,
             LlmUsageStore.Key key,
             String credential,
@@ -306,14 +324,29 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         var upstream = OpenAiChatJson.JSON.createObjectNode().setAll(input.body());
         upstream.put("model", model.providerModel());
         if (ids.upstreamPrevious() != null) upstream.put("previous_response_id", ids.upstreamPrevious());
-        var request = upstreamRequest(
-                endpoint(base, "responses"),
-                payload(model.requestParameters().responses(upstream)),
-                secret,
-                input.stream(),
-                deadline);
-        if (MEDIA_USAGE.isBound()) MEDIA_USAGE.get().recheck.run();
-        var usage = begin(key, credential, model, input.stream());
+        var body = payload(model.requestParameters().responses(upstream));
+        ApacheLlmTransport.Request request;
+        LlmUsageAttempt usage;
+        if (provider.azure()) {
+            var target = AzureOpenAi.responsesEndpoint(provider.base());
+            remaining(deadline);
+            usage = begin(key, credential, model, input.stream());
+            try {
+                var authorization = azure.authorizeResource(provider.secret(), remaining(deadline), abort);
+                var headers = new HashMap<>(authorization.headers());
+                headers.put("Accept", input.stream() ? "text/event-stream" : "application/json");
+                request = new ApacheLlmTransport.Request(target, headers, body);
+            } catch (Exception failure) {
+                finishFailure(usage, abort, failure, deadline);
+                throw failure;
+            }
+            verifyBeforeSend(provider.recheck(), usage, abort);
+        } else {
+            request = upstreamRequest(
+                    endpoint(provider.base(), "responses"), body, provider.secret(), input.stream(), deadline);
+            if (MEDIA_USAGE.isBound()) MEDIA_USAGE.get().recheck.run();
+            usage = begin(key, credential, model, input.stream());
+        }
         verifyBeforeSend(beforeSend, usage, abort);
         if (input.stream()) return streams.openResponses(request, model.name(), input, abort, usage, deadline, ids);
         try {
@@ -713,6 +746,42 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         verifyBeforeSend(beforeSend, usage, abort);
         return bufferedJsonResponse(
                 request, bytes -> OpenAiRerank.response(bytes, model.name(), input), abort, deadline, usage);
+    }
+
+    GatewayResponse invokeSystemOne(
+            OpenAiDecisions.Request input,
+            LlmRegistry.Model model,
+            String wire,
+            URI base,
+            String secret,
+            RequestAbortSignal abort,
+            LlmUsageStore.Key key,
+            String credential,
+            long deadline,
+            LlmCallerStore.Recheck beforeSend)
+            throws Exception {
+        URI target = SystemOne.endpoint(wire, base);
+        byte[] payload = payload(SystemOne.request(input, model.providerModel()));
+        remaining(deadline);
+        var usage = begin(key, credential, model, false);
+        ApacheLlmTransport.Request request;
+        try {
+            if (AzureOpenAi.ADAPTER.equals(wire)) {
+                var authorization = azure.authorizeResource(secret, remaining(deadline), abort);
+                var headers = new java.util.HashMap<>(authorization.headers());
+                headers.put("Accept", "application/json");
+                request = new ApacheLlmTransport.Request(target, headers, payload);
+            } else {
+                LlmNativeClassifier.validateKey(secret);
+                request = upstreamRequest(target, payload, secret, false, deadline);
+            }
+        } catch (Exception e) {
+            finishFailure(usage, abort, e, deadline);
+            throw e;
+        }
+        verifyBeforeSend(beforeSend, usage, abort);
+        return bufferedJsonResponse(
+                request, bytes -> SystemOne.response(bytes, model.name(), input), abort, deadline, usage);
     }
 
     GatewayResponse decide(

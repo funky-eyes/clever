@@ -340,13 +340,17 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 在路由策略中，可為每個 Chat 目標設定 Messages 或 Responses 轉換後的對話中途指令：**保持舊行為**維持現有設定，**保留指令角色**保留 system/developer，**使用者提醒**傳送帶標記但優先權較低的訊息。切換備援時使用該目標自己的設定。[詳情](../../llm-registry.md#mid-conversation-instructions-on-translated-chat-targets)
 
-在 OpenAI 相容供應商建立並授權決策別名，即可將文字分類或按等級評分。透過 `POST /v1/decisions` 提交問題陣列，或透過 `POST /v1/systemone` 提交具名問題。[決策模型](../../llm-registry.md#decision-models)
+授權呼叫端使用 `decisions` 別名後，即可將文字分類或按等級評分。可選 `openai`、`typesafe`、`openrouter`，要連接 Microsoft Foundry 請選 `azure-openai`。透過 `POST /v1/decisions` 提交問題陣列，或透過 `POST /v1/systemone` 提交具名問題。[決策模型](../../llm-registry.md#decision-models)
+
+Foundry Cohere 的 `azure-cohere` 介面卡每次最多接收 96 筆文字，請用 `encoding_format` 指定上游傳回 `float` 或 `base64`。選填的 `embedding_types` 陣列只能有一個元素，且必須與前者一致。Vertex SDK 可使用 Clever 權杖和 `gemini_generate` 別名存取 `v1beta1` 的 Google 發布者路徑，專案和位置必須與已登錄的 Vertex Gemini 供應商一致。
 
 為 OpenAI 相容供應商建立「檔案」別名並授權給呼叫端。上傳時以 `X-Clever-Model` 指定別名，再用傳回的檔案 ID 查詢中繼資料、下載或刪除檔案。[檔案 API](../../llm-registry.md#files)
 
 在同一供應商上授予呼叫端批次處理或微調別名，以及檔案別名。上傳資料集後，用公開的檔案 ID 建立工作，再以工作 ID 查詢最新狀態。[批次處理與微調](../../llm-registry.md#batch-and-fine-tuning-jobs)啟用正式環境快照時，檔案綁定與刪除會非同步寫入。上傳後須等資料庫確認綁定才能讀取或作為工作輸入；其他節點須等候快照更新。寫入佇列已滿時會在呼叫上游前拒絕變更，程序異常終止可能遺失待寫入的綁定。 批次與微調工作綁定、狀態及事件游標也會非同步寫入。新工作須等待資料庫確認綁定後才能查詢；待寫入狀態可能暫時與其他節點不同，最終以資料庫中的首個終態為準。工作輸出檔案須等待寫入及快照更新後才能讀取；重複的供應商工作 ID 會使待確認控制代碼失效。 若關聯的團隊或資源已刪除，資料庫拒絕的綁定會失效，不會阻塞後續寫入。
 
 使用已授權的智譜影片生成別名提交文字提示詞、查詢工作並下載 MP4。Gemini GenerateContent 別名支援 Gemini SDK 的文字生成和受支援的函式呼叫。[影片工作](../../llm-registry.md#asynchronous-video-generation) · [Gemini API](../../llm-registry.md#gemini-generatecontent)啟用正式環境快照時，影片工作綁定與狀態會非同步寫入資料庫。提交節點可立即讀取待寫入狀態；其他節點須等候寫入和快照更新。寫入佇列已滿時會在呼叫上游前拒絕新變更；程序異常終止可能遺失尚未寫入的綁定。無法驗證請求識別碼的供應商，其影片工作須等資料庫確認綁定後才能查詢或下載。若背景寫入發現供應商工作 ID 已被綁定，待寫入的工作識別碼會失效。
+
+智譜的 `PROCESSING` 從提交起即顯示為 `in_progress`。預設由閘道代理 MP4，簽章網址不會傳回給用戶端。僅在用戶端獲准查看簽章網址時，才將受信任的 HTTPS 來源加入 `CLEVER_LLM_VIDEO_REDIRECT_ORIGINS`。跟隨 302 重新導向前應移除閘道認證，並由用戶端限制下載大小。[下載原則](../../CONFIGURATION.md#video-asset-delivery)
 
 使用已授權的 Realtime 別名建立文字與音訊 WebSocket 工作階段。受控透傳可將供應商的固定 HTTP 方法和路徑授權給呼叫端。[Realtime WebSocket](../../llm-registry.md#realtime-websocket) · [受控透傳](../../llm-registry.md#governed-passthrough)
 
@@ -381,6 +385,8 @@ Responses 可透過相容的 Chat 目標接收內聯 WAV 或 MP3 音訊，並透
 原生 Claude 別名可在**模型別名**中啟用 **Anthropic 提示詞快取**，選擇 5 分鐘或 1 小時的有效期，以及 1 或 2 個自動中斷點。用量報告會分別顯示快取讀取及寫入。 [Anthropic 提示詞快取](../../llm-registry.md#anthropic-prompt-caching)
 
 接入 Azure OpenAI 時，將**供應商協定**選為 **Azure OpenAI**，填寫資源位址，並將上游模型 ID 設為 Azure 部署名稱。可使用 API Key 或 Entra 服務主體認證。[Azure 設定及 API 版本](../../llm-registry.md#azure-openai-provider)
+
+Azure 原生無狀態 Responses 固定使用 `/openai/v1/responses`，`model` 填入部署名稱，即使 Chat 使用日期版本也一樣。請選擇 `responses`，或在 `responses_auto` 中將對應的 Azure 目標設為 `native`。Azure 自動模式預設使用 Chat 橋接。原生 Azure 目標不支援使用已儲存的回應接續對話。
 
 接入 **AWS Bedrock** 時填寫區域 Runtime 位址和 SigV4 憑證 JSON。接入 **Google Vertex AI** 時填寫含專案與位置的位址及服務帳戶金鑰。兩種協定皆支援 Chat 和指定文字嵌入模型。 [Bedrock 設定](../../llm-registry.md#aws-bedrock-provider) · [Vertex AI 設定](../../llm-registry.md#google-vertex-ai-provider)
 

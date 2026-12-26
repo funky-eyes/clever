@@ -9,12 +9,21 @@ import threading
 
 from openai import OpenAI
 
-from smoke_llm_openai_sdk import Provider, ThreadingHTTPServer, api, expect_error, gateway
+from smoke_llm_openai_sdk import ThreadingHTTPServer, api, expect_error, gateway, wait_caller_snapshots
+from smoke_llm_responses import ARGUMENTS, TEXT, TOOL, Provider as ResponsesProvider
 
 
-class AzureProvider(Provider):
+class AzureProvider(ResponsesProvider):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/openai/v1/responses":
+            self.server.calls.append((self.path, self.headers, body))
+            if body.get("stream"):
+                self.stream(body, "ok")
+            else:
+                _, item, _ = self.items(body)
+                self.write_json(200, self.response(body, "completed", [item]))
+            return
         if "/embeddings" not in self.path:
             self.reply_chat(body)
             return
@@ -87,6 +96,9 @@ class AzureProvider(Provider):
         raw = json.dumps(reply).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
+        if self.path == "/openai/v1/responses":
+            # The final inference uses this route. Finish its socket before the disposable gateway exits.
+            self.send_header("Connection", "close")
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
@@ -113,6 +125,8 @@ def verify(upstream, base, admin):
     provider("bad-version", "azure-openai", endpoint + "?api-version=v1&api-version=2024-10-21", status=400)
     provider("bad-entra", "azure-openai", endpoint,
              '{"tenant_id":"../invalid","client_id":"invalid","client_secret":"test"}', status=400)
+    provider("bad-entra-type", "azure-openai", endpoint,
+             '{"tenant_id":42,"client_id":"invalid","client_secret":"test"}', status=400)
     provider("bad-prefix", "azure-openai", endpoint + "/relative", status=400)
 
     team = manage("POST", "/teams", {"name": "Azure adapter smoke"}, 201)["id"]
@@ -123,7 +137,8 @@ def verify(upstream, base, admin):
         }, status)
 
     model("invalid-deployment", legacy, "path/other", status=400)
-    model("invalid-capability", v1, "deploy-0", "responses", status=400)
+    model("invalid-capability", v1, "deploy-0", "responses_state", status=400)
+    native = model("native", legacy, "deploy-native", "responses")
     chat = model("chat", legacy, "deploy-chat")
     embed = model("embed", v1, "deploy-embed", "embeddings")
     mixed = model("mixed", limited, "limited-model")
@@ -131,13 +146,26 @@ def verify(upstream, base, admin):
         {"provider_id": anthropic, "provider_model": "anthropic-model"},
         {"provider_id": legacy, "provider_model": "deploy-backup"},
     ]})
-    for alias in (chat, embed, mixed):
+    for alias in (chat, embed, mixed, native):
         manage("PUT", f"/llm/models/{alias['id']}/teams/{team}", {}, 204)
     allowed = manage("GET", f"/teams/{team}/llm/models")["items"]
     token = manage("POST", "/tokens", {
         "name": "azure-caller", "team_id": team, "permissions": ["llm.invoke"],
         "allowed_model_ids": [alias["id"] for alias in allowed],
     }, 201)["access_token"]
+
+    wait_caller_snapshots((base,), token, ("chat", "embed", "mixed", "native"))
+
+    def wait_for_update():
+        # A caller created after the write proves the replica has published a later snapshot.
+        # Probe only model discovery so no inference or side effect is retried.
+        before = len(upstream.calls)
+        probe = manage("POST", "/tokens", {
+            "name": "azure-probe-" + secrets.token_hex(6), "team_id": team, "permissions": ["llm.invoke"],
+            "allowed_model_ids": [alias["id"] for alias in allowed if alias["name"] == "embed"],
+        }, 201)["access_token"]
+        wait_caller_snapshots((base,), probe, ("embed",))
+        assert len(upstream.calls) == before
 
     with OpenAI(base_url=base + "/v1", api_key=token, max_retries=0) as client:
         def complete(alias, content="Return an answer.", **options):
@@ -168,6 +196,18 @@ def verify(upstream, base, admin):
         assert embeddings.model == "embed" and embeddings.data[0].embedding == [0.1, 0.2]
         last("/openai/v1/embeddings", "deploy-embed", key)
         before = len(upstream.calls)
+        reply = client.responses.create(model="native", input="Compute.", store=False, tools=[TOOL],
+                                        extra_headers={"api-key": "caller-supplied"})
+        assert reply.model == "native" and reply.output[0].arguments == ARGUMENTS
+        assert reply.usage.total_tokens == 7 and len(upstream.calls) == before + 1
+        last("/openai/v1/responses", "deploy-native", key)
+        with client.responses.create(model="native", input="Stream.", store=False, stream=True) as stream:
+            events = list(stream)
+        assert events[-1].type == "response.completed" and events[-1].response.model == "native"
+        assert "".join(event.delta for event in events if event.type == "response.output_text.delta") == TEXT
+        assert events[-1].response.usage.total_tokens == 7 and len(upstream.calls) == before + 2
+        last("/openai/v1/responses", "deploy-native", key)
+        before = len(upstream.calls)
         assert complete("mixed", response_format={"type": "json_object"}).model == "mixed"
         assert len(upstream.calls) == before + 2 and upstream.calls[before][0] == "/limited/v1/chat/completions"
         last("/openai/deployments/deploy-backup/chat/completions?api-version=2025-01-01-preview", "deploy-backup", key)
@@ -175,10 +215,20 @@ def verify(upstream, base, admin):
         rotated = secrets.token_urlsafe(24)
         visible = manage("PUT", f"/llm/providers/{legacy}", {"version": 0, "secret": rotated})
         assert visible["has_secret"] and rotated not in json.dumps(visible)
+        wait_for_update()
+        before = len(upstream.calls)
         assert complete("chat").model == "chat"
         last(dated, "deploy-chat", rotated)
+        assert client.responses.create(model="native", input="After rotation.").output_text == TEXT
+        last("/openai/v1/responses", "deploy-native", rotated)
+        assert len(upstream.calls) == before + 2
         before = len(upstream.calls)
+        manage("DELETE", f"/llm/models/{native['id']}/teams/{team}", status=204)
+        wait_for_update()
+        expect_error(lambda: client.responses.create(model="native", input="After revocation."),
+                     403, "model_access_denied")
         manage("DELETE", f"/llm/models/{chat['id']}/teams/{team}", status=204)
+        wait_for_update()
         expect_error(lambda: complete("chat"), 403, "model_access_denied")
         assert len(upstream.calls) == before
 
@@ -196,7 +246,7 @@ def run(jar, settings=None):
         finally:
             upstream.shutdown()
             worker.join()
-    print("PASS Azure SDK JSON, SSE, embeddings, mixed fallback, key rotation and grant revocation")
+    print("PASS Azure SDK Chat and native Responses JSON/SSE, embeddings, mixed fallback, key rotation and grant revocation")
 
 
 if __name__ == "__main__":

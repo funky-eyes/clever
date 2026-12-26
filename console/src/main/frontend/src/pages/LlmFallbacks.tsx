@@ -128,7 +128,7 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
   const instructionOptions = Object.entries(instructionPolicies).map(([value, label]) => ({ value, label: t(label) }));
   const showInstructionPolicy = ['chat', 'responses_bridge', 'responses_auto'].includes(model.capability);
   const surfaceOptions = (provider: Provider | undefined) => Object.entries(responsesSurfaces)
-    .filter(([value]) => value !== 'native' || !provider || provider.adapter === 'openai')
+    .filter(([value]) => value !== 'native' || !provider || supportsModelCapability(provider.adapter, 'responses'))
     .map(([value, label]) => ({ value, label: t(label) }));
   const { showTimeouts, showRoutingOptions } = routingControls(model.capability);
   const showWeights = strategy === 'round_robin' || strategy === 'consistent_hash' || strategy === 'least_busy';

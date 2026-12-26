@@ -46,23 +46,20 @@ final class AzureCohere {
         var source = input.body().path("input");
         if (source.isArray()) source.forEach(texts::add);
         else texts.add(source);
-        body.putArray("embedding_types").add("float");
+        body.putArray("embedding_types").add(input.base64() ? "base64" : "float");
         if (input.dimensions() != 0) body.put("output_dimension", input.dimensions());
         return body;
     }
 
     static OpenAiChatAdapter.JsonResult embeddingsResponse(byte[] bytes, String alias, OpenAiEmbeddings.Request input) {
         var upstream = NativeLlmProvider.embeddingEnvelope(bytes);
-        var vectors = upstream.path("embeddings").path("float");
+        var vectors = upstream.path("embeddings").path(input.base64() ? "base64" : "float");
         if (!vectors.isArray() || vectors.size() != input.count()) throw Failure.provider();
         var projected = JSON.createObjectNode().put("object", "list").put("model", alias);
         var data = projected.putArray("data");
         int index = 0;
         for (var vector : vectors)
-            data.addObject()
-                    .put("object", "embedding")
-                    .put("index", index++)
-                    .set("embedding", NativeLlmProvider.embeddingVector(vector, input));
+            data.addObject().put("object", "embedding").put("index", index++).set("embedding", vector);
 
         var counts = OpenAiEmbeddings.cohereCounts(upstream);
         if (counts != null)

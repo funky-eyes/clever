@@ -436,7 +436,8 @@ public interface LlmRegistry {
     static boolean supports(String adapter, Capability capability) {
         if (capability == Capability.RESPONSES_AUTO) return supports(adapter, Capability.RESPONSES_BRIDGE);
         if (capability == Capability.SEMANTIC_CLASSIFIER) return LlmNativeClassifier.adapter(adapter);
-        if (LlmNativeClassifier.TYPESAFE.equals(adapter)) return false;
+        if (LlmNativeClassifier.TYPESAFE.equals(adapter) || SystemOne.OPEN_ROUTER.equals(adapter))
+            return capability == Capability.DECISIONS;
         if (capability == Capability.FUN_ASR) return LlmFunAsrWire.supports(adapter);
         if (LlmFunAsrWire.CHINA_ADAPTER.equals(adapter)) return false;
         if (OpenAiRerank.COHERE.equals(adapter) || OpenAiRerank.JINA.equals(adapter))
@@ -459,6 +460,8 @@ public interface LlmRegistry {
         if (AzureOpenAi.ADAPTER.equals(adapter)) {
             return switch (capability) {
                 case CHAT,
+                        RESPONSES,
+                        DECISIONS,
                         RESPONSES_BRIDGE,
                         EMBEDDINGS,
                         FILES,

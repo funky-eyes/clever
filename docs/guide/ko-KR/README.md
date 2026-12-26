@@ -340,13 +340,17 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 라우팅 정책에서 Messages 또는 Responses를 Chat으로 변환할 때 대화 중간 지시를 대상별로 설정할 수 있습니다. **기존 동작**은 현재 동작을 유지하고, **지시 역할 유지**는 system/developer 역할을 유지하며, **사용자 알림**은 권한이 더 낮은 표시된 메시지를 보냅니다. 대체 대상에는 해당 대상의 설정이 적용됩니다. [자세히](../../llm-registry.md#mid-conversation-instructions-on-translated-chat-targets)
 
-OpenAI 호환 공급자에 결정 모델 별칭을 등록하고 호출자에게 권한을 부여하면 텍스트를 분류하거나 점수를 매길 수 있습니다. `POST /v1/decisions`에는 질문 배열을, `POST /v1/systemone`에는 이름을 붙인 질문을 보냅니다. [결정 모델](../../llm-registry.md#decision-models)
+호출자에게 `decisions` 별칭을 사용할 권한을 부여하면 텍스트를 분류하거나 점수를 매길 수 있습니다. `openai`, `typesafe`, `openrouter`를 선택할 수 있으며 Microsoft Foundry에는 `azure-openai`를 사용합니다. `POST /v1/decisions`에는 질문 배열을, `POST /v1/systemone`에는 이름을 붙인 질문을 보냅니다. [결정 모델](../../llm-registry.md#decision-models)
+
+Foundry Cohere용 `azure-cohere` 어댑터는 한 번에 최대 96개의 텍스트를 받습니다. `encoding_format`에 `float` 또는 `base64`를 지정하면 공급자가 해당 형식으로 반환합니다. 선택 사항인 `embedding_types` 배열에는 같은 값 하나만 넣습니다. Vertex SDK는 Clever 토큰과 `gemini_generate` 별칭으로 `v1beta1` Google 게시자 경로를 사용할 수 있습니다. 프로젝트와 위치는 등록된 Vertex Gemini 공급자와 일치해야 합니다.
 
 OpenAI 호환 공급자에 파일 별칭을 만들고 호출자에게 권한을 부여합니다. 업로드할 때 `X-Clever-Model`로 별칭을 지정하고 반환된 파일 ID로 메타데이터 조회, 다운로드 또는 삭제를 수행합니다. [파일 API](../../llm-registry.md#files)
 
 동일한 공급자의 배치 또는 미세 조정 별칭과 파일 별칭을 호출자에게 부여합니다. 데이터 세트를 업로드하고 공개 파일 ID로 작업을 만든 다음 작업 ID로 최신 상태를 조회합니다. [비동기 작업](../../llm-registry.md#batch-and-fine-tuning-jobs) 프로덕션 스냅샷을 사용하면 파일 연결과 삭제가 비동기로 저장됩니다. 업로드된 파일은 데이터베이스에서 연결이 확인된 뒤 읽거나 작업 입력으로 사용할 수 있으며, 다른 노드에는 스냅샷 갱신 후 반영됩니다. 쓰기 큐가 가득 차면 업스트림 전송 전에 변경을 거부하며 비정상 종료 시 미저장 연결이 유실될 수 있습니다. 배치 및 미세 조정 작업의 연결, 상태와 이벤트 커서도 비동기로 저장됩니다. 새 작업은 데이터베이스에서 연결이 확인된 뒤 조회할 수 있습니다. 저장 대기 중인 상태는 노드마다 일시적으로 다를 수 있으며 최종적으로 데이터베이스에 먼저 저장된 종료 상태가 적용됩니다. 생성된 파일은 저장 및 스냅샷 갱신 후 읽을 수 있습니다. 공급자 작업 ID가 중복되면 미확인 핸들이 무효화됩니다. 관련 팀이나 리소스가 삭제되어 데이터베이스 제약 조건으로 거부된 연결은 무효화되며 이후 쓰기를 막지 않습니다.
 
 허용된 Zhipu AI 동영상 생성 별칭으로 텍스트를 제출하고 작업 상태를 조회한 뒤 MP4를 내려받습니다. Gemini GenerateContent 별칭은 Gemini SDK의 텍스트 생성 및 지원되는 함수 호출을 처리합니다. [동영상 작업](../../llm-registry.md#asynchronous-video-generation) · [Gemini API](../../llm-registry.md#gemini-generatecontent) 프로덕션 스냅샷을 사용하면 동영상 작업 연결과 상태가 비동기로 저장됩니다. 요청을 보낸 노드는 저장 대기 중인 상태를 읽을 수 있으며 다른 노드에는 저장과 스냅샷 갱신 후 반영됩니다. 쓰기 큐가 가득 차면 업스트림 전송 전에 새 변경을 거부하며, 비정상 종료 시 미저장 연결이 유실될 수 있습니다. 요청 식별자를 검증할 수 없는 제공업체는 데이터베이스에서 연결을 확인한 뒤에만 동영상 작업을 조회하거나 내려받을 수 있습니다. 저장 중 같은 제공업체 작업 ID가 이미 연결된 것으로 확인되면 대기 중인 핸들은 무효화됩니다.
+
+Zhipu의 `PROCESSING`은 제출 시점부터 `in_progress`로 표시됩니다. 기본적으로 게이트웨이가 MP4를 중계하고 서명된 URL을 공개하지 않습니다. 클라이언트가 서명된 URL을 볼 권한이 있는 경우에만 신뢰하는 HTTPS 출처를 `CLEVER_LLM_VIDEO_REDIRECT_ORIGINS`에 추가하세요. 302 리디렉션을 따르기 전에 게이트웨이 인증 정보를 제거하고 클라이언트에서 다운로드 크기를 제한하세요. [다운로드 정책](../../CONFIGURATION.md#video-asset-delivery)
 
 권한이 부여된 Realtime 별칭으로 텍스트 및 오디오 WebSocket 세션을 시작합니다. 관리형 패스스루에서 공급자의 고정 HTTP 메서드와 경로를 호출자에게 허용할 수 있습니다. [Realtime WebSocket](../../llm-registry.md#realtime-websocket) · [관리형 패스스루](../../llm-registry.md#governed-passthrough)
 
@@ -381,6 +385,8 @@ Responses는 호환되는 Chat 대상으로 인라인 WAV 또는 MP3 오디오�
 네이티브 Claude 별칭은 모델 별칭 설정에서 Anthropic 프롬프트 캐싱을 켜고 5분 또는 1시간의 유지 시간과 1개 또는 2개의 중단점을 선택할 수 있습니다. 사용량 보고서에 캐시 읽기와 쓰기가 별도로 표시됩니다. [Anthropic 프롬프트 캐싱](../../llm-registry.md#anthropic-prompt-caching)
 
 Azure OpenAI를 사용하려면 공급자 프로토콜로 **Azure OpenAI**를 선택하고 리소스 주소를 입력합니다. 업스트림 모델 ID에는 Azure 배포 이름을 지정합니다. API 키 또는 Entra 서비스 주체 자격 증명을 사용할 수 있습니다. [Azure 설정 및 API 버전](../../llm-registry.md#azure-openai-provider)
+
+Azure의 무상태 네이티브 Responses는 Chat에서 날짜 기반 API 버전을 사용하더라도 `/openai/v1/responses`로 요청하며 `model`에 배포 이름을 지정합니다. `responses`를 선택하거나 `responses_auto`의 Azure 대상을 `native`로 설정하세요. Azure 자동 모드는 기본적으로 Chat 브리지를 사용합니다. Azure 네이티브 경로에서는 저장된 응답으로 대화를 이어갈 수 없습니다.
 
 **AWS Bedrock**에는 리전별 Runtime 주소와 SigV4 자격 증명 JSON을 입력합니다. **Google Vertex AI**에는 프로젝트와 위치가 포함된 주소 및 서비스 계정 키를 입력합니다. 두 프로토콜 모두 Chat과 지정된 텍스트 임베딩 모델을 지원합니다. [Bedrock 설정](../../llm-registry.md#aws-bedrock-provider) · [Vertex AI 설정](../../llm-registry.md#google-vertex-ai-provider)
 

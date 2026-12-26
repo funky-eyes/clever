@@ -37,6 +37,13 @@ test('native cloud providers restrict aliases to supported model capabilities', 
   ];
   for (const capability of ['files', 'batch', 'fine_tuning']) assert.ok(supportsModelCapability('openai', capability));
   assert.ok(supportsModelCapability('openai', 'decisions'));
+  for (const adapter of ['typesafe', 'openrouter']) {
+    assert.ok(providerAdapters.includes(adapter));
+    assert.deepEqual(supported.filter(capability => supportsModelCapability(adapter, capability)), ['decisions']);
+    assert.equal(supportsModelCapability(adapter, 'semantic_classifier'), adapter === 'typesafe');
+    const row = { id: adapter, team_id: null, name: adapter, adapter, base_url: 'https://provider.example', enabled: true, has_secret: true, version: 0 };
+    assert.deepEqual(registryPage('providers', null, { items: [row] }).rows, [row]);
+  }
   assert.ok(supportsModelCapability('openai', 'gemini_generate'));
   assert.equal(supportsModelCapability('openai', 'video'), false);
   for (const capability of ['realtime', 'passthrough']) assert.ok(supportsModelCapability('openai', capability));
@@ -57,8 +64,8 @@ test('native cloud providers restrict aliases to supported model capabilities', 
   }
   assert.deepEqual(supported.filter(capability => supportsModelCapability('anthropic', capability)), ['chat', 'responses_bridge', 'responses_auto']);
   assert.deepEqual(supported.filter(capability => supportsModelCapability('azure-openai', capability)),
-    ['chat', 'realtime', 'chat_audio_input', 'chat_audio_output', 'embeddings', 'responses_bridge', 'responses_auto', 'speech',
-      'image_generation', 'image_editing', 'transcription', 'translation', 'files', 'batch', 'fine_tuning']);
+    ['chat', 'realtime', 'chat_audio_input', 'chat_audio_output', 'embeddings', 'responses', 'responses_bridge', 'responses_auto', 'speech',
+      'image_generation', 'image_editing', 'transcription', 'translation', 'files', 'batch', 'fine_tuning', 'decisions']);
   assert.ok(providerAdapters.includes('azure-cohere'));
   assert.deepEqual(supported.filter(capability => supportsModelCapability('azure-cohere', capability)),
     ['embeddings', 'rerank']);

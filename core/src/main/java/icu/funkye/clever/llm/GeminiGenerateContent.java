@@ -18,7 +18,8 @@ import static icu.funkye.clever.llm.OpenAiChatJson.whole;
 final class GeminiGenerateContent {
     private GeminiGenerateContent() {}
 
-    record Request(GatewayRequest caller, String alias, boolean stream, ObjectNode nativeBody) {
+    record Request(
+            GatewayRequest caller, String alias, boolean stream, ObjectNode nativeBody, VertexLlm.Publisher publisher) {
         ObjectNode routingBody() {
             var body = JSON.createObjectNode().put("model", alias).put("stream", stream);
             var cap = nativeBody.path("generationConfig").path("maxOutputTokens");
@@ -76,7 +77,12 @@ final class GeminiGenerateContent {
                     415, "invalid_request_error", "unsupported_media_type", null, "Expected application/json.");
         var body = OpenAiChatJson.requestObject(request.body());
         if (body == null) throw Failure.invalid(null, "Expected a single UTF-8 JSON object.");
-        return new Request(request.withHeaders(headers), model, stream, body);
+        return new Request(
+                request.withHeaders(headers),
+                model,
+                stream,
+                body,
+                VertexLlm.Publisher.parse(request.pathParam("project"), request.pathParam("location")));
     }
 
     private static Failure unknownAction() {

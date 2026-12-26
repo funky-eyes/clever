@@ -108,13 +108,13 @@ class OpenAiVideoJobsTest {
                 .put("id", "remote")
                 .put("request_id", OpenAiVideoWire.requestId(ID))
                 .put("task_status", "PROCESSING");
-        assertThat(OpenAiVideoWire.project(remote, prior, MODEL, "remote", true)
+        assertThat(OpenAiVideoWire.project(remote, prior, MODEL, "remote")
                         .path("status")
                         .textValue())
-                .isEqualTo("queued");
+                .isEqualTo("in_progress");
         remote.put("task_status", "SUCCESS");
         remote.putArray("video_result").addObject().put("url", "provider-result");
-        var completed = OpenAiVideoWire.project(remote, prior, MODEL, "remote", false);
+        var completed = OpenAiVideoWire.project(remote, prior, MODEL, "remote");
         assertThat(completed.path("status").textValue()).isEqualTo("completed");
         assertThat(completed.path("progress").intValue()).isEqualTo(100);
         assertThat(completed.toString()).doesNotContain("private prompt", "provider-result", "remote", MODEL);
@@ -123,9 +123,48 @@ class OpenAiVideoJobsTest {
                 remote.deepCopy().put("request_id", "other"),
                 remote.deepCopy().put("model", "other"),
                 remote.deepCopy().put("task_status", "UNKNOWN"))) {
-            assertThatThrownBy(() -> OpenAiVideoWire.project(invalid, prior, MODEL, "remote", false))
+            assertThatThrownBy(() -> OpenAiVideoWire.project(invalid, prior, MODEL, "remote"))
                     .isInstanceOfSatisfying(
                             Failure.class, error -> assertThat(error.status).isEqualTo(502));
+        }
+    }
+
+    @Test
+    void requiresAnIndependentExactOriginBeforeDisclosingASignedUrl() {
+        var approved = OpenAiVideoWire.redirectOrigins("https://ASSET.example:443/,https://extra.example:9443");
+        var storage = OpenAiVideoWire.assetOrigins("https://asset.example,https://asset.example:8443");
+        var signed = OpenAiVideoWire.assetUri("https://asset.example/a.mp4?sig=q%2Babc%3D", storage);
+        assertThat(OpenAiVideoWire.redirectLocation(signed, approved, "fixture-key"))
+                .isEqualTo(signed.toString());
+        assertThat(OpenAiVideoWire.redirectLocation(signed, OpenAiVideoWire.redirectOrigins(null), "fixture-key"))
+                .isNull();
+        assertThat(OpenAiVideoWire.redirectLocation(
+                        URI.create("https://asset.example:8443/a.mp4"), approved, "fixture-key"))
+                .isNull();
+        assertThat(OpenAiVideoWire.redirectLocation(
+                        URI.create("https://extra.example:9443/a.mp4"), approved, "fixture-key"))
+                .isEqualTo("https://extra.example:9443/a.mp4");
+        assertThatThrownBy(() -> OpenAiVideoWire.assetUri("https://extra.example:9443/a.mp4", storage))
+                .isInstanceOf(Failure.class);
+        for (String bad : List.of(
+                "http://asset.example",
+                "https://asset.example?sig=private",
+                "https://private@asset.example",
+                "https://asset.example#private",
+                "https://asset.example//",
+                "https://asset.example,",
+                "https://asset.example/[x]")) {
+            assertThatThrownBy(() -> OpenAiVideoWire.redirectOrigins(bad))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("CLEVER_LLM_VIDEO_REDIRECT_ORIGINS")
+                    .hasMessageNotContaining("private");
+        }
+        for (String bad :
+                List.of("fixture-key.mp4", "a.mp4?token=fixture%2Dkey", "a.mp4?v=%00", "a.mp4?v=" + "云".repeat(500))) {
+            var asset = OpenAiVideoWire.assetUri("https://asset.example/" + bad, storage);
+            assertThatThrownBy(() -> OpenAiVideoWire.redirectLocation(asset, approved, "fixture-key"))
+                    .isInstanceOf(Failure.class)
+                    .hasMessageNotContaining("fixture-key");
         }
     }
 

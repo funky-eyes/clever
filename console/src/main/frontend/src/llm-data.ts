@@ -1,5 +1,5 @@
 export type LlmApi = (path: string, init?: RequestInit) => Promise<unknown>;
-export const providerAdapters = ['openai', 'anthropic', 'azure-openai', 'azure-cohere', 'bedrock', 'vertex', 'google', 'typesafe', 'zhipuai', 'runwayml', 'alibaba', 'alibaba-cn', 'volcengine', 'cohere', 'jina'] as const;
+export const providerAdapters = ['openai', 'anthropic', 'azure-openai', 'azure-cohere', 'bedrock', 'vertex', 'google', 'typesafe', 'openrouter', 'zhipuai', 'runwayml', 'alibaba', 'alibaba-cn', 'volcengine', 'cohere', 'jina'] as const;
 export type ProviderAdapter = typeof providerAdapters[number];
 const isProviderAdapter = (value: unknown): value is ProviderAdapter =>
   providerAdapters.some(adapter => value === adapter);
@@ -17,7 +17,8 @@ export type Provider = {
 };
 export type ModelCapability = 'chat' | 'gemini_generate' | 'video' | 'realtime' | 'fun_asr' | 'passthrough' | 'chat_audio_input' | 'chat_audio_output' | 'embeddings' | 'responses' | 'responses_bridge' | 'responses_auto' | 'responses_state' | 'decisions' | 'semantic_classifier' | 'files' | 'batch' | 'fine_tuning' | 'rerank' | 'speech' | 'image_generation' | 'image_editing' | 'transcription' | 'translation' | 'completions';
 export const supportsModelCapability = (adapter: ProviderAdapter, capability: ModelCapability): boolean => {
-  if (adapter === 'typesafe') return capability === 'semantic_classifier';
+  if (adapter === 'typesafe') return capability === 'semantic_classifier' || capability === 'decisions';
+  if (adapter === 'openrouter') return capability === 'decisions';
   if (capability === 'semantic_classifier') return adapter === 'google';
   if (capability === 'fun_asr') return adapter === 'alibaba' || adapter === 'alibaba-cn';
   if (adapter === 'alibaba-cn') return false;
@@ -35,7 +36,8 @@ export const supportsModelCapability = (adapter: ProviderAdapter, capability: Mo
       adapter === 'vertex' || adapter === 'azure-openai')) ||
     ((adapter === 'bedrock' || adapter === 'vertex') && capability === 'embeddings') ||
     (adapter === 'azure-openai' && (
-      capability === 'embeddings' || capability === 'chat_audio_input' || capability === 'chat_audio_output' ||
+      capability === 'decisions' || capability === 'embeddings' || capability === 'responses' ||
+      capability === 'chat_audio_input' || capability === 'chat_audio_output' ||
       capability === 'speech' || capability === 'transcription' || capability === 'translation' ||
       capability === 'image_generation' || capability === 'image_editing' || capability === 'files' ||
       capability === 'batch' || capability === 'fine_tuning'

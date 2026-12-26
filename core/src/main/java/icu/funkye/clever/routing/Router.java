@@ -347,6 +347,7 @@ public final class Router {
         if (SetHolder.LLM_PATHS.contains(path)) return true;
         return path.startsWith("/v1/models/")
                 || path.startsWith("/v1beta/models/")
+                || path.startsWith("/v1beta1/projects/") && path.contains("/publishers/google/models/")
                 || path.startsWith("/v1/passthrough/")
                 || path.startsWith("/v1/files/")
                 || path.startsWith("/v1/videos/")

@@ -698,7 +698,7 @@ class OpenAiRerankContractTest {
                 new Reply(
                         200,
                         """
-                {"embeddings":{"float":[[0.5,-1.5]]},"meta":{"billed_units":{"input_tokens":7}}}
+                {"embeddings":{"base64":["AAAAPwAAwL8="]},"meta":{"billed_units":{"input_tokens":7}}}
                 """));
         String embed = "/v1/embeddings";
         for (String malformed : List.of(
@@ -726,6 +726,51 @@ class OpenAiRerankContractTest {
         assertThat(foundryEmbed.body().path("model").asText()).isEqualTo("Cohere-embed");
         assertThat(foundryEmbed.body().path("input_type").asText()).isEqualTo("search_query");
         assertThat(foundryEmbed.body().path("output_dimension").intValue()).isEqualTo(2);
+        assertThat(foundryEmbed.body().path("embedding_types").toString()).isEqualTo("[\"base64\"]");
+        assertThat(foundryEmbed.body().has("encoding_format")).isFalse();
+        String explicit =
+                """
+                {"model":"foundry-embed","input":["one","two"],"embedding_types":["base64"]}
+                """;
+        var previous = usage.aggregate(team, tokenId, embedFoundry);
+        assertThat(previous.input()).isEqualByComparingTo("7");
+        for (String unsupported : List.of(
+                explicit.replace("foundry-embed", "bedrock-embed"),
+                explicit.replace("\"embedding_types\"", "\"encoding_format\":\"float\",\"embedding_types\""),
+                explicit.replace("[\"base64\"]", "[\"base64\",\"float\"]"))) {
+            json(gateway.post(embed, token, unsupported), 400);
+        }
+        assertThat(observed).isEmpty();
+        assertThat(usage.aggregate(team, tokenId, embedFoundry).attempts()).isEqualTo(previous.attempts());
+        reply.set(
+                new Reply(
+                        200,
+                        """
+                {"embeddings":{"base64":["AAAAPwAAwL8=","AACAPwAAgD8="]},"meta":{"billed_units":{"input_tokens":3}}}
+                """));
+        var pair = json(gateway.post(embed, token, explicit), 200);
+        assertThat(pair.at("/data/1/embedding").asText()).isEqualTo("AACAPwAAgD8=");
+        assertThat(pair.at("/usage/prompt_tokens").intValue()).isEqualTo(3);
+        var explicitWire = observed.remove();
+        assertThat(explicitWire.body().at("/embedding_types/0").asText()).isEqualTo("base64");
+        assertThat(explicitWire.body().path("input_type").asText()).isEqualTo("search_document");
+        assertThat(usage.aggregate(team, tokenId, embedFoundry).succeeded()).isEqualTo(previous.succeeded() + 1);
+        reply.set(
+                new Reply(
+                        200,
+                        """
+                {"embeddings":{"float":[[0.5,-1.5],[1,1]]},"meta":{"billed_units":{"input_tokens":95}}}
+                """));
+        var wrongEncoding = gateway.post(embed, token, explicit);
+        assertThat(wrongEncoding.statusCode()).isEqualTo(502);
+        assertThat(wrongEncoding.body()).doesNotContain("azure-cohere-key", "billed_units");
+        assertThat(observed.remove().body().at("/embedding_types/0").asText()).isEqualTo("base64");
+        assertThat(usage.aggregate(team, tokenId, embedFoundry).upstreamErrors())
+                .isEqualTo(previous.upstreamErrors() + 1);
+        var floating = json(gateway.post(embed, token, explicit.replace("base64", "float")), 200);
+        assertThat(floating.at("/data/0/embedding/0").doubleValue()).isEqualTo(0.5);
+        assertThat(observed.remove().body().at("/embedding_types/0").asText()).isEqualTo("float");
+        assertThat(observed).isEmpty();
 
         json(gateway.post(embed, token, "{\"model\":\"foundry-embed\",\"input\":[1,2]}"), 400);
         json(gateway.post(embed, token, "{\"model\":\"bedrock-embed\",\"input\":\"text\",\"dimensions\":2}"), 400);
@@ -746,7 +791,7 @@ class OpenAiRerankContractTest {
         assertThat(awsEmbed.body().path("input_type").asText()).isEqualTo("search_query");
         assertThat(awsEmbed.body().path("output_dimension").intValue()).isEqualTo(256);
         assertThat(awsEmbed.body().at("/embedding_types/0").asText()).isEqualTo("float");
-        assertThat(usage.aggregate(team, tokenId, embedFoundry).input()).isEqualByComparingTo("7");
+        assertThat(usage.aggregate(team, tokenId, embedFoundry).input()).isEqualByComparingTo("105");
         assertThat(usage.aggregate(team, tokenId, embedBedrock).reported()).isZero();
         assertThat(observed).isEmpty();
         for (boolean azure : List.of(true, false)) {

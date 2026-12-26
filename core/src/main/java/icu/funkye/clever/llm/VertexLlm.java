@@ -41,6 +41,27 @@ final class VertexLlm implements NativeLlmProvider {
             "inline-tools-2026-09-15");
     private final VertexOAuth oauth = new VertexOAuth();
 
+    /** A caller may narrow the registered Google publisher scope, never supply a network target. */
+    record Publisher(String path) {
+        static Publisher parse(String project, String location) {
+            if (project == null && location == null) return null;
+            String path = "/v1/projects/" + project + "/locations/" + location;
+            if (location == null || !BASE_PATH.matcher(path).matches() || path.endsWith("/"))
+                throw OpenAiApi.Failure.invalid("model", "Invalid Vertex project or location.");
+            return new Publisher(path);
+        }
+
+        boolean accepts(LlmRegistry.Route route) {
+            return accepts(route.adapter(), route.providerModel(), URI.create(route.baseUrl()));
+        }
+
+        boolean accepts(String adapter, String model, URI base) {
+            if (!"vertex".equals(adapter) || claudeModel(model)) return false;
+            validateBase(base);
+            return path.equals(base.getRawPath()) || (path + "/").equals(base.getRawPath());
+        }
+    }
+
     static void validateBase(URI base) {
         if (base.getHost() == null
                 || base.getRawUserInfo() != null

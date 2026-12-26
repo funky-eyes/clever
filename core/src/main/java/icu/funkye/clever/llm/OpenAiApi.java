@@ -242,14 +242,8 @@ public final class OpenAiApi {
                     null,
                     "Realtime requires an HTTP/1.1 WebSocket upgrade.");
         }));
-        if (videoStore != null && targets != null) {
-            var video = adapter.videoJobs(callers, videoStore, maxUploadBytes, targets, telemetry);
-            router.post(
-                    "/v1/videos",
-                    correlated(guarded(request -> video.create(request, new LlmUsageStore.Key(REQUEST_ID.get(), 1)))));
-            router.get("/v1/videos/{id}", correlated(guarded(video::get)));
-            router.get("/v1/videos/{id}/content", correlated(guarded(video::content)));
-        }
+        if (videoStore != null && targets != null)
+            registerVideo(router, adapter.videoJobs(callers, videoStore, maxUploadBytes, targets, telemetry));
         if (fileStore != null && jobStore != null) {
             for (var capability : java.util.List.of(LlmRegistry.Capability.BATCH, LlmRegistry.Capability.FINE_TUNING)) {
                 var jobs = adapter.jobs(callers, fileStore, jobStore, capability);
@@ -277,6 +271,7 @@ public final class OpenAiApi {
         });
         var gemini = correlated(request -> GeminiGenerateContent.failureResponse(generateContent.handle(request)));
         router.post("/v1beta/models/{action}", gemini);
+        router.post("/v1beta1/projects/{project}/locations/{location}/publishers/google/models/{action}", gemini);
         router.post("/v1/models/{action}", gemini);
         if (adapter.usageStore() != null)
             router.get("/v1/request-explanations", correlated(guarded(this::ownExplanation)));
@@ -304,6 +299,14 @@ public final class OpenAiApi {
         router.post(
                 "/v1/messages/count_tokens",
                 correlated(anthropicRoute(r -> anthropic(r, AnthropicAction.COUNT)), "request-id"));
+    }
+
+    void registerVideo(Router router, OpenAiVideoJobs video) {
+        router.post(
+                "/v1/videos",
+                correlated(guarded(request -> video.create(request, new LlmUsageStore.Key(REQUEST_ID.get(), 1)))));
+        router.get("/v1/videos/{id}", correlated(guarded(video::get)));
+        router.get("/v1/videos/{id}/content", correlated(guarded(video::content)));
     }
 
     private GatewayHandler correlated(GatewayHandler handler) {
@@ -466,6 +469,21 @@ public final class OpenAiApi {
             trace.skipRemaining(routes, 0, "protocol_incompatible");
             caller.current();
             throw new LlmCallerAccess.Denied();
+        }
+        var publisher = gemini == null ? null : gemini.publisher();
+        if (publisher != null) {
+            routes = trace.filter(routes, publisher::accepts, "protocol_incompatible");
+            if (routes.isEmpty()) {
+                caller.current();
+                throw new LlmCallerAccess.Denied();
+            }
+        }
+        if (decisions != null && !SystemOne.supports(decisions)) {
+            routes = trace.filter(routes, route -> "openai".equals(route.adapter()), "protocol_incompatible");
+            if (routes.isEmpty()) {
+                caller.current();
+                throw Failure.invalid(null, "The request requires an OpenAI Decisions target.");
+            }
         }
         if (rerank != null && rerank.nativeOption() != null) {
             routes = trace.filter(routes, route -> rerank.supportedBy(route.adapter()), "protocol_incompatible");
@@ -856,6 +874,7 @@ public final class OpenAiApi {
                     chatPolicy,
                     body,
                     requestedTags,
+                    publisher,
                     cacheKey,
                     cached,
                     null,
@@ -899,6 +918,7 @@ public final class OpenAiApi {
                         chatPolicy,
                         body,
                         requestedTags,
+                        publisher,
                         cacheKey,
                         candidate,
                         local != null ? local.similarity() : sharedMatch.similarity(),
@@ -1153,6 +1173,8 @@ public final class OpenAiApi {
                         || audioInput && !audioIn
                         || audioOutput && !audioOut) throw new LlmCallerAccess.Denied();
                 if (binding != null) affinity.current(binding);
+                if (publisher != null && !publisher.accepts(wire, model.providerModel(), base))
+                    throw new LlmCallerAccess.Denied();
                 if (gemini != null && GoogleGemini.ADAPTER.equals(wire)) {
                     return adapter.invokeGoogleGemini(
                             gemini,
@@ -1195,6 +1217,18 @@ public final class OpenAiApi {
                                     || !model.equals(freshModel)) throw new LlmCallerAccess.Denied();
                             return null;
                         });
+                if (decisions != null && !"openai".equals(wire))
+                    return adapter.invokeSystemOne(
+                            decisions,
+                            model,
+                            wire,
+                            base,
+                            secret,
+                            abort,
+                            dispatchKey,
+                            credentialId,
+                            attemptDeadline,
+                            currentProvider);
                 if (AzureCohere.ADAPTER.equals(wire)) {
                     return adapter.invokeAzureCohere(
                             rerank,
@@ -1335,7 +1369,7 @@ public final class OpenAiApi {
                 var outboundTranslation = translated == null || outboundBody == body
                         ? translated
                         : OpenAiAnthropicBridge.request(outboundMessages);
-                if (AzureOpenAi.ADAPTER.equals(wire)) {
+                if (responses == null && AzureOpenAi.ADAPTER.equals(wire)) {
                     var azureBody = outboundTranslation == null ? outboundBody : outboundTranslation;
                     return adapter.invokeAzure(
                             azureBody,
@@ -1428,8 +1462,7 @@ public final class OpenAiApi {
                     return adapter.respond(
                             nativeResponses,
                             model,
-                            base,
-                            secret,
+                            new OpenAiChatAdapter.MediaProvider(base, wire, secret, currentProvider),
                             request.requestAborted(),
                             dispatchKey,
                             credentialId,
@@ -1897,9 +1930,10 @@ public final class OpenAiApi {
     private boolean supportsNativeRequest(
             LlmRegistry.Route route, ObjectNode body, OpenAiEmbeddings.Request embeddings) {
         if (embeddings != null) {
+            if (AzureCohere.ADAPTER.equals(route.adapter())) return AzureCohere.supports(embeddings);
+            if (embeddings.body().has("embedding_types")) return false;
             if (GoogleGemini.ADAPTER.equals(route.adapter()))
                 return embeddings.textInput() && embeddings.inputType() == null;
-            if (AzureCohere.ADAPTER.equals(route.adapter())) return AzureCohere.supports(embeddings);
             if (embeddings.inputType() != null
                     && !("bedrock".equals(route.adapter()) && BedrockLlm.cohereEmbeddingModel(route.providerModel())))
                 return false;
@@ -2064,6 +2098,7 @@ public final class OpenAiApi {
             LlmRegistry.ChatPolicy policy,
             ObjectNode body,
             List<String> requestedTags,
+            VertexLlm.Publisher publisher,
             LlmExactChatCache.Key requestKey,
             GatewayResponse cached,
             Double similarity,
@@ -2072,7 +2107,7 @@ public final class OpenAiApi {
             LlmExternalChatInspector.BeforeDispatch guardRevision,
             LlmChatGuardrails.Scope guardScope)
             throws Exception {
-        recheckChatCache(caller, route, policy, body, requestedTags, requestKey);
+        recheckChatCache(caller, route, policy, body, requestedTags, publisher, requestKey);
         if (abort.isAborted()) throw new IOException("Request aborted");
         var inspected = guardrails.inspectOutput(
                 policy.guardrails(),
@@ -2087,7 +2122,7 @@ public final class OpenAiApi {
         if (!inspected.reusable()) return null;
         // Inspection can wait on an external service, so the route and policy are validated again afterwards.
         if (policy.externalGuardrails() != null || guardScope.active())
-            recheckChatCache(caller, route, policy, body, requestedTags, requestKey);
+            recheckChatCache(caller, route, policy, body, requestedTags, publisher, requestKey);
         if (abort.isAborted()) throw new IOException("Request aborted");
         return cacheHeaders.hit(inspected.response(), similarity);
     }
@@ -2099,11 +2134,13 @@ public final class OpenAiApi {
             LlmRegistry.ChatPolicy policy,
             ObjectNode body,
             List<String> requestedTags,
+            VertexLlm.Publisher publisher,
             LlmExactChatCache.Key requestKey)
             throws Exception {
         callers.recheck(caller, route);
         var current = callers.candidates(caller, route.alias());
         var eligible = current.stream()
+                .filter(candidate -> publisher == null || publisher.accepts(candidate))
                 .filter(current.getFirst().routingTags().selection(requestedTags))
                 // A cache hit implies a positive TTL and native Google cannot enforce the Chat policy at lookup,
                 // so such a target is excluded from the reusable reply's route list.

@@ -9,6 +9,27 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class OpenAiDecisionsTest {
+    @Test
+    void limitsSystemOneDispatchToRegisteredDecisionTargets() {
+        for (String adapter : new String[] {"openai", "typesafe", "azure-openai", "openrouter"}) {
+            assertThat(LlmRegistry.supports(adapter, LlmRegistry.Capability.DECISIONS))
+                    .as(adapter)
+                    .isTrue();
+        }
+        for (String adapter : new String[] {"google", "vertex", "bedrock", "azure-cohere", "anthropic"}) {
+            assertThat(LlmRegistry.supports(adapter, LlmRegistry.Capability.DECISIONS))
+                    .as(adapter)
+                    .isFalse();
+        }
+        for (var capability : LlmRegistry.Capability.values()) {
+            assertThat(LlmRegistry.supports("openrouter", capability))
+                    .isEqualTo(capability == LlmRegistry.Capability.DECISIONS);
+            assertThat(LlmRegistry.supports("typesafe", capability))
+                    .isEqualTo(capability == LlmRegistry.Capability.DECISIONS
+                            || capability == LlmRegistry.Capability.SEMANTIC_CLASSIFIER);
+        }
+    }
+
     private static final String SYSTEM =
             """
             {"model":"judge","state":"缺陷","questions":{

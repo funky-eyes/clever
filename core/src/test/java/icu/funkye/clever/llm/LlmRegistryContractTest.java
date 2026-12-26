@@ -1237,6 +1237,39 @@ public class LlmRegistryContractTest {
             throws Exception {
         String providers = "/teams/" + team + "/llm/providers";
         String models = "/teams/" + team + "/llm/models";
+        String azureEndpoint =
+                URI.create(base).resolve("/?api-version=2025-01-01-preview").toString();
+        var azure = JSON.createObjectNode()
+                .put("name", "native-azure")
+                .put("adapter", "azure-openai")
+                .put("base_url", azureEndpoint)
+                .put("secret", "azure-fixture");
+        var azureId = call(router, "POST", providers, session, azure.toString(), 201)
+                .path("id")
+                .asText();
+        var responses = JSON.createObjectNode()
+                .put("name", "native-azure-responses")
+                .put("provider_id", azureId)
+                .put("provider_model", "test-deployment")
+                .put("capability", "responses_state");
+        call(router, "POST", models, session, responses.toString(), 400);
+        call(
+                router,
+                "POST",
+                models,
+                session,
+                responses.put("capability", "responses").toString(),
+                201);
+        var azureRoute = replica.resolve(team, "native-azure-responses");
+        assertThat(azureRoute.capability()).isEqualTo(LlmRegistry.Capability.RESPONSES);
+        assertThat(azureRoute.adapter()).isEqualTo("azure-openai");
+        var deployment = replica.dispatchCurrent(azureRoute, POLICY, (entry, adapter, endpoint, secret) -> {
+            assertThat(endpoint).isEqualTo(URI.create(azureEndpoint));
+            assertThat(secret).isEqualTo("azure-fixture");
+            return entry.providerModel();
+        });
+        assertThat(deployment).isEqualTo("test-deployment");
+
         var keyGenerator = KeyPairGenerator.getInstance("RSA");
         keyGenerator.initialize(2048);
         byte[] privateKey = keyGenerator.generateKeyPair().getPrivate().getEncoded();
@@ -1351,6 +1384,74 @@ public class LlmRegistryContractTest {
         replica.replaceFallbacks(team, id, saved.version() + 1, List.of());
         replica.replaceFallbacks(team, id, saved.version() + 2, List.of(updated));
         assertThat(replica.fallbacks(team, id).routingOptions()).isEqualTo(new LlmRoutingOptions(sources, 0, Map.of()));
+        exerciseDecisionProviders(router, db, replica, base, team, session);
+    }
+
+    private static void exerciseDecisionProviders(
+            Router router, HikariDataSource db, LlmRegistry replica, String base, String team, String session)
+            throws Exception {
+        String providers = "/teams/" + team + "/llm/providers";
+        String models = "/teams/" + team + "/llm/models";
+        for (String adapter : List.of("typesafe", "openrouter", "azure-openai")) {
+            String alias = "judge-" + adapter;
+            String secret = "decision-test-" + adapter;
+            var root = URI.create(base).resolve("/");
+            var endpoint = root.resolve(
+                    switch (adapter) {
+                        case "typesafe" -> "/v1/systemone";
+                        case "openrouter" -> "/api/v1";
+                        default -> "/";
+                    });
+            var settings = JSON.createObjectNode()
+                    .put("name", alias)
+                    .put("adapter", adapter)
+                    .put("base_url", endpoint.toString())
+                    .put("secret", secret);
+            if (adapter.equals("openrouter")) {
+                call(
+                        router,
+                        "POST",
+                        providers,
+                        session,
+                        settings.deepCopy().put("base_url", root + "v1").toString(),
+                        400);
+                call(
+                        router,
+                        "POST",
+                        providers,
+                        session,
+                        settings.deepCopy().put("secret", "a,b").toString(),
+                        400);
+            }
+            var provider = call(router, "POST", providers, session, settings.toString(), 201);
+            assertThat(provider.toString()).doesNotContain(secret);
+            String providerId = provider.path("id").asText();
+            assertThat(ciphertext(db, providerId)).isNotEqualTo(secret);
+            var model = JSON.createObjectNode()
+                    .put("name", alias)
+                    .put("provider_id", providerId)
+                    .put("provider_model", "jev-judge")
+                    .put("capability", "decisions");
+            if (!"azure-openai".equals(adapter))
+                call(
+                        router,
+                        "POST",
+                        models,
+                        session,
+                        model.deepCopy().put("capability", "chat").toString(),
+                        400);
+            call(router, "POST", models, session, model.toString(), 201);
+            var route = replica.resolve(team, alias);
+            assertThat(route.capability()).isEqualTo(LlmRegistry.Capability.DECISIONS);
+            assertThat(route.adapter()).isEqualTo(adapter);
+            String deployed = replica.dispatchCurrent(route, POLICY, (entry, wire, target, key) -> {
+                assertThat(wire).isEqualTo(adapter);
+                assertThat(target).isEqualTo(endpoint);
+                assertThat(key).isEqualTo(secret);
+                return entry.providerModel();
+            });
+            assertThat(deployed).isEqualTo("jev-judge");
+        }
     }
 
     private static void exerciseTaggedFallback(

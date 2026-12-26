@@ -50,6 +50,17 @@ class AzureOpenAiTest {
     }
 
     @Test
+    void rejectsNonTextEntraFieldsAsInvalidConfiguration() {
+        for (String field : java.util.List.of("tenant_id", "client_id", "client_secret")) {
+            var bad = ((tools.jackson.databind.node.ObjectNode) OpenAiChatJson.JSON.readTree(ENTRA)).put(field, 17);
+            assertThatThrownBy(() -> AzureOpenAi.validateCredential(bad.toString()))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("Invalid Azure Entra credential")
+                    .hasMessageNotContaining(PASSWORD);
+        }
+    }
+
+    @Test
     void usesFreshEntraBearerAndEncodesFormWithoutSendingAnApiKey() throws Exception {
         var calls = new AtomicInteger();
         var exchanges = new java.util.concurrent.CopyOnWriteArrayList<String>();
@@ -92,6 +103,55 @@ class AzureOpenAiTest {
                     .contains("scope=https://cognitiveservices.azure.com/.default");
             assertThat(URLDecoder.decode(exchanges.get(1), StandardCharsets.UTF_8))
                     .contains("scope=https://ai.azure.com/.default");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void rejectsMalformedAndContradictoryEntraTokensWithoutExposingTheReply() throws Exception {
+        var reply = new java.util.concurrent.atomic.AtomicReference<String>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/" + TENANT + "/oauth2/v2.0/token", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                byte[] bytes = reply.get().getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            }
+        });
+        server.start();
+        try (var http = new ApacheLlmTransport(1, BUDGET)) {
+            var azure = new AzureOpenAi(
+                    http, URI.create("http://127.0.0.1:" + server.getAddress().getPort()));
+            String token =
+                    """
+                    {"token_type":"Bearer","expires_in":60,"access_token":"private-token","error":null}
+                    """;
+            reply.set(token);
+            assertThat(azure.authorizeResource(ENTRA, BUDGET, RequestAbortSignal.NONE)
+                            .headers())
+                    .containsEntry("Authorization", "Bearer private-token");
+            for (String malformed : java.util.List.of(
+                    token.replace("null", "\"private-error\""),
+                    token.replace("null", "false"),
+                    "{}",
+                    "[]",
+                    token.replace("\"Bearer\"", "true"),
+                    token.replace("Bearer", "Basic"),
+                    token.replace("60", "\"60\""),
+                    token.replace("60", "0"),
+                    token.replace("\"private-token\"", "17"),
+                    token.replace("access_token", "missing"),
+                    token.replace("private-token", "private-token\\n"))) {
+                reply.set(malformed);
+                assertThatThrownBy(() -> azure.authorizeResource(ENTRA, BUDGET, RequestAbortSignal.NONE))
+                        .isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> {
+                            assertThat(failure.status).isEqualTo(502);
+                            assertThat(failure.getMessage()).doesNotContain("private", PASSWORD);
+                        });
+            }
         } finally {
             server.stop(0);
         }
@@ -168,6 +228,26 @@ class AzureOpenAiTest {
             body.putArray("messages").addObject().put("role", "user").put("content", "hello");
             var model = new LlmRegistry.Model("alias", "team", "chat", "provider", "deployment", true, 0);
             var base = URI.create(origin + "?api-version=v1");
+            var responses = OpenAiResponses.request(
+                    """
+                    {"model":"alias","input":"hello","store":false}
+                    """
+                            .getBytes(StandardCharsets.UTF_8));
+            var responseModel = new LlmRegistry.Model(
+                    "alias", "team", "alias", "provider", "deployment", true, 0, LlmRegistry.Capability.RESPONSES);
+            assertThatThrownBy(() -> adapter.respond(
+                            responses,
+                            responseModel,
+                            new OpenAiChatAdapter.MediaProvider(base, AzureOpenAi.ADAPTER, ENTRA, () -> {
+                                throw new AssertionError("Quota denied before the fence");
+                            }),
+                            RequestAbortSignal.NONE,
+                            new LlmUsageStore.Key("responses-denied", 1),
+                            "caller",
+                            adapter.deadline(),
+                            OpenAiResponses.NativeIds.UNCHANGED,
+                            null))
+                    .isInstanceOf(LlmQuotaStore.Exceeded.class);
             assertThatThrownBy(() -> adapter.invokeAzure(
                             body,
                             null,
