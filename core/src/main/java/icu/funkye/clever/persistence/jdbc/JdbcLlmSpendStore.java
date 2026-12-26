@@ -948,16 +948,29 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             Window window,
             boolean completedOnly)
             throws SQLException {
-        // MySQL's default string collation may otherwise attribute a differently cased caller or provider ID.
-        String column = subjectColumn(scope);
-        String exact = c.getMetaData().getDatabaseProductName().equals("MySQL")
-                ? "CAST(" + column + " AS BINARY)=CAST(? AS BINARY)"
-                : column + "=?";
         var args = new ArrayList<Object>(
                 List.of(now, now, team, currency.name(), window.startsAtMs(), window.resetsAtMs()));
-        if (subject == null) exact = "u.member_id IS NOT NULL";
-        else args.add(subject);
-        String sql = SUMS + " AND s.currency=? AND s.admitted_ms>=? AND s.admitted_ms<? AND " + exact
+        String prefix = SUMS;
+        String exact;
+        if (subject == null) {
+            exact = "u.member_id IS NOT NULL";
+        } else {
+            args.add(subject);
+            String product = c.getMetaData().getDatabaseProductName();
+            if (scope == Scope.CALLER && "PostgreSQL".equals(product)) {
+                // A plan prepared on a tiny ledger can rescan the spend window once per matching usage row.
+                // Drive the sum from spend and look up each charge's unique owner by the complete usage key.
+                // This still visits the whole team window and can cost more than a well-planned hash join.
+                prefix = TEAM_SUMS;
+                exact =
+                        "(SELECT u.caller_id FROM clever_llm_usage u WHERE u.request_id=s.request_id AND u.attempt_no=s.attempt_no)=?";
+            } else {
+                // MySQL's default collation can otherwise attribute a differently cased ID.
+                String column = subjectColumn(scope);
+                exact = "MySQL".equals(product) ? "CAST(" + column + " AS BINARY)=CAST(? AS BINARY)" : column + "=?";
+            }
+        }
+        String sql = prefix + " AND s.currency=? AND s.admitted_ms>=? AND s.admitted_ms<? AND " + exact
                 + (completedOnly ? " AND s.quote_state IN ('estimated','uncertain')" : "")
                 + " GROUP BY s.currency";
         try (var s = statement(c, sql, args.toArray());

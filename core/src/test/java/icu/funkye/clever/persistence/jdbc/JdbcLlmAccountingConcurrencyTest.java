@@ -269,6 +269,8 @@ class JdbcLlmAccountingConcurrencyTest {
             assertThat(totals.held()).isZero();
             assertThat(totals.estimated()).isEqualByComparingTo("0.000005");
         }
+        // No team budget exists yet, so the caller aggregation below takes the scoped path.
+        checkColdCallerBudget(db, alice, first, pricing.version(), heldKey.requestId());
 
         // A first team budget published while an admission waits must be visible to the waiting transaction.
         var publishing = new CountDownLatch(1);
@@ -329,6 +331,95 @@ class JdbcLlmAccountingConcurrencyTest {
                 Thread.sleep(10);
             } while (System.nanoTime() < deadline);
             throw new AssertionError("Admission did not wait on " + pattern);
+        }
+    }
+
+    // The first executions see a tiny ledger. A reused plan must not read the same spend range for every
+    // matching usage row after the ledger grows. Count tuples in this transaction, not elapsed time.
+    private static void checkColdCallerBudget(
+            DataSource db, String caller, LlmRegistry.Model model, long priceVersion, String settled) throws Exception {
+        try (var c = db.getConnection();
+                var s = c.createStatement()) {
+            JdbcLlmQuotaStore.transaction(c);
+            try {
+                s.execute("SET LOCAL plan_cache_mode = force_generic_plan");
+                try (var usage = statement(
+                                c,
+                                "CREATE TEMP TABLE seed_usage ON COMMIT DROP AS SELECT * FROM clever_llm_usage WHERE request_id=?",
+                                settled);
+                        var spend = statement(
+                                c,
+                                "CREATE TEMP TABLE seed_spend ON COMMIT DROP AS SELECT * FROM clever_llm_spend WHERE request_id=?",
+                                settled)) {
+                    usage.execute();
+                    spend.execute();
+                }
+                s.execute("CREATE TEMP TABLE clever_llm_usage (LIKE clever_llm_usage INCLUDING ALL) ON COMMIT DROP");
+                s.execute("CREATE TEMP TABLE clever_llm_spend (LIKE clever_llm_spend INCLUDING ALL) ON COMMIT DROP");
+                var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+                for (int from : List.of(1, 5)) {
+                    int to = from == 1 ? 4 : 512;
+                    try (var usage = statement(
+                                    c,
+                                    """
+                            INSERT INTO pg_temp.clever_llm_usage
+                            SELECT (jsonb_populate_record(seed, jsonb_build_object('request_id', ((i+1)/2)::text, 'attempt_no', 1+((i-1)%2),
+                                'caller_id',CASE WHEN i%8=1 THEN ? ELSE 'other' END))).*
+                            FROM seed_usage seed CROSS JOIN generate_series(?,?) i
+                            """,
+                                    caller,
+                                    from,
+                                    to);
+                            var spend = statement(
+                                    c,
+                                    """
+                            INSERT INTO pg_temp.clever_llm_spend
+                            SELECT (jsonb_populate_record(seed, jsonb_build_object('request_id', ((i+1)/2)::text, 'attempt_no', 1+((i-1)%2), 'estimated_amount',1,
+                                'admitted_ms',floor(extract(epoch FROM clock_timestamp())*1000)::bigint))).*
+                            FROM seed_spend seed CROSS JOIN generate_series(?,?) i
+                            """,
+                                    from,
+                                    to)) {
+                        usage.executeUpdate();
+                        spend.executeUpdate();
+                    }
+                    if (from == 1) {
+                        for (int i = 0; i < 10; i++)
+                            assertThatThrownBy(
+                                            () -> JdbcLlmSpendStore.reserve(c, key, caller, model, 60000, priceVersion))
+                                    .isInstanceOf(LlmSpendStore.Exceeded.class);
+                    }
+                }
+                var before = ledgerReads(c);
+                assertThatThrownBy(() -> JdbcLlmSpendStore.reserve(c, key, caller, model, 60000, priceVersion))
+                        .isInstanceOf(LlmSpendStore.Exceeded.class);
+                var after = ledgerReads(c);
+                assertThat(after.spend() - before.spend())
+                        .as("spend tuples read")
+                        .isBetween(1L, 1024L);
+                assertThat(after.usage() - before.usage())
+                        .as("usage tuples read")
+                        .isBetween(1L, 1024L);
+            } finally {
+                c.rollback();
+            }
+        }
+    }
+
+    private record LedgerReads(long spend, long usage) {}
+
+    private static LedgerReads ledgerReads(Connection c) throws SQLException {
+        try (var s = c.createStatement();
+                var rows = s.executeQuery(
+                        """
+                SELECT seq_tup_read + idx_tup_fetch FROM pg_stat_xact_user_tables
+                WHERE relid IN ('pg_temp.clever_llm_spend'::regclass,'pg_temp.clever_llm_usage'::regclass)
+                ORDER BY relname
+                """)) {
+            assertThat(rows.next()).isTrue();
+            long spend = rows.getLong(1);
+            assertThat(rows.next()).isTrue();
+            return new LedgerReads(spend, rows.getLong(1));
         }
     }
 

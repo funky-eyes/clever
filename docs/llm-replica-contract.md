@@ -115,7 +115,9 @@ To repeat the comparison, use three fresh PostgreSQL 16.16 databases, one per Gr
 
 #### Cost of aggregating an active budget window
 
-A separate SQL probe used [the team and caller sums](../core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmSpendStore.java#L941-L990) with one matching team, caller, currency and window. The [team sum](../core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmSpendStore.java#L45-L60) reads spend alone. The caller sum joins usage on request ID and attempt. Both processed the full matching history.
+On PostgreSQL the caller budget check now sums the spend rows for the team, currency and window. It looks up each caller by the usage primary key (request ID and attempt number). This avoids repeatedly reading the same spend range for each matching usage row when a plan prepared against a tiny ledger is reused after growth. It still performs one lookup per qualifying charge across the team. A custom hash join can be cheaper on a large, well-analyzed ledger. Check the actual plan and admission latency at representative window sizes and caller shares.
+
+An earlier SQL probe used the team sum and the previous caller join with one matching team, caller, currency and window. The [team sum](../core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmSpendStore.java#L45-L60) reads spend alone. The caller sum joins usage on request ID and attempt. Both processed the full matching history.
 
 | Query and PostgreSQL plan | 100,000 charges (ms) | 1,000,000 charges (ms) |
 | --- | ---: | ---: |
