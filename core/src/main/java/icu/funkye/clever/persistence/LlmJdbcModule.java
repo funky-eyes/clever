@@ -32,13 +32,14 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
         var registry = new JdbcLlmRegistry(context.dataSource(), context.secretCipher());
         stores.add(LlmRegistry.class, registry);
         stores.add(LlmFileStore.class, new JdbcLlmFileStore(context.dataSource()));
-        stores.add(LlmJobStore.class, new JdbcLlmJobStore(context.dataSource()));
+        var usage = new JdbcLlmUsageStore(context.dataSource());
+        stores.add(LlmJobStore.class, new JdbcLlmJobStore(context.dataSource(), usage.objectEvents()));
         stores.add(LlmQuotaStore.class, new JdbcLlmQuotaStore(context.dataSource()));
         stores.add(LlmCallerStore.class, registry);
         stores.add(
                 LlmProviderAccountStore.class,
                 new JdbcLlmProviderAccountStore(context.dataSource(), context.secretCipher()));
-        stores.add(LlmUsageStore.class, new JdbcLlmUsageStore(context.dataSource()));
+        stores.add(LlmUsageStore.class, usage);
         String dialect = context.dialect().id();
         if (supportsSharedChatCache(dialect)) {
             stores.add(LlmSharedChatCache.class, new LlmJdbcChatCache(context.dataSource(), "mysql".equals(dialect)));

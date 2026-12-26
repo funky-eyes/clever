@@ -402,6 +402,16 @@ To compress history, open **Headroom policy** on a Responses alias and choose a 
 
 For [usage export](../../llm-registry.md#object-storage-usage-export), configure a separate HTTPS S3-compatible destination, Google Cloud Storage or Azure Blob. Use dedicated credentials. Delivery is best effort. Set `CLEVER_LLM_AZURE_BLOB_ENDPOINT` only to override the Azure Blob default with a trusted HTTPS origin. For a custom GCS XML API, set `CLEVER_LLM_GCS_ENDPOINT` only to a trusted HTTPS origin. It receives the storage bearer token. The token exchange stays with Google.
 
+Only native Amazon S3 and GCS support [workload identity](../../llm-registry.md#cloud-identity-for-usage-export). Set `CLEVER_LLM_S3_AUTH_MODE` or `CLEVER_LLM_GCS_AUTH_MODE` to `cloud_identity` and omit that destination’s explicit export credentials and custom endpoint. Test the workload’s permission to create objects in the destination bucket.
+
+Set the [prefix and compression](../../llm-registry.md#object-prefixes-and-compression) separately for each object destination. For plain NDJSON in Amazon S3, set `CLEVER_LLM_S3_COMPRESSION=none`.
+
+[Object retries](../../llm-registry.md#object-upload-retries) are off by default. Set `CLEVER_LLM_S3_MAX_RETRIES=1` for one retry after a transient HTTP response. All attempts share two seconds and the same create-only object key. An uncertain write can still be reported as failed.
+
+[Cache hit records](../../llm-registry.md#cache-hit-objects) are off by default. Set `CLEVER_LLM_S3_CACHE_EVENTS=true` to write accepted exact and semantic Chat hits under `cache_hit/`. The optional counts describe the cached reply. Keep them separate from billing. Embedding lookups can still incur charges.
+
+Set `CLEVER_LLM_S3_JOB_EVENTS=true` to write [terminal job summaries](../../llm-registry.md#terminal-job-objects) under `job_terminal/`. This option is off by default. A committed batch or fine-tuning result can emit one summary. Polling adds no inference charge. Missing counts stay absent.
+
 In **Spend & budgets**, set upstream model rates, the per-attempt hold and the team's daily, weekly, monthly or quarterly limit. Review estimated spend, live holds and uncertain holds by currency. JDBC gateways always use LLM snapshots, even when MCP production snapshots are disabled. Startup fails if the storage transaction domain cannot be verified. In `local` mode, each gateway reserves money locally using the last loaded policy. Committed charges become visible to peers after their next successful refresh.
 
 Set `clever.llm.accounting.mode=local` (default) in `clever.properties`. The environment override `CLEVER_LLM_ACCOUNTING_MODE=database` lets active gateways reserve TPM, daily tokens and budgets on one primary. Exhaustion returns 429 and unverified admission returns 503. Actual usage can exceed reservations. RPM, conditional rate limits and concurrency stay per process in both modes. Drain traffic, replay local journals and reconcile before switching every replica together. Remove journal settings before enabling `database`. The asynchronous delivery and journal guidance below applies to `local`. See [accounting modes and recovery](../../llm-replica-contract.md#choose-a-billing-topology).

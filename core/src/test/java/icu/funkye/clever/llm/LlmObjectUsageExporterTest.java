@@ -8,6 +8,8 @@ import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
+import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.routing.RequestAbortSignal;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.BeforeAll;
@@ -181,7 +183,9 @@ class LlmObjectUsageExporterTest {
                 var response =
                         switch (requests.incrementAndGet()) {
                             case 1 -> "{\"access_token\":\"invalid\",\"expires_in\":3600}";
-                            case 2 -> "{\"access_token\":\"short\",\"token_type\":\"Bearer\",\"expires_in\":1}";
+                            case 2 ->
+                                "{\"access_token\":\"private-denied\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"error\":\"invalid_grant\"}";
+                            case 3 -> "{\"access_token\":\"short\",\"token_type\":\"Bearer\",\"expires_in\":1}";
                             default -> "{\"access_token\":\"fresh\",\"token_type\":\"Bearer\",\"expires_in\":3600}";
                         };
                 byte[] body = response.getBytes(StandardCharsets.UTF_8);
@@ -198,11 +202,14 @@ class LlmObjectUsageExporterTest {
             assertThat(requests.get()).isZero();
             assertThatThrownBy(() -> wire.request(EVENTS, System.nanoTime() + TimeUnit.SECONDS.toNanos(2)))
                     .isInstanceOf(OpenAiApi.Failure.class);
+            assertThatThrownBy(() -> wire.request(EVENTS, System.nanoTime() + TimeUnit.SECONDS.toNanos(2)))
+                    .isInstanceOf(OpenAiApi.Failure.class)
+                    .hasMessageNotContaining("private-denied");
             for (String expected : List.of("short", "fresh", "fresh")) {
                 var put = wire.request(EVENTS, System.nanoTime() + TimeUnit.SECONDS.toNanos(2));
                 assertThat(put.headers()).containsEntry("authorization", "Bearer " + expected);
             }
-            assertThat(requests.get()).isEqualTo(3);
+            assertThat(requests.get()).isEqualTo(4);
         } finally {
             server.stop(0);
         }
@@ -339,6 +346,275 @@ class LlmObjectUsageExporterTest {
         } finally {
             server.stop(0);
         }
+    }
+
+    @Test
+    void eachObjectSinkRejectsPartialOrUnsafeKeyOptionsBeforeAttemptingIdentityAcquisition() {
+        for (String sink : List.of("S3", "S3_COMPAT", "GCS", "AZURE_BLOB")) {
+            String base = "CLEVER_LLM_" + sink + "_";
+            var configured = new HashMap<>(
+                    switch (sink) {
+                        case "S3" ->
+                            Map.of(
+                                    base + "BUCKET",
+                                    "example-bucket",
+                                    base + "REGION",
+                                    "us-east-1",
+                                    base + "AUTH_MODE",
+                                    "cloud_identity");
+                        case "S3_COMPAT" -> COMPAT;
+                        case "GCS" -> Map.of(base + "BUCKET", "example-bucket", base + "AUTH_MODE", "cloud_identity");
+                        case "AZURE_BLOB" -> AZURE;
+                        default -> throw new AssertionError();
+                    });
+            for (String invalid : List.of("br", "GZIP", "none ", "invalid-secret")) {
+                configured.put(base + "COMPRESSION", invalid);
+                assertInvalidFormat(sink, configured);
+            }
+            configured.remove(base + "COMPRESSION");
+            for (String prefix : List.of(
+                    "",
+                    "a/./b",
+                    "a//b",
+                    "..",
+                    "../bucket",
+                    "a/..",
+                    "//host/?p",
+                    "invalid-secret%2Fok",
+                    "s3://invalid-secret",
+                    "a\nb",
+                    "a\\b",
+                    "a".repeat(65),
+                    "a/".repeat(16) + "z",
+                    "a/".repeat(257))) {
+                configured.put(base + "PREFIX", prefix);
+                assertInvalidFormat(sink, configured);
+            }
+            assertInvalidFormat(sink, Map.of(base + "PREFIX", "custom"));
+            assertInvalidFormat(sink, Map.of(base + "COMPRESSION", "none"));
+        }
+    }
+
+    private static void assertInvalidFormat(String sink, Map<String, String> settings) {
+        assertThatThrownBy(() -> {
+                    switch (sink) {
+                        case "S3" -> LlmS3UsageExporter.wire(settings, null, null);
+                        case "S3_COMPAT" -> compatible(settings, ALLOW);
+                        case "GCS" -> gcs(settings, null, GCS);
+                        case "AZURE_BLOB" -> azure(settings, ALLOW);
+                        default -> throw new AssertionError();
+                    }
+                })
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageNotContaining("invalid-secret")
+                .hasNoCause();
+    }
+
+    @Test
+    void supplementalObjectsKeepDestinationSpecificPathsAndPreconditions() throws Exception {
+        var settings = new HashMap<>(COMPAT);
+        settings.putAll(AZURE);
+        settings.put("CLEVER_LLM_S3_COMPAT_COMPRESSION", "none");
+        settings.put("CLEVER_LLM_S3_COMPAT_PREFIX", "//analytics/env=prod//");
+        settings.put("CLEVER_LLM_S3_COMPAT_CACHE_EVENTS", "true");
+        var compatible = (LlmUsageObjectFormat.Upload) compatible(settings, ALLOW);
+        assertThat(compatible.format().cacheEvents()).isTrue();
+        assertThat(((LlmUsageObjectFormat.Upload) azure(settings, ALLOW))
+                        .format()
+                        .cacheEvents())
+                .isFalse();
+        settings.put("CLEVER_LLM_AZURE_BLOB_CACHE_EVENTS", "true");
+        var azure = (LlmUsageObjectFormat.Upload) azure(settings, ALLOW);
+        assertThat(azure.format().cacheEvents()).isTrue();
+        var hits = List.<LlmUsageObjectEvents.Event>of(new LlmUsageObjectEvents.CacheHit(0, true, null));
+        var plain = compatible.supplemental(hits, Long.MAX_VALUE);
+        var zipped = azure.supplemental(hits, Long.MAX_VALUE);
+        assertThat(plain.target().getRawPath())
+                .matches(
+                        "/example-bucket/analytics/env%3Dprod/cache_hit/dt%3D1970-01-01/hh%3D00/[0-9a-f-]{36}\\.ndjson");
+        assertThat(zipped.target().getRawPath())
+                .startsWith("/example-container/clever/llm-usage/cache_hit/dt%3D1970-01-01/")
+                .endsWith(".ndjson.gz");
+        assertThat(plain.headers()).containsEntry("if-none-match", "*").doesNotContainKey("content-encoding");
+        assertThat(zipped.headers()).containsEntry("if-none-match", "*").containsEntry("content-encoding", "gzip");
+        try (var stream = new GZIPInputStream(new ByteArrayInputStream(zipped.body()))) {
+            assertThat(stream.readAllBytes()).isEqualTo(plain.body());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void supplementalSubscriptionsAreIndependentAcrossCustomOrigins(boolean azureJobs) throws Exception {
+        var settings = new HashMap<>(COMPAT);
+        settings.putAll(AZURE);
+        settings.put(AZURE_ENDPOINT, "https://127.0.0.1:9443");
+        settings.put("CLEVER_LLM_S3_COMPAT_COMPRESSION", "none");
+        settings.put("CLEVER_LLM_S3_COMPAT_" + (azureJobs ? "CACHE_EVENTS" : "JOB_EVENTS"), "true");
+        settings.put("CLEVER_LLM_AZURE_BLOB_" + (azureJobs ? "JOB_EVENTS" : "CACHE_EVENTS"), "true");
+        var received = new LinkedBlockingQueue<Delivery>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var origin = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                received.add(new Delivery(
+                        exchange.getRequestMethod(),
+                        exchange.getRequestURI().getPath(),
+                        exchange.getRequestHeaders(),
+                        exchange.getRequestBody().readAllBytes()));
+                exchange.sendResponseHeaders(201, -1);
+            }
+        });
+        server.start();
+        var metrics = new PlatformRuntimeMetrics();
+        try (var db = new HikariDataSource(LlmSlsUsageExporterTest.database());
+                var http = new ApacheLlmTransport(2, Duration.ofSeconds(1))) {
+            // No schema. Neither event is allowed to depend on a settled usage row.
+            var usage = new JdbcLlmUsageStore(db);
+            try (var first = start(
+                            "compatible",
+                            http,
+                            usage,
+                            supplementalLoopback(compatible(settings, ALLOW), origin),
+                            metrics.compatibleS3Export());
+                    var second = start(
+                            "azure",
+                            http,
+                            usage,
+                            supplementalLoopback(azure(settings, ALLOW), origin),
+                            metrics.azureBlobExport())) {
+                var cached = GatewayResponse.json(200, "{\"content\":\"private-prompt\"}");
+                LlmUsageObjectEvents.cacheHit(usage, cached, cached, false, RequestAbortSignal.NONE);
+                usage.objectEvents()
+                        .jobTerminal(
+                                "batch",
+                                new LlmJobStore.Snapshot(
+                                        "{\"payload\":\"private-prompt\"}", "failed", true, 5L, 0L, null, null));
+            }
+        } finally {
+            server.stop(0);
+        }
+        assertThat(received).hasSize(2);
+        for (Delivery item : received) {
+            boolean isAzure = item.path().startsWith("/example-container/");
+            boolean job = isAzure == azureJobs;
+            String type = job ? "job_terminal" : "cache_hit";
+            assertThat(item.method()).isEqualTo("PUT");
+            assertThat(item.path())
+                    .startsWith((isAzure ? "/example-container/" : "/example-bucket/") + "clever/llm-usage/" + type
+                            + "/dt=");
+            assertThat(item.headers().getFirst("If-None-Match")).isEqualTo("*");
+            assertThat(item.headers().getFirst("Content-Encoding")).isEqualTo(isAzure ? "gzip" : null);
+            try (var raw = new ByteArrayInputStream(item.body());
+                    var body = isAzure ? new GZIPInputStream(raw) : raw) {
+                String text = new String(body.readAllBytes(), StandardCharsets.UTF_8);
+                assertThat(text.lines().count()).isOne();
+                assertThat(text).doesNotContain("private-prompt", "fixture", AZURE_KEY);
+                var row = JSON.readTree(text);
+                assertThat(row.path("event_type").asText()).isEqualTo(type);
+                assertThat(row.has("cache_layer")).isEqualTo(!job);
+                assertThat(row.has("job_kind")).isEqualTo(job);
+            }
+        }
+        assertThat(metrics.prometheus())
+                .contains(
+                        "clever_llm_usage_export_delivered_total{destination=\"azure_blob\"} 1\n",
+                        "clever_llm_usage_export_delivered_total{destination=\"s3_compatible\"} 1\n");
+    }
+
+    private static TimedWire supplementalLoopback(TimedWire wire, URI origin) {
+        var upload = (LlmUsageObjectFormat.Upload) wire;
+        return upload.format()
+                .objectWire(
+                        (path, body, deadline) -> {
+                            var request = upload.delegate().request(path, body, deadline);
+                            assertThat(request.target().resolve("/")).isEqualTo(URI.create("https://127.0.0.1:9443/"));
+                            return new ApacheLlmTransport.Request(
+                                    origin.resolve(request.target().getRawPath()),
+                                    request.headers(),
+                                    request.body(),
+                                    request.contentType(),
+                                    request.method());
+                        },
+                        upload.customTarget());
+    }
+
+    @Test
+    void objectPrefixesStayUnderTheSelectedBucketAndOnlyTheConfiguredSinkChanges() throws Exception {
+        var settings = new HashMap<>(COMPAT);
+        settings.putAll(AZURE);
+        settings.put("CLEVER_LLM_S3_COMPAT_COMPRESSION", "none");
+        settings.put("CLEVER_LLM_S3_COMPAT_PREFIX", "//analytics/env=prod//");
+        var uncompressed = compatible(settings, ALLOW).request(EVENTS, Long.MAX_VALUE);
+        assertThat(uncompressed.target().getRawPath())
+                .matches("/example-bucket/analytics/env%3Dprod/dt%3D1970-01-01/hh%3D00/[0-9a-f-]{36}\\.ndjson");
+        assertThat(uncompressed.headers()).doesNotContainKey("content-encoding").containsEntry("if-none-match", "*");
+        assertThat(uncompressed.headers().get("authorization")).doesNotContain("content-encoding");
+        var raw = new String(uncompressed.body(), StandardCharsets.UTF_8);
+        assertThat(raw).endsWith("\n").doesNotContain("fixture");
+        var compressed = azure(settings, ALLOW).request(EVENTS, Long.MAX_VALUE);
+        assertThat(compressed.target().getRawPath())
+                .startsWith("/example-container/clever/llm-usage/")
+                .endsWith(".ndjson.gz");
+        assertThat(compressed.headers()).containsEntry("content-encoding", "gzip");
+        try (var zipped = new GZIPInputStream(new ByteArrayInputStream(compressed.body()))) {
+            assertThat(zipped.readAllBytes()).isEqualTo(uncompressed.body());
+        }
+        settings.put("CLEVER_LLM_S3_COMPAT_PREFIX", "/");
+        settings.put("CLEVER_LLM_S3_COMPAT_COMPRESSION", "gzip");
+        assertThat(compatible(settings, ALLOW)
+                        .request(EVENTS, Long.MAX_VALUE)
+                        .target()
+                        .getRawPath())
+                .startsWith("/example-bucket/dt%3D1970-01-01/")
+                .endsWith(".ndjson.gz");
+        settings.put("CLEVER_LLM_S3_COMPAT_PREFIX", "a".repeat(64) + "/data");
+        assertThat(compatible(settings, ALLOW)
+                        .request(EVENTS, Long.MAX_VALUE)
+                        .target()
+                        .getRawPath())
+                .startsWith("/example-bucket/" + "a".repeat(64) + "/data/dt%3D");
+    }
+
+    @Test
+    void prefixAndCompressionAreIndependentAndBoundTheRawLengthBeforeTrimmingSlashes() throws Exception {
+        var settings = new HashMap<>(COMPAT);
+        settings.put("CLEVER_LLM_S3_COMPAT_COMPRESSION", "none");
+        assertThat(compatible(settings, ALLOW)
+                        .request(EVENTS, Long.MAX_VALUE)
+                        .target()
+                        .getRawPath())
+                .startsWith("/example-bucket/clever/llm-usage/")
+                .endsWith(".ndjson");
+        settings.remove("CLEVER_LLM_S3_COMPAT_COMPRESSION");
+        String prefix = ("a".repeat(31) + "/").repeat(16);
+        settings.put("CLEVER_LLM_S3_COMPAT_PREFIX", prefix);
+        assertThat(compatible(settings, ALLOW)
+                        .request(EVENTS, Long.MAX_VALUE)
+                        .target()
+                        .getRawPath())
+                .startsWith("/example-bucket/" + prefix + "dt%3D")
+                .endsWith(".ndjson.gz");
+        settings.put("CLEVER_LLM_S3_COMPAT_PREFIX", prefix + "/");
+        assertInvalidFormat("S3_COMPAT", settings);
+    }
+
+    @Test
+    void signsPlainAzureObjectsIncludingTheEmptyContentEncodingField() {
+        var target = URI.create(
+                "https://exampleaccount.blob.core.windows.net/example-container/data/v2/dt%3D2026-10-05/hh%3D11/object.ndjson");
+        // Independent Python hashlib and hmac vector over the uncompressed bytes.
+        var signed = azureHeaders(
+                target,
+                "{}\n".getBytes(StandardCharsets.UTF_8),
+                ACCOUNT,
+                SIGNER,
+                Instant.parse("2026-10-05T11:12:13Z"),
+                false);
+        assertThat(signed)
+                .doesNotContainKey("content-encoding")
+                .containsEntry("content-md5", "ioBVTJHZ/KisuC8CPeAvEQ==")
+                .containsEntry(
+                        "authorization", "SharedKey exampleaccount:LGG5f7X/o16p+NMPoOS+tMEWlAKJ8tDJXirNIQfyoEA=");
     }
 
     @Test
@@ -524,6 +800,15 @@ class LlmObjectUsageExporterTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void sendsSettledRedactedBatchesIndependentlyAndNeverFollowsRedirects(boolean customOrigins) throws Exception {
+        exerciseStorage(customOrigins, true);
+    }
+
+    @Test
+    void uploadsUncompressedRedactedObjectsWithCustomPrefixesThroughAllFourWireFormats() throws Exception {
+        exerciseStorage(true, false);
+    }
+
+    private void exerciseStorage(boolean customOrigins, boolean gzip) throws Exception {
         var azureSettings = new HashMap<>(AZURE);
         String azureOrigin = customOrigins ? "https://127.0.0.1:9443" : "https://exampleaccount.blob.core.windows.net";
         if (customOrigins) azureSettings.put(AZURE_ENDPOINT, azureOrigin + "/");
@@ -565,6 +850,37 @@ class LlmObjectUsageExporterTest {
                     LlmSlsUsageExporterTest.registerModel(db, "private-alias", "safe-model", "private-provider-key");
             var metrics = new PlatformRuntimeMetrics();
             var settings = new HashMap<>(googleSettings(origin + "/token"));
+            var compatibleSettings = new HashMap<>(COMPAT);
+            var regionalSettings = new HashMap<>(Map.of(
+                    "CLEVER_LLM_S3_BUCKET",
+                    "fixture-bucket",
+                    "CLEVER_LLM_S3_REGION",
+                    "us-east-1",
+                    "CLEVER_LLM_S3_AUTH_MODE",
+                    "cloud_identity",
+                    "AWS_ACCESS_KEY_ID",
+                    "ASIAEXAMPLE123456789",
+                    "AWS_SECRET_ACCESS_KEY",
+                    "s".repeat(40),
+                    "AWS_SESSION_TOKEN",
+                    "fixture-session"));
+            if (!gzip) {
+                for (var e : Map.of(
+                                "S3",
+                                regionalSettings,
+                                "S3_COMPAT",
+                                compatibleSettings,
+                                "GCS",
+                                settings,
+                                "AZURE_BLOB",
+                                azureSettings)
+                        .entrySet()) {
+                    String sink = e.getKey();
+                    e.getValue().put("CLEVER_LLM_" + sink + "_COMPRESSION", "none");
+                    e.getValue()
+                            .put("CLEVER_LLM_" + sink + "_PREFIX", sink.equals("S3") ? "native/data/v2" : "data/v2");
+                }
+            }
             if (customOrigins) settings.put(GCS_ENDPOINT, "https://127.0.0.1:443/");
             var google = gcs(settings, http, origin, ALLOW);
             if (customOrigins) google = loopback(google, origin, "https://127.0.0.1");
@@ -572,8 +888,16 @@ class LlmObjectUsageExporterTest {
                             "compatible",
                             http,
                             usage,
-                            loopback(compatible(COMPAT, ALLOW), origin, "https://127.0.0.1:9443"),
+                            loopback(compatible(compatibleSettings, ALLOW), origin, "https://127.0.0.1:9443"),
                             metrics.compatibleS3Export());
+                    var regional = gzip
+                            ? null
+                            : start(
+                                    "Amazon S3",
+                                    http,
+                                    usage,
+                                    LlmS3UsageExporter.wire(regionalSettings, http, origin),
+                                    metrics.s3Export());
                     var gcs = start("gcs", http, usage, google, metrics.gcsExport());
                     var azure = start(
                             "azure",
@@ -589,12 +913,13 @@ class LlmObjectUsageExporterTest {
                     assertThat(usage.finish(key, SUCCESS, counts, 19, 7L)).isTrue();
                     assertThat(usage.finish(key, SUCCESS, counts, 20, 8L)).isFalse();
                     var destinations = new java.util.HashSet<String>();
-                    for (int index = 0; index < 3; index++) {
+                    for (int index = 0; index < (gzip ? 3 : 4); index++) {
                         var delivery = receipts.poll(4, TimeUnit.SECONDS);
                         assertThat(delivery).isNotNull();
-                        checkDelivery(delivery, key.requestId());
+                        checkDelivery(delivery, key.requestId(), gzip);
                         destinations.add(delivery.path().split("/")[1]);
                     }
+                    if (!gzip) assertThat(destinations.remove("native")).isTrue();
                     assertThat(destinations)
                             .containsExactlyInAnyOrder("example-container", "example-bucket", "google-usage");
                 }
@@ -612,7 +937,7 @@ class LlmObjectUsageExporterTest {
                             "clever_llm_usage_export_delivered_total{destination=\"gcs\"} 2",
                             "clever_llm_usage_export_failures_total{destination=\"azure_blob\"} 2",
                             "clever_llm_usage_export_delivered_total{destination=\"azure_blob\"} 0",
-                            "clever_llm_usage_export_delivered_total{destination=\"aws_s3\"} 0")
+                            "clever_llm_usage_export_delivered_total{destination=\"aws_s3\"} " + (gzip ? 0 : 2))
                     .doesNotContain("private-", "fixture", "exampleaccount", AZURE_KEY);
         } finally {
             server.stop(0);
@@ -633,15 +958,17 @@ class LlmObjectUsageExporterTest {
         };
     }
 
-    private static void checkDelivery(Delivery delivery, String requestId) throws Exception {
+    private static void checkDelivery(Delivery delivery, String requestId, boolean compressed) throws Exception {
         assertThat(delivery.method()).isEqualTo("PUT");
         assertThat(delivery.path())
-                .matches("/[a-z-]+/clever/llm-usage/dt%3D[0-9-]{10}/hh%3D[0-9]{2}/[a-f0-9-]{36}\\.ndjson\\.gz");
+                .matches("/[a-z-]+/" + (compressed ? "clever/llm-usage" : "data/v2")
+                        + "/dt%3D[0-9-]{10}/hh%3D[0-9]{2}/[a-f0-9-]{36}\\.ndjson" + (compressed ? "\\.gz" : ""));
         var headers = delivery.headers();
         assertThat(headers.getFirst("Content-Type")).isEqualTo("application/x-ndjson");
-        assertThat(headers.getFirst("Content-Encoding")).isEqualTo("gzip");
+        assertThat(headers.getFirst("Content-Encoding")).isEqualTo(compressed ? "gzip" : null);
         assertThat(headers.getFirst("Content-Length")).isEqualTo(String.valueOf(delivery.body().length));
-        try (var gzip = new GZIPInputStream(new ByteArrayInputStream(delivery.body()))) {
+        var input = new ByteArrayInputStream(delivery.body());
+        try (var gzip = compressed ? new GZIPInputStream(input) : input) {
             String line = new String(gzip.readAllBytes(), StandardCharsets.UTF_8);
             assertThat(line)
                     .endsWith("\n")
@@ -653,7 +980,13 @@ class LlmObjectUsageExporterTest {
             assertThat(event.path("total_tokens").longValue()).isEqualTo(13);
             assertThat(event.has("estimated_total_tokens")).isFalse();
         }
-        if (delivery.path().startsWith("/example-bucket/")) {
+        if (delivery.path().startsWith("/native/")) {
+            assertThat(headers.getFirst("Authorization"))
+                    .contains("ASIAEXAMPLE123456789/")
+                    .doesNotContain("content-encoding");
+            assertThat(headers.getFirst("x-amz-security-token")).isEqualTo("fixture-session");
+            assertThat(headers.getFirst("If-None-Match")).isEqualTo("*");
+        } else if (delivery.path().startsWith("/example-bucket/")) {
             var date = DateTimeFormatter.ofPattern("uuuuMMdd'T'HHmmssX", Locale.ROOT)
                     .parse(headers.getFirst("x-amz-date"), Instant::from);
             var signed = LlmS3UsageExporter.signedHeaders(
@@ -663,11 +996,12 @@ class LlmObjectUsageExporterTest {
                     "fixtureKey",
                     "fixtureSecret",
                     "fixtureSession",
-                    date);
+                    date,
+                    compressed);
             signed.forEach((name, value) -> assertThat(headers.get(name)).containsExactly(value));
         } else if (delivery.path().startsWith("/example-container/")) {
             var date = DateTimeFormatter.RFC_1123_DATE_TIME.parse(headers.getFirst("x-ms-date"), Instant::from);
-            var signed = azureHeaders(URI.create(delivery.path()), delivery.body(), ACCOUNT, SIGNER, date);
+            var signed = azureHeaders(URI.create(delivery.path()), delivery.body(), ACCOUNT, SIGNER, date, compressed);
             signed.forEach((name, value) -> assertThat(headers.get(name)).containsExactly(value));
             assertThat(headers.getFirst("x-amz-security-token")).isNull();
         } else {

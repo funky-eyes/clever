@@ -551,12 +551,35 @@ clever.snapshot.outage.max.age.ms=3600000
 # clever.llm.s3.region=us-east-1
 # General purpose bucket without dots. Environment: CLEVER_LLM_S3_BUCKET.
 # clever.llm.s3.bucket=
+# CLEVER_LLM_S3_AUTH_MODE defaults to credential_ref. Set cloud_identity only for native regional S3.
+# Omit the three export keys below and CLEVER_LLM_S3_ENDPOINT in cloud_identity mode.
+# clever.llm.s3.auth.mode=credential_ref
+# Settings for CLEVER_LLM_S3_PREFIX and CLEVER_LLM_S3_COMPRESSION (gzip or none).
+# clever.llm.s3.prefix=clever/llm-usage
+# clever.llm.s3.compression=gzip
+# CLEVER_LLM_S3_MAX_RETRIES allows 0, 1 or 2 retries of transient object upload responses.
+# clever.llm.s3.max.retries=0
+# CLEVER_LLM_S3_CACHE_EVENTS emits separate Chat cache-hit objects when enabled.
+# clever.llm.s3.cache.events=false
+# CLEVER_LLM_S3_JOB_EVENTS emits separate terminal batch and fine-tuning objects when enabled.
+# clever.llm.s3.job.events=false
 # Supply credentials from the deployment's secret source. Environment: CLEVER_LLM_S3_ACCESS_KEY_ID.
 # clever.llm.s3.access.key.id=
 # Environment: CLEVER_LLM_S3_SECRET_ACCESS_KEY.
 # clever.llm.s3.secret.access.key=
 # For temporary credentials. Environment: CLEVER_LLM_S3_SESSION_TOKEN.
 # clever.llm.s3.session.token=
+# CLEVER_LLM_S3_COMPAT_AUTH_MODE accepts only credential_ref.
+# clever.llm.s3.compat.auth.mode=credential_ref
+# Settings for CLEVER_LLM_S3_COMPAT_PREFIX and CLEVER_LLM_S3_COMPAT_COMPRESSION (gzip or none).
+# clever.llm.s3.compat.prefix=clever/llm-usage
+# clever.llm.s3.compat.compression=gzip
+# CLEVER_LLM_S3_COMPAT_MAX_RETRIES allows 0, 1 or 2 retries of transient object upload responses.
+# clever.llm.s3.compat.max.retries=0
+# CLEVER_LLM_S3_COMPAT_CACHE_EVENTS emits separate Chat cache-hit objects when enabled.
+# clever.llm.s3.compat.cache.events=false
+# CLEVER_LLM_S3_COMPAT_JOB_EVENTS emits separate terminal batch and fine-tuning objects when enabled.
+# clever.llm.s3.compat.job.events=false
 # Optional S3-compatible export to an HTTPS origin, using path-style requests.
 # Environment: CLEVER_LLM_S3_COMPAT_ENDPOINT.
 # clever.llm.s3.compat.endpoint=https://objects.example.com
@@ -572,10 +595,33 @@ clever.snapshot.outage.max.age.ms=3600000
 # clever.llm.s3.compat.session.token=
 # Optional Google Cloud Storage export. Environment: CLEVER_LLM_GCS_BUCKET.
 # clever.llm.gcs.bucket=
+# CLEVER_LLM_GCS_AUTH_MODE defaults to credential_ref. For native GCS with workload metadata,
+# set cloud_identity and omit the custom endpoint and service-account JSON below.
+# clever.llm.gcs.auth.mode=credential_ref
+# Settings for CLEVER_LLM_GCS_PREFIX and CLEVER_LLM_GCS_COMPRESSION (gzip or none).
+# clever.llm.gcs.prefix=clever/llm-usage
+# clever.llm.gcs.compression=gzip
+# CLEVER_LLM_GCS_MAX_RETRIES allows 0, 1 or 2 retries of transient object upload responses.
+# clever.llm.gcs.max.retries=0
+# CLEVER_LLM_GCS_CACHE_EVENTS emits separate Chat cache-hit objects when enabled.
+# clever.llm.gcs.cache.events=false
+# CLEVER_LLM_GCS_JOB_EVENTS emits separate terminal batch and fine-tuning objects when enabled.
+# clever.llm.gcs.job.events=false
 # Optional trusted HTTPS origin receiving the storage bearer token. Environment: CLEVER_LLM_GCS_ENDPOINT.
 # clever.llm.gcs.endpoint=https://storage.example.com
 # Supply service-account JSON via CLEVER_LLM_GCS_SERVICE_ACCOUNT_JSON to preserve PEM escapes.
 # clever.llm.gcs.service.account.json=
+# CLEVER_LLM_AZURE_BLOB_AUTH_MODE accepts only credential_ref.
+# clever.llm.azure.blob.auth.mode=credential_ref
+# Settings for CLEVER_LLM_AZURE_BLOB_PREFIX and CLEVER_LLM_AZURE_BLOB_COMPRESSION (gzip or none).
+# clever.llm.azure.blob.prefix=clever/llm-usage
+# clever.llm.azure.blob.compression=gzip
+# CLEVER_LLM_AZURE_BLOB_MAX_RETRIES allows 0, 1 or 2 retries of transient object upload responses.
+# clever.llm.azure.blob.max.retries=0
+# CLEVER_LLM_AZURE_BLOB_CACHE_EVENTS emits separate Chat cache-hit objects when enabled.
+# clever.llm.azure.blob.cache.events=false
+# CLEVER_LLM_AZURE_BLOB_JOB_EVENTS emits separate terminal batch and fine-tuning objects when enabled.
+# clever.llm.azure.blob.job.events=false
 # Optional Azure Blob export. Environment: CLEVER_LLM_AZURE_BLOB_ACCOUNT.
 # clever.llm.azure.blob.account=
 # Optional trusted HTTPS origin. Environment: CLEVER_LLM_AZURE_BLOB_ENDPOINT.

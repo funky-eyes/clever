@@ -202,27 +202,47 @@ class LlmChatExtensionsHttpTest {
                                 .isEqualTo(200);
                         assertThat(fixture.chatCalls).hasValue(1);
                         assertThat(fixture.embeddingCalls).hasValue(1);
-                        var exactBlock = gateway.post(CHAT, caller, blocks);
-                        assertThat(exactBlock.headers().firstValue("x-clever-cache"))
-                                .contains("hit");
-                        assertThat(fixture.embeddingCalls).hasValue(1);
-                        var similarBlock = gateway.post(CHAT, caller, blocks.replace("question", "similar"));
-                        assertThat(similarBlock.headers().firstValue("x-clever-cache"))
-                                .contains("semantic-hit");
-                        assertThat(fixture.chatCalls).hasValue(1);
-                        assertThat(gateway.post(CHAT, other, blocks.replace("question", "similar"))
-                                        .headers()
-                                        .firstValue("x-clever-cache"))
-                                .isEmpty();
-                        assertThat(fixture.chatCalls).hasValue(2);
-                        fixture.flagged.set("block blocked-text");
-                        int embedsBeforeBlock = fixture.embeddingCalls.get();
-                        var blockedBlock = gateway.post(CHAT, caller, blocks.replace("question", "blocked-text"));
-                        assertThat(blockedBlock.statusCode())
-                                .as(blockedBlock.body())
-                                .isEqualTo(422);
-                        assertThat(fixture.embeddingCalls).hasValue(embedsBeforeBlock);
-                        assertThat(fixture.chatCalls).hasValue(2);
+                        try (var exports = new LlmCloudUsageCapture(transport, usage, true)) {
+                            var exactBlock = gateway.post(CHAT, caller, blocks);
+                            assertThat(exactBlock.headers().firstValue("x-clever-cache"))
+                                    .contains("hit");
+                            assertThat(fixture.embeddingCalls).hasValue(1);
+                            var similarBlock = gateway.post(CHAT, caller, blocks.replace("question", "similar"));
+                            assertThat(similarBlock.headers().firstValue("x-clever-cache"))
+                                    .contains("semantic-hit");
+                            assertThat(fixture.chatCalls).hasValue(1);
+                            assertThat(gateway.post(CHAT, other, blocks.replace("question", "similar"))
+                                            .headers()
+                                            .firstValue("x-clever-cache"))
+                                    .isEmpty();
+                            assertThat(fixture.chatCalls).hasValue(2);
+                            fixture.flagged.set("block blocked-text");
+                            int embedsBeforeBlock = fixture.embeddingCalls.get();
+                            var blockedBlock = gateway.post(CHAT, caller, blocks.replace("question", "blocked-text"));
+                            assertThat(blockedBlock.statusCode())
+                                    .as(blockedBlock.body())
+                                    .isEqualTo(422);
+                            assertThat(fixture.embeddingCalls).hasValue(embedsBeforeBlock);
+                            assertThat(fixture.chatCalls).hasValue(2);
+                            // Two embedding lookups and the other caller's generation still settle normally.
+                            var uploaded = exports.finish(5);
+                            assertThat(uploaded)
+                                    .filteredOn(n -> "cache_hit"
+                                            .equals(n.path("event_type").asText()))
+                                    .allSatisfy(n -> {
+                                        assertThat(n.path("saved_total_tokens").longValue())
+                                                .isEqualTo(3);
+                                        assertThat(n.has("total_tokens")).isFalse();
+                                        assertThat(n.toString())
+                                                .doesNotContain(caller, "block", "question", "similar", "answer");
+                                    })
+                                    .extracting(n -> n.path("cache_layer").asText())
+                                    .containsExactlyInAnyOrder("exact", "semantic");
+                            assertThat(uploaded)
+                                    .filteredOn(n -> n.has("total_tokens"))
+                                    .extracting(n -> n.path("total_tokens").longValue())
+                                    .containsExactlyInAnyOrder(2L, 2L, 3L);
+                        }
                         fixture.flagged.set(null);
                         int chatCallsBeforeSplit = fixture.chatCalls.get();
                         int embeddingsBeforeSplit = fixture.embeddingCalls.get();
@@ -277,25 +297,32 @@ class LlmChatExtensionsHttpTest {
                         assertThat(warmReply.headers().firstValue("x-clever-cache"))
                                 .isEmpty();
                         String warmAnswer = answer(warmReply);
-                        // The reply is served from the cache before any inspection hook is installed.
-                        var warmHit = gateway.post(CHAT, caller, rotated);
-                        assertThat(warmHit.headers().firstValue("x-clever-cache"))
-                                .contains("hit");
                         int beforeRotation = fixture.chatCalls.get();
-                        fixture.presidioBeforeReply.set(() -> {
+                        try (var replays = new LlmCloudUsageCapture(transport, usage, true)) {
+                            // The reply is served from the cache before any inspection hook is installed.
+                            var warmHit = gateway.post(CHAT, caller, rotated);
+                            assertThat(warmHit.headers().firstValue("x-clever-cache"))
+                                    .contains("hit");
                             fixture.presidioBeforeReply.set(() -> {
-                                try {
-                                    registry.updateProvider(provider, true, "rotated-key");
-                                } catch (SQLException e) {
-                                    throw new IllegalStateException(e);
-                                }
+                                fixture.presidioBeforeReply.set(() -> {
+                                    try {
+                                        registry.updateProvider(provider, true, "rotated-key");
+                                    } catch (SQLException e) {
+                                        throw new IllegalStateException(e);
+                                    }
+                                });
                             });
-                        });
-                        var denied = gateway.post(CHAT, caller, rotated);
-                        assertThat(denied.statusCode()).as(denied.body()).isEqualTo(403);
-                        assertThat(json(denied).at("/error/code").asText()).isEqualTo("model_access_denied");
-                        assertThat(denied.body()).doesNotContain(warmAnswer);
-                        assertThat(fixture.chatCalls).hasValue(beforeRotation);
+                            var denied = gateway.post(CHAT, caller, rotated);
+                            assertThat(denied.statusCode()).as(denied.body()).isEqualTo(403);
+                            assertThat(json(denied).at("/error/code").asText()).isEqualTo("model_access_denied");
+                            assertThat(denied.body()).doesNotContain(warmAnswer);
+                            assertThat(fixture.chatCalls).hasValue(beforeRotation);
+                            // Rejected replays must not be counted even if their underlying entry was a match.
+                            var accepted = replays.finish(1).getFirst();
+                            assertThat(accepted.path("cache_layer").asText()).isEqualTo("exact");
+                            assertThat(accepted.toString())
+                                    .doesNotContain(caller, "rotated-key", warmAnswer, "rotation test");
+                        }
                         var fresh = gateway.post(CHAT, caller, rotated);
                         assertThat(fresh.statusCode()).as(fresh.body()).isEqualTo(200);
                         assertThat(answer(fresh)).isNotEqualTo(warmAnswer);

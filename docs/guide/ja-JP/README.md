@@ -402,6 +402,16 @@ Responses のモデルエイリアスで **Headroom policy** を開き、信頼�
 
 [使用量のエクスポート](../../llm-registry.md#object-storage-usage-export)では S3 互換 HTTPS エンドポイント、Google Cloud Storage、Azure Blob を個別に設定できます。専用の認証情報を使用してください。配信はベストエフォートです。Azure Blob の既定の接続先を変更する場合のみ、`CLEVER_LLM_AZURE_BLOB_ENDPOINT` に信頼できる HTTPS オリジンを指定してください。GCS XML API の接続先を変更する場合は、`CLEVER_LLM_GCS_ENDPOINT` に信頼できる HTTPS オリジンのみを指定してください。Google が発行するストレージ用のアクセストークンがこの接続先に送信されます。
 
+[ワークロード ID](../../llm-registry.md#cloud-identity-for-usage-export) に対応するのは Amazon S3 と GCS の標準エンドポイントだけです。`CLEVER_LLM_S3_AUTH_MODE` または `CLEVER_LLM_GCS_AUTH_MODE` を `cloud_identity` に設定し、その宛先に指定したエクスポート用の認証情報とカスタムエンドポイントを削除してください。ワークロードが対象バケットにオブジェクトを作成できることを確認してください。
+
+オブジェクトの保存先ごとに[プレフィックスと圧縮方式](../../llm-registry.md#object-prefixes-and-compression)を設定できます。Amazon S3 に NDJSON を圧縮せずに書き込むには、`CLEVER_LLM_S3_COMPRESSION=none` を設定してください。
+
+[オブジェクトのアップロード再試行](../../llm-registry.md#object-upload-retries)は既定で無効です。`CLEVER_LLM_S3_MAX_RETRIES=1` を設定すると、対象の一時的な HTTP エラーの後に 1 回再試行します。すべての試行で 2 秒の制限と新規作成専用の同じオブジェクトキーを共有します。書き込み結果が不明な場合は失敗として記録されることがあります。
+
+[キャッシュヒットの記録](../../llm-registry.md#cache-hit-objects)は既定で無効です。`CLEVER_LLM_S3_CACHE_EVENTS=true` にすると、再確認を通過した Chat の完全一致と意味的なヒットを `cache_hit/` に個別に書き込みます。トークン数がある場合は元の応答の値です。請求とは別に集計してください。埋め込み検索には料金が発生する場合があります。
+
+`CLEVER_LLM_S3_JOB_EVENTS=true` を設定すると、[ジョブ終了時の概要](../../llm-registry.md#terminal-job-objects)を `job_terminal/` に出力できます。既定では無効です。バッチまたは微調整ジョブの終了状態が初めて確定した後に記録します。ポーリングで推論料金は増えません。未報告のトークン数は省略します。
+
 「費用と予算」で上流モデルの料金、試行ごとの仮確保額、チームの日次、週次、月次、四半期の上限を設定し、通貨ごとに推定費用と処理中・未確定の仮確保額を確認できます。JDBC バックエンドは MCP 本番スナップショットを無効にしても LLM スナップショットを使用します。ストレージのトランザクション領域を検証できない場合は起動しません。`local` モードでは、各ゲートウェイは最後に読み込んだポリシーに基づきローカルで金額を仮確保します。ほかのレプリカでは、次にスナップショットの更新に成功した時点でコミット済みの費用が反映されます。
 
 `clever.properties` で `clever.llm.accounting.mode=local`（既定）を指定します。環境変数 `CLEVER_LLM_ACCOUNTING_MODE=database` が優先され、複数のゲートウェイが同じプライマリで TPM、日次トークン枠、予算を仮確保します。枠を使い切ると 429、許可を確認できない場合は 503 を返します。実際の使用量は仮確保量を超えることがあります。どちらのモードでも RPM、条件付きレート制限、同時実行数はプロセス単位です。切り替え前に処理の終了を待ち、ローカルジャーナルを再生して台帳を照合します。全レプリカのモードを揃え、`database` の有効化前にジャーナル設定を削除します。以下の非同期配送とジャーナルの説明は `local` 向けです。[課金モードと復旧](../../llm-replica-contract.md#choose-a-billing-topology)を参照してください。

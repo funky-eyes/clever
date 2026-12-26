@@ -402,6 +402,16 @@ Anthropic SDK 可將 Clever 呼叫權杖用作 API Key，使用已授權的 Chat
 
 [用量匯出](../../llm-registry.md#object-storage-usage-export)可分別設定 S3 相容 HTTPS 端點、Google Cloud Storage 與 Azure Blob。請使用專用憑證。非同步傳送可能遺失事件。如需替換 Azure Blob 預設位址，請將 `CLEVER_LLM_AZURE_BLOB_ENDPOINT` 設為受信任的 HTTPS 來源位址。如需自訂 GCS XML API 位址，請僅將 `CLEVER_LLM_GCS_ENDPOINT` 設為受信任的 HTTPS 來源位址。此位址會收到儲存空間存取權杖，權杖仍由 Google 核發。
 
+僅原生 Amazon S3 和 GCS 支援[工作負載身分](../../llm-registry.md#cloud-identity-for-usage-export)。將 `CLEVER_LLM_S3_AUTH_MODE` 或 `CLEVER_LLM_GCS_AUTH_MODE` 設為 `cloud_identity`，並移除該目的地的明確匯出憑證及自訂端點。請驗證工作負載能否在目標儲存桶中建立物件。
+
+可為每個物件儲存目的地個別設定[路徑前置詞和壓縮方式](../../llm-registry.md#object-prefixes-and-compression)。若要將未壓縮的 NDJSON 寫入 Amazon S3，請設定 `CLEVER_LLM_S3_COMPRESSION=none`。
+
+[物件上傳重試](../../llm-registry.md#object-upload-retries)預設關閉。設定 `CLEVER_LLM_S3_MAX_RETRIES=1` 後，收到指定的暫時性 HTTP 錯誤時可再試一次。各次上傳共用兩秒時限及同一個僅可建立的物件鍵。寫入結果不明時仍可能回報失敗。
+
+[快取命中記錄](../../llm-registry.md#cache-hit-objects)預設關閉。設定 `CLEVER_LLM_S3_CACHE_EVENTS=true` 後，通過複核的 Chat 精確及語意快取命中會另行寫入 `cache_hit/`。可選的權杖數來自快取中的原始回覆，請與計費分開統計。向量查詢仍可能產生費用。
+
+設定 `CLEVER_LLM_S3_JOB_EVENTS=true` 可將[工作終態摘要](../../llm-registry.md#terminal-job-objects)寫入 `job_terminal/`。預設關閉。批次處理或微調工作首次提交終態後才會產生摘要。輪詢不會增加推論費用，缺少的權杖數欄位保持省略。
+
 在**費用與預算**中設定上游模型單價、每次嘗試的預留金額和團隊的日、週、月或季限額，依幣別查看估算費用、進行中的預留及未確認的預留。即使關閉 MCP 正式環境快照，JDBC 後端仍一律使用 LLM 快照。若無法驗證儲存的交易一致性範圍，啟動會失敗。在 `local` 模式下，各閘道依最近載入的原則在本機預留金額。其他副本下次成功重新整理快照時才會看到已提交的費用。
 
 在 `clever.properties` 中設定 `clever.llm.accounting.mode=local`（預設）。環境變數 `CLEVER_LLM_ACCOUNTING_MODE=database` 優先，讓多台閘道在同一主資料庫預留 TPM、每日 Token 額度及預算。額度耗盡時傳回 429，主資料庫無法確認放行時傳回 503。實際用量可能超過預留量。兩種模式的 RPM、條件式限流及並行數均依程序計算。切換前等候請求結束、重播本機日誌並對帳。所有副本須採用同一模式，啟用 `database` 前請移除本機日誌設定。下文的非同步投遞及日誌說明適用於 `local`。請參閱[計費模式與復原](../../llm-replica-contract.md#choose-a-billing-topology)。

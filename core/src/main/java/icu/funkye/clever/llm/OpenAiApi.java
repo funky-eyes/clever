@@ -886,7 +886,11 @@ public final class OpenAiApi {
                     abort,
                     guardRevision,
                     guardScope);
-            if (hit != null) return protocolOutput(protocolGuard, anthropic, projectGemini(gemini, hit));
+            if (hit != null) {
+                var response = protocolOutput(protocolGuard, anthropic, projectGemini(gemini, hit));
+                LlmUsageObjectEvents.cacheHit(adapter.usageStore(), hit, response, false, abort);
+                return response;
+            }
         }
         var sharedSemantic = cacheBackend == LlmRegistry.CacheBackend.SHARED ? sharedCache : null;
         var semanticAttempt = (cacheBackend == LlmRegistry.CacheBackend.MEMORY || sharedSemantic != null)
@@ -937,7 +941,9 @@ public final class OpenAiApi {
                         else if (!abort.isAborted() && deadline - System.nanoTime() > 0)
                             chatCache.promoteShared(sharedMatch, cacheKey, shared);
                     }
-                    return protocolOutput(protocolGuard, anthropic, projectGemini(gemini, hit));
+                    var response = protocolOutput(protocolGuard, anthropic, projectGemini(gemini, hit));
+                    LlmUsageObjectEvents.cacheHit(adapter.usageStore(), hit, response, true, abort);
+                    return response;
                 }
             }
         }

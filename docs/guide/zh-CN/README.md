@@ -402,6 +402,16 @@ Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat
 
 [用量导出](../../llm-registry.md#object-storage-usage-export)可独立配置 S3 兼容 HTTPS 端点、Google Cloud Storage 和 Azure Blob。请使用专用凭据。异步投递可能丢失事件。如需替换 Azure Blob 默认地址，请将 `CLEVER_LLM_AZURE_BLOB_ENDPOINT` 设为可信的 HTTPS 源地址。如需自定义 GCS XML API 地址，请仅将 `CLEVER_LLM_GCS_ENDPOINT` 设为可信的 HTTPS 源地址。该地址会收到存储访问令牌，令牌仍由 Google 签发。
 
+仅原生 Amazon S3 和 GCS 支持[工作负载身份](../../llm-registry.md#cloud-identity-for-usage-export)。将 `CLEVER_LLM_S3_AUTH_MODE` 或 `CLEVER_LLM_GCS_AUTH_MODE` 设为 `cloud_identity`，移除相应目标的显式导出凭据和自定义端点。请验证工作负载在目标存储桶中创建对象的权限。
+
+可为每个对象存储目标单独设置[路径前缀和压缩方式](../../llm-registry.md#object-prefixes-and-compression)。若要将未压缩的 NDJSON 写入 Amazon S3，请设置 `CLEVER_LLM_S3_COMPRESSION=none`。
+
+[对象上传重试](../../llm-registry.md#object-upload-retries)默认关闭。设置 `CLEVER_LLM_S3_MAX_RETRIES=1` 后，收到指定的临时 HTTP 错误时可再试一次。各次上传共用两秒时限和同一个仅可创建的对象键。写入结果不明时仍可能报告失败。
+
+[缓存命中记录](../../llm-registry.md#cache-hit-objects)默认关闭。设置 `CLEVER_LLM_S3_CACHE_EVENTS=true` 后，通过复核的 Chat 精确和语义缓存命中会单独写入 `cache_hit/`。可选的令牌数来自缓存中的原回复，请与计费分开统计。向量查询仍可能产生费用。
+
+设置 `CLEVER_LLM_S3_JOB_EVENTS=true` 可将[任务终态摘要](../../llm-registry.md#terminal-job-objects)写入 `job_terminal/`。默认关闭。批处理或微调任务首次提交终态后才会产生摘要。轮询不会增加推理费用，缺失的令牌数字段保持省略。
+
 在**费用与预算**中设置上游模型单价、每次尝试的预留金额和团队日、周、月或季度限额，按币种查看估算费用、进行中的预留和未确认的预留。JDBC 后端始终使用 LLM 快照，即使关闭 MCP 生产快照也一样。若无法验证存储的事务一致性范围，启动会失败。在 `local` 模式下，各网关根据最近加载的策略在本地预留金额。其他副本下次成功刷新快照时才能看到已提交的费用。
 
 在 `clever.properties` 中设置 `clever.llm.accounting.mode=local`（默认）。环境变量 `CLEVER_LLM_ACCOUNTING_MODE=database` 优先，多活网关会在同一主库中预留 TPM、每日 Token 额度和预算。用尽额度返回 429，主库无法确认放行时返回 503。实际用量可能超过预留。两种模式的 RPM、条件限流和并发数均按进程计算。切换前排空流量、重放本地日志并对账。所有副本使用同一模式，启用 `database` 前移除本地日志配置。下文的异步投递和日志说明适用于 `local`。参见[计费模式与恢复](../../llm-replica-contract.md#choose-a-billing-topology)。

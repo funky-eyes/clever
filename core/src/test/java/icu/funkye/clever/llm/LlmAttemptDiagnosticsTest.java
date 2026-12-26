@@ -261,31 +261,51 @@ class LlmAttemptDiagnosticsTest {
                                     new UpstreamCall("Bearer embed-private-key", "embed-wire", null),
                                     new UpstreamCall("Bearer embed-private-key", "embed-wire", null));
 
-                    // Malformed usage from the provider must fail closed without exposing upstream data.
-                    upstreamCalls.clear();
-                    var malformed = gateway.post(
-                            "/v1/embeddings", token, "{\"model\":\"embed\",\"input\":\"malformed-usage\"}");
-                    assertThat(malformed.statusCode()).as(malformed.body()).isEqualTo(502);
-                    assertThat(malformed.body())
-                            .doesNotContain(
-                                    "private-usage-detail", "private_vendor", "embed-wire", "embed-private-key");
-                    assertThat(upstreamCalls).hasSize(1);
-                    assertThat(usage.aggregate(team, null, embed.id()).reported())
-                            .isZero();
+                    try (var exports = new LlmCloudUsageCapture(transport, usage)) {
+                        // Malformed usage from the provider must fail closed without exposing upstream data.
+                        upstreamCalls.clear();
+                        var malformed = gateway.post(
+                                "/v1/embeddings", token, "{\"model\":\"embed\",\"input\":\"malformed-usage\"}");
+                        assertThat(malformed.statusCode()).as(malformed.body()).isEqualTo(502);
+                        assertThat(malformed.body())
+                                .doesNotContain(
+                                        "private-usage-detail", "private_vendor", "embed-wire", "embed-private-key");
+                        assertThat(upstreamCalls).hasSize(1);
+                        assertThat(usage.aggregate(team, null, embed.id()).reported())
+                                .isZero();
 
-                    // A top-level error mixed into a valid embedding reply must fail closed the same way.
-                    var beforeMixed = usage.aggregate(team, null, embed.id());
-                    upstreamCalls.clear();
-                    var mixed =
-                            gateway.post("/v1/embeddings", token, "{\"model\":\"embed\",\"input\":\"mixed-error\"}");
-                    assertThat(mixed.statusCode()).as(mixed.body()).isEqualTo(502);
-                    assertThat(mixed.body())
-                            .doesNotContain("private-mixed-error-marker", "embed-wire", "embed-private-key");
-                    assertThat(upstreamCalls).hasSize(1);
-                    var afterMixed = usage.aggregate(team, null, embed.id());
-                    assertThat(afterMixed.attempts()).isEqualTo(beforeMixed.attempts() + 1);
-                    assertThat(afterMixed.succeeded()).isEqualTo(beforeMixed.succeeded());
-                    assertThat(afterMixed.reported()).isEqualTo(beforeMixed.reported());
+                        // A top-level error mixed into a valid embedding reply must fail closed the same way.
+                        var beforeMixed = usage.aggregate(team, null, embed.id());
+                        upstreamCalls.clear();
+                        var mixed = gateway.post(
+                                "/v1/embeddings", token, "{\"model\":\"embed\",\"input\":\"mixed-error\"}");
+                        assertThat(mixed.statusCode()).as(mixed.body()).isEqualTo(502);
+                        assertThat(mixed.body())
+                                .doesNotContain("private-mixed-error-marker", "embed-wire", "embed-private-key");
+                        assertThat(upstreamCalls).hasSize(1);
+                        var afterMixed = usage.aggregate(team, null, embed.id());
+                        assertThat(afterMixed.attempts()).isEqualTo(beforeMixed.attempts() + 1);
+                        assertThat(afterMixed.succeeded()).isEqualTo(beforeMixed.succeeded());
+                        assertThat(afterMixed.reported()).isEqualTo(beforeMixed.reported());
+                        var failures = exports.finish(2);
+                        for (var event : failures) {
+                            assertThat(event.path("outcome").asText()).isEqualTo("upstream_error");
+                            assertThat(event.path("operation").asText()).isEqualTo("embeddings");
+                            assertThat(event.has("total_tokens")).isFalse();
+                            assertThat(event.has("prompt_tokens")).isFalse();
+                            assertThat(event.has("completion_tokens")).isFalse();
+                            assertThat(event.toString())
+                                    .doesNotContain(
+                                            "private-",
+                                            "private_vendor",
+                                            "malformed-usage",
+                                            "mixed-error",
+                                            team,
+                                            token,
+                                            correlation(malformed),
+                                            correlation(mixed));
+                        }
+                    }
                 }
             }
         } finally {
@@ -375,7 +395,8 @@ class LlmAttemptDiagnosticsTest {
             try (var adapter = new OpenAiChatAdapter(transport, TIMEOUT, LIMIT, LIMIT, metrics, usage)) {
                 new OpenAiApi(new LlmCallerAccess(auth, registry, policy), adapter, LIMIT, null, tracer)
                         .register(router);
-                try (var gateway = new NettyHttp1TestServer(router)) {
+                try (var gateway = new NettyHttp1TestServer(router);
+                        var exports = new LlmCloudUsageCapture(transport, usage)) {
                     String primary = provider(registry, team, "primary", endpoint + "/primary/v1");
                     String backup = provider(registry, team, "backup", endpoint + "/backup/v1");
                     var model = new LlmRegistry.Model(
@@ -442,6 +463,20 @@ class LlmAttemptDiagnosticsTest {
                     assertThat(second.path("tokens").path("input").intValue()).isEqualTo(7);
                     assertThat(second.path("tokens").path("output").intValue()).isEqualTo(3);
                     assertThat(second.path("usage_state").asText()).isEqualTo("provider_reported");
+                    var exported = exports.finish(2);
+                    assertThat(exported)
+                            .extracting(event -> event.path("outcome").asText())
+                            .containsExactlyInAnyOrder("upstream_error", "success");
+                    var fallback = exported.stream()
+                            .filter(event -> event.path("fallback").asBoolean())
+                            .findFirst()
+                            .orElseThrow();
+                    assertThat(fallback.path("stream").booleanValue()).isTrue();
+                    assertThat(fallback.path("first_content_ns").longValue())
+                            .isEqualTo(second.path("first_content_ns").longValue());
+                    assertThat(fallback.path("total_tokens").longValue()).isEqualTo(10);
+                    assertThat(exported.toString()).doesNotContain(requestId, team, callerId);
+                    assertNoSensitiveData(exported.toString(), endpoint, token);
                     assertNoSensitiveData(report.toString(), endpoint, token);
                     assertThat(diagnostics(gateway, reportPath + "?request_id=" + upstreamId, session)
                                     .path("attempts")

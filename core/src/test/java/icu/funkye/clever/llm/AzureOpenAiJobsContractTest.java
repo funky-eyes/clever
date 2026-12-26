@@ -47,7 +47,9 @@ class AzureOpenAiJobsContractTest {
 
     @Test
     void runsOwnedBatchAndFineTuningJobsOnDatedAndV1AzureResources() throws Exception {
-        try (var fixture = new AzureOpenAiMediaContractTest.Fixture()) {
+        try (var fixture = new AzureOpenAiMediaContractTest.Fixture();
+                var exports = new LlmCloudUsageCapture(fixture.transport, fixture.usage);
+                var summaries = new LlmCloudUsageCapture(fixture.transport, fixture.usage, false, true)) {
             for (String version : List.of("", "v1")) {
                 boolean v1 = "v1".equals(version);
                 fixture.onResource.set((exchange, path, body) -> azureReply(exchange, path, body, v1));
@@ -78,6 +80,55 @@ class AzureOpenAiJobsContractTest {
                 }
                 assertThat(fixture.observed).isEmpty();
             }
+            // Batch snapshots live in the job ledger. Polls and cancellations never synthesize inference.
+            try (var connection = fixture.db.getConnection();
+                    var query = connection.prepareStatement(
+                            "SELECT COUNT(*) FROM clever_llm_job WHERE team_id=? AND terminal=TRUE AND input_tokens=5 AND output_tokens=4")) {
+                query.setString(1, fixture.team);
+                try (var rows = query.executeQuery()) {
+                    assertThat(rows.next()).isTrue();
+                    assertThat(rows.getInt(1)).isEqualTo(2);
+                }
+            }
+            assertThat(exports.finish(0)).isEmpty();
+            var events = summaries.finish(3);
+            assertThat(events).allSatisfy(row -> {
+                assertThat(row.path("event_type").asText()).isEqualTo("job_terminal");
+                assertThat(row.path("schema_version").asText()).isEqualTo("1.0");
+                assertThat(java.time.Instant.parse(row.path("occurred_at").asText())
+                                .toEpochMilli())
+                        .isPositive();
+                assertThat(row.toString())
+                        .doesNotContain(
+                                fixture.team, NATIVE_FINE_TUNE, "fixture-key", "rotated-fixture", "request-1", "你好");
+            });
+            assertThat(events)
+                    .filteredOn(row -> "batch".equals(row.path("job_kind").asText()))
+                    .hasSize(2)
+                    .allSatisfy(row -> {
+                        assertThat(row.propertyNames())
+                                .containsExactlyInAnyOrder(
+                                        "schema_version",
+                                        "occurred_at",
+                                        "event_type",
+                                        "job_kind",
+                                        "job_status",
+                                        "batch_input_tokens",
+                                        "batch_output_tokens");
+                        assertThat(row.path("job_status").asText()).isEqualTo("completed");
+                        assertThat(row.path("batch_input_tokens").longValue()).isEqualTo(5);
+                        assertThat(row.path("batch_output_tokens").longValue()).isEqualTo(4);
+                    });
+            // The other cancellation failed its access check and must not publish a terminal event.
+            assertThat(events)
+                    .filteredOn(row -> "fine_tuning".equals(row.path("job_kind").asText()))
+                    .singleElement()
+                    .satisfies(row -> {
+                        assertThat(row.propertyNames())
+                                .containsExactlyInAnyOrder(
+                                        "schema_version", "occurred_at", "event_type", "job_kind", "job_status");
+                        assertThat(row.path("job_status").asText()).isEqualTo("cancelled");
+                    });
         }
     }
 

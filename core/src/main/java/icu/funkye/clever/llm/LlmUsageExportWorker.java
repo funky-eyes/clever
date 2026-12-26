@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.zip.GZIPOutputStream;
 
 /** Delivers a bounded, independent stream of committed LLM usage to one configured sink. */
@@ -32,12 +33,22 @@ final class LlmUsageExportWorker implements AutoCloseable {
         ApacheLlmTransport.Request request(List<JdbcLlmUsageStore.SettledUsage> events) throws IOException;
     }
 
-    interface TimedWire {
+    interface TimedWire extends AutoCloseable {
         ApacheLlmTransport.Request request(List<JdbcLlmUsageStore.SettledUsage> events, long deadline)
                 throws IOException, InterruptedException;
 
+        /** Only create-only object uploads may opt in after a transient HTTP reply. */
+        default boolean retry(
+                int attempt, ApacheLlmTransport.Request request, ApacheLlmTransport.Response response, long deadline)
+                throws InterruptedException {
+            return false;
+        }
+
         /** Forget a rejected credential for the next batch only. Never replay the failed upload. */
         default void onUnauthorized() {}
+
+        @Override
+        default void close() {}
     }
 
     private final String name;
@@ -45,7 +56,14 @@ final class LlmUsageExportWorker implements AutoCloseable {
     private final JdbcLlmUsageStore usage;
     private final TimedWire wire;
     private final PlatformRuntimeMetrics.UsageExport metrics;
-    private final ArrayBlockingQueue<LlmUsageStore.Key> pending;
+    // One bounded queue per sink. Supplemental objects are always separate from the usage projection.
+    private record Pending(LlmUsageStore.Key key, LlmUsageObjectEvents.Event extra) {
+        String type() {
+            return extra == null ? "" : extra.type();
+        }
+    }
+
+    private final ArrayBlockingQueue<Pending> pending;
     private final Thread worker;
     private final Runnable detach;
     private volatile boolean running = true;
@@ -77,7 +95,19 @@ final class LlmUsageExportWorker implements AutoCloseable {
         this.metrics = metrics;
         pending = new ArrayBlockingQueue<>(capacity);
         worker = Thread.ofVirtual().name("clever-llm-usage-export-" + name).start(this::run);
-        detach = usage.subscribeSettledUsage(this::record);
+        var settlements = usage.subscribeSettledUsage(key -> record(new Pending(key, null)));
+        if (wire instanceof LlmUsageObjectFormat.Upload upload) {
+            var format = upload.format();
+            var source = usage.objectEvents();
+            Consumer<LlmUsageObjectEvents.Event> listener = event -> record(new Pending(null, event));
+            var subscriptions = new ArrayList<Runnable>(3);
+            if (format.cacheEvents()) subscriptions.add(source.subscribeCache(listener));
+            if (format.jobEvents()) subscriptions.add(source.subscribeJobs(listener));
+            subscriptions.add(settlements);
+            detach = () -> subscriptions.forEach(Runnable::run);
+        } else {
+            detach = settlements;
+        }
     }
 
     static byte[] gzip(byte[] raw) throws IOException {
@@ -88,60 +118,79 @@ final class LlmUsageExportWorker implements AutoCloseable {
         return compressed.toByteArray();
     }
 
-    private synchronized void record(LlmUsageStore.Key key) {
-        if (!running || !pending.offer(key)) {
+    private synchronized void record(Pending event) {
+        if (!running || !pending.offer(event)) {
             metrics.dropped(1);
             overflow.set(true);
         }
     }
 
     private void run() {
-        var keys = new ArrayList<LlmUsageStore.Key>(BATCH_SIZE);
+        var batch = new ArrayList<Pending>(BATCH_SIZE);
         try {
             while ((running || !pending.isEmpty()) && !Thread.currentThread().isInterrupted()) {
                 var first = pending.poll(250, TimeUnit.MILLISECONDS);
                 if (first == null) continue;
-                keys.add(first);
-                pending.drainTo(keys, BATCH_SIZE - 1);
+                batch.add(first);
+                while (batch.size() < BATCH_SIZE) {
+                    var next = pending.peek();
+                    if (next == null || !first.type().equals(next.type())) break;
+                    // Only close() can remove a pending entry concurrently, after cancellation.
+                    var item = pending.poll();
+                    if (item == null) break;
+                    batch.add(item);
+                }
                 if (overflow.getAndSet(false)) reportFailure();
                 try {
-                    deliver(keys);
+                    deliver(batch);
                 } catch (InterruptedException stopping) {
-                    metrics.dropped(keys.size());
+                    metrics.dropped(batch.size());
                     throw stopping;
                 } catch (SQLException | IOException | RuntimeException unavailable) {
-                    metrics.failed(keys.size());
+                    metrics.failed(batch.size());
                     reportFailure();
                 } finally {
-                    keys.clear();
+                    batch.clear();
                 }
             }
         } catch (InterruptedException stopping) {
             Thread.currentThread().interrupt();
+        } finally {
+            wire.close();
         }
     }
 
-    private void deliver(List<LlmUsageStore.Key> keys) throws SQLException, IOException, InterruptedException {
-        var events = usage.settledUsage(keys);
-        // A JDBC read can outlive cancellation. GCS request preparation may itself send an OAuth request.
+    private void deliver(List<Pending> batch) throws SQLException, IOException, InterruptedException {
+        boolean settled = batch.getFirst().key() != null;
+        var events =
+                settled ? usage.settledUsage(batch.stream().map(Pending::key).toList()) : null;
+        // A JDBC read can outlive cancellation. Preparing a request may also contact an identity service.
         if (cancelled) throw new InterruptedException();
-        if (events.isEmpty()) {
-            metrics.failed(keys.size());
+        int count = settled ? events.size() : batch.size();
+        if (count == 0) {
+            metrics.failed(batch.size());
             reportFailure();
             return;
         }
         // Credential exchange and the upload share one budget.
         long deadline = System.nanoTime() + DELIVERY_TIME.toNanos();
-        var outgoing = wire.request(events, deadline);
-        if (cancelled) throw new InterruptedException();
-        long remaining = deadline - System.nanoTime();
-        if (remaining <= 0) throw new java.net.http.HttpTimeoutException("Usage delivery deadline exceeded");
-        var reply = transport.send(outgoing, Duration.ofNanos(remaining), RESPONSE_LIMIT, RequestAbortSignal.NONE);
+        var outgoing = settled
+                ? wire.request(events, deadline)
+                : ((LlmUsageObjectFormat.Upload) wire)
+                        .supplemental(batch.stream().map(Pending::extra).toList(), deadline);
+        ApacheLlmTransport.Response reply;
+        int attempt = 0;
+        do {
+            if (cancelled) throw new InterruptedException();
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) throw new java.net.http.HttpTimeoutException("Usage delivery deadline exceeded");
+            reply = transport.send(outgoing, Duration.ofNanos(remaining), RESPONSE_LIMIT, RequestAbortSignal.NONE);
+        } while (wire.retry(++attempt, outgoing, reply, deadline));
         if (reply.statusCode() == 401) wire.onUnauthorized();
-        int delivered = reply.statusCode() >= 200 && reply.statusCode() < 300 ? events.size() : 0;
+        int delivered = reply.statusCode() >= 200 && reply.statusCode() < 300 ? count : 0;
         metrics.delivered(delivered);
-        if (delivered != keys.size()) {
-            metrics.failed(keys.size() - delivered);
+        if (delivered != batch.size()) {
+            metrics.failed(batch.size() - delivered);
             reportFailure();
         }
     }
