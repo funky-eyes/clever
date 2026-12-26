@@ -79,7 +79,7 @@ jobs:
       - name: Run real PostgreSQL and MySQL acceptance tests
         run: |
           mvn -B -ntp -pl core -am \
-            -Dtest=JdbcCrossDatabaseIntegrationTest,JdbcServerAssociationDeltaCrossDatabaseTest,VersionedDeleteCrossDatabaseTest,WorkloadVersionedIssueCrossDatabaseTest,JdbcCredentialFenceCrossDatabaseTest,LlmRegistryContractTest#postgres+mysql,LlmChatExtensionsHttpTest#postgres+mysql,LlmCallerAccessContractTest#postgres+mysql,LlmUsageContractTest#postgres+mysql,LlmUsageJournalTest#postgres+mysql,LlmProviderAccountStoreContractTest#postgres+mysql,LlmQuotaContractTest#postgres+mysql,LlmConditionalQuotaContractTest#postgres+mysql,LlmFileStoreContractTest#postgres+mysql,LlmJobStoreContractTest#postgres+mysql,LlmLocalJobStoreTest#postgres+mysql,JdbcLoginProtectionCrossDatabaseTest,JdbcPasswordResetCrossDatabaseTest,JdbcSessionTokenCrossDatabaseTest,JdbcTaskOutboxCrossDatabaseTest,JdbcDirectMrtrCrossDatabaseTest,JdbcDirectMrtrRealUpgradeCrossDatabaseTest \
+            -Dtest=JdbcCrossDatabaseIntegrationTest,JdbcServerAssociationDeltaCrossDatabaseTest,VersionedDeleteCrossDatabaseTest,WorkloadVersionedIssueCrossDatabaseTest,JdbcCredentialFenceCrossDatabaseTest,LlmRegistryContractTest#postgres+mysql,LlmChatExtensionsHttpTest#postgres+mysql,LlmHeadroomContinuationHttpTest#postgres+mysql,LlmCallerAccessContractTest#postgres+mysql,LlmUsageContractTest#postgres+mysql,LlmUsageJournalTest#postgres+mysql,LlmProviderAccountStoreContractTest#postgres+mysql,LlmQuotaContractTest#postgres+mysql,LlmConditionalQuotaContractTest#postgres+mysql,LlmFileStoreContractTest#postgres+mysql,LlmJobStoreContractTest#postgres+mysql,LlmLocalJobStoreTest#postgres+mysql,JdbcLoginProtectionCrossDatabaseTest,JdbcPasswordResetCrossDatabaseTest,JdbcSessionTokenCrossDatabaseTest,JdbcTaskOutboxCrossDatabaseTest,JdbcDirectMrtrCrossDatabaseTest,JdbcDirectMrtrRealUpgradeCrossDatabaseTest \
             -Dsurefire.failIfNoSpecifiedTests=false \
             test
 
@@ -88,7 +88,7 @@ jobs:
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
 
-          for suite in ('LlmChatExtensionsHttpTest', 'LlmLocalJobStoreTest', 'LlmUsageContractTest', 'LlmUsageJournalTest'):
+          for suite in ('LlmChatExtensionsHttpTest', 'LlmHeadroomContinuationHttpTest', 'LlmLocalJobStoreTest', 'LlmUsageContractTest', 'LlmUsageJournalTest'):
               report = f'core/target/surefire-reports/TEST-icu.funkye.clever.llm.{suite}.xml'
               for engine in ('postgres', 'mysql'):
                   case = ET.parse(report).getroot().find(f"testcase[@name='{engine}']")

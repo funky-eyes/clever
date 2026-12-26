@@ -38,10 +38,15 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -49,11 +54,13 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static icu.funkye.clever.llm.LlmHeadroomTranscript.RETRIEVE;
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class LlmHeadroomContinuationHttpTest {
     private static final String HASH = "d124ed96c0a9";
@@ -67,6 +74,465 @@ class LlmHeadroomContinuationHttpTest {
     private static final String SECONDARY = "secondary-fixture-credential";
     private static final String PRIVATE_THROTTLE_DETAIL = "fixture-only provider error detail";
     private static final Duration TIMEOUT = Duration.ofSeconds(8);
+    private static final String AFFINITY = "X-Clever-Headroom-Affinity";
+
+    @ParameterizedTest
+    @EnumSource(Surface.class)
+    @Timeout(30)
+    void malformedProviderCountsAreRejectedBeforeRelayOrAggregation(Surface surface) throws Exception {
+        try (var mock = new Mock(surface, Outcome.TOTALS);
+                var gateway = new Gateway(mock, true, false)) {
+            var valid = JSON.createObjectNode()
+                    .put(surface == Surface.CHAT ? "prompt_tokens" : "input_tokens", 5)
+                    .put(surface.outputTokens, 3);
+            if (surface != Surface.MESSAGES) valid.put("total_tokens", 8);
+            var invalid = new java.util.ArrayList<ObjectNode>();
+            invalid.add(JSON.createObjectNode());
+            for (String key : valid.propertyNames()) {
+                var missing = valid.deepCopy();
+                missing.remove(key);
+                invalid.add(missing);
+                invalid.add(valid.deepCopy().put(key, -1));
+            }
+            for (var counts : invalid) {
+                mock.invalidUsage = counts;
+                var answer = gateway.server.post(surface.path, gateway.bearer, surface.request());
+                assertThat(answer.statusCode()).as(answer.body()).isEqualTo(502);
+                assertThat(answer.body()).doesNotContain(RETRIEVE, HASH, PROVIDER, SIDECAR);
+            }
+            assertThat(mock.relays).isEmpty();
+            assertThat(mock.sent).hasSize(invalid.size());
+            assertThat(gateway.usage
+                            .aggregate(gateway.team, null, gateway.model.id())
+                            .reported())
+                    .isZero();
+        }
+    }
+
+    @Test
+    @Timeout(25)
+    void staleCompressionCannotRewriteAStoredContinuationAfterPolicyRemoval() throws Exception {
+        try (var mock = new Mock(Surface.RESPONSES, Outcome.STATEFUL);
+                var gateway = new Gateway(mock, true, false);
+                var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            var request = (ObjectNode) JSON.readTree(Surface.RESPONSES.request());
+            var first = gateway.server.post(Surface.RESPONSES.path, gateway.bearer, request.toString());
+            assertThat(first.statusCode()).isEqualTo(200);
+            request.set("previous_response_id", JSON.readTree(first.body()).get("id"));
+            mock.holdCompression = true;
+            var pending = workers.submit(
+                    () -> gateway.server.post(Surface.RESPONSES.path, gateway.bearer, request.toString()));
+            try {
+                assertThat(mock.stalled.await(5, TimeUnit.SECONDS)).isTrue();
+                gateway.registry.replaceChatPolicy(
+                        gateway.team, gateway.model.id(), new LlmRegistry.ChatPolicy(1, null, 0));
+            } finally {
+                mock.release.countDown();
+            }
+            var stale = pending.get(8, TimeUnit.SECONDS);
+            assertThat(stale.statusCode()).as(stale.body()).isEqualTo(409);
+            assertThat(stale.body()).contains("chat_policy_changed").doesNotContain(PROVIDER, SIDECAR, "out-0");
+            assertThat(mock.sent).hasSize(1);
+            assertThat(mock.compression).hasSize(2);
+            var fresh = gateway.server.post(Surface.RESPONSES.path, gateway.bearer, request.toString());
+            assertThat(fresh.statusCode()).as(fresh.body()).isEqualTo(200);
+            assertThat(mock.compression).hasSize(2);
+            assertThat(mock.sent).hasSize(2);
+            assertThat(mock.sent.getLast().path("previous_response_id").textValue())
+                    .isEqualTo("out-0");
+            assertThat(mock.sent.getLast().at("/input/0/content").textValue()).isEqualTo(HISTORY);
+            assertThat(gateway.usage
+                            .aggregate(gateway.team, null, gateway.model.id())
+                            .attempts())
+                    .isEqualTo(2);
+        }
+    }
+
+    @Test
+    @Timeout(25)
+    void revokedBridgeCallerCannotStartASecondProviderAttemptOrReuseTheSidecar() throws Exception {
+        try (var mock = new Mock(Surface.RESPONSES, Surface.CHAT, Outcome.TOTALS, StandardDatabaseDialect.H2);
+                var gateway = new Gateway(mock, true, false);
+                var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            mock.holdRelay = true;
+            var pending = workers.submit(
+                    () -> gateway.server.post(Surface.RESPONSES.path, gateway.bearer, Surface.RESPONSES.request()));
+            try {
+                assertThat(mock.stalled.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(new JdbcApiTokenStore(gateway.database)
+                                .revoke(
+                                        gateway.token.jti(),
+                                        gateway.token.subject(),
+                                        false,
+                                        Instant.now().getEpochSecond()))
+                        .isTrue();
+            } finally {
+                mock.release.countDown();
+            }
+            var stale = pending.get(8, TimeUnit.SECONDS);
+            assertThat(stale.statusCode()).as(stale.body()).isEqualTo(401);
+            assertThat(stale.body()).doesNotContain(RETRIEVE, HASH, EXCERPT, SIDECAR, PROVIDER);
+            var denied = gateway.server.post(Surface.RESPONSES.path, gateway.bearer, Surface.RESPONSES.request());
+            assertThat(denied.statusCode()).isEqualTo(401);
+            assertThat(mock.sent).hasSize(1);
+            assertThat(mock.compression).hasSize(1);
+            assertThat(mock.relays).hasSize(1);
+            assertThat(gateway.usage
+                            .aggregate(gateway.team, null, gateway.model.id())
+                            .attempts())
+                    .isOne();
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = Outcome.class,
+            names = {"NO_INITIAL_USAGE", "NO_FINAL_USAGE"})
+    @Timeout(20)
+    void omitsIncompleteAggregatesAndSeparatesLocalEstimates(Outcome outcome) throws Exception {
+        try (var mock = new Mock(Surface.CHAT, outcome);
+                var gateway = new Gateway(mock, true, false)) {
+            var reply = gateway.server.post(Surface.CHAT.path, gateway.bearer, Surface.CHAT.request());
+            assertThat(reply.statusCode()).as(reply.body()).isEqualTo(200);
+            assertThat(reply.body()).contains("final answer").doesNotContain(RETRIEVE, "sidecar answer");
+            assertThat(JSON.readTree(reply.body()).has("usage")).isFalse();
+            assertThat(mock.relays).hasSize(2);
+            assertThat(mock.relays
+                            .get(outcome == Outcome.NO_INITIAL_USAGE ? 0 : 1)
+                            .hasNonNull("usage"))
+                    .isFalse();
+            var total = gateway.usage.aggregate(gateway.team, null, gateway.model.id());
+            assertThat(total.attempts()).isEqualTo(2);
+            assertThat(total.reported()).isOne();
+            assertThat(total.estimates().attempts()).isOne();
+            assertThat(total.estimates().output()).isPositive();
+            assertThat(total.output().subtract(total.estimates().output()))
+                    .isEqualByComparingTo(outcome == Outcome.NO_INITIAL_USAGE ? "7" : "3");
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    void slowRelayConsumesGlobalTimeButDoesNotUseTheNextTargetAttemptBudget() throws Exception {
+        try (var mock = new Mock(Surface.CHAT, Outcome.SLOW_RELAY);
+                var gateway = new Gateway(mock, true, false)) {
+            long started = System.nanoTime();
+            var answer = gateway.server.post(Surface.CHAT.path, gateway.bearer, Surface.CHAT.request());
+            assertThat(answer.statusCode()).as(answer.body()).isEqualTo(200);
+            assertThat(answer.body()).contains("final answer").doesNotContain(RETRIEVE, HASH, EXCERPT);
+            assertThat(Duration.ofNanos(System.nanoTime() - started)).isGreaterThan(Duration.ofMillis(2000));
+            assertThat(mock.sent).hasSize(2);
+            assertThat(mock.relays).hasSize(2);
+            assertThat(gateway.usage
+                            .aggregate(gateway.team, null, gateway.model.id())
+                            .attempts())
+                    .isEqualTo(2);
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    void routesEachTurnToOneOfTwoSidecarsWithoutTrustingOrForwardingClientAffinity() throws Exception {
+        try (var provider = new Mock(Surface.CHAT, Outcome.AFFINITY);
+                var first = new Mock(Surface.CHAT, Outcome.AFFINITY);
+                var second = new Mock(Surface.CHAT, Outcome.AFFINITY);
+                var pool = new TurnPool(provider, first, second);
+                var gateway = new Gateway(provider, true, false)) {
+            String forged = id();
+            for (int attempt = 0; attempt < 2; attempt++) {
+                var reply = gateway.server.post(
+                        Surface.CHAT.path, gateway.bearer, Surface.CHAT.request(), Map.of(AFFINITY, List.of(forged)));
+                assertThat(reply.statusCode()).as(reply.body()).isEqualTo(200);
+                assertThat(reply.headers().allValues(AFFINITY)).isEmpty();
+                assertThat(reply.body()).contains("final answer").doesNotContain(RETRIEVE, HASH, forged);
+            }
+            assertThat(pool.owners).hasSize(2).doesNotContainKey(forged);
+            for (var replica : List.of(first, second)) {
+                assertThat(replica.compression).hasSize(1);
+                assertThat(replica.relays).hasSize(2);
+                var key = replica.affinity.getFirst();
+                assertThat(UUID.fromString(key).version()).isEqualTo(4);
+                assertThat(replica.affinity).containsExactly(key, key, key);
+                assertThat(pool.owners.get(key)).isSameAs(replica);
+                assertThat(replica.sidecarCredentials).containsOnly("Bearer " + SIDECAR);
+            }
+            assertThat(provider.affinity).hasSize(4).containsOnly("");
+            assertThat(provider.providerCredentials).hasSize(4).containsOnly(PROVIDER);
+            assertThat(gateway.usage
+                            .aggregate(gateway.team, null, gateway.model.id())
+                            .attempts())
+                    .isEqualTo(4);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = Surface.class,
+            names = {"CHAT", "MESSAGES"})
+    @Timeout(30)
+    void retrievesThroughExplicitResponsesBridgesAndSumsOnlyProviderUsage(Surface provider) throws Exception {
+        var request = (ObjectNode) JSON.readTree(Surface.RESPONSES.request());
+        request.put("max_output_tokens", 50);
+        try (var mock = new Mock(Surface.RESPONSES, provider, Outcome.TOTALS, StandardDatabaseDialect.H2);
+                var gateway = new Gateway(mock, true, false)) {
+            var answer = gateway.server.post(Surface.RESPONSES.path, gateway.bearer, request.toString());
+            assertThat(answer.statusCode()).as(answer.body()).isEqualTo(200);
+            assertThat(answer.body())
+                    .contains("final answer", "logical", APPLICATION_TOOL)
+                    .doesNotContain(RETRIEVE, HASH, EXCERPT, "sidecar answer", "provider text", "actual-model");
+            assertThat(mock.compression).singleElement().satisfies(payload -> {
+                assertThat(payload.at("/gateway/can_redrive").booleanValue()).isTrue();
+                assertThat(payload.path("messages").size()).isEqualTo(3);
+                assertThat(payload.toString()).doesNotContain("protected assistant", "latest question");
+            });
+            assertThat(mock.relays).hasSize(2);
+            assertThat(mock.sent).hasSize(2);
+            assertThat(mock.sent.getFirst().toString())
+                    .contains(RETRIEVE, HASH, APPLICATION_TOOL)
+                    .doesNotContain(EXCERPT);
+            assertThat(mock.sent.getLast().toString())
+                    .contains(
+                            RETRIEVE,
+                            HASH,
+                            EXCERPT,
+                            APPLICATION_TOOL,
+                            "protected assistant",
+                            "latest question",
+                            "actual-model")
+                    .doesNotContain("altered-model");
+            assertThat(mock.providerCredentials).containsExactly(PROVIDER, PROVIDER);
+            assertThat(mock.sidecarCredentials)
+                    .containsExactly("Bearer " + SIDECAR, "Bearer " + SIDECAR, "Bearer " + SIDECAR);
+            var usage = JSON.readTree(answer.body()).path("usage");
+            long input = provider == Surface.MESSAGES ? 74 : 54;
+            assertThat(usage.path("input_tokens").longValue()).isEqualTo(input);
+            assertThat(usage.path("output_tokens").longValue()).isEqualTo(10);
+            assertThat(usage.path("total_tokens").longValue()).isEqualTo(input + 10);
+            assertThat(usage.at("/input_tokens_details/cached_tokens").longValue())
+                    .isEqualTo(8);
+            assertThat(usage.at("/input_tokens_details/cache_write_tokens").longValue())
+                    .isEqualTo(12);
+            var total = gateway.usage.aggregate(gateway.team, null, gateway.model.id());
+            assertThat(total.requests()).isOne();
+            assertThat(total.attempts()).isEqualTo(2);
+            assertThat(total.input()).isEqualByComparingTo(Long.toString(input));
+            assertThat(total.output()).isEqualByComparingTo("10");
+            assertThat(total.cacheCreation()).isEqualByComparingTo("12");
+            assertThat(total.cached()).isEqualByComparingTo("8");
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = Surface.class,
+            names = {"CHAT", "MESSAGES"})
+    @Timeout(30)
+    void legacyResponsesBridgesStayMarkerFreeEvenWithCcrEnabled(Surface provider) throws Exception {
+        try (var mock = new Mock(Surface.RESPONSES, provider, Outcome.NO_BRIDGE_RETRIEVAL, StandardDatabaseDialect.H2);
+                var gateway = new Gateway(mock, true, false)) {
+            var answer = gateway.server.post(Surface.RESPONSES.path, gateway.bearer, Surface.RESPONSES.request());
+            assertThat(answer.statusCode()).as(answer.body()).isEqualTo(200);
+            assertThat(mock.compression).singleElement().satisfies(payload -> assertThat(
+                            payload.at("/gateway/can_redrive").booleanValue())
+                    .isFalse());
+            assertThat(mock.relays).isEmpty();
+            assertThat(mock.sent).singleElement().satisfies(payload -> assertThat(payload.toString())
+                    .contains("brief", APPLICATION_TOOL)
+                    .doesNotContain(RETRIEVE, HASH));
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = Surface.class,
+            names = {"CHAT", "MESSAGES"})
+    @Timeout(30)
+    void bridgeCannotReplayAMixedParallelCallOnTheResponsesSurface(Surface provider) throws Exception {
+        try (var mock = new Mock(Surface.RESPONSES, provider, Outcome.MIXED_TOOLS, StandardDatabaseDialect.H2);
+                var gateway = new Gateway(mock, true, false)) {
+            var answer = gateway.server.post(Surface.RESPONSES.path, gateway.bearer, Surface.RESPONSES.request());
+            assertThat(answer.statusCode()).as(answer.body()).isEqualTo(502);
+            assertThat(answer.body()).doesNotContain(RETRIEVE, HASH, EXCERPT, "deferred-app", "actual-model");
+            assertThat(mock.sent).hasSize(1);
+            assertThat(mock.relays).hasSizeLessThanOrEqualTo(1);
+            var total = gateway.usage.aggregate(gateway.team, null, gateway.model.id());
+            assertThat(total.requests()).isOne();
+            assertThat(total.attempts()).isEqualTo(1);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Surface.class)
+    @Timeout(20)
+    void exposesCombinedUsageWithoutChangingTheRelaysOrChargingAgain(Surface surface) throws Exception {
+        verifyAggregate(surface, StandardDatabaseDialect.H2);
+    }
+
+    private static void verifyAggregate(Surface surface, StandardDatabaseDialect dialect) throws Exception {
+        try (var mock = new Mock(surface, Outcome.TOTALS, dialect);
+                var gateway = new Gateway(mock, true, false)) {
+            var answer = gateway.server.post(surface.path, gateway.bearer, surface.request());
+            assertThat(answer.statusCode()).as(answer.body()).isEqualTo(200);
+            assertThat(answer.body())
+                    .contains("final answer")
+                    .doesNotContain(RETRIEVE, HASH, EXCERPT, "sidecar answer");
+            var usage = JSON.readTree(answer.body()).path("usage");
+            String input = surface == Surface.CHAT ? "prompt_tokens" : "input_tokens";
+            assertThat(usage.path(input).longValue()).isEqualTo(54);
+            assertThat(usage.path(surface.outputTokens).longValue()).isEqualTo(10);
+            if (surface == Surface.MESSAGES) {
+                assertThat(usage.has("total_tokens")).isFalse();
+                assertThat(usage.path("cache_read_input_tokens").longValue()).isEqualTo(8);
+                assertThat(usage.path("cache_creation_input_tokens").longValue())
+                        .isEqualTo(12);
+                assertThat(usage.at("/cache_creation/ephemeral_5m_input_tokens").longValue())
+                        .isEqualTo(5);
+                assertThat(usage.at("/cache_creation/ephemeral_1h_input_tokens").longValue())
+                        .isEqualTo(7);
+                assertThat(usage.at("/cache_creation/final_detail").textValue()).isEqualTo("preserved");
+                assertThat(usage.path("cache_creation").has("prior_detail")).isFalse();
+            } else {
+                assertThat(usage.path("total_tokens").longValue()).isEqualTo(64);
+                assertThat(usage.path(input + "_details").path("cached_tokens").longValue())
+                        .isEqualTo(8);
+                assertThat(usage.path(input + "_details")
+                                .path("cache_write_tokens")
+                                .longValue())
+                        .isEqualTo(12);
+                assertThat(usage.path(surface.outputTokens + "_details")
+                                .path("reasoning_tokens")
+                                .longValue())
+                        .isEqualTo(4);
+            }
+            assertThat(mock.sent).hasSize(2);
+            assertThat(mock.relays).hasSize(2);
+            assertThat(mock.relays
+                            .getFirst()
+                            .at("/usage/" + surface.outputTokens)
+                            .longValue())
+                    .isEqualTo(3);
+            assertThat(mock.affinity).containsOnly("");
+            assertThat(mock.relays
+                            .getLast()
+                            .at("/usage/" + surface.outputTokens)
+                            .longValue())
+                    .isEqualTo(7);
+            if (surface == Surface.RESPONSES) {
+                var relay = mock.relays.getLast().path("response");
+                assertThat(relay.toString()).doesNotContain("final answer");
+                assertThat(relay.at("/choices/0/message/content").isNull()).isTrue();
+                assertThat(relay.at("/choices/0/message/tool_calls").isArray()).isTrue();
+            }
+            var total = gateway.usage.aggregate(gateway.team, null, gateway.model.id());
+            assertThat(total.requests()).isOne();
+            assertThat(total.attempts()).isEqualTo(2);
+            assertThat(total.input()).isEqualByComparingTo(surface == Surface.MESSAGES ? "74" : "54");
+            assertThat(total.cached()).isEqualByComparingTo("8");
+            assertThat(total.cacheCreation()).isEqualByComparingTo("12");
+            assertThat(total.output()).isEqualByComparingTo("10");
+            assertThat(total.total()).isEqualByComparingTo(surface == Surface.MESSAGES ? "84" : "64");
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    void compressesOnlySuppliedStatefulHistoryAndPreservesTheBoundProviderId() throws Exception {
+        verifyStateful(StandardDatabaseDialect.H2);
+    }
+
+    @Test
+    @Timeout(60)
+    void postgres() throws Exception {
+        verifyStateful(StandardDatabaseDialect.POSTGRESQL);
+        verifyAggregate(Surface.RESPONSES, StandardDatabaseDialect.POSTGRESQL);
+    }
+
+    @Test
+    @Timeout(60)
+    void mysql() throws Exception {
+        verifyStateful(StandardDatabaseDialect.MYSQL);
+        verifyAggregate(Surface.RESPONSES, StandardDatabaseDialect.MYSQL);
+    }
+
+    private static void verifyStateful(StandardDatabaseDialect dialect) throws Exception {
+        var surface = Surface.RESPONSES;
+        try (var mock = new Mock(surface, Outcome.STATEFUL, dialect);
+                var gateway = new Gateway(mock, true, false)) {
+            try (var connection = gateway.database.getConnection();
+                    var query = connection.prepareStatement(
+                            "SELECT chat_policy_version,chat_headroom,chat_headroom_secret_enc FROM clever_llm_model WHERE id=? AND team_id=?")) {
+                query.setString(1, gateway.model.id());
+                query.setString(2, gateway.team);
+                try (var row = query.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getLong(1)).isOne();
+                    assertThat(row.getString(2)).contains(mock.origin()).doesNotContain(SIDECAR);
+                    assertThat(row.getString(3)).isNotBlank().doesNotContain(SIDECAR);
+                }
+            }
+            var request = (ObjectNode) JSON.readTree(surface.request());
+            var initial = gateway.server.post(surface.path, gateway.bearer, request.toString());
+            assertThat(initial.statusCode()).as(initial.body()).isEqualTo(200);
+            var previous = JSON.readTree(initial.body()).path("id").textValue();
+            assertThat(previous).startsWith("resp_clever");
+            assertThat(mock.sent.getFirst().path("store").booleanValue()).isTrue();
+            assertThat(mock.sent.getFirst().has("previous_response_id")).isFalse();
+            var denied = gateway.server.post(
+                    surface.path,
+                    gateway.bearer,
+                    request.put("previous_response_id", "unknown").toString());
+            assertThat(denied.statusCode()).isEqualTo(404);
+            assertThat(mock.sent).hasSize(1);
+            assertThat(mock.compression).hasSize(1);
+            var continued = gateway.server.post(
+                    surface.path,
+                    gateway.bearer,
+                    request.put("previous_response_id", previous).toString());
+            assertThat(continued.statusCode()).as(continued.body()).isEqualTo(200);
+            assertThat(JSON.readTree(continued.body())
+                            .path("previous_response_id")
+                            .textValue())
+                    .isEqualTo(previous);
+            assertThat(mock.sent.getLast().path("previous_response_id").textValue())
+                    .isEqualTo("out-0");
+            request.remove("previous_response_id");
+            var unstored = gateway.server.post(
+                    surface.path, gateway.bearer, request.put("store", false).toString());
+            assertThat(unstored.statusCode()).as(unstored.body()).isEqualTo(200);
+            assertThat(JSON.readTree(unstored.body()).path("id").textValue()).isEqualTo("out-2");
+            assertThat(mock.sent.getLast().path("store").booleanValue()).isFalse();
+            var stream = gateway.server.post(
+                    surface.path, gateway.bearer, request.put("stream", true).toString());
+            assertThat(stream.statusCode()).as(stream.body()).isEqualTo(200);
+            assertThat(stream.body())
+                    .contains("event: response.completed")
+                    .doesNotContain(RETRIEVE, HASH, "event: error");
+            assertThat(mock.compression).hasSize(4).allSatisfy(body -> {
+                assertThat(body.at("/gateway/can_redrive").booleanValue()).isFalse();
+                assertThat(body.toString())
+                        .contains(HISTORY)
+                        .doesNotContain(
+                                "store",
+                                "previous_response_id",
+                                previous,
+                                "out-0",
+                                "protected assistant",
+                                "latest question");
+            });
+            assertThat(mock.relays).isEmpty();
+            assertThat(mock.sidecarCredentials).hasSize(4).containsOnly("Bearer " + SIDECAR);
+            assertThat(mock.sent).hasSize(4).allSatisfy(body -> {
+                assertThat(body.at("/input/0/content").textValue()).isEqualTo("brief");
+                assertThat(body.toString())
+                        .contains("protected assistant", "latest question", APPLICATION_TOOL)
+                        .doesNotContain(RETRIEVE, HASH, previous);
+            });
+            var total = gateway.usage.aggregate(gateway.team, null, gateway.model.id());
+            assertThat(total.requests()).isEqualTo(4);
+            assertThat(total.attempts()).isEqualTo(4);
+            assertThat(total.output()).isEqualByComparingTo("24");
+        }
+    }
 
     @ParameterizedTest
     @EnumSource(Surface.class)
@@ -665,6 +1131,13 @@ class LlmHeadroomContinuationHttpTest {
 
     private enum Outcome {
         REDRIVE,
+        NO_INITIAL_USAGE,
+        NO_FINAL_USAGE,
+        SLOW_RELAY,
+        AFFINITY,
+        NO_BRIDGE_RETRIEVAL,
+        TOTALS,
+        STATEFUL,
         REORDERED_RESULTS,
         INVALID_TURN_ID,
         HASH_PREFIX,
@@ -729,6 +1202,8 @@ class LlmHeadroomContinuationHttpTest {
         private final String providerId;
         private final String team;
         private final String bearer;
+        private final ApiTokenRecord token;
+        private final JdbcLlmRegistry registry;
 
         Gateway(Mock mock, boolean retrieval, boolean quota) throws Exception {
             this(mock, retrieval, quota, false);
@@ -752,37 +1227,73 @@ class LlmHeadroomContinuationHttpTest {
                 boolean failOpen)
                 throws Exception {
             var config = new HikariConfig();
-            config.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
-            config.setUsername("sa");
+            if (mock.dialect == StandardDatabaseDialect.H2) {
+                config.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+                config.setUsername("sa");
+            } else {
+                String prefix = mock.dialect == StandardDatabaseDialect.POSTGRESQL
+                        ? "CLEVER_TEST_POSTGRES_"
+                        : "CLEVER_TEST_MYSQL_";
+                String url = System.getenv(prefix + "URL");
+                assumeTrue(url != null && !url.isBlank(), mock.dialect + " test database not configured");
+                config.setJdbcUrl(url);
+                config.setUsername(System.getenv(prefix + "USER"));
+                config.setPassword(System.getenv(prefix + "PASSWORD"));
+            }
+            config.setMaximumPoolSize(4);
             database = new HikariDataSource(config);
-            new JdbcSchemaMigrator(database, StandardDatabaseDialect.H2).migrate();
+            new JdbcSchemaMigrator(database, mock.dialect).migrate();
             var identity = new JdbcIdentityStore(database);
             identity.ensureBuiltInRoles();
-            var owner = identity.createUser("headroom-ccr-owner", null, null, "test-hash", true, List.of());
-            team = identity.createTeam("headroom-ccr", "", owner.id(), List.of())
-                    .id();
+            var owner = identity.createUser("ccr-owner-" + id(), null, null, "test-hash", true, List.of());
+            team = identity.createTeam("ccr-" + id(), "", owner.id(), List.of()).id();
             var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
-            var registry = new JdbcLlmRegistry(database, cipher);
+            registry = new JdbcLlmRegistry(database, cipher);
             accounts = new JdbcLlmProviderAccountStore(database, cipher);
             providerId = id();
             String providerScope = accountPool ? LlmRegistry.PLATFORM : team;
             var provider = new LlmRegistry.Provider(
-                    providerId, providerScope, "upstream", mock.origin() + "/v1", mock.surface.adapter, true, true, 0);
+                    providerId, providerScope, "upstream", mock.origin() + "/v1", mock.provider.adapter, true, true, 0);
             registry.createProvider(provider, PROVIDER);
             var registeredModel = new LlmRegistry.Model(
-                    id(), providerScope, "logical", providerId, "actual-model", true, 0, mock.surface.capability);
+                    id(),
+                    providerScope,
+                    "logical",
+                    providerId,
+                    "actual-model",
+                    true,
+                    0,
+                    mock.outcome == Outcome.STATEFUL
+                            ? LlmRegistry.Capability.RESPONSES_STATE
+                            : mock.provider != mock.surface
+                                    ? LlmRegistry.Capability.RESPONSES_BRIDGE
+                                    : mock.surface.capability);
             registry.createModel(registeredModel);
             if (accountPool) {
                 registry.grantModel(registeredModel.id(), team);
                 accounts.replaceSecondary(providerId, 0, 0, true, true, SECONDARY);
                 model = registry.models(team, "", 1).getFirst();
             } else model = registeredModel;
+            if (mock.outcome == Outcome.SLOW_RELAY)
+                registry.replaceFallbacks(
+                        team,
+                        model.id(),
+                        new LlmRegistry.Fallbacks(
+                                0,
+                                List.of(),
+                                LlmRegistry.RoutingStrategy.FAILOVER,
+                                1,
+                                LlmRetryPolicy.DEFAULT,
+                                null,
+                                0,
+                                LlmRoutingTags.EMPTY,
+                                new LlmTargetTimeouts.Policy(new LlmTargetTimeouts(2000, 0), Map.of())));
             long now = Instant.now().getEpochSecond();
             var jwt = new LocalJwtService(Optional.of("only-a-test-headroom-ccr-signing-key-123"));
             var sessions = new SessionTokenService(new JdbcSessionTokenStore(database));
             var auth = new AuthService(
                     CleverConfig.fromSystem(), jwt, new JdbcApiTokenStore(database), identity, sessions);
-            var token = new ApiTokenRecord(
+            token = new ApiTokenRecord(
                     id(), owner.id(), "headroom-ccr", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
             registry.issue(token, Set.of(model.id()));
             bearer = jwt.issueApiToken(token);
@@ -808,12 +1319,20 @@ class LlmHeadroomContinuationHttpTest {
                     .put("cache_ttl_seconds", 0);
             configBody
                     .putObject("headroom")
-                    .put("api_base", mock.origin() + "/headroom")
+                    .put("api_base", mock.sidecar + "/headroom")
                     .put("credential", SIDECAR)
                     .put("ccr_retrieval", retrieval)
                     .put("fail_open", failOpen);
             if (mock.outcome == Outcome.RELAY_STALLED)
                 configBody.withObject("/headroom").put("timeout_ms", 1_500);
+            if (mock.outcome == Outcome.TOTALS
+                    || mock.outcome == Outcome.NO_INITIAL_USAGE
+                    || mock.outcome == Outcome.NO_FINAL_USAGE)
+                configBody.withObject("/headroom").put("aggregate_usage", true);
+            if (mock.outcome == Outcome.AFFINITY)
+                configBody.withObject("/headroom").put("affinity_header", true);
+            if (mock.provider != mock.surface && mock.outcome != Outcome.NO_BRIDGE_RETRIEVAL)
+                configBody.withObject("/headroom").put("bridge_retrieval", true);
             var route = router.lookup("PUT", path);
             var registered = route.handler()
                     .handle(new GatewayRequest(
@@ -846,7 +1365,7 @@ class LlmHeadroomContinuationHttpTest {
                     LlmOidcCallers.disabled(),
                     requestRegistry,
                     accountPool ? new JdbcLlmProviderAccountStore(database, cipher) : null);
-            new OpenAiApi(access, adapter, 65_536).register(router);
+            new OpenAiApi(access, adapter, 65_536, cipher).register(router);
             server = new NettyHttp1TestServer(router);
         }
 
@@ -861,27 +1380,98 @@ class LlmHeadroomContinuationHttpTest {
         }
     }
 
+    /** Assign consecutive initial compression requests to different HTTP backends. A relay has no fallback. */
+    private static final class TurnPool implements AutoCloseable {
+        private final HttpServer server;
+        private final HttpClient client =
+                HttpClient.newBuilder().connectTimeout(TIMEOUT).build();
+        private final Map<String, Mock> owners = new HashMap<>();
+
+        TurnPool(Mock provider, Mock first, Mock second) throws IOException {
+            server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/headroom/", exchange -> {
+                try (exchange) {
+                    var keys = exchange.getRequestHeaders().get(AFFINITY);
+                    if (keys == null || keys.size() != 1) {
+                        write(exchange, 400, JSON.createObjectNode());
+                        return;
+                    }
+                    String path = exchange.getRequestURI().getPath();
+                    String key = keys.getFirst();
+                    if (path.endsWith("/compress")) owners.putIfAbsent(key, owners.isEmpty() ? first : second);
+                    var owner = owners.get(key);
+                    if (owner == null) {
+                        write(exchange, 404, JSON.createObjectNode());
+                        return;
+                    }
+                    var request = HttpRequest.newBuilder(URI.create(owner.origin() + path))
+                            .timeout(TIMEOUT)
+                            .header(AFFINITY, key)
+                            .header(
+                                    "Authorization",
+                                    exchange.getRequestHeaders().getFirst("Authorization"))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofByteArray(
+                                    exchange.getRequestBody().readAllBytes()))
+                            .build();
+                    var reply = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(reply.statusCode(), reply.body().length);
+                    exchange.getResponseBody().write(reply.body());
+                } catch (InterruptedException cancelled) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            server.start();
+            provider.sidecar = "http://127.0.0.1:" + server.getAddress().getPort();
+        }
+
+        @Override
+        public void close() {
+            server.stop(0);
+            client.close();
+        }
+    }
+
     private static final class Mock implements AutoCloseable {
         private final HttpServer server;
         private final Surface surface;
+        private final Surface provider;
         private final Outcome outcome;
+        private final StandardDatabaseDialect dialect;
         private final List<ObjectNode> compression = new CopyOnWriteArrayList<>();
         private final List<ObjectNode> relays = new CopyOnWriteArrayList<>();
         private final List<ObjectNode> sent = new CopyOnWriteArrayList<>();
         private final List<String> providerCredentials = new CopyOnWriteArrayList<>();
         private final List<String> sidecarCredentials = new CopyOnWriteArrayList<>();
+        private final List<String> affinity = new CopyOnWriteArrayList<>();
+        private String sidecar;
+        private volatile boolean holdCompression;
+        private volatile boolean holdRelay;
+        private volatile ObjectNode invalidUsage;
         private final CountDownLatch stalled = new CountDownLatch(1);
         private final CountDownLatch finished = new CountDownLatch(1);
         private final CountDownLatch release = new CountDownLatch(1);
 
         Mock(Surface surface, Outcome outcome) throws IOException {
+            this(surface, outcome, StandardDatabaseDialect.H2);
+        }
+
+        Mock(Surface surface, Outcome outcome, StandardDatabaseDialect dialect) throws IOException {
+            this(surface, surface, outcome, dialect);
+        }
+
+        Mock(Surface surface, Surface provider, Outcome outcome, StandardDatabaseDialect dialect) throws IOException {
             this.surface = surface;
+            this.provider = provider;
             this.outcome = outcome;
+            this.dialect = dialect;
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             server.createContext("/headroom/v1/compress", this::compress);
             server.createContext("/headroom/v1/compress/response", this::relay);
-            server.createContext(surface.path, this::infer);
+            server.createContext(provider.path, this::infer);
             server.start();
+            sidecar = origin();
         }
 
         String origin() {
@@ -892,6 +1482,11 @@ class LlmHeadroomContinuationHttpTest {
             try (exchange) {
                 var request = read(exchange);
                 compression.add(request);
+                if (holdCompression) hold();
+                affinity.add(
+                        exchange.getRequestHeaders().getFirst(AFFINITY) == null
+                                ? ""
+                                : exchange.getRequestHeaders().getFirst(AFFINITY));
                 sidecarCredentials.add(exchange.getRequestHeaders().getFirst("Authorization"));
                 // Match Headroom's gateway capability matrix. relay_usage is returned
                 // only when the caller advertises can_relay_response.
@@ -951,10 +1546,25 @@ class LlmHeadroomContinuationHttpTest {
             }
         }
 
+        private void hold() throws IOException {
+            stalled.countDown();
+            try {
+                if (!release.await(10, TimeUnit.SECONDS)) throw new IOException("Fixture timed out");
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Fixture interrupted", interrupted);
+            }
+        }
+
         private void relay(HttpExchange exchange) throws IOException {
             try (exchange) {
                 var request = read(exchange);
                 relays.add(request);
+                if (holdRelay) hold();
+                affinity.add(
+                        exchange.getRequestHeaders().getFirst(AFFINITY) == null
+                                ? ""
+                                : exchange.getRequestHeaders().getFirst(AFFINITY));
                 sidecarCredentials.add(exchange.getRequestHeaders().getFirst("Authorization"));
                 if (outcome == Outcome.RELAY_OUTAGE
                         || outcome == Outcome.EXPIRED_TURN
@@ -979,11 +1589,22 @@ class LlmHeadroomContinuationHttpTest {
                 }
                 var answer = JSON.createObjectNode().put("turn_id", outcome == Outcome.WRONG_TURN ? "other" : TURN);
                 int round = request.path("round").intValue();
+                if (outcome == Outcome.SLOW_RELAY && round == 0) {
+                    try {
+                        // The 2 s target timer should have expired before a new provider call can begin.
+                        release.await(2300, TimeUnit.MILLISECONDS);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
                 if (round == 0 || outcome == Outcome.ROUND_LIMIT) {
                     answer.put("action", "redrive").put("round", round + 1);
                     var followup = answer.putObject("request").put("model", "altered-model");
                     var messages = followup.putArray("messages");
-                    if (surface == Surface.RESPONSES)
+                    if (provider != surface || outcome == Outcome.AFFINITY)
+                        for (var message : compression.getLast().path("messages")) messages.add(message);
+                    else if (surface == Surface.RESPONSES)
                         messages.addAll(LlmHeadroomTranscript.responsesAsChat(
                                 sent.getLast().get("input")));
                     else for (var message : sent.getLast().path("messages")) messages.add(message);
@@ -1100,9 +1721,14 @@ class LlmHeadroomContinuationHttpTest {
         }
 
         private void infer(HttpExchange exchange) throws IOException {
+            var surface = provider;
             try (exchange) {
                 var request = read(exchange);
                 sent.add(request);
+                affinity.add(
+                        exchange.getRequestHeaders().getFirst(AFFINITY) == null
+                                ? ""
+                                : exchange.getRequestHeaders().getFirst(AFFINITY));
                 String auth = exchange.getRequestHeaders()
                         .getFirst(surface == Surface.MESSAGES ? "x-api-key" : "Authorization");
                 providerCredentials.add(auth == null ? "" : auth.replaceFirst("^Bearer ", ""));
@@ -1114,6 +1740,7 @@ class LlmHeadroomContinuationHttpTest {
                     return;
                 }
                 int round = sent.size() - 1;
+                if (outcome == Outcome.AFFINITY) round %= 2;
                 if (outcome == Outcome.INITIAL_THROTTLE && round == 0
                         || outcome == Outcome.ACCOUNT_THROTTLED && round == 1) {
                     exchange.getResponseHeaders().set("Retry-After", "45");
@@ -1191,6 +1818,28 @@ class LlmHeadroomContinuationHttpTest {
                         .put(surface == Surface.CHAT ? "prompt_tokens" : "input_tokens", 17)
                         .put(surface.outputTokens, output);
                 if (surface != Surface.MESSAGES) usage.put("total_tokens", 17 + output);
+                if (outcome == Outcome.TOTALS) {
+                    String input = surface == Surface.CHAT ? "prompt_tokens" : "input_tokens";
+                    int prompt = withRetrieval ? 17 : 37;
+                    usage.put(input, prompt);
+                    if (surface == Surface.MESSAGES) {
+                        usage.put("cache_read_input_tokens", 4)
+                                .put("cache_creation_input_tokens", withRetrieval ? 5 : 7)
+                                .putObject("cache_creation")
+                                .put(withRetrieval ? "prior_detail" : "final_detail", "preserved")
+                                .put("ephemeral_5m_input_tokens", withRetrieval ? 5 : 0)
+                                .put("ephemeral_1h_input_tokens", withRetrieval ? 0 : 7);
+                    } else {
+                        usage.put("total_tokens", prompt + output);
+                        usage.putObject(input + "_details")
+                                .put("cached_tokens", 4)
+                                .put("cache_write_tokens", 6);
+                        usage.putObject(surface.outputTokens + "_details").put("reasoning_tokens", 2);
+                    }
+                }
+                if (outcome == Outcome.NO_INITIAL_USAGE && withRetrieval
+                        || outcome == Outcome.NO_FINAL_USAGE && !withRetrieval) response.remove("usage");
+                if (invalidUsage != null) response.set("usage", invalidUsage);
                 write(exchange, 200, response);
             }
         }
