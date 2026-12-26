@@ -212,6 +212,63 @@ class LlmProtocolGuardrailsTest {
         assertThat(calls).hasValue(0);
     }
 
+    @Test
+    void realtimeScansSerializedTextAndEscapedViewsAndOnlyUsesLocalRules() {
+        var direction = LlmChatGuardrails.Direction.OUTPUT;
+        for (String wire : List.of("private", "priv\\u0061te", "priv\\\\u0061te")) {
+            var rules = protocol(LlmGuardrailBindings.Surface.REALTIME, "enforce", "private", () -> {
+                throw new AssertionError();
+            });
+            assertThatThrownBy(() -> rules.realtime(direction, "{\"delta\":\"" + wire + "\"}"))
+                    .isInstanceOfSatisfying(LlmProtocolGuardrails.FrameRefusal.class, failure -> {
+                        assertThat(failure.code).isEqualTo("content_filtered");
+                        assertThat(failure).hasNoCause().hasMessageNotContaining("private");
+                    });
+            rules.realtime(LlmChatGuardrails.Direction.INPUT, wire);
+        }
+    }
+
+    @Test
+    void funAsrInspectsDecodedTranscriptAndJoinedValuesWithoutRewriting() {
+        var direction = LlmChatGuardrails.Direction.OUTPUT;
+        var rules = protocol(LlmGuardrailBindings.Surface.FUN_ASR, "enforce", "red\\nflag", () -> {
+            throw new AssertionError();
+        });
+        var event = OpenAiChatJson.JSON.readTree("{\"nested\":[\"red\",\"fl\\u0061g\"]}");
+        assertThatThrownBy(() -> rules.funAsr(direction, event)).isInstanceOf(LlmProtocolGuardrails.FrameRefusal.class);
+        var transcript = OpenAiChatJson.JSON.readTree(
+                """
+                {"header":{"event":"result-generated"},"payload":{"output":{"sentence":{"text":"red\\nflag"}}}}
+                """);
+        assertThatThrownBy(() -> rules.funAsr(direction, transcript))
+                .isInstanceOf(LlmProtocolGuardrails.FrameRefusal.class);
+        assertThat(transcript.at("/payload/output/sentence/text").stringValue()).isEqualTo("red\nflag");
+        rules.funAsr(direction, OpenAiChatJson.JSON.readTree("{\"red\\nflag\":\"safe\"}"));
+    }
+
+    @Test
+    void boundsDecodedSpeechTextDepthAndComplexityAndHonorsMonitorErrors() {
+        var direction = LlmChatGuardrails.Direction.OUTPUT;
+        var enforce = protocol(LlmGuardrailBindings.Surface.FUN_ASR, "enforce", "never", () -> {
+            throw new AssertionError();
+        });
+        var monitor = protocol(LlmGuardrailBindings.Surface.FUN_ASR, "monitor", "never", () -> {
+            throw new AssertionError();
+        });
+        enforce.funAsr(direction, OpenAiChatJson.JSON.createObjectNode().put("value", "a".repeat(65536)));
+        for (var item : List.of(
+                OpenAiChatJson.JSON.createObjectNode().put("value", "a".repeat(65537)),
+                OpenAiChatJson.JSON.readTree("[".repeat(49) + "0" + "]".repeat(49)),
+                OpenAiChatJson.JSON.readTree("[" + "0,".repeat(19999) + "0]"))) {
+            assertThatThrownBy(() -> enforce.funAsr(direction, item))
+                    .isInstanceOfSatisfying(LlmProtocolGuardrails.FrameRefusal.class, failure -> {
+                        assertThat(failure.code).isEqualTo("guardrail_unavailable");
+                        assertThat(failure).hasNoCause();
+                    });
+            monitor.funAsr(direction, item);
+        }
+    }
+
     private static LlmProtocolGuardrails protocol(
             LlmGuardrailBindings.Surface surface,
             String mode,

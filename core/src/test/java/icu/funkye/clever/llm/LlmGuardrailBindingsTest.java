@@ -101,6 +101,60 @@ class LlmGuardrailBindingsTest {
         }
     }
 
+    @Test
+    void websocketBindingsRequireAnExplicitSurfaceAndUseVerifiedRegistrationSelectors() {
+        var context = LlmGuardrailBindings.Context.model("m", "t", "c", List.of("approved"));
+        for (String surface : List.of("realtime", "fun_asr")) {
+            var bindings = LlmGuardrailBindings.parse(
+                    """
+                    {"definitions":[
+                      {"id":"chat","local":%s},
+                      {"id":"all","local":%s,"exclude":[{"scope":"caller","scope_id":"other"}]},
+                      {"id":"scoped","local":%s}],
+                     "bindings":[
+                      {"guardrail_id":"chat","scope":"deployment"},
+                      {"guardrail_id":"all","scope":"deployment","surface":"%s"},
+                      {"guardrail_id":"scoped","scope":"model_tag","scope_id":"approved","surface":"%s"},
+                      {"guardrail_id":"scoped","scope":"team","scope_id":"t","surface":"%s"}]}
+                    """
+                            .formatted(LOCAL, LOCAL, LOCAL, surface, surface, surface));
+            var selected = LlmGuardrailBindings.Surface.valueOf(surface.toUpperCase(java.util.Locale.ROOT));
+            assertThat(bindings.resolve(selected, context))
+                    .extracting(LlmGuardrailBindings.Definition::id)
+                    .containsExactly("scoped", "all");
+            assertThat(bindings.resolve(
+                            selected, LlmGuardrailBindings.Context.model("m", "elsewhere", "other", List.of())))
+                    .isEmpty();
+            assertThat(bindings.resolve(LlmGuardrailBindings.Surface.CHAT, context))
+                    .extracting(LlmGuardrailBindings.Definition::id)
+                    .containsExactly("chat");
+        }
+    }
+
+    @Test
+    void websocketBindingsRejectChatHistorySettingsAndNeverOfferFramesToEmbeddingBackends() {
+        for (String surface : List.of("realtime", "fun_asr")) {
+            String selector = "\"scope\":\"deployment\",\"surface\":\"" + surface + "\"";
+            String semantic =
+                    """
+                    {"definitions":[{"id":"rule","semantic":{"embedding_model_id":"embed","mode":"enforce",
+                      "direction":"both","deny_examples":["sensitive"]}}],
+                     "bindings":[{"guardrail_id":"rule",%s}]}
+                    """
+                            .formatted(selector);
+            for (String unsupported : List.of(
+                    semantic,
+                    catalog(LOCAL.replace("\"rules\"", "\"input_messages\":\"latest_turn\",\"rules\""), selector),
+                    catalog(LOCAL.replace("\"literal\"", "\"join_messages\":true,\"literal\""), selector),
+                    catalog(LOCAL, selector.replace("deployment", "mcp_server") + ",\"scope_id\":\"x\""))) {
+                assertThatThrownBy(() -> LlmGuardrailBindings.parse(unsupported))
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessage("Invalid CLEVER_LLM_CHAT_GUARDRAIL_BINDINGS configuration.")
+                        .hasNoCause();
+            }
+        }
+    }
+
     private static String catalog(String policy, String selector) {
         return """
                 {"definitions":[{"id":"rule","local":%s}],

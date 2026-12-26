@@ -40,6 +40,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static icu.funkye.clever.llm.LlmChatGuardrails.Direction.INPUT;
+import static icu.funkye.clever.llm.LlmChatGuardrails.Direction.OUTPUT;
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.CLIENT_CLOSED;
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.SHUTDOWN;
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.SUCCESS;
@@ -60,6 +62,7 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
     private final UpstreamTargetPolicy targets;
     private final AzureOpenAi azure;
     private final LlmRealtimeBinaryPolicy binaryPolicy;
+    private final LlmChatGuardrails guardrails;
     private final LlmUsageStore usageStore;
     private final PlatformRuntimeMetrics metrics;
     private final Duration connectTimeout;
@@ -108,6 +111,35 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
             int maxSessions,
             LlmRealtimeBinaryPolicy binaryPolicy,
             AzureOpenAi azure) {
+        this(
+                callers,
+                targets,
+                usageStore,
+                metrics,
+                connectTimeout,
+                sessionLimit,
+                idleLimit,
+                grantAge,
+                maxSessions,
+                binaryPolicy,
+                azure,
+                new LlmChatGuardrails(null, LlmGuardrailBindings.fromSystem()));
+    }
+
+    LlmRealtime(
+            LlmCallerAccess callers,
+            UpstreamTargetPolicy targets,
+            LlmUsageStore usageStore,
+            PlatformRuntimeMetrics metrics,
+            Duration connectTimeout,
+            Duration sessionLimit,
+            Duration idleLimit,
+            Duration grantAge,
+            int maxSessions,
+            LlmRealtimeBinaryPolicy binaryPolicy,
+            AzureOpenAi azure,
+            LlmChatGuardrails guardrails) {
+        this.guardrails = guardrails;
         this.callers = callers;
         this.targets = targets;
         this.azure = azure;
@@ -140,7 +172,8 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
                 sessionLimit,
                 idleLimit,
                 grantAge,
-                slots);
+                slots,
+                guardrails);
     }
 
     @Override
@@ -362,6 +395,7 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
         private final AtomicInteger endStatus = new AtomicInteger();
         private final AtomicBoolean writing = new AtomicBoolean();
         private final boolean allowBinary;
+        private final LlmProtocolGuardrails checks;
         private final LlmRealtimeSocket socket;
         private final LlmRealtimeWire.Usage usage = new LlmRealtimeWire.Usage();
         private volatile long lastActivity = started;
@@ -388,6 +422,7 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
             this.attempt = attempt;
             this.requestAborted = requestAborted;
             allowBinary = binaryPolicy.allows(route);
+            checks = LlmProtocolGuardrails.webSocket(guardrails, LlmGuardrailBindings.Surface.REALTIME, caller, route);
             socket = new LlmRealtimeSocket(this, allowBinary ? this::binaryFromUpstream : null);
         }
 
@@ -439,7 +474,10 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
                     return CompletableFuture.failedFuture(new IOException("Invalid Realtime event"));
                 }
                 var type = event.path("type").stringValue(null);
-                force = "response.create".equals(type)
+                boolean inspect = checks.applies(INPUT);
+                if (inspect) checks.realtime(INPUT, text);
+                force = inspect
+                        || "response.create".equals(type)
                         || "session.update".equals(type)
                         || "input_audio_buffer.commit".equals(type);
             }
@@ -474,7 +512,13 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
             try {
                 workers.execute(() -> {
                     try {
-                        write.call().whenComplete((result, failure) -> {
+                        CompletionStage<Void> delivery;
+                        try {
+                            delivery = write.call();
+                        } catch (LlmProtocolGuardrails.FrameRefusal refusal) {
+                            delivery = refuse(refusal);
+                        }
+                        delivery.whenComplete((result, failure) -> {
                             if (failure == null) sent.complete(null);
                             else sent.completeExceptionally(failure);
                         });
@@ -509,6 +553,14 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
             if (projected == null) {
                 end(1009, "Realtime upstream message exceeds limit", UPSTREAM_ERROR);
                 return CompletableFuture.failedFuture(new IOException("Realtime upstream message exceeds limit"));
+            }
+            if (checks.applies(OUTPUT)) {
+                return submit(() -> {
+                    checks.realtime(OUTPUT, message);
+                    beforeWrite(true);
+                    attempt.content();
+                    return client.text(projected);
+                });
             }
             lastActivity = System.nanoTime();
             attempt.content();
@@ -584,10 +636,22 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
             end(1001, "Realtime upgrade rejected", outcome);
         }
 
+        private CompletionStage<Void> refuse(LlmProtocolGuardrails.FrameRefusal refusal) {
+            var event = OpenAiChatJson.JSON.createObjectNode().put("type", "error");
+            event.putObject("error")
+                    .put("type", "content_filtered".equals(refusal.code) ? "invalid_request_error" : "server_error")
+                    .put("code", refusal.code)
+                    .put("message", refusal.getMessage());
+            return end(1011, "content policy", CLIENT_CLOSED, OpenAiChatJson.JSON.writeValueAsString(event));
+        }
+
         private void end(int status, String reason, LlmStreamOutcome outcome) {
-            if (!endStatus.compareAndSet(0, status)) return;
+            end(status, reason, outcome, null);
+        }
+
+        private CompletionStage<Void> end(int status, String reason, LlmStreamOutcome outcome, String error) {
+            if (!endStatus.compareAndSet(0, status)) return CompletableFuture.completedFuture(null);
             socket.close(status);
-            if (connected) client.close(status, reason);
             var timer = watchdog;
             if (timer != null) timer.cancel(false);
             var thread = monitor;
@@ -603,6 +667,14 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
                     }
                 }
             });
+            // Claim termination before writing the refusal. A provider hangup or a failed error
+            // write must not cause a second settlement or allow the rejected message through.
+            if (connected) {
+                if (error != null)
+                    return client.text(error).whenComplete((ignored, failure) -> client.close(status, reason));
+                client.close(status, reason);
+            }
+            return CompletableFuture.completedFuture(null);
         }
     }
 }

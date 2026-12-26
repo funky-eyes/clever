@@ -164,6 +164,64 @@ public final class LlmProtocolGuardrails {
         return scope.active();
     }
 
+    static LlmProtocolGuardrails webSocket(
+            LlmChatGuardrails rules,
+            LlmGuardrailBindings.Surface surface,
+            LlmCallerAccess.Caller caller,
+            LlmRegistry.Route route) {
+        // These surfaces accept only local policies. Never offer a socket event to an embedding backend.
+        return new LlmProtocolGuardrails(
+                rules, rules.modelScope(surface, caller, route, null), surface, 0, RequestAbortSignal.NONE, NO_CHECK);
+    }
+
+    boolean applies(LlmChatGuardrails.Direction direction) {
+        return active() && scope.applies(direction);
+    }
+
+    void realtime(LlmChatGuardrails.Direction direction, String message) {
+        inspectFrame(direction, () -> {
+            // Inspect the bounded, reassembled event as received. Escapes inside a stringified tool
+            // argument can have a second layer. Neither projection is written back to the socket.
+            String decoded = LlmChatGuardrails.decodedJsonString(message);
+            if (decoded == message) return List.of(message);
+            String inner = LlmChatGuardrails.decodedJsonString(decoded);
+            return inner == decoded ? List.of(message, decoded) : List.of(message, decoded, inner);
+        });
+    }
+
+    void funAsr(LlmChatGuardrails.Direction direction, JsonNode event) {
+        inspectFrame(direction, () -> {
+            var fields = new Text();
+            var transcript = event.at("/payload/output/sentence/text");
+            if (direction == OUTPUT
+                    && "result-generated".equals(event.at("/header/event").stringValue(null))
+                    && transcript.isString()) {
+                fields.value(transcript);
+            } else {
+                fields.json(event, false, false);
+            }
+            return List.of(String.join("\n", fields.values));
+        });
+    }
+
+    private void inspectFrame(LlmChatGuardrails.Direction direction, java.util.function.Supplier<List<String>> texts) {
+        if (!active()) return;
+        try {
+            inspect(direction, texts);
+        } catch (OpenAiApi.Failure refusal) {
+            throw new FrameRefusal(refusal.status == 422);
+        }
+    }
+
+    static final class FrameRefusal extends RuntimeException {
+        final String code;
+
+        private FrameRefusal(boolean blocked) {
+            super(blocked ? "Content rejected by policy" : "Content inspection unavailable", null, false, false);
+            code = blocked ? "content_filtered" : "guardrail_unavailable";
+        }
+    }
+
     void input(JsonNode body) {
         inspect(INPUT, () -> payload(body, true));
     }

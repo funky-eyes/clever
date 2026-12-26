@@ -438,6 +438,8 @@ Chat の出力ガードレールは、ストリームの断片を含め、返さ
 
 運用担当者は MCP ゲートウェイ、仮想サーバー、パススルールート、対応する推論プロトコルにガードレールを関連付けられます。 [プロトコルとルートの設定](../../llm-registry.md#protocol-and-route-guardrail-bindings)
 
+WebSocket のテキストを検査するには、`CLEVER_LLM_CHAT_GUARDRAIL_BINDINGS` に `realtime` と `fun_asr` を個別に設定します。Chat の設定だけではどちらの経路も検査されません。[WebSocket テキストルール](../../llm-realtime-traffic.md#what-the-websocket-guardrails-inspect)は再構成したメッセージを 1 件ずつ検査します。音声は対象外です。
+
 ローカル入力ルールは全メッセージ（既定）または最新ターンのみを検査できます。各ルールはルールセットの設定を継承するか、個別に上書きできます。Presidio の入力範囲は `external_guardrails.input_messages` で個別に設定でき、既定値は `all` です。`latest_turn` を選ぶと、その検査では回答済みの履歴と system/developer 指示が対象外になります。Presidio に送信される入力テキストは選択した範囲に限られます。出力検査は引き続き回答全体を対象とします。ルールごとの設定や Presidio の入力範囲を変更する前に、すべてのレプリカを更新してください。
 
 ルールには大文字・小文字を区別しないキーワードと実行量に上限のある正規表現を設定できます。運用者はデプロイ、モデル、チーム、呼び出し元の各スコープでポリシーを再利用し、Chat Completions に意味ベースの許可・拒否検査を設定できます。 [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)

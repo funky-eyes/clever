@@ -39,11 +39,33 @@ At [AISIX OSS 3061a56](https://github.com/api7/aisix/tree/3061a56f4bd1bdd81d026d
 
 | Traffic | AISIX OSS | Clever |
 | --- | --- | --- |
-| Client Realtime text | [Scan before rewriting the model and sending](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/realtime.rs#L1390-L1418). A block attempts an error event and close code 1011. | [Check the event, message size and access before dispatch](../core/src/main/java/icu/funkye/clever/llm/LlmRealtime.java). |
-| Provider Realtime text | [Observe usage before scanning](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/realtime.rs#L1459-L1504). A block attempts an error event and close code 1011 before the original text reaches the client. | [Validate the event, observe usage and project the model name](../core/src/main/java/icu/funkye/clever/llm/LlmRealtime.java). |
-| Fun-ASR commands and results | Scan the [start command](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/realtime/fun_asr.rs#L349-L362) and [finish command](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/realtime/fun_asr.rs#L487-L505). For [results](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/realtime/fun_asr.rs#L535-L548), scan the transcript string when present. The [fallback](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/realtime/fun_asr.rs#L434-L457) collects decoded JSON string values. | [Check task state and duration](../core/src/main/java/icu/funkye/clever/llm/LlmFunAsr.java#L453-L481) before relaying results. |
+| Client Realtime text | [Scan before rewriting the model and sending](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/realtime.rs#L1390-L1418). A block attempts an error event and close code 1011. | [Validate and screen the incoming event](../core/src/main/java/icu/funkye/clever/llm/LlmRealtime.java), then recheck authorization before dispatch. |
+| Provider Realtime text | [Observe usage before scanning](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/realtime.rs#L1459-L1504). A block attempts an error event and close code 1011 before the original text reaches the client. | [Record valid usage before checking delivery](../core/src/main/java/icu/funkye/clever/llm/LlmRealtime.java). An allowed event retains model projection and session-secret removal. |
+| Fun-ASR commands and results | Scan the [start command](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/realtime/fun_asr.rs#L349-L362) and [finish command](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/realtime/fun_asr.rs#L487-L505). For [results](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/realtime/fun_asr.rs#L535-L548), scan the transcript string when present. The [fallback](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/realtime/fun_asr.rs#L434-L457) collects decoded JSON string values. | [Check the selected task and commands](../core/src/main/java/icu/funkye/clever/llm/LlmFunAsr.java). Inspect the result transcript when present. Otherwise join decoded string values with newlines. Retain valid reported duration even if policy prevents delivery. |
 
-Clever's [configurable guardrail surfaces](../core/src/main/java/icu/funkye/clever/llm/LlmGuardrailBindings.java#L31-L48) omit both WebSocket routes. A deployment requiring transcript filtering cannot rely on the Chat settings for these connections. The cited AISIX checks establish neither cross-message matching nor audio inspection. [#445](https://github.com/funky-eyes/clever/issues/445) tracks this gap.
+For [#445](https://github.com/funky-eyes/clever/issues/445), use [operator bindings](llm-registry.md#protocol-and-route-guardrail-bindings) to enable local WebSocket inspection. A Chat rule alone leaves both WebSocket routes unchanged. Set `CLEVER_LLM_CHAT_GUARDRAIL_BINDINGS` on every serving replica and restart it after all replicas support the new settings. Remove these surface bindings before a downgrade.
+
+```json
+{
+  "definitions": [{
+    "id": "speech-review",
+    "local": {"mode": "enforce", "rules": [
+      {"direction": "both", "action": "block", "literal": "restricted phrase", "case_sensitive": false}
+    ]}
+  }],
+  "bindings": [
+    {"guardrail_id": "speech-review", "surface": "realtime", "scope": "team", "scope_id": "team-5"},
+    {"guardrail_id": "speech-review", "surface": "fun_asr", "scope": "team", "scope_id": "team-5"}
+  ]
+}
+```
+
+Use `deployment`, `team`, `model`, `model_tag` or `caller` to select the authenticated caller and approved target. Priority, exclusions and duplicate suppression use the [existing resolver](../core/src/main/java/icu/funkye/clever/llm/LlmGuardrailBindings.java). A Realtime session resolves its bindings once at admission. Fun-ASR resolves them per task. These bindings accept local keyword and regular expression policies. Startup rejects semantic checks, `latest_turn` and `join_messages` for these surfaces. These rules never send frame content to an embedding or inspection service.
+
+- Choose `input`, `output` or `both`. In `monitor`, a match or inspection error records a decision and delivery can continue. In `enforce`, a matching `block` or `redact` rule suppresses the entire message. Rewriting structured frames could change the command. After inspection, delivery requires the grant to remain valid.
+- Each text message is inspected independently after reassembling its WebSocket fragments. Text split across independent application events can evade a rule. A prior event already delivered cannot be recalled. Binary audio and the sound represented by Base64 are outside text inspection. Realtime text rules can match the literal encoded characters in a JSON event.
+- Realtime checks the serialized event and decoded JSON escapes, including one further layer for stringified tool arguments. The 1 MiB event limit applies before inspection. Fun-ASR checks decoded command and result values. Its inspection projection has a maximum depth of 48, 20,000 JSON nodes and 65,536 UTF-16 code units of selected text.
+- A refusal attempts to return a sanitized `content_filtered` error. A failed enforcing inspection instead uses `guardrail_unavailable`. Realtime sends an `error` event and closes with 1011. Fun-ASR sends `task-failed` and closes with 1008 for a match or 1011 for unavailable inspection. Neither response includes the matched text or rule. The gateway retains valid reported tokens or audio duration in the interrupted session or task. A blocked `run-task` incurs no provider attempt. Both handlers settle local policy interruptions as `CLIENT_CLOSED` to avoid attributing a local refusal to the provider.
 
 ## Realtime text events
 
@@ -77,7 +99,7 @@ Other application tests use a test client peer and real upstream WebSockets. [Tr
 ```sh
 mvn -B -ntp -pl core -am -Dskip.installnodenpm=true -Dskip.npm=true \
   -Dsurefire.failIfNoSpecifiedTests=false \
-  -Dtest=LlmRealtimeContractTest,LlmRealtimeSocketTest,LlmRealtimeWireTest,Http1WebSocketUpgradeTest,LlmDataPlaneJdbcIsolationTest test
+  -Dtest=LlmRealtimeContractTest,LlmRealtimeSocketTest,LlmRealtimeWireTest,LlmGuardrailBindingsTest,LlmProtocolGuardrailsTest,Http1WebSocketUpgradeTest,LlmDataPlaneJdbcIsolationTest test
 ```
 
 Live OpenAI-compatible, Azure, Entra and DashScope behavior remains unverified. Use authorized disposable accounts and a defined spend limit for that separate qualification.

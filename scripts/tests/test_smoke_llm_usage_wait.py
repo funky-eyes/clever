@@ -140,11 +140,38 @@ class CallerSnapshotWaitTest(unittest.TestCase):
                             for call in reader.call_args_list))
 
     def test_revocation_wait_repeats_only_the_same_read_only_discovery(self):
-        reader = Mock(side_effect=[self.policy_change, (401, {"detail": "unauthorized"}, {})])
-        with patch.object(smoke, "api", reader), patch.object(smoke, "time", Clock()):
+        denied = 401, {"detail": "unauthorized"}, {}
+        clock = Clock()
+        reader = Mock(side_effect=[(200, {}, {}), denied, self.policy_change, denied, (503, {}, {}), denied, denied])
+        with patch.object(smoke, "api", reader), patch.object(smoke, "time", clock):
             smoke.wait_caller_revoked("peer", "credential")
-        self.assertEqual(reader.call_count, 2)
-        self.assertTrue(all(call.args == ("peer", "GET", "/v1/models") for call in reader.call_args_list))
+        self.assertEqual(reader.call_count, 7)
+        self.assertGreaterEqual(clock.now, 3 * 0.25)
+        self.assertTrue(all(call.args == ("peer", "GET", "/v1/models")
+                            and call.kwargs["bearer"] == "credential" and call.kwargs["include_headers"]
+                            for call in reader.call_args_list))
+
+    def test_revocation_never_hides_a_return_to_success_or_a_malformed_conflict(self):
+        for unexpected in ((200, {}, {}), (409, self.policy_change[1], {}),
+                           (409, {**self.policy_change[1], "extra": True}, self.policy_change[2])):
+            reader = Mock(side_effect=[(401, {}, {}), self.policy_change, unexpected])
+            with self.subTest(unexpected=unexpected), patch.object(smoke, "api", reader), \
+                    patch.object(smoke, "time", Clock()), self.assertRaises(AssertionError):
+                smoke.wait_caller_revoked("peer", "credential")
+            self.assertEqual(reader.call_count, 3)
+
+    def test_one_denial_cannot_complete_at_the_deadline(self):
+        clock = Clock()
+
+        def late_denial(*args, **kwargs):
+            clock.now = 14.9
+            return 401, {}, {}
+
+        with patch.object(smoke, "api", side_effect=late_denial) as reader, patch.object(smoke, "time", clock):
+            with self.assertRaises(AssertionError):
+                smoke.wait_caller_revoked("peer", "credential")
+            reader.assert_called_once()
+            self.assertLessEqual(clock.now, 15)
 
     def test_other_conflicts_and_missing_retry_header_fail(self):
         for response in ((409, self.policy_change[1], {}),
@@ -196,12 +223,12 @@ class CallerSnapshotWaitTest(unittest.TestCase):
         class Probe(BaseHTTPRequestHandler):
             def do_GET(self):
                 calls.append((self.command, self.path))
-                result = self_policy[1] if len(calls) == 1 else {"data": [{"id": "chat"}]}
+                status, result = next(responses)
                 payload = json.dumps(result).encode()
-                self.send_response(409 if len(calls) == 1 else 200)
+                self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(payload)))
-                if len(calls) == 1:
+                if status == 409:
                     self.send_header("X-Should-Retry", "false")
                 self.end_headers()
                 self.wfile.write(payload)
@@ -209,13 +236,17 @@ class CallerSnapshotWaitTest(unittest.TestCase):
             def log_message(self, *args):
                 pass
 
-        self_policy = self.policy_change
+        denied = 401, {"error": {"code": "invalid_api_key"}}
+        conflict = self.policy_change[:2]
+        responses = iter([conflict, (200, {"data": [{"id": "chat"}]}), denied, conflict, denied, denied])
         server = ThreadingHTTPServer(("127.0.0.1", 0), Probe)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
             smoke.wait_caller_snapshots((f"http://127.0.0.1:{server.server_port}",), "credential", ("chat",))
             self.assertEqual(calls, [("GET", "/v1/models"), ("GET", "/v1/models")])
+            smoke.wait_caller_revoked(f"http://127.0.0.1:{server.server_port}", "credential")
+            self.assertEqual(calls, [("GET", "/v1/models")] * 6)
         finally:
             server.shutdown()
             server.server_close()

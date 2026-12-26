@@ -735,6 +735,262 @@ class LlmRealtimeContractTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void inspectsDecodedFunAsrCommandsBeforeDialOrFinish(boolean start) throws Exception {
+        var verdicts = new LinkedBlockingQueue<LlmChatGuardrails.Event>();
+        try (var fixture = new Fixture(true, socketPolicy("fun_asr", "enforce", "input", "team"), verdicts::add)) {
+            var peer = new Peer();
+            var session =
+                    fixture.realtime.open(funAsrRequest(fixture.bearer), peer).session();
+            session.connected();
+            String id = UUID.randomUUID().toString();
+            if (!start) runFunAsr(fixture, session, peer, id);
+            String command = (start ? startFunAsr(id) : finishFunAsr(id))
+                    .replace("\"payload\":{", "\"payload\":{\"options\":[\"red fl\\u0061g sensitive-command\"],");
+            session.text(command).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertThat(fixture.supplier.opened).isEmpty();
+            assertThat(fixture.supplier.inbound).isEmpty();
+            assertThat(take(peer.inbound))
+                    .isEqualTo(
+                            "{\"header\":{\"task_id\":\"" + id + "\",\"event\":\"task-failed\","
+                                    + "\"error_code\":\"content_filtered\",\"error_message\":\"Content rejected by policy\"},\"payload\":{}}");
+            assertThat(take(peer.closed)).isEqualTo(1008);
+            assertThat(verdicts)
+                    .containsExactly(new LlmChatGuardrails.Event(
+                            LlmChatGuardrails.Direction.INPUT,
+                            LlmChatGuardrails.Mode.ENFORCE,
+                            LlmChatGuardrails.Outcome.BLOCK));
+            var usage = fixture.settled();
+            assertThat(usage.attempts()).isEqualTo(start ? 0 : 1);
+            assertThat(usage.upstreamErrors()).isZero();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"repeat", "task_id", "action"})
+    void rejectsInvalidFunAsrTransitionsBeforeCheckingCommandContent(String invalid) throws Exception {
+        var verdicts = new LinkedBlockingQueue<LlmChatGuardrails.Event>();
+        try (var fixture = new Fixture(true, socketPolicy("fun_asr", "enforce", "input", "team"), verdicts::add)) {
+            var peer = new Peer();
+            var session =
+                    fixture.realtime.open(funAsrRequest(fixture.bearer), peer).session();
+            session.connected();
+            String id = UUID.randomUUID().toString();
+            runFunAsr(fixture, session, peer, id);
+            if (invalid.equals("repeat")) {
+                session.text(finishFunAsr(id)).toCompletableFuture().get(5, TimeUnit.SECONDS);
+                assertThat(take(fixture.supplier.inbound)).isEqualTo(finishFunAsr(id));
+            }
+            String command = finishFunAsr(
+                            invalid.equals("task_id") ? UUID.randomUUID().toString() : id)
+                    .replace("\"input\":{}", "\"input\":{\"value\":\"red flag private-finish\"}");
+            if (invalid.equals("action")) command = command.replace("finish-task", "run-task");
+            session.text(command).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertThat(take(peer.inbound))
+                    .contains(id, "task-failed", "invalid_request")
+                    .doesNotContain("private-finish", "content_filtered");
+            assertThat(take(peer.closed)).isEqualTo(1008);
+            assertThat(verdicts).isEmpty();
+            assertThat(fixture.supplier.inbound).isEmpty();
+            assertThat(fixture.settled().attempts()).isOne();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"sentence", "extension"})
+    void filtersFunAsrTranscriptAndFallbackOverBothSocketsRetainingDuration(String field) throws Exception {
+        var verdicts = new LinkedBlockingQueue<LlmChatGuardrails.Event>();
+        try (var fixture = new Fixture(true, socketPolicy("fun_asr", "enforce", "output", "model"), verdicts::add);
+                var server = Http1WebSocketUpgradeTest.TcpFixture.http(fixture.realtime);
+                var client = HttpClient.newHttpClient()) {
+            var events = new ClientEvents();
+            var socket = client.newWebSocketBuilder()
+                    .connectTimeout(Duration.ofSeconds(5))
+                    .header("Authorization", "Bearer " + fixture.bearer)
+                    .buildAsync(URI.create(server.origin().replace("http:", "ws:") + LlmFunAsrWire.PATH), events)
+                    .get(5, TimeUnit.SECONDS);
+            try {
+                String id = UUID.randomUUID().toString();
+                socket.sendText(startFunAsr(id), true).get(5, TimeUnit.SECONDS);
+                take(fixture.supplier.opened);
+                assertThat(take(fixture.supplier.inbound)).contains(id, "supplier");
+                String started = "{\"header\":{\"event\":\"task-started\",\"task_id\":\"" + id + "\"}}";
+                fixture.supplier.send(new TextWebSocketFrame(started));
+                assertThat(take(events.text)).isEqualTo(started);
+                byte[] audio = {1, 2, 3};
+                socket.sendBinary(ByteBuffer.wrap(audio), true).get(5, TimeUnit.SECONDS);
+                assertThat(take(fixture.supplier.binary)).isEqualTo(audio);
+                String result =
+                        """
+                        {"header":{"event":"result-generated","task_id":"%s"},
+                        "payload":{"output":{"%s":{"text":"%s"}},"usage":{"duration":%s}}}
+                        """;
+                String safe = result.formatted(id, field, "中文", 1);
+                fixture.supplier.send(new TextWebSocketFrame(safe));
+                assertThat(take(events.text)).isEqualTo(safe);
+                String blocked = result.formatted(id, field, "RED fl\\u0061g private-speech", "2.5");
+                int split = blocked.indexOf("fl\\u");
+                fixture.supplier.send(new TextWebSocketFrame(false, 0, blocked.substring(0, split)));
+                fixture.supplier.send(new ContinuationWebSocketFrame(true, 0, blocked.substring(split)));
+                assertThat(take(events.text))
+                        .contains(id, "task-failed", "content_filtered")
+                        .doesNotContain("RED", "private-speech", fixture.bearer, LlmRealtimeSocketTest.SECRET);
+                assertThat(events.closed.get(5, TimeUnit.SECONDS)).isEqualTo(1008);
+                take(fixture.supplier.disconnected);
+                assertThat(events.text).isEmpty();
+                assertThat(verdicts)
+                        .containsExactly(new LlmChatGuardrails.Event(
+                                LlmChatGuardrails.Direction.OUTPUT,
+                                LlmChatGuardrails.Mode.ENFORCE,
+                                LlmChatGuardrails.Outcome.BLOCK));
+                var usage = fixture.settled();
+                assertThat(usage.attempts()).isOne();
+                assertThat(usage.upstreamErrors()).isZero();
+                assertThat(usage.audioDurationMillis()).isEqualByComparingTo("2500");
+            } finally {
+                socket.abort();
+            }
+        }
+    }
+
+    @Test
+    void closesFunAsrOnAnEnforcedInspectionLimitAsAServerErrorWithoutDialing() throws Exception {
+        var verdicts = new LinkedBlockingQueue<LlmChatGuardrails.Event>();
+        try (var fixture = new Fixture(true, socketPolicy("fun_asr", "enforce", "input", "team"), verdicts::add)) {
+            var peer = new Peer();
+            var session =
+                    fixture.realtime.open(funAsrRequest(fixture.bearer), peer).session();
+            session.connected();
+            String id = UUID.randomUUID().toString();
+            String command = startFunAsr(id)
+                    .replace("\"payload\":{", "\"payload\":{\"prompt\":\"private-" + "x".repeat(65536) + "\",");
+            session.text(command).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertThat(take(peer.inbound))
+                    .contains("task-failed", id, "guardrail_unavailable")
+                    .doesNotContain("private-", "content_filtered");
+            assertThat(take(peer.closed)).isEqualTo(1011);
+            assertThat(verdicts)
+                    .containsExactly(new LlmChatGuardrails.Event(
+                            LlmChatGuardrails.Direction.INPUT,
+                            LlmChatGuardrails.Mode.ENFORCE,
+                            LlmChatGuardrails.Outcome.ERROR));
+            assertThat(fixture.supplier.opened).isEmpty();
+            assertThat(fixture.supplier.inbound).isEmpty();
+            assertThat(fixture.settled().attempts()).isZero();
+        }
+    }
+
+    @Test
+    void reportsRealtimeInspectionBudgetExhaustionWithoutEchoingTheFrame() throws Exception {
+        String policy = socketPolicy("realtime", "enforce", "input", "model")
+                .replace("\"literal\":\"red flag\",\"case_sensitive\":false", "\"regex\":\"" + "z".repeat(128) + "\"");
+        var verdicts = new LinkedBlockingQueue<LlmChatGuardrails.Event>();
+        try (var fixture = new Fixture(false, policy, verdicts::add)) {
+            var peer = new Peer();
+            var session = fixture.connect(peer);
+            session.connected();
+            take(peer.inbound);
+            String message = "{\"type\":\"conversation.item.create\",\"item\":{\"text\":\"private-" + "w".repeat(180000)
+                    + "\"}}";
+            session.text(message).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertThat(take(peer.inbound))
+                    .contains("guardrail_unavailable", "server_error")
+                    .doesNotContain("private-", "content_filtered");
+            assertThat(take(peer.closed)).isEqualTo(1011);
+            assertThat(verdicts)
+                    .containsExactly(new LlmChatGuardrails.Event(
+                            LlmChatGuardrails.Direction.INPUT,
+                            LlmChatGuardrails.Mode.ENFORCE,
+                            LlmChatGuardrails.Outcome.ERROR));
+            take(fixture.supplier.disconnected);
+            assertThat(fixture.supplier.inbound).isEmpty();
+            assertThat(fixture.settled().upstreamErrors()).isZero();
+        }
+    }
+
+    @Test
+    void aFilteredFunAsrFinalReportRetainsBillableDurationAndCannotStartTheNextTask() throws Exception {
+        var verdicts = new LinkedBlockingQueue<LlmChatGuardrails.Event>();
+        try (var fixture = new Fixture(true, socketPolicy("fun_asr", "enforce", "output", "team"), verdicts::add)) {
+            var peer = new Peer();
+            var session =
+                    fixture.realtime.open(funAsrRequest(fixture.bearer), peer).session();
+            session.connected();
+            String id = UUID.randomUUID().toString();
+            runFunAsr(fixture, session, peer, id);
+            session.text(finishFunAsr(id)).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertThat(take(fixture.supplier.inbound)).isEqualTo(finishFunAsr(id));
+            String report =
+                    """
+                    {"header":{"event":"task-finished","task_id":"%s"},
+                    "payload":{"usage":{"duration":4.25},"note":"red flag private-finish"}}
+                    """
+                            .formatted(id);
+            fixture.supplier.send(new TextWebSocketFrame(report));
+            assertThat(take(peer.inbound))
+                    .contains(id, "task-failed", "content_filtered")
+                    .doesNotContain("private-finish");
+            assertThat(take(peer.closed)).isEqualTo(1008);
+            take(fixture.supplier.disconnected);
+            assertThatThrownBy(() -> session.text(startFunAsr(UUID.randomUUID().toString()))
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(IOException.class);
+            assertThat(fixture.supplier.opened).isEmpty();
+            var usage = fixture.settled();
+            assertThat(usage.succeeded()).isZero();
+            assertThat(usage.clientClosed()).isOne();
+            assertThat(usage.audioDurationMillis()).isEqualByComparingTo("4250");
+        }
+    }
+
+    @Test
+    void clientCancellationDuringRealtimeMonitoringPreventsLateDispatch() throws Exception {
+        var scanning = new CompletableFuture<Void>();
+        var release = new CompletableFuture<Void>();
+        try (var fixture = new Fixture(false, socketPolicy("realtime", "monitor", "input", "team"), event -> {
+            scanning.complete(null);
+            release.orTimeout(10, TimeUnit.SECONDS).join();
+        })) {
+            var peer = new Peer();
+            var session = fixture.connect(peer);
+            session.connected();
+            take(peer.inbound);
+            var send = session.text("{\"type\":\"response.create\",\"response\":{\"instructions\":\"red flag\"}}");
+            try {
+                scanning.get(5, TimeUnit.SECONDS);
+                session.close(1001, "");
+                take(fixture.supplier.disconnected);
+            } finally {
+                release.complete(null);
+            }
+            assertThatThrownBy(() -> send.toCompletableFuture().get(5, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(IOException.class);
+            assertThat(fixture.supplier.inbound).isEmpty();
+            assertThat(peer.inbound).isEmpty();
+            assertThat(fixture.settled().clientClosed()).isOne();
+        }
+    }
+
+    @Test
+    void aChatBindingAloneNeverScreensRealtimeEvenWithAMatchingTeam() throws Exception {
+        var verdicts = new LinkedBlockingQueue<LlmChatGuardrails.Event>();
+        try (var fixture = new Fixture(false, socketPolicy("chat", "enforce", "both", "team"), verdicts::add)) {
+            var peer = new Peer();
+            var session = fixture.connect(peer);
+            session.connected();
+            take(peer.inbound);
+            String message = "{\"type\":\"conversation.item.create\",\"item\":{\"text\":\"red flag\"}}";
+            session.text(message).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertThat(take(fixture.supplier.inbound)).isEqualTo(message);
+            fixture.supplier.send(new TextWebSocketFrame(message));
+            assertThat(take(peer.inbound)).isEqualTo(message);
+            assertThat(verdicts).isEmpty();
+            session.close(1000, "");
+        }
+    }
+
     private static String runFunAsr(Fixture fixture, WebSocketEndpoint.Session session, Peer peer, String id)
             throws Exception {
         session.text(startFunAsr(id)).toCompletableFuture().get(3, TimeUnit.SECONDS);
@@ -918,6 +1174,136 @@ class LlmRealtimeContractTest {
             } finally {
                 socket.abort();
             }
+        }
+    }
+
+    private static String socketPolicy(String surface, String mode, String direction, String scope) {
+        return """
+                {"definitions":[{"id":"guard","local":{"mode":"%s","rules":[
+                {"direction":"%s","action":"block","literal":"red flag","case_sensitive":false}]}}],
+                "bindings":[{"guardrail_id":"guard","surface":"%s","scope":"%s","scope_id":"{%s}"}]}
+                """
+                .formatted(mode, direction, surface, scope, scope);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void inspectsReassembledRealtimeTextBeforeEitherRelayAndSettlesReportedUsage(boolean input) throws Exception {
+        var verdicts = new LinkedBlockingQueue<LlmChatGuardrails.Event>();
+        try (var fixture = new Fixture(false, socketPolicy("realtime", "enforce", "both", "caller"), verdicts::add);
+                var server = Http1WebSocketUpgradeTest.TcpFixture.http(fixture.realtime);
+                var client = HttpClient.newHttpClient()) {
+            var events = new ClientEvents();
+            var socket = connectClient(fixture, server, client, events);
+            try {
+                take(fixture.supplier.opened);
+                assertThat(take(events.text)).contains("session.created", "\"model\":\"alias\"");
+                String safe = "{\"type\":\"conversation.item.create\",\"item\":{\"text\":\"hello\"}}";
+                socket.sendText(safe, true).get(5, TimeUnit.SECONDS);
+                assertThat(take(fixture.supplier.inbound)).isEqualTo(safe);
+                String done =
+                        """
+                        {"type":"response.done","response":{"id":"r1","usage":
+                        {"input_tokens":3,"output_tokens":2,"total_tokens":5},"text":"%s"}}
+                        """;
+                if (input) {
+                    fixture.supplier.send(new TextWebSocketFrame(done.formatted("hello")));
+                    assertThat(take(events.text)).isEqualTo(done.formatted("hello"));
+                    socket.sendText("{\"type\":\"conversation.item.create\",\"item\":{\"text\":\"RED ", false)
+                            .get(5, TimeUnit.SECONDS);
+                    socket.sendText("fl\\u0061g private-input\"}}", true).get(5, TimeUnit.SECONDS);
+                } else {
+                    String blocked = done.formatted("RED FLAG private-output");
+                    int split = blocked.indexOf("FLAG");
+                    fixture.supplier.send(new TextWebSocketFrame(false, 0, blocked.substring(0, split)));
+                    fixture.supplier.send(new ContinuationWebSocketFrame(true, 0, blocked.substring(split)));
+                }
+                var error = take(events.text);
+                assertThat(error)
+                        .contains("\"type\":\"error\"", "\"code\":\"content_filtered\"")
+                        .doesNotContain(
+                                "private-", "RED", fixture.bearer, fixture.model.id(), LlmRealtimeSocketTest.SECRET);
+                assertThat(events.closed.get(5, TimeUnit.SECONDS)).isEqualTo(1011);
+                assertThat(events.closeReason).isEqualTo("content policy");
+                take(fixture.supplier.disconnected);
+                assertThat(events.text).isEmpty();
+                assertThat(fixture.supplier.inbound).isEmpty();
+                assertThat(verdicts)
+                        .containsExactly(new LlmChatGuardrails.Event(
+                                input ? LlmChatGuardrails.Direction.INPUT : LlmChatGuardrails.Direction.OUTPUT,
+                                LlmChatGuardrails.Mode.ENFORCE,
+                                LlmChatGuardrails.Outcome.BLOCK));
+                var usage = fixture.settled();
+                assertThat(usage.requests()).isOne();
+                assertThat(usage.attempts()).isOne();
+                assertThat(usage.total()).isEqualByComparingTo("5");
+                assertThat(usage.upstreamErrors()).isZero();
+                assertThat(usage.succeeded()).isZero();
+            } finally {
+                socket.abort();
+            }
+        }
+    }
+
+    @Test
+    void realtimeMonitorReportsDecodedInputWithoutChangingTheWireOrInspectingOutput() throws Exception {
+        var verdicts = new LinkedBlockingQueue<LlmChatGuardrails.Event>();
+        try (var fixture = new Fixture(false, socketPolicy("realtime", "monitor", "input", "model"), verdicts::add)) {
+            var peer = new Peer();
+            var session = fixture.connect(peer);
+            session.connected();
+            take(peer.inbound);
+            String message =
+                    "{\"type\":\"conversation.item.create\",\"item\":{\"arguments\":\"{\\\"text\\\":\\\"red fl\\\\u0061g\\\"}\"}}";
+            session.text(message).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertThat(take(fixture.supplier.inbound)).isEqualTo(message);
+            String output = "{\"type\":\"response.output_text.delta\",\"delta\":\"red flag\"}";
+            fixture.supplier.send(new TextWebSocketFrame(output));
+            assertThat(take(peer.inbound)).isEqualTo(output);
+            assertThat(verdicts)
+                    .containsExactly(new LlmChatGuardrails.Event(
+                            LlmChatGuardrails.Direction.INPUT,
+                            LlmChatGuardrails.Mode.MONITOR,
+                            LlmChatGuardrails.Outcome.BLOCK));
+            session.close(1000, "");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void rechecksRealtimeGrantAfterMonitoringBeforeTextDelivery(boolean input) throws Exception {
+        var revoked = new CompletableFuture<Boolean>();
+        var current = new AtomicReference<Fixture>();
+        try (var fixture = new Fixture(false, socketPolicy("realtime", "monitor", "both", "team"), event -> {
+            var self = current.get();
+            try {
+                revoked.complete(self.tokens.revoke(
+                        self.token.jti(),
+                        self.token.subject(),
+                        false,
+                        Instant.now().getEpochSecond()));
+            } catch (Exception failure) {
+                revoked.completeExceptionally(failure);
+            }
+        })) {
+            current.set(fixture);
+            var peer = new Peer();
+            var session = fixture.connect(peer);
+            session.connected();
+            take(peer.inbound);
+            if (input) {
+                String message = "{\"type\":\"conversation.item.create\",\"item\":{\"text\":\"red flag\"}}";
+                session.text(message);
+            } else {
+                fixture.supplier.send(
+                        new TextWebSocketFrame("{\"type\":\"response.output_text.delta\",\"delta\":\"red flag\"}"));
+            }
+            assertThat(revoked.get(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(take(peer.closed)).isEqualTo(1008);
+            take(fixture.supplier.disconnected);
+            assertThat(fixture.supplier.inbound).isEmpty();
+            assertThat(peer.inbound).isEmpty();
+            assertThat(fixture.settled().clientClosed()).isOne();
         }
     }
 
@@ -1505,6 +1891,36 @@ class LlmRealtimeContractTest {
                 boolean funAsr,
                 boolean allowBinary)
                 throws Exception {
+            this(
+                    sessionLimit,
+                    idleLimit,
+                    azureQuery,
+                    secret,
+                    authority,
+                    sessionCapacity,
+                    funAsr,
+                    allowBinary,
+                    null,
+                    null);
+        }
+
+        Fixture(boolean funAsr, String policy, java.util.function.Consumer<LlmChatGuardrails.Event> events)
+                throws Exception {
+            this(MINUTE, MINUTE, null, LlmRealtimeSocketTest.SECRET, null, 1, funAsr, false, policy, events);
+        }
+
+        Fixture(
+                Duration sessionLimit,
+                Duration idleLimit,
+                String azureQuery,
+                String secret,
+                URI authority,
+                int sessionCapacity,
+                boolean funAsr,
+                boolean allowBinary,
+                String policy,
+                java.util.function.Consumer<LlmChatGuardrails.Event> events)
+                throws Exception {
             supplier = funAsr
                     ? new LlmRealtimeSocketTest.Supplier(LlmFunAsrWire.PATH, false)
                     : azureQuery == null
@@ -1586,7 +2002,15 @@ class LlmRealtimeContractTest {
                     sessionCapacity,
                     LlmRealtimeBinaryPolicy.parse(
                             allowBinary ? team + "/" + model.id() + "@0/" + provider.id() + "@0" : null),
-                    authority == null ? new AzureOpenAi(http) : new AzureOpenAi(http, authority));
+                    authority == null ? new AzureOpenAi(http) : new AzureOpenAi(http, authority),
+                    policy == null
+                            ? new LlmChatGuardrails()
+                            : new LlmChatGuardrails(
+                                    null,
+                                    events,
+                                    LlmGuardrailBindings.parse(policy.replace("{team}", team)
+                                            .replace("{model}", model.id())
+                                            .replace("{caller}", token.jti()))));
         }
 
         WebSocketEndpoint.Session connect(Peer peer) {
