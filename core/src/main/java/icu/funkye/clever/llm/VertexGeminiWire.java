@@ -41,7 +41,8 @@ final class VertexGeminiWire {
         // Translate deprecated functions/function_call on a copy before any modern validation, so the caller's body
         // and the OpenAI fallback are never mutated and legacy history flows through the same tool projection.
         if (input.hasNonNull("functions")) input = OpenAiTools.legacyRequest(input.deepCopy(), false);
-        for (var field : Set.of("audio", "reasoning_effort", "response_format")) {
+        if (OpenAiChatLogprobs.requested(input)) throw Failure.invalid("logprobs", "Unsupported Vertex Chat option.");
+        for (var field : Set.of("audio", "reasoning_effort")) {
             if (input.has(field)) throw Failure.invalid(field, "Unsupported Vertex Chat option.");
         }
         var modalities = input.path("modalities");
@@ -165,6 +166,7 @@ final class VertexGeminiWire {
 
     private static void configure(ObjectNode result, ObjectNode input) {
         var config = JSON.createObjectNode();
+        LlmStructuredOutput.gemini(input.get("response_format"), config);
         for (var parameter : GENERATION_PARAMETERS.entrySet()) {
             if (input.has(parameter.getKey())) config.set(parameter.getValue(), input.get(parameter.getKey()));
         }

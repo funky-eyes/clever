@@ -506,6 +506,8 @@ clever.snapshot.outage.max.age.ms=3600000
 # clever.llm.cache.exact.text.blocks=
 # Cache json_object replies with a positive TTL (default false). Text block prompts also require clever.llm.cache.exact.text.blocks=true. Only valid stop object replies qualify for exact reuse without embeddings. Environment: CLEVER_LLM_CACHE_EXACT_JSON_OBJECT.
 # clever.llm.cache.exact.json.object=
+# Allow caller-scoped exact replay of empty text, length-limited text and refusals (default false). Environment: CLEVER_LLM_CACHE_EXACT_EXTENDED_TEXT.
+# clever.llm.cache.exact.extended.text=
 # Explicitly trusted LLM proxy addresses and CIDRs, comma separated. Unset by default. Environment: CLEVER_LLM_TRUSTED_PROXY_CIDRS.
 # clever.llm.trusted.proxy.cidrs=
 # Walk trusted X-Forwarded-For hops recursively. Default false selects the rightmost forwarded address. Environment: CLEVER_LLM_FORWARDED_FOR_RECURSIVE.

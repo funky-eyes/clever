@@ -1604,6 +1604,63 @@ class LlmChatExtensionsHttpTest {
                     chat.id(),
                     new LlmRegistry.ChatPolicy(
                             registry.chatPolicy(team, chat.id()).version(), null, 60));
+            // The two pools must agree on the exact replay policy, including after a process upgrade.
+            var debug = LlmCacheHeaders.configured("true");
+            try (var extended = withChatCache(
+                            access, adapter, new LlmExactChatCache(firstCache, true), debug, false, false);
+                    var receiver = withChatCache(
+                            new LlmCallerAccess(auth, new JdbcLlmRegistry(db, cipher), targets),
+                            adapter,
+                            new LlmExactChatCache(secondCache, true),
+                            debug,
+                            false,
+                            false);
+                    var conservative = withCache(access, adapter, secondCache, debug)) {
+                var credential = token(registry, owner.id(), team, Set.of(chat.id()));
+                var peer = token(registry, owner.id(), team, Set.of(chat.id()));
+                int originalEmbeddings = provider.embeddingCalls.get();
+                for (var text : List.of("declined answer", "short answer", "empty answer")) {
+                    int calls = provider.chatCalls.get();
+                    var question = prompt(text);
+                    var miss = extended.post(CHAT, credential, question);
+                    assertThat(miss.statusCode()).as(miss.body()).isEqualTo(200);
+                    assertThat(miss.headers().allValues("x-clever-cache")).containsExactly("miss");
+                    var hit = receiver.post(CHAT, credential, question);
+                    assertThat(hit.statusCode()).as(hit.body()).isEqualTo(200);
+                    assertThat(hit.headers().allValues("x-clever-cache")).containsExactly("hit");
+                    assertThat(json(hit).path("choices")).isEqualTo(json(miss).path("choices"));
+                    assertThat(json(hit).path("id")).isNotEqualTo(json(miss).path("id"));
+                    assertThat(provider.chatCalls.get()).isEqualTo(calls + 1);
+                    var outside = receiver.post(CHAT, peer, question);
+                    var off = conservative.post(CHAT, credential, question);
+                    for (var fresh : List.of(outside, off)) {
+                        assertThat(fresh.statusCode()).as(fresh.body()).isEqualTo(200);
+                        assertThat(fresh.headers().allValues("x-clever-cache")).containsExactly("miss");
+                    }
+                    assertThat(provider.chatCalls.get()).isEqualTo(calls + 3);
+                }
+                int beforeRevocation = provider.chatCalls.get();
+                int beforeReads = firstCacheDb.requests.get() + secondCacheDb.requests.get();
+                assertThat(new JdbcApiTokenStore(db)
+                                .revoke(
+                                        JWT.verify(credential).jti(),
+                                        owner.id(),
+                                        false,
+                                        Instant.now().getEpochSecond()))
+                        .isTrue();
+                for (var replica : List.of(extended, receiver)) {
+                    for (var text : List.of("declined answer", "short answer", "empty answer")) {
+                        var denied = replica.post(CHAT, credential, prompt(text));
+                        assertThat(denied.statusCode()).isEqualTo(401);
+                        assertThat(denied.headers().allValues("x-clever-cache")).isEmpty();
+                        assertThat(denied.body()).doesNotContain("declined", "answer-");
+                    }
+                }
+                assertThat(firstCacheDb.requests.get() + secondCacheDb.requests.get())
+                        .isEqualTo(beforeReads);
+                assertThat(provider.chatCalls).hasValue(beforeRevocation);
+                assertThat(provider.embeddingCalls).hasValue(originalEmbeddings);
+            }
             for (var cache : new LlmJdbcChatCache[] {null, secondCache}) {
                 var freshToken = token(registry, owner.id(), team, Set.of(chat.id()));
                 try (var exactGateway = withCache(access, adapter, cache, LlmCacheHeaders.configured("true"), true)) {
@@ -2454,6 +2511,12 @@ class LlmChatExtensionsHttpTest {
                         .put("completion_tokens", 1)
                         .put("total_tokens", 3);
                 if ("inconsistent usage total".equals(text)) usage.put("total_tokens", 5);
+                if ("declined answer".equals(text))
+                    ((ObjectNode) output.at("/choices/0/message"))
+                            .putNull("content")
+                            .put("refusal", "declined");
+                if ("short answer".equals(text)) ((ObjectNode) output.at("/choices/0")).put("finish_reason", "length");
+                if ("empty answer".equals(text)) ((ObjectNode) output.at("/choices/0/message")).put("content", "");
                 if ("malformed refusal".equals(text)) {
                     // A structured message.refusal next to a valid answer is a malformed reply.
                     ((ObjectNode) output.at("/choices/0/message"))

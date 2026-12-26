@@ -207,6 +207,7 @@ final class AnthropicChat {
         // Legacy callers keep fractional argument precision by parsing with the request reader.
         var source = legacy ? OpenAiChatJson.requestObject(bytes) : OpenAiChatJson.object(bytes);
         if (source == null
+                || source.hasNonNull("error")
                 || !textEquals(source.path("type"), "message")
                 || !textEquals(source.path("role"), "assistant")
                 || !source.path("content").isArray()) throw Failure.provider();

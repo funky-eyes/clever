@@ -1196,7 +1196,7 @@ class BedrockLlmTest {
         }
     }
 
-    private static byte[] event(String type, String json) throws Exception {
+    static byte[] event(String type, String json) throws Exception {
         var buffer = new ByteArrayOutputStream();
         try (var headers = new DataOutputStream(buffer)) {
             header(headers, ":message-type", "event");

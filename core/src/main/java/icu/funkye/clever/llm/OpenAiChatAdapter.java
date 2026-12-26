@@ -1397,6 +1397,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             }
             var tools = OpenAiTools.selection(body);
             var wire = vertexClaude
+                            || provider instanceof BedrockLlm
+                                    && LlmStructuredOutput.bufferedClaude(body, model.providerModel())
                     ? AnthropicChat.response(upstream.body(), tools.legacy())
                     : provider.chatResponse(upstream.body(), tools.legacy());
             var result = OpenAiChatJson.response(wire, model.name(), tools);

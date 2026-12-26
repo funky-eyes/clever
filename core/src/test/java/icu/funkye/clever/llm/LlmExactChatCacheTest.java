@@ -33,6 +33,111 @@ class LlmExactChatCacheTest {
     private static final LlmRegistry.Route BACKUP = route("team", "backup", 1, 3, 1, FAILOVER);
 
     @Test
+    void extendedTextIsOptInAndNeverExpandsTeamOrJsonObjectReuse() {
+        assertThat(LlmExactChatCache.exactExtendedText(null)).isFalse();
+        assertThat(LlmExactChatCache.exactExtendedText("  ")).isFalse();
+        assertThat(LlmExactChatCache.exactExtendedText(" false ")).isFalse();
+        assertThat(LlmExactChatCache.exactExtendedText(" TRue ")).isTrue();
+        assertThatThrownBy(() -> LlmExactChatCache.exactExtendedText("yes"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("CLEVER_LLM_CACHE_EXACT_EXTENDED_TEXT");
+        var cache = new LlmExactChatCache(null, true);
+        var policy = new LlmRegistry.ChatPolicy(9, null, 60);
+        var routes = List.of(PRIMARY, BACKUP);
+        var extended = cache.requestKey(request(REQUEST), "caller-a", routes, policy, false, false);
+        assertThat(extended.extendedText()).isTrue();
+        assertThat(extended.digest())
+                .isNotEqualTo(key(REQUEST, "caller-a", policy).digest())
+                .isNotEqualTo(cache.requestKey(request(REQUEST), "caller-b", routes, policy, false, false)
+                        .digest());
+        assertThat(new LlmExactChatCache().requestKey(request(REQUEST), "caller-a", routes, policy, false, false))
+                .isEqualTo(key(REQUEST, "caller-a", policy));
+        var shared = new LlmRegistry.ChatPolicy(
+                9,
+                null,
+                60,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                LlmRegistry.CacheBackend.AUTO,
+                LlmRegistry.CacheScope.TEAM);
+        assertThat(cache.requestKey(request(REQUEST), "caller-a", routes, shared, false, false))
+                .isEqualTo(key(REQUEST, "caller-a", shared));
+        var json = request(REQUEST);
+        json.putObject("response_format").put("type", "json_object");
+        var structured = cache.requestKey(json, "caller-a", routes, policy, false, true);
+        assertThat(structured.jsonObject()).isTrue();
+        assertThat(structured.extendedText()).isFalse();
+        assertThat(cache.requestKey(json, "caller-a", routes, policy, false, false))
+                .isNull();
+    }
+
+    @Test
+    void extendedTextPreservesTheExactFinishAndRefusalButNeverIndexesThemForSimilarity() {
+        var policy = new LlmRegistry.ChatPolicy(3, null, 60);
+        var ordinary = key(REQUEST, "caller-a", policy);
+        var cache = new LlmExactChatCache(null, true);
+        var key = cache.requestKey(request(REQUEST), "caller-a", List.of(PRIMARY, BACKUP), policy, false, false);
+        var query = new LlmSemanticChatCache.Query(
+                new LlmSemanticChatCache.Namespace(
+                        ordinary, "model", 1, "provider", 1, "openai", "https://example.test", "embed"),
+                "hello");
+        var embedding = new LlmSemanticProbe.Result(
+                query,
+                LlmSemanticChatCache.vector(
+                        GatewayResponse.json(
+                                200,
+                                "{\"object\":\"list\",\"data\":[{\"object\":\"embedding\",\"index\":0,\"embedding\":[1,0]}]}")));
+        for (String text : List.of(
+                RESPONSE.replace("こんにちは", ""),
+                RESPONSE.replace("\"stop\"", "\"length\""),
+                RESPONSE.replace("\"こんにちは\"", "null,\"refusal\":\"declined\""))) {
+            assertThat(cache.put(
+                            key, GatewayResponse.json(200, RESPONSE), 60, LlmRegistry.CacheBackend.MEMORY, embedding))
+                    .isTrue();
+            assertThat(cache.readSimilar(embedding, 1.0)).isNotNull();
+            assertThat(cache.put(ordinary, GatewayResponse.json(200, text), 60)).isFalse();
+            assertThat(cache.put(key, GatewayResponse.json(200, text), 60, LlmRegistry.CacheBackend.MEMORY, embedding))
+                    .isTrue();
+            assertThat(cache.readSimilar(embedding, 1.0)).isNull();
+            var reply = OpenAiChatJson.object(cache.get(key).body());
+            assertThat(reply.path("choices")).isEqualTo(request(text).path("choices"));
+            assertThat(reply.path("id").asText()).isNotEqualTo("provider-id");
+            assertThat(cache.get(ordinary)).isNull();
+        }
+    }
+
+    @Test
+    void extendedTextRejectsMalformedOrAmbiguousOutputAndKeepsThePreviousEntry() {
+        var cache = new LlmExactChatCache(null, true);
+        var key = cache.requestKey(
+                request(REQUEST), "caller-a", List.of(PRIMARY), new LlmRegistry.ChatPolicy(1, null, 60), false, false);
+        assertThat(cache.put(key, GatewayResponse.json(200, RESPONSE), 60)).isTrue();
+        for (var value : List.of(
+                RESPONSE.replace("こんにちは", "  "),
+                RESPONSE.replace("こんにちは", "\\ud800"),
+                RESPONSE.replace("\"こんにちは\"", "null"),
+                RESPONSE.replace("\"こんにちは\"", "null,\"refusal\":\"\""),
+                RESPONSE.replace("\"こんにちは\"", "null,\"refusal\":\"\\ud800\""),
+                RESPONSE.replace("\"こんにちは\"", "null,\"refusal\":false"),
+                RESPONSE.replace("\"こんにちは\"", "\"note\",\"refusal\":\"denied\""),
+                RESPONSE.replace("\"こんにちは\"", "null,\"refusal\":\"denied\"").replace("\"stop\"", "\"length\""),
+                RESPONSE.replace("\"こんにちは\"", "\"note\",\"tool_calls\":[]"),
+                RESPONSE.replace("\"stop\"", "\"content_filter\""),
+                RESPONSE.replace("\"stop\"", "\"tool_calls\""),
+                RESPONSE.replace("\"stop\"", "\"length\"").replace("こんにちは", ""),
+                RESPONSE.replace("\"stop\"", "\"length\"").replace("\"total_tokens\":17", "\"total_tokens\":18"))) {
+            assertThat(cache.put(key, GatewayResponse.json(200, value), 60))
+                    .as(value)
+                    .isFalse();
+        }
+        assertThat(replayContent(cache.get(key))).isEqualTo("こんにちは");
+    }
+
+    @Test
     void supportsSevenDayCacheTtlAndExpiresAtTheBoundary() {
         assertThat(new LlmRegistry.ChatPolicy(0, null, 3601).cacheTtlSeconds()).isEqualTo(3601);
         assertThat(new LlmRegistry.ChatPolicy(0, null, 604800).cacheTtlSeconds())
@@ -915,6 +1020,51 @@ class LlmExactChatCacheTest {
         assertThat(LlmExactChatCache.key(plain, "caller-a", List.of(PRIMARY, anthropic), policy))
                 .isNotNull()
                 .isNotEqualTo(text);
+    }
+
+    @Test
+    void jsonKeysTrackTranslatedVertexTargetsIncludingProviderRotation() {
+        var policy = new LlmRegistry.ChatPolicy(9, null, 60);
+        var body = request(REQUEST);
+        body.putObject("response_format").put("type", "json_object");
+        var vertex = vertexRoute("gemini-2.5-flash", 1);
+        var updated = vertexRoute("gemini-2.5-flash", 2);
+        var single = LlmExactChatCache.key(body, "caller", List.of(vertex), policy, false, true);
+        var mixed = LlmExactChatCache.key(body, "caller", List.of(vertex, PRIMARY), policy, false, true);
+        assertThat(single).isNotNull();
+        assertThat(mixed).isNotNull().isNotEqualTo(single);
+        assertThat(LlmExactChatCache.key(body, "caller", List.of(updated, PRIMARY), policy, false, true))
+                .isNotEqualTo(mixed);
+        assertThat(LlmExactChatCache.key(body, "caller", List.of(PRIMARY), policy, false, true))
+                .isNotEqualTo(mixed);
+        assertThat(LlmExactChatCache.key(body, "caller", List.of(vertex), policy, false, false))
+                .isNull();
+        for (String other : List.of("claude-sonnet-4-6@default", "unrecognized")) {
+            var incompatible = vertexRoute(other, 1);
+            assertThat(LlmExactChatCache.key(body, "caller", List.of(incompatible), policy, false, true))
+                    .isNull();
+            assertThat(LlmExactChatCache.key(body, "caller", List.of(vertex, incompatible), policy, false, true))
+                    .isEqualTo(single);
+        }
+    }
+
+    private static LlmRegistry.Route vertexRoute(String model, long providerVersion) {
+        return new LlmRegistry.Route(
+                "team",
+                "gpt",
+                "model",
+                1,
+                "vertex",
+                providerVersion,
+                "https://example.invalid/v1",
+                0,
+                "vertex",
+                FAILOVER,
+                1,
+                LlmRetryPolicy.DEFAULT,
+                null,
+                model,
+                LlmRegistry.Capability.CHAT);
     }
 
     private static LlmExactChatCache.Key key(String json) {

@@ -181,18 +181,27 @@ final class BedrockLlm implements NativeLlmProvider {
 
     static boolean supportsConversePdf(String model) {
         if (!supportsModel(LlmRegistry.Capability.RESPONSES_BRIDGE, model)) return false;
+        var base = profileModel(model);
+        return base != null && CONVERSE_PDF_MODELS.contains(base);
+    }
+
+    static String profileModel(String model) {
         if (model.startsWith("arn:")) {
             int slash = model.lastIndexOf('/');
-            if (slash < 0 || !model.substring(0, slash).endsWith(":inference-profile")) return false;
+            if (slash < 0 || !model.substring(0, slash).endsWith(":inference-profile")) return null;
             model = model.substring(slash + 1);
         }
         int dot = model.indexOf('.');
         if (dot > 0 && PDF_PROFILE_PREFIXES.contains(model.substring(0, dot))) model = model.substring(dot + 1);
-        return CONVERSE_PDF_MODELS.contains(model);
+        return model;
     }
 
     private static boolean embeddingModel(String model) {
-        return TITAN_G1.equals(model) || TITAN_V2.equals(model) || cohereEmbeddingModel(model);
+        return titanModel(model) || cohereEmbeddingModel(model);
+    }
+
+    static boolean titanModel(String model) {
+        return TITAN_G1.equals(model) || TITAN_V2.equals(model);
     }
 
     static boolean cohereEmbeddingModel(String model) {
@@ -206,7 +215,7 @@ final class BedrockLlm implements NativeLlmProvider {
         if (embeddings == null && chat == null) return false;
         try {
             if (embeddings != null) embeddingRequest(embeddings, model);
-            else BedrockConverse.request(chat, supportsConversePdf(model));
+            else BedrockConverse.request(chat, supportsConversePdf(model), model);
             return true;
         } catch (Failure e) {
             return false;
@@ -229,10 +238,12 @@ final class BedrockLlm implements NativeLlmProvider {
             throw Failure.invalid("model", "The model is not supported by this Bedrock operation.");
         boolean streaming = embeddings == null && chat.path("stream").asBoolean(false);
         var request = embeddings == null
-                ? BedrockConverse.request(chat, supportsConversePdf(model.providerModel()))
+                ? BedrockConverse.request(chat, supportsConversePdf(model.providerModel()), model.providerModel())
                 : embeddingRequest(embeddings, model.providerModel());
 
-        String operation = embeddings != null ? "invoke" : streaming ? "converse-stream" : "converse";
+        String operation = embeddings != null || LlmStructuredOutput.bufferedClaude(chat, model.providerModel())
+                ? "invoke"
+                : streaming ? "converse-stream" : "converse";
         return signedRequest(model.providerModel(), base, secret, deadline, abort, request, operation, streaming);
     }
 
@@ -448,8 +459,7 @@ final class BedrockLlm implements NativeLlmProvider {
             }
             return body;
         }
-        if (!TITAN_G1.equals(model) && !TITAN_V2.equals(model))
-            throw Failure.invalid("model", "Unsupported Bedrock embedding model.");
+        if (!titanModel(model)) throw Failure.invalid("model", "Unsupported Bedrock embedding model.");
         boolean v2 = TITAN_V2.equals(model);
         int dimensions = input.dimensions();
         if (dimensions != 0 && !(v2 && (dimensions == 256 || dimensions == 512 || dimensions == 1024)))
@@ -487,7 +497,7 @@ final class BedrockLlm implements NativeLlmProvider {
             if (counts != null)
                 result.putObject("usage").put("prompt_tokens", counts.input()).put("total_tokens", counts.total());
         } else {
-            if (!TITAN_G1.equals(model) && !TITAN_V2.equals(model)) throw Failure.provider();
+            if (!titanModel(model)) throw Failure.provider();
             addEmbedding(data, input, source.path("embedding"), 0, dimensions);
             var count = source.path("inputTextTokenCount");
             if (!whole(count)) throw Failure.provider();
