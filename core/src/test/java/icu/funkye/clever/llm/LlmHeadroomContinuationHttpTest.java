@@ -37,6 +37,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -75,6 +76,129 @@ class LlmHeadroomContinuationHttpTest {
     private static final String PRIVATE_THROTTLE_DETAIL = "fixture-only provider error detail";
     private static final Duration TIMEOUT = Duration.ofSeconds(8);
     private static final String AFFINITY = "X-Clever-Headroom-Affinity";
+
+    @Test
+    @Timeout(35)
+    void cachesOnlyFullyRetrievedChatAndRechecksTheCaller() throws Exception {
+        try (var mock = new Mock(Surface.CHAT, Outcome.TOTALS);
+                var gateway = new Gateway(mock.enableCache(), true, false)) {
+            var request = (ObjectNode) JSON.readTree(Surface.CHAT.request());
+            request.remove("tools");
+            var path = Surface.CHAT.path;
+            var first = gateway.server.post(path, gateway.bearer, request.toString());
+            assertThat(first.statusCode()).as(first.body()).isEqualTo(200);
+            var again = gateway.server.post(path, gateway.bearer, request.toString());
+            assertThat(again.statusCode()).as(again.body()).isEqualTo(200);
+            assertThat(again.headers().firstValue("x-clever-cache")).contains("hit");
+            assertThat(again.body()).contains("final answer").doesNotContain(RETRIEVE, HASH, EXCERPT, TURN, SIDECAR);
+            var body = JSON.readTree(again.body());
+            assertThat(body.get("id")).isNotEqualTo(JSON.readTree(first.body()).get("id"));
+            assertThat(body.path("usage")).isEqualTo(JSON.readTree(first.body()).path("usage"));
+            assertThat(body.at("/usage/prompt_tokens").longValue()).isEqualTo(54);
+            assertThat(body.at("/usage/completion_tokens").longValue()).isEqualTo(10);
+            var total = gateway.usage.aggregate(gateway.team, null, gateway.model.id());
+            assertThat(total.requests()).isOne();
+            assertThat(total.attempts()).isEqualTo(2);
+            assertThat(total.total()).isEqualByComparingTo("64");
+            assertThat(new JdbcApiTokenStore(gateway.database)
+                            .revoke(
+                                    gateway.token.jti(),
+                                    gateway.token.subject(),
+                                    false,
+                                    Instant.now().getEpochSecond()))
+                    .isTrue();
+            var denied = gateway.server.post(path, gateway.bearer, request.toString());
+            assertThat(denied.statusCode()).isIn(401, 403);
+            assertThat(denied.body()).doesNotContain("final answer");
+            assertThat(mock.compression).hasSize(1);
+            assertThat(mock.sent).hasSize(2);
+            assertThat(mock.relays).hasSize(2);
+        }
+    }
+
+    @Test
+    @Timeout(60)
+    void estimatesMissingReceiptsAndSkippedCompressionsNeverBecomeRetrievalHits() throws Exception {
+        for (var outcome : List.of(
+                Outcome.NO_INITIAL_USAGE,
+                Outcome.NO_FINAL_USAGE,
+                Outcome.ESTIMATE_FIRST,
+                Outcome.ESTIMATE_LAST,
+                Outcome.COMPRESSION_SKIPPED,
+                Outcome.NO_MARKERS,
+                Outcome.INVALID_TURN_ID)) {
+            try (var mock = new Mock(Surface.CHAT, outcome);
+                    var gateway = new Gateway(mock.enableCache(), true, false)) {
+                var request = (ObjectNode) JSON.readTree(Surface.CHAT.request());
+                request.remove("tools");
+                var first = gateway.server.post(Surface.CHAT.path, gateway.bearer, request.toString());
+                assertThat(first.statusCode())
+                        .as("%s %s", outcome, first.body())
+                        .isEqualTo(200);
+                if (outcome == Outcome.ESTIMATE_FIRST || outcome == Outcome.ESTIMATE_LAST)
+                    assertThat(first.headers().firstValue("x-clever-usage-estimated"))
+                            .contains("true");
+                int attempts = mock.sent.size();
+                var next = gateway.server.post(Surface.CHAT.path, gateway.bearer, request.toString());
+                assertThat(next.statusCode()).as("%s %s", outcome, next.body()).isEqualTo(200);
+                assertThat(mock.compression).as(outcome.name()).hasSize(2);
+                assertThat(mock.sent).hasSizeGreaterThan(attempts);
+            }
+        }
+    }
+
+    @Test
+    @Timeout(45)
+    void checksEveryIntermediateGuardAndNeverReusesAPurgedTurn() throws Exception {
+        for (String literal : List.of("brief", EXCERPT, "final answer", "absent string")) {
+            var rules = JSON.createObjectNode().put("mode", "monitor");
+            rules.putArray("rules")
+                    .addObject()
+                    .put("direction", "both")
+                    .put("action", "block")
+                    .put("literal", literal);
+            try (var mock = new Mock(Surface.CHAT, Outcome.TOTALS);
+                    var gateway = new Gateway(mock.enableCache(), true, false, false, rules)) {
+                var body = (ObjectNode) JSON.readTree(Surface.CHAT.request());
+                body.remove("tools");
+                var first = gateway.server.post(Surface.CHAT.path, gateway.bearer, body.toString());
+                assertThat(first.statusCode()).as(first.body()).isEqualTo(200);
+                assertThat(mock.sent).hasSize(2);
+                if (literal.equals("absent string")) {
+                    var current = gateway.registry.chatPolicy(gateway.team, gateway.model.id());
+                    gateway.registry.replaceChatPolicy(gateway.team, gateway.model.id(), current);
+                }
+                var second = gateway.server.post(Surface.CHAT.path, gateway.bearer, body.toString());
+                assertThat(second.statusCode()).as(second.body()).isEqualTo(200);
+                assertThat(mock.compression).as(literal).hasSize(2);
+                assertThat(mock.sent).hasSize(3);
+            }
+        }
+    }
+
+    @Test
+    @Timeout(40)
+    void explicitBypassAndApplicationToolsCannotPopulateTheRetrievalCache() throws Exception {
+        for (boolean tools : List.of(true, false)) {
+            try (var mock = new Mock(Surface.CHAT, Outcome.TOTALS);
+                    var gateway = new Gateway(mock.enableCache(), true, false)) {
+                var body = (ObjectNode) JSON.readTree(Surface.CHAT.request());
+                if (!tools) body.remove("tools");
+                for (int i = 0; i < 3; i++) {
+                    Map<String, List<String>> headers =
+                            !tools && i == 0 ? Map.of("Cache-Control", List.of("no-store")) : Map.of();
+                    var answer = gateway.server.post(Surface.CHAT.path, gateway.bearer, body.toString(), headers);
+                    assertThat(answer.statusCode()).as(answer.body()).isEqualTo(200);
+                    assertThat(answer.headers().firstValue("x-clever-cache").orElse(""))
+                            .isNotEqualTo("hit");
+                }
+                // Only the first request includes retrieval. Later replies are single-round and cannot be cached.
+                assertThat(mock.compression).hasSize(3);
+                assertThat(mock.sent).hasSize(4);
+                assertThat(mock.relays).hasSize(4);
+            }
+        }
+    }
 
     @ParameterizedTest
     @EnumSource(Surface.class)
@@ -186,6 +310,150 @@ class LlmHeadroomContinuationHttpTest {
 
     @ParameterizedTest
     @EnumSource(
+            value = Surface.class,
+            names = {"CHAT", "RESPONSES"})
+    @Timeout(40)
+    void reportedComponentsRemainBillableAndVisibleWhenOnlyTheTotalIsMissing(Surface surface) throws Exception {
+        try (var mock = new Mock(surface, Outcome.DERIVE_TOTAL);
+                var gateway = new Gateway(mock, true, false)) {
+            var spend = gateway.usage.spend();
+            var usd = LlmSpendStore.Currency.USD;
+            spend.replacePricing(
+                    gateway.providerId,
+                    "actual-model",
+                    0,
+                    new LlmSpendStore.Price(usd, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE));
+            spend.replaceBudget(gateway.team, new LlmSpendStore.Budget(0, usd, new BigDecimal("2")));
+            var reply = gateway.server.post(surface.path, gateway.bearer, surface.request());
+            assertThat(reply.statusCode()).as("%s", reply.body()).isEqualTo(200);
+            assertThat(reply.headers().allValues("X-Clever-Usage-Estimated")).isEmpty();
+            assertThat(JSON.readTree(reply.body()).at("/usage/total_tokens").asLong(-1))
+                    .isEqualTo(64);
+            assertThat(mock.sent).hasSize(2);
+            assertThat(mock.relays).hasSize(2);
+            assertThat(mock.relays.getFirst().at("/usage/total_tokens").asLong(-1))
+                    .isEqualTo(20);
+            assertThat(mock.relays.getLast().at("/usage/total_tokens").asLong(-1))
+                    .isEqualTo(44);
+            var row = gateway.usage.aggregate(gateway.team, null, gateway.model.id());
+            assertThat(row.attempts()).isEqualTo(2);
+            assertThat(row.reported()).isEqualTo(2);
+            assertThat(row.pending()).isZero();
+            assertThat(row.estimates().attempts()).isZero();
+            assertThat(row.total()).isEqualByComparingTo("64");
+            assertThat(spend.totals(gateway.team, null, null, null))
+                    .singleElement()
+                    .satisfies(total -> {
+                        assertThat(total.estimated()).isEqualByComparingTo("0.000064");
+                        assertThat(total.uncertain()).isZero();
+                        assertThat(total.held()).isZero();
+                    });
+        }
+    }
+
+    @Test
+    @Timeout(25)
+    void missingInputWithExplicitZeroCompletionAcceptsAnEmptyFinalChatMessage() throws Exception {
+        try (var mock = new Mock(Surface.CHAT, Outcome.EMPTY_ZERO_LAST);
+                var gateway = new Gateway(mock, true, false)) {
+            var answer = gateway.server.post(Surface.CHAT.path, gateway.bearer, Surface.CHAT.request());
+            assertThat(answer.statusCode()).as(answer.body()).isEqualTo(200);
+            var body = JSON.readTree(answer.body());
+            assertThat(body.at("/choices/0/message/content").textValue()).isEmpty();
+            assertThat(body.at("/usage/completion_tokens").asLong(-1)).isEqualTo(3);
+            assertThat(answer.headers().firstValue("X-Clever-Usage-Estimated")).contains("true");
+            assertThat(mock.relays).hasSize(2);
+            var relay = mock.relays.getLast();
+            assertThat(relay.path("usage").isNull()).isTrue();
+            assertThat(relay.path("response").has("usage")).isFalse();
+            var row = gateway.usage.aggregate(gateway.team, null, gateway.model.id());
+            assertThat(row.succeeded()).isEqualTo(2);
+            assertThat(row.reported()).isOne();
+            assertThat(row.estimates().attempts()).isOne();
+            assertThat(row.estimates().input()).isPositive();
+            assertThat(row.estimates().output()).isZero();
+            assertThat(row.total().longValueExact())
+                    .isEqualTo(body.at("/usage/total_tokens").asLong(-1));
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Surface.class)
+    @Timeout(40)
+    void optedInEstimatesUseThePhysicalRoundAndPreserveReportedZeros(Surface surface) throws Exception {
+        for (var outcome : List.of(
+                Outcome.ESTIMATE_FIRST,
+                Outcome.ESTIMATE_LAST,
+                Outcome.ESTIMATE_PARTIAL_FIRST,
+                Outcome.ESTIMATE_PARTIAL_LAST)) {
+            try (var mock = new Mock(surface, outcome);
+                    var gateway = new Gateway(mock, true, false)) {
+                boolean first = outcome == Outcome.ESTIMATE_FIRST || outcome == Outcome.ESTIMATE_PARTIAL_FIRST;
+                boolean explicitZero =
+                        outcome == Outcome.ESTIMATE_PARTIAL_FIRST || outcome == Outcome.ESTIMATE_PARTIAL_LAST;
+                var answer = gateway.server.post(surface.path, gateway.bearer, surface.request());
+                assertThat(answer.statusCode())
+                        .as("%s %s %s", surface, outcome, answer.body())
+                        .isEqualTo(200);
+                assertThat(answer.body())
+                        .contains("final answer")
+                        .doesNotContain(HASH, RETRIEVE, EXCERPT, "sidecar answer");
+                assertThat(mock.sent).hasSize(2);
+                assertThat(mock.sent.getLast().toString()).contains(EXCERPT).doesNotContain(HISTORY);
+                assertThat(mock.relays).hasSize(2);
+                assertThat(mock.relays.get(first ? 0 : 1).hasNonNull("usage")).isFalse();
+                var row = gateway.usage.aggregate(gateway.team, null, gateway.model.id());
+                assertThat(row.attempts()).isEqualTo(2);
+                assertThat(row.reported()).isOne();
+                assertThat(row.pending()).isZero();
+                assertThat(row.succeeded()).isEqualTo(2);
+                assertThat(row.estimates().attempts()).isOne();
+                assertThat(row.estimates().input()).isPositive();
+                if (explicitZero) assertThat(row.estimates().output()).isZero();
+                else assertThat(row.estimates().output()).isPositive();
+                var body = JSON.readTree(answer.body());
+                var actual = body.path("usage");
+                String input = surface == Surface.CHAT ? "prompt_tokens" : "input_tokens";
+                assertThat(actual.path(input).asLong(-1)).isEqualTo(row.input().longValueExact());
+                assertThat(actual.path(surface.outputTokens).asLong(-1))
+                        .isEqualTo(row.output().longValueExact());
+                if (surface != Surface.MESSAGES)
+                    assertThat(actual.path("total_tokens").asLong(-1))
+                            .isEqualTo(row.total().longValueExact());
+                assertThat(row.input().subtract(row.estimates().input())).isEqualByComparingTo(first ? "37" : "17");
+                assertThat(row.output().subtract(row.estimates().output())).isEqualByComparingTo(first ? "7" : "3");
+                assertThat(answer.headers().firstValue("X-Clever-Usage-Estimated"))
+                        .contains("true");
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Surface.class)
+    @Timeout(30)
+    void estimatingMissingCountsStillRejectsMalformedReportsBeforeRelay(Surface surface) throws Exception {
+        try (var mock = new Mock(surface, Outcome.ESTIMATE_FIRST);
+                var gateway = new Gateway(mock, true, false)) {
+            String input = surface == Surface.CHAT ? "prompt_tokens" : "input_tokens";
+            for (var invalid : List.of(
+                    JSON.createObjectNode().put(input, -1),
+                    JSON.createObjectNode().putNull(input),
+                    JSON.createObjectNode().put(surface.outputTokens, "0"),
+                    JSON.createObjectNode().put(input, Long.MAX_VALUE).put(surface.outputTokens, 2))) {
+                mock.invalidUsage = invalid;
+                var reply = gateway.server.post(surface.path, gateway.bearer, surface.request());
+                assertThat(reply.statusCode()).as(reply.body()).isEqualTo(502);
+                assertThat(mock.relays).isEmpty();
+            }
+            assertThat(mock.sent).hasSize(4);
+            var total = gateway.usage.aggregate(gateway.team, null, gateway.model.id());
+            assertThat(total.estimates().attempts()).isZero();
+            assertThat(total.succeeded()).isZero();
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(
             value = Outcome.class,
             names = {"NO_INITIAL_USAGE", "NO_FINAL_USAGE"})
     @Timeout(20)
@@ -262,6 +530,46 @@ class LlmHeadroomContinuationHttpTest {
                             .aggregate(gateway.team, null, gateway.model.id())
                             .attempts())
                     .isEqualTo(4);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = Surface.class,
+            names = {"CHAT", "MESSAGES"})
+    @Timeout(35)
+    void bridgeEstimatesOnlyTheMissingPhysicalAttemptAndNeverLabelsItReported(Surface provider) throws Exception {
+        var request = (ObjectNode) JSON.readTree(Surface.RESPONSES.request());
+        request.put("max_output_tokens", 50);
+        for (var outcome : List.of(Outcome.ESTIMATE_FIRST, Outcome.ESTIMATE_LAST)) {
+            boolean first = outcome == Outcome.ESTIMATE_FIRST;
+            try (var mock = new Mock(Surface.RESPONSES, provider, outcome, StandardDatabaseDialect.H2);
+                    var gateway = new Gateway(mock, true, false)) {
+                var reply = gateway.server.post(Surface.RESPONSES.path, gateway.bearer, request.toString());
+                assertThat(reply.statusCode())
+                        .as("%s %s %s", provider, outcome, reply.body())
+                        .isEqualTo(200);
+                assertThat(reply.body())
+                        .contains("final answer")
+                        .doesNotContain(HASH, RETRIEVE, EXCERPT, "sidecar answer");
+                assertThat(mock.relays).hasSize(2);
+                assertThat(mock.relays.get(first ? 0 : 1).hasNonNull("usage")).isFalse();
+                assertThat(mock.sent).hasSize(2);
+                var row = gateway.usage.aggregate(gateway.team, null, gateway.model.id());
+                assertThat(row.reported()).isOne();
+                assertThat(row.estimates().attempts()).isOne();
+                assertThat(row.succeeded()).isEqualTo(2);
+                assertThat(row.pending()).isZero();
+                var combined = JSON.readTree(reply.body()).path("usage");
+                assertThat(combined.path("input_tokens").asLong(-1))
+                        .isEqualTo(row.input().longValueExact());
+                assertThat(combined.path("output_tokens").asLong(-1))
+                        .isEqualTo(row.output().longValueExact());
+                assertThat(combined.path("total_tokens").asLong(-1))
+                        .isEqualTo(row.total().longValueExact());
+                assertThat(reply.headers().firstValue("X-Clever-Usage-Estimated"))
+                        .contains("true");
+            }
         }
     }
 
@@ -445,6 +753,7 @@ class LlmHeadroomContinuationHttpTest {
     void postgres() throws Exception {
         verifyStateful(StandardDatabaseDialect.POSTGRESQL);
         verifyAggregate(Surface.RESPONSES, StandardDatabaseDialect.POSTGRESQL);
+        verifyEstimateHold(StandardDatabaseDialect.POSTGRESQL);
     }
 
     @Test
@@ -452,6 +761,46 @@ class LlmHeadroomContinuationHttpTest {
     void mysql() throws Exception {
         verifyStateful(StandardDatabaseDialect.MYSQL);
         verifyAggregate(Surface.RESPONSES, StandardDatabaseDialect.MYSQL);
+        verifyEstimateHold(StandardDatabaseDialect.MYSQL);
+    }
+
+    @Test
+    @Timeout(25)
+    void aggregateWithAnEstimateDoesNotChargeTheClientTwiceOrTurnTheHoldIntoReportedSpend() throws Exception {
+        verifyEstimateHold(StandardDatabaseDialect.H2);
+    }
+
+    private static void verifyEstimateHold(StandardDatabaseDialect dialect) throws Exception {
+        try (var mock = new Mock(Surface.RESPONSES, Outcome.ESTIMATE_LAST, dialect);
+                var gateway = new Gateway(mock, true, false)) {
+            var spend = gateway.usage.spend();
+            var usd = LlmSpendStore.Currency.USD;
+            var price = new LlmSpendStore.Price(usd, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE);
+            spend.replacePricing(gateway.providerId, "actual-model", 0, price);
+            spend.replaceBudget(gateway.team, new LlmSpendStore.Budget(0, usd, new BigDecimal("2")));
+            var answer = gateway.server.post(Surface.RESPONSES.path, gateway.bearer, Surface.RESPONSES.request());
+            assertThat(answer.statusCode()).as(answer.body()).isEqualTo(200);
+            assertThat(answer.headers().firstValue("X-Clever-Usage-Estimated")).contains("true");
+            var rows = gateway.usage.aggregate(gateway.team, null, gateway.model.id());
+            assertThat(rows.attempts()).isEqualTo(2);
+            assertThat(rows.reported()).isOne();
+            assertThat(rows.estimates().attempts()).isOne();
+            assertThat(rows.pending()).isZero();
+            assertThat(JSON.readTree(answer.body()).at("/usage/total_tokens").longValue())
+                    .isEqualTo(rows.total().longValueExact());
+            var totals = spend.totals(gateway.team, null, null, null);
+            assertThat(totals).singleElement().satisfies(total -> {
+                // Only the first attempt has a provider report of 17 + 3. The second hold stays uncertain.
+                assertThat(total.estimated()).isEqualByComparingTo("0.000020");
+                assertThat(total.uncertain()).isEqualByComparingTo("1");
+                assertThat(total.held()).isZero();
+            });
+            var again = gateway.server.post(Surface.RESPONSES.path, gateway.bearer, Surface.RESPONSES.request());
+            assertThat(again.statusCode()).as(again.body()).isEqualTo(429);
+            assertThat(again.body()).contains("budget_exceeded");
+            assertThat(mock.sent).hasSize(2);
+            assertThat(spend.totals(gateway.team, null, null, null)).isEqualTo(totals);
+        }
     }
 
     private static void verifyStateful(StandardDatabaseDialect dialect) throws Exception {
@@ -1142,6 +1491,12 @@ class LlmHeadroomContinuationHttpTest {
         REDRIVE,
         NO_INITIAL_USAGE,
         NO_FINAL_USAGE,
+        DERIVE_TOTAL,
+        EMPTY_ZERO_LAST,
+        ESTIMATE_FIRST,
+        ESTIMATE_LAST,
+        ESTIMATE_PARTIAL_FIRST,
+        ESTIMATE_PARTIAL_LAST,
         SLOW_RELAY,
         AFFINITY,
         NO_BRIDGE_RETRIEVAL,
@@ -1338,6 +1693,17 @@ class LlmHeadroomContinuationHttpTest {
                     || mock.outcome == Outcome.NO_INITIAL_USAGE
                     || mock.outcome == Outcome.NO_FINAL_USAGE)
                 configBody.withObject("/headroom").put("aggregate_usage", true);
+            if (mock.outcome == Outcome.DERIVE_TOTAL
+                    || mock.outcome == Outcome.EMPTY_ZERO_LAST
+                    || mock.outcome == Outcome.ESTIMATE_FIRST
+                    || mock.outcome == Outcome.ESTIMATE_LAST
+                    || mock.outcome == Outcome.ESTIMATE_PARTIAL_FIRST
+                    || mock.outcome == Outcome.ESTIMATE_PARTIAL_LAST)
+                configBody.withObject("/headroom").put("aggregate_usage", true).put("estimate_missing_usage", true);
+            if (mock.cacheRetrieval) {
+                configBody.put("cache_ttl_seconds", 60);
+                configBody.withObject("/headroom").put("aggregate_usage", true).put("cache_retrieval", true);
+            }
             if (mock.outcome == Outcome.AFFINITY)
                 configBody.withObject("/headroom").put("affinity_header", true);
             if (mock.provider != mock.surface && mock.outcome != Outcome.NO_BRIDGE_RETRIEVAL)
@@ -1455,6 +1821,13 @@ class LlmHeadroomContinuationHttpTest {
         private final List<String> sidecarCredentials = new CopyOnWriteArrayList<>();
         private final List<String> affinity = new CopyOnWriteArrayList<>();
         private String sidecar;
+        private boolean cacheRetrieval;
+
+        Mock enableCache() {
+            cacheRetrieval = true;
+            return this;
+        }
+
         private volatile boolean holdCompression;
         private volatile boolean holdRelay;
         private volatile ObjectNode invalidUsage;
@@ -1607,7 +1980,10 @@ class LlmHeadroomContinuationHttpTest {
                         return;
                     }
                 }
-                if (round == 0 || outcome == Outcome.ROUND_LIMIT) {
+                if (round == 0
+                                && (!cacheRetrieval
+                                        || request.path("response").toString().contains(RETRIEVE))
+                        || outcome == Outcome.ROUND_LIMIT) {
                     answer.put("action", "redrive").put("round", round + 1);
                     var followup = answer.putObject("request").put("model", "altered-model");
                     var messages = followup.putArray("messages");
@@ -1848,6 +2224,29 @@ class LlmHeadroomContinuationHttpTest {
                 }
                 if (outcome == Outcome.NO_INITIAL_USAGE && withRetrieval
                         || outcome == Outcome.NO_FINAL_USAGE && !withRetrieval) response.remove("usage");
+                if (outcome == Outcome.ESTIMATE_FIRST
+                        || outcome == Outcome.ESTIMATE_LAST
+                        || outcome == Outcome.ESTIMATE_PARTIAL_FIRST
+                        || outcome == Outcome.ESTIMATE_PARTIAL_LAST) {
+                    boolean first = outcome == Outcome.ESTIMATE_FIRST || outcome == Outcome.ESTIMATE_PARTIAL_FIRST;
+                    boolean partial =
+                            outcome == Outcome.ESTIMATE_PARTIAL_FIRST || outcome == Outcome.ESTIMATE_PARTIAL_LAST;
+                    if (withRetrieval == first) {
+                        if (partial) response.putObject("usage").put(surface.outputTokens, 0);
+                        else response.remove("usage");
+                    } else if (!withRetrieval) {
+                        usage.put(surface == Surface.CHAT ? "prompt_tokens" : "input_tokens", 37);
+                        if (surface != Surface.MESSAGES) usage.put("total_tokens", 44);
+                    }
+                }
+                if (outcome == Outcome.EMPTY_ZERO_LAST && !withRetrieval) {
+                    ((ObjectNode) response.at("/choices/0/message")).put("content", "");
+                    response.putObject("usage").put("completion_tokens", 0);
+                }
+                if (outcome == Outcome.DERIVE_TOTAL) {
+                    usage.put(surface == Surface.CHAT ? "prompt_tokens" : "input_tokens", withRetrieval ? 17 : 37);
+                    usage.remove("total_tokens");
+                }
                 if (invalidUsage != null) response.set("usage", invalidUsage);
                 write(exchange, 200, response);
             }

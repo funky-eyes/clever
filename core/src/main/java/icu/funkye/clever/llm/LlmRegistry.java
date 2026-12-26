@@ -683,6 +683,14 @@ public interface LlmRegistry {
                 throw new IllegalArgumentException("External guardrail configuration is required");
             if (semanticRouting != null && ensemble != null)
                 throw new IllegalArgumentException("Select a single Chat routing mode");
+            if (headroom != null
+                    && headroom.config().cacheRetrieval()
+                    && (cacheTtlSeconds == 0
+                            || cacheScope != CacheScope.CALLER
+                            || semanticCache != null
+                            || semanticRouting != null))
+                throw new IllegalArgumentException(
+                        "Headroom retrieval reuse requires a caller-scoped exact cache and direct routing.");
             if (ensemble != null && headroom != null)
                 throw new IllegalArgumentException("Headroom requires direct Chat routing.");
             if (externalGuardrails != null && externalGuardrails.requiresCredential() && inspectorCredential == null)
