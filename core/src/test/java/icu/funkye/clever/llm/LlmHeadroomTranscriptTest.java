@@ -12,6 +12,36 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class LlmHeadroomTranscriptTest {
     @Test
+    void statefulResponsesKeepIdsAndInstructionsOutOfTheCompressionEnvelope() {
+        var source = JSON.createObjectNode()
+                .put("previous_response_id", "private-parent")
+                .put("instructions", "private-instructions")
+                .put("store", true);
+        var history = source.putArray("input");
+        history.addObject().put("role", "user").put("content", "long eligible input ".repeat(8));
+        history.addObject().put("role", "assistant").put("content", "private-reply");
+        history.addObject().put("role", "user").put("content", "private-question");
+        assertThat(LlmHeadroomTurn.eligible(source, Wire.RESPONSES)).isFalse();
+        var transcript = LlmHeadroomTranscript.of(source, Wire.RESPONSES, false);
+        var payload = transcript.payload("alias", false);
+        assertThat(payload.toString()).contains("long eligible input").doesNotContain("private-", "store");
+        var offered = payload.path("input");
+        var slot = (ObjectNode) offered.path(0);
+        slot.put("content", "short <<ccr:unbound>>");
+        assertThatThrownBy(() -> transcript.project(offered, false, Set.of()))
+                .isInstanceOf(LlmHeadroom.Unavailable.class);
+        slot.put("content", "short");
+        var compressed = transcript.project(offered, false, Set.of());
+        assertThat(compressed.path("previous_response_id").textValue()).isEqualTo("private-parent");
+        assertThat(compressed.path("store").booleanValue()).isTrue();
+        assertThat(compressed.path("instructions").textValue()).isEqualTo("private-instructions");
+        assertThat(compressed.at("/input/0/content").textValue()).isEqualTo("short");
+        assertThat(compressed.at("/input/1/content").textValue()).isEqualTo("private-reply");
+        assertThat(compressed.at("/input/2/content").textValue()).isEqualTo("private-question");
+        assertThat(history.at("/0/content").textValue()).startsWith("long eligible input");
+    }
+
+    @Test
     void checksTheResultBindingBeforeReplacingNestedText() {
         var source = JSON.createObjectNode();
         var messages = source.putArray("messages");

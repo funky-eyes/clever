@@ -8,6 +8,7 @@ import {
   type InspectionService, type InspectorFields, type InspectorView,
 } from '../llm-external-guardrails';
 import type { LlmApi, Model, Provider } from '../llm-data';
+import { headroomFields, headroomPayload, validHeadroom, type Headroom } from '../llm-headroom';
 
 const MAX_RULES = 32;
 const MAX_LITERAL_LENGTH = 256;
@@ -33,7 +34,6 @@ type ClassifierType = 'gemini_decision' | 'jev';
 const routingFailures = { default: 'llmChatRoutingUseDefault', error: 'llmChatRoutingReturnError' } as const;
 const validId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,36}$/.test(value);
 
-type Headroom = { api_base: string; timeout_ms: number; fail_open: boolean; ccr_retrieval?: boolean };
 type Semantic = { embedding_model_id: string; threshold: number; include_history?: boolean; include_user_role?: boolean };
 type SemanticRouting = {
   default_provider_id: string;
@@ -91,6 +91,8 @@ type Props = {
   path: string;
   modelName: string;
   headroomOnly?: boolean;
+  statefulResponses?: boolean;
+  bridgeResponses?: boolean;
   primaryProviderId: string;
   fallbackPath: string;
   providers: readonly Provider[];
@@ -127,10 +129,7 @@ function policyView(raw: unknown, invalid: string): Policy {
   const external = value.external_guardrails;
   if (external != null && !validInspector(external)) throw new Error(invalid);
   const headroom = value.headroom;
-  if (headroom != null && (typeof headroom.api_base !== 'string' || !headroom.api_base || headroom.api_base.length > 2048
-    || !Number.isInteger(headroom.timeout_ms) || headroom.timeout_ms < 1 || headroom.timeout_ms > 60000
-    || typeof headroom.fail_open !== 'boolean' || typeof headroom.has_credential !== 'boolean'
-    || (headroom.ccr_retrieval != null && typeof headroom.ccr_retrieval !== 'boolean'))) throw new Error(invalid);
+  if (headroom != null && !validHeadroom(headroom)) throw new Error(invalid);
   const semantic = value.semantic_cache;
   if (semantic != null && (typeof semantic.embedding_model_id !== 'string' || !semantic.embedding_model_id
     || !Number.isFinite(semantic.threshold) || semantic.threshold < minThreshold || semantic.threshold > 1
@@ -179,6 +178,7 @@ function requiresRefresh(error: unknown): error is ApiHttpError {
 
 export function LlmChatPolicy({
   api, t, path, modelName, headroomOnly, primaryProviderId, fallbackPath, providers, models, moreModels, loadingModels, close, refresh,
+  statefulResponses = false, bridgeResponses = false,
 }: Props) {
   const [form] = Form.useForm<Fields>();
   const guardrailsEnabled = Form.useWatch('guardrails_enabled', form);
@@ -191,6 +191,7 @@ export function LlmChatPolicy({
   const lakeraOutputOnly = lakeraEnabled && externalDirection === 'output';
   const credentialMode = Form.useWatch('inspectorCredentialMode', form);
   const headroomEnabled = Form.useWatch('headroomEnabled', form);
+  const retrieval = Form.useWatch(['headroom', 'ccr_retrieval'], form);
   const headroomCredentialMode = Form.useWatch('headroomCredentialMode', form);
   const semanticEnabled = Form.useWatch('semanticEnabled', form);
   const ttl = Form.useWatch('cache_ttl_seconds', form);
@@ -258,10 +259,7 @@ export function LlmChatPolicy({
         inspectorCredentialMode: 'keep',
         inspectorCredential: undefined,
         headroomEnabled: !!headroom,
-        headroom: {
-          api_base: headroom?.api_base ?? '', timeout_ms: headroom?.timeout_ms ?? 60000,
-          fail_open: headroom?.fail_open ?? false, ccr_retrieval: headroom?.ccr_retrieval ?? false,
-        },
+        headroom: headroomFields(headroom),
         headroomCredentialMode: 'keep',
         headroomCredential: undefined,
         semanticEnabled: !!value.semantic_cache,
@@ -355,7 +353,7 @@ export function LlmChatPolicy({
       cache_ttl_seconds: headroomOnly ? 0 : values.cache_ttl_seconds,
       external_guardrails: external,
       headroom: !values.headroomEnabled ? null : {
-        ...values.headroom,
+        ...headroomPayload(values.headroom, statefulResponses, bridgeResponses),
         ...(values.headroomCredentialMode === 'replace' ? { credential: values.headroomCredential } : {}),
         ...(values.headroomCredentialMode === 'clear' ? { credential: null } : {}),
       },
@@ -559,10 +557,26 @@ export function LlmChatPolicy({
         <Form.Item name={['headroom', 'fail_open']} label={t('llmHeadroomFailOpen')} valuePropName="checked">
           <Switch />
         </Form.Item>
-        <Form.Item name={['headroom', 'ccr_retrieval']} label={t('llmHeadroomCcr')}
-          extra={t('llmHeadroomCcrHelp')} valuePropName="checked">
-          <Switch />
-        </Form.Item>
+        {statefulResponses ? <Alert type="info" showIcon title={t('llmHeadroomStateful')} /> : <>
+          <Form.Item name={['headroom', 'ccr_retrieval']} label={t('llmHeadroomCcr')}
+            extra={t('llmHeadroomCcrHelp')} valuePropName="checked">
+            <Switch />
+          </Form.Item>
+          {retrieval && <>
+            {bridgeResponses && <Form.Item name={['headroom', 'bridge_retrieval']} label={t('llmHeadroomBridge')}
+              extra={t('llmHeadroomBridgeHelp')} valuePropName="checked">
+              <Switch />
+            </Form.Item>}
+            <Form.Item name={['headroom', 'aggregate_usage']} label={t('llmHeadroomAggregateUsage')}
+              extra={t('llmHeadroomAggregateHelp')} valuePropName="checked">
+              <Switch />
+            </Form.Item>
+            <Form.Item name={['headroom', 'affinity_header']} label={t('llmHeadroomAffinity')}
+              extra={t('llmHeadroomAffinityHelp')} valuePropName="checked">
+              <Switch />
+            </Form.Item>
+          </>}
+        </>}
         <Form.Item name="headroomCredentialMode" label={t('llmHeadroomCredential')}
           extra={headroomBaseWithCredential ? t('llmStored') : t('llmEmpty')}>
           <Select options={options(credentialModes)} />

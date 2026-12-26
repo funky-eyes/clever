@@ -564,7 +564,7 @@ public final class OpenAiApi {
         boolean headroomSurface = plainChat
                 || gemini != null
                 || anthropic == AnthropicAction.GENERATE
-                || responses != null && !stateful && !responses.media().any();
+                || responses != null && !responses.media().any();
         var generationPolicy =
                 headroomSurface ? callers.chatPolicy(caller, generationRoute) : LlmRegistry.ChatPolicy.DISABLED;
         var surface = protocolSurface(anthropic, gemini, responses, completions, rerank);
@@ -1060,11 +1060,20 @@ public final class OpenAiApi {
                         case MESSAGES ->
                             "anthropic".equals(route.adapter())
                                     && !nativeInput.options().enabled();
-                        case RESPONSES -> !responsesBridge(route, responses);
+                        // Never persist internal retrieval calls or rewrite provider-owned conversation history.
+                        case RESPONSES ->
+                            !stateful
+                                    && (!responsesBridge(route, responses)
+                                            || headroomPolicy != null
+                                                    && headroomPolicy
+                                                            .config()
+                                                            .permitsResponsesBridge(
+                                                                    route.adapter(), responses.bridgeTools() != null));
                     };
             LlmExternalChatInspector.BeforeDispatch headroomRevision = () -> {
                 try {
                     callers.dispatchAccount(caller, route, account, (id, model, wire, base, secret) -> {
+                        if (binding != null) affinity.current(binding);
                         requireCurrentChatPolicy(caller, route, generationPolicy);
                         return null;
                     });
@@ -1240,7 +1249,7 @@ public final class OpenAiApi {
                 var nativeProvider = adapter.nativeProvider(wire);
                 if (bridge) {
                     var outboundResponses = effort.responses(
-                            outboundBody == body ? responses : headroomResponses(outboundBody, responses));
+                            outboundBody == body ? responses : headroomResponses(outboundBody, responses, stateful));
                     boolean acceptsEffort = effort.allowsResponsesBridge(wire, responses);
                     if (nativeProvider != null || AzureOpenAi.ADAPTER.equals(wire)) {
                         var bridgeChat = outboundResponses == responses
@@ -1407,7 +1416,9 @@ public final class OpenAiApi {
                 var outboundResponses = responses == null
                         ? null
                         : effort.responses(
-                                outboundBody == body ? responses : headroomResponses(outboundBody, responses));
+                                outboundBody == body
+                                        ? responses
+                                        : headroomResponses(outboundBody, responses, stateful));
                 if (responses != null) {
                     var ids = responseIds(stored, binding, route, account, credentialId);
                     var nativeResponses =
@@ -1705,6 +1716,7 @@ public final class OpenAiApi {
             throws Exception {
         var turn = prepared.turn();
         var payload = prepared.body();
+        var totals = policy.config().aggregateUsage() ? new LlmHeadroomUsage(turn.wire()) : null;
         for (int round = 0; ; round++) {
             long elapsed = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
             if (response.streaming()) {
@@ -1728,12 +1740,15 @@ public final class OpenAiApi {
             if (continuation == null) {
                 authorize.run();
                 turn.cleanVisibleResponse(decoded);
-                return turn.wire() == LlmHeadroomTranscript.Wire.RESPONSES
-                        ? json(response.status(), decoded)
-                                .withHeaders(inspected.response().headers())
-                        : inspected.response();
+                boolean combined = totals != null && round > 0;
+                if (combined) totals.apply(decoded);
+                if (!combined && turn.wire() != LlmHeadroomTranscript.Wire.RESPONSES) return inspected.response();
+                var visible = json(response.status(), decoded);
+                if (visible.body().length > adapter.maxResponseBytes()) throw LlmHeadroom.error();
+                return visible.withHeaders(inspected.response().headers());
             }
 
+            if (totals != null) totals.add(decoded.path("usage"));
             inspectHeadroomInput(chatPolicy, continuation, deadline, abort, guardRevision, guardScope);
             if (turn.wire() == LlmHeadroomTranscript.Wire.CHAT) {
                 try {
@@ -1789,9 +1804,11 @@ public final class OpenAiApi {
         }
     }
 
-    private static OpenAiResponses.Request headroomResponses(ObjectNode body, OpenAiResponses.Request original) {
+    private static OpenAiResponses.Request headroomResponses(
+            ObjectNode body, OpenAiResponses.Request original, boolean stateful) {
         try {
-            var compressed = OpenAiResponses.request(OpenAiChatJson.JSON.writeValueAsBytes(body));
+            var compressed = OpenAiResponses.readRequest(OpenAiChatJson.JSON.writeValueAsBytes(body));
+            OpenAiResponses.configure(compressed, stateful);
             return new OpenAiResponses.Request(
                     compressed.body(),
                     compressed.stream(),

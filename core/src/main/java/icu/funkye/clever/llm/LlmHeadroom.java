@@ -10,10 +10,11 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.net.URI;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
@@ -31,11 +32,29 @@ public final class LlmHeadroom {
     private static final int MAX_TIMEOUT_MS = 60_000;
     private static final int MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
     private static final Pattern HASH = Pattern.compile("[a-zA-Z0-9_-]{1,128}");
-    private static final Set<String> CONFIG_FIELDS = Set.of("api_base", "timeout_ms", "fail_open", "ccr_retrieval");
+    private static final Set<String> CONFIG_FIELDS = Set.of(
+            "api_base",
+            "timeout_ms",
+            "fail_open",
+            "ccr_retrieval",
+            "aggregate_usage",
+            "bridge_retrieval",
+            "affinity_header");
 
-    public record Config(String apiBase, int timeoutMs, boolean failOpen, boolean ccrRetrieval) {
+    public record Config(
+            String apiBase,
+            int timeoutMs,
+            boolean failOpen,
+            boolean ccrRetrieval,
+            boolean aggregateUsage,
+            boolean bridgeRetrieval,
+            boolean affinityHeader) {
         public Config(String apiBase, int timeoutMs, boolean failOpen) {
             this(apiBase, timeoutMs, failOpen, false);
+        }
+
+        public Config(String apiBase, int timeoutMs, boolean failOpen, boolean ccrRetrieval) {
+            this(apiBase, timeoutMs, failOpen, ccrRetrieval, false, false, false);
         }
 
         public Config {
@@ -66,24 +85,45 @@ public final class LlmHeadroom {
                     || !CONFIG_FIELDS.containsAll(value.propertyNames())
                     || !value.path("api_base").isTextual()) throw invalidConfig();
             var timeout = value.path("timeout_ms");
-            var fail = value.path("fail_open");
-            var retrieval = value.path("ccr_retrieval");
-            if ((!timeout.isMissingNode() && (!timeout.isIntegralNumber() || !timeout.canConvertToInt()))
-                    || (!fail.isMissingNode() && !fail.isBoolean())
-                    || (!retrieval.isMissingNode() && !retrieval.isBoolean())) throw invalidConfig();
+            if (!timeout.isMissingNode() && (!timeout.isIntegralNumber() || !timeout.canConvertToInt()))
+                throw invalidConfig();
             return new Config(
                     value.path("api_base").stringValue(null),
                     timeout.asInt(MAX_TIMEOUT_MS),
-                    fail.asBoolean(false),
-                    retrieval.asBoolean(false));
+                    flag(value, "fail_open"),
+                    flag(value, "ccr_retrieval"),
+                    flag(value, "aggregate_usage"),
+                    flag(value, "bridge_retrieval"),
+                    flag(value, "affinity_header"));
+        }
+
+        private static boolean flag(JsonNode value, String key) {
+            var flag = value.path(key);
+            if (!flag.isMissingNode() && !flag.isBoolean()) throw invalidConfig();
+            return flag.asBoolean(false);
         }
 
         public ObjectNode toJson() {
-            return JSON.createObjectNode()
+            var value = JSON.createObjectNode()
                     .put("api_base", apiBase)
                     .put("timeout_ms", timeoutMs)
                     .put("fail_open", failOpen)
                     .put("ccr_retrieval", ccrRetrieval);
+            if (aggregateUsage) value.put("aggregate_usage", true);
+            if (bridgeRetrieval) value.put("bridge_retrieval", true);
+            if (affinityHeader) value.put("affinity_header", true);
+            return value;
+        }
+
+        boolean permitsResponsesBridge(String adapter, boolean clientTools) {
+            return ccrRetrieval
+                    && bridgeRetrieval
+                    && !clientTools
+                    && ("openai".equals(adapter) || "anthropic".equals(adapter));
+        }
+
+        String newAffinity(boolean reversible) {
+            return reversible && affinityHeader ? UUID.randomUUID().toString() : null;
         }
     }
 
@@ -127,8 +167,11 @@ public final class LlmHeadroom {
         if (transcript.slots().isEmpty()) return unchanged;
         boolean reversible = policy.config().ccrRetrieval() && canRedrive && LlmHeadroomTurn.eligible(original, wire);
         var payload = transcript.payload(model, reversible);
+        // Each reversible turn owns a fresh key. Never reuse caller headers or a provider session identifier.
+        var affinity = policy.config().newAffinity(reversible);
         try {
-            return compressReply(transcript, reversible, call(policy, "", payload, deadline, abort, authorize));
+            return compressReply(
+                    transcript, reversible, affinity, call(policy, "", affinity, payload, deadline, abort, authorize));
         } catch (Unavailable failure) {
             if (policy.config().failOpen()) return unchanged;
             throw error();
@@ -153,7 +196,7 @@ public final class LlmHeadroom {
         payload.set("usage", response.get("usage"));
         payload.set("response", turn.responseForSidecar(response));
         try {
-            return call(policy, "/response", payload, deadline, abort, authorize);
+            return call(policy, "/response", turn.affinity(), payload, deadline, abort, authorize);
         } catch (Unavailable failure) {
             throw error();
         }
@@ -162,6 +205,7 @@ public final class LlmHeadroom {
     private ObjectNode call(
             Policy policy,
             String suffix,
+            String affinity,
             ObjectNode payload,
             long deadline,
             RequestAbortSignal abort,
@@ -180,9 +224,10 @@ public final class LlmHeadroom {
             } catch (RuntimeException invalid) {
                 throw invalid();
             }
-            var headers = policy.credential() == null
-                    ? Map.of("Accept", "application/json")
-                    : Map.of("Accept", "application/json", "Authorization", "Bearer " + policy.credential());
+            var headers = new HashMap<String, String>();
+            headers.put("Accept", "application/json");
+            if (policy.credential() != null) headers.put("Authorization", "Bearer " + policy.credential());
+            if (affinity != null) headers.put("X-Clever-Headroom-Affinity", affinity);
             phase.remaining();
             authorize.run();
             try {
@@ -239,7 +284,8 @@ public final class LlmHeadroom {
         }
     }
 
-    private static Prepared compressReply(LlmHeadroomTranscript transcript, boolean canRedrive, ObjectNode reply) {
+    private static Prepared compressReply(
+            LlmHeadroomTranscript transcript, boolean canRedrive, String affinity, ObjectNode reply) {
         boolean chatView = canRedrive && transcript.wire() == Wire.RESPONSES;
         var turn = reply.path("turn_id");
         var obligations = reply.path("obligations");
@@ -271,7 +317,7 @@ public final class LlmHeadroom {
                 transcript.project(offered.path(chatView ? "messages" : transcript.wire().history), chatView, hashes);
         if (!hasRedrive) return new Prepared(projected, null);
         if (projected == transcript.source()) throw invalid();
-        var active = new LlmHeadroomTurn(turn.stringValue(null), transcript.wire(), Set.copyOf(hashes));
+        var active = new LlmHeadroomTurn(turn.stringValue(null), transcript.wire(), Set.copyOf(hashes), affinity);
         active.installTool(projected, offered.path("tools"));
         return new Prepared(projected, active);
     }

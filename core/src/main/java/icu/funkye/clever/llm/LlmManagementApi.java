@@ -1348,14 +1348,15 @@ public final class LlmManagementApi {
                 && model.capability() != LlmRegistry.Capability.GEMINI_GENERATE
                 && model.capability() != LlmRegistry.Capability.RERANK
                 && !responsesPolicy(model.capability()))
-            throw new BadInput("This policy requires a Chat, rerank or stateless Responses model alias");
+            throw new BadInput("This policy requires a Chat, rerank or Responses model alias");
         return model;
     }
 
     private static boolean responsesPolicy(LlmRegistry.Capability capability) {
         return capability == LlmRegistry.Capability.RESPONSES
                 || capability == LlmRegistry.Capability.RESPONSES_BRIDGE
-                || capability == LlmRegistry.Capability.RESPONSES_AUTO;
+                || capability == LlmRegistry.Capability.RESPONSES_AUTO
+                || capability == LlmRegistry.Capability.RESPONSES_STATE;
     }
 
     private static ObjectNode chatPolicyView(LlmRegistry.ChatPolicy policy) {

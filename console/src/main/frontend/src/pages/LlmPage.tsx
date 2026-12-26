@@ -647,9 +647,9 @@ function RegistryPanel({
                 ) : model && model.capability !== 'realtime' && model.capability !== 'fun_asr' && model.capability !== 'passthrough' && (
                   <Button onClick={() => setRouting(model)}>{t('llmFallbacks')}</Button>
                 )}
-                {manage && 'capability' in row && ['chat', 'chat_audio_input', 'chat_audio_output', 'gemini_generate', 'responses', 'responses_bridge', 'responses_auto'].includes(row.capability) && (
+                {manage && 'capability' in row && ['chat', 'chat_audio_input', 'chat_audio_output', 'gemini_generate', 'responses', 'responses_bridge', 'responses_auto', 'responses_state'].includes(row.capability) && (
                   <Button onClick={() => setChatPolicy(row)}>
-                    {t(['responses', 'responses_bridge', 'responses_auto'].includes(row.capability) ? 'llmHeadroomPolicy' : 'llmChatPolicy')}
+                    {t(['responses', 'responses_bridge', 'responses_auto', 'responses_state'].includes(row.capability) ? 'llmHeadroomPolicy' : 'llmChatPolicy')}
                   </Button>
                 )}
                 {platform && manage && 'provider_id' in row && (
@@ -705,7 +705,9 @@ function RegistryPanel({
           t={t}
           path={root + 'models/' + enc(chatPolicy.id) + '/chat-policy'}
           modelName={chatPolicy.name}
-          headroomOnly={['responses', 'responses_bridge', 'responses_auto'].includes(chatPolicy.capability)}
+          headroomOnly={['responses', 'responses_bridge', 'responses_auto', 'responses_state'].includes(chatPolicy.capability)}
+          statefulResponses={chatPolicy.capability === 'responses_state'}
+          bridgeResponses={['responses_bridge', 'responses_auto'].includes(chatPolicy.capability)}
           primaryProviderId={chatPolicy.provider_id}
           fallbackPath={root + 'models/' + enc(chatPolicy.id) + '/fallbacks'}
           providers={providers}

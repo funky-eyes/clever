@@ -12,6 +12,31 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class LlmHeadroomTurnTest {
+    @Test
+    void responsesRelayOnlyNeedsTheToolCallsAndRoundUsageNotTheAssistantText() {
+        var ccr = new LlmHeadroomTurn("turn", Wire.RESPONSES, Set.of("known"));
+        var provider = (ObjectNode)
+                JSON.readTree(
+                        """
+                {"id":"resp_1","usage":{"output_tokens":2},"output":[
+                   {"type":"message","content":[{"type":"output_text","text":"private assistant answer"}]},
+                   {"type":"reasoning","encrypted_content":"private reasoning"},
+                   {"type":"function_call","call_id":"r","name":"headroom_retrieve","arguments":"{}"}]}
+                """);
+        var projected = ccr.responseForSidecar(provider);
+        assertThat(projected.toString()).doesNotContain("private");
+        assertThat(projected.at("/choices/0/message/content").isNull()).isTrue();
+        assertThat(projected.at("/choices/0/message/tool_calls/0/id").textValue())
+                .isEqualTo("r");
+        assertThat(projected.at("/usage/output_tokens").intValue()).isEqualTo(2);
+        assertThat(provider.toString()).contains("private assistant answer", "private reasoning");
+        provider.withArray("output").remove(2);
+        var done = ccr.responseForSidecar(provider);
+        assertThat(done.at("/choices/0/message/tool_calls").isArray()).isTrue();
+        assertThat(done.at("/choices/0/message/tool_calls").isEmpty()).isTrue();
+        assertThat(done.at("/choices/0/finish_reason").textValue()).isEqualTo("stop");
+    }
+
     private final LlmHeadroomTurn turn = new LlmHeadroomTurn("turn", Wire.MESSAGES, Set.of("known"));
     private final ObjectNode request = JSON.createObjectNode();
     private final ObjectNode response = JSON.createObjectNode();

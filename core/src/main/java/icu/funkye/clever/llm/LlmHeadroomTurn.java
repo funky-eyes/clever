@@ -16,9 +16,13 @@ import static icu.funkye.clever.llm.LlmHeadroomTranscript.Wire;
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 
 /** A reversible turn may append only results for its own registered retrieval hashes. */
-record LlmHeadroomTurn(String id, Wire wire, Set<String> hashes) {
+record LlmHeadroomTurn(String id, Wire wire, Set<String> hashes, String affinity) {
     static final int MAX_ROUNDS = 8;
     private static final int MAX_CALLS = 16;
+
+    LlmHeadroomTurn(String id, Wire wire, Set<String> hashes) {
+        this(id, wire, hashes, null);
+    }
 
     static boolean eligible(ObjectNode body, Wire wire) {
         // Injected retrieval uses modern tools; never mix it with legacy functions.
@@ -82,25 +86,17 @@ record LlmHeadroomTurn(String id, Wire wire, Set<String> hashes) {
         if (wire != Wire.RESPONSES) return provider;
         var response = JSON.createObjectNode().put("object", "chat.completion").set("id", provider.get("id"));
         var choice = response.putArray("choices").addObject().put("index", 0);
-        var message = choice.putObject("message").put("role", "assistant");
-        var text = new StringBuilder();
-        var tools = JSON.createArrayNode();
+        // Responses uses a tool-only Chat view. Assistant text and reasoning stay with the caller/provider.
+        var message = choice.putObject("message").put("role", "assistant").putNull("content");
+        var tools = message.putArray("tool_calls");
         for (var item : provider.path("output")) {
             if ("function_call".equals(item.path("type").stringValue(null))) {
                 var call = tools.addObject().put("type", "function").set("id", item.get("call_id"));
                 var function = call.putObject("function");
                 function.set("name", item.get("name"));
                 function.set("arguments", item.get("arguments"));
-            } else if (OpenAiResponses.matches(item.path("type"), "message")) {
-                for (var part : item.path("content")) {
-                    if (part.path("text").isTextual())
-                        text.append(part.path("text").stringValue(null));
-                }
             }
         }
-        if (text.isEmpty()) message.putNull("content");
-        else message.put("content", text.toString());
-        if (!tools.isEmpty()) message.set("tool_calls", tools);
         choice.put("finish_reason", tools.isEmpty() ? "stop" : "tool_calls");
         response.set("usage", provider.get("usage"));
         return response;
