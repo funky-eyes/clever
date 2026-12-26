@@ -6,6 +6,7 @@ import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.GatewayStreamSink;
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -15,6 +16,64 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class GeminiGenerateContentTest {
+    @Test
+    void publisherRequiresBothSegmentsAndAnExactGoogleModelScope() {
+        assertThat(VertexLlm.Publisher.parse(null, null)).isNull();
+        assertThatThrownBy(() -> VertexLlm.Publisher.parse(null, "global")).isInstanceOf(OpenAiApi.Failure.class);
+        assertThatThrownBy(() -> VertexLlm.Publisher.parse("fixture-project", null))
+                .isInstanceOf(OpenAiApi.Failure.class);
+        assertThatThrownBy(() -> VertexLlm.Publisher.parse("fixture-project", "global/"))
+                .isInstanceOf(OpenAiApi.Failure.class);
+        var publisher = VertexLlm.Publisher.parse("fixture-project", "global");
+        var base = URI.create("https://aiplatform.googleapis.com/v1/projects/fixture-project/locations/global/");
+        assertThat(publisher.accepts("vertex", "gemini-2.5-flash", base)).isTrue();
+        assertThat(publisher.accepts("vertex", "claude-opus-4", base)).isFalse();
+        assertThat(publisher.accepts("openai", "gemini-2.5-flash", base)).isFalse();
+    }
+
+    @Test
+    void publisherActionsParticipateInTheLlmSnapshotAndValidateResourceSegments() throws Exception {
+        String action = "alias:generateContent";
+        String prefix = "/v1beta1/projects/%s/locations/%s/publishers/google/models/" + action;
+        var valid = request(action, null, Map.of(), HISTORY);
+        var otherPublisher = new GatewayRequest(
+                "POST",
+                "/v1beta1/projects/fixture-project/locations/global/publishers/anthropic/models/" + action,
+                null,
+                valid.headers(),
+                valid.body(),
+                null,
+                Map.of("action", action));
+        assertThat(icu.funkye.clever.routing.Router.isLlmHttpEndpoint(otherPublisher))
+                .isFalse();
+        for (var pair : List.of(
+                new String[] {"fixture-project", "us-central1"},
+                new String[] {"123456", "global"},
+                new String[] {"Fixture-project", "global"},
+                new String[] {"a", "us"},
+                new String[] {"fixture-project", "EU"},
+                new String[] {"fixture-project", "foo%2Fbar"},
+                new String[] {"fixture-project", ".."})) {
+            var publisher = new GatewayRequest(
+                    "POST",
+                    prefix.formatted(pair[0], pair[1]),
+                    null,
+                    valid.headers(),
+                    valid.body(),
+                    null,
+                    Map.of("action", action, "project", pair[0], "location", pair[1]));
+            assertThat(icu.funkye.clever.routing.Router.isLlmHttpEndpoint(publisher))
+                    .isTrue();
+            if (pair[1].equals("us-central1") || pair[0].equals("123456")) {
+                assertThat(GeminiGenerateContent.parse(publisher, 65536).alias())
+                        .isEqualTo("alias");
+            } else {
+                assertThatThrownBy(() -> GeminiGenerateContent.parse(publisher, 65536))
+                        .isInstanceOf(OpenAiApi.Failure.class);
+            }
+        }
+    }
+
     private static final String HISTORY =
             """
             {"contents":[

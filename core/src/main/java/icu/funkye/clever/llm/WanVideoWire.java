@@ -153,7 +153,7 @@ final class WanVideoWire {
                     case null, default -> throw Failure.provider();
                 };
         if ("completed".equals(status)) OpenAiVideoWire.requireAssetUrl(assetUrl(remote));
-        return OpenAiVideoWire.status(prior, status);
+        return OpenAiVideoWire.status(remote, prior, status);
     }
 
     static String assetUrl(ObjectNode remote) {

@@ -1784,6 +1784,7 @@ public final class LlmManagementApi {
                 && !LlmRegistry.supports(adapter, LlmRegistry.Capability.FUN_ASR)
                 && !LlmRegistry.supports(adapter, LlmRegistry.Capability.RERANK)
                 && !LlmRegistry.supports(adapter, LlmRegistry.Capability.GEMINI_GENERATE)
+                && !LlmRegistry.supports(adapter, LlmRegistry.Capability.DECISIONS)
                 && !LlmRegistry.supports(adapter, LlmRegistry.Capability.SEMANTIC_CLASSIFIER))
             throw new BadInput("Unsupported adapter");
         if (!create && !old.adapter().equals(adapter)) throw new BadInput("Provider adapter is immutable");
@@ -1829,7 +1830,7 @@ public final class LlmManagementApi {
                 case "bedrock" -> BedrockLlm.validateCredential(URI.create(base), secret);
                 case "vertex" -> VertexLlm.validateCredential(URI.create(base), secret);
                 case GoogleGemini.ADAPTER -> GoogleGemini.validateCredential(secret);
-                case LlmNativeClassifier.TYPESAFE -> LlmNativeClassifier.validateKey(secret);
+                case LlmNativeClassifier.TYPESAFE, SystemOne.OPEN_ROUTER -> LlmNativeClassifier.validateKey(secret);
                 default -> {
                     if (!secret.chars().allMatch(c -> c >= 33 && c <= 126))
                         throw new IllegalArgumentException("Invalid provider key");
@@ -1850,6 +1851,7 @@ public final class LlmManagementApi {
                 case "vertex" -> VertexLlm.validateBase(uri);
                 case GoogleGemini.ADAPTER -> GoogleGemini.validateBase(uri);
                 case LlmNativeClassifier.TYPESAFE -> LlmNativeClassifier.validateBase(adapter, uri);
+                case SystemOne.OPEN_ROUTER -> SystemOne.endpoint(adapter, uri);
                 default -> {
                     if (uri.getRawQuery() != null || uri.getRawFragment() != null || uri.getRawUserInfo() != null)
                         throw new BadInput("Invalid provider base URL");

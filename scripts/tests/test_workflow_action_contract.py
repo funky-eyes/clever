@@ -236,6 +236,10 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
             self.assertIn("mysql:8.4", job)
         self.assertIn("Run real PostgreSQL and MySQL acceptance tests", runtime)
         self.assertIn("Smoke packaged JVM JAR on real MySQL", runtime)
+        azure = '"$CLEVER_SMOKE_PYTHON" scripts/smoke_llm_azure.py core/target/clever-core-*.jar'
+        self.assertEqual(1, storage.count(azure))
+        self.assertIn(azure, runtime)
+        self.assertLess(runtime.index("openai=="), runtime.index(azure))
         self.assertNotIn("Verify snapshot and OAuth contracts on both databases", runtime)
         self.assertEqual(1, storage.count("Verify snapshot and OAuth contracts on both databases"))
         self.assertIn("Verify snapshot and OAuth contracts on both databases", snapshot)

@@ -404,6 +404,7 @@ public class ApacheRemoteMediaClientTest {
         var calls = new AtomicInteger();
         var received = new AtomicReference<String>();
         var azureKey = new AtomicReference<String>();
+        var nativeAzureKey = new AtomicReference<String>();
         var modelAuthorization = new AtomicReference<String>();
         var vertexBearer = new AtomicReference<String>();
         var claudeKey = new AtomicReference<String>();
@@ -427,6 +428,8 @@ public class ApacheRemoteMediaClientTest {
                 modelAuthorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
                 if (exchange.getRequestURI().getPath().startsWith("/openai/deployments/"))
                     azureKey.set(exchange.getRequestHeaders().getFirst("api-key"));
+                if (exchange.getRequestURI().toString().equals("/openai/v1/responses"))
+                    nativeAzureKey.set(exchange.getRequestHeaders().getFirst("api-key"));
                 received.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
                 String body = exchange.getRequestURI().getPath().endsWith("/responses")
                         ? """
@@ -494,6 +497,8 @@ public class ApacheRemoteMediaClientTest {
                     registry, team, "openai", url + "/chat", "chat-response", LlmRegistry.Capability.RESPONSES_BRIDGE);
             var azureModel = model(
                     registry, team, "azure-openai", url, "azure-response", LlmRegistry.Capability.RESPONSES_BRIDGE);
+            var azureNative = model(
+                    registry, team, "azure-openai", url, "azure-native-response", LlmRegistry.Capability.RESPONSES);
             var nativePdf = model(
                     registry, team, "openai", url + "/pdf-native", "pdf-native", LlmRegistry.Capability.RESPONSES);
             var chatPdf = model(
@@ -543,6 +548,7 @@ public class ApacheRemoteMediaClientTest {
                             nativeModel.id(),
                             bridgeModel.id(),
                             azureModel.id(),
+                            azureNative.id(),
                             nativePdf.id(),
                             chatPdf.id(),
                             vertexAudio.id(),
@@ -852,6 +858,32 @@ public class ApacheRemoteMediaClientTest {
                 assertThat(fixture.lookups).hasValue(afterSuccess);
                 assertThat(fixture.calls).hasValue(16);
                 assertThat(calls).hasValue(13);
+
+                var image = imageRequest(azureNative.name(), mediaUrl);
+                assertThat(gateway.post(endpoint, jwt.issueApiToken(other), image)
+                                .statusCode())
+                        .isEqualTo(403);
+                assertThat(gateway.post(endpoint, bearer, fileRequest(azureNative.name(), pdfUrl))
+                                .statusCode())
+                        .isEqualTo(400);
+                assertThat(fixture.lookups).hasValue(afterSuccess);
+                var azure = gateway.post(endpoint, bearer, image);
+                assertThat(azure.statusCode()).as(azure.body()).isEqualTo(200);
+                assertThat(nativeAzureKey).hasValue("provider-credential");
+                assertThat(modelAuthorization.get()).isNull();
+                assertThat(received.get())
+                        .contains("data:image/png;base64," + PNG)
+                        .doesNotContain(mediaUrl);
+                assertThat(fixture.receivedCredential.get()).isFalse();
+                assertThat(fixture.calls).hasValue(17);
+                assertThat(calls).hasValue(14);
+                assertThat(adapterUsage(
+                                db,
+                                team,
+                                azure.headers()
+                                        .firstValue("x-clever-request-id")
+                                        .orElseThrow()))
+                        .isEqualTo(1);
             }
         } finally {
             upstream.stop(0);

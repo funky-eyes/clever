@@ -63,6 +63,12 @@ final class AzureOpenAi {
         return endpoint(base, deployment, operation, DEFAULT_VERSION);
     }
 
+    static URI responsesEndpoint(URI base) {
+        // Native Responses uses the v1 resource route even on providers pinned to a dated Chat API.
+        version(base);
+        return base.resolve("/openai/v1/responses");
+    }
+
     static URI mediaEndpoint(URI base, String deployment, String operation) {
         String defaultVersion =
                 switch (operation) {
@@ -110,9 +116,9 @@ final class AzureOpenAi {
         var value = OpenAiChatJson.object(raw.getBytes(StandardCharsets.UTF_8));
         if (value == null || !value.propertyNames().equals(ENTRA_FIELDS))
             throw new IllegalArgumentException("Invalid Azure Entra credential");
-        String tenant = value.path("tenant_id").textValue();
-        String client = value.path("client_id").textValue();
-        String secret = value.path("client_secret").textValue();
+        String tenant = value.path("tenant_id").stringValue(null);
+        String client = value.path("client_id").stringValue(null);
+        String secret = value.path("client_secret").stringValue(null);
         if (tenant == null
                 || client == null
                 || !UUID.matcher(tenant).matches()
@@ -185,10 +191,11 @@ final class AzureOpenAi {
             throw OpenAiApi.Failure.provider();
         var token = OpenAiChatJson.object(response.body());
         if (token == null
-                || !"Bearer".equalsIgnoreCase(token.path("token_type").textValue())
+                || token.hasNonNull("error")
+                || !"Bearer".equalsIgnoreCase(token.path("token_type").stringValue(null))
                 || !OpenAiChatJson.whole(token.path("expires_in"))
                 || token.path("expires_in").longValue() == 0) throw OpenAiApi.Failure.provider();
-        String access = token.path("access_token").textValue();
+        String access = token.path("access_token").stringValue(null);
         if (!validHeaderValue(access)) throw OpenAiApi.Failure.provider();
         return new Authorization(Map.of("Authorization", "Bearer " + access), true);
     }

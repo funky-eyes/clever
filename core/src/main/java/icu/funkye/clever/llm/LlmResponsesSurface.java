@@ -38,14 +38,13 @@ public enum LlmResponsesSurface {
         if (this != AUTO && capability != LlmRegistry.Capability.RESPONSES_AUTO) return false;
         return switch (this) {
             case AUTO -> true;
-            case NATIVE ->
-                nativeAdapter(adapter)
-                        && LlmRegistry.supportsModel(adapter, LlmRegistry.Capability.RESPONSES, providerModel);
+            case NATIVE -> LlmRegistry.supportsModel(adapter, LlmRegistry.Capability.RESPONSES, providerModel);
             case BRIDGE -> LlmRegistry.supportsModel(adapter, LlmRegistry.Capability.RESPONSES_BRIDGE, providerModel);
         };
     }
 
     static boolean nativeAdapter(String adapter) {
+        // Automatic selection keeps Azure on Chat unless the operator explicitly selects native.
         return "openai".equals(adapter);
     }
 

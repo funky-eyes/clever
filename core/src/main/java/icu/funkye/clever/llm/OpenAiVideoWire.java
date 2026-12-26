@@ -120,8 +120,7 @@ final class OpenAiVideoWire {
                 .put("size", submit.size());
     }
 
-    static ObjectNode project(
-            ObjectNode remote, ObjectNode prior, String providerModel, String nativeId, boolean create) {
+    static ObjectNode project(ObjectNode remote, ObjectNode prior, String providerModel, String nativeId) {
         if (!providerModel.equals(remote.path("model").stringValue(null))
                 || !requestId(prior.path("id").stringValue(null))
                         .equals(remote.path("request_id").stringValue(null))
@@ -129,15 +128,17 @@ final class OpenAiVideoWire {
                         && !nativeId.equals(remote.path("id").stringValue(null)))) throw Failure.provider();
         String status =
                 switch (remote.path("task_status").stringValue(null)) {
-                    case "PROCESSING" -> create ? "queued" : "in_progress";
+                    case "PROCESSING" -> "in_progress";
                     case "SUCCESS" -> "completed";
                     case "FAIL" -> "failed";
                     case null, default -> throw Failure.provider();
                 };
-        return status(prior, status);
+        return status(remote, prior, status);
     }
 
-    static ObjectNode status(ObjectNode prior, String status) {
+    static ObjectNode status(ObjectNode remote, ObjectNode prior, String status) {
+        // A failed job may carry private provider diagnostics. Any other status must be unambiguous.
+        if (remote.hasNonNull("error") && !"failed".equals(status)) throw Failure.provider();
         var result = prior.deepCopy().put("status", status).put("progress", "completed".equals(status) ? 100 : 0);
         if ("failed".equals(status))
             result.putObject("error")
@@ -165,6 +166,14 @@ final class OpenAiVideoWire {
     }
 
     static Set<Origin> assetOriginsWithDefaults(String configured, String... defaultHosts) {
+        return exactOrigins(configured, "CLEVER_LLM_VIDEO_ASSET_ORIGINS", defaultHosts);
+    }
+
+    static Set<Origin> redirectOrigins(String configured) {
+        return exactOrigins(configured, "CLEVER_LLM_VIDEO_REDIRECT_ORIGINS");
+    }
+
+    private static Set<Origin> exactOrigins(String configured, String setting, String... defaultHosts) {
         var origins = new HashSet<Origin>();
         for (String host : defaultHosts) origins.add(new Origin(host, 443));
         if (configured == null || configured.isBlank()) return Set.copyOf(origins);
@@ -173,19 +182,33 @@ final class OpenAiVideoWire {
             try {
                 uri = URI.create(item.trim());
             } catch (IllegalArgumentException ignored) {
-                throw new IllegalArgumentException("CLEVER_LLM_VIDEO_ASSET_ORIGINS requires exact HTTPS origins");
+                throw new IllegalArgumentException(setting + " requires exact HTTPS origins");
             }
             Origin origin = origin(uri);
             if (origin == null
                     || !(uri.getRawPath().isEmpty() || "/".equals(uri.getRawPath()))
                     || uri.getRawQuery() != null)
-                throw new IllegalArgumentException("CLEVER_LLM_VIDEO_ASSET_ORIGINS requires exact HTTPS origins");
+                throw new IllegalArgumentException(setting + " requires exact HTTPS origins");
             origins.add(origin);
         }
         return Set.copyOf(origins);
     }
 
     record Origin(String host, int port) {}
+
+    // The caller may receive a bearer URL only for an explicitly authorized asset origin.
+    // Apply this after assetUri, the outbound target policy and the fresh job grant.
+    static String redirectLocation(URI asset, Set<Origin> allowed, String providerKey) {
+        if (!allowed.contains(origin(asset))) return null;
+        String location = asset.toASCIIString();
+        String query = asset.getQuery();
+        if (location.length() > 4096
+                || location.contains(providerKey)
+                || query != null
+                        && (query.contains(providerKey) || query.codePoints().anyMatch(Character::isISOControl)))
+            throw Failure.provider();
+        return location;
+    }
 
     private static Origin origin(URI uri) {
         int port = uri.getPort();

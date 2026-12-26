@@ -340,13 +340,17 @@ with OpenAI(base_url=os.environ["CLEVER_BASE_URL"].rstrip("/") + "/v1",
 
 ルーティング設定で、Messages または Responses から Chat へ変換する際の会話途中の指示を対象ごとに選べます。**従来の動作**は既存設定を維持し、**指示ロールを保持**は system/developer を保持し、**ユーザーへの注意**は優先度の低い注記付きメッセージを送ります。フォールバック先にはその対象の設定が適用されます。[詳細](../../llm-registry.md#mid-conversation-instructions-on-translated-chat-targets)
 
-OpenAI 互換プロバイダーの決定モデルにエイリアスを設定し、呼び出し元に権限を付与すると、テキストの分類や段階評価ができます。`POST /v1/decisions` には質問の配列を、`POST /v1/systemone` には名前付きの質問を送信します。[決定モデル](../../llm-registry.md#decision-models)
+呼び出し元に `decisions` エイリアスの権限を付与すると、テキストの分類や段階評価ができます。`openai`、`typesafe`、`openrouter` を選択できます。Microsoft Foundry には `azure-openai` を使用します。`POST /v1/decisions` には質問の配列を、`POST /v1/systemone` には名前付きの質問を送信します。[決定モデル](../../llm-registry.md#decision-models)
+
+Foundry Cohere の `azure-cohere` アダプターでは、1 回に最大 96 件のテキストを送信できます。`encoding_format` に `float` または `base64` を指定すると、プロバイダーからその形式で値を取得します。任意の `embedding_types` 配列は同じ値を 1 件だけ指定します。Vertex SDK は Clever トークンと `gemini_generate` エイリアスで `v1beta1` の Google パブリッシャーパスを利用できます。プロジェクトとロケーションは登録済みの Vertex Gemini プロバイダーと一致する必要があります。
 
 OpenAI 互換プロバイダーにファイル用のエイリアスを作成し、呼び出し元に権限を付与します。アップロード時に `X-Clever-Model` で指定し、返されたファイル ID でメタデータの取得、ダウンロード、削除を行います。[ファイル API](../../llm-registry.md#files)
 
 同じプロバイダーのバッチまたはファインチューニング用エイリアスとファイル用エイリアスを呼び出し元に付与します。データセットをアップロードし、公開ファイル ID でジョブを作成します。ジョブ ID で最新の状態を取得できます。[非同期ジョブ](../../llm-registry.md#batch-and-fine-tuning-jobs)本番スナップショットを使う場合、ファイルのひも付けと削除は非同期で保存されます。アップロードしたファイルはデータベースでひも付けが確認されるまで読み取りやジョブ入力に使えず、他のノードには更新後に反映されます。キュー満杯時は上流送信前に変更を拒否し、異常終了時は未保存のひも付けが失われる場合があります。 バッチとファインチューニングのジョブの紐付け、状態、イベントカーソルも非同期で保存されます。新しいジョブはデータベースで紐付けが確認されるまで照会できません。保存待ちの状態はノード間で一時的に異なり、最終的にはデータベースに最初に保存された終端状態が優先されます。生成ファイルは保存とスナップショット更新後に読み取れます。同じプロバイダーのジョブ ID が重複すると、未確認のハンドルは無効になります。 関連するチームやリソースが削除され、データベース制約で拒否された紐付けは無効になり、後続の書き込みを妨げません。
 
 認可された智譜 AI の動画生成エイリアスでテキストを送信し、ジョブの状態を確認して MP4 をダウンロードします。Gemini GenerateContent エイリアスでは Gemini SDK のテキスト生成と対応する関数呼び出しを利用できます。[動画ジョブ](../../llm-registry.md#asynchronous-video-generation) · [Gemini API](../../llm-registry.md#gemini-generatecontent)本番スナップショットを使う場合、動画ジョブのひも付けと状態は非同期で保存されます。送信ノードでは未保存の状態を読めますが、他のノードには保存と更新の後に反映されます。書き込みキュー満杯時は上流への送信前に新しい変更を拒否し、異常終了時は未保存のひも付けが失われる場合があります。リクエスト識別子を検証できないプロバイダーでは、動画ジョブの照会やダウンロードにデータベースでのひも付け確認が必要です。保存時に同じプロバイダーのタスク ID が既にひも付いていると判明した場合、未保存のハンドルは無効になります。
+
+智譜の `PROCESSING` は送信時から `in_progress` として表示されます。既定ではゲートウェイが MP4 を中継し、署名付き URL を公開しません。クライアントに URL の閲覧を許可する場合のみ、信頼済みの HTTPS オリジンを `CLEVER_LLM_VIDEO_REDIRECT_ORIGINS` に追加してください。302 に従う前にゲートウェイの認証情報を除去し、クライアント側でダウンロードサイズを制限します。[ダウンロードポリシー](../../CONFIGURATION.md#video-asset-delivery)
 
 認可された Realtime エイリアスでテキストと音声の WebSocket セッションを開始できます。管理されたパススルーでは、プロバイダーの固定 HTTP メソッドとパスを呼び出し元に許可できます。[Realtime WebSocket](../../llm-registry.md#realtime-websocket) · [管理されたパススルー](../../llm-registry.md#governed-passthrough)
 
@@ -381,6 +385,8 @@ Responses は対応する Chat ターゲットでインライン WAV または M
 ネイティブ Claude のエイリアスでは、モデルエイリアスで Anthropic プロンプトキャッシュを有効にし、有効期間を 5 分または 1 時間、ブレークポイントの上限を 1 または 2 に設定できます。使用量レポートではキャッシュの読み取りと書き込みを分けて表示します。 [Anthropic プロンプトキャッシュ](../../llm-registry.md#anthropic-prompt-caching)
 
 Azure OpenAI を使用する場合は、プロバイダーのプロトコルで **Azure OpenAI** を選び、リソースのオリジンを入力します。上流モデル ID には Azure のデプロイ名を指定し、API キーまたは Entra サービス プリンシパルの資格情報を使用します。[Azure の設定と API バージョン](../../llm-registry.md#azure-openai-provider)
+
+Azure のステートレスなネイティブ Responses では、Chat が日付指定の API バージョンを使う場合も `/openai/v1/responses` を使用し、`model` にデプロイ名を設定します。`responses` を選ぶか、`responses_auto` の Azure ターゲットを `native` に設定します。Azure の自動選択では既定で Chat ブリッジを使います。Azure のネイティブ経路では保存済みの応答を使った会話の継続はできません。
 
 **AWS Bedrock** にはリージョンの Runtime URL と SigV4 の認証情報 JSON を、**Google Vertex AI** にはプロジェクトとロケーションを含む URL とサービス アカウントの鍵を設定します。どちらも Chat と特定のテキスト埋め込みモデルに対応します。 [Bedrock の設定](../../llm-registry.md#aws-bedrock-provider) · [Vertex AI の設定](../../llm-registry.md#google-vertex-ai-provider)
 

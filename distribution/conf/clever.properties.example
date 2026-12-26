@@ -487,6 +487,8 @@ clever.snapshot.outage.max.age.ms=3600000
 # clever.llm.video.job.ttl.seconds=
 # Extra trusted HTTPS video asset origins as a comma-separated list. Environment: CLEVER_LLM_VIDEO_ASSET_ORIGINS.
 # clever.llm.video.asset.origins=
+# Optional HTTPS origins authorized for signed MP4 redirects. Must also pass video asset trust. Environment: CLEVER_LLM_VIDEO_REDIRECT_ORIGINS.
+# clever.llm.video.redirect.origins=
 # Maximum streamed MP4 bytes (1 through 268435456). Default: 33554432. Environment: CLEVER_LLM_VIDEO_MAX_DOWNLOAD_BYTES.
 # clever.llm.video.max.download.bytes=
 

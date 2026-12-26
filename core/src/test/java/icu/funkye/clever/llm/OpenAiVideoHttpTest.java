@@ -32,6 +32,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -144,7 +145,7 @@ class OpenAiVideoHttpTest {
                         .containsEntry("gen_ai.provider.name", "zhipuai")
                         .containsEntry("gen_ai.operation.name", "video")
                         .containsEntry("clever.llm.outcome", "success");
-                assertThat(body(created, 200).path("status").stringValue(null)).isEqualTo("queued");
+                assertThat(body(created, 200).path("status").stringValue(null)).isEqualTo("in_progress");
                 assertThat(provider.submission.get())
                         .isEqualTo(JSON.readTree(
                                 """
@@ -169,6 +170,20 @@ class OpenAiVideoHttpTest {
 
                 assertThat(body(gateway.get(path, peer), 200).path("status").stringValue(null))
                         .isEqualTo("in_progress");
+                provider.taskStatus.set("SUCCESS");
+                provider.error.set("private-poll");
+                int polls = provider.calls.get();
+                var contradictory = gateway.get(path, peer);
+                error(contradictory, 502, "upstream_error");
+                assertThat(contradictory.body()).doesNotContain("private-poll", "asset.mp4");
+                assertThat(provider.calls).hasValue(polls + 1);
+                assertThat(jobStore.findBound(owner, "video", publicId)
+                                .orElseThrow()
+                                .snapshot()
+                                .terminal())
+                        .isFalse();
+                provider.error.set(null);
+                provider.taskStatus.set("PROCESSING");
                 error(gateway.get(path + "/content?variant=video", peer), 409, "video_not_ready");
                 provider.taskStatus.set("FAIL");
                 var failed = body(gateway.get(path, peer), 200);
@@ -199,6 +214,27 @@ class OpenAiVideoHttpTest {
                                                 .orElseThrow()))
                         .extracting(LlmUsageStore.Attempt::outcome)
                         .containsExactly(PlatformRuntimeMetrics.LlmStreamOutcome.UPSTREAM_ERROR.name());
+
+                provider.taskStatus.set("PROCESSING");
+                provider.nextId.set("rejected-native-id");
+                provider.error.set("private-submit");
+                var refused = gateway.post(VIDEOS, submitter, REQUEST);
+                error(refused, 502, "upstream_error");
+                assertThat(refused.body()).doesNotContain("private-submit", "rejected-native-id");
+                assertThat(provider.calls).hasValue(idle + 2);
+                String refusedId =
+                        "video_" + provider.submission.get().path("request_id").stringValue(null);
+                assertThat(OpenAiVideoWire.publicId(refusedId)).isTrue();
+                assertThat(jobStore.findBound(owner, "video", refusedId)).isEmpty();
+                assertThat(new JdbcLlmUsageStore(db)
+                                .diagnostics(
+                                        owner,
+                                        refused.headers()
+                                                .firstValue("x-clever-request-id")
+                                                .orElseThrow()))
+                        .extracting(LlmUsageStore.Attempt::outcome)
+                        .containsExactly(PlatformRuntimeMetrics.LlmStreamOutcome.UPSTREAM_ERROR.name());
+                provider.error.set(null);
 
                 var quotas = new JdbcLlmQuotaStore(db);
                 quotas.replace(
@@ -271,9 +307,16 @@ class OpenAiVideoHttpTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {WanVideoWire.ADAPTER, SeedanceVideoWire.ADAPTER})
+    @CsvSource({
+        "alibaba, default",
+        "volcengine, default",
+        "alibaba, redirect",
+        "volcengine, redirect",
+        "alibaba, different-port",
+        "volcengine, missing-trust"
+    })
     @Timeout(30)
-    void submitsPollsAndDownloadsNativeVideoWithTheOriginalGrant(String wire) throws Exception {
+    void submitsPollsAndDownloadsNativeVideoWithTheOriginalGrant(String wire, String delivery) throws Exception {
         var previousTls = SSLContext.getDefault();
         try (var asset = new SignedAsset();
                 var provider = new NativeProvider(wire, asset.url());
@@ -305,6 +348,10 @@ class OpenAiVideoHttpTest {
                                 0,
                                 new LlmQuotaStore.Limits(1L, null, null, null));
                 String caller = issue(registry, user.id(), team, Set.of(model.id()));
+                var otherModel = new LlmRegistry.Model(
+                        id(), team, "other", target.id(), provider.model(), true, 0, LlmRegistry.Capability.VIDEO);
+                registry.createModel(otherModel);
+                String restricted = issue(registry, user.id(), team, Set.of(otherModel.id()));
                 String foreignCaller = issue(registry, user.id(), foreign, Set.of());
                 var auth = new AuthService(
                         CleverConfig.fromSystem(),
@@ -316,6 +363,12 @@ class OpenAiVideoHttpTest {
                 var callers = new LlmCallerAccess(auth, registry, policy);
                 var jobStore = new JdbcLlmJobStore(db);
                 var usage = new JdbcLlmUsageStore(db);
+                var settings = new java.util.HashMap<String, String>();
+                if (!delivery.equals("missing-trust")) settings.put("CLEVER_LLM_VIDEO_ASSET_ORIGINS", asset.origin());
+                if (!delivery.equals("default"))
+                    settings.put(
+                            "CLEVER_LLM_VIDEO_REDIRECT_ORIGINS",
+                            delivery.equals("different-port") ? "https://127.0.0.1:1" : asset.origin());
                 var video = new OpenAiVideoJobs(
                         callers,
                         jobStore,
@@ -328,19 +381,13 @@ class OpenAiVideoHttpTest {
                         METRICS,
                         policy,
                         TelemetryTracer.disabled(),
-                        asset.origin());
+                        settings);
                 var downloads = new Router();
-                downloads.get(VIDEOS + "/{id}/content", request -> {
-                    try {
-                        return video.content(request);
-                    } catch (OpenAiApi.Failure failure) {
-                        return OpenAiApi.json(failure.status, JSON.createObjectNode());
-                    }
-                });
                 try (var adapter = new OpenAiChatAdapter(transport, TIMEOUT, LIMIT, LIMIT, METRICS, usage)) {
                     var router = new Router();
-                    new OpenAiApi(callers, adapter, LIMIT, LIMIT, null, TelemetryTracer.disabled())
-                            .register(router, null, jobStore, policy);
+                    var api = new OpenAiApi(callers, adapter, LIMIT, LIMIT, null, TelemetryTracer.disabled());
+                    api.register(router, null, jobStore, policy);
+                    api.registerVideo(downloads, video);
                     try (var gateway = new NettyHttp1TestServer(router);
                             var proxy = new NettyHttp1TestServer(downloads)) {
                         error(gateway.post(VIDEOS, caller, REQUEST.replace("1280x720", "123x456")), 400, null);
@@ -375,6 +422,11 @@ class OpenAiVideoHttpTest {
                         assertThat(body(complete, 200).path("status").stringValue(null))
                                 .isEqualTo("completed");
                         assertThat(complete.body()).doesNotContain("signed-fixture", "/result.mp4", NATIVE_ID);
+                        int completedCalls = provider.calls.get();
+                        error(proxy.get(path + "/content", foreignCaller), 404, "video_not_found");
+                        error(proxy.get(path + "/content", restricted), 403, "model_access_denied");
+                        error(proxy.get(path + "/content?redirect=true", caller), 400, null);
+                        assertThat(provider.calls).hasValue(completedCalls);
                         assertThat(usage.diagnostics(
                                         team,
                                         createdResponse
@@ -387,7 +439,65 @@ class OpenAiVideoHttpTest {
                                 path + "/content?variant=video",
                                 caller,
                                 Map.of("x-caller-private", List.of("private")));
+                        assertThat(provider.calls).hasValue(completedCalls + 1);
+                        if (delivery.equals("missing-trust")) {
+                            error(content, 502, "upstream_error");
+                            assertThat(content.headers().allValues("location")).isEmpty();
+                            assertThat(content.body()).doesNotContain("signed-fixture");
+                            assertThat(asset.calls).hasValue(0);
+                            return;
+                        }
+                        if (delivery.equals("redirect")) {
+                            assertThat(content.statusCode()).as(content.body()).isEqualTo(302);
+                            assertThat(content.headers().allValues("location")).containsExactly(asset.url());
+                            assertThat(content.headers().allValues("cache-control"))
+                                    .containsExactly("no-store");
+                            assertThat(content.headers().allValues("pragma")).containsExactly("no-cache");
+                            assertThat(content.headers().allValues("referrer-policy"))
+                                    .containsExactly("no-referrer");
+                            assertThat(content.body()).isEmpty();
+                            assertThat(content.headers().toString()).doesNotContain(caller, SECRET, "x-caller-private");
+                            assertThat(asset.calls).hasValue(0);
+                            for (String bad : List.of(
+                                    asset.url().replace("https:", "http:"),
+                                    asset.url().replace("https://", "https://private@"),
+                                    asset.url().replace("127.0.0.1", "127.0.0.2"),
+                                    asset.url() + "#private",
+                                    asset.url() + "&token=" + SECRET,
+                                    asset.url() + "&token=" + SECRET.replace("-", "%2D"),
+                                    asset.url() + "&header=%0d%0aBad")) {
+                                provider.resultUrl.set(bad);
+                                var denied = proxy.get(path + "/content", caller);
+                                error(denied, 502, "upstream_error");
+                                assertThat(denied.headers().allValues("location"))
+                                        .isEmpty();
+                                assertThat(denied.body()).doesNotContain(SECRET, "signed-fixture", "private");
+                            }
+                            provider.resultUrl.set(asset.url());
+                            provider.beforePollReply.set(() -> {
+                                // Simulate a legacy writer that rotated the credential without increasing the version.
+                                replaceSecret(db, target.id(), "unversioned-key");
+                                return null;
+                            });
+                            var changed = proxy.get(path + "/content", caller);
+                            error(changed, 409, "video_provider_changed");
+                            assertThat(changed.headers().allValues("location")).isEmpty();
+                            replaceSecret(db, target.id(), SECRET);
+                            provider.beforePollReply.set(() -> {
+                                registry.updateProvider(target, true, "rotated-secret");
+                                return null;
+                            });
+                            var stale = proxy.get(path + "/content", caller);
+                            error(stale, 403, "model_access_denied");
+                            assertThat(stale.headers().allValues("location")).isEmpty();
+                            int rotatedCalls = provider.calls.get();
+                            error(proxy.get(path + "/content", caller), 409, "video_provider_changed");
+                            assertThat(provider.calls).hasValue(rotatedCalls);
+                            assertThat(asset.calls).hasValue(0);
+                            return;
+                        }
                         assertThat(content.statusCode()).isEqualTo(200);
+                        assertThat(content.headers().allValues("location")).isEmpty();
                         assertThat(content.body()).isEqualTo("fixture-mp4");
                         assertThat(content.headers().firstValue("content-type")).contains("video/mp4");
                         assertThat(asset.calls).hasValue(1);
@@ -407,6 +517,37 @@ class OpenAiVideoHttpTest {
             }
         } finally {
             SSLContext.setDefault(previousTls);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"zhipuai", "runwayml", "alibaba", "volcengine"})
+    void rejectsContradictoryVideoErrorsOnSubmitAndPoll(String adapter) {
+        String publicId = "video_0123456789abcdef0123456789abcdef";
+        var prior = JSON.createObjectNode().put("id", publicId).put("status", "queued");
+        var remote = JSON.createObjectNode()
+                .put("id", NATIVE_ID)
+                .put("model", MODEL)
+                .put("request_id", OpenAiVideoWire.requestId(publicId))
+                .put("task_status", "PROCESSING")
+                .put("status", adapter.equals("runwayml") ? "RUNNING" : "running");
+        remote.putObject("output").put("task_id", NATIVE_ID).put("task_status", "RUNNING");
+        for (boolean create : List.of(true, false)) {
+            var project = (java.util.function.Supplier<ObjectNode>) () -> switch (adapter) {
+                case RunwayVideoWire.ADAPTER -> RunwayVideoWire.project(remote, prior, NATIVE_ID, create);
+                case WanVideoWire.ADAPTER -> WanVideoWire.project(remote, prior, NATIVE_ID);
+                case SeedanceVideoWire.ADAPTER -> SeedanceVideoWire.project(remote, prior, NATIVE_ID, create);
+                default -> OpenAiVideoWire.project(remote, prior, MODEL, NATIVE_ID);
+            };
+            remote.putNull("error");
+            boolean queued =
+                    create && (adapter.equals(RunwayVideoWire.ADAPTER) || adapter.equals(SeedanceVideoWire.ADAPTER));
+            assertThat(project.get().path("status").stringValue(null)).isEqualTo(queued ? "queued" : "in_progress");
+            remote.putObject("error").put("message", "private-upstream-error");
+            assertThatThrownBy(project::get).isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> {
+                assertThat(failure.status).isEqualTo(502);
+                assertThat(failure.getMessage()).doesNotContain("private-upstream-error");
+            });
         }
     }
 
@@ -471,6 +612,15 @@ class OpenAiVideoHttpTest {
                         new OpenAiVideoWire.Submit("video", "prompt", 10, "3840x2160"),
                         "doubao-seedance-2-5-flash-261115"))
                 .isInstanceOf(OpenAiApi.Failure.class);
+    }
+
+    private static void replaceSecret(HikariDataSource db, String provider, String secret) throws Exception {
+        try (var connection = db.getConnection();
+                var update = connection.prepareStatement("UPDATE clever_llm_provider SET secret_enc=? WHERE id=?")) {
+            update.setString(1, cipher().encrypt(secret));
+            update.setString(2, provider);
+            assertThat(update.executeUpdate()).isOne();
+        }
     }
 
     private static void persistExpired(
@@ -538,6 +688,7 @@ class OpenAiVideoHttpTest {
         private final AtomicReference<JsonNode> submission = new AtomicReference<>();
         private final AtomicReference<String> pollId = new AtomicReference<>(NATIVE_ID);
         private final AtomicReference<String> resultUrl;
+        private final AtomicReference<java.util.concurrent.Callable<Void>> beforePollReply = new AtomicReference<>();
         private final java.util.concurrent.atomic.AtomicBoolean completed =
                 new java.util.concurrent.atomic.AtomicBoolean();
 
@@ -588,6 +739,14 @@ class OpenAiVideoHttpTest {
                     if (!post) {
                         response.put("model", model()).put("status", completed.get() ? "succeeded" : "running");
                         if (completed.get()) response.putObject("content").put("video_url", resultUrl.get());
+                    }
+                }
+                var callback = poll ? beforePollReply.getAndSet(null) : null;
+                if (callback != null) {
+                    try {
+                        callback.call();
+                    } catch (Exception failure) {
+                        throw new IOException(failure);
                     }
                 }
                 Provider.reply(exchange, 200, "application/json", response.toString());
@@ -706,6 +865,7 @@ class OpenAiVideoHttpTest {
         final AtomicInteger statusCode = new AtomicInteger(200);
         final AtomicInteger assetMode = new AtomicInteger(200);
         final AtomicReference<String> taskStatus = new AtomicReference<>("PROCESSING");
+        final AtomicReference<String> error = new AtomicReference<>();
         final AtomicReference<String> mediaType = new AtomicReference<>("application/json");
         final AtomicReference<String> nextId = new AtomicReference<>(NATIVE_ID);
         final AtomicReference<ObjectNode> submission = new AtomicReference<>();
@@ -760,6 +920,7 @@ class OpenAiVideoHttpTest {
         private ObjectNode observation() {
             var request = submission.get();
             var result = JSON.createObjectNode().put("model", MODEL).put("task_status", taskStatus.get());
+            if (error.get() != null) result.putObject("error").put("message", error.get());
             result.set("request_id", request.path("request_id"));
             if ("SUCCESS".equals(taskStatus.get()))
                 result.putArray("video_result").addObject().put("url", endpoint() + "/asset.mp4");

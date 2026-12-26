@@ -273,7 +273,8 @@ def verify(jar, engine, adapter="zhipuai", installer=None):
             assert upstream.calls == []
             seconds = "6" if runway else "5"
             queued = create(a, seconds=seconds)
-            assert queued.id.startswith("video_") and queued.status == "queued"
+            # Runway returns an ID only. Zhipu immediately reports PROCESSING on submission.
+            assert queued.id.startswith("video_") and queued.status == ("queued" if runway else "in_progress")
             assert queued.size == "1280x720" and queued.model == "clip" and queued.seconds == seconds
             sent = upstream.submissions[-1]
             assert sent["duration"] == int(seconds) and sent["promptText" if runway else "prompt"] == "一朵花在阳光下绽放。"

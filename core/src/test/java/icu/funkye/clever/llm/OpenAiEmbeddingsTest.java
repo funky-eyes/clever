@@ -9,6 +9,68 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class OpenAiEmbeddingsTest {
     @Test
+    void selectsTheRequestedCohereWireEncodingAndChecksNativeBase64() {
+        var text = "{\"model\":\"public\",\"input\":\"x\",\"dimensions\":2,";
+        for (String suffix : new String[] {
+            "\"encoding_format\":\"base64\"",
+            "\"embedding_types\":[\"base64\"]",
+            "\"encoding_format\":\"base64\",\"embedding_types\":[\"base64\"]"
+        }) {
+            var request = OpenAiEmbeddings.request(bytes(text + suffix + "}"));
+            assertThat(request.base64()).isTrue();
+            var wire = AzureCohere.embeddingsRequest(request, "deployment");
+            assertThat(wire.path("embedding_types").toString()).isEqualTo("[\"base64\"]");
+            assertThat(wire.has("encoding_format")).isFalse();
+            String nativeBody =
+                    """
+                {"embeddings":{"base64":["AAAAPwAAwL8="]},"meta":{"billed_units":{"input_tokens":2}}}
+                """;
+            var result = AzureCohere.embeddingsResponse(bytes(nativeBody), "public", request);
+            assertThat(result.body().at("/data/0/embedding").asText()).isEqualTo("AAAAPwAAwL8=");
+            assertThat(result.counts().input()).isEqualTo(2);
+            for (String vectors : new String[] {
+                "\"float\":[[0.5,-1.5]]",
+                "\"base64\":[]",
+                "\"base64\":[[0.5,-1.5]]",
+                "\"base64\":[\"invalid!!!\"]",
+                "\"base64\":[\"AACAPw==\"]",
+                "\"base64\":[\"AADAfwAAwL8=\"]"
+            }) {
+                assertThatThrownBy(() -> AzureCohere.embeddingsResponse(
+                                bytes("{\"embeddings\":{" + vectors + "}}"), "public", request))
+                        .as(vectors)
+                        .isInstanceOf(OpenAiApi.Failure.class);
+            }
+        }
+        for (String suffix : new String[] {
+            "\"embedding_types\":[\"float\"]", "\"encoding_format\":\"float\",\"embedding_types\":[\"float\"]"
+        }) {
+            var request = OpenAiEmbeddings.request(bytes(text + suffix + "}"));
+            assertThat(request.base64()).isFalse();
+            assertThat(AzureCohere.embeddingsRequest(request, "deployment")
+                            .at("/embedding_types/0")
+                            .asText())
+                    .isEqualTo("float");
+        }
+        for (String suffix : new String[] {
+            "\"embedding_types\":null",
+            "\"embedding_types\":false",
+            "\"embedding_types\":[]",
+            "\"embedding_types\":[\"float\",\"float\"]",
+            "\"embedding_types\":[\"base64\",\"float\"]",
+            "\"embedding_types\":[5]",
+            "\"embedding_types\":[\"int8\"]",
+            "\"embedding_types\":\"float\"",
+            "\"encoding_format\":\"base64\",\"embedding_types\":[\"float\"]",
+            "\"encoding_format\":\"float\",\"embedding_types\":[\"base64\"]"
+        }) {
+            assertThatThrownBy(() -> OpenAiEmbeddings.request(bytes(text + suffix + "}")))
+                    .as(suffix)
+                    .isInstanceOf(OpenAiApi.Failure.class);
+        }
+    }
+
+    @Test
     void rejectsAzureCohereErrorsBeforeConvertingVectors() {
         var request = input("\"text\"");
         checkNativeEnvelope(

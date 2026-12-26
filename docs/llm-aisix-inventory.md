@@ -9,6 +9,10 @@ The [OSS inventory](https://github.com/funky-eyes/clever/issues/443) compares th
 | AISIX OSS | [3061a56f4bd1bdd81d026d8065b777a2e18deec3](https://github.com/api7/aisix/tree/3061a56f4bd1bdd81d026d8065b777a2e18deec3) | [`crates/aisix-proxy/src/lib.rs`](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/lib.rs#L150-L358), function `build_router` |
 | Clever | [fcf36c044](https://github.com/funky-eyes/clever/tree/fcf36c044b72f229c039e159432e1573790f9f3b) | [OpenAiApi.register](https://github.com/funky-eyes/clever/blob/fcf36c044b72f229c039e159432e1573790f9f3b/core/src/main/java/icu/funkye/clever/llm/OpenAiApi.java#L220-L307) and [HTTP/1.1 WebSocket upgrades](https://github.com/funky-eyes/clever/blob/fcf36c044b72f229c039e159432e1573790f9f3b/core/src/main/java/icu/funkye/clever/server/Http1WebSocketUpgrade.java#L37-L42) |
 
+## Changes after the pinned comparison
+
+This tree also registers `POST /v1beta1/projects/{project}/locations/{location}/publishers/google/models/{action}`. The project and location select only matching Vertex Gemini targets. [VertexLlmTest](../core/src/test/java/icu/funkye/clever/llm/VertexLlmTest.java) checks HTTP, SSE, usage and cache separation. The gateway now sends both decision formats to eligible native System One providers as well as OpenAI Decisions. See the [current operator contract](llm-registry.md#decision-models). The tables below describe the pinned sources.
+
 ## Scope and method
 
 - The Clever HTTP routes use the five-argument registration method. The WebSocket upgrade handler recognizes both streaming paths.

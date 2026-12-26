@@ -3,6 +3,7 @@ package icu.funkye.clever.llm;
 import icu.funkye.clever.config.RuntimeSettings;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetryTracer;
+import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.JsonContentType;
@@ -42,6 +43,7 @@ final class OpenAiVideoJobs {
     private final Set<OpenAiVideoWire.Origin> runwayAssetOrigins;
     private final Set<OpenAiVideoWire.Origin> wanAssetOrigins;
     private final Set<OpenAiVideoWire.Origin> seedanceAssetOrigins;
+    private final Set<OpenAiVideoWire.Origin> redirectOrigins;
     private final int handleTtl;
     private final int assetByteLimit;
 
@@ -69,7 +71,7 @@ final class OpenAiVideoJobs {
                 metrics,
                 targets,
                 telemetry,
-                RuntimeSettings.getenv("CLEVER_LLM_VIDEO_ASSET_ORIGINS"));
+                RuntimeSettings.getenv());
     }
 
     OpenAiVideoJobs(
@@ -84,7 +86,7 @@ final class OpenAiVideoJobs {
             PlatformRuntimeMetrics metrics,
             UpstreamTargetPolicy targets,
             TelemetryTracer telemetry,
-            String configuredAssetOrigins) {
+            Map<String, String> settings) {
         this.callers = callers;
         this.jobs = jobs;
         this.http = http;
@@ -96,11 +98,13 @@ final class OpenAiVideoJobs {
         this.metrics = metrics;
         this.targets = targets;
         this.telemetry = telemetry;
+        String configuredAssetOrigins = settings.get("CLEVER_LLM_VIDEO_ASSET_ORIGINS");
         assetOrigins = OpenAiVideoWire.assetOrigins(configuredAssetOrigins);
         runwayAssetOrigins =
                 OpenAiVideoWire.assetOriginsWithDefaults(configuredAssetOrigins, RunwayVideoWire.ASSET_HOST);
         wanAssetOrigins = WanVideoWire.origins(configuredAssetOrigins);
         seedanceAssetOrigins = OpenAiVideoWire.assetOriginsWithDefaults(configuredAssetOrigins);
+        redirectOrigins = OpenAiVideoWire.redirectOrigins(settings.get("CLEVER_LLM_VIDEO_REDIRECT_ORIGINS"));
         handleTtl = setting("CLEVER_LLM_VIDEO_JOB_TTL_SECONDS", 86_400, 86_400);
         assetByteLimit = setting("CLEVER_LLM_VIDEO_MAX_DOWNLOAD_BYTES", 32 * 1024 * 1024, 256 * 1024 * 1024);
     }
@@ -240,6 +244,13 @@ final class OpenAiVideoJobs {
         return existing(request, true);
     }
 
+    private record Poll(ObjectNode body, String credentialHash) {
+        @Override
+        public String toString() {
+            return "Video poll";
+        }
+    }
+
     private GatewayResponse existing(GatewayRequest request, boolean content) throws Exception {
         long deadline = System.nanoTime() + timeout.toNanos();
         var caller = callers.verify(request);
@@ -270,7 +281,7 @@ final class OpenAiVideoJobs {
         if (!content && entry.snapshot().terminal()) return result(prior);
         if (content && "failed".equals(entry.snapshot().status())) throw OpenAiVideoWire.assetNotFound();
         try (var reservation = reserve(!entry.snapshot().terminal())) {
-            var remote = callers.dispatch(caller, route, (credential, model, wire, base, secret) -> {
+            var poll = callers.dispatch(caller, route, (credential, model, wire, base, secret) -> {
                 if (!route.adapter().equals(wire)) throw changed();
                 authorized(team, credential, id);
                 String nativeId = entry.upstreamId();
@@ -289,10 +300,12 @@ final class OpenAiVideoJobs {
                                         null,
                                         "application/json");
                         };
-                return json(
+                var body = json(
                         http.send(outgoing, remaining(request, deadline), maxResponseBytes, request.requestAborted()),
                         true);
+                return new Poll(body, content ? StableKeyHash.sha256(secret) : null);
             });
+            var remote = poll.body();
             var projected = project(route.adapter(), remote, prior, entry.providerModel(), entry.upstreamId(), false);
             var winner = entry.snapshot().terminal()
                     ? entry
@@ -320,11 +333,17 @@ final class OpenAiVideoJobs {
             } catch (IllegalArgumentException invalidTarget) {
                 throw Failure.provider();
             }
-            // Recheck after resolving the asset host. Only the video MIME type goes to its separate origin.
+            // Recheck after resolving the asset host, including when releasing a signed URL.
             return callers.dispatch(caller, route, (credential, model, wire, base, secret) -> {
-                if (!route.adapter().equals(wire)) throw changed();
+                if (!route.adapter().equals(wire) || !poll.credentialHash().equals(StableKeyHash.sha256(secret)))
+                    throw changed();
                 authorized(team, credential, id);
                 remaining(request, deadline);
+                String location = OpenAiVideoWire.redirectLocation(asset, redirectOrigins, secret);
+                if (location != null)
+                    return new GatewayResponse(
+                                    302, Map.of("location", location, "referrer-policy", "no-referrer"), EMPTY)
+                            .withNoStore();
                 var outgoing = new ApacheLlmTransport.Request(asset, Map.of("Accept", "video/mp4"), EMPTY, null, "GET");
                 return streams.openVideo(outgoing, request.requestAborted(), deadline, assetByteLimit);
             });
@@ -355,7 +374,7 @@ final class OpenAiVideoJobs {
             case RunwayVideoWire.ADAPTER -> RunwayVideoWire.project(remote, prior, nativeId, create);
             case WanVideoWire.ADAPTER -> WanVideoWire.project(remote, prior, nativeId);
             case SeedanceVideoWire.ADAPTER -> SeedanceVideoWire.project(remote, prior, nativeId, create);
-            default -> OpenAiVideoWire.project(remote, prior, providerModel, nativeId, create);
+            default -> OpenAiVideoWire.project(remote, prior, providerModel, nativeId);
         };
     }
 

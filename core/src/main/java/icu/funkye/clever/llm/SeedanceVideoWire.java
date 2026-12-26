@@ -115,7 +115,7 @@ final class SeedanceVideoWire {
 
     static ObjectNode project(ObjectNode remote, ObjectNode prior, String id, boolean create) {
         if (!id.equals(remote.path("id").stringValue(null))) throw Failure.provider();
-        if (create) return OpenAiVideoWire.status(prior, "queued");
+        if (create) return OpenAiVideoWire.status(remote, prior, "queued");
         String status =
                 switch (remote.path("status").stringValue(null)) {
                     case "queued" -> "queued";
@@ -125,7 +125,7 @@ final class SeedanceVideoWire {
                     case null, default -> throw Failure.provider();
                 };
         if ("completed".equals(status)) OpenAiVideoWire.requireAssetUrl(assetUrl(remote));
-        return OpenAiVideoWire.status(prior, status);
+        return OpenAiVideoWire.status(remote, prior, status);
     }
 
     static String assetUrl(ObjectNode remote) {

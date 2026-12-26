@@ -62,6 +62,171 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class VertexLlmTest {
+    @Test
+    void restrictsPublisherIngressToTheRegisteredGoogleProjectAndLocation() throws Exception {
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        config.setUsername("sa");
+        try (var fixture = new Fixture();
+                var db = new HikariDataSource(config);
+                var http = new ApacheLlmTransport(2, BUDGET)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var identities = new JdbcIdentityStore(db);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("publisher-owner", null, null, "hash", false, List.of());
+            var team = identities
+                    .createTeam("publisher", "", owner.id(), List.of())
+                    .id();
+            var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+            var registry = new JdbcLlmRegistry(db, cipher);
+            var provider = new LlmRegistry.Provider(
+                    UUID.randomUUID().toString(), team, "vertex", fixture.base() + "/", "vertex", true, true, 0);
+            registry.createProvider(provider, fixture.secret("publisher-key"));
+            var other = new LlmRegistry.Provider(
+                    UUID.randomUUID().toString(),
+                    team,
+                    "other",
+                    fixture.base().toString().replace("fixture-project", "another-project"),
+                    "vertex",
+                    true,
+                    true,
+                    0);
+            registry.createProvider(other, fixture.secret("other-key"));
+            var alias = new LlmRegistry.Model(
+                    UUID.randomUUID().toString(),
+                    team,
+                    "public-gemini",
+                    provider.id(),
+                    CHAT_MODEL,
+                    true,
+                    0,
+                    LlmRegistry.Capability.GEMINI_GENERATE);
+            registry.createModel(alias);
+            registry.replaceFallbacks(
+                    team,
+                    alias.id(),
+                    new LlmRegistry.Fallbacks(0, List.of(new LlmRegistry.Target(other.id(), CHAT_MODEL))));
+            registry.replaceChatPolicy(
+                    team,
+                    alias.id(),
+                    new LlmRegistry.ChatPolicy(
+                            registry.chatPolicy(team, alias.id()).version(), null, 60));
+            var claude = new LlmRegistry.Model(
+                    UUID.randomUUID().toString(),
+                    team,
+                    "private-claude",
+                    provider.id(),
+                    CLAUDE_MODEL,
+                    true,
+                    0,
+                    LlmRegistry.Capability.GEMINI_GENERATE);
+            registry.createModel(claude);
+            var jwt = new LocalJwtService(Optional.of("vertex-publisher-test-signing-key-32"));
+            var auth = new AuthService(
+                    CleverConfig.fromSystem(),
+                    jwt,
+                    new JdbcApiTokenStore(db),
+                    identities,
+                    new SessionTokenService(new JdbcSessionTokenStore(db)));
+            long now = Instant.now().getEpochSecond();
+            var token = new ApiTokenRecord(
+                    UUID.randomUUID().toString(),
+                    owner.id(),
+                    "publisher-caller",
+                    Set.of("llm.invoke"),
+                    Set.of(team),
+                    false,
+                    now,
+                    now + 3600,
+                    null);
+            registry.issue(token, Set.of(alias.id(), claude.id()));
+            var usage = new JdbcLlmUsageStore(db);
+            var targets = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
+            var router = new Router();
+            try (var adapter = new OpenAiChatAdapter(
+                            http, BUDGET, 65536, 65536, PlatformRuntimeMetrics.disabled(), usage);
+                    var gateway = new NettyHttp1TestServer(router)) {
+                new OpenAiApi(
+                                new LlmCallerAccess(auth, registry, targets),
+                                adapter,
+                                65536,
+                                65536,
+                                null,
+                                TelemetryTracer.disabled(),
+                                new LlmChatGuardrails(),
+                                new LlmExactChatCache(null),
+                                null,
+                                icu.funkye.clever.audit.SecurityAuditService.disabled(),
+                                LlmCacheHeaders.configured("true"),
+                                true,
+                                false)
+                        .register(router);
+                String bearer = jwt.issueApiToken(token);
+                String path = MODEL_PATH.replace("/v1/", "/v1beta1/") + "public-gemini:generateContent";
+                String prompt =
+                        """
+                        {"contents":[{"role":"user","parts":[{"text":"hello"}]}]}
+                        """;
+                assertThat(gateway.post(path, null, prompt).statusCode()).isEqualTo(401);
+                for (String incompatible : List.of(
+                        path.replace("fixture-project", "denied-project"),
+                        path.replace("us-central1", "global"),
+                        path.replace("public-gemini", "private-claude"))) {
+                    var rejected = gateway.post(incompatible, bearer, prompt);
+                    assertThat(rejected.statusCode()).as(incompatible).isEqualTo(403);
+                    assertThat(rejected.body())
+                            .contains("PERMISSION_DENIED")
+                            .doesNotContain("fixture-project", "another-project");
+                }
+                assertThat(gateway.post(path.replace("fixture-project", "bad"), bearer, prompt)
+                                .statusCode())
+                        .isEqualTo(400);
+                assertThat(gateway.post(path + "?key=wrong", bearer, prompt).statusCode())
+                        .isEqualTo(400);
+                assertThat(fixture.calls).isEmpty();
+                assertThat(usage.aggregate(team, null, alias.id()).attempts()).isZero();
+                for (int i = 0; i < 2; i++) {
+                    var ok = gateway.post(path, bearer, prompt);
+                    assertThat(ok.statusCode()).as(ok.body()).isEqualTo(200);
+                    assertThat(ok.body()).contains("你好").doesNotContain("private thought", "fixture-token");
+                }
+                assertThat(fixture.calls)
+                        .extracting(Call::path)
+                        .containsExactly("/token", MODEL_PATH + CHAT_MODEL + ":generateContent");
+                assertThat(fixture.lastCall().authorization()).isEqualTo("Bearer fixture-token-1");
+                assertThat(fixture.lastCall().body()).contains("hello").doesNotContain(bearer, "private_key");
+                var otherReply = gateway.post(path.replace("fixture-project", "another-project"), bearer, prompt);
+                assertThat(otherReply.statusCode()).as(otherReply.body()).isEqualTo(200);
+                assertThat(fixture.lastCall().path())
+                        .isEqualTo(MODEL_PATH.replace("fixture-project", "another-project") + CHAT_MODEL
+                                + ":generateContent");
+                var streamed = gateway.post(
+                        path.replace(":generateContent", ":streamGenerateContent?alt=sse"),
+                        null,
+                        prompt,
+                        Map.of("x-goog-api-key", List.of(bearer)));
+                assertThat(streamed.statusCode()).as(streamed.body()).isEqualTo(200);
+                assertThat(streamed.body())
+                        .contains("data:", "你好", "usageMetadata")
+                        .doesNotContain("[DONE]", "fixture-token");
+                assertThat(fixture.lastCall().path())
+                        .isEqualTo(MODEL_PATH + CHAT_MODEL + ":streamGenerateContent?alt=sse");
+                assertThat(fixture.calls.stream().filter(call -> !call.path().equals("/token")))
+                        .hasSize(3);
+                // The final SSE write can reach the client before the usage transaction commits.
+                long deadline = System.nanoTime() + BUDGET.toNanos();
+                var billed = usage.aggregate(team, null, alias.id());
+                while (billed.succeeded() < 3 && System.nanoTime() < deadline) {
+                    Thread.sleep(Duration.ofMillis(10));
+                    billed = usage.aggregate(team, null, alias.id());
+                }
+                assertThat(billed.attempts()).isEqualTo(3);
+                assertThat(billed.succeeded()).isEqualTo(3);
+                assertThat(billed.total()).isEqualByComparingTo("27");
+            }
+        }
+    }
+
     private static final String CHAT_MODEL = "gemini-3.5-flash";
     private static final String TOOL_MODEL = "gemini-2.5-flash";
     private static final String EMBEDDING_MODEL = "gemini-embedding-001";

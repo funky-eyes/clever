@@ -209,6 +209,11 @@ jobs:
           trap 'docker exec "${{ job.services.postgres.id }}" dropdb -U clever clever_video_acceptance' EXIT
           "$CLEVER_SMOKE_PYTHON" scripts/smoke_llm_video_jobs.py core/target/clever-core-*.jar postgres
 
+      - name: Exercise Azure OpenAI deployments, rotation and revocation with the OpenAI SDK
+        run: |
+          set -euo pipefail
+          "$CLEVER_SMOKE_PYTHON" scripts/smoke_llm_azure.py core/target/clever-core-*.jar
+
       - name: Exercise Gemini GenerateContent JSON and SSE with the Google SDK
         run: |
           set -euo pipefail

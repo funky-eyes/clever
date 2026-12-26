@@ -10,6 +10,7 @@ export const adapterLabels = {
   vertex: 'llmAdapterVertex',
   google: 'llmAdapterGoogle',
   typesafe: 'llmAdapterTypeSafe',
+  openrouter: 'llmAdapterOpenRouter',
   zhipuai: 'llmAdapterZhipuAi',
   runwayml: 'llmAdapterRunway',
   alibaba: 'llmAdapterAlibaba',
@@ -26,6 +27,7 @@ export const adapterEndpointHelp: Partial<Record<ProviderAdapter, MessageKey>> =
   vertex: 'llmVertexEndpointHelp',
   google: 'llmGoogleEndpointHelp',
   typesafe: 'llmTypeSafeEndpointHelp',
+  openrouter: 'llmOpenRouterEndpointHelp',
   zhipuai: 'llmZhipuAiEndpointHelp',
   runwayml: 'llmRunwayEndpointHelp',
   alibaba: 'llmAlibabaEndpointHelp',
@@ -45,6 +47,7 @@ export const adapterCredentialHelp: Partial<Record<ProviderAdapter, MessageKey>>
 
 export function upstreamModelHelp(adapter: ProviderAdapter | undefined, capability: ModelCapability): MessageKey | undefined {
   if (capability === 'semantic_classifier') return adapter === 'typesafe' ? 'llmJevModelHelp' : 'llmGeminiDecisionModelHelp';
+  if (capability === 'decisions' && adapter && adapter !== 'openai') return 'llmSystemOneModelHelp';
   if (capability === 'passthrough') return 'llmPassthroughOperationHelp';
   if (adapter === 'azure-cohere') return 'llmAzureCohereModelHelp';
   if (adapter === 'bedrock') {

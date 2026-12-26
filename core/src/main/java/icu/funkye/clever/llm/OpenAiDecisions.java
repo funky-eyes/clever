@@ -18,13 +18,17 @@ final class OpenAiDecisions {
     // Allow rounding in probabilities reported by compatible providers.
     private static final double PROBABILITY_TOLERANCE = 0.001;
 
-    record Request(ObjectNode body, boolean systemOne) {}
+    record Request(ObjectNode body, ObjectNode nativeQuestions) {
+        boolean systemOne() {
+            return nativeQuestions != null;
+        }
+    }
 
     record Result(ObjectNode body, LlmUsageStore.Counts counts) implements OpenAiChatAdapter.JsonResult {}
 
     private OpenAiDecisions() {}
 
-    private static ObjectNode object(byte[] bytes) {
+    static ObjectNode object(byte[] bytes) {
         try {
             return OpenAiChatJson.requestObject(bytes);
         } catch (NumberFormatException | ArithmeticException invalidDecimal) {
@@ -70,7 +74,7 @@ final class OpenAiDecisions {
                 questions.add(question);
             }
         }
-        return new Request(body, systemOne);
+        return new Request(body, systemOne ? (ObjectNode) source : null);
     }
 
     private static boolean messages(JsonNode input) {
@@ -182,7 +186,10 @@ final class OpenAiDecisions {
     }
 
     static Result response(byte[] bytes, String alias, Request request) {
-        var upstream = object(bytes);
+        return response(object(bytes), alias, request);
+    }
+
+    static Result response(ObjectNode upstream, String alias, Request request) {
         if (upstream == null
                 || upstream.hasNonNull("error")
                 || !text(upstream.path("model"), 1024)

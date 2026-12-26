@@ -68,7 +68,7 @@ final class RunwayVideoWire {
 
     static ObjectNode project(ObjectNode remote, ObjectNode previous, String nativeId, boolean create) {
         if (!nativeId.equals(remote.path("id").stringValue(null))) throw Failure.provider();
-        if (create) return OpenAiVideoWire.status(previous, "queued");
+        if (create) return OpenAiVideoWire.status(remote, previous, "queued");
         String status =
                 switch (remote.path("status").stringValue(null)) {
                     case "PENDING", "THROTTLED" -> "queued";
@@ -78,7 +78,7 @@ final class RunwayVideoWire {
                     case null, default -> throw Failure.provider();
                 };
         if ("completed".equals(status)) assetUrl(remote);
-        return OpenAiVideoWire.status(previous, status);
+        return OpenAiVideoWire.status(remote, previous, status);
     }
 
     static URI asset(ObjectNode remote, Set<OpenAiVideoWire.Origin> origins) {

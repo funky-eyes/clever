@@ -344,6 +344,7 @@ class OpenAiResponsesCloudBridgeContractTest {
                         team,
                         mixed,
                         azure,
+                        bedrock,
                         alternateProvider,
                         fixture,
                         adapter.usageStore(),
@@ -557,6 +558,7 @@ class OpenAiResponsesCloudBridgeContractTest {
             String team,
             LlmRegistry.Model mixed,
             LlmRegistry.Model azure,
+            LlmRegistry.Model bedrock,
             LlmRegistry.Provider alternate,
             Fixture fixture,
             LlmUsageStore usage,
@@ -575,8 +577,8 @@ class OpenAiResponsesCloudBridgeContractTest {
         var edit = JSON.createObjectNode().put("version", 1).put("primary_responses_surface", "bridge");
         var target = edit.putArray("targets")
                 .addObject()
-                .put("provider_id", azure.providerId())
-                .put("provider_model", "deployment")
+                .put("provider_id", bedrock.providerId())
+                .put("provider_model", BEDROCK_MODEL)
                 .put("responses_surface", "native");
         assertThat(manage(router, "PUT", policy, session, edit.toString()).status())
                 .isEqualTo(400);

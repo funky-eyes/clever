@@ -299,6 +299,13 @@ class GeminiGenerateHttpContractTest {
                     var denied = gateway.post("/v1/models/chat-alias:generateContent", token, PROMPT);
                     assertThat(denied.statusCode()).isEqualTo(403);
                     assertThat(denied.body()).contains("PERMISSION_DENIED");
+                    String publisher = "/v1beta1/projects/fixture-project/locations/global/publishers/google/models/";
+                    for (String generic : List.of("gemini-alias", "studio-alias")) {
+                        var unavailable = gateway.post(publisher + generic + ":generateContent", token, PROMPT);
+                        assertThat(unavailable.statusCode()).isEqualTo(403);
+                        assertThat(unavailable.body()).contains("PERMISSION_DENIED");
+                    }
+                    assertThat(nativePaths).isEmpty();
                     assertThat(gateway.post(
                                             "/v1/chat/completions",
                                             token,

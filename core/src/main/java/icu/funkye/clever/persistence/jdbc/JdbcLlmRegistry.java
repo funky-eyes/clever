@@ -97,7 +97,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             + " (p.adapter='anthropic' AND COALESCE(s.capability,m.capability) IN ('chat','responses_bridge','responses_auto')) OR"
             + " (p.adapter='azure-openai' AND COALESCE(s.capability,m.capability) IN "
             + "('chat','chat_audio_input','chat_audio_output','embeddings','realtime','speech','transcription',"
-            + "'translation','image_generation','image_editing','responses_bridge','responses_auto','files','batch','fine_tuning')) OR"
+            + "'translation','image_generation','image_editing','responses','responses_bridge','responses_auto','files','batch','fine_tuning')) OR"
             + " (p.adapter='azure-cohere' AND COALESCE(s.capability,m.capability) IN ('embeddings','rerank')) OR"
             + " (p.adapter='bedrock' AND COALESCE(s.capability,m.capability) IN ('chat','embeddings','rerank','responses_bridge','responses_auto')) OR"
             + " (p.adapter='vertex' AND COALESCE(s.capability,m.capability) IN ('chat','embeddings','gemini_generate','responses_bridge','responses_auto')) OR"
@@ -105,6 +105,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             + " (p.adapter IN ('zhipuai','runwayml','alibaba','volcengine') AND COALESCE(s.capability,m.capability)='video') OR"
             + " (p.adapter IN ('alibaba','alibaba-cn') AND COALESCE(s.capability,m.capability)='fun_asr') OR"
             + " (p.adapter IN ('google','typesafe') AND COALESCE(s.capability,m.capability)='semantic_classifier') OR"
+            + " (p.adapter IN ('typesafe','openrouter','azure-openai') AND COALESCE(s.capability,m.capability)='decisions') OR"
             + " (p.adapter IN ('cohere','jina') AND COALESCE(s.capability,m.capability)='rerank'))";
     private static final String BY_ALIAS = ELIGIBLE + " AND m.name=?";
     private static final String GRANTED =

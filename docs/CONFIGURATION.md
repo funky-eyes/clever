@@ -244,12 +244,34 @@ Upstream target security validation does a separate DNS lookup.
 Clever retains its route-specific authorization checks before dispatch and its explicit OAuth
 and OTLP retry policies. The client bounds responses by deadline and size and disables automatic replay.
 
+### Video asset delivery
+
 Video generation uses `CLEVER_LLM_VIDEO_JOB_TTL_SECONDS` for public job handles
 (default 86,400 seconds). Set `CLEVER_LLM_VIDEO_ASSET_ORIGINS` to extend the exact
-HTTPS origins trusted for video downloads. The built-in origins are
-`https://sfile.chatglm.cn` for Zhipu and `https://dnznrvs05pmza.cloudfront.net` for Runway.
-The outbound target policy and TLS verification also apply to these downloads.
+HTTPS origins trusted for video downloads. Separate entries with commas.
+The built-in origins are `https://sfile.chatglm.cn` for Zhipu,
+`https://dnznrvs05pmza.cloudfront.net` for Runway and
+`https://dashscope-result-sh.oss-accelerate.aliyuncs.com` and
+`https://dashscope-result-bj.oss-accelerate.aliyuncs.com` for Wan. Seedance needs
+explicit asset origins. Clever proxies downloads by default and applies the
+outbound target policy and TLS verification.
 `CLEVER_LLM_VIDEO_MAX_DOWNLOAD_BYTES` limits the streamed MP4 independently of JSON responses. It defaults to 33,554,432 bytes and accepts 1 through 268,435,456 bytes.
+
+Leave `CLEVER_LLM_VIDEO_REDIRECT_ORIGINS` empty to keep signed URLs private.
+To let authorized clients download directly, list exact HTTPS origins separated
+by commas. An origin must also pass the adapter's asset trust list and outbound
+target policy. The port must match, with 443 implied. Wildcards, paths other
+than `/`, credentials, queries and fragments are invalid. A matching
+`GET /v1/videos/{id}/content` returns an empty HTTP 302 after a fresh job,
+grant and provider check, with `Cache-Control: no-store` and
+`Referrer-Policy: no-referrer`. Clients cannot opt in via a query parameter.
+Other trusted origins continue to use the proxy.
+
+The Location URL can grant access until the asset issuer expires or revokes it.
+Protect it like a credential and redact it from logs. Clients must remove
+gateway credentials and private headers before following it, verify TLS and
+enforce their own redirect, content type and size limits. After handoff,
+Clever cannot enforce download limits or revoke a URL already issued.
 
 ## Configuration import/export
 

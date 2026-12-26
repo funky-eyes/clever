@@ -13,6 +13,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from google import genai
 from google.genai import errors, types
+from google.oauth2.credentials import Credentials
 
 from smoke_llm_batch_jobs import job_gateways
 from smoke_llm_files import Provider as FileProvider
@@ -265,7 +266,41 @@ def verify(jar, engine):
             else:
                 raise AssertionError(f"Expected {code} {google_status}")
 
+        # Force local gateway credentials and a fixed local HTTP destination for the SDK's Vertex mode.
+        publisher_requests = []
+
+        def publisher(base, project):
+            prefix = f"/v1beta1/projects/{project}/locations/us-central1/publishers/google/models/{VERTEX_ALIAS}"
+
+            def check_target(request):
+                if (request.method != "POST" or str(request.url) not in {
+                        base + prefix + ":generateContent", base + prefix + ":streamGenerateContent?alt=sse"}):
+                    raise AssertionError("Unexpected Vertex publisher destination")
+                if request.headers.get_list("authorization") != ["Bearer " + vertex_token] or "x-goog-api-key" in request.headers:
+                    raise AssertionError("Expected exactly one gateway credential")
+                publisher_requests.append((base, request.url.path))
+
+            transport = stack.enter_context(httpx.Client(
+                trust_env=False, follow_redirects=False, timeout=8, event_hooks={"request": [check_target]}))
+            return stack.enter_context(genai.Client(
+                vertexai=True, project=project, location="us-central1", credentials=Credentials(token=vertex_token),
+                http_options=types.HttpOptions(base_url=base, api_version="v1beta1", httpx_client=transport)))
+
+        publisher_first = publisher(first, "fixture-project")
+        publisher_peer = publisher(second, "fixture-project")
+        published = publisher_first.models.generate_content(model=VERTEX_ALIAS, contents="hello")
+        assert published.text == "来自 Vertex" and published.usage_metadata.total_token_count == 6
+        published_events = list(publisher_peer.models.generate_content_stream(model=VERTEX_ALIAS, contents="hello"))
+        assert "".join(event.text or "" for event in published_events) == "来自 Vertex"
+        assert published_events[-1].usage_metadata.total_token_count == 6
+        assert [path for path, _ in provider.vertex_requests[3:]] == [
+            VERTEX_MODEL_PATH + ":generateContent", VERTEX_MODEL_PATH + ":streamGenerateContent?alt=sse"]
         baseline = len(provider.calls)
+        wrong_project = publisher(second, "other-project")
+        denied(lambda: wrong_project.models.generate_content(model=VERTEX_ALIAS, contents="denied"),
+               403, "PERMISSION_DENIED")
+        assert len(provider.calls) == baseline
+        assert [base for base, _ in publisher_requests] == [first, second, second]
         denied(lambda: foreign.models.generate_content(model=PUBLIC_ALIAS, contents="denied"), 403, "PERMISSION_DENIED")
         denied(lambda: peer.models.generate_content(model="plain", contents="denied"), 403, "PERMISSION_DENIED")
         denied(lambda: origin.models.generate_content(model=PUBLIC_ALIAS, contents="invalid", config={"candidate_count": 2}),
@@ -298,7 +333,7 @@ def verify(jar, engine):
                429, "RESOURCE_EXHAUSTED")
         denied(lambda: origin.models.generate_content(model=PUBLIC_ALIAS, contents="bad arguments", config=TOOLS),
                502, "UNAVAILABLE")
-        print(f"PASS {engine}: Gemini SDK v1/v1beta JSON and SSE, function ID round trip, usage, "
+        print(f"PASS {engine}: Gemini SDK v1/v1beta and Vertex v1beta1 publisher JSON and SSE, function ID round trip, usage, "
               "native Vertex OAuth, scope and credential isolation, unsupported inputs and errors", flush=True)
 
 

@@ -20,7 +20,7 @@ final class OpenAiEmbeddings {
     private static final int MAX_DIMENSIONS = 8192;
     private static final int MAX_BASE64_CHARS = ((MAX_DIMENSIONS * Float.BYTES + 2) / 3) * 4;
     private static final Set<String> FIELDS =
-            Set.of("model", "input", "encoding_format", "dimensions", "user", "input_type");
+            Set.of("model", "input", "encoding_format", "dimensions", "user", "input_type", "embedding_types");
     private static final Set<String> INPUT_TYPES =
             Set.of("search_document", "search_query", "classification", "clustering");
 
@@ -49,6 +49,16 @@ final class OpenAiEmbeddings {
         boolean base64 = format.isTextual() && "base64".equals(format.textValue());
         if (body.has("encoding_format") && !base64 && !matches(format, "float"))
             throw Failure.invalid("encoding_format", "Expected float or base64.");
+        var types = body.get("embedding_types");
+        if (types != null) {
+            if (!types.isArray()
+                    || types.size() != 1
+                    || !matches(types.get(0), "float") && !matches(types.get(0), "base64"))
+                throw Failure.invalid("embedding_types", "Expected one encoding, float or base64.");
+            if (body.has("encoding_format") && !format.equals(types.get(0)))
+                throw Failure.invalid("embedding_types", "The embedding encoding options disagree.");
+            base64 = matches(types.get(0), "base64");
+        }
         var inputType = body.path("input_type");
         if (body.has("input_type") && (!inputType.isTextual() || !INPUT_TYPES.contains(inputType.textValue())))
             throw Failure.invalid("input_type", "Expected a supported Cohere text input type.");
