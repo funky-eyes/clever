@@ -16,6 +16,7 @@ import icu.funkye.clever.llm.LlmSpendStore.PriceRequired;
 import icu.funkye.clever.llm.LlmSpendStore.Scope;
 import icu.funkye.clever.llm.LlmSpendStore.Totals;
 import icu.funkye.clever.llm.LlmSpendStore.Window;
+import icu.funkye.clever.llm.LlmUsageStore;
 
 import javax.sql.DataSource;
 import java.math.BigDecimal;
@@ -135,6 +136,7 @@ final class JdbcLlmConditionalBudgets {
                     id)) {
                 s.executeUpdate();
             }
+            JdbcLlmBudgetBalances.discard(c, team, JdbcLlmBudgetBalances.CONDITIONAL, id);
             return state(c, team, next, now);
         });
     }
@@ -145,6 +147,7 @@ final class JdbcLlmConditionalBudgets {
             try (var s = statement(c, "DELETE FROM clever_llm_conditional_budget WHERE team_id=? AND id=?", team, id)) {
                 s.executeUpdate();
             }
+            JdbcLlmBudgetBalances.discard(c, team, JdbcLlmBudgetBalances.CONDITIONAL, id);
             return null;
         });
     }
@@ -210,14 +213,27 @@ final class JdbcLlmConditionalBudgets {
     }
 
     static void checkLimit(
-            Connection c, String team, ConditionalBudget budget, Price price, long now, boolean targetOnly)
+            Connection c,
+            String team,
+            ConditionalBudget budget,
+            Price price,
+            long now,
+            boolean targetOnly,
+            JdbcLlmBudgetBalances balances)
             throws SQLException {
         var terms = budget.terms();
         var window = terms.period().window(now, terms.timezone());
         if (terms.limit().signum() == 0) throw exceeded(budget, window, now, targetOnly);
         if (price == null || price.currency() != terms.currency()) throw PriceRequired.conditional();
-        var used = charged(c, team, budget, terms.currency(), window, now).charged();
-        if (used.compareTo(terms.limit()) >= 0 || used.add(price.hold()).compareTo(terms.limit()) > 0)
+        if (!balances.reserve(
+                JdbcLlmBudgetBalances.CONDITIONAL,
+                budget.id(),
+                budget.version(),
+                terms.currency(),
+                window,
+                terms.limit(),
+                price.hold(),
+                () -> charged(c, team, budget, terms.currency(), window, JdbcLlmBudgetBalances.BEFORE_HOLDS)))
             throw exceeded(budget, window, now, targetOnly);
     }
 
@@ -276,11 +292,33 @@ final class JdbcLlmConditionalBudgets {
     private static Totals charged(
             Connection c, String team, ConditionalBudget budget, Currency currency, Window window, long now)
             throws SQLException {
-        var selectors = budget.selectors();
-        var match = selectors.ids();
         var args = new ArrayList<Object>(
                 List.of(now, now, team, currency.name(), window.startsAtMs(), window.resetsAtMs()));
         var sql = new StringBuilder(SUMS).append(" AND s.currency=? AND s.admitted_ms>=? AND s.admitted_ms<?");
+        appendSelectors(c, budget, sql, args);
+        sql.append(" GROUP BY s.currency");
+        try (var s = statement(c, sql.toString(), args.toArray());
+                var row = s.executeQuery()) {
+            return row.next()
+                    ? JdbcLlmSpendStore.totals(row)
+                    : new Totals(currency, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO);
+        }
+    }
+
+    static boolean matches(Connection c, LlmUsageStore.Key key, ConditionalBudget budget) throws SQLException {
+        var args = new ArrayList<Object>(List.of(key.requestId(), key.attempt()));
+        var sql = new StringBuilder("SELECT 1 FROM clever_llm_usage u WHERE u.request_id=? AND u.attempt_no=?");
+        appendSelectors(c, budget, sql, args);
+        try (var s = statement(c, sql.toString(), args.toArray());
+                var row = s.executeQuery()) {
+            return row.next();
+        }
+    }
+
+    private static void appendSelectors(Connection c, ConditionalBudget budget, StringBuilder sql, List<Object> args)
+            throws SQLException {
+        var selectors = budget.selectors();
+        var match = selectors.ids();
         boolean mysql = "MySQL".equals(c.getMetaData().getDatabaseProductName());
         equality(sql, args, "u.caller_id", match.callerId(), mysql);
         equality(sql, args, "u.model_id", match.modelId(), mysql);
@@ -296,13 +334,6 @@ final class JdbcLlmConditionalBudgets {
             sql.append(" OR ");
             tagExists(sql, args, "clever_llm_usage_target_tag", tag, mysql);
             sql.append(')');
-        }
-        sql.append(" GROUP BY s.currency");
-        try (var s = statement(c, sql.toString(), args.toArray());
-                var row = s.executeQuery()) {
-            return row.next()
-                    ? JdbcLlmSpendStore.totals(row)
-                    : new Totals(currency, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO);
         }
     }
 

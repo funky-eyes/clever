@@ -2,6 +2,7 @@ package icu.funkye.clever.persistence.jdbc;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.llm.LlmBudgetTags;
 import icu.funkye.clever.llm.LlmQuotaPolicy;
 import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
@@ -21,7 +22,9 @@ import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -31,6 +34,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.SUCCESS;
+import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.UPSTREAM_ERROR;
 import static icu.funkye.clever.persistence.jdbc.JdbcLlmSpendStore.statement;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -392,6 +396,10 @@ class JdbcLlmAccountingConcurrencyTest {
                 }
                 s.execute("CREATE TEMP TABLE clever_llm_usage (LIKE clever_llm_usage INCLUDING ALL) ON COMMIT DROP");
                 s.execute("CREATE TEMP TABLE clever_llm_spend (LIKE clever_llm_spend INCLUDING ALL) ON COMMIT DROP");
+                // These synthetic tables replace the ledger for this transaction. Force the cold backfill path
+                // rather than reading a valid balance built from the permanent ledger before this test.
+                s.execute(
+                        "CREATE TEMP TABLE clever_llm_budget_balance (LIKE clever_llm_budget_balance INCLUDING ALL) ON COMMIT DROP");
                 var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
                 for (int from : List.of(1, 5, 513)) {
                     int to = from == 1 ? 4 : from == 5 ? 512 : 8192;
@@ -444,6 +452,59 @@ class JdbcLlmAccountingConcurrencyTest {
                     assertThat(after.usage() - before.usage())
                             .as("usage tuples read for %s charges", to)
                             .isBetween(1L, to == 512 ? 1024L : 8192L);
+                }
+                // An unposted terminal backlog may be arbitrarily large. A prepared batch UPDATE must
+                // visit only its selected keys, even when the planner estimates a tiny time range.
+                var window = LlmSpendStore.Period.DAY.window(JdbcLlmQuotaStore.now(c), "UTC");
+                try (var policy = statement(
+                        c,
+                        """
+                        INSERT INTO clever_llm_team_budget(team_id,version,currency,daily_limit,posted_version,
+                             posted_currency,posted_start_ms,posted_end_ms,posted_amount)
+                        VALUES (?,1,'USD',100000,1,'USD',?,?,0)
+                        """,
+                        model.teamId(),
+                        window.startsAtMs(),
+                        window.resetsAtMs())) {
+                    policy.executeUpdate();
+                }
+                JdbcLlmSpendStore.reserve(c, key, "uncapped", model, 60000, priceVersion);
+                for (var mode : List.of("force_generic_plan", "force_custom_plan")) {
+                    s.execute("SET LOCAL plan_cache_mode=" + mode);
+                    var before = ledgerReads(c);
+                    JdbcLlmSpendStore.reserve(
+                            c,
+                            new LlmUsageStore.Key(UUID.randomUUID().toString(), 1),
+                            "uncapped",
+                            model,
+                            60000,
+                            priceVersion);
+                    var after = ledgerReads(c);
+                    assertThat(after.spend() - before.spend())
+                            .as("warm posting, %s", mode)
+                            .isBetween(64L, 512L);
+                }
+                // After the backlog drains, finding no eligible terminal must also be bounded, even
+                // before ANALYZE catches up with the updated markers.
+                s.executeUpdate("UPDATE pg_temp.clever_llm_spend SET team_posted=TRUE WHERE quote_state='estimated'");
+                try (var posted = statement(
+                        c, "UPDATE clever_llm_team_budget SET posted_amount=8192 WHERE team_id=?", model.teamId())) {
+                    posted.executeUpdate();
+                }
+                for (var mode : List.of("force_generic_plan", "force_custom_plan")) {
+                    s.execute("SET LOCAL plan_cache_mode=" + mode);
+                    var before = ledgerReads(c);
+                    JdbcLlmSpendStore.reserve(
+                            c,
+                            new LlmUsageStore.Key(UUID.randomUUID().toString(), 1),
+                            "uncapped",
+                            model,
+                            60000,
+                            priceVersion);
+                    var after = ledgerReads(c);
+                    assertThat(after.spend() - before.spend())
+                            .as("warm drained, %s", mode)
+                            .isLessThanOrEqualTo(512);
                 }
             } finally {
                 c.rollback();
@@ -579,6 +640,9 @@ class JdbcLlmAccountingConcurrencyTest {
         cfg.setPassword(password);
         try (var db = new HikariDataSource(cfg)) {
             new JdbcSchemaMigrator(db, dialect).migrate();
+            try (var peer = new HikariDataSource(cfg)) {
+                checkWarmBalances(db, peer);
+            }
             if (dialect != StandardDatabaseDialect.MYSQL) checkBudgetRows(db);
             if (dialect == StandardDatabaseDialect.POSTGRESQL) checkCallerBudgetAdmission(db);
             checkScopeInitialization(db);
@@ -644,6 +708,414 @@ class JdbcLlmAccountingConcurrencyTest {
                     0,
                     new LlmQuotaStore.Limits(100L, 100L, 1000L, 10000L));
             checkWindowOrder(db, quota, LlmRegistry.PLATFORM, platformModel);
+        }
+    }
+
+    private static void checkWarmBalances(DataSource db, DataSource peer) throws Exception {
+        String team = new JdbcIdentityStore(db)
+                .createTeam("balances-" + UUID.randomUUID(), "", null, List.of())
+                .id();
+        var registry = new JdbcLlmRegistry(db, SecretCipher.fromBase64(Optional.empty()));
+        String owner = UUID.randomUUID().toString(),
+                provider = UUID.randomUUID().toString();
+        String alice = caller(registry, team, owner);
+        registry.createProvider(
+                new LlmRegistry.Provider(
+                        provider,
+                        team,
+                        "p-" + UUID.randomUUID(),
+                        "https://example.invalid/v1",
+                        "openai",
+                        true,
+                        false,
+                        0),
+                null);
+        var stored = new LlmRegistry.Model(UUID.randomUUID().toString(), team, "sample", provider, "wire", true, 1);
+        registry.createModel(stored);
+        var model = new LlmRegistry.Model(
+                stored.id(),
+                team,
+                stored.name(),
+                provider,
+                stored.providerModel(),
+                true,
+                1,
+                stored.capability(),
+                null,
+                stored.anthropicPromptCache(),
+                Map.of("tier", "internal"),
+                null,
+                Map.of(),
+                owner);
+        var usage = new JdbcLlmUsageStore(db);
+        var spend = usage.spend();
+        var usd = LlmSpendStore.Currency.USD;
+        var rate = new BigDecimal("250000");
+        var pricing = spend.replacePricing(
+                provider, "wire", 0, new LlmSpendStore.Price(usd, rate, null, rate, BigDecimal.ONE));
+        long now;
+        try (var c = db.getConnection()) {
+            now = JdbcLlmQuotaStore.now(c);
+        }
+        String zone =
+                LlmSpendStore.Period.DAY.window(now, "UTC").resetsAtMs() - now < 3600000L ? "Asia/Shanghai" : "UTC";
+        var counts = new LlmUsageStore.Counts(1, 0, null, 1);
+        var prior = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        usage.recordDeferred(prior, alice, model, false, now, 60000, false, null, null, pricing);
+        assertThat(usage.finish(prior, SUCCESS, counts, 1, null)).isTrue();
+        var limit = new BigDecimal("1.50");
+        var policy = new LlmSpendStore.ScopedBudget(
+                0, usd, limit, LlmSpendStore.Enforcement.BLOCK, List.of(), LlmSpendStore.Period.DAY, zone);
+        spend.replaceScopedBudget(team, LlmSpendStore.Scope.CALLER, alice, policy);
+        spend.replaceScopedBudget(team, LlmSpendStore.Scope.PROVIDER, provider, policy);
+        spend.replaceScopedBudget(team, LlmSpendStore.Scope.MEMBER, team, policy);
+        var conditional = spend.createConditionalBudget(
+                        team,
+                        new LlmSpendStore.ConditionalSelectors(
+                                new LlmQuotaPolicy.Match(alice, null, null),
+                                Map.of("tier", "internal"),
+                                null,
+                                Map.of(),
+                                null),
+                        new LlmSpendStore.ConditionalTerms(usd, limit, LlmSpendStore.Period.DAY, zone))
+                .budget();
+        var first = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        assertThat(usage.begin(first, alice, model, false, now)).isTrue();
+        assertThat(usage.finish(first, SUCCESS, counts, 1, null)).isTrue();
+        var sums = new ArrayList<String>();
+        var reader = new JdbcLlmUsageStore(wrap(peer, (sql, phase) -> {
+            if (phase.equals("before") && sql.contains("SUM(") && sql.contains("clever_llm_spend")) sums.add(sql);
+        }));
+        var last = new LlmUsageStore.Key(first.requestId(), 2);
+        assertThat(reader.begin(last, alice, model, false, now)).isTrue();
+        assertThat(sums)
+                .as("a second gateway must not aggregate the ledger on warm admission")
+                .isEmpty();
+        var denied = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        assertThatThrownBy(() -> reader.begin(denied, alice, model, false, now))
+                .isInstanceOf(LlmSpendStore.Exceeded.class);
+        assertThat(sums)
+                .as("a rejected admission must also use the warm balance")
+                .isEmpty();
+        assertRows(db, "clever_llm_usage", "request_id", denied.requestId(), 0);
+        assertThat(spend.conditionalBudget(team, conditional.id()).totals().charged())
+                .isEqualByComparingTo(limit);
+        assertThat(usage.finish(last, SUCCESS, counts, 1, null)).isTrue();
+        assertThat(reader.finish(last, SUCCESS, counts, 1, null)).isFalse();
+        assertThat(spend.scopedBudget(team, LlmSpendStore.Scope.CALLER, alice)
+                        .totals()
+                        .charged())
+                .isEqualByComparingTo("0.75");
+        assertThat(spend.scopedBudget(team, LlmSpendStore.Scope.PROVIDER, provider)
+                        .totals()
+                        .charged())
+                .isEqualByComparingTo("0.75");
+        assertThat(spend.scopedBudget(team, LlmSpendStore.Scope.MEMBER, team)
+                        .totals()
+                        .charged())
+                .isEqualByComparingTo("0.75");
+        assertThat(spend.conditionalBudget(team, conditional.id()).totals().charged())
+                .isEqualByComparingTo("0.75");
+        assertBalances(db, team, 4, "0.75", "0");
+
+        // Replacing two policies and then failing a third must roll back *both* cold backfills.
+        var revised = new LlmSpendStore.ScopedBudget(
+                1,
+                usd,
+                new BigDecimal("1.75"),
+                LlmSpendStore.Enforcement.BLOCK,
+                List.of(),
+                LlmSpendStore.Period.DAY,
+                zone);
+        spend.replaceScopedBudget(team, LlmSpendStore.Scope.CALLER, alice, revised);
+        spend.replaceScopedBudget(team, LlmSpendStore.Scope.MEMBER, team, revised);
+        assertThatThrownBy(() -> usage.begin(denied, alice, model, false, now))
+                .isInstanceOf(LlmSpendStore.Exceeded.class)
+                .hasMessageContaining("provider");
+        assertBalances(db, team, 2, "0.75", "0");
+        spend.replaceScopedBudget(team, LlmSpendStore.Scope.PROVIDER, provider, revised);
+        assertThatThrownBy(() -> usage.begin(denied, alice, model, false, now))
+                .isInstanceOf(LlmSpendStore.Exceeded.class)
+                .hasMessageContaining("conditional");
+        assertBalances(db, team, 1, "0.75", "0");
+        spend.replaceConditionalBudget(
+                team,
+                conditional.id(),
+                conditional.version(),
+                new LlmSpendStore.ConditionalTerms(usd, revised.limit(), LlmSpendStore.Period.DAY, zone));
+        var left = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        var right = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        var barrier = new CountDownLatch(1);
+        var second = new JdbcLlmUsageStore(peer);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var a = pool.submit(() -> compete(usage, alice, model, now, left, barrier));
+            var b = pool.submit(() -> compete(second, alice, model, now, right, barrier));
+            barrier.countDown();
+            boolean winner = a.get(10, TimeUnit.SECONDS);
+            assertThat(b.get(10, TimeUnit.SECONDS)).isNotEqualTo(winner);
+            assertBalances(peer, team, 4, "0.75", "1");
+            var held = winner ? left : right;
+            assertRows(peer, "clever_llm_usage", "request_id", (winner ? right : left).requestId(), 0);
+            try (var c = db.getConnection();
+                    var s = statement(
+                            c,
+                            "UPDATE clever_llm_spend SET hold_until=admitted_ms WHERE request_id=?",
+                            held.requestId())) {
+                assertThat(s.executeUpdate()).isOne();
+            }
+            assertThat(spend.conditionalBudget(team, conditional.id()).totals().uncertain())
+                    .isEqualByComparingTo("1");
+            assertThatThrownBy(() -> reader.begin(denied, alice, model, false, now))
+                    .isInstanceOf(LlmSpendStore.Exceeded.class);
+            var gate = new CountDownLatch(1);
+            var refund = pool.submit(() -> {
+                gate.await();
+                return usage.finish(held, UPSTREAM_ERROR, null, 1, null, true);
+            });
+            var duplicate = pool.submit(() -> {
+                gate.await();
+                return second.finish(held, UPSTREAM_ERROR, null, 1, null, true);
+            });
+            gate.countDown();
+            assertThat(refund.get(10, TimeUnit.SECONDS)).isNotEqualTo(duplicate.get(10, TimeUnit.SECONDS));
+            assertBalances(peer, team, 4, "0.75", "0");
+        }
+        // Account selected at ingress can be supplied separately from the model. Match the stored identity.
+        String account = UUID.randomUUID().toString();
+        var isolated = spend.createConditionalBudget(
+                        team,
+                        new LlmSpendStore.ConditionalSelectors(
+                                new LlmQuotaPolicy.Match(null, null, null), Map.of(), account, Map.of(), null),
+                        new LlmSpendStore.ConditionalTerms(usd, BigDecimal.ZERO, LlmSpendStore.Period.DAY, zone))
+                .budget();
+        assertThatThrownBy(() ->
+                        reader.beginRoutedAdmission(denied, alice, model, false, now, 60000, false, null, account))
+                .isInstanceOf(LlmSpendStore.Exceeded.class)
+                .hasMessageContaining("conditional");
+        assertBalances(peer, team, 4, "0.75", "0");
+        spend.deleteConditionalBudget(team, isolated.id(), isolated.version());
+
+        // A pre-migration journal writer can append a hold without participating in the balance protocol.
+        // Its missing marker must bypass the warm balance, even on a different connection.
+        var legacy = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        usage.recordDeferred(legacy, alice, model, false, now, 60000, false, null, null, null);
+        try (var c = db.getConnection();
+                var s = statement(
+                        c,
+                        """
+                INSERT INTO clever_llm_spend (request_id,attempt_no,team_id,price_version,currency,input_rate,
+                   cached_rate,output_rate,hold_amount,admitted_ms,hold_until,quote_state)
+                SELECT ?,1,team_id,price_version,currency,input_rate,cached_rate,output_rate,hold_amount,
+                   admitted_ms,hold_until,'pending' FROM clever_llm_spend WHERE request_id=? AND attempt_no=1
+                """,
+                        legacy.requestId(),
+                        prior.requestId())) {
+            assertThat(s.executeUpdate()).isOne();
+        }
+        sums.clear();
+        assertThatThrownBy(() -> reader.begin(denied, alice, model, false, now))
+                .isInstanceOf(LlmSpendStore.Exceeded.class);
+        assertThat(sums).isNotEmpty();
+        assertThat(reader.finish(legacy, UPSTREAM_ERROR, null, 1, null, true)).isTrue();
+        assertThat(spend.scopedBudget(team, LlmSpendStore.Scope.CALLER, alice)
+                        .totals()
+                        .charged())
+                .isEqualByComparingTo("0.75");
+        // Saving an existing policy under the exclusive team lock resynchronizes legacy writer markers.
+        var next = new LlmSpendStore.ScopedBudget(
+                2, usd, revised.limit(), revised.enforcement(), List.of(), revised.period(), zone);
+        spend.replaceScopedBudget(team, LlmSpendStore.Scope.CALLER, alice, next);
+        assertBalances(peer, team, 0, "0", "0");
+        assertThat(reader.begin(denied, alice, model, false, now)).isTrue();
+        assertBalances(db, team, 4, "0.75", "1");
+        assertThat(usage.finish(denied, UPSTREAM_ERROR, null, 1, null, true)).isTrue();
+        assertBalances(peer, team, 4, "0.75", "0");
+
+        // A successful warm request must not hold shared quota locks across an extra network round trip
+        // just to check old-writer markers. Both phases can guard the balance change in SQL.
+        var reads = new ArrayList<String>();
+        var observed = new JdbcLlmUsageStore(wrap(peer, (sql, phase) -> {
+            if (phase.equals("before")
+                    && sql.stripLeading().startsWith("SELECT")
+                    && sql.contains("clever_llm_spend")
+                    && sql.contains("balance_phase")) reads.add(sql);
+        }));
+        var warmed = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        assertThat(observed.begin(warmed, alice, model, false, now)).isTrue();
+        assertThat(observed.finish(warmed, UPSTREAM_ERROR, null, 1, null, true)).isTrue();
+        assertThat(reads)
+                .as("standalone ledger reads on warm reservation and settlement")
+                .isEmpty();
+        assertBalances(db, team, 4, "0.75", "0");
+        checkInterruptedRebuild(db, peer, model, alice, now, pricing);
+        checkTagChanges(db, peer, model, alice, now);
+        spend.replaceBudget(team, new LlmSpendStore.Budget(0, usd, revised.limit(), revised.period(), zone));
+        var warmTeam = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        assertThat(reader.begin(warmTeam, alice, model, false, now)).isTrue();
+        sums.clear();
+        var another = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        assertThatThrownBy(() -> reader.begin(another, alice, model, false, now))
+                .isInstanceOf(LlmSpendStore.Exceeded.class)
+                .hasMessageContaining("team");
+        assertThat(sums)
+                .as("even pending holds should not trigger a full team aggregate")
+                .isEmpty();
+        assertThat(usage.finish(warmTeam, UPSTREAM_ERROR, null, 1, null, true)).isTrue();
+        assertThat(reader.begin(another, alice, model, false, now)).isTrue();
+        assertThat(sums)
+                .as("a warm successful team reservation should only post a bounded batch")
+                .isEmpty();
+        assertThat(usage.finish(another, UPSTREAM_ERROR, null, 1, null, false)).isTrue();
+        assertThat(spend.budget(team).totals().charged()).isEqualByComparingTo("1.75");
+        assertBalances(peer, team, 5, "1.75", "0");
+    }
+
+    private static void checkInterruptedRebuild(
+            DataSource db,
+            DataSource peer,
+            LlmRegistry.Model model,
+            String caller,
+            long now,
+            LlmSpendStore.Pricing pricing)
+            throws Exception {
+        var team = model.teamId();
+        var writer = new JdbcLlmUsageStore(db);
+        var reader = new JdbcLlmUsageStore(peer);
+        var old = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        assertThat(writer.begin(old, caller, model, false, now)).isTrue();
+        // A pre-migration settlement refunds a current writer's pending quote without touching its marker.
+        try (var c = db.getConnection();
+                var usage = statement(
+                        c,
+                        "UPDATE clever_llm_usage SET outcome='UPSTREAM_ERROR',usage_state='incomplete',duration_ns=1 WHERE request_id=?",
+                        old.requestId());
+                var spend = statement(
+                        c,
+                        "UPDATE clever_llm_spend SET quote_state='refunded' WHERE request_id=? AND balance_phase=1",
+                        old.requestId())) {
+            JdbcLlmQuotaStore.transaction(c);
+            assertThat(usage.executeUpdate()).isOne();
+            assertThat(spend.executeUpdate()).isOne();
+            c.commit();
+        }
+        assertBalances(peer, team, 4, "0.75", "1");
+        var followup = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        assertThat(reader.begin(followup, caller, model, false, now)).isTrue();
+        assertThat(reader.finish(followup, UPSTREAM_ERROR, null, 1, null, true)).isTrue();
+        var policy = writer.spend().scopedBudget(team, LlmSpendStore.Scope.CALLER, caller);
+        assertThat(policy.totals().charged()).isEqualByComparingTo("0.75");
+        writer.spend().replaceScopedBudget(team, LlmSpendStore.Scope.CALLER, caller, policy.budget());
+        assertBalances(peer, team, 0, "0", "0");
+
+        var interrupted = new JdbcLlmUsageStore(wrap(db, (sql, phase) -> {
+            if (phase.equals("after") && sql.stripLeading().startsWith("INSERT INTO clever_llm_budget_balance"))
+                throw new IllegalStateException("rebuild interrupted");
+        }));
+        var retry = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        assertThatThrownBy(() -> interrupted.begin(retry, caller, model, false, now))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("rebuild interrupted");
+        assertBalances(peer, team, 0, "0", "0");
+        assertRows(peer, "clever_llm_usage", "request_id", retry.requestId(), 0);
+        assertRows(peer, "clever_llm_spend", "request_id", retry.requestId(), 0);
+        assertThat(reader.begin(retry, caller, model, false, now)).isTrue();
+        assertBalances(db, team, 4, "0.75", "1");
+        assertThat(writer.finish(retry, UPSTREAM_ERROR, null, 1, null, true)).isTrue();
+
+        // A delayed local-mode journal replay must invalidate all previously warm subjects.
+        var local = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        writer.recordDeferred(local, caller, model, false, now, 60_000, false, null, null, pricing);
+        assertBalances(peer, team, 0, "0", "0");
+        var blocked = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+        assertThatThrownBy(() -> reader.begin(blocked, caller, model, false, now))
+                .isInstanceOf(LlmSpendStore.Exceeded.class);
+        assertThat(writer.finish(local, UPSTREAM_ERROR, null, 1, null, true)).isTrue();
+        assertThat(reader.begin(blocked, caller, model, false, now)).isTrue();
+        assertThat(reader.finish(blocked, UPSTREAM_ERROR, null, 1, null, true)).isTrue();
+        assertBalances(db, team, 4, "0.75", "0");
+    }
+
+    private static void checkTagChanges(
+            DataSource db, DataSource peer, LlmRegistry.Model model, String caller, long now) throws Exception {
+        String team = model.teamId();
+        var writer = new JdbcLlmUsageStore(db);
+        var reader = new JdbcLlmUsageStore(peer);
+        var spend = writer.spend();
+        var callerKey = new LlmBudgetTags.Key(team, "caller/" + caller);
+        var targetKey = new LlmBudgetTags.Key(team, "target/" + model.id() + ":" + model.providerId());
+        var callerTags = Map.of("group", "East");
+        var targetTags = Map.of("service", "Fast");
+        var rule = spend.createConditionalBudget(
+                        team,
+                        new LlmSpendStore.ConditionalSelectors(
+                                new LlmQuotaPolicy.Match(null, null, null),
+                                Map.of(),
+                                null,
+                                Map.of(),
+                                null,
+                                callerTags,
+                                targetTags),
+                        new LlmSpendStore.ConditionalTerms(
+                                LlmSpendStore.Currency.USD, BigDecimal.ONE, LlmSpendStore.Period.MONTH, "Asia/Tokyo"))
+                .budget();
+        spend.replaceBudgetTags(callerKey, new LlmBudgetTags.Assignment(0, callerTags));
+        spend.replaceBudgetTags(targetKey, new LlmBudgetTags.Assignment(0, targetTags));
+        // Settle with the tags persisted on each attempt, in both directions across a case-only change.
+        for (int i = 0; i < 3; i++) {
+            var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
+            assertThat(reader.begin(key, caller, model, false, now)).isTrue();
+            assertThat(spend.conditionalBudget(team, rule.id()).totals().held())
+                    .isEqualByComparingTo(i == 1 ? "0" : "1");
+            if (i == 0) {
+                spend.replaceBudgetTags(callerKey, new LlmBudgetTags.Assignment(1, Map.of("group", "east")));
+                spend.replaceBudgetTags(targetKey, new LlmBudgetTags.Assignment(1, Map.of("service", "fast")));
+            } else if (i == 1) {
+                spend.replaceBudgetTags(callerKey, new LlmBudgetTags.Assignment(2, callerTags));
+                spend.replaceBudgetTags(targetKey, new LlmBudgetTags.Assignment(2, targetTags));
+            }
+            assertThat(writer.finish(key, UPSTREAM_ERROR, null, 1, null, true)).isTrue();
+            assertThat(reader.spend()
+                            .conditionalBudget(team, rule.id())
+                            .totals()
+                            .charged())
+                    .isZero();
+        }
+        spend.deleteConditionalBudget(team, rule.id(), rule.version());
+        assertBalances(peer, team, 4, "0.75", "0");
+    }
+
+    private static boolean compete(
+            JdbcLlmUsageStore usage,
+            String caller,
+            LlmRegistry.Model model,
+            long now,
+            LlmUsageStore.Key key,
+            CountDownLatch barrier)
+            throws Exception {
+        barrier.await();
+        try {
+            assertThat(usage.begin(key, caller, model, false, now)).isTrue();
+            return true;
+        } catch (LlmSpendStore.Exceeded denied) {
+            return false;
+        }
+    }
+
+    private static void assertBalances(DataSource db, String team, int count, String settled, String pending)
+            throws SQLException {
+        try (var c = db.getConnection();
+                var s = statement(
+                        c,
+                        "SELECT settled_amount,pending_amount FROM clever_llm_budget_balance WHERE team_id=?",
+                        team);
+                var row = s.executeQuery()) {
+            int seen = 0;
+            while (row.next()) {
+                assertThat(row.getBigDecimal(1)).isEqualByComparingTo(settled);
+                assertThat(row.getBigDecimal(2)).isEqualByComparingTo(pending);
+                seen++;
+            }
+            assertThat(seen).isEqualTo(count);
         }
     }
 

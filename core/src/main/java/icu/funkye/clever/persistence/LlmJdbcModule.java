@@ -266,7 +266,42 @@ public final class LlmJdbcModule implements JdbcMigrationModule, JdbcStoreModule
                     JdbcSchemaMigrator.ensureColumn(connection, "clever_llm_team_budget", "posted_end_ms", "BIGINT");
                     JdbcSchemaMigrator.ensureColumn(
                             connection, "clever_llm_team_budget", "posted_amount", "DECIMAL(50,12)");
-                }));
+                }),
+                new JdbcMigration(51, "LLM blocking budget balances", LlmJdbcModule::createBudgetBalances));
+    }
+
+    private static void createBudgetBalances(Connection c) throws SQLException {
+        // Existing terminal quotes need no rewrite. A legacy insert after cutover defaults to 0.
+        JdbcSchemaMigrator.ensureColumn(c, "clever_llm_spend", "balance_phase", "SMALLINT NOT NULL DEFAULT 2");
+        try (var sql = c.createStatement()) {
+            sql.executeUpdate("ALTER TABLE clever_llm_spend ALTER COLUMN balance_phase SET DEFAULT 0");
+            sql.executeUpdate(
+                    "UPDATE clever_llm_spend SET balance_phase=1 WHERE balance_phase=2 AND quote_state='pending'");
+            sql.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS clever_llm_budget_balance (
+                      team_id VARCHAR(36) NOT NULL, scope_kind VARCHAR(12) NOT NULL, target_key VARCHAR(64) NOT NULL,
+                      policy_version BIGINT NOT NULL, currency VARCHAR(3) NOT NULL,
+                      starts_at_ms BIGINT NOT NULL, resets_at_ms BIGINT NOT NULL,
+                      settled_amount DECIMAL(50,12) NOT NULL CHECK (settled_amount >= 0),
+                      pending_amount DECIMAL(50,12) NOT NULL CHECK (pending_amount >= 0),
+                      PRIMARY KEY(team_id,scope_kind,target_key),
+                      FOREIGN KEY(team_id) REFERENCES clever_team(id) ON DELETE CASCADE
+                    )
+                    """);
+        }
+        JdbcSchemaMigrator.ensureIndex(
+                c, "idx_llm_spend_balance_phase", "clever_llm_spend", false, "team_id", "balance_phase", "quote_state");
+        JdbcSchemaMigrator.ensureIndex(
+                c,
+                "idx_llm_spend_terminal",
+                "clever_llm_spend",
+                false,
+                "team_id",
+                "currency",
+                "balance_phase",
+                "team_posted",
+                "admitted_ms");
     }
 
     private static void budgetTags(Connection c) throws SQLException {

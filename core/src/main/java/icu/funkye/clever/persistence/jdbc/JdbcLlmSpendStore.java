@@ -169,6 +169,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                         team)) {
                     s.executeUpdate();
                 }
+                JdbcLlmBudgetBalances.discard(c, team, JdbcLlmBudgetBalances.TEAM, team);
                 var result = state(c, team, next, now);
                 c.commit();
                 return result;
@@ -259,6 +260,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                         StableKeyHash.sha256(subject))) {
                     s.executeUpdate();
                 }
+                JdbcLlmBudgetBalances.discard(c, team, scope.name(), subject);
                 var result = scopedState(c, team, scope, subject, next, now);
                 recordThresholds(c, team, new ScopedMatch(scope, subject, next), now, now);
                 c.commit();
@@ -383,11 +385,12 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
      * can share that fence. Read the policy rows in a subsequent statement so READ COMMITTED sees a writer
      * that committed while we waited. Likewise, charge queries must run after the budget locks are acquired.
      */
-    private static void lockAccounting(Connection c, String team, String caller, String provider) throws SQLException {
+    private static boolean lockAccounting(Connection c, String team, String caller, String provider)
+            throws SQLException {
         boolean shared = !LlmRegistry.PLATFORM.equals(team)
                 && "PostgreSQL".equals(c.getMetaData().getDatabaseProductName());
         lockTeam(c, team, shared);
-        if (shared) lockBudgetRows(c, team, caller, provider);
+        return !shared || lockBudgetRows(c, team, caller, provider);
     }
 
     private static boolean lockCommonBudget(Connection c, String sql, String team) throws SQLException {
@@ -401,15 +404,15 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
      * An active team budget or the first active conditional policy gives every transaction a common lock.
      * Otherwise lock all overlapping scoped budgets in the same order, including WARN thresholds.
      */
-    static void lockBudgetRows(Connection c, String team, String caller, String provider) throws SQLException {
+    static boolean lockBudgetRows(Connection c, String team, String caller, String provider) throws SQLException {
         if (lockCommonBudget(
                 c,
                 "SELECT team_id FROM clever_llm_team_budget WHERE team_id=? AND daily_limit IS NOT NULL FOR UPDATE",
-                team)) return;
+                team)) return true;
         if (lockCommonBudget(
                 c,
                 "SELECT id FROM clever_llm_conditional_budget WHERE team_id=? AND spend_limit IS NOT NULL ORDER BY id LIMIT 1 FOR UPDATE",
-                team)) return;
+                team)) return true;
         // Settlement has no member ID here. Conservatively serialize every member budget in this team.
         String sql =
                 "SELECT scope_kind, target_key FROM clever_llm_scoped_budget WHERE team_id=? AND daily_limit IS NOT NULL"
@@ -422,6 +425,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                 // Nothing to collect: the rows are locked by the statement itself.
             }
         }
+        return false;
     }
 
     @Override
@@ -506,19 +510,28 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             price = null;
         if (expectedPriceVersion != null && (price == null || pricing.version() != expectedPriceVersion))
             throw new PriceChanged();
-        TeamCharge charge = null;
+        var balances = new JdbcLlmBudgetBalances(c, team);
+        TeamCharge charge;
         if (budget.limit() != null) {
             var window = budget.period().window(now, budget.timezone());
             if (price == null || price.currency() != budget.currency()) throw new PriceRequired();
-            charge = admissionCharge(c, team, budget.currency().name(), window, stored.postedFor(window));
-            var charged = charge.total();
-            if ((!budget.period().isUtcDay(budget.timezone()) && charged.compareTo(budget.limit()) >= 0)
-                    || charged.add(price.hold()).compareTo(budget.limit()) > 0)
-                throw exhausted(null, budget.period(), window, now);
+            charge = new TeamCharge(window, stored.postedFor(window));
+            if (!balances.reserve(
+                    JdbcLlmBudgetBalances.TEAM,
+                    team,
+                    budget.version(),
+                    budget.currency(),
+                    window,
+                    budget.limit(),
+                    price.hold(),
+                    () -> charge.read(c, team, budget.currency()),
+                    budget.period().isUtcDay(budget.timezone()))) throw exhausted(null, budget.period(), window, now);
+        } else {
+            charge = null;
         }
         // Check shared limits before any refusal that could advance the route.
-        checkLimits(c, team, model, matches, conditionalMatches, price, now, false);
-        checkLimits(c, team, model, matches, conditionalMatches, price, now, true);
+        checkLimits(c, team, model, matches, conditionalMatches, price, now, false, balances);
+        checkLimits(c, team, model, matches, conditionalMatches, price, now, true, balances);
         if (price == null) return;
         if (charge != null) charge.post(c, team, budget);
         JdbcLlmUsageStore.recordBudgetTags(c, key, model.budgetTags());
@@ -527,8 +540,8 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                 """
                 INSERT INTO clever_llm_spend
                   (request_id,attempt_no,team_id,price_version,currency,input_rate,cached_rate,output_rate,hold_amount,
-                   audio_rate,admitted_ms,hold_until,quote_state)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'pending')
+                   audio_rate,admitted_ms,hold_until,quote_state,balance_phase)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'pending',1)
                 """,
                 key.requestId(),
                 key.attempt(),
@@ -546,29 +559,45 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         }
     }
 
-    // With the team locked, terminal quotes are immutable. A deferred writer can still append pending
-    // holds, so never mark them posted. This also keeps late settlements and old writers visible.
+    // Keep the migration-50 subtotal usable during rebuilds. The warm balance already includes all
+    // terminal amounts and pending holds, so posting only needs to inspect a single terminal batch.
     private static final int POST_BATCH = 64;
 
     private static final String TEAM_WINDOW = " WHERE team_id=? AND currency=? AND admitted_ms>=? AND admitted_ms<?";
     private static final String UNPOSTED = TEAM_WINDOW + " AND team_posted=FALSE";
     private static final String UNPOSTED_TERMINAL = UNPOSTED + " AND quote_state<>'pending'";
     private static final String MARK_POSTED = "UPDATE clever_llm_spend SET team_posted=TRUE" + UNPOSTED_TERMINAL;
-    private static final String MARK_BATCH = MARK_POSTED + " AND ("
+    // The selected rows already satisfy the team, currency and window predicates under the budget lock.
+    // Repeating that range can make a generic PostgreSQL plan scan the entire window to mark just 64 keys.
+    private static final String MARK_BATCH = "UPDATE clever_llm_spend SET team_posted=TRUE"
+            + " WHERE team_posted=FALSE AND quote_state<>'pending' AND ("
             + String.join(" OR ", Collections.nCopies(POST_BATCH, "(request_id=? AND attempt_no=?)")) + ")";
+    // Identical leading values make this tuple range exactly the unposted terminal slice of the window.
+    // PostgreSQL can use the complete index order even before statistics reflect a drained backlog.
+    private static final String TERMINAL_KEY = "(team_id,currency,balance_phase,team_posted,admitted_ms)";
+    private static final String TERMINAL_RANGE = " WHERE " + TERMINAL_KEY + ">=(?,?,2,FALSE,?) AND "
+            + TERMINAL_KEY + "<(?,?,2,FALSE,?) AND quote_state<>'pending'"
+            + " ORDER BY team_id,currency,balance_phase,team_posted,admitted_ms";
 
-    private record TeamCharge(
-            Window window, BigDecimal posted, BigDecimal terminal, BigDecimal pending, long unposted) {
-        BigDecimal total() {
-            return terminal.add(pending);
+    private static final class TeamCharge {
+        private final Window window;
+        private final BigDecimal posted;
+        private BigDecimal terminal;
+        private long unposted;
+
+        TeamCharge(Window window, BigDecimal posted) {
+            this.window = window;
+            this.posted = posted;
         }
 
         void post(Connection c, String team, Budget budget) throws SQLException {
-            if (posted != null && unposted < POST_BATCH) return;
+            boolean warm = terminal == null;
+            if (!warm && posted != null && unposted < POST_BATCH) return;
             BigDecimal subtotal = terminal;
-            if (posted != null && unposted > POST_BATCH) {
+            if (warm && posted == null) throw new SQLException("Missing LLM team subtotal");
+            if (warm || posted != null && unposted > POST_BATCH) {
                 // Admission counted the entire backlog. Carry only the rows marked by this transaction.
-                subtotal = posted.add(postBatch(c, team, budget));
+                subtotal = posted.add(postBatch(c, team, budget, warm));
             } else if (unposted > 0) {
                 mark(
                         c,
@@ -604,9 +633,16 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         }
 
         // Any 64 terminal quotes suffice. Their amounts are immutable under the team lock.
-        private BigDecimal postBatch(Connection c, String team, Budget budget) throws SQLException {
-            var args = new ArrayList<Object>(
-                    List.of(team, budget.currency().name(), window.startsAtMs(), window.resetsAtMs()));
+        private BigDecimal postBatch(Connection c, String team, Budget budget, boolean warm) throws SQLException {
+            String currency = budget.currency().name();
+            boolean tuple = warm && "PostgreSQL".equals(c.getMetaData().getDatabaseProductName());
+            String range = tuple
+                    ? TERMINAL_RANGE
+                    : UNPOSTED_TERMINAL + (warm ? " AND balance_phase=2" : "") + " ORDER BY admitted_ms";
+            var parameters = tuple
+                    ? new Object[] {team, currency, window.startsAtMs(), team, currency, window.resetsAtMs()}
+                    : new Object[] {team, currency, window.startsAtMs(), window.resetsAtMs()};
+            var args = new ArrayList<Object>(2 * POST_BATCH);
             int selected = 0;
             BigDecimal amount = ZERO;
             try (var s = statement(
@@ -616,8 +652,8 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                          WHEN quote_state='uncertain' THEN hold_amount ELSE 0 END
                     FROM clever_llm_spend
                     """
-                                    + UNPOSTED_TERMINAL + " LIMIT " + POST_BATCH,
-                            args.toArray());
+                                    + range + " LIMIT " + POST_BATCH,
+                            parameters);
                     var r = s.executeQuery()) {
                 // Window functions would run before LIMIT and count the whole backlog, so add the selected rows here.
                 while (r.next()) {
@@ -627,20 +663,21 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                     amount = amount.add(r.getBigDecimal(3));
                 }
             }
-            if (selected != POST_BATCH) throw new SQLException("LLM team spend changed during posting");
+            if (selected != POST_BATCH) {
+                if (warm) return ZERO;
+                throw new SQLException("LLM team spend changed during posting");
+            }
             mark(c, MARK_BATCH, POST_BATCH, args.toArray());
             return amount;
         }
-    }
 
-    private static TeamCharge admissionCharge(
-            Connection c, String team, String currency, Window window, BigDecimal posted) throws SQLException {
-        long start = window.startsAtMs(), end = window.resetsAtMs();
-        // Only the current revision and exact window own the posted flags. On a miss, include
-        // every terminal charge again, even if an overlapping previous window already posted it.
-        try (var s = statement(
-                        c,
-                        """
+        Totals read(Connection c, String team, Currency currency) throws SQLException {
+            long start = window.startsAtMs(), end = window.resetsAtMs();
+            // Only the current revision and exact window own the posted flags. On a miss, include
+            // every terminal charge again, even if an overlapping previous window already posted it.
+            try (var s = statement(
+                            c,
+                            """
                         SELECT COALESCE(SUM(CASE WHEN quote_state='estimated' THEN estimated_amount
                                    WHEN quote_state='uncertain' THEN hold_amount ELSE 0 END),0),
                                COALESCE(SUM(CASE WHEN quote_state='pending' THEN hold_amount ELSE 0 END),0),
@@ -649,17 +686,19 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                                      OR (quote_state='estimated' AND estimated_amount IS NULL) THEN 1 END)
                         FROM clever_llm_spend
                         """
-                                + (posted == null ? TEAM_WINDOW : UNPOSTED),
-                        team,
-                        currency,
-                        start,
-                        end);
-                var r = s.executeQuery()) {
-            r.next();
-            if (r.getLong(4) != 0) throw new SQLException("Invalid LLM team spend");
-            var terminal = r.getBigDecimal(1);
-            if (posted != null) terminal = terminal.add(posted);
-            return new TeamCharge(window, posted, terminal, r.getBigDecimal(2), r.getLong(3));
+                                    + (posted == null ? TEAM_WINDOW : UNPOSTED),
+                            team,
+                            currency.name(),
+                            start,
+                            end);
+                    var r = s.executeQuery()) {
+                r.next();
+                if (r.getLong(4) != 0) throw new SQLException("Invalid LLM team spend");
+                terminal = r.getBigDecimal(1);
+                if (posted != null) terminal = terminal.add(posted);
+                unposted = r.getLong(3);
+                return new Totals(currency, terminal, r.getBigDecimal(2), ZERO);
+            }
         }
     }
 
@@ -671,7 +710,8 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             List<ConditionalBudget> conditionalMatches,
             Price price,
             long now,
-            boolean targetOnly)
+            boolean targetOnly,
+            JdbcLlmBudgetBalances balances)
             throws SQLException {
         for (var match : matches) {
             var scoped = match.budget();
@@ -679,15 +719,27 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             var window = scoped.period().window(now, scoped.timezone());
             if (scoped.limit().signum() == 0) throw exhausted(match.scope(), scoped.period(), window, now);
             if (price == null || price.currency() != scoped.currency()) throw new PriceRequired(match.scope());
-            var charged = scopedPeriod(c, team, match.scope(), match.subject(), scoped.currency(), now, window, false)
-                    .charged();
-            if (charged.compareTo(scoped.limit()) >= 0
-                    || charged.add(price.hold()).compareTo(scoped.limit()) > 0)
-                throw exhausted(match.scope(), scoped.period(), window, now);
+            if (!balances.reserve(
+                    match.scope().name(),
+                    match.subject(),
+                    scoped.version(),
+                    scoped.currency(),
+                    window,
+                    scoped.limit(),
+                    price.hold(),
+                    () -> scopedPeriod(
+                            c,
+                            team,
+                            match.scope(),
+                            match.subject(),
+                            scoped.currency(),
+                            JdbcLlmBudgetBalances.BEFORE_HOLDS,
+                            window,
+                            false))) throw exhausted(match.scope(), scoped.period(), window, now);
         }
         for (var policy : conditionalMatches) {
             if (policy.selectors().targetOnly(model) == targetOnly)
-                JdbcLlmConditionalBudgets.checkLimit(c, team, policy, price, now, targetOnly);
+                JdbcLlmConditionalBudgets.checkLimit(c, team, policy, price, now, targetOnly, balances);
         }
     }
 
@@ -700,13 +752,14 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             LlmSpendStore.Pricing pricing)
             throws SQLException {
         var price = pricing.price();
+        JdbcLlmBudgetBalances.invalidate(c, model.teamId());
         try (var s = statement(
                 c,
                 """
                 INSERT INTO clever_llm_spend
                   (request_id,attempt_no,team_id,price_version,currency,input_rate,cached_rate,output_rate,hold_amount,
-                   audio_rate,admitted_ms,hold_until,quote_state)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'pending')
+                   audio_rate,admitted_ms,hold_until,quote_state,balance_phase)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'pending',1)
                 """,
                 key.requestId(),
                 key.attempt(),
@@ -745,13 +798,14 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         String team;
         String caller;
         String provider;
+        String member;
         long admittedMillis;
         BigDecimal estimated;
         try (var s = statement(
                         c,
                         """
                 SELECT s.currency,s.input_rate,s.cached_rate,s.output_rate,s.hold_amount,s.audio_rate,u.team_id,u.route_kind,
-                       u.caller_id,u.provider_id,s.admitted_ms
+                       u.caller_id,u.provider_id,s.admitted_ms,u.member_id
                 FROM clever_llm_spend s JOIN clever_llm_usage u
                   ON s.request_id=u.request_id AND s.attempt_no=u.attempt_no
                 WHERE s.request_id=? AND s.attempt_no=? AND s.quote_state='pending'
@@ -770,14 +824,16 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             caller = r.getString(9);
             provider = r.getString(10);
             admittedMillis = r.getLong(11);
+            member = r.getString(12);
         }
         // The usage row is already fenced. Serialize changes to holds with the same budgets as admission.
-        lockAccounting(c, team, caller, provider);
+        boolean mayHaveConditional = lockAccounting(c, team, caller, provider);
         String state = estimated != null ? "estimated" : refundable ? "refunded" : "uncertain";
         try (var s = statement(
                 c,
                 """
-                UPDATE clever_llm_spend SET quote_state=?,estimated_amount=? WHERE request_id=? AND attempt_no=?
+                UPDATE clever_llm_spend SET quote_state=?,estimated_amount=?,
+                    balance_phase=CASE WHEN balance_phase=0 THEN 0 ELSE 2 END WHERE request_id=? AND attempt_no=?
                 """,
                 state,
                 estimated,
@@ -785,6 +841,17 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                 key.attempt())) {
             s.executeUpdate();
         }
+        new JdbcLlmBudgetBalances(c, team)
+                .settle(
+                        key,
+                        caller,
+                        provider,
+                        member,
+                        admittedMillis,
+                        price.currency(),
+                        price.hold(),
+                        estimated != null ? estimated : refundable ? ZERO : price.hold(),
+                        mayHaveConditional);
         if (!"refunded".equals(state)) {
             // All applicable alerts for this settlement share a database timestamp.
             Long now = null;
