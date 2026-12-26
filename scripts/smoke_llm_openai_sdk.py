@@ -230,18 +230,28 @@ def wait_caller_snapshots(bases, bearer, expected_models=()):
 
 
 def wait_caller_revoked(base, bearer):
-    """Wait until the tested replica observes a revoked caller."""
+    """Require two consecutive denials before the one-shot SDK rejection check."""
     deadline = time.monotonic() + 15
+    observed = previous_denial = False
     while True:
         remaining = deadline - time.monotonic()
         assert remaining > 0, "caller revocation probe deadline exceeded"
         status, result, headers = api(base, "GET", "/v1/models", bearer=bearer,
                                       include_headers=True, timeout_seconds=min(5, remaining))
+        remaining = deadline - time.monotonic()
+        assert remaining > 0, "caller revocation probe deadline exceeded"
         if status == 401:
-            return
-        assert (status in (200, 503) or policy_changed_probe(status, result, headers)) \
-            and time.monotonic() < deadline, (status, result, headers)
-        time.sleep(0.1)
+            if previous_denial:
+                return
+            observed = True
+        else:
+            # A successful discovery after a denial is a regression, even across a publication.
+            conflict = policy_changed_probe(status, result, headers) and set(result) == {"error"}
+            assert (status == 200 and not observed) or status == 503 or conflict, status
+        previous_denial = status == 401
+        # Sample across the 250 ms refresh interval used by the two-replica fixtures.
+        # Only model discovery is repeated. Never replay an upgrade or write.
+        time.sleep(min(remaining, 0.25 if previous_denial else 0.1))
 
 
 def policy_changed_probe(status, result, headers):
