@@ -84,8 +84,15 @@ final class HttpRequestDispatch {
         // Check the original wire state before plugins, and check the transformed state again.
         GatewayResponse rejected = guard.validate(original, scheme);
         if (internal) return dispatchValidated(router, guard, original, scheme, true, rejected);
+        // Resolve once against the validated wire Host. Snapshot selection, plugins and the
+        // handler must all see the same canonical endpoint, even on a denied request.
+        GatewayRequest routed = rejected == null ? router.rewriteLlmRequest(original) : original;
+        GatewayRequest effective = routed == null ? original : routed;
+        GatewayResponse failure = routed == null
+                ? GatewayResponse.problem(400, "invalid_request_target", "Bad Request", "Invalid request target")
+                : routed == original ? rejected : guard.validate(routed, scheme);
         return router.withMcpHttpSnapshot(
-                original, rejected, () -> dispatchValidated(router, guard, original, scheme, false, rejected));
+                effective, failure, () -> dispatchValidated(router, guard, effective, scheme, false, failure));
     }
 
     private static GatewayResponse dispatchValidated(

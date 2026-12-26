@@ -1734,6 +1734,28 @@ Configure a **DashScope Fun-ASR** provider and a `fun_asr` model alias. Use the 
 
 Each task uses the caller, alias and provider quotas. Usage records report provider-reported billed duration as `audio_duration_ms`. Audio duration is tracked separately from inference tokens. [DashScope usage events](https://www.alibabacloud.com/help/en/model-studio/fun-asr-server-events)
 
+## LLM URL rewrites
+
+Use an alias when an existing client cannot change its request path. Set `CLEVER_LLM_URL_REWRITES` or `clever.llm.url.rewrites` on every gateway and restart. An absent or blank value or `[]` keeps rewriting off. In a properties file, put the JSON array on one line and follow Java properties escaping.
+
+```json
+[
+  {"name":"chat","hosts":["gateway.example.com"],"match":"^/(?:pjt/)?chat$","rewrite":"/v1/chat/completions"},
+  {"hosts":["*.apps.example.com"],"match":"^/legacy/(.+)$","rewrite":"/native/rank/$1"}
+]
+```
+
+The first rule maps `POST /chat` and `POST /pjt/chat` to the registered Chat endpoint on `gateway.example.com`. The second maps `/legacy/items` on `one.apps.example.com` to `/native/rank/items`. Configure a [passthrough mount](#mount-a-provider-operation) separately and grant the caller access to that operation. Rewriting grants no permissions.
+
+1. Clever validates the original HTTP request and checks the transport Host, ignoring its port. Each rule needs one to eight explicit hosts. A leading `*.` matches exactly one DNS label. Restrict `CLEVER_ALLOWED_HOSTS` and configure your reverse proxy to preserve or validate the incoming authority. Host is a routing input. Caller credentials and route grants still determine access.
+2. Rules run in array order. Only the first matching Host and anchored RE2/J expression applies. Paths are case-sensitive. Use a canonical slash-prefixed path of up to 1,024 ASCII characters. Segments allow letters, digits and `.-_~`. Encoded paths, repeated slashes, dot segments, registered paths under any method, reserved namespaces and WebSocket upgrades cannot select an alias. An unmatched request follows normal routing.
+3. The target is a local path. Use a literal typed endpoint or a mounted path with a fixed first segment. Only mounted paths can interpolate captures such as `$1` or `${name}`. Invalid expansions or collisions with registered non-LLM routes return HTTP 400. A rewritten path never runs through the rules again. Methods, body and query remain unchanged. Each destination applies its usual query policy. Mounted operations still require explicit allowed query names.
+4. HTTP snapshots and plugins see the effective path. Existing authorization, guardrails, cache rules, retries and accounting apply to the selected handler. The rewrite creates no extra attempt. External URLs, management endpoints, MCP, A2A, WebSocket, file, batch, fine-tuning, video, request diagnostics and direct passthrough alias paths are excluded.
+
+Supported typed targets are `GET /v1/models` and POST requests to `/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`, `/v1/messages`, `/v1/messages/count_tokens`, `/v1/responses`, `/v1/rerank`, `/v1/decisions` and `/v1/systemone`.
+
+Limit the JSON to 65,536 characters, 32 rules and 256 characters per expression. Start each expression with `^/` and end with `$`. Invalid rules stop startup. To roll back, remove the rules on every replica and restart. Before enabling a rule, check whether the source already serves a mount, since a matching rule takes precedence over mounted fallback routing.
+
 ## Governed passthrough
 
 Create an OpenAI-compatible provider for a service that accepts bearer authentication. Create a `passthrough` alias in the owning team. Set its provider operation to the exact HTTP method and path, such as `POST /rerank`, and grant the alias to the caller. With provider base URL `https://provider.example/v1`, this operation calls `https://provider.example/v1/rerank`.

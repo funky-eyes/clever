@@ -148,6 +148,7 @@ class LlmCooldownHttpSnapshotTest {
                 runtime.setGloballyEnabled(true, "test");
                 var pre = new AtomicInteger();
                 var post = new AtomicInteger();
+                var paths = Collections.synchronizedList(new ArrayList<String>());
                 var plugin = new CleverPlugin() {
                     public String name() {
                         return "cooldown-http-test-" + suffix;
@@ -158,6 +159,7 @@ class LlmCooldownHttpSnapshotTest {
                     }
 
                     public PluginDecision onHttpPreRequest(HttpPreRequestContext context) {
+                        paths.add("pre " + context.path());
                         pre.incrementAndGet();
                         if (blockPre.compareAndSet(true, false)) {
                             preEntered.countDown();
@@ -173,6 +175,7 @@ class LlmCooldownHttpSnapshotTest {
                     }
 
                     public PluginDecision onHttpPostRequest(HttpPostRequestContext context) {
+                        paths.add("post " + context.path());
                         post.incrementAndGet();
                         return PluginDecision.allow(context.responseHeaders());
                     }
@@ -229,6 +232,7 @@ class LlmCooldownHttpSnapshotTest {
                     var router = new Router(PlatformRuntimeMetrics.disabled(), TelemetryTracer.disabled(), pipeline);
                     LlmHttpPluginSnapshot.configure(router, pipeline, snapshot::get);
                     new OpenAiApi(callers, adapter, 65536).register(router);
+                    LlmUrlRewrites.configure(router, LlmUrlRewritesTest.CHAT);
                     try (var gateway = new NettyHttp1TestServer(router)) {
                         String bearer = jwt.issueApiToken(token);
                         String chat = "{\"model\":\"" + modelAlias
@@ -318,6 +322,12 @@ class LlmCooldownHttpSnapshotTest {
                                         "Bearer secondary-secret");
                         assertThat(pre).hasValue(3);
                         assertThat(post).hasValue(3);
+                        assertThat(gateway.post("/chat", bearer, chat).statusCode())
+                                .isEqualTo(200);
+                        assertThat(hits).hasSize(5).endsWith("Bearer secondary-secret");
+                        assertThat(pre).hasValue(4);
+                        assertThat(post).hasValue(4);
+                        assertThat(paths).endsWith("pre /v1/chat/completions", "post /v1/chat/completions");
                     }
                 }
             }

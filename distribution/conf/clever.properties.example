@@ -453,6 +453,10 @@ clever.snapshot.outage.max.age.ms=3600000
 # Environment variable CLEVER_LLM_REALTIME_UNINSPECTED_BINARY_TARGETS
 # clever.llm.realtime.uninspected.binary.targets=team-5/model-7@3/provider-2@0
 
+# Optional LLM path aliases. Ordered JSON rules require explicit incoming hosts. Disabled by default.
+# Use identical rules on every replica. See docs/llm-registry.md. Environment variable CLEVER_LLM_URL_REWRITES
+# clever.llm.url.rewrites=[]
+
 # === LLM Responses ===
 # Lifetime of new stateful Responses continuation IDs in seconds. Default: 86400. Environment: CLEVER_LLM_RESPONSE_AFFINITY_TTL_SECONDS.
 # clever.llm.response.affinity.ttl.seconds=

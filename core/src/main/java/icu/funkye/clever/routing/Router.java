@@ -15,6 +15,7 @@ import java.util.Objects;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 public final class Router {
@@ -140,6 +141,7 @@ public final class Router {
 
     private final List<Route> routes = new CopyOnWriteArrayList<>();
     private GatewayHandler fallback;
+    private Function<GatewayRequest, String> llmUrlRewrites;
     private final PlatformRuntimeMetrics metrics;
     private final TelemetryTracer tracer;
     private final PluginPipeline httpPlugins;
@@ -197,6 +199,25 @@ public final class Router {
     public void configureMcpHttpSnapshot(BiFunction<GatewayRequest, Boolean, McpHttpSelection> selector) {
         if (mcpHttpSnapshot != null) throw new IllegalStateException("MCP HTTP snapshot already configured");
         mcpHttpSnapshot = Objects.requireNonNull(selector);
+    }
+
+    /** Install once before listening. Only the LLM adapter interprets operator rules. */
+    public void configureLlmUrlRewrites(Function<GatewayRequest, String> selector) {
+        if (llmUrlRewrites != null) throw new IllegalStateException("LLM URL rewrites already configured");
+        llmUrlRewrites = Objects.requireNonNull(selector);
+    }
+
+    /** Return the original request for no match or a protected source, null for an invalid matched target. */
+    public GatewayRequest rewriteLlmRequest(GatewayRequest request) {
+        if (llmUrlRewrites == null) return request;
+        String target = llmUrlRewrites.apply(request);
+        if (request.path().equals(target) || registeredPath(request.path())) return request;
+        if (target == null) return null;
+        var effective = request.withRoutedPath(target);
+        if (isLlmHttpEndpoint(effective)) {
+            return lookup(request.method(), target) == null ? null : effective;
+        }
+        return fallback != null && !registeredPath(target) ? effective : null;
     }
 
     /** Install before the server starts; LLM selection uses its own composite snapshot. */
@@ -358,13 +379,7 @@ public final class Router {
     private boolean isLlmHttpCandidate(GatewayRequest request) {
         if (isLlmHttpEndpoint(request)) return true;
         if (llmHttpSnapshot == null || fallback == null || isMcpHttpEndpoint(request)) return false;
-        String normalized = RequestPathSemantics.normalizeForRouting(request.path());
-        // This is the same all-method path fence used by handleFallback: an existing
-        // management route never becomes an LLM mounted passthrough candidate.
-        for (Route route : routes) {
-            if (route.pattern.match(normalized) != null) return false;
-        }
-        return true;
+        return !registeredPath(request.path());
     }
 
     private static final class SetHolder {
@@ -519,12 +534,17 @@ public final class Router {
     }
 
     public GatewayResponse handleFallback(GatewayRequest request) throws Exception {
-        if (fallback == null) return null;
-        String normalized = RequestPathSemantics.normalizeForRouting(request.path());
-        for (Route route : routes) {
-            if (route.pattern.match(normalized) != null) return null;
-        }
+        if (fallback == null || registeredPath(request.path())) return null;
         return fallback.handle(request);
+    }
+
+    /** A path registered for any method cannot become a mount or an incoming alias for another method. */
+    private boolean registeredPath(String path) {
+        String normalized = RequestPathSemantics.normalizeForRouting(path);
+        for (Route route : routes) {
+            if (route.pattern.match(normalized) != null) return true;
+        }
+        return false;
     }
 
     private void add(String method, String path, GatewayHandler handler) {

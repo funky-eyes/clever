@@ -358,6 +358,8 @@ Realtime rejects binary messages by default. Only [enable binary forwarding](../
 
 Set a path prefix, an inbound Host rule, or both in `passthrough_match` to mount a granted operation under a custom path. [Mount a provider operation](../../llm-registry.md#mount-a-provider-operation)
 
+To keep an existing client path, set `CLEVER_LLM_URL_REWRITES` on every replica and restart. The first rule matching the incoming Host and path selects an existing inference endpoint or an authorized mount. Rewriting defaults to off. [LLM URL rewrites](../../llm-registry.md#llm-url-rewrites)
+
 Set **Capability → Embeddings** when configuring an embedding alias and grant that alias to the caller token. Use the same alias with `client.embeddings.create(model="search-embedding", input=["first", "second"])`. Usage is attributed to the caller, alias and actual provider. [Embeddings API](../../llm-registry.md#embeddings)
 
 Create a **Rerank** alias using a provider that serves the compatible `/rerank` endpoint, then grant the alias to the caller token. Send a query, a list of text documents and an optional `top_n`. Results identify the ranked documents by their original indices. [Rerank API](../../llm-registry.md#rerank)

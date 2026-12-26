@@ -4,6 +4,8 @@
 
 **Deployment boundary.** Two Clever replicas can share eligible Chat replies through PostgreSQL or MySQL. Each gateway measures its own routing signals and enforces RPM, conditional rate limits and concurrency per process in both accounting modes. Routing a caller to a stable gateway can reduce split counting. Choosing an upstream target inside that gateway cannot provide this affinity. See the [quota operating guidance](llm-registry.md#caller-model-and-provider-quotas) and the [decision on per-instance RPM](https://github.com/funky-eyes/clever/issues/365#issuecomment-7473882053).
 
+[LLM URL rewrites](llm-registry.md#llm-url-rewrites) use process startup configuration. Database refreshes leave the rules unchanged. Deploy the same ordered list to every replica. During a rolling restart, direct traffic to replicas with the intended rules and check each Host, path and authorization grant before switching traffic.
+
 ## Choose a billing topology
 
 Set `clever.llm.accounting.mode=local` or `clever.llm.accounting.mode=database` in `clever.properties`. At startup `CLEVER_LLM_ACCOUNTING_MODE` overrides the selected file. An absent setting defaults to `local`. Blank or unsupported values fail startup. Use one mode across the deployment.
