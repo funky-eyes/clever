@@ -184,6 +184,7 @@ final class OpenAiDecisions {
     static Result response(byte[] bytes, String alias, Request request) {
         var upstream = object(bytes);
         if (upstream == null
+                || upstream.hasNonNull("error")
                 || !text(upstream.path("model"), 1024)
                 || upstream.path("model").asString().isBlank()) throw Failure.provider();
         var questions = request.body().get("questions");

@@ -93,7 +93,8 @@ class LlmHeadroomContinuationHttpTest {
                 assertThat(request.at("/gateway/session_affinity").booleanValue())
                         .isTrue();
                 assertThat(request.path("messages").isArray()).isTrue();
-                assertThat(request.toString()).doesNotContain(PROVIDER, SIDECAR);
+                assertThat(request.toString())
+                        .doesNotContain(PROVIDER, SIDECAR, "protected assistant", "latest question");
             });
             assertThat(mock.relays).hasSize(2);
             assertThat(mock.relays.getFirst().path("round").intValue()).isZero();

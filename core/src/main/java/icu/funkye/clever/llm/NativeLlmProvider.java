@@ -39,6 +39,13 @@ interface NativeLlmProvider {
 
     ObjectNode embeddingsResponse(byte[] body, OpenAiEmbeddings.Request input, String nativeModel);
 
+    /** Validate before projecting native vectors into a new envelope that drops provider metadata. */
+    static ObjectNode embeddingEnvelope(byte[] body) {
+        var source = OpenAiChatJson.object(body);
+        if (source == null || source.has("error")) throw OpenAiApi.Failure.provider();
+        return source;
+    }
+
     default Stream stream(String nativeModel, int frameLimit) {
         return stream(nativeModel, frameLimit, false);
     }

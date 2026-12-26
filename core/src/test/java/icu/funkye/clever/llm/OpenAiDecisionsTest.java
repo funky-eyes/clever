@@ -188,12 +188,45 @@ class OpenAiDecisionsTest {
         assertThatThrownBy(() -> request(body.toString(), false)).isInstanceOf(OpenAiApi.Failure.class);
     }
 
+    @Test
+    void rejectsATopLevelErrorMixedIntoOtherwiseValidAnswers() {
+        for (boolean systemOne : List.of(false, true)) {
+            var canonical = request(SYSTEM, true);
+            var spec = systemOne ? canonical : request(canonical.body().toString(), false);
+            // An absent or null error leaves a valid answer document unchanged.
+            var clean = result(spec, ANSWERS, USAGE);
+            assertThat(clean.counts()).isEqualTo(new LlmUsageStore.Counts(20, 5, 5L, 25, 2L));
+            var nullError = resultWithError(spec, ANSWERS, USAGE, "null");
+            assertThat(nullError.counts()).isEqualTo(new LlmUsageStore.Counts(20, 5, 5L, 25, 2L));
+            assertThat(nullError.body()).isEqualTo(clean.body());
+            // A non-null error next to valid answers, usage and model is not a successful decision.
+            assertThatThrownBy(() -> resultWithError(
+                            spec,
+                            ANSWERS,
+                            USAGE,
+                            "{\"code\":\"server_error\",\"message\":\"private-decision-detail\"}"))
+                    .as("systemOne %s", systemOne)
+                    .isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> {
+                        assertThat(failure.status).isEqualTo(502);
+                        assertThat(failure.getMessage()).doesNotContain("private-decision-detail", "provider-only");
+                    });
+        }
+    }
+
     private static OpenAiDecisions.Request request(String raw, boolean systemOne) {
         return OpenAiDecisions.request(raw.getBytes(StandardCharsets.UTF_8), systemOne);
     }
 
     private static OpenAiDecisions.Result result(OpenAiDecisions.Request request, String answers, String usage) {
         String json = "{\"model\":\"provider-native\",\"answers\":" + answers + ",\"usage\":" + usage + "}";
+        return OpenAiDecisions.response(json.getBytes(StandardCharsets.UTF_8), "judge", request);
+    }
+
+    /** The same wire document with a top-level {@code error} member appended verbatim. */
+    private static OpenAiDecisions.Result resultWithError(
+            OpenAiDecisions.Request request, String answers, String usage, String error) {
+        String json = "{\"model\":\"provider-native\",\"answers\":" + answers + ",\"usage\":" + usage + ",\"error\":"
+                + error + "}";
         return OpenAiDecisions.response(json.getBytes(StandardCharsets.UTF_8), "judge", request);
     }
 

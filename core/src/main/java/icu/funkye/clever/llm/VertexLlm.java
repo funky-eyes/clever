@@ -252,8 +252,7 @@ final class VertexLlm implements NativeLlmProvider {
 
     @Override
     public ObjectNode embeddingsResponse(byte[] body, OpenAiEmbeddings.Request input, String nativeModel) {
-        var root = OpenAiChatJson.object(body);
-        if (root == null) throw Failure.provider();
+        var root = NativeLlmProvider.embeddingEnvelope(body);
         var predictions = root.path("predictions");
         if (!predictions.isArray() || predictions.size() != input.count()) throw Failure.provider();
         var result = JSON.createObjectNode().put("object", "list").put("model", nativeModel);

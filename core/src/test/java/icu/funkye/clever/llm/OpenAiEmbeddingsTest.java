@@ -9,6 +9,58 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class OpenAiEmbeddingsTest {
     @Test
+    void rejectsAzureCohereErrorsBeforeConvertingVectors() {
+        var request = input("\"text\"");
+        checkNativeEnvelope(
+                """
+                {"embeddings":{"float":[[0.5,-1.5]]}}
+                """,
+                body -> AzureCohere.embeddingsResponse(body, "alias", request).body());
+    }
+
+    @Test
+    void rejectsVertexErrorsBeforeConvertingVectors() {
+        var request = input("\"text\"");
+        var vertex = new VertexLlm();
+        checkNativeEnvelope(
+                """
+                {"predictions":[{"embeddings":{"values":[0.5,-1.5],"statistics":{"token_count":2}}}]}
+                """,
+                body -> vertex.embeddingsResponse(body, request, "gemini-embedding-001"));
+    }
+
+    @Test
+    void rejectsBedrockErrorsBeforeConvertingVectors() {
+        var request = OpenAiEmbeddings.request(
+                bytes("""
+                {"model":"alias","input":"text","dimensions":256}
+                """));
+        var bedrock = new BedrockLlm();
+        String row = "0.5,".repeat(255) + "0.5";
+        checkNativeEnvelope(
+                "{\"embedding\":[" + row + "],\"inputTextTokenCount\":7}",
+                body -> bedrock.embeddingsResponse(body, request, "amazon.titan-embed-text-v2:0"));
+        checkNativeEnvelope(
+                "{\"embeddings\":{\"float\":[[" + row + "]]}}",
+                body -> bedrock.embeddingsResponse(body, request, "cohere.embed-v4:0"));
+    }
+
+    private static void checkNativeEnvelope(
+            String valid, java.util.function.Function<byte[], tools.jackson.databind.node.ObjectNode> decode) {
+        assertThat(decode.apply(bytes(valid)).at("/data/0/embedding/0").doubleValue())
+                .isEqualTo(0.5);
+        for (String error : new String[] {"{\"message\":\"private-native-error\"}", "null"}) {
+            var mixed = "{\"error\":" + error + "," + valid.strip().substring(1);
+            assertThatThrownBy(() -> decode.apply(bytes(mixed)))
+                    .isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> {
+                        assertThat(failure.status).isEqualTo(502);
+                        assertThat(failure.getMessage()).doesNotContain("private-native-error");
+                    });
+        }
+        assertThatThrownBy(() -> decode.apply(bytes("[]"))).isInstanceOf(OpenAiApi.Failure.class);
+    }
+
+    @Test
     void acceptsAllFourInputShapesAndChecksTheirBounds() {
         assertThat(input("\"文字\"").count()).isOne();
         assertThat(input("[\"one\",\"two\"]").count()).isEqualTo(2);

@@ -52,8 +52,7 @@ final class AzureCohere {
     }
 
     static OpenAiChatAdapter.JsonResult embeddingsResponse(byte[] bytes, String alias, OpenAiEmbeddings.Request input) {
-        var upstream = OpenAiChatJson.object(bytes);
-        if (upstream == null) throw Failure.provider();
+        var upstream = NativeLlmProvider.embeddingEnvelope(bytes);
         var vectors = upstream.path("embeddings").path("float");
         if (!vectors.isArray() || vectors.size() != input.count()) throw Failure.provider();
         var projected = JSON.createObjectNode().put("object", "list").put("model", alias);

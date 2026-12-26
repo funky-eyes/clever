@@ -105,12 +105,78 @@ record LlmHeadroomTranscript(ObjectNode source, Wire wire, List<Slot> slots, int
                 .put("can_redrive", redrive)
                 .put("can_relay_response", false)
                 .put("session_affinity", true);
-        var history = source.path(wire.history);
+        var original = source.path(wire.history);
+        var history = compressionShape(original, redrive);
+        for (var slot : slots) slot.write(history, original.at(slot.path()).asText());
         if (redrive && wire == Wire.RESPONSES) payload.set("messages", responsesAsChat(history));
         else payload.set(wire.history, history);
         if (wire == Wire.MESSAGES) payload.put("system", "");
         if (source.has("stream")) payload.set("stream", source.get("stream"));
         return payload;
+    }
+
+    // Build a separate wire view. Only slots that project() can copy back receive original text.
+    private static ArrayNode compressionShape(JsonNode original, boolean redrive) {
+        var rows = JSON.createArrayNode();
+        for (var item : original) {
+            var row = rows.addObject();
+            for (String key : IDENTITY) {
+                if (item.path(key).isTextual()) row.set(key, item.get(key));
+            }
+            switch (item.path("type").asText("")) {
+                case "function_call" -> row.put("arguments", "{}");
+                case "function_call_output" -> row.put("output", ".");
+                default -> {
+                    if (item.has("content")) row.set("content", placeholder(item.path("content"), redrive));
+                    if (item.has("tool_calls")) {
+                        var calls = row.putArray("tool_calls");
+                        for (var call : item.path("tool_calls")) {
+                            var target = calls.addObject()
+                                    .put("type", "function")
+                                    .put("id", call.path("id").asText());
+                            target.set("function", functionPlaceholder(call.path("function")));
+                        }
+                    } else if (item.has("function_call")) {
+                        row.set("function_call", functionPlaceholder(item.path("function_call")));
+                    } else if (!item.hasNonNull("content")) {
+                        row.put("content", ".");
+                    }
+                }
+            }
+        }
+        return rows;
+    }
+
+    private static ObjectNode functionPlaceholder(JsonNode call) {
+        return JSON.createObjectNode().put("name", call.path("name").asText()).put("arguments", "{}");
+    }
+
+    private static JsonNode placeholder(JsonNode value, boolean redrive) {
+        if (!value.isArray())
+            return value.isNull() ? value : JSON.getNodeFactory().stringNode(".");
+        var blocks = JSON.createArrayNode();
+        for (var part : value) {
+            var block = blocks.addObject();
+            String type = part.path("type").asText("");
+            switch (type) {
+                case "tool_use" ->
+                    block.put("type", type)
+                            .put("name", part.path("name").asText())
+                            .put("id", part.path("id").asText())
+                            .putObject("input");
+                case "tool_result" ->
+                    block.put("type", type)
+                            .put("tool_use_id", part.path("tool_use_id").asText())
+                            .set("content", placeholder(part.path("content"), redrive));
+                case "refusal" -> {
+                    if (redrive) block.put("type", "text").put("text", ".");
+                    else block.put("type", type).put("refusal", ".");
+                }
+                case "input_text", "output_text" -> block.put("type", type).put("text", ".");
+                default -> block.put("type", "text").put("text", ".");
+            }
+        }
+        return blocks;
     }
 
     ObjectNode project(JsonNode offered, boolean responsesAsChat, Set<String> hashes) {

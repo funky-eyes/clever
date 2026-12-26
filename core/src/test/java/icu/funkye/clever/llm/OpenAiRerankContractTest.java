@@ -749,6 +749,36 @@ class OpenAiRerankContractTest {
         assertThat(usage.aggregate(team, tokenId, embedFoundry).input()).isEqualByComparingTo("7");
         assertThat(usage.aggregate(team, tokenId, embedBedrock).reported()).isZero();
         assertThat(observed).isEmpty();
+        for (boolean azure : List.of(true, false)) {
+            String id = azure ? embedFoundry : embedBedrock;
+            String alias = azure ? "foundry-embed" : "bedrock-embed";
+            String request =
+                    """
+                    {"model":"%s","input":"text","input_type":"search_query","dimensions":256}
+                    """
+                            .formatted(alias);
+            var before = usage.aggregate(team, tokenId, id);
+            reply.set(new Reply(
+                    200,
+                    """
+                    {"embeddings":{"float":[[%s]]},"error":{"message":"private-vector-error"},
+                     "meta":{"billed_units":{"input_tokens":99}}}
+                    """
+                            .formatted(row)));
+            var failed = gateway.post(embed, token, request);
+            assertThat(failed.statusCode()).as(alias).isEqualTo(502);
+            assertThat(failed.body())
+                    .contains("upstream_error")
+                    .doesNotContain("private-vector-error", "azure-cohere-key");
+            assertThat(observed.remove().path()).isEqualTo(azure ? foundryEmbed.path() : awsEmbed.path());
+            assertThat(observed).isEmpty();
+            var after = usage.aggregate(team, tokenId, id);
+            assertThat(after.attempts()).isEqualTo(before.attempts() + 1);
+            assertThat(after.succeeded()).isEqualTo(before.succeeded());
+            assertThat(after.reported()).isEqualTo(before.reported());
+            assertThat(after.input()).isEqualTo(before.input());
+            assertThat(after.upstreamErrors()).isEqualTo(before.upstreamErrors() + 1);
+        }
     }
 
     private static String cloudAlias(
