@@ -153,6 +153,63 @@ class LlmHeadroomHttpTest {
     }
 
     @Test
+    void optInTurnLimitCountsUtf8BytesAndRetainsLegacyPolicies() throws Exception {
+        try (var fixture = new Fixture();
+                var transport = new ApacheLlmTransport(2, Duration.ofSeconds(5))) {
+            var headroom = new LlmHeadroom(transport, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false));
+            var config = JSON.createObjectNode()
+                    .put("api_base", fixture.origin() + "/headroom")
+                    .put("timeout_ms", 5000);
+            assertThat(LlmHeadroom.Config.parse(config).toJson().has("turn_id_utf8"))
+                    .isFalse();
+            assertThat(LlmHeadroom.Config.parse(config.put("turn_id_utf8", false))
+                            .toJson()
+                            .has("turn_id_utf8"))
+                    .isFalse();
+            for (String bad : List.of("null", "1", "\"true\"", "{}")) {
+                config.set("turn_id_utf8", JSON.readTree(bad));
+                assertThatThrownBy(() -> LlmHeadroom.Config.parse(config)).isInstanceOf(IllegalArgumentException.class);
+            }
+            var policy =
+                    new LlmHeadroom.Policy(LlmHeadroom.Config.parse(config.put("turn_id_utf8", true)), SIDECAR_TOKEN);
+            assertThat(policy.config().toJson().path("turn_id_utf8").booleanValue())
+                    .isTrue();
+            var original = OpenAiChatJson.request(bytes(CHAT_BODY.formatted(false, OLD)));
+            for (String prefix : List.of("界".repeat(41), "🌐".repeat(30) + "界")) {
+                for (int size : List.of(127, 128, 129)) {
+                    String id = prefix + "x".repeat(size - 123);
+                    assertThat(id.getBytes(StandardCharsets.UTF_8)).hasSize(size);
+                    fixture.turnJson.set(JSON.writeValueAsString(id));
+                    java.util.concurrent.Callable<LlmHeadroom.Prepared> prepare = () -> headroom.prepare(
+                            original,
+                            "native-chat",
+                            LlmHeadroomTranscript.Wire.CHAT,
+                            policy,
+                            false,
+                            false,
+                            System.nanoTime() + TimeUnit.SECONDS.toNanos(5),
+                            RequestAbortSignal.NONE,
+                            () -> {});
+                    if (size <= 128) {
+                        assertThat(prepare.call()
+                                        .body()
+                                        .at("/messages/1/content")
+                                        .asText())
+                                .isEqualTo("short note");
+                    } else {
+                        assertThatThrownBy(prepare::call).isInstanceOfSatisfying(OpenAiApi.Failure.class, e -> {
+                            assertThat(e.status).isEqualTo(502);
+                            assertThat(e.code).isEqualTo("headroom_error");
+                            assertThat(e.getMessage()).doesNotContain(id, SIDECAR_TOKEN, OLD);
+                        });
+                    }
+                }
+            }
+            assertThat(fixture.sidecarCalls).hasValue(6);
+        }
+    }
+
+    @Test
     void compressionRequiresAValidUnicodeTurnIdWithinTheExistingLengthLimit() throws Exception {
         try (var fixture = new Fixture();
                 var transport = new ApacheLlmTransport(2, Duration.ofSeconds(5))) {

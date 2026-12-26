@@ -19,7 +19,11 @@ final class LlmUsageAttempt {
     private static final Pattern TRACE_MODEL = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.:/-]{0,254}");
 
     private record RoutedAttempt(
-            LlmRoutingSignal.Attempt observation, TelemetryTracer telemetry, String adapter, String accountId) {}
+            LlmRoutingSignal.Attempt observation,
+            TelemetryTracer telemetry,
+            String adapter,
+            String accountId,
+            LlmHeadroomEstimates headroom) {}
 
     private final LlmUsageStore store;
     private final LlmUsageStore.Key key;
@@ -58,8 +62,25 @@ final class LlmUsageAttempt {
             String accountId,
             ScopedValue.CallableOp<T, Exception> dispatch)
             throws Exception {
-        return ScopedValue.where(ROUTE, new RoutedAttempt(attempt, telemetry, adapter, accountId))
+        return withRoute(attempt, telemetry, adapter, accountId, null, dispatch);
+    }
+
+    static <T> T withRoute(
+            LlmRoutingSignal.Attempt attempt,
+            TelemetryTracer telemetry,
+            String adapter,
+            String accountId,
+            LlmHeadroomEstimates headroom,
+            ScopedValue.CallableOp<T, Exception> dispatch)
+            throws Exception {
+        if (headroom != null) headroom.beginAttempt();
+        return ScopedValue.where(ROUTE, new RoutedAttempt(attempt, telemetry, adapter, accountId, headroom))
                 .call(dispatch);
+    }
+
+    // Even an ordinary nested dispatch owns its own route. Do not inherit a parent turn's estimate.
+    static LlmHeadroomEstimates headroomEstimates() {
+        return ROUTE.isBound() ? ROUTE.get().headroom() : null;
     }
 
     static LlmUsageAttempt begin(

@@ -402,7 +402,11 @@ Anthropic SDK 可將 Clever 呼叫權杖用作 API Key，使用已授權的 Chat
 
 在路由策略中依優先順序加入標頭、Cookie、呼叫端金鑰 ID 與用戶端 IP。閘道採用第一個非空值，自訂來源會略過回應快取。主備目標的重試次數留空時沿用模型預設值，也可分別填入 0–5 次，0 代表不重試該目標。首次呼叫、重試、切換帳號和容錯移轉合計最多 9 次。語意查詢和 Headroom CCR 後續呼叫另計。
 
-在 Responses 模型別名的 **Headroom 策略**中選擇信任的壓縮服務。有狀態別名只傳送本次請求中符合條件的歷史，一律停用 CCR。支援檢索的無狀態路由可啟用 CCR，並個別允許透過 OpenAI Chat 或 Anthropic Messages 橋接的請求。供應商的每次呼叫皆單獨計量。選用的用量彙總功能需要每輪都回報用量。啟用 `X-Clever-Headroom-Affinity` 後，請設定負載平衡器，讓路由鍵相同的請求送至同一個 Headroom 執行個體。
+在 Responses 模型別名的 **Headroom 策略**中選擇信任的壓縮服務。有狀態別名只傳送本次請求中符合條件的歷史，一律停用 CCR。支援檢索的無狀態路由可啟用 CCR，並個別允許透過 OpenAI Chat 或 Anthropic Messages 橋接的請求。供應商的每次呼叫皆單獨計量。彙總用量時預設要求每輪都回報用量。啟用 `X-Clever-Headroom-Affinity` 後，請設定負載平衡器，讓路由鍵相同的請求送至同一個 Headroom 執行個體。
+
+升級所有副本後，可啟用 `turn_id_utf8`，將 Headroom 回合 ID 限制在 128 個 UTF-8 位元組內。啟用 CCR 和用量彙總後，才可開啟 `estimate_missing_usage`。符合條件的非串流回應含估算值時會附上 `X-Clever-Usage-Estimated: true`。估算值預設計入權杖配額，預留費用仍記為不確定支出。兩項預設關閉，降版前請先關閉。
+
+若要讓同一呼叫者重複送出相同 Chat 請求時重用已完成的 CCR 回覆，請啟用 `cache_retrieval`、檢索和用量彙總，並將快取期限設為正數。僅支援呼叫者範圍的精確快取與直接路由。命中時重新驗證授權及檢查規則，傳回首次彙總值，略過壓縮和生成，避免重複計費。用量經估算、沒有接續或包含應用工具時不寫入此快取。
 
 [用量匯出](../../llm-registry.md#object-storage-usage-export)可分別設定 S3 相容 HTTPS 端點、Google Cloud Storage 與 Azure Blob。請使用專用憑證。非同步傳送可能遺失事件。如需替換 Azure Blob 預設位址，請將 `CLEVER_LLM_AZURE_BLOB_ENDPOINT` 設為受信任的 HTTPS 來源位址。如需自訂 GCS XML API 位址，請僅將 `CLEVER_LLM_GCS_ENDPOINT` 設為受信任的 HTTPS 來源位址。此位址會收到儲存空間存取權杖，權杖仍由 Google 核發。
 

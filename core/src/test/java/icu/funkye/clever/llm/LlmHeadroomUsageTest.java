@@ -2,6 +2,7 @@ package icu.funkye.clever.llm;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -11,6 +12,288 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class LlmHeadroomUsageTest {
+    @Test
+    void exactTotalsDoNotTurnReportedTokensIntoEstimates() throws Exception {
+        for (var wire : java.util.List.of(Wire.CHAT, Wire.RESPONSES)) {
+            for (int n : new int[] {0, 10}) {
+                var response = JSON.createObjectNode();
+                var usage = response.putObject("usage")
+                        .put(wire == Wire.CHAT ? "prompt_tokens" : "input_tokens", n)
+                        .put(wire == Wire.CHAT ? "completion_tokens" : "output_tokens", n);
+                var turn = new LlmHeadroomEstimates();
+                var counts = new LlmUsageStore.Counts(n, n, 0L, 2L * n);
+                LlmUsageAttempt.withRoute(null, null, "openai", null, turn, () -> {
+                    var complete = LlmHeadroomEstimates.complete(
+                            wire,
+                            JSON.writeValueAsBytes(JSON.createObjectNode()),
+                            JSON.writeValueAsBytes(response),
+                            false);
+                    var result = OpenAiChatJson.object(complete);
+                    assertThat(result.at("/usage/total_tokens").longValue()).isEqualTo(2L * n);
+                    assertThat(turn.estimated()).isFalse();
+                    assertThat(LlmHeadroomEstimates.metered(counts)).isSameAs(counts);
+                    assertThat(LlmHeadroomEstimates.forRelay(turn, result)).isSameAs(result);
+                    return null;
+                });
+                usage.put(wire == Wire.CHAT ? "prompt_tokens" : "input_tokens", Long.MAX_VALUE)
+                        .put(wire == Wire.CHAT ? "completion_tokens" : "output_tokens", 1);
+                assertThatThrownBy(() -> turn.fill(wire, JSON.createObjectNode(), response, false))
+                        .isInstanceOf(OpenAiApi.Failure.class);
+                assertThat(turn.estimated()).isFalse();
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Wire.class)
+    void noOutputIsNeededForInputOnlyEstimation(Wire wire) {
+        var request = JSON.createObjectNode().put("model", "gpt-test");
+        request.putArray(wire.history).addObject().put("role", "user").put("content", "hi");
+        var response = JSON.createObjectNode();
+        String in = wire == Wire.CHAT ? "prompt_tokens" : "input_tokens";
+        String out = wire == Wire.CHAT ? "completion_tokens" : "output_tokens";
+        var usage = response.putObject("usage").put(out, 0);
+        if (wire == Wire.CHAT)
+            response.putArray("choices").addObject().putObject("message").put("content", "");
+        else
+            response.putArray(wire == Wire.MESSAGES ? "content" : "output")
+                    .addObject()
+                    .put("type", "audio");
+        var turn = new LlmHeadroomEstimates();
+        assertThat(turn.fill(wire, request, response, false)).isTrue();
+        assertThat(usage.path(in).longValue()).isPositive();
+        assertThat(usage.path(out).longValue()).isZero();
+        assertThat(turn.estimated()).isTrue();
+    }
+
+    @ParameterizedTest
+    @EnumSource(Wire.class)
+    void reportedMediaInputIsPreservedForOutputOnlyEstimation(Wire wire) {
+        var request = JSON.createObjectNode().put("model", "gpt-test");
+        request.putArray(wire.history)
+                .addObject()
+                .put("role", "user")
+                .putArray("content")
+                .addObject()
+                .put("type", wire == Wire.CHAT ? "image_url" : "image");
+        var response = JSON.createObjectNode();
+        String in = wire == Wire.CHAT ? "prompt_tokens" : "input_tokens";
+        String out = wire == Wire.CHAT ? "completion_tokens" : "output_tokens";
+        var turn = new LlmHeadroomEstimates();
+        var usage = response.putObject("usage").put(in, 51);
+        if (wire == Wire.CHAT)
+            response.putArray("choices").addObject().putObject("message").put("content", "hi");
+        else
+            response.putArray(wire == Wire.MESSAGES ? "content" : "output")
+                    .addObject()
+                    .put("type", "text")
+                    .put("text", "hi");
+        assertThat(turn.fill(wire, request, response, false)).isTrue();
+        assertThat(usage.path(in).longValue()).isEqualTo(51);
+        assertThat(usage.path(out).longValue()).isPositive();
+        assertThat(turn.estimated()).isTrue();
+    }
+
+    @Test
+    void nestedOrdinaryDispatchDoesNotInheritTheOuterRetrievalEstimate() throws Exception {
+        var turn = new LlmHeadroomEstimates();
+        var request = JSON.writeValueAsBytes(
+                JSON.readTree(
+                        """
+                {"model":"gpt-test","messages":[{"role":"user","content":"hello"}]}
+                """));
+        var reply = JSON.writeValueAsBytes(
+                JSON.readTree("""
+                {"choices":[{"message":{"content":"answer"}}]}
+                """));
+        var counts = new LlmUsageStore.Counts(10, 6, 0L, 16);
+        LlmUsageAttempt.withRoute(null, null, "openai", null, turn, () -> {
+            var measured = LlmHeadroomEstimates.complete(Wire.CHAT, request, reply, false);
+            assertThat(JSON.readTree(measured).has("usage")).isTrue();
+            assertThat(LlmHeadroomEstimates.metered(counts).estimated()).isTrue();
+            LlmUsageAttempt.withRoute(null, null, "openai", () -> {
+                assertThat(LlmHeadroomEstimates.complete(Wire.CHAT, request, reply, false))
+                        .isSameAs(reply);
+                assertThat(LlmHeadroomEstimates.metered(counts)).isSameAs(counts);
+                return true;
+            });
+            assertThat(LlmHeadroomEstimates.metered(counts).estimated()).isTrue();
+            return null;
+        });
+        LlmUsageAttempt.withRoute(null, null, "openai", null, turn, () -> {
+            assertThat(LlmHeadroomEstimates.metered(counts)).isSameAs(counts);
+            assertThat(turn.estimated()).isTrue();
+            return null;
+        });
+        assertThat(LlmHeadroomEstimates.complete(Wire.CHAT, request, reply, false))
+                .isSameAs(reply);
+        assertThat(LlmHeadroomEstimates.metered(counts)).isSameAs(counts);
+    }
+
+    @Test
+    void estimatesUseOnlyTheCurrentWireRequestAndFailClosedOnAmbiguousCounts() {
+        var prompt = JSON.createObjectNode().put("model", "gpt-test");
+        prompt.putArray("messages").addObject().put("role", "user").put("content", "hello");
+        var answer = JSON.createObjectNode();
+        answer.putArray("choices").addObject().putObject("message").put("content", "answer");
+        var chat = LlmUsageEstimator.chat(prompt, "gpt-test", false);
+        chat.observe(answer.at("/choices/0/message"));
+        var estimate = new LlmHeadroomEstimates();
+        assertThat(estimate.fill(Wire.CHAT, prompt, answer, false)).isTrue();
+        assertThat(answer.at("/usage/prompt_tokens").longValue())
+                .isEqualTo(chat.counts().input());
+        assertThat(answer.at("/usage/completion_tokens").longValue())
+                .isEqualTo(chat.counts().output());
+        assertThat(answer.at("/usage/total_tokens").longValue())
+                .isEqualTo(chat.counts().total());
+        assertThat(estimate.fill(Wire.CHAT, prompt, answer, false)).isFalse();
+        var usage = answer.putObject("usage").put("prompt_tokens", 0).put("completion_tokens", 0);
+        assertThat(estimate.fill(Wire.CHAT, prompt, answer, false)).isTrue();
+        assertThat(usage.path("total_tokens").longValue()).isZero();
+        answer.putObject("usage").put("prompt_tokens", 0);
+        assertThat(estimate.fill(Wire.CHAT, prompt, answer, false)).isTrue();
+        assertThat(answer.at("/usage/prompt_tokens").longValue()).isZero();
+        assertThat(answer.at("/usage/completion_tokens").longValue())
+                .isEqualTo(chat.counts().output());
+        answer.putObject("usage").put("total_tokens", 100).put("completion_tokens", 0);
+        assertThatThrownBy(() -> estimate.fill(Wire.CHAT, prompt, answer, false))
+                .isInstanceOf(OpenAiApi.Failure.class);
+        answer.put("usage", "not-an-object");
+        assertThatThrownBy(() -> estimate.fill(Wire.CHAT, prompt, answer, false))
+                .isInstanceOf(OpenAiApi.Failure.class);
+        answer.remove("usage");
+        prompt.putArray("messages").addObject().put("content", "a".repeat(70000));
+        assertThatThrownBy(() -> estimate.fill(Wire.CHAT, prompt, answer, false))
+                .isInstanceOf(OpenAiApi.Failure.class);
+    }
+
+    @Test
+    void nativeEstimatesRespectWireFieldsProviderZeroesAndBounds() {
+        var estimate = new LlmHeadroomEstimates();
+        for (var wire : java.util.List.of(Wire.MESSAGES, Wire.RESPONSES)) {
+            String out = wire == Wire.MESSAGES ? "content" : "output";
+            var request = JSON.createObjectNode().put("model", "vendor");
+            request.putArray(wire.history).addObject().put("role", "user").put("content", "short");
+            request.put("instructions", "a");
+            request.put("system", "b");
+            request.putArray("tools");
+            var answer = JSON.createObjectNode();
+            answer.putArray(out).addObject().put("type", "text").put("text", "answer");
+            answer.putObject("usage").put("output_tokens", 0);
+            assertThat(estimate.fill(wire, request, answer, false)).isTrue();
+            long first = answer.at("/usage/input_tokens").longValue();
+            assertThat(first).isPositive();
+            assertThat(answer.at("/usage/output_tokens").longValue()).isZero();
+            assertThat(answer.path("usage").has("total_tokens")).isEqualTo(wire == Wire.RESPONSES);
+            assertThat(estimate.fill(wire, request, answer, false)).isFalse();
+            answer.remove("usage");
+            request.withArrayProperty(wire.history).addObject().put("content", "a".repeat(1000));
+            assertThat(estimate.fill(wire, request, answer, false)).isTrue();
+            assertThat(answer.at("/usage/input_tokens").longValue()).isGreaterThan(first);
+            assertThat(answer.at("/usage/output_tokens").longValue()).isPositive();
+            answer.remove("usage");
+            answer.put(out, "x".repeat(70000));
+            assertThatThrownBy(() -> estimate.fill(wire, request, answer, false))
+                    .isInstanceOf(OpenAiApi.Failure.class);
+            request.put(wire.history, "x".repeat(70000));
+            assertThatThrownBy(() -> estimate.fill(wire, request, answer, false))
+                    .isInstanceOf(OpenAiApi.Failure.class);
+        }
+    }
+
+    @Test
+    void nativeCountersNeverTreatMediaBytesAsTextTokens() {
+        var estimate = new LlmHeadroomEstimates();
+        for (var wire : java.util.List.of(Wire.MESSAGES, Wire.RESPONSES)) {
+            var types = wire == Wire.MESSAGES
+                    ? java.util.List.of("image", "document")
+                    : java.util.List.of("input_image", "input_file", "input_audio");
+            for (var type : types) {
+                var request = JSON.createObjectNode().put("model", "vendor");
+                var content = request.putArray(wire.history)
+                        .addObject()
+                        .put("role", "user")
+                        .putArray("content");
+                content.addObject().put("type", "text").put("text", "plain");
+                content.addObject()
+                        .put("type", type)
+                        .putObject("source")
+                        .put("type", "base64")
+                        .put("data", "ZmFrZQ==");
+                var answer = JSON.createObjectNode();
+                answer.putArray(wire == Wire.MESSAGES ? "content" : "output")
+                        .addObject()
+                        .put("type", "text")
+                        .put("text", "text");
+                assertThatThrownBy(() -> estimate.fill(wire, request, answer, false))
+                        .as(type)
+                        .isInstanceOf(OpenAiApi.Failure.class);
+                var reported = answer.putObject("usage").put("input_tokens", 17).put("output_tokens", 3);
+                if (wire == Wire.RESPONSES) reported.put("total_tokens", 20);
+                assertThat(estimate.fill(wire, request, answer, false)).isFalse();
+            }
+        }
+    }
+
+    @Test
+    void exactRetrievalReuseNeedsACallerScopedTtlAndAggregatedUsage() {
+        var raw = JSON.createObjectNode().put("api_base", "https://example.com").put("cache_retrieval", true);
+        assertThatThrownBy(() -> LlmHeadroom.Config.parse(raw)).isInstanceOf(IllegalArgumentException.class);
+        raw.put("ccr_retrieval", true);
+        assertThatThrownBy(() -> LlmHeadroom.Config.parse(raw)).isInstanceOf(IllegalArgumentException.class);
+        raw.put("aggregate_usage", true);
+        var config = LlmHeadroom.Config.parse(raw);
+        assertThat(config.toJson().path("cache_retrieval").booleanValue()).isTrue();
+        assertThat(LlmHeadroom.Config.parse(config.toJson())).isEqualTo(config);
+        var headroom = new LlmHeadroom.Policy(config, "test-key");
+        assertThatThrownBy(() -> new LlmRegistry.ChatPolicy(1, null, 0, null, null, null, null, null, headroom))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new LlmRegistry.ChatPolicy(
+                        1,
+                        null,
+                        10,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        headroom,
+                        LlmRegistry.CacheBackend.MEMORY,
+                        LlmRegistry.CacheScope.TEAM))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new LlmRegistry.ChatPolicy(
+                        1, null, 10, null, null, new LlmSemanticChatCache.Settings("embed", 0.8), null, null, headroom))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(new LlmRegistry.ChatPolicy(1, null, 1, null, null, null, null, null, headroom).cacheTtlSeconds())
+                .isOne();
+        assertThat(LlmHeadroom.Config.parse(raw.put("cache_retrieval", false))
+                        .toJson()
+                        .has("cache_retrieval"))
+                .isFalse();
+    }
+
+    @Test
+    void estimationRequiresAnExplicitReversibleAggregatePolicy() {
+        var base = JSON.createObjectNode().put("api_base", "https://example.com");
+        var key = "estimate_missing_usage";
+        for (String bad : java.util.List.of("1", "null", "\"true\"", "[]", "{}")) {
+            base.set(key, JSON.readTree(bad));
+            assertThatThrownBy(() -> LlmHeadroom.Config.parse(base)).isInstanceOf(IllegalArgumentException.class);
+        }
+        base.put(key, true);
+        assertThatThrownBy(() -> LlmHeadroom.Config.parse(base)).isInstanceOf(IllegalArgumentException.class);
+        base.put("aggregate_usage", true);
+        assertThatThrownBy(() -> LlmHeadroom.Config.parse(base)).isInstanceOf(IllegalArgumentException.class);
+        base.put("aggregate_usage", false).put("ccr_retrieval", true);
+        assertThatThrownBy(() -> LlmHeadroom.Config.parse(base)).isInstanceOf(IllegalArgumentException.class);
+        base.put("aggregate_usage", true);
+        var enabled = LlmHeadroom.Config.parse(base);
+        assertThat(enabled.toJson().path(key).booleanValue()).isTrue();
+        assertThat(LlmHeadroom.Config.parse(enabled.toJson())).isEqualTo(enabled);
+        assertThat(LlmHeadroom.Config.parse(base.put(key, false)).toJson().has(key))
+                .isFalse();
+    }
+
     @Test
     void preserveFinalNestedExtensionsWithoutCopyingEarlierUnknownsEvenWhenDurationsAreIncomplete() {
         for (boolean valid : new boolean[] {true, false}) {

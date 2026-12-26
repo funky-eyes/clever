@@ -58,6 +58,7 @@ type Policy = {
   version: number;
   guardrails: { mode: keyof typeof modes; rules: GuardrailRule[]; input_messages?: keyof typeof inputWindows } | null;
   cache_ttl_seconds: number;
+  cache_scope?: 'caller' | 'team';
   external_guardrails?: InspectorView | null;
   headroom?: (Headroom & { has_credential: boolean }) | null;
   semantic_cache?: Semantic | null;
@@ -112,6 +113,7 @@ function policyView(raw: unknown, invalid: string): Policy {
   if (!Number.isSafeInteger(value?.version) || value.version < 0
     || !Number.isInteger(value.cache_ttl_seconds) || value.cache_ttl_seconds < 0
     || value.cache_ttl_seconds > MAX_TTL_SECONDS
+    || (value.cache_scope !== undefined && value.cache_scope !== 'caller' && value.cache_scope !== 'team')
     || !(value.guardrails === null || (value.guardrails && Object.hasOwn(modes, value.guardrails.mode)
       && (value.guardrails.input_messages === undefined || Object.hasOwn(inputWindows, value.guardrails.input_messages))
       && Array.isArray(value.guardrails.rules) && value.guardrails.rules.length >= 1
@@ -192,6 +194,7 @@ export function LlmChatPolicy({
   const credentialMode = Form.useWatch('inspectorCredentialMode', form);
   const headroomEnabled = Form.useWatch('headroomEnabled', form);
   const retrieval = Form.useWatch(['headroom', 'ccr_retrieval'], form);
+  const aggregateUsage = Form.useWatch(['headroom', 'aggregate_usage'], form);
   const headroomCredentialMode = Form.useWatch('headroomCredentialMode', form);
   const semanticEnabled = Form.useWatch('semanticEnabled', form);
   const ttl = Form.useWatch('cache_ttl_seconds', form);
@@ -202,6 +205,7 @@ export function LlmChatPolicy({
   const judgeId = Form.useWatch(['ensemble', 'judge_provider_id'], form);
   const active = useRef<AbortController | null>(null);
   const saving = useRef(false);
+  const [callerCache, setCallerCache] = useState(false);
   const [version, setVersion] = useState<number>();
   const [storedInspector, setStoredInspector] = useState<InspectorView>();
   const previousService = storedService(storedInspector);
@@ -242,6 +246,7 @@ export function LlmChatPolicy({
     void api(path, { signal: controller.signal, cache: 'no-store' }).then((raw) => {
       if (controller.signal.aborted) return;
       const value = policyView(raw, t('llmInvalidResponse'));
+      setCallerCache(value.cache_scope === 'caller');
       const external = value.external_guardrails;
       setStoredInspector(external ?? undefined);
       const headroom = value.headroom;
@@ -353,7 +358,9 @@ export function LlmChatPolicy({
       cache_ttl_seconds: headroomOnly ? 0 : values.cache_ttl_seconds,
       external_guardrails: external,
       headroom: !values.headroomEnabled ? null : {
-        ...headroomPayload(values.headroom, statefulResponses, bridgeResponses),
+        ...headroomPayload(values.headroom, statefulResponses, bridgeResponses,
+          !!(!headroomOnly && callerCache && values.cache_ttl_seconds > 0 && !values.semanticEnabled
+            && values.routingMode === 'standard')),
         ...(values.headroomCredentialMode === 'replace' ? { credential: values.headroomCredential } : {}),
         ...(values.headroomCredentialMode === 'clear' ? { credential: null } : {}),
       },
@@ -557,6 +564,10 @@ export function LlmChatPolicy({
         <Form.Item name={['headroom', 'fail_open']} label={t('llmHeadroomFailOpen')} valuePropName="checked">
           <Switch />
         </Form.Item>
+        <Form.Item name={['headroom', 'turn_id_utf8']} label={t('llmHeadroomUtf8')}
+          extra={t('llmHeadroomUtf8Help')} valuePropName="checked">
+          <Switch />
+        </Form.Item>
         {statefulResponses ? <Alert type="info" showIcon title={t('llmHeadroomStateful')} /> : <>
           <Form.Item name={['headroom', 'ccr_retrieval']} label={t('llmHeadroomCcr')}
             extra={t('llmHeadroomCcrHelp')} valuePropName="checked">
@@ -571,6 +582,15 @@ export function LlmChatPolicy({
               extra={t('llmHeadroomAggregateHelp')} valuePropName="checked">
               <Switch />
             </Form.Item>
+            {aggregateUsage && <Form.Item name={['headroom', 'estimate_missing_usage']} label={t('llmHeadroomEstimate')}
+              extra={t('llmHeadroomEstimateHelp')} valuePropName="checked">
+              <Switch />
+            </Form.Item>}
+            {aggregateUsage && !headroomOnly && callerCache && !!ttl && !semanticEnabled && routingMode === 'standard'
+              && <Form.Item name={['headroom', 'cache_retrieval']} label={t('llmHeadroomCache')}
+                extra={t('llmHeadroomCacheHelp')} valuePropName="checked">
+                <Switch />
+              </Form.Item>}
             <Form.Item name={['headroom', 'affinity_header']} label={t('llmHeadroomAffinity')}
               extra={t('llmHeadroomAffinityHelp')} valuePropName="checked">
               <Switch />

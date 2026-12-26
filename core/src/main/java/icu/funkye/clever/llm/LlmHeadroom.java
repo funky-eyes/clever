@@ -9,6 +9,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -39,7 +40,10 @@ public final class LlmHeadroom {
             "ccr_retrieval",
             "aggregate_usage",
             "bridge_retrieval",
-            "affinity_header");
+            "affinity_header",
+            "turn_id_utf8",
+            "estimate_missing_usage",
+            "cache_retrieval");
 
     public record Config(
             String apiBase,
@@ -48,7 +52,31 @@ public final class LlmHeadroom {
             boolean ccrRetrieval,
             boolean aggregateUsage,
             boolean bridgeRetrieval,
-            boolean affinityHeader) {
+            boolean affinityHeader,
+            boolean turnIdUtf8,
+            boolean estimateMissingUsage,
+            boolean cacheRetrieval) {
+        public Config(
+                String apiBase,
+                int timeoutMs,
+                boolean failOpen,
+                boolean ccrRetrieval,
+                boolean aggregateUsage,
+                boolean bridgeRetrieval,
+                boolean affinityHeader) {
+            this(
+                    apiBase,
+                    timeoutMs,
+                    failOpen,
+                    ccrRetrieval,
+                    aggregateUsage,
+                    bridgeRetrieval,
+                    affinityHeader,
+                    false,
+                    false,
+                    false);
+        }
+
         public Config(String apiBase, int timeoutMs, boolean failOpen) {
             this(apiBase, timeoutMs, failOpen, false);
         }
@@ -58,6 +86,7 @@ public final class LlmHeadroom {
         }
 
         public Config {
+            if ((estimateMissingUsage || cacheRetrieval) && (!ccrRetrieval || !aggregateUsage)) throw invalidConfig();
             if (apiBase == null || apiBase.length() > 2048 || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS)
                 throw invalidConfig();
             URI base;
@@ -94,7 +123,10 @@ public final class LlmHeadroom {
                     flag(value, "ccr_retrieval"),
                     flag(value, "aggregate_usage"),
                     flag(value, "bridge_retrieval"),
-                    flag(value, "affinity_header"));
+                    flag(value, "affinity_header"),
+                    flag(value, "turn_id_utf8"),
+                    flag(value, "estimate_missing_usage"),
+                    flag(value, "cache_retrieval"));
         }
 
         private static boolean flag(JsonNode value, String key) {
@@ -112,6 +144,9 @@ public final class LlmHeadroom {
             if (aggregateUsage) value.put("aggregate_usage", true);
             if (bridgeRetrieval) value.put("bridge_retrieval", true);
             if (affinityHeader) value.put("affinity_header", true);
+            if (turnIdUtf8) value.put("turn_id_utf8", true);
+            if (estimateMissingUsage) value.put("estimate_missing_usage", true);
+            if (cacheRetrieval) value.put("cache_retrieval", true);
             return value;
         }
 
@@ -171,7 +206,11 @@ public final class LlmHeadroom {
         var affinity = policy.config().newAffinity(reversible);
         try {
             return compressReply(
-                    transcript, reversible, affinity, call(policy, "", affinity, payload, deadline, abort, authorize));
+                    transcript,
+                    reversible,
+                    affinity,
+                    policy.config().turnIdUtf8(),
+                    call(policy, "", affinity, payload, deadline, abort, authorize));
         } catch (Unavailable failure) {
             if (policy.config().failOpen()) return unchanged;
             throw error();
@@ -285,7 +324,11 @@ public final class LlmHeadroom {
     }
 
     private static Prepared compressReply(
-            LlmHeadroomTranscript transcript, boolean canRedrive, String affinity, ObjectNode reply) {
+            LlmHeadroomTranscript transcript,
+            boolean canRedrive,
+            String affinity,
+            boolean turnIdUtf8,
+            ObjectNode reply) {
         boolean chatView = canRedrive && transcript.wire() == Wire.RESPONSES;
         var turn = reply.path("turn_id");
         var obligations = reply.path("obligations");
@@ -294,7 +337,7 @@ public final class LlmHeadroom {
                 && "redrive".equals(obligations.path(0).stringValue(null));
         if (!(chatView ? Wire.CHAT.shape : transcript.wire().shape)
                         .equals(reply.path("wire_shape").stringValue(null))
-                || !validTurn(turn)
+                || !validTurn(turn, turnIdUtf8)
                 || !tokenCount(reply.path("tokens_before"))
                 || !tokenCount(reply.path("tokens_after"))
                 || (reply.hasNonNull("tokens_saved") && !tokenCount(reply.path("tokens_saved")))
@@ -326,9 +369,13 @@ public final class LlmHeadroom {
         return value.isIntegralNumber() && value.canConvertToLong() && value.longValue() >= 0;
     }
 
-    private static boolean validTurn(JsonNode value) {
+    private static boolean validTurn(JsonNode value, boolean utf8) {
         String id = value.stringValue(null);
-        return id != null && !id.isBlank() && id.length() <= 128 && OpenAiChatJson.wellFormedUnicode(id);
+        return id != null
+                && id.length() <= 128
+                && !id.isBlank()
+                && OpenAiChatJson.wellFormedUnicode(id)
+                && (!utf8 || id.getBytes(StandardCharsets.UTF_8).length <= 128);
     }
 
     static OpenAiApi.Failure error() {
