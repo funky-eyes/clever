@@ -47,6 +47,29 @@ class JdbcLlmAccountingConcurrencyTest {
     }
 
     @Test
+    void callerLookupUsesTheWholeTeamCurrencyWindowToChooseItsPlan() throws Exception {
+        var usd = LlmSpendStore.Currency.USD;
+        var window = new LlmSpendStore.Window(10, 20);
+        var caller = LlmSpendStore.Scope.CALLER;
+        try (var c = java.sql.DriverManager.getConnection("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=PostgreSQL");
+                var s = c.createStatement()) {
+            s.execute("CREATE TABLE clever_llm_spend(team_id VARCHAR, currency VARCHAR, admitted_ms BIGINT)");
+            s.execute("INSERT INTO clever_llm_spend SELECT 'a','USD',10 FROM SYSTEM_RANGE(1,2048)");
+            s.execute("INSERT INTO clever_llm_spend VALUES ('b','USD',10),('a','CNY',10),('a','USD',9),('a','USD',20)");
+            assertThat(JdbcLlmSpendStore.useCallerLookup(c, "PostgreSQL", caller, "a", usd, window))
+                    .isTrue();
+            assertThat(JdbcLlmSpendStore.useCallerLookup(
+                            c, "PostgreSQL", LlmSpendStore.Scope.PROVIDER, "a", usd, window))
+                    .isFalse();
+            assertThat(JdbcLlmSpendStore.useCallerLookup(c, "MySQL", caller, "a", usd, window))
+                    .isFalse();
+            s.execute("INSERT INTO clever_llm_spend VALUES ('a','USD',19)");
+            assertThat(JdbcLlmSpendStore.useCallerLookup(c, "PostgreSQL", caller, "a", usd, window))
+                    .isFalse();
+        }
+    }
+
+    @Test
     void postgres() throws Exception {
         external(StandardDatabaseDialect.POSTGRESQL, "POSTGRES");
     }
@@ -182,12 +205,25 @@ class JdbcLlmAccountingConcurrencyTest {
         registry.createModel(second);
         String alice = caller(registry, team, owner);
         String bob = caller(registry, team, owner);
+        // Keep the same budget day across both held transactions and the ledger-growth checks.
+        String zone;
+        try (var c = db.getConnection()) {
+            long now = JdbcLlmQuotaStore.now(c);
+            zone = LlmSpendStore.Period.DAY.window(now, "UTC").resetsAtMs() - now < 3600000L ? "Asia/Shanghai" : "UTC";
+        }
         for (String caller : List.of(alice, bob)) {
             spend.replaceScopedBudget(
                     team,
                     LlmSpendStore.Scope.CALLER,
                     caller,
-                    new LlmSpendStore.ScopedBudget(0, usd, BigDecimal.ONE, LlmSpendStore.Enforcement.BLOCK, List.of()));
+                    new LlmSpendStore.ScopedBudget(
+                            0,
+                            usd,
+                            BigDecimal.ONE,
+                            LlmSpendStore.Enforcement.BLOCK,
+                            List.of(),
+                            LlmSpendStore.Period.DAY,
+                            zone));
         }
         var route =
                 new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.CHAT, 1, 60000, pricing.version(), null, pricing);
@@ -357,14 +393,14 @@ class JdbcLlmAccountingConcurrencyTest {
                 s.execute("CREATE TEMP TABLE clever_llm_usage (LIKE clever_llm_usage INCLUDING ALL) ON COMMIT DROP");
                 s.execute("CREATE TEMP TABLE clever_llm_spend (LIKE clever_llm_spend INCLUDING ALL) ON COMMIT DROP");
                 var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
-                for (int from : List.of(1, 5)) {
-                    int to = from == 1 ? 4 : 512;
+                for (int from : List.of(1, 5, 513)) {
+                    int to = from == 1 ? 4 : from == 5 ? 512 : 8192;
                     try (var usage = statement(
                                     c,
                                     """
                             INSERT INTO pg_temp.clever_llm_usage
                             SELECT (jsonb_populate_record(seed, jsonb_build_object('request_id', ((i+1)/2)::text, 'attempt_no', 1+((i-1)%2),
-                                'caller_id',CASE WHEN i%8=1 THEN ? ELSE 'other' END))).*
+                                'caller_id',CASE WHEN i<=512 AND i%8=1 THEN ? ELSE 'other' END))).*
                             FROM seed_usage seed CROSS JOIN generate_series(?,?) i
                             """,
                                     caller,
@@ -389,17 +425,26 @@ class JdbcLlmAccountingConcurrencyTest {
                                             () -> JdbcLlmSpendStore.reserve(c, key, caller, model, 60000, priceVersion))
                                     .isInstanceOf(LlmSpendStore.Exceeded.class);
                     }
+                    if (to == 4) continue;
+                    if (to == 8192) {
+                        // A small caller in a large window should retain the selective join after ANALYZE.
+                        s.execute(
+                                "UPDATE pg_temp.clever_llm_usage SET caller_id='other' WHERE request_id<>'1' AND caller_id<>'other'");
+                        s.execute("ANALYZE pg_temp.clever_llm_usage");
+                        s.execute("ANALYZE pg_temp.clever_llm_spend");
+                        s.execute("SET LOCAL plan_cache_mode = force_custom_plan");
+                    }
+                    var before = ledgerReads(c);
+                    assertThatThrownBy(() -> JdbcLlmSpendStore.reserve(c, key, caller, model, 60000, priceVersion))
+                            .isInstanceOf(LlmSpendStore.Exceeded.class);
+                    var after = ledgerReads(c);
+                    assertThat(after.spend() - before.spend())
+                            .as("spend tuples read for %s charges", to)
+                            .isBetween(1L, to == 512 ? 1024L : 4096L);
+                    assertThat(after.usage() - before.usage())
+                            .as("usage tuples read for %s charges", to)
+                            .isBetween(1L, to == 512 ? 1024L : 8192L);
                 }
-                var before = ledgerReads(c);
-                assertThatThrownBy(() -> JdbcLlmSpendStore.reserve(c, key, caller, model, 60000, priceVersion))
-                        .isInstanceOf(LlmSpendStore.Exceeded.class);
-                var after = ledgerReads(c);
-                assertThat(after.spend() - before.spend())
-                        .as("spend tuples read")
-                        .isBetween(1L, 1024L);
-                assertThat(after.usage() - before.usage())
-                        .as("usage tuples read")
-                        .isBetween(1L, 1024L);
             } finally {
                 c.rollback();
             }

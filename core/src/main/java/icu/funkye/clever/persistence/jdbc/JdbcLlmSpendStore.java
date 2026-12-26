@@ -938,6 +938,26 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         };
     }
 
+    /**
+     * Use the per-charge lookup for PostgreSQL callers in windows of at most 2048 charges. The
+     * caller's amount is summed over the whole window either way.
+     */
+    static boolean useCallerLookup(
+            Connection c, String product, Scope scope, String team, Currency currency, Window window)
+            throws SQLException {
+        if (scope != Scope.CALLER || !"PostgreSQL".equals(product)) return false;
+        try (var s = statement(
+                        c,
+                        "SELECT 1 FROM clever_llm_spend WHERE team_id=? AND currency=? AND admitted_ms>=? AND admitted_ms<? LIMIT 1 OFFSET 2048",
+                        team,
+                        currency.name(),
+                        window.startsAtMs(),
+                        window.resetsAtMs());
+                var row = s.executeQuery()) {
+            return !row.next();
+        }
+    }
+
     private static Totals scopedPeriod(
             Connection c,
             String team,
@@ -957,7 +977,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         } else {
             args.add(subject);
             String product = c.getMetaData().getDatabaseProductName();
-            if (scope == Scope.CALLER && "PostgreSQL".equals(product)) {
+            if (useCallerLookup(c, product, scope, team, currency, window)) {
                 // A plan prepared on a tiny ledger can rescan the spend window once per matching usage row.
                 // Drive the sum from spend and look up each charge's unique owner by the complete usage key.
                 // This still visits the whole team window and can cost more than a well-planned hash join.

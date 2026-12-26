@@ -115,9 +115,14 @@ To repeat the comparison, use three fresh PostgreSQL 16.16 databases, one per Gr
 
 #### Cost of aggregating an active budget window
 
-On PostgreSQL the caller budget check now sums the spend rows for the team, currency and window. It looks up each caller by the usage primary key (request ID and attempt number). This avoids repeatedly reading the same spend range for each matching usage row when a plan prepared against a tiny ledger is reused after growth. It still performs one lookup per qualifying charge across the team. A custom hash join can be cheaper on a large, well-analyzed ledger. Check the actual plan and admission latency at representative window sizes and caller shares.
+For PostgreSQL caller budgets, [the window probe](../core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmSpendStore.java#L941-L999) checks for a 2,049th spend row for the team and currency in the half-open budget window. This adds a query to each caller aggregate. It can stop after 2,049 matches, but the database may inspect more rows to find them.
 
-An earlier SQL probe used the team sum and the previous caller join with one matching team, caller, currency and window. The [team sum](../core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmSpendStore.java#L45-L60) reads spend alone. The caller sum joins usage on request ID and attempt. Both processed the full matching history.
+- For up to 2,048 matches the sum reads spend and looks up the caller by usage primary key (request ID and attempt number). A plan prepared against a tiny ledger cannot rescan that spend range for each matching usage row.
+- For larger windows the sum uses the original join. This lets PostgreSQL start from a sparse caller or choose a hash join. A generic plan or outdated statistics can still make the join expensive.
+
+The threshold is a query selection heuristic tested with 2,048 requests per team. Both queries sum the full window, including qualifying rows committed between the probe and the sum under READ COMMITTED. Check admission latency and plans with representative history and caller shares.
+
+An earlier SQL probe used the team sum and the large-window caller join with one matching team, caller, currency and window. The [team sum](../core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmSpendStore.java#L45-L60) reads spend alone. The caller sum joins usage on request ID and attempt. Both processed the full matching history.
 
 | Query and PostgreSQL plan | 100,000 charges (ms) | 1,000,000 charges (ms) |
 | --- | ---: | ---: |
