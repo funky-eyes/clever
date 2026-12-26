@@ -438,6 +438,8 @@ Chat 출력 가드레일은 스트리밍 조각을 포함하여 반환된 각 �
 
 운영자는 MCP 게이트웨이, 가상 서버, 패스스루 경로와 지원되는 추론 프로토콜에 가드레일을 연결할 수 있습니다. [프로토콜 및 경로 설정](../../llm-registry.md#protocol-and-route-guardrail-bindings)
 
+WebSocket 텍스트를 검사하려면 `CLEVER_LLM_CHAT_GUARDRAIL_BINDINGS`에 `realtime`과 `fun_asr`를 각각 설정하세요. Chat 설정만으로는 두 경로를 검사하지 않습니다. [WebSocket 텍스트 규칙](../../llm-realtime-traffic.md#what-the-websocket-guardrails-inspect)은 재조립된 메시지를 하나씩 검사하며 오디오는 검사하지 않습니다.
+
 로컬 입력 규칙은 전체 메시지(기본값) 또는 최신 턴만 검사할 수 있습니다. 각 규칙은 규칙 집합의 설정을 상속하거나 개별적으로 변경할 수 있습니다. Presidio의 입력 범위는 `external_guardrails.input_messages`로 별도 설정하며 기본값은 `all`입니다. `latest_turn`을 선택하면 해당 검사에서 이미 답변한 기록과 system/developer 지시를 제외합니다. Presidio에는 선택한 범위의 입력 텍스트만 전송합니다. 출력 검사는 계속 전체 답변에 적용합니다. 규칙별 설정 또는 Presidio 입력 범위를 변경하기 전에 모든 서비스 복제본을 업그레이드하세요.
 
 규칙은 대소문자를 무시하는 키워드와 실행량이 제한된 정규식을 지원합니다. 운영자는 배포, 모델, 팀, 호출자 범위에서 정책을 재사용하고 Chat Completions에 의미 기반 허용 및 차단 검사를 설정할 수 있습니다. [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)

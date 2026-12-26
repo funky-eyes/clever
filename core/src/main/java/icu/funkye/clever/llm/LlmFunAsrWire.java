@@ -71,14 +71,16 @@ final class LlmFunAsrWire {
         return new Start(id, alias, event);
     }
 
-    static boolean finish(String text, String id) {
+    static ObjectNode finish(String text, String id) {
         var event = LlmRealtimeWire.eventObject(text);
         return event != null
-                && textEquals(event.at("/header/action"), "finish-task")
-                && textEquals(event.at("/header/task_id"), id);
+                        && textEquals(event.at("/header/action"), "finish-task")
+                        && textEquals(event.at("/header/task_id"), id)
+                ? event
+                : null;
     }
 
-    record Event(String kind, Long durationMillis) {}
+    record Event(String kind, Long durationMillis, ObjectNode body) {}
 
     static Event received(String text, String id) {
         var event = LlmRealtimeWire.eventObject(text);
@@ -86,7 +88,7 @@ final class LlmFunAsrWire {
         String kind = event.at("/header/event").stringValue(null);
         if (kind == null) return null;
         var duration = event.at("/payload/usage/duration");
-        if (duration.isMissingNode() || duration.isNull()) return new Event(kind, null);
+        if (duration.isMissingNode() || duration.isNull()) return new Event(kind, null, event);
         if (!duration.isNumber()) return null;
         try {
             // Reject an unbounded exponent before converting the reported duration to milliseconds.
@@ -96,7 +98,7 @@ final class LlmFunAsrWire {
                     .movePointRight(3)
                     .setScale(0, RoundingMode.HALF_UP)
                     .longValueExact();
-            return new Event(kind, millis);
+            return new Event(kind, millis, event);
         } catch (ArithmeticException invalid) {
             return null;
         }

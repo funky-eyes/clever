@@ -33,6 +33,8 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static icu.funkye.clever.llm.LlmChatGuardrails.Direction.INPUT;
+import static icu.funkye.clever.llm.LlmChatGuardrails.Direction.OUTPUT;
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.CLIENT_CLOSED;
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.SHUTDOWN;
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.SUCCESS;
@@ -44,6 +46,7 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
     private final LlmCallerAccess callers;
     private final UpstreamTargetPolicy targets;
     private final LlmUsageStore usage;
+    private final LlmChatGuardrails guardrails;
     private final PlatformRuntimeMetrics metrics;
     private final EventLoopGroup loops;
     private final SslContext tls;
@@ -67,7 +70,9 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
             Duration lifetime,
             Duration idle,
             Duration grantAge,
-            Semaphore slots) {
+            Semaphore slots,
+            LlmChatGuardrails guardrails) {
+        this.guardrails = guardrails;
         this.callers = callers;
         this.targets = targets;
         this.usage = usage;
@@ -203,6 +208,8 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
                                     if (ended || failing.get()) return closed();
                                     try {
                                         return command.run();
+                                    } catch (LlmProtocolGuardrails.FrameRefusal refusal) {
+                                        return denyActive(refusal.code, refusal.getMessage(), CLIENT_CLOSED);
                                     } catch (AuthenticationStoreUnavailableException unavailable) {
                                         return denyActive(
                                                 "auth_unavailable",
@@ -244,8 +251,10 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
 
         private CompletionStage<Void> fail(String id, String code, String message, LlmStreamOutcome outcome) {
             if (ended || !failing.compareAndSet(false, true)) return closed();
+            // An inspection failure belongs to the gateway. Do not count it as provider failure.
+            int status = outcome == UPSTREAM_ERROR || "guardrail_unavailable".equals(code) ? 1011 : 1008;
             return client.text(LlmFunAsrWire.failure(id, code, message))
-                    .whenComplete((ignored, failure) -> end(outcome == UPSTREAM_ERROR ? 1011 : 1008, "", outcome));
+                    .whenComplete((ignored, failure) -> end(status, "", outcome));
         }
 
         private synchronized void clear(Task task) {
@@ -308,13 +317,14 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
         };
         private LlmCallerAccess.Caller caller;
         private LlmRegistry.Route route;
+        private LlmProtocolGuardrails checks;
         private LlmUsageAttempt attempt;
         private Binding binding;
         private volatile Phase phase = Phase.OPENING;
         private volatile LlmStreamOutcome outcome;
         private Long durationMillis;
         private volatile long finishSent;
-        private long lastCheck;
+        private volatile long lastCheck;
 
         private Task(Connection connection, LlmFunAsrWire.Start command) {
             this.connection = connection;
@@ -331,12 +341,14 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
                     .orElseThrow(LlmCallerAccess.Denied::new);
             if (route.health() != null && route.health().phase().blocked()) throw OpenAiApi.Failure.provider();
 
+            checks = LlmProtocolGuardrails.webSocket(guardrails, LlmGuardrailBindings.Surface.FUN_ASR, caller, route);
             long deadline = System.nanoTime() + connectTimeout.toNanos();
             String payload = callers.dispatch(caller, route, (credential, model, wire, base, secret) -> {
                 if (!LlmRealtimeWire.validSecret(secret)) throw OpenAiApi.Failure.provider();
                 String startFrame = command.forward(model.providerModel());
                 if (startFrame.getBytes(StandardCharsets.UTF_8).length > MAX_MESSAGE_BYTES)
                     throw OpenAiApi.Failure.provider();
+                checks.funAsr(INPUT, command.event());
                 var target = LlmFunAsrWire.target(base, targets);
                 binding = new Binding(model, base, StableKeyHash.sha256(secret));
                 ensureOpen();
@@ -433,9 +445,11 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
         }
 
         private CompletionStage<Void> finishCommand(String message) throws Exception {
-            if (phase != Phase.STREAMING || !LlmFunAsrWire.finish(message, command.id()))
+            var event = LlmFunAsrWire.finish(message, command.id());
+            if (phase != Phase.STREAMING || event == null)
                 return connection.deny(
                         command.id(), "invalid_request", "Expected finish-task for the active Fun-ASR task");
+            checks.funAsr(INPUT, event);
             recheck(true);
             ensureOpen();
             phase = Phase.FINISHING;
@@ -451,6 +465,12 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
 
         @Override
         public CompletionStage<Void> textFromUpstream(String message) {
+            // The socket waits for completion before delivering the next message. Keep local
+            // inspection and the grant lookup off its event loop.
+            return connection.execute(() -> relay(message));
+        }
+
+        private CompletionStage<Void> relay(String message) throws Exception {
             if (outcome != null || connection.ended) return connection.closed();
             var event = LlmFunAsrWire.received(message, command.id());
             if (event == null) return upstreamInvalid();
@@ -458,18 +478,18 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
             return switch (event.kind()) {
                 case "task-started" -> {
                     if (current != Phase.OPENING) yield upstreamInvalid();
+                    inspect(event, null);
                     phase = Phase.STREAMING;
-                    touch(null);
                     yield connection.client.text(message);
                 }
                 case "result-generated" -> {
                     if (current == Phase.OPENING) yield upstreamInvalid();
-                    touch(event.durationMillis());
+                    inspect(event, event.durationMillis());
                     yield connection.client.text(message);
                 }
                 case "task-finished" -> {
                     if (current != Phase.FINISHING) yield upstreamInvalid();
-                    touch(event.durationMillis());
+                    inspect(event, event.durationMillis());
                     finish(SUCCESS);
                     connection.clear(this);
                     yield connection.client.text(message).whenComplete((ignored, failure) -> {
@@ -483,6 +503,14 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
                 }
                 default -> upstreamInvalid();
             };
+        }
+
+        private void inspect(LlmFunAsrWire.Event event, Long observed) throws Exception {
+            touch(observed);
+            if (!checks.applies(OUTPUT)) return;
+            checks.funAsr(OUTPUT, event.body());
+            recheck(true);
+            ensureOpen();
         }
 
         private synchronized void touch(Long observed) {

@@ -438,6 +438,8 @@ Chat 輸出護欄會分別檢查每個回傳工具呼叫的參數，包括跨串
 
 維運人員可以為 MCP 閘道、虛擬伺服器、透傳路由和其他支援的推論協定綁定護欄。 [協定和路由綁定](../../llm-registry.md#protocol-and-route-guardrail-bindings)
 
+如需檢查 WebSocket 文字，請在 `CLEVER_LLM_CHAT_GUARDRAIL_BINDINGS` 中分別綁定 `realtime` 和 `fun_asr`。只設定 Chat 不會檢查這兩條路由。[WebSocket 文字規則](../../llm-realtime-traffic.md#what-the-websocket-guardrails-inspect)逐一檢查重組後的完整訊息，不檢查音訊。
+
 本機輸入規則可檢查全部訊息（預設）或僅檢查最新一輪。每條規則可繼承規則集設定或單獨覆寫。Presidio 可透過 `external_guardrails.input_messages` 單獨設定輸入範圍，預設也是 `all`。選擇 `latest_turn` 後，該項檢查會略過已回答的歷史訊息和 system/developer 指令。Presidio 只會收到所選範圍內的輸入文字。輸出檢查仍涵蓋完整回答。啟用逐規則覆寫或變更 Presidio 輸入範圍前，請先升級所有服務副本。
 
 規則支援忽略大小寫的關鍵詞及有界正規表示式。維運可按部署、模型、團隊及呼叫端重複使用策略，並為 Chat Completions 設定以語意範例判斷的允許與拒絕檢查。 [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)

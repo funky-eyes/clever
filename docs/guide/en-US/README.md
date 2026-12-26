@@ -438,6 +438,8 @@ Chat output guardrails inspect each returned tool call’s arguments separately,
 
 Operators can attach guardrails to MCP Gateways, Virtual Servers, passthrough routes and other supported inference protocols. [Protocol and route bindings](../../llm-registry.md#protocol-and-route-guardrail-bindings)
 
+To check text on WebSockets, add separate `realtime` and `fun_asr` bindings to `CLEVER_LLM_CHAT_GUARDRAIL_BINDINGS`. Chat settings alone leave both routes unchecked. [WebSocket text rules](../../llm-realtime-traffic.md#what-the-websocket-guardrails-inspect) apply to one reassembled message at a time and do not inspect audio.
+
 Local input rules can inspect all messages (default) or only the latest turn. Each rule can inherit that choice or override it individually. Presidio has a separate `external_guardrails.input_messages` setting that also defaults to `all`. With `latest_turn`, the selected check skips earlier answered history and system/developer instructions. Presidio receives only the selected input text. Output inspection still covers the full answer. Upgrade every serving replica before enabling per-rule overrides or changing the Presidio window.
 
 Rules support case-insensitive keywords and bounded regular expressions. Operators can reuse policies across deployment, model, team and caller scopes and configure semantic allow/deny screening for Chat Completions. [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)

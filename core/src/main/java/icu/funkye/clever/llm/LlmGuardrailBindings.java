@@ -36,7 +36,9 @@ public final class LlmGuardrailBindings {
         RESPONSES,
         GEMINI,
         COMPLETIONS,
-        RERANK;
+        RERANK,
+        REALTIME,
+        FUN_ASR;
 
         private static Surface parse(JsonNode raw, Surface fallback) {
             if (raw.isMissingNode()) return fallback;
@@ -168,6 +170,8 @@ public final class LlmGuardrailBindings {
         if (definition.semantic() != null) {
             if (surface == Surface.MCP
                     || surface == Surface.PASSTHROUGH
+                    || surface == Surface.REALTIME
+                    || surface == Surface.FUN_ASR
                     || definition.semantic().inputMessages() != LlmChatGuardrails.InputMessages.ALL) throw invalid();
         } else if (definition.local().inputMessages() != LlmChatGuardrails.InputMessages.ALL
                 || definition.local().rules().stream()

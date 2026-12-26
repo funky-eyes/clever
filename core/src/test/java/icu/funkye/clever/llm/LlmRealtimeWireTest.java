@@ -165,15 +165,16 @@ class LlmRealtimeWireTest {
             assertThat(LlmFunAsrWire.start(run.formatted(id, bad))).as(bad).isNull();
             String finish = "{\"header\":{\"action\":\"finish-task\",\"task_id\":\"" + id
                     + "\"},\"payload\":{\"input\":{}" + bad + "}}";
-            assertThat(LlmFunAsrWire.finish(finish, id)).as(bad).isFalse();
+            assertThat(LlmFunAsrWire.finish(finish, id)).as(bad).isNull();
         }
         assertThat(LlmFunAsrWire.start(run.formatted(id, ",\"options\":{\"format\":\"\\uD83D\\uDE00 中文\"}")))
                 .isNotNull();
-        assertThat(LlmFunAsrWire.finish(
-                        "{\"header\":{\"action\":\"finish-task\",\"task_id\":\"" + id
-                                + "\",\"streaming\":\"duplex\"},\"payload\":{\"input\":{},\"note\":\"\\uD83D\\uDE00 中文\"}}",
-                        id))
-                .isTrue();
+        var completed = LlmFunAsrWire.finish(
+                "{\"header\":{\"action\":\"finish-task\",\"task_id\":\"" + id
+                        + "\",\"streaming\":\"duplex\"},\"payload\":{\"input\":{},\"note\":\"\\uD83D\\uDE00 中文\"}}",
+                id);
+        assertThat(completed).isNotNull();
+        assertThat(completed.at("/payload/note").stringValue()).isEqualTo("😀 中文");
         String generated = "{\"header\":{\"event\":\"result-generated\",\"task_id\":\"" + id
                 + "\"},\"payload\":{\"usage\":{\"duration\":2.5}%s}}";
         for (String bad : new String[] {
@@ -190,6 +191,7 @@ class LlmRealtimeWireTest {
                 generated.formatted(",\"output\":{\"sentence\":{\"\\uD83D\\uDE00\":\"\\uD83D\\uDE00 中文\"}}"), id);
         assertThat(valid.kind()).isEqualTo("result-generated");
         assertThat(valid.durationMillis()).isEqualTo(2500L);
+        assertThat(valid.body().at("/payload/output/sentence/😀").stringValue()).isEqualTo("😀 中文");
         assertThat(LlmFunAsrWire.received(generated.formatted(""), id).kind()).isEqualTo("result-generated");
     }
 
