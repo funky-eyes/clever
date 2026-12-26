@@ -75,6 +75,35 @@ class LlmJdbcChatCacheTest {
     }
 
     @Test
+    void aDistinctSharedVectorWhoseDotProductRoundsToOneIsNotAnExactMatch() throws Exception {
+        try (var db = database()) {
+            try (var c = db.getConnection();
+                    var s = c.createStatement()) {
+                s.execute("CREATE TABLE clever_llm_chat_cache (slot INTEGER PRIMARY KEY, digest VARCHAR(64),"
+                        + " generation VARCHAR(36), expires_at BIGINT, reply BLOB, partition_digest VARCHAR(64),"
+                        + " embedding BLOB)");
+            }
+            var writer = new LlmJdbcChatCache(db, true);
+            var reader = new LlmJdbcChatCache(db, true);
+            var query = new LlmSemanticChatCache.Query(
+                    new LlmSemanticChatCache.Namespace(
+                            FIRST, "model", 1, "provider", 1, "openai", "https://example.test", "embed"),
+                    "hello");
+            var stored = new LlmSemanticProbe.Result(query, vector("[1,0]"));
+            assertThat(writer.put(FIRST, "unit".getBytes(), 60, stored)).isTrue();
+            var distinct = vector("[1,1e-9]");
+            assertThat(reader.find(query, distinct, 1)).isNull();
+            var near = reader.find(query, distinct, 0.99);
+            assertThat(near).isNotNull();
+            assertThat(near.key()).isEqualTo(FIRST);
+            assertThat(near.similarity()).isLessThan(1.0);
+            assertThat(reader.read(near, 256).value()).isEqualTo("unit".getBytes());
+            assertThat(reader.find(query, vector("[2,0]"), 1).key()).isEqualTo(FIRST);
+            assertThat(reader.find(query, vector("[1,-0.0]"), 1).key()).isEqualTo(FIRST);
+        }
+    }
+
+    @Test
     void corruptOrEvictedSharedVectorCannotHideTheNextQualifiedReply() throws Exception {
         try (var db = database()) {
             try (var c = db.getConnection();

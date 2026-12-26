@@ -366,10 +366,61 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
     }
 
     static void lockTeam(Connection c, String team) throws SQLException {
+        lockTeam(c, team, false);
+    }
+
+    private static void lockTeam(Connection c, String team, boolean shared) throws SQLException {
         if (LlmRegistry.PLATFORM.equals(team)) return;
-        try (var s = statement(c, "SELECT id FROM clever_team WHERE id=? FOR UPDATE", team);
+        String sql = "SELECT id FROM clever_team WHERE id=? " + (shared ? "FOR SHARE" : "FOR UPDATE");
+        try (var s = statement(c, sql, team);
                 var row = s.executeQuery()) {
             if (!row.next() || !team.equals(row.getString(1))) throw new NoSuchElementException();
+        }
+    }
+
+    /**
+     * Policy writers take the exclusive team lock, including for first publication. On PostgreSQL, accounting
+     * can share that fence. Read the policy rows in a subsequent statement so READ COMMITTED sees a writer
+     * that committed while we waited. Likewise, charge queries must run after the budget locks are acquired.
+     */
+    private static void lockAccounting(Connection c, String team, String caller, String provider) throws SQLException {
+        boolean shared = !LlmRegistry.PLATFORM.equals(team)
+                && "PostgreSQL".equals(c.getMetaData().getDatabaseProductName());
+        lockTeam(c, team, shared);
+        if (shared) lockBudgetRows(c, team, caller, provider);
+    }
+
+    private static boolean lockCommonBudget(Connection c, String sql, String team) throws SQLException {
+        try (var s = statement(c, sql, team);
+                var row = s.executeQuery()) {
+            return row.next();
+        }
+    }
+
+    /**
+     * An active team budget or the first active conditional policy gives every transaction a common lock.
+     * Otherwise lock all overlapping scoped budgets in the same order, including WARN thresholds.
+     */
+    static void lockBudgetRows(Connection c, String team, String caller, String provider) throws SQLException {
+        if (lockCommonBudget(
+                c,
+                "SELECT team_id FROM clever_llm_team_budget WHERE team_id=? AND daily_limit IS NOT NULL FOR UPDATE",
+                team)) return;
+        if (lockCommonBudget(
+                c,
+                "SELECT id FROM clever_llm_conditional_budget WHERE team_id=? AND spend_limit IS NOT NULL ORDER BY id LIMIT 1 FOR UPDATE",
+                team)) return;
+        // Settlement has no member ID here. Conservatively serialize every member budget in this team.
+        String sql =
+                "SELECT scope_kind, target_key FROM clever_llm_scoped_budget WHERE team_id=? AND daily_limit IS NOT NULL"
+                        + " AND ((scope_kind='CALLER' AND target_key=?) OR (scope_kind='PROVIDER' AND target_key=?)"
+                        + " OR scope_kind='MEMBER') ORDER BY scope_kind, target_key FOR UPDATE";
+        try (var s = statement(c, sql, team, StableKeyHash.sha256(caller), StableKeyHash.sha256(provider));
+                var row = s.executeQuery()) {
+            // Every row is consumed so that each lock is held until the transaction ends.
+            while (row.next()) {
+                // Nothing to collect: the rows are locked by the statement itself.
+            }
         }
     }
 
@@ -425,8 +476,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             Long expectedPriceVersion)
             throws SQLException {
         String team = model.teamId();
-        // The team row exists independently of its budget policies and serializes first publication too.
-        lockTeam(c, team);
+        lockAccounting(c, team, caller, model.providerId());
         var stored = readTeamBudget(c, team);
         var budget = stored.terms();
         if (budget.limit() != null && budget.limit().signum() == 0)
@@ -721,8 +771,8 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             provider = r.getString(10);
             admittedMillis = r.getLong(11);
         }
-        // Use the same per-team lock as admission. The usage row is already fenced in this transaction.
-        lockTeam(c, team);
+        // The usage row is already fenced. Serialize changes to holds with the same budgets as admission.
+        lockAccounting(c, team, caller, provider);
         String state = estimated != null ? "estimated" : refundable ? "refunded" : "uncertain";
         try (var s = statement(
                 c,
@@ -888,6 +938,26 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         };
     }
 
+    /**
+     * Use the per-charge lookup for PostgreSQL callers in windows of at most 2048 charges. The
+     * caller's amount is summed over the whole window either way.
+     */
+    static boolean useCallerLookup(
+            Connection c, String product, Scope scope, String team, Currency currency, Window window)
+            throws SQLException {
+        if (scope != Scope.CALLER || !"PostgreSQL".equals(product)) return false;
+        try (var s = statement(
+                        c,
+                        "SELECT 1 FROM clever_llm_spend WHERE team_id=? AND currency=? AND admitted_ms>=? AND admitted_ms<? LIMIT 1 OFFSET 2048",
+                        team,
+                        currency.name(),
+                        window.startsAtMs(),
+                        window.resetsAtMs());
+                var row = s.executeQuery()) {
+            return !row.next();
+        }
+    }
+
     private static Totals scopedPeriod(
             Connection c,
             String team,
@@ -898,16 +968,29 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             Window window,
             boolean completedOnly)
             throws SQLException {
-        // MySQL's default string collation may otherwise attribute a differently cased caller or provider ID.
-        String column = subjectColumn(scope);
-        String exact = c.getMetaData().getDatabaseProductName().equals("MySQL")
-                ? "CAST(" + column + " AS BINARY)=CAST(? AS BINARY)"
-                : column + "=?";
         var args = new ArrayList<Object>(
                 List.of(now, now, team, currency.name(), window.startsAtMs(), window.resetsAtMs()));
-        if (subject == null) exact = "u.member_id IS NOT NULL";
-        else args.add(subject);
-        String sql = SUMS + " AND s.currency=? AND s.admitted_ms>=? AND s.admitted_ms<? AND " + exact
+        String prefix = SUMS;
+        String exact;
+        if (subject == null) {
+            exact = "u.member_id IS NOT NULL";
+        } else {
+            args.add(subject);
+            String product = c.getMetaData().getDatabaseProductName();
+            if (useCallerLookup(c, product, scope, team, currency, window)) {
+                // A plan prepared on a tiny ledger can rescan the spend window once per matching usage row.
+                // Drive the sum from spend and look up each charge's unique owner by the complete usage key.
+                // This still visits the whole team window and can cost more than a well-planned hash join.
+                prefix = TEAM_SUMS;
+                exact =
+                        "(SELECT u.caller_id FROM clever_llm_usage u WHERE u.request_id=s.request_id AND u.attempt_no=s.attempt_no)=?";
+            } else {
+                // MySQL's default collation can otherwise attribute a differently cased ID.
+                String column = subjectColumn(scope);
+                exact = "MySQL".equals(product) ? "CAST(" + column + " AS BINARY)=CAST(? AS BINARY)" : column + "=?";
+            }
+        }
+        String sql = prefix + " AND s.currency=? AND s.admitted_ms>=? AND s.admitted_ms<? AND " + exact
                 + (completedOnly ? " AND s.quote_state IN ('estimated','uncertain')" : "")
                 + " GROUP BY s.currency";
         try (var s = statement(c, sql, args.toArray());

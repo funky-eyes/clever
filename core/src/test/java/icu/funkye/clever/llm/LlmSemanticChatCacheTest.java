@@ -638,6 +638,25 @@ class LlmSemanticChatCacheTest {
                     .isNaN();
     }
 
+    @Test
+    void aDistinctVectorWhoseDotProductRoundsToOneIsNotAnExactMatch() {
+        var semantic = new LlmSemanticChatCache();
+        var query = query(request("unit vector"));
+        var key = new Key("unit vector");
+        semantic.put(query, vector(1, 0), key, 60);
+        // Adding 1e-18 to 1 rounds to 1, so the dot product alone cannot decide the strict threshold.
+        var distinct = vector(1, 1e-9);
+        assertThat(semantic.find(query, distinct, 1)).isNull();
+        var near = semantic.find(query, distinct, Math.nextDown(1.0));
+        assertThat(near).isNotNull();
+        assertThat(near.key()).isEqualTo(key);
+        assertThat(near.similarity()).isLessThan(1.0);
+        assertThat(semantic.find(query, vector(2, 0), 1).key()).isEqualTo(key);
+        assertThat(semantic.find(query, vector(1, -0.0), 1).key()).isEqualTo(key);
+        semantic.put(query, vector(1, 1), key, 60);
+        assertThat(semantic.find(query, vector(3, 3), 1)).isNotNull();
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {2, 3})
     void dimensionChangeOnPutEvictsOnlyThatCallerNamespace(int lookupDimensions) {
