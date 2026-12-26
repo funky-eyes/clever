@@ -349,11 +349,17 @@ public final class BoundedSnapshot<T> implements AutoCloseable {
     }
 
     private boolean observeWallTime(long now) {
+        return observeWallTime(latestWallMillis, now, latestWallMillis.get());
+    }
+
+    /** @return true when the sample was accepted, false when it is behind the observed maximum */
+    static boolean observeWallTime(AtomicLong latest, long now, long expected) {
         for (; ; ) {
-            long previous = latestWallMillis.get();
-            if (now < previous) return false;
-            if (now == previous) return true;
-            if (latestWallMillis.compareAndSet(previous, now)) return true;
+            if (now < expected) return false;
+            if (now == expected) return true;
+            long witness = latest.compareAndExchange(expected, now);
+            if (witness == expected) return true;
+            expected = witness;
         }
     }
 

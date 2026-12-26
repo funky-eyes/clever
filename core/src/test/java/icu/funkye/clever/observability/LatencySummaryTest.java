@@ -68,6 +68,27 @@ class LatencySummaryTest {
     }
 
     @Test
+    void windowSelectionReusesUpdatesAndRefusesAnOlderWriter() {
+        var windows = new java.util.concurrent.atomic.AtomicReferenceArray<LatencySummary.Window>(3);
+        // The caller sampled epoch 1 while the slot already holds epoch 4.
+        var sampled = new LatencySummary.Window(1);
+        var current = new LatencySummary.Window(4);
+        windows.set(1, current);
+        // Target 4: the exchange fails, the witness is epoch 4 and it is reused as is.
+        assertThat(LatencySummary.window(windows, 1, 4, sampled)).isSameAs(current);
+        assertThat(windows.get(1)).isSameAs(current);
+        // Target 7: the witness is epoch 4, so a new window replaces it and is returned directly.
+        var updated = LatencySummary.window(windows, 1, 7, sampled);
+        assertThat(updated).isNotNull().isNotSameAs(current).isSameAs(windows.get(1));
+        // Sampling the installed window reuses it for the same epoch.
+        assertThat(LatencySummary.window(windows, 1, 7, updated)).isSameAs(updated);
+        assertThat(windows.get(1)).isSameAs(updated);
+        // Target 4 from the older sample: the witness is epoch 7, which is newer, so it is refused.
+        assertThat(LatencySummary.window(windows, 1, 4, sampled)).isNull();
+        assertThat(windows.get(1)).isSameAs(updated);
+    }
+
+    @Test
     void anOldDelayedWriterCannotReplaceTheCurrentWindow() throws Exception {
         var started = new CountDownLatch(1);
         var resume = new CountDownLatch(1);

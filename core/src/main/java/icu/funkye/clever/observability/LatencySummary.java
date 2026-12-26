@@ -31,24 +31,33 @@ final class LatencySummary {
         try {
             long epoch = Math.floorDiv(nanoClock.getAsLong(), SLOT_NANOS);
             int index = (int) Math.floorMod(epoch, SLOT_COUNT);
-            Window window;
-            while (true) {
-                window = windows.get(index);
-                if (window != null && window.epoch == epoch) break;
-                // A thread delayed for multiple windows must never replace newer data.
-                if (window != null && window.epoch > epoch) return;
-                Window next = new Window(epoch);
-                if (windows.compareAndSet(index, window, next)) {
-                    window = next;
-                    break;
-                }
-            }
+            Window window = window(windows, index, epoch, windows.get(index));
+            if (window == null) return;
             long nanos = (long) (Math.min(seconds, 3600d) * 1_000_000_000d);
             window.recorder.recordValue(Math.max(LOWEST_NANOS, nanos));
         } catch (RuntimeException ignored) {
             icu.funkye.clever.logging.CaughtExceptionLogger.error(
                     "core/src/main/java/icu/funkye/clever/observability/LatencySummary.java:48", ignored);
             // Metrics must not change the outcome of a network or business operation.
+        }
+    }
+
+    /**
+     * Returns the window for the epoch, installing a new one when the slot holds an older epoch.
+     * Returns null when the slot holds a newer epoch.
+     *
+     * @param expected the window the caller sampled from the slot, which may already be stale
+     */
+    static Window window(AtomicReferenceArray<Window> windows, int index, long epoch, Window expected) {
+        for (; ; ) {
+            if (expected != null && expected.epoch == epoch) return expected;
+            if (expected != null && expected.epoch > epoch) return null;
+            Window next = new Window(epoch);
+            // Return the installed window rather than reading the slot back: a later thread may already
+            // have replaced it, and recording into that window would attribute the value to its epoch.
+            Window witness = windows.compareAndExchange(index, expected, next);
+            if (witness == expected) return next;
+            expected = witness;
         }
     }
 
@@ -71,13 +80,13 @@ final class LatencySummary {
         return Math.min(3600d, histogram.getValueAtPercentile(quantile) / 1_000_000_000d);
     }
 
-    private static final class Window {
+    static final class Window {
         private final long epoch;
         private final Recorder recorder = new Recorder(LOWEST_NANOS, MAX_NANOS, PRECISION);
         private Histogram accumulated;
         private Histogram recyclable;
 
-        private Window(long epoch) {
+        Window(long epoch) {
             this.epoch = epoch;
         }
 

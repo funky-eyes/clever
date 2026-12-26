@@ -193,6 +193,28 @@ public final class DataPlaneAuditService implements AutoCloseable {
         AuditRecord prepare() throws Exception;
     }
 
+    /**
+     * Reserves one queue slot.
+     *
+     * @param expected the caller's sampled pending count, which may already be stale
+     * @return true when a slot was reserved; a refusal never changes the pending count
+     */
+    static boolean reserve(
+            java.util.concurrent.atomic.AtomicInteger pending,
+            int capacity,
+            int expected,
+            java.util.concurrent.atomic.AtomicBoolean closed) {
+        for (; ; ) {
+            if (closed.get()) return false;
+            if (expected >= capacity) return false;
+            // The exchange reports the count that was actually present, so a competing reservation is
+            // re-checked against capacity on retry rather than read again.
+            int witness = pending.compareAndExchange(expected, expected + 1);
+            if (witness == expected) return true;
+            expected = witness;
+        }
+    }
+
     /** Independent capacity and workers prevent credential floods from starving operation auditing. */
     private final class AuditQueue {
         private final boolean securityEvents;
@@ -238,12 +260,7 @@ public final class DataPlaneAuditService implements AutoCloseable {
         }
 
         private boolean reserve() {
-            for (; ; ) {
-                if (closed.get()) return false;
-                int value = pending.get();
-                if (value >= capacity) return false;
-                if (pending.compareAndSet(value, value + 1)) return true;
-            }
+            return DataPlaneAuditService.reserve(pending, capacity, pending.get(), closed);
         }
 
         private void runWorker() {
