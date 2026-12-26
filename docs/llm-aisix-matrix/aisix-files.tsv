@@ -1,0 +1,1061 @@
+Tracked path	Family	Mode	Git blob
+.dockerignore	Build, docs or repository support	100644	3c339a3613c7e9620a6d48116e83905c86dcb092
+.editorconfig	Build, docs or repository support	100644	e86128d9343e53cf8e74e917f60de195119638e1
+.github/actions/setup-protoc/action.yml	Build, docs or repository support	100644	75a182d429c16af6e6a09804d4f66b4941752953
+.github/actions/setup-rust/action.yml	Build, docs or repository support	100644	5d76f10c5bdcb2c207c12c62217fabe615ada6f0
+.github/release-notes-header.md	Build, docs or repository support	100644	6c5856ad73bd445a7da6357259d7978345030e8f
+.github/workflows/ci.yml	Build, docs or repository support	100644	3964d97003d31fc44dac76aba92450227ee37e4d
+.github/workflows/docker-image.yml	Build, docs or repository support	100644	ccbe1cd39373d6e27267eda3e2fb6e5f9ccbf61f
+.github/workflows/ghcr-retention.yml	Build, docs or repository support	100644	19fda50f6a0c1996e51748c3768dd7689f1df6f7
+.github/workflows/objstore-cloud-identity.yml	Build, docs or repository support	100644	51db5427760c1a00066474d00447314d0781fd34
+.github/workflows/objstore-real-cloud.yml	Build, docs or repository support	100644	175e900da7b03b642bb89a6ff3bef8e215a0776a
+.github/workflows/release-draft.yml	Build, docs or repository support	100644	67add143b98e6a756e182ae854226686a2296368
+.github/workflows/semantic-embedding-real-provider.yml	Build, docs or repository support	100644	28d4314da8eb62268c95ba7c39d1e952db28aaa6
+.gitignore	Build, docs or repository support	100644	a0917c47cdf71a2ddff15a6146400d74702c9a03
+.trivyignore	Build, docs or repository support	100644	d5b956a5dd02635a42e57ce7def1f40afc13e915
+AGENTS.md	Build, docs or repository support	120000	681311eb9cf453d0faddf3aacaec7357e97ba8e9
+CLAUDE.md	Build, docs or repository support	100644	ec87b7bc8c4f572f2e200cc298ce346d1f527290
+CONTRIBUTING.md	Build, docs or repository support	100644	be3d8a50aef5b3fe1bf56c20e61608988c27a622
+Cargo.lock	Build, docs or repository support	100644	5608a63a8e5906c15d1fda1a01a38677974b20b2
+Cargo.toml	Build, docs or repository support	100644	12f09b5d3dc33fe9e4e2d1f05185923ec20b0d24
+Dockerfile	Build, docs or repository support	100644	05e77a9b2ff0f046072efc305a3270f037f60256
+LICENSE	Build, docs or repository support	100644	261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64
+README.md	Build, docs or repository support	100644	d35666a7b9a8cfa4e95bdc5f674d9a239102eb80
+RELEASING.md	Build, docs or repository support	100644	2a8c1082ce6dc8de440d42338f87809b71303dcf
+SECURITY.md	Build, docs or repository support	100644	11f19fedbfda108e8dae354953068da9fd4292be
+assets/aisix-architecture.svg	Build, docs or repository support	100644	4f73a19e9c78f106bdb0cca82ca340dcdfc47f46
+assets/console-budgets.png	Build, docs or repository support	100644	7b8c6c611042497f1f097e3d65ac777205f01576
+assets/console-guardrails.png	Build, docs or repository support	100644	63c63669e1b549044b3f5c029083db254f835e7c
+assets/console-models.png	Build, docs or repository support	100644	9fc0c6f7b54cb152c22311e638f889358ef9f1ec
+assets/console-observability.png	Build, docs or repository support	100644	295767240b0017c9d69ffcc3c6a915559fe49226
+assets/console-overview.png	Build, docs or repository support	100644	a11068b23c69c50d9dd24ee14a45ea683579d9d0
+assets/console-playground.png	Build, docs or repository support	100644	2ad0b40ed7e2c2e7e22585722f39dfcb9b36eb9b
+bench/metrics-scale/Cargo.lock	Build, docs or repository support	100644	a7a6850f483b5214c8bffc5e889ba6c8cbd8728d
+bench/metrics-scale/Cargo.toml	Build, docs or repository support	100644	7a9e53f1e5553fe83156fbd98c06330eac80ac95
+bench/metrics-scale/README.md	Build, docs or repository support	100644	720a3bb0cebbddb221738687e88e23907329cf13
+bench/metrics-scale/src/main.rs	Build, docs or repository support	100644	900070da7bf53a2f947c25806befa09dd4f5e037
+bench/onthebench/README.md	Build, docs or repository support	100644	87e957bf737a3206140e9a4ca213f003ec4bb0c6
+bench/onthebench/bench.sh	Build, docs or repository support	100755	56aadef8bf0cc8388aac83d4960063c00f550a54
+bench/onthebench/lib.sh	Build, docs or repository support	100644	e7e005d6f4eb64d8b84223ed299648bcce2efb2b
+bench/onthebench/rig-setup.sh	Build, docs or repository support	100755	85111979da3830f4be00de00209d25a1c5007ff5
+bench/onthebench/run-baseline.sh	Build, docs or repository support	100755	b3a1d970e10628f13bcda366e63f73480864a8b8
+bench/onthebench/run-decay.sh	Build, docs or repository support	100755	271e2df8c45bec4e5ee08b42087c32f22cfe90b5
+bench/onthebench/run-entrant.sh	Build, docs or repository support	100644	bc4b5ef375347e528df85ae8023da9b1e46b111a
+bench/pgo-training/train.sh	Build, docs or repository support	100755	db76617e00934f0100d5f5950e41760580b98904
+bench/pgo-training/trainer/Cargo.lock	Build, docs or repository support	100644	19dfc97897c6945a1ebb5575b4c530e44e06dff4
+bench/pgo-training/trainer/Cargo.toml	Build, docs or repository support	100644	ed6241260ec129c7de4fd52d24085571c241bbfa
+bench/pgo-training/trainer/src/main.rs	Build, docs or repository support	100644	32bc1f2d4fd749a8101ffecd4ea46f3cb0b2cecf
+clippy.toml	Build, docs or repository support	100644	3476731263c99dddfc5c79aaf0c1ca4454b06acf
+config.example.yaml	Gateway configuration	100644	3200fb23735cc7d4bbbd23451da9b8d4c6625587
+config.managed.yaml	Gateway configuration	100644	2b79ad4e7acda551f2be873042bef0a36c55d824
+config.reference.json	Gateway configuration	100644	a991613c21ada35b06a402c270d8e348cccb69c0
+crates/aisix-a2a/Cargo.toml	aisix-a2a	100644	6fac1eddd0f14ca21f1027aece98cc0bbbaad5ea
+crates/aisix-a2a/src/bridge.rs	aisix-a2a	100644	e6fbcac67755772f5ce310d15f93f156ce1daad2
+crates/aisix-a2a/src/error.rs	aisix-a2a	100644	1b9a95b3ad94bb66a59307670e98ea6f88c67f63
+crates/aisix-a2a/src/lib.rs	aisix-a2a	100644	fa6ce48b424c7a28fdbbef98528a6a2399be26df
+crates/aisix-a2a/src/telemetry.rs	aisix-a2a	100644	bb769ca92ef104c4dfe24c6768363377ce35e745
+crates/aisix-a2a/tests/upstream_roundtrip.rs	aisix-a2a	100644	30629406ac83ed2f3a33ac4d8e25d297d7aba600
+crates/aisix-admin/Cargo.toml	aisix-admin	100644	8b240be140d9f421bcea747bf5f6eb50464dec71
+crates/aisix-admin/src/a2a_agents_handlers.rs	aisix-admin	100644	8d303a39e8daa5017e2da78206b92980c9728db0
+crates/aisix-admin/src/apikeys_handlers.rs	aisix-admin	100644	2c50e2a1bdd6c5e100c718ba41fe584407dfc7a2
+crates/aisix-admin/src/auth.rs	aisix-admin	100644	ed3d216159dc2e76e66bd8c8b7c10aed760fa232
+crates/aisix-admin/src/bin/dump-openapi.rs	aisix-admin	100644	d3480dcaec2eafa73d1bbe14597668192840b365
+crates/aisix-admin/src/cache_policies_handlers.rs	aisix-admin	100644	7e80c5df151382ab283f4fcd0a053d0d7ddca285
+crates/aisix-admin/src/error.rs	aisix-admin	100644	762ef6ae922ef7054ea1d0202318481c4a53849b
+crates/aisix-admin/src/etcd_store.rs	aisix-admin	100644	0b88e506ed144ffad4401f987171d2684b6e8a91
+crates/aisix-admin/src/file_store.rs	aisix-admin	100644	dd2f11eb363e5b1f9c8173d1eee65ce33a3ccc34
+crates/aisix-admin/src/guardrails_handlers.rs	aisix-admin	100644	a062d2bc458032612a9c962f56a7e7ecf703e3a6
+crates/aisix-admin/src/health_handler.rs	aisix-admin	100644	30ea3e1cd68b16b4100338ee0a9b776d15352d5e
+crates/aisix-admin/src/lib.rs	aisix-admin	100644	ceb5be3d3bfb059e35bf0f2431ce21d3b8a7eb53
+crates/aisix-admin/src/mcp_servers_handlers.rs	aisix-admin	100644	dd2871e541515a724e84909354c4f2c22854d5d2
+crates/aisix-admin/src/models_handlers.rs	aisix-admin	100644	2d3b4b16f4bfe9f83bf7c10527b47e69391460e5
+crates/aisix-admin/src/models_status_handler.rs	aisix-admin	100644	0a1f49a87ffb4ae3536f602d2bc2b228d6942a65
+crates/aisix-admin/src/observability_exporters_handlers.rs	aisix-admin	100644	f1bd1a842aab29ae2d4798e66d35d2e2ab509a26
+crates/aisix-admin/src/openapi.rs	aisix-admin	100644	be0405a11b0c05233cd935c921b7b1ca2ea52fc7
+crates/aisix-admin/src/passthrough_routes_handlers.rs	aisix-admin	100644	0fbf40a168586441efa002e16287290c2d1bb9ca
+crates/aisix-admin/src/playground_handler.rs	aisix-admin	100644	623e0eea1463258daa0e3e0eefff6c76e07ee6b5
+crates/aisix-admin/src/provider_keys_handlers.rs	aisix-admin	100644	f99f796870e910d031856080738c70f5dd53365a
+crates/aisix-admin/src/state.rs	aisix-admin	100644	cc2a44e376554a7fb7294de54a4f206f55a682a7
+crates/aisix-admin/src/store.rs	aisix-admin	100644	913de7981f0d19e495ff6b760666761187f368e4
+crates/aisix-admin/tests/etcd_integration.rs	aisix-admin	100644	265c804dfe15ff94fcc415d52b4be48d96c3e09f
+crates/aisix-cache/Cargo.toml	aisix-cache	100644	7752f8cec8a9bb9bd29976c01c56ee41de78826f
+crates/aisix-cache/src/cache.rs	aisix-cache	100644	65bbd075f600c4641b3391334fb4d329f160ea0b
+crates/aisix-cache/src/key.rs	aisix-cache	100644	a8507e68f05a1cf4ea9c43b24149af2b3da3ad81
+crates/aisix-cache/src/lib.rs	aisix-cache	100644	4bbd2723a727fd7f84f3b5731ce4a8e8ace2f21b
+crates/aisix-cache/src/memory.rs	aisix-cache	100644	5d222659daf84afb5311b9a20702595c5eb047b0
+crates/aisix-cache/src/redis.rs	aisix-cache	100644	1fd5d5c227d1cd9a9bc2a2c3fdcec245f95a5248
+crates/aisix-cache/src/semantic.rs	aisix-cache	100644	d36f2da6b6446323a9ef6f3bb945b94220561d16
+crates/aisix-cache/src/semantic_redis.rs	aisix-cache	100644	2abd2e4a2d024fafb7299b2c8d995ee77ed5f055
+crates/aisix-cache/tests/redis_integration.rs	aisix-cache	100644	c757694edf7e2983754346ac4083c4abb83d846a
+crates/aisix-cache/tests/semantic_redis_integration.rs	aisix-cache	100644	80741b091c91cb2234f054b6aeb7422883cd6e91
+crates/aisix-core/Cargo.toml	aisix-core	100644	f75e92f5dde7ff65da2bf29a1f5871803bcc082d
+crates/aisix-core/src/bin/dump-schema.rs	aisix-core	100644	88e266d899fc1c2aea3bde2122e57e75d19118dc
+crates/aisix-core/src/config.rs	aisix-core	100644	811ee055652f5c81aa0bf33460847df3fd319760
+crates/aisix-core/src/config_status.rs	aisix-core	100644	1f5f453a27f58b184225e4c3464ee9316e15a87c
+crates/aisix-core/src/error.rs	aisix-core	100644	e36b7a9a4e232d47b807fac80ab739551aff7896
+crates/aisix-core/src/error_redaction.rs	aisix-core	100644	cd4dae8f0faed63a4b95fe36014257de7c57b437
+crates/aisix-core/src/forwarded_headers.rs	aisix-core	100644	e423effb7558605c9ac26b4323bf2a1197235102
+crates/aisix-core/src/header_template.rs	aisix-core	100644	9da4d63d072891e93e26ce1a1d186bacb515d8fb
+crates/aisix-core/src/host.rs	aisix-core	100644	e1ca5eae198f5460bf5796582be015e6eaab938a
+crates/aisix-core/src/json.rs	aisix-core	100644	ddd0257ddc90b766faae0cd31a502047c00a9c98
+crates/aisix-core/src/lib.rs	aisix-core	100644	321ffd112b0d870820c7302a966293e952effd44
+crates/aisix-core/src/mcp_openapi.rs	aisix-core	100644	09b6b412e75bfe635ab1eb018ff91b75e3a1971c
+crates/aisix-core/src/models/a2a_agent.rs	aisix-core	100644	3eaf4d9ed5ccc2fda9696e052989755d9c66121a
+crates/aisix-core/src/models/apikey.rs	aisix-core	100644	0c75f9bf107745612b95893aa3fa148309bb1ac5
+crates/aisix-core/src/models/budget.rs	aisix-core	100644	8e594890c796fb183773ab41bea34eb5f5c12762
+crates/aisix-core/src/models/cache_policy.rs	aisix-core	100644	74a1cf066358e9a60b3c869dfc8ce1bcd269ee72
+crates/aisix-core/src/models/claim_mapping.rs	aisix-core	100644	53e667e1c89a9242a9a087d01dc15b6e091731f7
+crates/aisix-core/src/models/embedding.rs	aisix-core	100644	169b4e135fbc1d5577ee668e43c1b49d091f2fa4
+crates/aisix-core/src/models/ensemble.rs	aisix-core	100644	be87c3b0ba6cd0465aec3b7f1d30eb1e41582cfa
+crates/aisix-core/src/models/guardrail.rs	aisix-core	100644	6a8dd126f43132e8fff819d666d3c0eeb9134e71
+crates/aisix-core/src/models/id_signing_key.rs	aisix-core	100644	9e6af22f9152967ce124e2bef9f710e89350015e
+crates/aisix-core/src/models/mcp_auth_settings.rs	aisix-core	100644	1e3a2656099b72560f714d56ab3b1472ff581a56
+crates/aisix-core/src/models/mcp_policy.rs	aisix-core	100644	5917905d1c4967558b3a3453e8e635de2801957a
+crates/aisix-core/src/models/mcp_ref.rs	aisix-core	100644	a9c00e646cd796e4a04b231eeff27850735234ff
+crates/aisix-core/src/models/mcp_server.rs	aisix-core	100644	42933498c15ca1a06ab5b892b21f56c06d2e09ca
+crates/aisix-core/src/models/mod.rs	aisix-core	100644	3199cbd723b7076674563ac024c19324984cb3d6
+crates/aisix-core/src/models/model.rs	aisix-core	100644	dc656529cb4d025a2a7d4bf8630b715a05825ad1
+crates/aisix-core/src/models/model_ref.rs	aisix-core	100644	783e64cd59ccc3475ba7ecd3a617e98925fc3222
+crates/aisix-core/src/models/observability_exporter.rs	aisix-core	100644	3ea7abd438729529a5ee9bb6b363073ca0a87f18
+crates/aisix-core/src/models/oidc_provider.rs	aisix-core	100644	2c237527197fc7633e5957779e7c506f80610532
+crates/aisix-core/src/models/passthrough_route.rs	aisix-core	100644	6d3efcb891edbe7f6f189a84d91cbce4697c123a
+crates/aisix-core/src/models/policy_conditions.rs	aisix-core	100644	203808447e0d56a8d04e777dccbbf6cd6f7aad7b
+crates/aisix-core/src/models/pricing.rs	aisix-core	100644	573c0fe9eca801bd296793295d7bdb190de265c0
+crates/aisix-core/src/models/provider_key.rs	aisix-core	100644	c1618f10f6f5f5f997dc2b67cc80801988abad53
+crates/aisix-core/src/models/rate_limit.rs	aisix-core	100644	7e0e452f4142ce75e41e118e5824199a6370d99e
+crates/aisix-core/src/models/rate_limit_policy.rs	aisix-core	100644	a2ffd36f55986262a90e02897235461b76e84503
+crates/aisix-core/src/models/routing.rs	aisix-core	100644	ff06f605c788caa1b83931c46e9884eaf55fa3a8
+crates/aisix-core/src/models/schema.rs	aisix-core	100644	a4f78856b2c7ed7d18276a6e1c4884f7bcb0ad76
+crates/aisix-core/src/models/semantic.rs	aisix-core	100644	52de5ac7d80498bcc951cfda974fdf1004a283ff
+crates/aisix-core/src/models/snapshot.rs	aisix-core	100644	fe6a4dd1133ec39d49146c34cf1aecc789588b47
+crates/aisix-core/src/models/tags.rs	aisix-core	100644	6965fb0dd14ebea9e58504bdaf65728d6fad159f
+crates/aisix-core/src/models/team.rs	aisix-core	100644	424628b084eb2523c83b7cbb8c05643f97426939
+crates/aisix-core/src/models/usage_accounting.rs	aisix-core	100644	9ff213736c893315c5eaeb3b428ce56707e5bb46
+crates/aisix-core/src/models/user.rs	aisix-core	100644	0baee9b2c0bb930f5db3e91da8fe95180b7e191e
+crates/aisix-core/src/resource.rs	aisix-core	100644	5b8fddc8fc56c601bf19521bee3ef0bcb61b28ee
+crates/aisix-core/src/sched.rs	aisix-core	100644	2830b39fc5ab940094d4cd5ad6431187ef32f124
+crates/aisix-core/src/similarity.rs	aisix-core	100644	c1bbb385888dc73ca4f1087f0e140000a4dbc9ad
+crates/aisix-core/src/snapshot.rs	aisix-core	100644	926956cfbfa0366472910cda8b55e56b6d8f518b
+crates/aisix-core/src/snapshot/reclaim.rs	aisix-core	100644	fa97b53192dc1a5d29f63951743b4459a376ede8
+crates/aisix-core/src/version.rs	aisix-core	100644	61daf2cdecfb3a318dd0c9e40c05ac4747d4490e
+crates/aisix-core/src/wildcard.rs	aisix-core	100644	47e3d5d1807f7fa1e3cf0c0d6b92f5bbe0588c3d
+crates/aisix-core/tests/model_schema_characterization.rs	aisix-core	100644	7d5a3255ccae7e84fd03890fa4bd7381495c2926
+crates/aisix-core/tests/resource_index_allocations.rs	aisix-core	100644	67e5afead4d41c2d934b38d5abc27f8fc2f09d28
+crates/aisix-core/tests/resource_schema_characterization.rs	aisix-core	100644	262c48a5a1a66313ed6c3c201be3a7dd9970e328
+crates/aisix-core/tests/schema_validator_memory.rs	aisix-core	100644	15cc3aeb01b67934dc9c73c63a475aaa6391bde0
+crates/aisix-core/tests/snapshot_reclamation.rs	aisix-core	100644	336f430e8fb49ac73147af8e8703cd9fb7ea54e5
+crates/aisix-etcd/Cargo.toml	aisix-etcd	100644	7e9620f76979874bd1849f897496dd5bfa4f4332
+crates/aisix-etcd/src/backoff.rs	aisix-etcd	100644	853e2b23373887134cc48eab850e1941ccee1dd2
+crates/aisix-etcd/src/client.rs	aisix-etcd	100644	c3fda069bb7cc1e48f3ba851952a396a97c6a811
+crates/aisix-etcd/src/etcd_provider.rs	aisix-etcd	100644	4de3ef1fc867aed66d9f915d3df491d1e3f191a7
+crates/aisix-etcd/src/file_source/mod.rs	aisix-etcd	100644	5a0214da72ba783bea71d266c909bcef265fe01d
+crates/aisix-etcd/src/file_source/tests.rs	aisix-etcd	100644	d00e088455ec1f7bb1710e4a341682f4fa0e8f8f
+crates/aisix-etcd/src/file_source/yaml.rs	aisix-etcd	100644	389a27f0ad606815c987b1e1125051e526b12967
+crates/aisix-etcd/src/key.rs	aisix-etcd	100644	e8e2cd9356c86d4ace24673ab6a656a2e6a3c1cd
+crates/aisix-etcd/src/lib.rs	aisix-etcd	100644	99cfb50336d5c6decb30f9efc42f0c5013e72ea6
+crates/aisix-etcd/src/loader.rs	aisix-etcd	100644	39a3c5350da8f9c9a58e3161385e6465149de791
+crates/aisix-etcd/src/provider.rs	aisix-etcd	100644	be5c70b408640645466d64d93e745b64eceaa906
+crates/aisix-etcd/src/snapshot_cache.rs	aisix-etcd	100644	615744ceea805d12e8a4b48412bc8d801845707b
+crates/aisix-etcd/src/supervisor.rs	aisix-etcd	100644	1e3169ca367e739262c672bc8452c9749acc11dc
+crates/aisix-etcd/tests/auth_connect_integration.rs	aisix-etcd	100644	0f96b6ae29438c1e3685211cafbe6ee8ee1b3a76
+crates/aisix-etcd/tests/auth_token_recovery.rs	aisix-etcd	100644	33657b622a915c7957eb7c7364d860b1e0c63f2a
+crates/aisix-etcd/tests/unauthenticated_reconnect.rs	aisix-etcd	100644	da8d5c475fb1c0f809329f863725b4e47d0a071b
+crates/aisix-etcd/tests/watch_cancel.rs	aisix-etcd	100644	3065980c8587ccf367c80a61821e3fd2934e1ebd
+crates/aisix-etcd/tests/watch_integration.rs	aisix-etcd	100644	45c43939ebb82030f24ba7d52541be09a1535684
+crates/aisix-gateway/Cargo.toml	aisix-gateway	100644	725cd5b7eecb5fb32db1b550553a7f0356a91b30
+crates/aisix-gateway/src/aws_auth.rs	aisix-gateway	100644	566216e982d4940caedaaa13b867ec33bb76950b
+crates/aisix-gateway/src/bridge.rs	aisix-gateway	100644	74235143b17bdeb2560d91720f87987cc530a531
+crates/aisix-gateway/src/chat.rs	aisix-gateway	100644	cd5867c878f51d403318d5881f3ccf99b56d3959
+crates/aisix-gateway/src/content_part.rs	aisix-gateway	100644	6515bf7c63b9f7c06921430978d21abfedc0e7ba
+crates/aisix-gateway/src/conversation_fields.rs	aisix-gateway	100644	e4be9bdfaa750f595ebd59a83ba915836ca895e6
+crates/aisix-gateway/src/credential.rs	aisix-gateway	100644	b7c7c0776b069ccf5b5f23fea69811387e941f1e
+crates/aisix-gateway/src/dns_cache.rs	aisix-gateway	100644	e9c916a5025e81a3aeda4cb4f897caab30b5b598
+crates/aisix-gateway/src/gemini.rs	aisix-gateway	100644	38fc054ebd2ea3a6af3970a9fa05274d804803b7
+crates/aisix-gateway/src/gemini/request.rs	aisix-gateway	100644	86443ec66441e861fff46818266b0b47d4faa862
+crates/aisix-gateway/src/gemini/response.rs	aisix-gateway	100644	a77d95b485cc0303594bf77b7e39544030a0bdc8
+crates/aisix-gateway/src/gemini/tools.rs	aisix-gateway	100644	fab52ffebf9911cd0732ad7f8a000451070b111b
+crates/aisix-gateway/src/headroom.rs	aisix-gateway	100644	06c2183c59dff49891506c505df0976748309063
+crates/aisix-gateway/src/headroom/responses_view.rs	aisix-gateway	100644	3e852798cc5526ad72c95bafc6eec810c0e22847
+crates/aisix-gateway/src/headroom/transcript.rs	aisix-gateway	100644	967e692941450f16a93e50a947d9a476a8eacecc
+crates/aisix-gateway/src/hub.rs	aisix-gateway	100644	1d75d05a59cd1fc13c6560818bcf53b7d5c6f49b
+crates/aisix-gateway/src/instructions.rs	aisix-gateway	100644	af2535f89041325113656fb5f103c5b6255429ce
+crates/aisix-gateway/src/lib.rs	aisix-gateway	100644	809362b3bb6cb7e74cdfba0b09f2332ba32a1a86
+crates/aisix-gateway/src/media_fetch.rs	aisix-gateway	100644	bb23a715577c974d427935cef37400033d97d255
+crates/aisix-gateway/src/reasoning_envelope.rs	aisix-gateway	100644	59144ac4321c71e6c434c3da17157ae61b5c4c2e
+crates/aisix-gateway/src/reasoning_state.rs	aisix-gateway	100644	955c2a1681c9174fe30951db53127327dc659e2c
+crates/aisix-gateway/src/response_tap.rs	aisix-gateway	100644	7932bf66a5dc67de18239778e54e3f6066375a51
+crates/aisix-gateway/src/sse.rs	aisix-gateway	100644	07a3670f22a756009d9e835313b1fc46ab9dbc4d
+crates/aisix-gateway/src/sse_observe.rs	aisix-gateway	100644	0c36d91eb81bc8797cd378f5dc2202c01cd535bf
+crates/aisix-gateway/src/sse_observe/frame.rs	aisix-gateway	100644	5d4ef3b89dfdebd3ba3cf6db024298848f3d962a
+crates/aisix-gateway/src/sse_observe/skim.rs	aisix-gateway	100644	19eb290b0e3a0b5b5731731e5c0c601faedee134
+crates/aisix-gateway/src/ssrf.rs	aisix-gateway	100644	6695501e8bbdc18f4c7e47d6976806974302b4dd
+crates/aisix-gateway/src/structured_output.rs	aisix-gateway	100644	b45ff4d9e78ee1ba0e15a5204c968e8e98eeff56
+crates/aisix-gateway/src/tool_calls.rs	aisix-gateway	100644	3192b006ecb571253b17b8f2db9e9a6fa68a2659
+crates/aisix-gateway/src/upstream_dial.rs	aisix-gateway	100644	856f1bed91376413bd0748ac58768104a2f90929
+crates/aisix-gateway/src/upstream_headers.rs	aisix-gateway	100644	4b224954e6b5b792d4b053336aa3fd883ecb649c
+crates/aisix-gateway/src/upstream_http.rs	aisix-gateway	100644	04a43037661aac3494214d2df63f4e0361d84eba
+crates/aisix-gateway/src/upstream_tls.rs	aisix-gateway	100644	6c0c3fe1778888c0f9d0e407785c37e5fe9a8091
+crates/aisix-gateway/src/url_cache.rs	aisix-gateway	100644	a7daad7cd2fb75e6f08ef34693b77ef0940e2847
+crates/aisix-gateway/tests/aws_credential_endpoints_direct.rs	aisix-gateway	100644	98a35d40f2d3f136036c024347f47c004e90dbc5
+crates/aisix-gateway/tests/pqc_prod_shared_classical.rs	aisix-gateway	100644	3b4256cf81301e0e1bbee07f51b6940ee5bc3201
+crates/aisix-gateway/tests/pqc_prod_shared_default.rs	aisix-gateway	100644	319c02eb49a0fac4688ab3b1cadfe4c183416015
+crates/aisix-gateway/tests/pqc_tls_handshake.rs	aisix-gateway	100644	181adb88508a8ee5cedbebc149a9cd391d978643
+crates/aisix-guardrails/AGENTS.md	aisix-guardrails	100644	66a2e96578ca69a3ec9c90f639858744c9a3a4db
+crates/aisix-guardrails/CLAUDE.md	aisix-guardrails	120000	47dc3e3d863cfb5727b87d785d09abf9743c0a72
+crates/aisix-guardrails/Cargo.toml	aisix-guardrails	100644	16f22806c7484418a40ecde8aed21e61a316a869
+crates/aisix-guardrails/src/aliyun.rs	aisix-guardrails	100644	e0185de111b24c7b212727851cfe266045005d7b
+crates/aisix-guardrails/src/aliyun_ai_guardrail.rs	aisix-guardrails	100644	e7170f130d6bd648478d1a459c56e11b29b03ef2
+crates/aisix-guardrails/src/audit.rs	aisix-guardrails	100644	2a61f4d6eae69992b7c374c683ed648608b17ed8
+crates/aisix-guardrails/src/bedrock.rs	aisix-guardrails	100644	d04a6d774af2e4c44be9af57701ea7253b4a3e27
+crates/aisix-guardrails/src/build.rs	aisix-guardrails	100644	3cc1c31ff058cba92e4050877b24fd80d36e8fbb
+crates/aisix-guardrails/src/call_error.rs	aisix-guardrails	100644	4950fafc1ccc1467087e6edbe810069535c98d51
+crates/aisix-guardrails/src/chain.rs	aisix-guardrails	100644	ab7249e6d1376ca124af3bf880142aaa3cf68f92
+crates/aisix-guardrails/src/chunk.rs	aisix-guardrails	100644	7133db08002b35910e5c4834f9886783e69f54c2
+crates/aisix-guardrails/src/custom.rs	aisix-guardrails	100644	71860aadd67925009464d3204df40f1ed9fd31ff
+crates/aisix-guardrails/src/index.rs	aisix-guardrails	100644	11b86fd6c0f7a2864c0f8f122ac78aa45931e486
+crates/aisix-guardrails/src/keyword.rs	aisix-guardrails	100644	2e6c719ab5849c03a30d6c80ec449abac516b3e8
+crates/aisix-guardrails/src/lakera.rs	aisix-guardrails	100644	70d68a1cd96d4c60fcba5e792b04c295f07833a6
+crates/aisix-guardrails/src/lib.rs	aisix-guardrails	100644	f1d3e626ff6040cd412ccf9c4eaee7a4a576216e
+crates/aisix-guardrails/src/openai_moderation.rs	aisix-guardrails	100644	6f93e9e5ebc238d69094724445db39323eb86239
+crates/aisix-guardrails/src/pii.rs	aisix-guardrails	100644	e0ea7d2d26d0384ceef4fd8a44d448ebc339e8a8
+crates/aisix-guardrails/src/presidio.rs	aisix-guardrails	100644	6111e86d0ac50b071dc676622d44628aad7f64ff
+crates/aisix-guardrails/src/prompt_shield.rs	aisix-guardrails	100644	505276c273698cdf530bf669b62afe3cef8bd5ac
+crates/aisix-guardrails/src/semantic.rs	aisix-guardrails	100644	97d3866a7553c7f39ace220cc9b9496033c0637c
+crates/aisix-guardrails/src/text_moderation.rs	aisix-guardrails	100644	ac7b1b302d70b9fab8ad4795a6aff4a4f92fc6a3
+crates/aisix-guardrails/src/too_large.rs	aisix-guardrails	100644	9276241f1ada51342ee884bdf6ffd1dfa97d0922
+crates/aisix-mcp/Cargo.toml	aisix-mcp	100644	1b13f3f2cd5208b39caa360d9e5108b1c84cc37a
+crates/aisix-mcp/examples/conformance_server.rs	aisix-mcp	100644	2a1f86aacdfd9c8542efcbf30f522bdfda9d9b6f
+crates/aisix-mcp/src/bridge.rs	aisix-mcp	100644	fa27900fe48b5cd4c8c8a8fa2cf97a570389a3f6
+crates/aisix-mcp/src/error.rs	aisix-mcp	100644	5825962222aaad008d374b2466fbd583f97d5a5d
+crates/aisix-mcp/src/gateway.rs	aisix-mcp	100644	c1569795f5d241c7a8e31e73fa6e3f39d6cf620e
+crates/aisix-mcp/src/lib.rs	aisix-mcp	100644	ca26489e6878061a0b4a2de50cb6b041b94e1f97
+crates/aisix-mcp/src/oauth.rs	aisix-mcp	100644	6e588c56c1637f69262772bf6a9ccf0e3f54b20a
+crates/aisix-mcp/src/openapi.rs	aisix-mcp	100644	0e5430ec4ec7b71183416091b511b7001860e07e
+crates/aisix-mcp/src/shared_store.rs	aisix-mcp	100644	35146169cb509f4221246ad24262798dd0e0f875
+crates/aisix-mcp/src/token_cache.rs	aisix-mcp	100644	43120e57a8169f9c64386fc65fd2c287d1edb815
+crates/aisix-mcp/src/token_exchange.rs	aisix-mcp	100644	3a37f8c61a02cd037c344f408b7e2eef52b07b9d
+crates/aisix-mcp/src/user_oauth/discovery.rs	aisix-mcp	100644	e2cff3195ec1e101973439c39bb5eeb62aad778f
+crates/aisix-mcp/src/user_oauth/flow.rs	aisix-mcp	100644	2c84043bc9d6c5f81be2f1d652ccfcf2defccb88
+crates/aisix-mcp/src/user_oauth/http.rs	aisix-mcp	100644	fe09257af17bcb35f39f8e06d9104417dc37e6dc
+crates/aisix-mcp/src/user_oauth/login.rs	aisix-mcp	100644	9acf9a372c4cab4340405cfeceec32daded5a626
+crates/aisix-mcp/src/user_oauth/mod.rs	aisix-mcp	100644	43af172fcaca9a899b53b06e7e901658171226aa
+crates/aisix-mcp/src/user_oauth/session.rs	aisix-mcp	100644	0f8d92e25004920406145d6079d17354c23014db
+crates/aisix-mcp/tests/gateway_aggregation.rs	aisix-mcp	100644	faac38692ea64f0a5a30518dcde901147cbf2cd5
+crates/aisix-mcp/tests/gateway_scoped.rs	aisix-mcp	100644	3964c851a84b0874979b743abe2d80de7066dc62
+crates/aisix-mcp/tests/modern_upstream.rs	aisix-mcp	100644	2c32df4f23663c1cb4da1477261950816d9feae9
+crates/aisix-mcp/tests/openapi_tool_roundtrip.rs	aisix-mcp	100644	95d13e6d4d057b79fcc03e67cf2a796d9408ab76
+crates/aisix-mcp/tests/pqc_prod_mcp_classical.rs	aisix-mcp	100644	46e5ee706a0ca14485075f258b7b2f0765a997b4
+crates/aisix-mcp/tests/protocol_generations.rs	aisix-mcp	100644	a2a0478f8655892bbe0ae485f6751a12c4c445e7
+crates/aisix-mcp/tests/upstream_defaults.rs	aisix-mcp	100644	aab9d91d5c06f2eb0a364422cffc301d3c658b1e
+crates/aisix-mcp/tests/upstream_roundtrip.rs	aisix-mcp	100644	f949db079f7c04d296f3250568a54d66cd941874
+crates/aisix-obs/Cargo.toml	aisix-obs	100644	8a43712cb4e722b6159c95f9a52b3de5b374f23c
+crates/aisix-obs/src/access_log.rs	aisix-obs	100644	f638d8c23c283512d7b1730846fc21c774370615
+crates/aisix-obs/src/genai.rs	aisix-obs	100644	b1899ee4e68268e6835395f6751a6eb8050fd53a
+crates/aisix-obs/src/heap_profile.rs	aisix-obs	100644	12b90dfb2e1ef1a0ba17fce537e602af4e10d5a4
+crates/aisix-obs/src/lib.rs	aisix-obs	100644	a6c0a20fb5b008ab92e4d6d5adad2d377bd8e8ce
+crates/aisix-obs/src/log_writer.rs	aisix-obs	100644	32e3def1757c649562b92506fddc382a005bd024
+crates/aisix-obs/src/memory.rs	aisix-obs	100644	e24bbf47bec8da719b9d70fa4b6e0ae4c7d5766e
+crates/aisix-obs/src/metric_labels.rs	aisix-obs	100644	6c3478e2b3865fc8bc365c5701710cffe165fa56
+crates/aisix-obs/src/metrics.rs	aisix-obs	100644	2b3d33320df76b4a1daac5bf0e33b87c3960c694
+crates/aisix-obs/src/otlp_http_sink.rs	aisix-obs	100644	8fe008eb739c70a8c8d646b903258fb65a46de45
+crates/aisix-obs/src/output.rs	aisix-obs	100644	f721a3a5163243cc33ff6047736bd1ec3c1e1316
+crates/aisix-obs/src/prometheus.rs	aisix-obs	100644	51033413b9aea7691c9dbbcb9be97f5d6d9736dd
+crates/aisix-obs/src/scrape.rs	aisix-obs	100644	1b714bbf0bf53397e5df415fdbfb27d0d6e6d3a7
+crates/aisix-obs/src/sink/capabilities.rs	aisix-obs	100644	ec69655cadc55486d0eb64e901f32e2c060d1167
+crates/aisix-obs/src/sink/datadog.rs	aisix-obs	100644	88d7c6d2dfad8d6e072b2ceb5c6f9e36ec07dc7d
+crates/aisix-obs/src/sink/manager.rs	aisix-obs	100644	a6a8417c73f409da7a805435bb1c1d676b8316c1
+crates/aisix-obs/src/sink/mod.rs	aisix-obs	100644	f6c05d642cc241b2ea76f7a0eadffeb2f3d51fe5
+crates/aisix-obs/src/sink/object_store.rs	aisix-obs	100644	2f714ab18b054809a26800a19314627c53357081
+crates/aisix-obs/src/sink/pipeline.rs	aisix-obs	100644	a01b07957625714f6d8e0711d5d080f1c948bfda
+crates/aisix-obs/src/sink/record.rs	aisix-obs	100644	6d31d5975d273b0ff33f8203220b233c3dfa8219
+crates/aisix-obs/src/sink/sls.rs	aisix-obs	100644	afb2ba62a9cf6c4a3902db0d49c00fef09b74c99
+crates/aisix-obs/src/sink/truncate.rs	aisix-obs	100644	240761e787fc13ae4a207fecfe1abda8562d61fe
+crates/aisix-obs/src/sse_diagnostics.rs	aisix-obs	100644	319d390fecfb1fd4c75278ccaaaa8d3118ec7bc2
+crates/aisix-obs/src/trace.rs	aisix-obs	100644	bc912fdde71042592a809d2199729914bd7aa01c
+crates/aisix-obs/src/usage.rs	aisix-obs	100644	398d181cde82763bf0e5ef71fbf5399f4b5a4008
+crates/aisix-obs/src/usage_delivery.rs	aisix-obs	100644	c97727b95b3c45dc6e8fba280b24856b84aea122
+crates/aisix-obs/tests/log_backpressure.rs	aisix-obs	100644	93a643c0fbca6787867b786227b45bf5b95236f9
+crates/aisix-obs/tests/object-store-emulators.compose.yml	aisix-obs	100644	efcf25ecce924fc8cd84c6ed20f6680ad6e62935
+crates/aisix-obs/tests/object-store-emulators.env	aisix-obs	100644	8096398ce222c61165dc11daa374346efe893843
+crates/aisix-obs/tests/real-cloud.env.example	aisix-obs	100644	1df59f0f8a718c44afa7f7b5f0739e179094c381
+crates/aisix-provider-anthropic/Cargo.toml	aisix-provider-anthropic	100644	3c9f540c2a9d7582d294788b0fa2e87283bf4cef
+crates/aisix-provider-anthropic/src/bridge.rs	aisix-provider-anthropic	100644	31aff96f1f5d170697837061a8328cfc21cb5af7
+crates/aisix-provider-anthropic/src/lib.rs	aisix-provider-anthropic	100644	8ab86a081df1aa05af011b70f62c6702999f59fb
+crates/aisix-provider-anthropic/src/platform.rs	aisix-provider-anthropic	100644	a1752339f06f52d83d8be664d393ef25a7e5454a
+crates/aisix-provider-anthropic/src/wire.rs	aisix-provider-anthropic	100644	1c2d9c953d1d9bffaf3f82ccd6e88f059677706d
+crates/aisix-provider-azure-openai/Cargo.toml	aisix-provider-azure-openai	100644	fa2d6de19e7f6fc818825eaaff528b85913c9e4a
+crates/aisix-provider-azure-openai/src/aad_token_mint.rs	aisix-provider-azure-openai	100644	bbcaaab3ce0c589d09751d4a4c610f6850da8477
+crates/aisix-provider-azure-openai/src/bridge.rs	aisix-provider-azure-openai	100644	815428a84d7cf0225221848c8dd9e75976554847
+crates/aisix-provider-azure-openai/src/cohere.rs	aisix-provider-azure-openai	100644	413b8dfe3bc4e3c1333f5291259b46080e68399a
+crates/aisix-provider-azure-openai/src/endpoint.rs	aisix-provider-azure-openai	100644	1639e086568a2f55f916740d703ca5f535a962ee
+crates/aisix-provider-azure-openai/src/lib.rs	aisix-provider-azure-openai	100644	76350926b6fd022ed308f4f60b0dbd46d61696b1
+crates/aisix-provider-azure-openai/src/wire.rs	aisix-provider-azure-openai	100644	d55101e93d3cd6e7f5d560fa5922cad5dbd713d2
+crates/aisix-provider-bedrock/Cargo.toml	aisix-provider-bedrock	100644	5e58df3372c9756c97e7f071a9d84c01e55accf1
+crates/aisix-provider-bedrock/src/bridge.rs	aisix-provider-bedrock	100644	31a8cc16811858412252b1cab08c716a8160d47b
+crates/aisix-provider-bedrock/src/converse_req.rs	aisix-provider-bedrock	100644	043e0ede660e6c3e558b172cc1c4543d4d6c416f
+crates/aisix-provider-bedrock/src/convert.rs	aisix-provider-bedrock	100644	c30252ee29244066b93fac6fbec9467eb073c53d
+crates/aisix-provider-bedrock/src/errors.rs	aisix-provider-bedrock	100644	2626d609704ea161a01c32b195d65813b9252548
+crates/aisix-provider-bedrock/src/lib.rs	aisix-provider-bedrock	100644	2f8d62e2d611a6c428c21bc1c4dec43df2cca01d
+crates/aisix-provider-bedrock/src/native.rs	aisix-provider-bedrock	100644	46fc157d7806ffb6fb748c59b6b729340100fbe9
+crates/aisix-provider-bedrock/src/openai_compat.rs	aisix-provider-bedrock	100644	c00b077979f26b77ef846984f9a9f26b8222696f
+crates/aisix-provider-bedrock/src/profile.rs	aisix-provider-bedrock	100644	8ec28c137dab59f26261c15649a36ceeb67d9994
+crates/aisix-provider-bedrock/src/wire.rs	aisix-provider-bedrock	100644	cd054350dcbcb2eaef7e90c30443f66ed732f75d
+crates/aisix-provider-bedrock/tests/media_download_deadline.rs	aisix-provider-bedrock	100644	95bc2694628b4b41da8ee5594816b361861af192
+crates/aisix-provider-openai/Cargo.toml	aisix-provider-openai	100644	2bd66d12b5ea4bf3af4219d570a1f3c8c4b612a6
+crates/aisix-provider-openai/src/bridge.rs	aisix-provider-openai	100644	e83c284f13fd8566ccd4143e6ee150b53fa70c46
+crates/aisix-provider-openai/src/cohere.rs	aisix-provider-openai	100644	508dba40dc845f82cbffce1fd933bba7c5342d11
+crates/aisix-provider-openai/src/lib.rs	aisix-provider-openai	100644	08755759caf1bb4295749d69c75076b80e27334e
+crates/aisix-provider-openai/src/overrides.rs	aisix-provider-openai	100644	4f0439321ee6440a4250c07a5adf4066a9598db7
+crates/aisix-provider-openai/src/reasoning.rs	aisix-provider-openai	100644	a9c0e06330d543d95d7dbd21f59acd1477a774dd
+crates/aisix-provider-openai/src/remote_media.rs	aisix-provider-openai	100644	6932ecbd49599ec0f41a8f23943def29af3614ef
+crates/aisix-provider-openai/src/wire.rs	aisix-provider-openai	100644	6cee912b0cb8a8a8f01696ec352a2d9f14d921ac
+crates/aisix-provider-vertex/Cargo.toml	aisix-provider-vertex	100644	333c5ad2e370fffa80ae0a105fab60445c976913
+crates/aisix-provider-vertex/src/bridge.rs	aisix-provider-vertex	100644	b606af33e925dd8c0a47aefee354988f37e59f96
+crates/aisix-provider-vertex/src/lib.rs	aisix-provider-vertex	100644	686879fc8a6a8b3cc7f928e9557ab20f4c9a48dc
+crates/aisix-provider-vertex/src/native.rs	aisix-provider-vertex	100644	a9bce7748ac57eeed80b959ff06fe18fbe7b4ef1
+crates/aisix-provider-vertex/src/token_mint.rs	aisix-provider-vertex	100644	c6e68809c51e0458dc2eb337364d5e358f4c0e65
+crates/aisix-provider-vertex/src/wire.rs	aisix-provider-vertex	100644	958cff19da9c5d2988e4ca5189f4bd782f6089ed
+crates/aisix-provider-vertex/test-fixtures/test_sa_private.pem	aisix-provider-vertex	100644	a7c9a8abd328a4918b4cc5929d25f1a0e2792687
+crates/aisix-provider-vertex/test-fixtures/test_sa_private_rotated.pem	aisix-provider-vertex	100644	9ba6eb489f618ce8afeae2c9dd13b33f96356c36
+crates/aisix-provider-vertex/test-fixtures/test_sa_public.pem	aisix-provider-vertex	100644	0308e33e36bb1d81a300566df4b07fc571585288
+crates/aisix-proxy/AGENTS.md	aisix-proxy	100644	95ee683a3574f4e60e761081f218eaa1771dec60
+crates/aisix-proxy/CLAUDE.md	aisix-proxy	120000	47dc3e3d863cfb5727b87d785d09abf9743c0a72
+crates/aisix-proxy/Cargo.toml	aisix-proxy	100644	f6b3956ef55b3370736cdbe98b79ab952918ed41
+crates/aisix-proxy/src/a2a.rs	aisix-proxy	100644	43916a783e75b185654379a8402744cf4202111d
+crates/aisix-proxy/src/attempt.rs	aisix-proxy	100644	dd79b5f86fd14d63dc78481e34cec5f249873589
+crates/aisix-proxy/src/attribution.rs	aisix-proxy	100644	86383cb09f40684d3af4d1bd3414dc225380dad8
+crates/aisix-proxy/src/audio.rs	aisix-proxy	100644	85c8980bcea70e919a82b33df8c4974434714d6d
+crates/aisix-proxy/src/auth.rs	aisix-proxy	100644	02ffe442c9a9f07e8bcd498498ab6326f910ad7b
+crates/aisix-proxy/src/background.rs	aisix-proxy	100644	5c8af80fec635b2a5082929b0972c37cded0c55f
+crates/aisix-proxy/src/budget.rs	aisix-proxy	100644	6ab0fe300054096de506d77d8d637b584b350f20
+crates/aisix-proxy/src/cancel.rs	aisix-proxy	100644	f1f422c4de7d7a01f49c63821176cab4acb1ee68
+crates/aisix-proxy/src/chat.rs	aisix-proxy	100644	c222d1223d70fd834c5fd883fea389b414d994a0
+crates/aisix-proxy/src/client_ip.rs	aisix-proxy	100644	52e8ac4a582d6cdf3ffdb31b6925aecef050063c
+crates/aisix-proxy/src/completions.rs	aisix-proxy	100644	b8d5532b42a6ab8e53612663e73770160b6788d8
+crates/aisix-proxy/src/cooldown.rs	aisix-proxy	100644	9d73264b6f1a21cc9d7b0adcddc00b6d816b91d1
+crates/aisix-proxy/src/count_tokens.rs	aisix-proxy	100644	0ef804ec6303b2faf1e69da0926a429e8b716d5a
+crates/aisix-proxy/src/decisions.rs	aisix-proxy	100644	d344536826feab407cf177d3a6549539499ed2e1
+crates/aisix-proxy/src/decisions_convert.rs	aisix-proxy	100644	31492f3639bcc2e60160148335265e5febcdbd54
+crates/aisix-proxy/src/dispatch.rs	aisix-proxy	100644	4e48c285b35e203a4f9f05b261ba17587a0a276f
+crates/aisix-proxy/src/dispatch_plan.rs	aisix-proxy	100644	dab11de684df96475a907c9df1e2594f8c2e937b
+crates/aisix-proxy/src/ebml.rs	aisix-proxy	100644	29babfa46b00bbdcf899a04a5c8c27f044bea1f8
+crates/aisix-proxy/src/effort_mapping.rs	aisix-proxy	100644	f590f10037ca4b9deeacdf7423d1eacc319b8f6c
+crates/aisix-proxy/src/embeddings.rs	aisix-proxy	100644	0333482ab7ad2105e43d570689ca7f7af5f815fb
+crates/aisix-proxy/src/ensemble.rs	aisix-proxy	100644	2f1c485c4abcf01e45a08b891eedcbf3e62582be
+crates/aisix-proxy/src/error.rs	aisix-proxy	100644	3038492917f472af788b05c7b3d3eae5184d561a
+crates/aisix-proxy/src/error_translate.rs	aisix-proxy	100644	c591efd4e6a091ea3c564f063d75681f1b921593
+crates/aisix-proxy/src/estimate_pool.rs	aisix-proxy	100644	f1ca29ef7c89472e411d8eb4128958b50b96f513
+crates/aisix-proxy/src/estimate_pool/json_len.rs	aisix-proxy	100644	566aa88314cca67eee19aa7d8f3f30d540c08f69
+crates/aisix-proxy/src/gemini.rs	aisix-proxy	100644	21a9ca3e576d59a24a51eba6565373cc666e6a37
+crates/aisix-proxy/src/gemini/native.rs	aisix-proxy	100644	d7b6f6f1666ca8203e8c486d3236f995b384dc4c
+crates/aisix-proxy/src/gemini/request.rs	aisix-proxy	100644	50db4e63a71b2ffb62dea73ce065bd70d241bd20
+crates/aisix-proxy/src/gemini/response.rs	aisix-proxy	100644	a46df9e9c2c242e55b795b4d0ffbb3fe323eb166
+crates/aisix-proxy/src/guardrail_blocked_telemetry.rs	aisix-proxy	100644	44c69eb808055f3f946199f23faf73ee4a1d697b
+crates/aisix-proxy/src/guardrail_coverage.rs	aisix-proxy	100644	a00cc018cf566337c6ccb17dcf31b727a98a230e
+crates/aisix-proxy/src/guardrail_embedder.rs	aisix-proxy	100644	c2eb29b45db21066eee5e81a62ccc69d5e3bce9c
+crates/aisix-proxy/src/guardrail_stream.rs	aisix-proxy	100644	86eaf2c8d98b3df6c92b6e26e3d8d21a93c5823b
+crates/aisix-proxy/src/headroom.rs	aisix-proxy	100644	cefc8f121b1bb16fcce8de3cdbb939fc6c9f39a4
+crates/aisix-proxy/src/health.rs	aisix-proxy	100644	ccae704d6e0bb8a11880d5853e77eb62458a729d
+crates/aisix-proxy/src/held_content.rs	aisix-proxy	100644	d0cd60e72a648983321e23eda387633563bb9612
+crates/aisix-proxy/src/host.rs	aisix-proxy	100644	8461057eb7cd69dc2b219df360d2e80a8af59640
+crates/aisix-proxy/src/http_client.rs	aisix-proxy	100644	e25e7397eb64b1b5ae2088a3c711afae15db317d
+crates/aisix-proxy/src/images.rs	aisix-proxy	100644	350a6f5dcf801ef99e8ab864e51a71d34dfaac57
+crates/aisix-proxy/src/images_edits.rs	aisix-proxy	100644	5efd6c87c346bbe3579ba4e326de62f73b80b222
+crates/aisix-proxy/src/job_ids.rs	aisix-proxy	100644	34a60660e4196d3de9e193fce85c2747f868e104
+crates/aisix-proxy/src/jobs.rs	aisix-proxy	100644	a682b784c33fe5f92032018572f5d6471c80b9f4
+crates/aisix-proxy/src/json_splice.rs	aisix-proxy	100644	6f15c7810108b281730e3c833f6a2614b859a65b
+crates/aisix-proxy/src/jwt.rs	aisix-proxy	100644	e98096bbf1c176386bca0b916d93c6dd0361a29f
+crates/aisix-proxy/src/jwt_index.rs	aisix-proxy	100644	76d63fff67d40fd699726dbf7deee56b21370b37
+crates/aisix-proxy/src/lib.rs	aisix-proxy	100644	574e46c09afc81b50c2c762a6023fe6f6bb2f9f6
+crates/aisix-proxy/src/mcp.rs	aisix-proxy	100644	c989b0040f8f044542b3c950740c4b0e3c516a07
+crates/aisix-proxy/src/mcp_auth.rs	aisix-proxy	100644	abcd3abab96cf523143503729562a9ffd9a27b28
+crates/aisix-proxy/src/mcp_oauth.rs	aisix-proxy	100644	d2684d45c04e57d861380b264f8abaaeda8af00a
+crates/aisix-proxy/src/mcp_oauth_login.rs	aisix-proxy	100644	57e2077dd943b92304362546980563e744d41c47
+crates/aisix-proxy/src/messages.rs	aisix-proxy	100644	0316cf6d194d0ad9877bd762e4bdc5fa66cf4107
+crates/aisix-proxy/src/model_echo.rs	aisix-proxy	100644	c7e4466f7061048f8f6c0b7f1d70c0bf94da02e9
+crates/aisix-proxy/src/model_resolve.rs	aisix-proxy	100644	0b530cdb7da018564f86a22afd038f220ccbe8a8
+crates/aisix-proxy/src/models.rs	aisix-proxy	100644	53ba1656c3b3ee580d489b97391853fca1e25f85
+crates/aisix-proxy/src/operation.rs	aisix-proxy	100644	471a9e329654d96035b239ebb82b3da18bfa7690
+crates/aisix-proxy/src/passthrough_route.rs	aisix-proxy	100644	a64300c7e65df11fea3b792fdd30bc87a2cddb95
+crates/aisix-proxy/src/policy_index.rs	aisix-proxy	100644	55a1e2a64657e0946739f5e6818e232a31671d1d
+crates/aisix-proxy/src/quota.rs	aisix-proxy	100644	a4ea7c8074f9414cb393ad7315e0991f6b1c185c
+crates/aisix-proxy/src/realtime.rs	aisix-proxy	100644	4790f2487f40ce0831cf340906691894718dab9e
+crates/aisix-proxy/src/realtime/fun_asr.rs	aisix-proxy	100644	02c054c10d308321c6cdf44c614863019cdefd5b
+crates/aisix-proxy/src/redact.rs	aisix-proxy	100644	bef97f534e4ee6b4e56e4138be1c4a0195f30bf4
+crates/aisix-proxy/src/reject.rs	aisix-proxy	100644	7674efbdc710b10437b3a23c04127584e77bfc92
+crates/aisix-proxy/src/render.rs	aisix-proxy	100644	28789a9f1529ba2a516fd3b27c3d795647b4173b
+crates/aisix-proxy/src/request_body_account.rs	aisix-proxy	100644	4e0aa62dbf9be9f12634ebc0b82a52e553099484
+crates/aisix-proxy/src/request_id.rs	aisix-proxy	100644	91dbc208926221d31d52be2f98c2ee78a958734f
+crates/aisix-proxy/src/request_metrics.rs	aisix-proxy	100644	4d1d2f833822c1bcd87d49a745e163b8422c8c4a
+crates/aisix-proxy/src/rerank.rs	aisix-proxy	100644	92a13717b334cffac3c1b189eebc1600b1c61261
+crates/aisix-proxy/src/responses.rs	aisix-proxy	100644	2ad061df429bd4479461f54667fb1fbad3a48f4b
+crates/aisix-proxy/src/responses_affinity.rs	aisix-proxy	100644	aa807e316e2f8186f486a41ce4f42935a38e5864
+crates/aisix-proxy/src/responses_bridge.rs	aisix-proxy	100644	796d4d5db0477b6277bd1db62d6a70d73d12c64d
+crates/aisix-proxy/src/rewrite.rs	aisix-proxy	100644	480c0612ca549cbfa1b900a38c2729866b9d08eb
+crates/aisix-proxy/src/routing.rs	aisix-proxy	100644	a27e5dfedab96495666c36856d6107379c4439f1
+crates/aisix-proxy/src/semantic.rs	aisix-proxy	100644	4c71ae0cfa7ed5aa8db341f3c96143f4ada28dc8
+crates/aisix-proxy/src/session_affinity.rs	aisix-proxy	100644	3ebc0f95ff2c823c1f07efd18580f5e0306ef7f3
+crates/aisix-proxy/src/session_id.rs	aisix-proxy	100644	877f4d27fc09ed937ba007ddfac84cab73ed085d
+crates/aisix-proxy/src/span_facts.rs	aisix-proxy	100644	d44933fc011ed3d22815b59bfbecdeb26c08e9f8
+crates/aisix-proxy/src/sse_diagnostics.rs	aisix-proxy	100644	99ff18bfab7102c90d396063aca07dee372b4af1
+crates/aisix-proxy/src/sse_keepalive.rs	aisix-proxy	100644	8c163c01de72a5fb00accd999708ea54a224eb50
+crates/aisix-proxy/src/state.rs	aisix-proxy	100644	279bfde738c77e9775e49060b5840ce6c3a5bba7
+crates/aisix-proxy/src/stream_timeout.rs	aisix-proxy	100644	fbed695ff42e6ac866a108b7437353f6b1042e77
+crates/aisix-proxy/src/test_log.rs	aisix-proxy	100644	00d240063204c135c2bf782e8f1c3c068d422031
+crates/aisix-proxy/src/token_estimate.rs	aisix-proxy	100644	a612f0e40adddb0a4223dd90ea9761bdadc8318b
+crates/aisix-proxy/src/unsized_audio.rs	aisix-proxy	100644	db62f4fa784c99869a82ce600989f4f6383c4381
+crates/aisix-proxy/src/usage_attr.rs	aisix-proxy	100644	2abcd8cac06ebcd603f1cb4991dbaf3fe6dd3dd6
+crates/aisix-proxy/src/util.rs	aisix-proxy	100644	bebf7d46ed52ce195cdcdfd0e8df274b7576a3f5
+crates/aisix-proxy/src/videos.rs	aisix-proxy	100644	ea2cdcbd8e2062ef343f4871f4de5a2c956ea5b0
+crates/aisix-proxy/tests/estimate_pool_size.rs	aisix-proxy	100644	933a0d5b66d0299df9172131cf909c08eec68a8b
+crates/aisix-proxy/tests/fixtures/streamed-1s.flac	aisix-proxy	100644	a0f923991d4b70f746c3d40fa2fbe7a458d9b771
+crates/aisix-proxy/tests/native_forwarding_body.rs	aisix-proxy	100644	14a41b9cd8bd6c9daf3d7c88206cec5518826992
+crates/aisix-proxy/tests/request_body_memory.rs	aisix-proxy	100644	111aa74560e265b676f8b0caf1cc4f98e3d0b94f
+crates/aisix-ratelimit/Cargo.toml	aisix-ratelimit	100644	4b336c0fe517193bde18d012ec6c886fdd13f701
+crates/aisix-ratelimit/src/clock.rs	aisix-ratelimit	100644	a99a9172298263051ec7eef086703f6fb2741406
+crates/aisix-ratelimit/src/error.rs	aisix-ratelimit	100644	fa930e1ba709e57e692a8e450920faebcd932b79
+crates/aisix-ratelimit/src/lib.rs	aisix-ratelimit	100644	88f71c805a31a128574313cc7b7319c7ad55277c
+crates/aisix-ratelimit/src/limiter.rs	aisix-ratelimit	100644	257a51d3feaaeb49d876828378c6b6223626fd3c
+crates/aisix-ratelimit/src/store/local.rs	aisix-ratelimit	100644	aaae3125bcdc4be1ee1e405f021839b0da3e5395
+crates/aisix-ratelimit/src/store/mod.rs	aisix-ratelimit	100644	dfe74324b0c50efc7565426fba0c249d32a49442
+crates/aisix-ratelimit/src/store/redis.rs	aisix-ratelimit	100644	29300f5ff9271f7d671b49f14fe54ebbf097a8c4
+crates/aisix-ratelimit/src/window.rs	aisix-ratelimit	100644	2f7fdc9941fd485c685e238ed0aed02c8f25bfda
+crates/aisix-ratelimit/tests/redis_integration.rs	aisix-ratelimit	100644	e9f7e552288736dbdeac449452baea97e22982db
+crates/aisix-redis/Cargo.toml	aisix-redis	100644	48f0f832044f717682c2ff0fc6ff86997170d85f
+crates/aisix-redis/src/lib.rs	aisix-redis	100644	d807739469a46f7872273c289ff4909ce986d3db
+crates/aisix-redis/tests/auth_connect.rs	aisix-redis	100644	4f20b6028037939273ced56225e985fbc91b5c78
+crates/aisix-redis/tests/sentinel_failover.rs	aisix-redis	100644	9a2bd028802d2cb49ce32f7b8329d0349f24dce7
+crates/aisix-server/Cargo.toml	aisix-server	100644	c1cd54ee9e6cab196b791049b4b96acab2a397e4
+crates/aisix-server/src/cert_bundle.rs	aisix-server	100644	771109d55119ca4e186375d6336fa7701e4b53e0
+crates/aisix-server/src/dp_store.rs	aisix-server	100644	dcaf7a41c81656c3f23969f9a4c9027f1e434564
+crates/aisix-server/src/export/document.rs	aisix-server	100644	a1f58dfa38ba3de8cd0f0122ba0b09fc69cedc1a
+crates/aisix-server/src/export/document_tests.rs	aisix-server	100644	338f2365f7b25494862ce361a4b237483b6d0a55
+crates/aisix-server/src/export/mod.rs	aisix-server	100644	6548f09990159a137e2a67f4f0063ad32962bfca
+crates/aisix-server/src/export/secrets.rs	aisix-server	100644	a71f7ca9624e92b15acd225c04bd43acbc063801
+crates/aisix-server/src/export/yaml_emit.rs	aisix-server	100644	607c7504b25a8f020b8696fed6b283e860c365b2
+crates/aisix-server/src/heartbeat.rs	aisix-server	100644	567f5dd1f30f2bafd543a948b39a98513111b610
+crates/aisix-server/src/main.rs	aisix-server	100644	cb92b536afd07e928a2797f04b523a22e8e10bd9
+crates/aisix-server/src/managed_bundle.rs	aisix-server	100644	76cb1b26037e64c7b10fff1a1de0f90d81515468
+crates/aisix-server/src/proxy_protocol.rs	aisix-server	100644	7e073c4e22f3398f894e3ca34dab9cdef4fb12d2
+crates/aisix-server/src/telemetry.rs	aisix-server	100644	cbc19ebbee45289deb046f8fd081be3eef591e4d
+crates/aisix-server/src/telemetry/admission.rs	aisix-server	100644	565985bf03a7462684c32dba8d4fc6b514ac12b0
+crates/aisix-server/src/telemetry/clip.rs	aisix-server	100644	d66e3a05fc1aa0e02d2f32b73a331cf2f6d014ec
+crates/aisix-server/tests/guardrail_read_path_forward_compat.rs	aisix-server	100644	075cb0d01ecab9340d327d5c03171754f0e3e064
+crates/aisix-server/tests/validate_reports_unrunnable_guardrails.rs	aisix-server	100644	62ca343d5a7531fef7452d83a236791d8a032d3e
+deny.toml	Build, docs or repository support	100644	151a6afc71226a70ae1806f65f5c432b6eff54c1
+docker/entrypoint.sh	Build, docs or repository support	100755	96d387b3e68604a6747d9593bb3e0dad5fc7ac21
+glama.json	Build, docs or repository support	100644	dea766a150a5cf221cd0f31424fa9aeab9290175
+glama/README.md	Build, docs or repository support	100644	db77c5d5383210b6a377d065731b7c0064fa5ef0
+glama/config.yaml	Build, docs or repository support	100644	e435f7a12b1e9784b6f95a58292767367570862f
+glama/echo-mcp.py	Build, docs or repository support	100644	e3fdb6ccbf5a3047885ae6d7c98b8bdf08e7e9f7
+glama/extract-aisix.sh	Build, docs or repository support	100755	84e41598881b9c63208e35cf58d628bce0bf0e44
+glama/resources.yaml	Build, docs or repository support	100644	5cbfa3bd40c91a945024cc8df9a4cecc4d031fac
+glama/setup.sh	Build, docs or repository support	100755	57b8bb9fbffea5ca56a6f927b037ebf6728c6550
+glama/start.sh	Build, docs or repository support	100755	7a92f4ad3b404ef19444b7017857f2c872adb80a
+rust-toolchain.toml	Build, docs or repository support	100644	9efad5bea178272989f01bb71ac8126261896200
+rustfmt.toml	Build, docs or repository support	100644	625651ce429b19601001b0c92daa61bfe13cc36a
+schemas/README.md	Resource and configuration schemas	100644	35938349c8ce04677b990c859be0ecf0d3457e58
+schemas/resources-lenient/a2a_agent.schema.json	Resource and configuration schemas	100644	b6eb5c8bc00d4ec8a610b7e9d79c009f1cbf61f6
+schemas/resources-lenient/api_key.schema.json	Resource and configuration schemas	100644	f51d28c76d0d99d961f61f9eb00757c34690f715
+schemas/resources-lenient/budget.schema.json	Resource and configuration schemas	100644	37adf733eb8f9ef9635d29a70384272bfcfc118d
+schemas/resources-lenient/budget_policy.schema.json	Resource and configuration schemas	100644	115d816c55bfed46bc3eb795ec27db7a470541db
+schemas/resources-lenient/cache_policy.schema.json	Resource and configuration schemas	100644	6da96201da87a0b2aa0465456c314c05c82f7b95
+schemas/resources-lenient/claim_mapping.schema.json	Resource and configuration schemas	100644	bcb97906bb32c658a3debf91d795becb1f3c485e
+schemas/resources-lenient/embedding.schema.json	Resource and configuration schemas	100644	81032093e0f46f78608ab8cb33457aac2675d9b9
+schemas/resources-lenient/ensemble.schema.json	Resource and configuration schemas	100644	1a7a7a016ee602f76bcdb0ff2279c3a882d0943c
+schemas/resources-lenient/guardrail.schema.json	Resource and configuration schemas	100644	7a918391e1ecd7dc7fd6563d1bc52a5c5184d199
+schemas/resources-lenient/guardrail_attachment.schema.json	Resource and configuration schemas	100644	f78b74fa0454acca80ac566dc94f9b4c2232a608
+schemas/resources-lenient/id_signing_key.schema.json	Resource and configuration schemas	100644	81a5d6605ddeae676bb127e02e59cdb366af36ca
+schemas/resources-lenient/mcp_auth_settings.schema.json	Resource and configuration schemas	100644	bd7e578c52d8974b2bc25c2058e9e304bec32e14
+schemas/resources-lenient/mcp_policy.schema.json	Resource and configuration schemas	100644	dcb587e6e449b16068023bff8754fadc1fdc1380
+schemas/resources-lenient/mcp_server.schema.json	Resource and configuration schemas	100644	bb532211f2d022135f1c5d42e76a889e1608a225
+schemas/resources-lenient/model.schema.json	Resource and configuration schemas	100644	42fc9e0fd5499588d187e3ccfad9627fd289c773
+schemas/resources-lenient/observability_exporter.schema.json	Resource and configuration schemas	100644	0deb07dc5daa79f5341a336a883671c1c0f1514b
+schemas/resources-lenient/oidc_provider.schema.json	Resource and configuration schemas	100644	33c51b92a953a17df2cc60d1a4bff4c4a78d3887
+schemas/resources-lenient/passthrough_route.schema.json	Resource and configuration schemas	100644	7204ea719ebfff7e65c594e3cedea4089cfa886f
+schemas/resources-lenient/pricing.schema.json	Resource and configuration schemas	100644	09d239c907db0ab108ddc1163345de640883612f
+schemas/resources-lenient/provider_key.schema.json	Resource and configuration schemas	100644	dfbac20d1884445dd93857308b50f2abc14c81f5
+schemas/resources-lenient/rate_limit.schema.json	Resource and configuration schemas	100644	8579ce7387b4975d08282da7c8c331ae7a3c9128
+schemas/resources-lenient/rate_limit_policy.schema.json	Resource and configuration schemas	100644	69970a2482fd7d290e37b6fdf6d527b61c146bdb
+schemas/resources-lenient/routing.schema.json	Resource and configuration schemas	100644	8cfe223cd205a275e5ace6ecaa710b097a664afd
+schemas/resources-lenient/semantic.schema.json	Resource and configuration schemas	100644	5d762ed1dcb4f649dc37c0339ae31ebcc2512c91
+schemas/resources-lenient/team.schema.json	Resource and configuration schemas	100644	a8e6e25085bee692880889df9dcbdcaf07d794c1
+schemas/resources-lenient/usage_accounting.schema.json	Resource and configuration schemas	100644	501e767ce0c0e036ef0823b1cc02580e8b71b9ac
+schemas/resources-lenient/user.schema.json	Resource and configuration schemas	100644	66489bd24b4d124461c3563f7400b37ffe3fe8eb
+schemas/resources/a2a_agent.schema.json	Resource and configuration schemas	100644	5b0e4f3483c8be524ffd7ce98f2c643856dabef7
+schemas/resources/api_key.schema.json	Resource and configuration schemas	100644	8d30522114e144e4d12698b583d114872ad19dc3
+schemas/resources/budget.schema.json	Resource and configuration schemas	100644	8ecf0103451c04da3ae6918a9af3e1f11e588042
+schemas/resources/budget_policy.schema.json	Resource and configuration schemas	100644	230f9302e1d2e92330acf0e66993ff0203aa9ef5
+schemas/resources/cache_policy.schema.json	Resource and configuration schemas	100644	6da96201da87a0b2aa0465456c314c05c82f7b95
+schemas/resources/claim_mapping.schema.json	Resource and configuration schemas	100644	42aa996ab8cec0ddb14251454fed060450a1b255
+schemas/resources/embedding.schema.json	Resource and configuration schemas	100644	10e5f94fd04d5b8a7b08c9799e507e705b2757e9
+schemas/resources/ensemble.schema.json	Resource and configuration schemas	100644	6f9095d22a593cb5f003cebb644f5fbfb5e01e5b
+schemas/resources/guardrail.schema.json	Resource and configuration schemas	100644	ef678411501e0cbbf2dc5c9a805bc1da0eb78c8a
+schemas/resources/guardrail_attachment.schema.json	Resource and configuration schemas	100644	fa7c5a3075f9639fc970f71b5244a2059aeeb1fa
+schemas/resources/id_signing_key.schema.json	Resource and configuration schemas	100644	1ed582096d9fd78b4e44a284dae5568e7ed6a290
+schemas/resources/mcp_auth_settings.schema.json	Resource and configuration schemas	100644	689dc2a185d27ecc6cc5926f91097f292515d392
+schemas/resources/mcp_policy.schema.json	Resource and configuration schemas	100644	3fc667b043969a26c8185220c00db31ca64622a6
+schemas/resources/mcp_server.schema.json	Resource and configuration schemas	100644	0d3eed4034266d24f986fa9130ba56a8ee7e3726
+schemas/resources/model.schema.json	Resource and configuration schemas	100644	414b312860fab362ec5abdb4c72295bd08e00d7b
+schemas/resources/observability_exporter.schema.json	Resource and configuration schemas	100644	0a3f183a0154cd282d1799e62509c72fd8d7a211
+schemas/resources/oidc_provider.schema.json	Resource and configuration schemas	100644	0408e5011adf494971afd165c89f536d5b5295e0
+schemas/resources/passthrough_route.schema.json	Resource and configuration schemas	100644	6f5320f2cf2e68c4a5c1c787906af8d92ad8156e
+schemas/resources/pricing.schema.json	Resource and configuration schemas	100644	18dde9d6bcec336a4fd80ef4dab2f5da64541322
+schemas/resources/provider_key.schema.json	Resource and configuration schemas	100644	c58ae9579efcb816747b8cd463e53e5af448c784
+schemas/resources/rate_limit.schema.json	Resource and configuration schemas	100644	ef6bc9f99441dc274f5260f6af3dd8ed532d65c0
+schemas/resources/rate_limit_policy.schema.json	Resource and configuration schemas	100644	76499cf93de0321a4619e21e0fc64966d70dc3d9
+schemas/resources/routing.schema.json	Resource and configuration schemas	100644	fb00a27103b57fcd004371a549da8b02a058f1cc
+schemas/resources/semantic.schema.json	Resource and configuration schemas	100644	27f73dfe43adf1cb8a1b65ab896b96669e5059f4
+schemas/resources/team.schema.json	Resource and configuration schemas	100644	c2afb332deb25a69574e0417b8d81f8325918819
+schemas/resources/usage_accounting.schema.json	Resource and configuration schemas	100644	f7ebff08f74f0904ec260d97eb0fb6578144b5fc
+schemas/resources/user.schema.json	Resource and configuration schemas	100644	2b3b13afc5c056794eba8ab7f31c1b7886d7f249
+scripts/build-image-binary.sh	Build, docs or repository support	100755	69dcabe46f3ba1ccc213dc2045262f61c8e27d78
+scripts/build-local-image.sh	Build, docs or repository support	100755	651cc624da895e48072a81853d48e6edb1a51ce7
+scripts/ghcr-retention-test.sh	Build, docs or repository support	100755	b7def77032682e56b708bde287a481686b18ea8b
+scripts/ghcr-retention.sh	Build, docs or repository support	100755	590c0f19dc1b5ad1068f18f76c560aea83aa13f0
+scripts/is-latest-release-test.sh	Build, docs or repository support	100755	954bcb68dc0b9d7910844bf2906bfd200e12c98b
+scripts/is-latest-release.sh	Build, docs or repository support	100755	74d07508d291789054b07846c1c8a6ec811d6bec
+scripts/mcp-conformance.sh	Build, docs or repository support	100755	0facaaa575e49e2025f569bc8a0d3ade197b4bcb
+scripts/registry-retry.sh	Build, docs or repository support	100755	4b887da2ce61523440e5c83b7314d5a858e58145
+scripts/tag-resolves-to.sh	Build, docs or repository support	100755	1fc17545d9445b21bad2ac537a7233c651c62a4c
+tests/e2e/.gitignore	Other tests and fixtures	100644	6bd516c25e140a89f9b382beb08d193577b0782f
+tests/e2e/AGENTS.md	Other tests and fixtures	100644	66635784d5e85008c4db5c404da985e5d0caf1b7
+tests/e2e/CLAUDE.md	Other tests and fixtures	120000	47dc3e3d863cfb5727b87d785d09abf9743c0a72
+tests/e2e/package.json	Other tests and fixtures	100644	955f71c5852348ef9fe36a8b940ba1888e5cdbab
+tests/e2e/pnpm-lock.yaml	Other tests and fixtures	100644	4f1ceea41deaedc0bfe64d57140a4bb91bc64c12
+tests/e2e/pnpm-workspace.yaml	Other tests and fixtures	100644	3b6c36d99f5b86f7963f68a5dc998846c2e02605
+tests/e2e/src/cases/a2a-card-scheme-e2e.test.ts	E2E case	100644	3bd1991574df87bac513c461bd6abe76e2152688
+tests/e2e/src/cases/a2a-gateway-e2e.test.ts	E2E case	100644	25f6b52660086f1a7962249633c65d9a91910821
+tests/e2e/src/cases/a2a-json-rpc-error-telemetry-e2e.test.ts	E2E case	100644	fa874af48b173e79c92be0f85be8e93c89042ece
+tests/e2e/src/cases/a2a-protocol-telemetry-e2e.test.ts	E2E case	100644	ae75d35177f3f57d02fdea619363a63ba8a83a64
+tests/e2e/src/cases/access-log-auth-denial-e2e.test.ts	E2E case	100644	eadc394dfef8914efc7082cd565b6c7acf1d3f1e
+tests/e2e/src/cases/access-log-body-bytes-e2e.test.ts	E2E case	100644	d64a7481cc7b2a803f2f9a0db8202b96eedb0c5d
+tests/e2e/src/cases/access-log-switch-e2e.test.ts	E2E case	100644	2c1d8f396a9c5441422b7a31054868bd3964aec2
+tests/e2e/src/cases/access-log-token-columns-e2e.test.ts	E2E case	100644	5b1098c3a1746fd9ef5ff2e73016e3e2641784ef
+tests/e2e/src/cases/access-log-unrouted-e2e.test.ts	E2E case	100644	e359f8bef896ba460af5ca3c44dea384f456c632
+tests/e2e/src/cases/admin-disabled-e2e.test.ts	E2E case	100644	f303e0f9140cd3b4579822149a6854998b9bdd2b
+tests/e2e/src/cases/aliyun-sls-content-capture-e2e.test.ts	E2E case	100644	6d86d74d3a6ecc8b23ee312ab9009a3e87a612d0
+tests/e2e/src/cases/aliyun-sls-exporter-e2e.test.ts	E2E case	100644	aefa432068809a54676de6e449b516e1ee5a01dc
+tests/e2e/src/cases/allowed-models-e2e.test.ts	E2E case	100644	2587a5442d05f5b857736d8d6e9b75963645916a
+tests/e2e/src/cases/anthropic-cache-tpm-commit-e2e.test.ts	E2E case	100644	795d7f44e058670966d772bee759ce5967fcad9d
+tests/e2e/src/cases/anthropic-content-blocks-cross-provider-e2e.test.ts	E2E case	100644	30f275f410f98d1556b822bf917d0715f18fe822
+tests/e2e/src/cases/anthropic-count-tokens-e2e.test.ts	E2E case	100644	cd4e0496ea76b6336a4495dddf9e4ba8932e6625
+tests/e2e/src/cases/anthropic-effort-output-config-e2e.test.ts	E2E case	100644	b153d47b40c85034a5d838fa4b4fda1fbb156bc6
+tests/e2e/src/cases/anthropic-stream-tool-calls-e2e.test.ts	E2E case	100644	8f472337ca9246f59b6c5907302fc6c92019c792
+tests/e2e/src/cases/anthropic-streaming-usage-e2e.test.ts	E2E case	100644	1c07206afb2183099a3f35f5de35197a806c5e80
+tests/e2e/src/cases/anthropic-structured-output-e2e.test.ts	E2E case	100644	de76c22126f0c9f962712f4d789ff5bcd900b267
+tests/e2e/src/cases/anthropic-tools-cross-provider-e2e.test.ts	E2E case	100644	b2af61c929f01569fbb60483f014043b1d69530e
+tests/e2e/src/cases/anthropic-upstream-e2e.test.ts	E2E case	100644	cd06b4949c60c6e7186d03f6821cfa85e5847658
+tests/e2e/src/cases/api-base-path-prefix-e2e.test.ts	E2E case	100644	be9beed2d9f06f0a6ef600dc5baa34827d479f39
+tests/e2e/src/cases/api-base-tolerance-e2e.test.ts	E2E case	100644	001c65f57fa37efb7a901ec768e69e847f9a69dc
+tests/e2e/src/cases/apikey-allow-all-models-e2e.test.ts	E2E case	100644	801811d96aa82fcf3b4f26e246e9266afcea93bb
+tests/e2e/src/cases/apikey-allowed-model-ids-e2e.test.ts	E2E case	100644	c16aefea5ec191bdd77566f21f2f80bc1e909850
+tests/e2e/src/cases/apikey-lifecycle-e2e.test.ts	E2E case	100644	4d1123422f939821d2c8b884a7bc924290e9ee4b
+tests/e2e/src/cases/array-content-answer-e2e.test.ts	E2E case	100644	4e82a2cc6a95559cc27e1ecc96c41fc4102aaae3
+tests/e2e/src/cases/audio-chat-style-usage-e2e.test.ts	E2E case	100644	3d94d410618d9137ada75306314e8ea9d0c2316e
+tests/e2e/src/cases/audio-duration-cost-basis-e2e.test.ts	E2E case	100644	c35610d1210070c540f9418f95419d5107724fd7
+tests/e2e/src/cases/audio-images-usage-e2e.test.ts	E2E case	100644	63bbe6f9ac6e7f841b6a8537e0301d5dd73bf439
+tests/e2e/src/cases/audio-stream-relay-e2e.test.ts	E2E case	100644	bdc2f4a06f9c0f1ff4a32bb3ef2375c0b6e4f27b
+tests/e2e/src/cases/audio-streaming-duration-e2e.test.ts	E2E case	100644	b3ed45c88bea3cf38b4d3ff04ec77f85f6b26dcf
+tests/e2e/src/cases/audio-streaming-usage-e2e.test.ts	E2E case	100644	2f516ed7908054784308087e9561a80b76e07999
+tests/e2e/src/cases/audio-timeout-e2e.test.ts	E2E case	100644	8a5d37b7f2c236ad714fb2d1dcf91c667f8143cf
+tests/e2e/src/cases/audio-unscannable-transcript-e2e.test.ts	E2E case	100644	6b28f2d1896bd0390a869fe2937a77ea988c0977
+tests/e2e/src/cases/auth-baseline-e2e.test.ts	E2E case	100644	6ffd9bdf53ebe99e2e0245a04718077e9219d1c2
+tests/e2e/src/cases/azure-openai-api-base-e2e.test.ts	E2E case	100644	4d8dab816fc99e2e70faef33cb8cb990d9e34b86
+tests/e2e/src/cases/azure-openai-dotted-deployment-e2e.test.ts	E2E case	100644	b8d1326ce9e986a35fcf445baf5aeee63dbde52f
+tests/e2e/src/cases/azure-openai-endpoints-e2e.test.ts	E2E case	100644	04afc0381bd558291823ff58fd03c3f86598caf6
+tests/e2e/src/cases/azure-openai-realtime-jobs-e2e.test.ts	E2E case	100644	0d557e3026f87fdca109b15f63db2d278a339d17
+tests/e2e/src/cases/background-health-e2e.test.ts	E2E case	100644	db81abc3013c777c4332e13e6bf43deeb9be6b1b
+tests/e2e/src/cases/batch-files-finetuning-e2e.test.ts	E2E case	100644	b13bb39328cdff1d032ad1b1d9ceb91171a44032
+tests/e2e/src/cases/bedrock-anonymize-mask-e2e.test.ts	E2E case	100644	b14b4da21f34269421e2d41ce02ff7521b7774fc
+tests/e2e/src/cases/bedrock-auth-modes-e2e.test.ts	E2E case	100644	592baabcba7766fb01f5a54fa3c1db33936a54ae
+tests/e2e/src/cases/bedrock-converse-and-chat-completions-e2e.test.ts	E2E case	100644	7ab0df1a061aa94129ef35251a2b0431e948aa9e
+tests/e2e/src/cases/bedrock-converse-stable-body-e2e.test.ts	E2E case	100644	eaf1e8c207afa973a7003f206713a2aeffada7d8
+tests/e2e/src/cases/bedrock-converse-stream-reasoning-e2e.test.ts	E2E case	100644	671fecf24f2ea0ead8391628c5790c30ce65b2ed
+tests/e2e/src/cases/bedrock-converse-unnamed-tool-result-e2e.test.ts	E2E case	100644	b92281413b1e974caefc65b73ee879152aa225a0
+tests/e2e/src/cases/bedrock-credential-isolation-e2e.test.ts	E2E case	100644	e249c2e802a8e787d2977b65292e1499bd374e96
+tests/e2e/src/cases/bedrock-env-proxy-e2e.test.ts	E2E case	100644	c33564babca2e44b5f4c452b2931540ae0891c57
+tests/e2e/src/cases/bedrock-forward-header-precedence-e2e.test.ts	E2E case	100644	64e151a53469b8d5678ee48ee55af3fe6c1276f4
+tests/e2e/src/cases/bedrock-guardrail-failure-tag-e2e.test.ts	E2E case	100644	3473773cf24a9917f2b440b94d2a03cc2b8de000
+tests/e2e/src/cases/body-edges-e2e.test.ts	E2E case	100644	88ece2ab1709f9efdab77402750e1605136ceeb1
+tests/e2e/src/cases/budget-conditional-e2e.test.ts	E2E case	100644	b64ac75ea267aafcb4185d37ec90933c235d3fe5
+tests/e2e/src/cases/budget-documents-e2e.test.ts	E2E case	100644	d41172b4af8c50d1b58b8461a62cc324e9da911e
+tests/e2e/src/cases/budget-quarterly-e2e.test.ts	E2E case	100644	8a678e86d1b9e305163a2f63714716ab65c47697
+tests/e2e/src/cases/budget-strict-mode-e2e.test.ts	E2E case	100644	4ab6a8489bc2aab9a76f367690b614b7baa6da6e
+tests/e2e/src/cases/budget-timezone-e2e.test.ts	E2E case	100644	3bf012afc7a64e851a41aecaa645c91edefcbf42
+tests/e2e/src/cases/byo-anthropic-adapter-e2e.test.ts	E2E case	100644	3c29378b8df30d23b9b5a8864c6a1e1b40232353
+tests/e2e/src/cases/cache-creation-ttl-usage-event-e2e.test.ts	E2E case	100644	65b62406077b68e9ac7f0b2c76e84e06417c45e5
+tests/e2e/src/cases/cache-edges-model-and-disabled-e2e.test.ts	E2E case	100644	cafef9694e9c8f914734a94901decdf51e732c9f
+tests/e2e/src/cases/cache-env-namespace-e2e.test.ts	E2E case	100644	8195629829802f1b3399aad0fe5a5df98b6ed720
+tests/e2e/src/cases/cache-fingerprint-collision-e2e.test.ts	E2E case	100644	1d8602fe3ca3368298fb36942f43afae05ab6f25
+tests/e2e/src/cases/cache-hit-attribution-1571-e2e.test.ts	E2E case	100644	6ecd948a66af3c8f5f24d533afb6d2fbee21cf7e
+tests/e2e/src/cases/cache-hit-latency-floor-e2e.test.ts	E2E case	100644	46aeffbe05d76e6fe082c4b9996dfc68b9abfa3f
+tests/e2e/src/cases/cache-hit-output-guardrail-e2e.test.ts	E2E case	100644	6809e076e86672c493d69bb592c0fe0d8c212adb
+tests/e2e/src/cases/cache-hit-reported-usage-e2e.test.ts	E2E case	100644	bf781a3311498cbd46fd720fb837de2d7d9d1225
+tests/e2e/src/cases/cache-policy-backend-e2e.test.ts	E2E case	100644	ebc78eafd96c3ebb5522c6f11b8e165e58cc6e62
+tests/e2e/src/cases/cache-policy-e2e.test.ts	E2E case	100644	7b926169ed7a1cedc07fde660f588b20d1fbd341
+tests/e2e/src/cases/cache-redis-outage-e2e.test.ts	E2E case	100644	f332b30e9c2e35bebd2816f032e9263a0eb6acf9
+tests/e2e/src/cases/cache-scenarios-e2e.test.ts	E2E case	100644	e5c77cbb65bc94e8bffaa8cb34845aa097576312
+tests/e2e/src/cases/cache-semantic-e2e.test.ts	E2E case	100644	480a6caeac58ad549e399bbd808d3a343d4f03bf
+tests/e2e/src/cases/cache-semantic-redis-e2e.test.ts	E2E case	100644	2f2e13376684866819d3163fa317e67ee4149a73
+tests/e2e/src/cases/cache-streaming-not-cached-e2e.test.ts	E2E case	100644	3589af9250895ab2486cfa71eaf9522707cc4530
+tests/e2e/src/cases/cache-ttl-eviction-e2e.test.ts	E2E case	100644	ca979a5ec58883d2da2d59a4a166846ff827aefe
+tests/e2e/src/cases/caller-credential-isolation-e2e.test.ts	E2E case	100644	0b2cb76005dbe67e52f5111af1288e1059a24002
+tests/e2e/src/cases/caller-shape-refusal-message-e2e.test.ts	E2E case	100644	89ae535b95b534e9b38d136ee1d33661517bd6d1
+tests/e2e/src/cases/chat-anthropic-stream-input-tokens-e2e.test.ts	E2E case	100644	86ef9cab259144eb57c13f8a4af0be733d4a3cc0
+tests/e2e/src/cases/chat-bridge-include-usage-abort-e2e.test.ts	E2E case	100644	11c8ccfacc203d227f7a213fb02cadf57084ac01
+tests/e2e/src/cases/chat-bridge-include-usage-e2e.test.ts	E2E case	100644	d51ef20a0b1f345b7ff4b09072dc181773326440
+tests/e2e/src/cases/chat-claude-stream-early-stop-usage-e2e.test.ts	E2E case	100644	3843e10c00412eba24bb585451daf46aad0860c6
+tests/e2e/src/cases/chat-completions-surface-e2e.test.ts	E2E case	100644	7b2bc76e0417b7d87b9ded24b4bdfd92cacc838a
+tests/e2e/src/cases/chat-developer-role-native-providers-e2e.test.ts	E2E case	100644	40725a14cdabe83e1282066f2c24c7984f47ccec
+tests/e2e/src/cases/chat-media-parts-native-providers-e2e.test.ts	E2E case	100644	8937ed92019b399756657196b3336c1168c80416
+tests/e2e/src/cases/chat-stream-audio-e2e.test.ts	E2E case	100644	10ee2ba824448b394dc61dcbef90555aa35012c1
+tests/e2e/src/cases/chat-stream-forced-include-usage-2028-e2e.test.ts	E2E case	100644	6ed777f68e3cc90a2a7b4642a34be3b189012c67
+tests/e2e/src/cases/chat-usage-audio-tokens-e2e.test.ts	E2E case	100644	b2691a68dccc355c3b6b2d6f49284686c0532063
+tests/e2e/src/cases/chat-usage-details-as-reported-e2e.test.ts	E2E case	100644	e62f2c4eca76b37a5c436572da90076087ebde22
+tests/e2e/src/cases/claim-mapping-e2e.test.ts	E2E case	100644	7982726f677a01ce4d210c3c9adfde17ee9386f1
+tests/e2e/src/cases/claude-platform-native-messages-e2e.test.ts	E2E case	100644	87363b3dce49eaacbe81eee33a1c99fb4081033b
+tests/e2e/src/cases/claude-platform-prompt-caching-e2e.test.ts	E2E case	100644	3e2a6774c2427627d439db43d9736e1539e48d88
+tests/e2e/src/cases/claude-thinking-continuity-e2e.test.ts	E2E case	100644	866402a9fae138dfdbc2189ffddaec21dcba95de
+tests/e2e/src/cases/client-cancel-usage-1571-e2e.test.ts	E2E case	100644	b6981852747b43fd54706a507a0555b13e931cc1
+tests/e2e/src/cases/client-facing-model-echo-e2e.test.ts	E2E case	100644	8bc0ad63c20ad1eb1692a34d0f526f0a653a75a7
+tests/e2e/src/cases/client-facing-usage-protocol-matrix-e2e.test.ts	E2E case	100644	ead5fab95959cb9d4fd337d3dc78f0bcfa71ac9a
+tests/e2e/src/cases/client-request-id-e2e.test.ts	E2E case	100644	0e74d7c59adbe110f3372e41e1ff8e00b4459aaf
+tests/e2e/src/cases/client-type-1045-e2e.test.ts	E2E case	100644	aefb7f03098361a7f2b63a2693e8834f90d002e6
+tests/e2e/src/cases/cohere-provider-routes-e2e.test.ts	E2E case	100644	7b2bb4a92cbfda4dabc162f2e0f3903c7809480d
+tests/e2e/src/cases/cohere-upstream-urls-e2e.test.ts	E2E case	100644	3cc72d3ab4e18404798fb3057ef0153a3b987c8b
+tests/e2e/src/cases/completions-legacy-e2e.test.ts	E2E case	100644	6c2a67bcbfc813e51e0fbe0277605f1a7341614f
+tests/e2e/src/cases/completions-output-guardrail-e2e.test.ts	E2E case	100644	b9c7134678b0d340bf5d827fdc18e295ca45c82c
+tests/e2e/src/cases/completions-tpm-commit-e2e.test.ts	E2E case	100644	c3c8615ffd535fc3cfeccfbe56e9cf85da0b2984
+tests/e2e/src/cases/concurrency-e2e.test.ts	E2E case	100644	61f5b1b44c6771d14759e7b9824d9a4e459a5959
+tests/e2e/src/cases/config-error-key-path-e2e.test.ts	E2E case	100644	9f62f364971d9a83bf98833771432a5b5afaad07
+tests/e2e/src/cases/config-forward-compat-e2e.test.ts	E2E case	100644	93469b3f57c8e8f4843dd6cf0ba37f61befa77f8
+tests/e2e/src/cases/config-last-known-good-e2e.test.ts	E2E case	100644	afa695228bd3f35ab3c34be47ef54cd43fafc031
+tests/e2e/src/cases/consistent-hash-routing-e2e.test.ts	E2E case	100644	1cef0d01f006ffec2ce171867103ea8dde4918a2
+tests/e2e/src/cases/content-capture-base64-media-e2e.test.ts	E2E case	100644	cbef9da60b207cfe22fd9cd274a40d07e2aaaf2b
+tests/e2e/src/cases/cooldown-contract-e2e.test.ts	E2E case	100644	cf931279b6e801d08ae1c313aaef85243c953f58
+tests/e2e/src/cases/cooldown-opt-in-e2e.test.ts	E2E case	100644	fb7af07ab6b37215ab886e91299ce387a8ff269b
+tests/e2e/src/cases/cost-attribution-tags-e2e.test.ts	E2E case	100644	371f8fcd7d4df81242a4b6919169550bcd1db786
+tests/e2e/src/cases/cost-aware-routing-e2e.test.ts	E2E case	100644	b758b74156e2ec731ef5a80abc50435566ec1581
+tests/e2e/src/cases/count-tokens-usage-event-e2e.test.ts	E2E case	100644	34953df0eb64e5a393b055c3b61685d5fec79a65
+tests/e2e/src/cases/cross-provider-matrix-e2e.test.ts	E2E case	100644	ac9ad8b9fe08bc537afd4e2cff6987c67a184d3c
+tests/e2e/src/cases/datadog-exporter-e2e.test.ts	E2E case	100644	40a39db1f708c8a3d718d8376b8fb3994f94f0fc
+tests/e2e/src/cases/debug-headers-opt-in-e2e.test.ts	E2E case	100644	63b01148887466783362421c65c8a7c594566bf0
+tests/e2e/src/cases/decisions-e2e.test.ts	E2E case	100644	a76e7f2243f1c15acd924e90c9475ee8bbd402d8
+tests/e2e/src/cases/deepseek-reasoning-content-e2e.test.ts	E2E case	100644	67b4553626b6994f490b0b807ae03a53bef483ca
+tests/e2e/src/cases/default-log-level-e2e.test.ts	E2E case	100644	80b729955b34ba0f6c7b9f41720861f0f416860c
+tests/e2e/src/cases/default-upstream-base-e2e.test.ts	E2E case	100644	8e255cd9c28c496e0451b0ed1542039b1652d4bd
+tests/e2e/src/cases/direct-model-retries-e2e.test.ts	E2E case	100644	abbbd6d913ae3ac92386363fc2269a7ebfa3514c
+tests/e2e/src/cases/dispatched-provenance-e2e.test.ts	E2E case	100644	86ef1860fc4492fdc61e142e7fc94223c0b86104
+tests/e2e/src/cases/downstream-connection-e2e.test.ts	E2E case	100644	33680d751acbe6448f4fbfa1483006462a29c31d
+tests/e2e/src/cases/downstream-new-connection-timeout-e2e.test.ts	E2E case	100644	f71f0d34735ca25d8490db22eb55dce0a0ca4de1
+tests/e2e/src/cases/drain-late-request-e2e.test.ts	E2E case	100644	758ea389799aac8232db2a0ddaacef8028c44b9c
+tests/e2e/src/cases/drain-observability-e2e.test.ts	E2E case	100644	5cbf658969eaf383e7b775ebdbfffebef923ab7d
+tests/e2e/src/cases/drain-websocket-upgrade-e2e.test.ts	E2E case	100644	da7f4a93f372bc6434101844a9fa2228328ecd31
+tests/e2e/src/cases/effort-mapping-e2e.test.ts	E2E case	100644	e5d6443a64728eabc3ecfac8ac317abf31510e75
+tests/e2e/src/cases/embedding-failure-log-redaction-e2e.test.ts	E2E case	100644	faff35a0febf4e6124c9f1000f6998cf8d6f78c8
+tests/e2e/src/cases/embeddings-e2e.test.ts	E2E case	100644	fd4fe74819a6b1d2c7c8650be7c620c15ba64879
+tests/e2e/src/cases/embeddings-missing-prompt-tokens-e2e.test.ts	E2E case	100644	9cd2febc7c83a7933eea3ea5ef5736a131ca8cf7
+tests/e2e/src/cases/embeddings-native-providers-e2e.test.ts	E2E case	100644	ddcd1f997c9fcc155392212e047c0e865ff8ef93
+tests/e2e/src/cases/ensemble-cancel-usage-e2e.test.ts	E2E case	100644	02662aac560e1f37c89ff165f393b3535e6818ae
+tests/e2e/src/cases/ensemble-failed-subcall-usage-e2e.test.ts	E2E case	100644	b6bd89c67117bf35276a5559136e13ad7dfd44bd
+tests/e2e/src/cases/ensemble-prometheus-metrics-e2e.test.ts	E2E case	100644	eb02ff53bc4ce5754a09f38b168c46ba45a7cc52
+tests/e2e/src/cases/ensemble-stream-multi-usage-frame-617-e2e.test.ts	E2E case	100644	31ee91280a6987ad34987848d4ef3e7f223f3659
+tests/e2e/src/cases/ensemble-stream-options-panel-e2e.test.ts	E2E case	100644	8270a68197e13d716faafc339e176d1520df2c8a
+tests/e2e/src/cases/ensemble-usage-estimation-796-e2e.test.ts	E2E case	100644	4fab697e2eb96b152b33df42dd46c4eb4e9b032f
+tests/e2e/src/cases/env-var-tolerance-e2e.test.ts	E2E case	100644	ec12c8e35a4b51f0253605c26bccf6edd45d4da2
+tests/e2e/src/cases/error-envelope-normalization-e2e.test.ts	E2E case	100644	a77f56e2ea150268f27cd69cf94d7edd34151aaf
+tests/e2e/src/cases/error-source-metric-e2e.test.ts	E2E case	100644	506cd343b34624d0b370b317855fc1df4421d98a
+tests/e2e/src/cases/estimate-pool-size-e2e.test.ts	E2E case	100644	6f8b06f36e88d4c139751a4f64e9f0d0a767135a
+tests/e2e/src/cases/etcd-auth-connect-e2e.test.ts	E2E case	100644	fdb877f5fe8ce4e643bb3520c5aabdd8da20c84e
+tests/e2e/src/cases/etcd-compaction-resync-e2e.test.ts	E2E case	100644	1bbcd74e36292db21b7da778065728258f319e1b
+tests/e2e/src/cases/etcd-large-config-e2e.test.ts	E2E case	100644	6ee921320cc72768f9b501ddf0d33949db492cf6
+tests/e2e/src/cases/etcd-reconnect-blackhole-e2e.test.ts	E2E case	100644	152e48f50be23015ba162a3d082976e69754b609
+tests/e2e/src/cases/etcd-timeouts-e2e.test.ts	E2E case	100644	d9204c46edfe7e3d0add5c6369b30720f1f672e3
+tests/e2e/src/cases/etcd-watch-keepalive-e2e.test.ts	E2E case	100644	d6931aa6aaaa000f7ad47c9bf54326119c1a9e77
+tests/e2e/src/cases/export-classifier-model-ref-e2e.test.ts	E2E case	100644	edc5213f5c159c2714696601ecdc0fb34587e2ab
+tests/e2e/src/cases/export-mcp-anonymous-key-e2e.test.ts	E2E case	100644	c4a9efb15895cf0c6f77c03515b0405da58d3829
+tests/e2e/src/cases/export-ratelimit-conditions-e2e.test.ts	E2E case	100644	c2dfcabb7ec5ff8b802621920782e695425b0520
+tests/e2e/src/cases/export-roundtrip-e2e.test.ts	E2E case	100644	5be354ac2297060720361a12b714ac39052461b3
+tests/e2e/src/cases/exporter-endpoint-userinfo-e2e.test.ts	E2E case	100644	1df3a66c7809460c7c68cb40a7c0381e8af89d76
+tests/e2e/src/cases/exporter-error-redaction-e2e.test.ts	E2E case	100644	b10038a838edbc2e43a8ab0ceff9ad556f4f14a4
+tests/e2e/src/cases/exporter-pipeline-control-runtime-901-e2e.test.ts	E2E case	100644	62ee537b9c3b4574412d63222155b5bc4e94b3c6
+tests/e2e/src/cases/exporter-pipeline-reap-954-e2e.test.ts	E2E case	100644	36acd2e09adace1be455e1f018e3025eb1da166d
+tests/e2e/src/cases/exporter-plain-http-endpoint-e2e.test.ts	E2E case	100644	96726bb9d4469f605e89ffe4fa11f942dda29178
+tests/e2e/src/cases/failed-request-attribution-1325-e2e.test.ts	E2E case	100644	249f0772c2d8a1c599666eaa035188cd3dc24e20
+tests/e2e/src/cases/failure-row-block-mask-parity-e2e.test.ts	E2E case	100644	ead76e5f23620233c0fff8d243ca4d87a651dc7a
+tests/e2e/src/cases/failure-row-content-e2e.test.ts	E2E case	100644	9d569de92f81499ba2626916c85efe5908338053
+tests/e2e/src/cases/failure-row-metadata-only-e2e.test.ts	E2E case	100644	3fb5950d186ea6bd363cc39efd9bef593a6927ad
+tests/e2e/src/cases/fallback-e2e.test.ts	E2E case	100644	017801f4b053990bf345f58f2d9dd5264f48d7b3
+tests/e2e/src/cases/fallback-edges-e2e.test.ts	E2E case	100644	760f8e8b292265eb835bb5b33504f50b5591fe1b
+tests/e2e/src/cases/fallback-on-statuses-e2e.test.ts	E2E case	100644	41495f4bfcdbe0c935838cf4c9ba0691c1f08b75
+tests/e2e/src/cases/file-resource-source-e2e.test.ts	E2E case	100644	6f84adb6a8723250ab9ba9bbce483dcc7d63e413
+tests/e2e/src/cases/files-guardrail-scope-e2e.test.ts	E2E case	100644	965afdae689745217ddc76c3a0cc8b916c1d47e7
+tests/e2e/src/cases/final-attempt-marker-e2e.test.ts	E2E case	100644	587e544705dff6159478a2994d138c9bf56441bd
+tests/e2e/src/cases/forward-client-headers-e2e.test.ts	E2E case	100644	0429e1c054c02eeb6b0bc846b00e2e051e545bde
+tests/e2e/src/cases/fun-asr-e2e.test.ts	E2E case	100644	e24a2e08e9f9256d23231c4a2f33d75d2eb03ff7
+tests/e2e/src/cases/gateway-error-message-usage-e2e.test.ts	E2E case	100644	2534c5c5a672db959e2c522a46611230cc57ce4d
+tests/e2e/src/cases/gateway-key-header-oauth-delegate-e2e.test.ts	E2E case	100644	1b914002a9a479eddc8677b5b7e05fb4b982d8e8
+tests/e2e/src/cases/gauge-retirement-e2e.test.ts	E2E case	100644	da10eaf60de217827f618e8045b3eeef726a04bb
+tests/e2e/src/cases/gemini-chat-close-e2e.test.ts	E2E case	100644	57454bddf5e1c32d4e70d46e7073897d7c76e797
+tests/e2e/src/cases/gemini-chat-e2e.test.ts	E2E case	100644	b03134fd0076272cea1946dc8423efebe197be98
+tests/e2e/src/cases/gemini-content-e2e.test.ts	E2E case	100644	dc03ebe8e04fef1053a24b70274fa906f210c7ea
+tests/e2e/src/cases/gemini-ingress-thought-signature-origin-e2e.test.ts	E2E case	100644	d69461c433f81a115eaf227fd842e9dab4f1dc10
+tests/e2e/src/cases/gemini-native-e2e.test.ts	E2E case	100644	53fc39c57113aaab0c736dad387c00780d9304f9
+tests/e2e/src/cases/gemini-openai-compat-embeddings-e2e.test.ts	E2E case	100644	287ba2e528bdba856caecc2ceb07c0001c648d59
+tests/e2e/src/cases/gemini-openai-compat-parallel-tool-calls-e2e.test.ts	E2E case	100644	e5006685f3544ce3757dacd6614754602bf90a7f
+tests/e2e/src/cases/gemini-openai-compat-thought-signature-e2e.test.ts	E2E case	100644	7fa3e67a74b6e7749c9fde88df48120ffc3165e7
+tests/e2e/src/cases/global-catalog-watch-e2e.test.ts	E2E case	100644	08315e14c05df3d66c269bac87edf8526255bf5f
+tests/e2e/src/cases/global-pricing-e2e.test.ts	E2E case	100644	2c2115da2c3340776160ae31cedd9bd0b0a1843a
+tests/e2e/src/cases/graceful-drain-e2e.test.ts	E2E case	100644	88e2be63a182b3a4eb4ffe37b74f2b593f331982
+tests/e2e/src/cases/graceful-drain-h2-e2e.test.ts	E2E case	100644	8486d57738b6d6693bac74f17317a31a25d15080
+tests/e2e/src/cases/graceful-drain-sse-e2e.test.ts	E2E case	100644	16c41f9934111c885dd6ebe5b66c0b74f8469aaa
+tests/e2e/src/cases/group-model-condition-ratelimit-e2e.test.ts	E2E case	100644	4f5591d9d2845a9c82037d1228fd48a7742f2a8a
+tests/e2e/src/cases/guardrail-aliyun-ai-guardrail-e2e.test.ts	E2E case	100644	81e70a2ff76f17bd5930df1c7ae82d23510610ed
+tests/e2e/src/cases/guardrail-aliyun-body-code-e2e.test.ts	E2E case	100644	e874ef7e5ec2d8e8d7b70514414f848c6065e562
+tests/e2e/src/cases/guardrail-aliyun-e2e.test.ts	E2E case	100644	9b7410b8c560371299a37e5b477aebc36c63dd24
+tests/e2e/src/cases/guardrail-aliyun-request-id-e2e.test.ts	E2E case	100644	e544850e65f6a621871022e88c16dc226f66b674
+tests/e2e/src/cases/guardrail-applied-set-e2e.test.ts	E2E case	100644	4774bab9845d69542095d1560d4cbcb6d20bb3f9
+tests/e2e/src/cases/guardrail-block-log-name-e2e.test.ts	E2E case	100644	f1922de79c1eb73c78da02aa92b8c4476c8b4611
+tests/e2e/src/cases/guardrail-blocked-usage-flag-e2e.test.ts	E2E case	100644	e4fff59f6a6bf8de864c9fe84613d00d44289617
+tests/e2e/src/cases/guardrail-buffer-cap-enforced-hit-e2e.test.ts	E2E case	100644	e9c7d5303c91a59611408801bd13351f67df81bc
+tests/e2e/src/cases/guardrail-bypass-reason-e2e.test.ts	E2E case	100644	d1921080379e62a7e5cbcd0ca8f175d2eddae10a
+tests/e2e/src/cases/guardrail-call-failure-cause-e2e.test.ts	E2E case	100644	520feec106a6343a657180f01a510065e30ba063
+tests/e2e/src/cases/guardrail-custom-script-e2e.test.ts	E2E case	100644	ca164e5da97a106eb3124bd71e71e3cfaf51c7e6
+tests/e2e/src/cases/guardrail-custom-script-model-e2e.test.ts	E2E case	100644	b1d532eaf6ddb5326e0c1be12951cffed9792895
+tests/e2e/src/cases/guardrail-custom-streamed-output-e2e.test.ts	E2E case	100644	e4a7c2923f46927cc6b23113be59f4e80ac98681
+tests/e2e/src/cases/guardrail-custom-verdict-diagnostics-e2e.test.ts	E2E case	100644	35a1d1e7845c01463fd6205c06972366b9199c6a
+tests/e2e/src/cases/guardrail-disabled-bypass-e2e.test.ts	E2E case	100644	87d1e328ca90689167796c668d35326b4138c02e
+tests/e2e/src/cases/guardrail-enforced-hits-llm-family-e2e.test.ts	E2E case	100644	e7ad749d0404ba738b0c97dc321bd987a1dabbfc
+tests/e2e/src/cases/guardrail-index-invalidation-e2e.test.ts	E2E case	100644	3aef7ebd0819a1943c52d760afdf7ce1458459b7
+tests/e2e/src/cases/guardrail-input-messages-latest-turn-e2e.test.ts	E2E case	100644	ad130287b7c760eeaee055b1e9ed2d8c1c47a6e9
+tests/e2e/src/cases/guardrail-keyword-e2e.test.ts	E2E case	100644	8f86da5c92de007c5f5561b1e5836d98666daa3c
+tests/e2e/src/cases/guardrail-keyword-message-locations-e2e.test.ts	E2E case	100644	89aa86130b8d121b9bffab107e93cae680ade0ac
+tests/e2e/src/cases/guardrail-lakera-e2e.test.ts	E2E case	100644	ff1de0372310f2a53d9cfaa986ac3c43df97760b
+tests/e2e/src/cases/guardrail-mcp-mask-writeback-e2e.test.ts	E2E case	100644	52273ba81dff92837de43633257fee0691b6a360
+tests/e2e/src/cases/guardrail-metrics-e2e.test.ts	E2E case	100644	6e92854405dacc87672d4a52ac60affa5dec2bca
+tests/e2e/src/cases/guardrail-model-scope-e2e.test.ts	E2E case	100644	0111c34ceb4f16ac2fd7ff56c0724fcb010fa0da
+tests/e2e/src/cases/guardrail-monitor-full-output-scan-e2e.test.ts	E2E case	100644	fe403b3a50deaf9ef1a5dc58cf4bb066510146ca
+tests/e2e/src/cases/guardrail-monitor-mode-e2e.test.ts	E2E case	100644	023cbb9ea766211d9468eeaf533c69b275f85232
+tests/e2e/src/cases/guardrail-monitor-provider-failure-e2e.test.ts	E2E case	100644	02eacec46248945a1c238879c97134c7737832ce
+tests/e2e/src/cases/guardrail-monitor-telemetry-e2e.test.ts	E2E case	100644	7def4808b42cdb090f7adcb524bddccb8150ac2e
+tests/e2e/src/cases/guardrail-openai-moderation-e2e.test.ts	E2E case	100644	fe4058550d69e10cf582fa15cdbc5b853a1945c3
+tests/e2e/src/cases/guardrail-output-e2e.test.ts	E2E case	100644	027a598f5eeb92bde7a286e8e64da046891f7c9d
+tests/e2e/src/cases/guardrail-phase-applicability-e2e.test.ts	E2E case	100644	a4df2108743bb4217f0d9fe4bbfe98c1b60ba396
+tests/e2e/src/cases/guardrail-pii-capture-group-e2e.test.ts	E2E case	100644	d22e27fb8f8a9ee81f5abe80d7855a9be55f660a
+tests/e2e/src/cases/guardrail-pii-grouped-card-e2e.test.ts	E2E case	100644	cbce866eb90f026f310d7af883f0cae11abfae6e
+tests/e2e/src/cases/guardrail-pii-mask-unsupported-e2e.test.ts	E2E case	100644	99411de1eb830d204d398a2dad810a8d125f217d
+tests/e2e/src/cases/guardrail-pii-redaction-e2e.test.ts	E2E case	100644	4074ee328290260cef4213bd87a964dc8555db3f
+tests/e2e/src/cases/guardrail-presidio-e2e.test.ts	E2E case	100644	5644627485c7fbcb262ecea70f99ef75c8ee3e95
+tests/e2e/src/cases/guardrail-reasoning-parts-e2e.test.ts	E2E case	100644	770e7031f31e634bf7c52d8c4563a4ad7c38d84a
+tests/e2e/src/cases/guardrail-scan-no-tool-call-ids-e2e.test.ts	E2E case	100644	455bdcdc636d676f8c4267c128922c85bf95732a
+tests/e2e/src/cases/guardrail-segment-parity-e2e.test.ts	E2E case	100644	44fc030b280d8d596f6f090d09e16f85361ce939
+tests/e2e/src/cases/guardrail-semantic-e2e.test.ts	E2E case	100644	b3be5094a5c8e0a5c0c385f37c8c2927d5f13289
+tests/e2e/src/cases/guardrail-semantic-score-e2e.test.ts	E2E case	100644	163a4858c6a71651a1d3fc54e202c6813afca2d1
+tests/e2e/src/cases/guardrail-textless-request-e2e.test.ts	E2E case	100644	40029da73211439cbbfb96a334fbde1b267133ef
+tests/e2e/src/cases/guardrail-textless-streamed-output-e2e.test.ts	E2E case	100644	f2581be7b5f86e2681a3238405d43be548a2af7d
+tests/e2e/src/cases/guardrail-unattached-notice-e2e.test.ts	E2E case	100644	331104bf1ecf20a47fea1f8bb557bc4511c6c52a
+tests/e2e/src/cases/guardrail-window-chat-tool-call-cap-e2e.test.ts	E2E case	100644	1ebaf2a41638000048b8de26c61135ade18e507f
+tests/e2e/src/cases/guardrail-window-stream-hold-e2e.test.ts	E2E case	100644	40d912215937fa2b368dc61bcd236aad48b1b8d8
+tests/e2e/src/cases/headroom-e2e.test.ts	E2E case	100644	2f93b532bd24d3605b5fcfa60e2ea20d11eb922f
+tests/e2e/src/cases/health-minimal-e2e.test.ts	E2E case	100644	9a8be9908d0012fc9ee04c54ff26920245e2f24c
+tests/e2e/src/cases/heartbeat-applied-revision-e2e.test.ts	E2E case	100644	ba6fe03343e215a7047edbd356010502391e638b
+tests/e2e/src/cases/image-without-pr-get-auxv-e2e.test.ts	E2E case	100644	5f1172d241c7c8f4c5dfd25efaca1e15a95d4ec9
+tests/e2e/src/cases/images-edits-e2e.test.ts	E2E case	100644	508e5dbd30e09ccc0ed6cb458ab6a14fc0bc66b7
+tests/e2e/src/cases/images-generations-e2e.test.ts	E2E case	100644	ad793800b1a7f6b858a8a6a7797a045fe4c74690
+tests/e2e/src/cases/in-band-error-200-e2e.test.ts	E2E case	100644	3e961f36f6ff6b6004d8feb9bfa2afea01e2f9be
+tests/e2e/src/cases/internal-call-usage-2075-e2e.test.ts	E2E case	100644	8d58d535cc43ce63d0e546f37d42e3b683f133e9
+tests/e2e/src/cases/invalid-upstream-config-400-e2e.test.ts	E2E case	100644	c4903bf64c3b7671758e6dca0dee4c477c62d222
+tests/e2e/src/cases/invalid-upstream-credentials-401-e2e.test.ts	E2E case	100644	2e4e01e680ced2475ecb7f7f0d6c4b2e6db3cb55
+tests/e2e/src/cases/jobs-owner-scope-e2e.test.ts	E2E case	100644	d85cd95d7028b65d46d4e0df3073330a655d9412
+tests/e2e/src/cases/json-mode-e2e.test.ts	E2E case	100644	5adcd1a7543287d3944512d3b0d48caaa5093b66
+tests/e2e/src/cases/jwt-auth-e2e.test.ts	E2E case	100644	af63cc22a0ec8a5f2d50357c1154a8b63dfdde8f
+tests/e2e/src/cases/jwt-binding-updates-e2e.test.ts	E2E case	100644	40183bc5028253c6884020bb70db1c8bcaffeacf
+tests/e2e/src/cases/jwt-fetch-concurrency-e2e.test.ts	E2E case	100644	a9d42861dad5a4869008bc5ce0a62491b313c4d1
+tests/e2e/src/cases/jwt-hmac-auth-e2e.test.ts	E2E case	100644	e1ba7fc1b3b849d1db1e06f473b7f6636f12819d
+tests/e2e/src/cases/jwt-tag-claims-e2e.test.ts	E2E case	100644	a0223aa30ce81175823867ca4570633ed8919eb3
+tests/e2e/src/cases/latency-aware-routing-e2e.test.ts	E2E case	100644	ef60c5bbd7cc569b392dd8cf7d8bce888407fa4f
+tests/e2e/src/cases/latency-guardrail-holdback-e2e.test.ts	E2E case	100644	8930facbe7f075a0af226fea394cebb65d4d1382
+tests/e2e/src/cases/latency-histograms-e2e.test.ts	E2E case	100644	9780cea148535bdd167256ed93234ffa78a0aa92
+tests/e2e/src/cases/latency-upstream-downstream-e2e.test.ts	E2E case	100644	413ec0a525a1371ccdf8c1b1673c542353d75c8a
+tests/e2e/src/cases/least-busy-passthrough-endpoints-e2e.test.ts	E2E case	100644	f000d8dd1edae57b9cb9abc33cbb1346d36678bc
+tests/e2e/src/cases/least-busy-routing-e2e.test.ts	E2E case	100644	36b984200ea8341d3b5c14f56a0b5cb7a8138215
+tests/e2e/src/cases/listener-tls-e2e.test.ts	E2E case	100644	02c59bd1bb684d330afce748bbe3bd56a8595797
+tests/e2e/src/cases/log-sink-backpressure-e2e.test.ts	E2E case	100644	45e7d3a854d54b197a17cd9cc200919c5432584d
+tests/e2e/src/cases/managed-cp-base-url-e2e.test.ts	E2E case	100644	63bab544624cedc0b2344e30c5a265e6d0ed1478
+tests/e2e/src/cases/mcp-access-policy-e2e.test.ts	E2E case	100644	9004ed24259dbd10e35cde967bf4917237898059
+tests/e2e/src/cases/mcp-anonymous-access-e2e.test.ts	E2E case	100644	e89b984a11bea202775e94ab2a70e55d7e27cdc4
+tests/e2e/src/cases/mcp-anonymous-server-ids-e2e.test.ts	E2E case	100644	f6b648778e4b2a34294a2ce9969e7a959e2fe9ad
+tests/e2e/src/cases/mcp-cleartext-credential-warn-e2e.test.ts	E2E case	100644	31b82baacf3cfd130df6e100d83aaa5fa7f34f31
+tests/e2e/src/cases/mcp-client-credentials-e2e.test.ts	E2E case	100644	a7988126dea8bd6439a910d28e5e808a3cc61aad
+tests/e2e/src/cases/mcp-guardrail-e2e.test.ts	E2E case	100644	1f3c25b6cc46f6891eb94e739cb8ae02f92aab66
+tests/e2e/src/cases/mcp-oauth-advertised-scopes-e2e.test.ts	E2E case	100644	a9dbfad4f6623bc45e26b7f3f0309da5fb8d9a4b
+tests/e2e/src/cases/mcp-openapi-e2e.test.ts	E2E case	100644	687988df9672c7e90611609622dee7cf10461cd4
+tests/e2e/src/cases/mcp-request-logging-e2e.test.ts	E2E case	100644	852666ee0cc0b6ca530025c6d314cf1e80709e8b
+tests/e2e/src/cases/mcp-resource-url-path-prefix-e2e.test.ts	E2E case	100644	a3a5b38b0f628944ace220c4e94e874ba74fa372
+tests/e2e/src/cases/mcp-scoped-endpoint-e2e.test.ts	E2E case	100644	1b3705c7d6d9d92eaed1b60e483c31a025d35258
+tests/e2e/src/cases/mcp-server-ratelimit-e2e.test.ts	E2E case	100644	2d7ec0caeedd875736aa4c8b417b70d6453a13d9
+tests/e2e/src/cases/mcp-server-reference-ids-e2e.test.ts	E2E case	100644	71496fd3605cf69290617c0fd69c088407505c92
+tests/e2e/src/cases/mcp-token-exchange-obo-e2e.test.ts	E2E case	100644	cd84145b20d79330ba5a24b54fc9d25a4449ea1c
+tests/e2e/src/cases/mcp-tool-failure-telemetry-e2e.test.ts	E2E case	100644	8bf1cdcdc6006ad70a884171b955858fbe1e0a93
+tests/e2e/src/cases/mcp-upstream-message-cap-e2e.test.ts	E2E case	100644	ac3553528686e28e8c02758253a807f288147169
+tests/e2e/src/cases/mcp-user-oauth-e2e.test.ts	E2E case	100644	3bcd195f8ada8a9a53c0a3ba27e160ac4fae20d7
+tests/e2e/src/cases/mcp-user-oauth-keyless-e2e.test.ts	E2E case	100644	f0456c8d80e0b984a6d0f6c27e73ec95fa637b29
+tests/e2e/src/cases/mcp-user-oauth-managed-e2e.test.ts	E2E case	100644	2348e53b9975ba30717cf7d19357147e324a6a31
+tests/e2e/src/cases/memory-observability-e2e.test.ts	E2E case	100644	3979ff30a63b01e8b1882cf9a7dbfa7385e8f5d6
+tests/e2e/src/cases/messages-cross-provider-extras-e2e.test.ts	E2E case	100644	133d1d4e29b5b9f3385507f04f01f69984885a24
+tests/e2e/src/cases/messages-cross-provider-stream-usage-e2e.test.ts	E2E case	100644	8cad8c4e5d0accd5f6edb96d6d3f4fc2f3207618
+tests/e2e/src/cases/messages-guardrail-error-code-726-e2e.test.ts	E2E case	100644	f105b690b4e9c5eb2ede1c2a53873514958714b6
+tests/e2e/src/cases/messages-input-guardrail-e2e.test.ts	E2E case	100644	93b2e31d5e5dc063200a0c72a86dca7d41ac03a8
+tests/e2e/src/cases/messages-model-group-e2e.test.ts	E2E case	100644	58598e361f7e63b0c37358372b64777ae897b7a2
+tests/e2e/src/cases/messages-openai-cache-tokens-e2e.test.ts	E2E case	100644	d2e893458c681579ee95d117a67c4f87811206df
+tests/e2e/src/cases/messages-output-guardrail-e2e.test.ts	E2E case	100644	7ed7e5ec602bac7738de5fd5cd60e14dc925c311
+tests/e2e/src/cases/messages-reasoning-state-envelope-e2e.test.ts	E2E case	100644	9728ca4b0812f4c7f9388d25c6949d1b0b43426c
+tests/e2e/src/cases/messages-stream-delta-only-usage-e2e.test.ts	E2E case	100644	ba8a58e3819f93236f779698abe2427cca7661e5
+tests/e2e/src/cases/messages-streaming-output-guardrail-e2e.test.ts	E2E case	100644	0a29d09ad5ea9e84bff4d985dd99efcb6e965129
+tests/e2e/src/cases/messages-streaming-toolcall-guardrail-e2e.test.ts	E2E case	100644	b5ad135eef866e4c14283c04e5e7783fb564fd58
+tests/e2e/src/cases/messages-system-role-e2e.test.ts	E2E case	100644	aecdf59bb1d0112315312650322f69f6852b3c9f
+tests/e2e/src/cases/metric-cardinality-model-label-e2e.test.ts	E2E case	100644	9edb71437c681ab88286f8c3b142c3d1a0c96461
+tests/e2e/src/cases/metric-cardinality-passthrough-e2e.test.ts	E2E case	100644	e30d21544cbf51a6745011f9362b646a724668b6
+tests/e2e/src/cases/metric-endpoint-parity-e2e.test.ts	E2E case	100644	82442de6f64d18d66a3fd8171bc0e98a369f2325
+tests/e2e/src/cases/metric-label-selection-e2e.test.ts	E2E case	100644	be6c7a45eb6f6d34f62a4d4a8b61b5322c1e7be7
+tests/e2e/src/cases/metric-name-labels-e2e.test.ts	E2E case	100644	a936317aa68f4273a45e405230e72bb1dbd95000
+tests/e2e/src/cases/metrics-concurrent-scrapes-e2e.test.ts	E2E case	100644	f5ab646964b51d6601b854c3b71516b699f51d92
+tests/e2e/src/cases/metrics-dimensions-890-e2e.test.ts	E2E case	100644	a1105ccc493ce54c369f23250323f7997e509d49
+tests/e2e/src/cases/metrics-histogram-buckets-e2e.test.ts	E2E case	100644	39344dd7ee1cbe940dcea2bc7e801fdc35e56b18
+tests/e2e/src/cases/model-group-member-ratelimit-e2e.test.ts	E2E case	100644	baa2a3e62e2156c087394a81d317ad3892c8cab4
+tests/e2e/src/cases/model-group-single-shot-endpoints-e2e.test.ts	E2E case	100644	755f2fbb24b00ec2e7afb768fd46583da0c6de8e
+tests/e2e/src/cases/model-ip-restriction-e2e.test.ts	E2E case	100644	0e42e2bddf20d6316f5652354d642b8c8f46f3b0
+tests/e2e/src/cases/model-kind-dead-knobs-e2e.test.ts	E2E case	100644	ffae0d023fa0acaf0ea9dd9e98c0e63d5ebdcb0f
+tests/e2e/src/cases/model-reference-ids-e2e.test.ts	E2E case	100644	4a0ab99ad69e8d638770e21e9673b8887dc35fdb
+tests/e2e/src/cases/models-list-model-group-e2e.test.ts	E2E case	100644	b374bd29d5fe8ba68136e4534270208ad384af4c
+tests/e2e/src/cases/multidim-ratelimit-policy-e2e.test.ts	E2E case	100644	fd414d823aef7c420481e5accd3dc4a938a70544
+tests/e2e/src/cases/non-utf8-prompt-reject-e2e.test.ts	E2E case	100644	6f77330c386af23e17a50ff9d372cd1b5dd98606
+tests/e2e/src/cases/nondispatched-upstream-latency-e2e.test.ts	E2E case	100644	3a61341d853d2a502afbbd936ff27589e39de7c5
+tests/e2e/src/cases/object-store-gcs-endpoint-585-e2e.test.ts	E2E case	100644	55401e95c8ff14510de403caf9d9f314ca93a908
+tests/e2e/src/cases/oidc-discovery-tls-diagnostics-e2e.test.ts	E2E case	100644	b53d6daea901146779e9480ca387af569d897af8
+tests/e2e/src/cases/openai-bridge-tool-call-finish-reason-e2e.test.ts	E2E case	100644	c0ead51af05b6ff949cc757e4e037bbcbc302afa
+tests/e2e/src/cases/openai-cache-write-ttl-usage-event-e2e.test.ts	E2E case	100644	6da44032fab8e577dd56bf53e1bfee8c3a952bad
+tests/e2e/src/cases/openai-cache-write-usage-e2e.test.ts	E2E case	100644	8cbd23a390f075d5fe1da6769d40d056b141b521
+tests/e2e/src/cases/openai-embeddings-base64-e2e.test.ts	E2E case	100644	d267e4b4c2e97fe6897adc658ac9af34459892de
+tests/e2e/src/cases/openai-sdk-compat.test.ts	E2E case	100644	8aff428793c63f0c7fd5a299ed2a4d1f20f47260
+tests/e2e/src/cases/openai-tools-roundtrip-e2e.test.ts	E2E case	100644	72161c0c8a0f68d34bbba388a8de7b654147429b
+tests/e2e/src/cases/openrouter-stream-reasoning-e2e.test.ts	E2E case	100644	579a31ce69755aed65e96420cd75f55425c9ef40
+tests/e2e/src/cases/otlp-genai-semconv-e2e.test.ts	E2E case	100644	fd9a5f466118a5460b5d5e2d237e87a1bab19af0
+tests/e2e/src/cases/otlp-knobs-e2e.test.ts	E2E case	100644	560d1f42afee8d92e475001d5afa4fdbe79ba30e
+tests/e2e/src/cases/otlp-requested-model-id-e2e.test.ts	E2E case	100644	05696e7a15f95bb26d90bc1b801712307f1f458c
+tests/e2e/src/cases/otlp-structured-output-e2e.test.ts	E2E case	100644	dcc91d88d068a98bfb96edb2d1593c9ead88cccd
+tests/e2e/src/cases/param-handling-bedrock-e2e.test.ts	E2E case	100644	623b6b7d42b9a3b37ceca26f33f556761ed365ce
+tests/e2e/src/cases/param-handling-by-target-contract-e2e.test.ts	E2E case	100644	8a2caf8dbe69ba3e18b55351ad5fb65e8a478dab
+tests/e2e/src/cases/param-handling-claude-bridges-e2e.test.ts	E2E case	100644	d2c41ec74329b414025e0209f0a33b89828fe326
+tests/e2e/src/cases/param-handling-vertex-gemini-e2e.test.ts	E2E case	100644	e13c0d281faaeb36b4bfb670933d83f5c33d5ae2
+tests/e2e/src/cases/passthrough-chat-media-guardrail-e2e.test.ts	E2E case	100644	10dede88c0e865c118f47e0624a70c0bac5902d2
+tests/e2e/src/cases/passthrough-guardrail-e2e.test.ts	E2E case	100644	c101aaeb9b2a811015ac94e06e61de51402964ad
+tests/e2e/src/cases/passthrough-model-acl-e2e.test.ts	E2E case	100644	69c4b63173fb565ad2d490a4c4c0e72430831439
+tests/e2e/src/cases/passthrough-model-rate-limit-e2e.test.ts	E2E case	100644	70ab6b883c7fdeded01d352aec608323a57aba91
+tests/e2e/src/cases/passthrough-redirect-boundary-e2e.test.ts	E2E case	100644	951434774c27d43fe163ff6730edee33c187bd59
+tests/e2e/src/cases/passthrough-rerank-dashscope-usage-e2e.test.ts	E2E case	100644	ebe053b18fedbe5d04876339531fe5a5df55b22d
+tests/e2e/src/cases/passthrough-responses-media-guardrail-e2e.test.ts	E2E case	100644	8b1012906ae417a028a994d4215e09458783d77f
+tests/e2e/src/cases/passthrough-route-e2e.test.ts	E2E case	100644	48ef40222d659d7a06243c31d5f512551fbbe60f
+tests/e2e/src/cases/passthrough-scan-coverage-e2e.test.ts	E2E case	100644	65943d10a6c4dc61004d598346389afcde77b882
+tests/e2e/src/cases/passthrough-usage-dimensions-e2e.test.ts	E2E case	100644	b8ff0591514c08b1072cee663ef62d15fec6d43f
+tests/e2e/src/cases/path-param-reject-e2e.test.ts	E2E case	100644	e41914878c0f9c91edd55bc9fc82876563aaf5f5
+tests/e2e/src/cases/per-attempt-telemetry-e2e.test.ts	E2E case	100644	dce8d6c02a2ec4d8e5137436c14d243db261df18
+tests/e2e/src/cases/policy-candidate-index-e2e.test.ts	E2E case	100644	8589cc914672134d1c610863b66d4537b5b94609
+tests/e2e/src/cases/prometheus-metrics-e2e.test.ts	E2E case	100644	095c2a152faf94809ebf1bf39fdb5dda8cd6aa99
+tests/e2e/src/cases/provider-key-api-base-repoint-e2e.test.ts	E2E case	100644	10fb2a75c6756a465187ef7e79d94557f8f136ba
+tests/e2e/src/cases/provider-key-apis-e2e.test.ts	E2E case	100644	1f07a901e56031b02af405f5ec46a4f3dc148ce6
+tests/e2e/src/cases/provider-key-name-pairing-e2e.test.ts	E2E case	100644	908455112a122f897b69700846e09abfb562f015
+tests/e2e/src/cases/provider-key-resolve-addresses-e2e.test.ts	E2E case	100644	daf5093fe8983fa4af116ab2557beb928655c057
+tests/e2e/src/cases/provider-key-rotation-e2e.test.ts	E2E case	100644	e8928534ebed66d5531a7bcfecf02a7c31f6fd5e
+tests/e2e/src/cases/provider-key-tls-e2e.test.ts	E2E case	100644	49b45d81aa131dd99e1dfea1fb1988d5968128fe
+tests/e2e/src/cases/provider-request-id-logging-e2e.test.ts	E2E case	100644	b2bc4fd47259e89c3d4307dad5b45931d09db389
+tests/e2e/src/cases/provider-structured-output-e2e.test.ts	E2E case	100644	370ae0169712260633adb66167272d0113b2b580
+tests/e2e/src/cases/proxy-listeners-e2e.test.ts	E2E case	100644	30a62d7f0bc50be14a78e82fd5ff56596357dd36
+tests/e2e/src/cases/proxy-protocol-e2e.test.ts	E2E case	100644	e7de9a9f739dd07c1917beb002a275da4f45613c
+tests/e2e/src/cases/ratelimit-attempt-counting-1954-e2e.test.ts	E2E case	100644	f340d53020f5b37147391865c72b89fae64f6fad
+tests/e2e/src/cases/ratelimit-cluster-e2e.test.ts	E2E case	100644	0392b564b293d1db02ddb82c841b0afd6f3d295a
+tests/e2e/src/cases/ratelimit-day-window-e2e.test.ts	E2E case	100644	0c0238b9408dea3325eda2ed0f91af1b33130bb6
+tests/e2e/src/cases/ratelimit-e2e.test.ts	E2E case	100644	967b0ed56c96e626933b707541869b0ca83f2be0
+tests/e2e/src/cases/ratelimit-exclude-estimated-usage-e2e.test.ts	E2E case	100644	610b7775b60f3316a4c0d1ef2d5c102a7b3aa1b4
+tests/e2e/src/cases/ratelimit-sliding-window-e2e.test.ts	E2E case	100644	a76a56f98ed6327179a36f4fcb79cfde10394cf3
+tests/e2e/src/cases/ratelimit-standard-headers-e2e.test.ts	E2E case	100644	5a2e4a1f594b936682ca07aaf0c448cbed8c1131
+tests/e2e/src/cases/realtime-close-e2e.test.ts	E2E case	100644	b94a63f7628ad6f9aee69f5c480fff45cefff67e
+tests/e2e/src/cases/realtime-env-proxy-e2e.test.ts	E2E case	100644	4cd5816ccf4de3f94c4edb2b686628daae95ee5d
+tests/e2e/src/cases/realtime-model-echo-e2e.test.ts	E2E case	100644	a5054a357bbdde65d9bd062adcb582d3d2339922
+tests/e2e/src/cases/realtime-refused-handshake-e2e.test.ts	E2E case	100644	73462040fd5796ce6022a48c7f01c281b676c3cc
+tests/e2e/src/cases/realtime-ws-e2e.test.ts	E2E case	100644	ff8bfb0a11c4639d2b5ebf3e64970086b2571288
+tests/e2e/src/cases/reasoning-effort-translation-e2e.test.ts	E2E case	100644	cd36844da291f0ed4b5f2128bbc4b3fa40ca9196
+tests/e2e/src/cases/reasoning-model-token-cap-936-e2e.test.ts	E2E case	100644	ad55cc7eb44a1fa161ef266359913b21e952e54f
+tests/e2e/src/cases/recorded-usage-raw-e2e.test.ts	E2E case	100644	fa824c125e26a35e93e31720be580f58b06102af
+tests/e2e/src/cases/request-e2e-latency-side-e2e.test.ts	E2E case	100644	fd31700190dd5fc4f49b4002a6abe5ca6562abfc
+tests/e2e/src/cases/request-id-header-e2e.test.ts	E2E case	100644	1ad59461b1288b0eab3da16f1e4f27fac308ba6a
+tests/e2e/src/cases/request-id-uuid-e2e.test.ts	E2E case	100644	15a8435e6b7258bdf60bc65fbe855b49351c5422
+tests/e2e/src/cases/request-latency-label-lifetime-e2e.test.ts	E2E case	100644	8e64a04d53892f59bf429c0221088b4164416b76
+tests/e2e/src/cases/request-metrics-endpoint-coverage-e2e.test.ts	E2E case	100644	83182b895bd188d0c8853e1ef1cf4e07019f23a2
+tests/e2e/src/cases/rerank-e2e.test.ts	E2E case	100644	c6b6512c9218a84455d85aa13ffba447e6b91347
+tests/e2e/src/cases/resource-tags-e2e.test.ts	E2E case	100644	99478ab66486a269589d365421e10e5d6dc3116c
+tests/e2e/src/cases/response-id-never-empty-e2e.test.ts	E2E case	100644	d251d13c70b3ff233b7c79791aa4070b7137f403
+tests/e2e/src/cases/responses-azure-native-e2e.test.ts	E2E case	100644	80969a50a66cae41c22779936bdf0b93a7e94a92
+tests/e2e/src/cases/responses-bridge-additional-tools-e2e.test.ts	E2E case	100644	b396e55031c2fe2056dd596ed1d4dd82ea031124
+tests/e2e/src/cases/responses-bridge-codex-parity-e2e.test.ts	E2E case	100644	227d98d297cdd5780d846ccd9a9a4561d56fe2ce
+tests/e2e/src/cases/responses-bridge-custom-tool-reply-e2e.test.ts	E2E case	100644	48654e17814400e81d9d3201a89f8421daa1addc
+tests/e2e/src/cases/responses-bridge-reasoning-e2e.test.ts	E2E case	100644	8a663598a2ebc2f87a23f55d71c47b8501b9a832
+tests/e2e/src/cases/responses-bridge-request-parity-e2e.test.ts	E2E case	100644	7a8f3dc4fda80d9d898ced1d0c6d8fad75550617
+tests/e2e/src/cases/responses-bridge-tool-parameters-e2e.test.ts	E2E case	100644	5a87807a850becf0164a5fcf05f2da50577507b9
+tests/e2e/src/cases/responses-bridge-tool-search-e2e.test.ts	E2E case	100644	dde6cd3d365209b02c10f5b79a8a68b32447c0be
+tests/e2e/src/cases/responses-bridge-unknown-fields-e2e.test.ts	E2E case	100644	934dfdcaa458a33c94aa64131828ffe9305bbb3a
+tests/e2e/src/cases/responses-context-affinity-e2e.test.ts	E2E case	100644	e9399f0c3e6fdc38d4e7c7a061ff4685723afef7
+tests/e2e/src/cases/responses-cross-provider-e2e.test.ts	E2E case	100644	d6345683d296d8b76f4a3bd92dd44fcb30c55d5f
+tests/e2e/src/cases/responses-endpoint-e2e.test.ts	E2E case	100644	3a974fb67fd9c1952d797a2340718471b339e631
+tests/e2e/src/cases/responses-lite-tools-native-key-e2e.test.ts	E2E case	100644	26d2e468acd49b9443db60d92b22a14a5da67548
+tests/e2e/src/cases/responses-mcp-call-arguments-mask-1621-e2e.test.ts	E2E case	100644	802d9df3041c931a97b855590f3cebadcc144abb
+tests/e2e/src/cases/responses-reasoning-state-envelope-e2e.test.ts	E2E case	100644	535a2f883d9e8817fa5301da69e41437cacf5a8e
+tests/e2e/src/cases/responses-stream-reasoning-part-scope-e2e.test.ts	E2E case	100644	e7291bf2c362ec6a3155a3df527a44dc73fde72a
+tests/e2e/src/cases/responses-streaming-monitor-guardrail-e2e.test.ts	E2E case	100644	d234fd2ce9d67318c48a4f81e0e8d4feda2c4982
+tests/e2e/src/cases/responses-streaming-usage-e2e.test.ts	E2E case	100644	9c39e8025f323d466f0cf68bc61a90d300726293
+tests/e2e/src/cases/retried-attempt-usage-1136-e2e.test.ts	E2E case	100644	d3a3ee59a6bbf8b7cfbdc2e93795d0e6b881f65f
+tests/e2e/src/cases/retry-backoff-e2e.test.ts	E2E case	100644	593cfc2b139b7a1f13908b226423ea5b9386cd40
+tests/e2e/src/cases/retry-on-429-vs-background-ignore-e2e.test.ts	E2E case	100644	1f1fcfc83933002c4364b8b008ac33900bee433c
+tests/e2e/src/cases/routing-priority-edit-e2e.test.ts	E2E case	100644	006b8fcb18619746874371096dacd1f62d5783aa
+tests/e2e/src/cases/routing-strategies-e2e.test.ts	E2E case	100644	390c4bb2327be7d2b314c4d9db54f6c47b22a3ff
+tests/e2e/src/cases/runtime-mixed-filtering-e2e.test.ts	E2E case	100644	b30c7e82c9634eaa4c62bf3ded8473545bfe6b73
+tests/e2e/src/cases/runtime-status-e2e.test.ts	E2E case	100644	46c27a6f48ee799f237027cb76e8ffe942e59687
+tests/e2e/src/cases/semantic-classifier-e2e.test.ts	E2E case	100644	90bba305c610b6678648b680ec4ac42e68f4949c
+tests/e2e/src/cases/semantic-member-gates-e2e.test.ts	E2E case	100644	f5a272fec6c5fc2cf6032fd99da9d1042dfa6ae5
+tests/e2e/src/cases/semantic-model-acl-e2e.test.ts	E2E case	100644	f3d615eada4603b249ff6918545b81070bb82847
+tests/e2e/src/cases/semantic-protocols-groups-e2e.test.ts	E2E case	100644	5eacd1f3c9e03f9dc91434bb080f4d178e046173
+tests/e2e/src/cases/semantic-routing-e2e.test.ts	E2E case	100644	fe9ef3c8941ebcd22f0abf80394dcc98258b91a5
+tests/e2e/src/cases/semantic-session-affinity-e2e.test.ts	E2E case	100644	ce5c336d21523cf999b94eb1f4810029a16bb372
+tests/e2e/src/cases/server-header-identity-e2e.test.ts	E2E case	100644	2100f4ca92719bf3b0ed840b392f7d6060958f58
+tests/e2e/src/cases/shutdown-drain-e2e.test.ts	E2E case	100644	3eaea00669a32b25425c6e74e1f16a4650cecdd6
+tests/e2e/src/cases/sls-content-capture-masked-e2e.test.ts	E2E case	100644	534ba5fae45e194d7f57ad0a2412396745dd4e4e
+tests/e2e/src/cases/sls-content-capture-nontext-e2e.test.ts	E2E case	100644	70dfda0751dc5f6bbff91377deaa1f40ef68ad2f
+tests/e2e/src/cases/sls-content-capture-responses-completions-e2e.test.ts	E2E case	100644	b164e12749f8ae9a2508f98db0eb7c2c49a4dfee
+tests/e2e/src/cases/sls-failure-content-e2e.test.ts	E2E case	100644	e144e1159e7e3c5005d56ad4e684f38c621413e7
+tests/e2e/src/cases/sls-structured-truncation-e2e.test.ts	E2E case	100644	d75a8ff86d8611145d70ed92a8df8b0512f6ccdc
+tests/e2e/src/cases/smoke.test.ts	E2E case	100644	31021d369e5f9e808d6bf657451aad2b844cf3b6
+tests/e2e/src/cases/snapshot-retirement-e2e.test.ts	E2E case	100644	32c757984c257f283c489aeead4190fd1134a28c
+tests/e2e/src/cases/sse-exporter-diagnostics-e2e.test.ts	E2E case	100644	2e6893349bb3fde3ee9fc20197015a03364286db
+tests/e2e/src/cases/sse-frames-and-reasoning-scope-e2e.test.ts	E2E case	100644	49bd29297afb12e9c0abe0712abf4b4d4791ff37
+tests/e2e/src/cases/sse-line-terminators-e2e.test.ts	E2E case	100644	fb65a42389b7113b2afd1f8f7bc636fa926580bc
+tests/e2e/src/cases/startup-config-gate-e2e.test.ts	E2E case	100644	a49b0816043af8fd4ed8e01df75398b5f8c49683
+tests/e2e/src/cases/status-config-e2e.test.ts	E2E case	100644	74b1a62bed3d7abfb9bf281123f3981ce3f17f2b
+tests/e2e/src/cases/status-config-hash-e2e.test.ts	E2E case	100644	404f77ddddadd0ed25ed7d6033d0cb6c6e3b6a67
+tests/e2e/src/cases/status-models-e2e.test.ts	E2E case	100644	00106ae72e0aa0ce5a5f9073562968e0a9614419
+tests/e2e/src/cases/stream-chunk-without-model-e2e.test.ts	E2E case	100644	f03c11dc6e2b956a3a6ea17919c259963d1b029e
+tests/e2e/src/cases/stream-failure-usage-status-e2e.test.ts	E2E case	100644	c0557027fbcc665f5b0a0c3ef82a8327affbc352
+tests/e2e/src/cases/stream-output-buffer-cap-e2e.test.ts	E2E case	100644	05a65296c1fece7a9a1d79c951d5cb077c906915
+tests/e2e/src/cases/stream-output-raw-hold-cap-e2e.test.ts	E2E case	100644	cb5b4bb6c78907f52191f772c04ccac8c77890c1
+tests/e2e/src/cases/stream-reasoning-parts-e2e.test.ts	E2E case	100644	d2bd1b4fbb02f8aaa53e01ff693436672bf50ae7
+tests/e2e/src/cases/stream-terminal-status-e2e.test.ts	E2E case	100644	b25b223f6a825576e83cf0b2fbcf184dbc29ba5f
+tests/e2e/src/cases/streaming-edges-e2e.test.ts	E2E case	100644	37594d51b5b824e31481ce724c3ab38397b1e53f
+tests/e2e/src/cases/streaming-tpm-commit-e2e.test.ts	E2E case	100644	8d5c4dd5e477efcd93a59919c2fb4d4cfed5717f
+tests/e2e/src/cases/streaming-usage-accumulation-e2e.test.ts	E2E case	100644	7b936b9b8c19d79478e64fc36c8d4ca37945ed65
+tests/e2e/src/cases/tag-routing-e2e.test.ts	E2E case	100644	a1516f895b5f033d2e9d92792660ac8f0a3240e7
+tests/e2e/src/cases/team-member-ratelimit-e2e.test.ts	E2E case	100644	f5d323d11db209c01b9f5be7d910d649ffabf147
+tests/e2e/src/cases/telemetry-admission-e2e.test.ts	E2E case	100644	6055f2da7963235adcd8d0f660cd03d0f36f258d
+tests/e2e/src/cases/telemetry-cp-bounds-e2e.test.ts	E2E case	100644	fa236db1860d8bd4e21f7f8c490a701c22faf067
+tests/e2e/src/cases/telemetry-cp-floats-e2e.test.ts	E2E case	100644	09312331385e7e0cab65ebcc898d0eccef92d3d7
+tests/e2e/src/cases/thinking-cross-protocol-e2e.test.ts	E2E case	100644	9addb0433ac1cf39e93abbd3c3722a4db480711f
+tests/e2e/src/cases/timeout-fallback-e2e.test.ts	E2E case	100644	6930cec2fef9ac08fc81cf6c2eac8d55647dd188
+tests/e2e/src/cases/token-metrics-endpoint-coverage-e2e.test.ts	E2E case	100644	615a40dc9d3d3db06cec8a79b42f4db53b18de39
+tests/e2e/src/cases/token-usage-passthrough-e2e.test.ts	E2E case	100644	d2f36a1693ede3a2829106b56994f93cab709e7d
+tests/e2e/src/cases/tokens-by-client-model-1044-e2e.test.ts	E2E case	100644	1153395a57dcc0b486f84ff5d3a2d442f70dbb63
+tests/e2e/src/cases/tokens-by-client-total-1002-e2e.test.ts	E2E case	100644	85314c166515c4706e23f968c51b23472b5153b4
+tests/e2e/src/cases/tool-choice-without-tools-e2e.test.ts	E2E case	100644	02827e53f8c5db7eb376bade4b21970607d6fd54
+tests/e2e/src/cases/tool-result-media-cross-protocol-e2e.test.ts	E2E case	100644	18bd903a760f090ccf1ff2bc342f25c02067d186
+tests/e2e/src/cases/tools-cross-provider-e2e.test.ts	E2E case	100644	8fe973d28e9bd975072c2c29604188deac6d43ba
+tests/e2e/src/cases/top-level-conversation-field-e2e.test.ts	E2E case	100644	13bbcd39870cef098b8ab632bd30eedad2525714
+tests/e2e/src/cases/tpc-shared-pool-drain-e2e.test.ts	E2E case	100644	2d0bbbf9879a13f24052e3174da530aa50bed285
+tests/e2e/src/cases/trace-hierarchy-e2e.test.ts	E2E case	100644	6f3eea21392896c5a68dbdd07c66de70d1e41576
+tests/e2e/src/cases/ttft-first-frame-e2e.test.ts	E2E case	100644	794417f5538723fe3275afd7841694e2b250832d
+tests/e2e/src/cases/ttft-side-e2e.test.ts	E2E case	100644	5e20f2601734e7c7392a367be906d6f71a95b939
+tests/e2e/src/cases/unsupported-capability-501-e2e.test.ts	E2E case	100644	6cb183958e816d89ac001950f5d6c215bd2df182
+tests/e2e/src/cases/upstream-401-error-code-e2e.test.ts	E2E case	100644	692ffa2e32c4d41f0a621ac64acd4aa7dff5283a
+tests/e2e/src/cases/upstream-empty-error-body-e2e.test.ts	E2E case	100644	76479e2b67ee285b14106ce4db71b6f37635dafc
+tests/e2e/src/cases/upstream-error-body-stall-e2e.test.ts	E2E case	100644	b0dd58e30e98e60a0e9260453635c98df305beb2
+tests/e2e/src/cases/upstream-error-text-family-e2e.test.ts	E2E case	100644	a724eccf2205c4a624cb29955b1e7ae8dd2ff42c
+tests/e2e/src/cases/upstream-header-context-e2e.test.ts	E2E case	100644	6ea91c15c90ff753cafeaecf342b4aaf0839c1d7
+tests/e2e/src/cases/upstream-pool-idle-e2e.test.ts	E2E case	100644	b1aac59c6145a886924c5ddff24f7d9b98114147
+tests/e2e/src/cases/upstream-protocol-cache-tokens-e2e.test.ts	E2E case	100644	196e6553f20197e51b80308ac108ec6a928e7c11
+tests/e2e/src/cases/upstream-request-id-on-errors-e2e.test.ts	E2E case	100644	482a96ad62db2fda5a15f0614c9b185ed86f65d4
+tests/e2e/src/cases/upstream-retry-after-passthrough-e2e.test.ts	E2E case	100644	877e69f83022606fb18db2977a14d2c0e669feff
+tests/e2e/src/cases/upstream-timeout-defaults-e2e.test.ts	E2E case	100644	fa1f092f8a4e908bb80a33d2348321416af4213e
+tests/e2e/src/cases/upstream-tls-trust-e2e.test.ts	E2E case	100644	b74c6c3ed1a95ecff4979b303d3031fabac2b3d2
+tests/e2e/src/cases/upstream-url-userinfo-e2e.test.ts	E2E case	100644	c46d8da8663f0cd83e7af590dd0446da94952dfe
+tests/e2e/src/cases/upstream-user-agent-e2e.test.ts	E2E case	100644	a4062517a901f7d25b00b4550f6294309bd662f9
+tests/e2e/src/cases/url-rewrite-e2e.test.ts	E2E case	100644	e288782895d2c3fce9646f7dbfcf86877303dd7f
+tests/e2e/src/cases/url-rewrite-routing-e2e.test.ts	E2E case	100644	399cabef978b2856f3a8390dd5438be284370cdc
+tests/e2e/src/cases/usage-cache-counters-e2e.test.ts	E2E case	100644	e9844802a519726e4961c7e94e710a1664532c0d
+tests/e2e/src/cases/usage-client-source-e2e.test.ts	E2E case	100644	3c7c9827db7b111c6ef359ec5d123d7db01109e7
+tests/e2e/src/cases/usage-estimated-total-e2e.test.ts	E2E case	100644	28c62b0a1c57005828ddc64d94c4314f44dbf2ff
+tests/e2e/src/cases/usage-estimation-1074-e2e.test.ts	E2E case	100644	6eda09c8a68986d914982517622ffbf9b71c8e61
+tests/e2e/src/cases/usage-estimation-opaque-payloads-1816-e2e.test.ts	E2E case	100644	f387d33f36c0c3f02a98529240b3bd2f22f6754a
+tests/e2e/src/cases/usage-event-attribution-1317-e2e.test.ts	E2E case	100644	ed4992dfe547c1cc88daa41ced0f1e1539bb21de
+tests/e2e/src/cases/usage-event-every-request-e2e.test.ts	E2E case	100644	acb75c1294c4477f886f50f07934f9bcee36237b
+tests/e2e/src/cases/usage-event-latency-modality-e2e.test.ts	E2E case	100644	e46fb68bd7b4a4edca4a628cf9dd57a69fdd5661
+tests/e2e/src/cases/usage-event-request-headers-e2e.test.ts	E2E case	100644	107475c6cdaecb44327adf1c3d887ff5e92d0166
+tests/e2e/src/cases/usage-member-attribution-e2e.test.ts	E2E case	100644	82f858e478d6b008df3d71826c55014ee4ce79d4
+tests/e2e/src/cases/usage-occurred-at-millis-e2e.test.ts	E2E case	100644	6caafb11aeb877479ff5144d64e22229764539a3
+tests/e2e/src/cases/usage-operation-e2e.test.ts	E2E case	100644	20eaef13f067d2450f5ee873b9da7bd7e1ae5b75
+tests/e2e/src/cases/usage-provider-key-e2e.test.ts	E2E case	100644	2f05cd5e2fc138346b709ca8f177a7312e7d0dda
+tests/e2e/src/cases/usage-service-tier-e2e.test.ts	E2E case	100644	16f8e544c964bae661f7f44666e187b3388906a8
+tests/e2e/src/cases/usage-total-tokens-every-family-e2e.test.ts	E2E case	100644	dcf69214c2bc8a7d8ac24343707218d0a123c342
+tests/e2e/src/cases/vertex-gemini-function-calling-e2e.test.ts	E2E case	100644	6d142beeb01d857f32404e9da9b192db487d8ed1
+tests/e2e/src/cases/vertex-gemini-system-only-e2e.test.ts	E2E case	100644	acf91739920a787525147c7db887576c8827deda
+tests/e2e/src/cases/vertex-secret-shape-error-e2e.test.ts	E2E case	100644	630e9a5a51eec5d52fecd6d0d681539594a4f86b
+tests/e2e/src/cases/video-followup-failure-labels-e2e.test.ts	E2E case	100644	e8f535dc72b2c2642d3735ee3ccb1017b514e7c3
+tests/e2e/src/cases/videos-e2e.test.ts	E2E case	100644	5bc763c352c4086926efb24fd8979efe10b7c927
+tests/e2e/src/cases/videos-providers-e2e.test.ts	E2E case	100644	4ea570ea79e0cfa6c0439f1bbe874a7423928331
+tests/e2e/src/cases/videos-sora-content-proxy-e2e.test.ts	E2E case	100644	736f0095dc1aec824bf10341f0d39893592941ce
+tests/e2e/src/cases/vision-input-e2e.test.ts	E2E case	100644	b4d0ec5388bd5560dccc8a8cbd5e7ac3358cde34
+tests/e2e/src/cases/vision-messages-e2e.test.ts	E2E case	100644	319437fb5917a8e6c4fa7d6e5b4a88b1d119308a
+tests/e2e/src/cases/vision-messages-edges-e2e.test.ts	E2E case	100644	376d06a1ea43e282670f218c2d59593aab833ff7
+tests/e2e/src/cases/weighted-routing-distribution-e2e.test.ts	E2E case	100644	443995b49a0fec7ad64521878741e415e54fff68
+tests/e2e/src/cases/wildcard-identity-e2e.test.ts	E2E case	100644	fe326f32ac12405403ea8ea761718301c373b619
+tests/e2e/src/cases/wildcard-metric-label-family-e2e.test.ts	E2E case	100644	17880fd62f118d972a3c4fa9f95fc4e722005313
+tests/e2e/src/cases/wildcard-routing-e2e.test.ts	E2E case	100644	adfca76398a9b123b61076c3f3b361767ff4a450
+tests/e2e/src/harness/admin.ts	Other tests and fixtures	100644	508e3aef6e36bb4854e6bd861e22a15a67feb32f
+tests/e2e/src/harness/app-output.test.ts	Other tests and fixtures	100644	026167387981672050050f83951d838533707854
+tests/e2e/src/harness/app.ts	Other tests and fixtures	100644	36be412d81f29774d64fd4e9b9d17a4c760e76e0
+tests/e2e/src/harness/aws-eventstream.ts	Other tests and fixtures	100644	8a54999a24617af73d10e9bb972ac7c5a8987a10
+tests/e2e/src/harness/datadog-mock.ts	Other tests and fixtures	100644	3e61f6b1d5aeba572204643dd85942ca63f41866
+tests/e2e/src/harness/etcd-endpoint.test.ts	Other tests and fixtures	100644	9beb885e5c1e6906d2c8664764faf5b18ffa4016
+tests/e2e/src/harness/etcd-relay.ts	Other tests and fixtures	100644	d929138bb3d6ecb7e8b9c45d2a9050d7443de23f
+tests/e2e/src/harness/etcd.ts	Other tests and fixtures	100644	debb6ec625993f925af1f966424935e16c0aa521
+tests/e2e/src/harness/forks.ts	Other tests and fixtures	100644	a870d68888bf8a0984b5f80ae43743cf0da23e2f
+tests/e2e/src/harness/fun-asr.ts	Other tests and fixtures	100644	d40145710e1af4049ecf63b9e4076311cceb1421
+tests/e2e/src/harness/global-setup.ts	Other tests and fixtures	100644	fb69abdfea02cd4fdae9f7bb3311908b57bd47a5
+tests/e2e/src/harness/headroom-fixture.ts	Other tests and fixtures	100644	b3eb1c1a03bb12e68e7c58f50d7e4259afd24377
+tests/e2e/src/harness/http.ts	Other tests and fixtures	100644	29eee70620fe77330bc19ba206e4bc41883180f7
+tests/e2e/src/harness/index.ts	Other tests and fixtures	100644	196f4064216988a9c864817e73b7d851ea11e303
+tests/e2e/src/harness/job-ids.ts	Other tests and fixtures	100644	e5e4a3ad01a2586fa4a72d531439e44c468f016a
+tests/e2e/src/harness/jwks-mock.ts	Other tests and fixtures	100644	ff93cec25912ca3400209e24436a0e98f7b4006e
+tests/e2e/src/harness/logs.test.ts	Other tests and fixtures	100644	8f558301e4f63618e775ce663d3fb86ba319ec1c
+tests/e2e/src/harness/logs.ts	Other tests and fixtures	100644	5b45ba4866003c49d699c3bbae16c8baff81f61d
+tests/e2e/src/harness/managed-cp.ts	Other tests and fixtures	100644	34801ca24a877feb1c4ef4c7d18d3ebdb974b5e6
+tests/e2e/src/harness/mcp-oauth-client.ts	Other tests and fixtures	100644	5d346188707183bc9b054b5563d3b2fb0f2e8b8c
+tests/e2e/src/harness/metrics.ts	Other tests and fixtures	100644	a148f6569cce81d37640cc20c155ddb161341bde
+tests/e2e/src/harness/mock-oidc-provider.ts	Other tests and fixtures	100644	444159ef9dbc9a4236e1790cbbb87219c1edc282
+tests/e2e/src/harness/otlp-mock.ts	Other tests and fixtures	100644	5d7eab610d6f4c2431b14b2a1f7bb6763896d7a8
+tests/e2e/src/harness/ports.test.ts	Other tests and fixtures	100644	2610bac249b9defb380ebc686b086a2010619724
+tests/e2e/src/harness/ports.ts	Other tests and fixtures	100644	08ee39901d97cf3c744c4a5ad5967aa291c23b7e
+tests/e2e/src/harness/prefix-proxy.ts	Other tests and fixtures	100644	c5f791e1f2a1abcbf29b9345995be4a7971b2ce0
+tests/e2e/src/harness/proxy.ts	Other tests and fixtures	100644	a0ea56f38d97bb8f280bf2422ea5ca462c85511e
+tests/e2e/src/harness/resources-file.ts	Other tests and fixtures	100644	308fdda255cb9d352f3cbb740e941e46fb5f942e
+tests/e2e/src/harness/seed.ts	Other tests and fixtures	100644	625bb1ba052a5e924cbb2ce448d624e8fb35a144
+tests/e2e/src/harness/sls-mock.ts	Other tests and fixtures	100644	7ff59ed46de789e9d7a05a1d6a44acae85b58171
+tests/e2e/src/harness/thought-signatures.ts	Other tests and fixtures	100644	22372dc65d4f9350220ecd0124aa512ffc6e198d
+tests/e2e/src/harness/upstream-a2a.ts	Other tests and fixtures	100644	70b26c61f2962eed276d0d2f84cf6e3a2061e01d
+tests/e2e/src/harness/upstream-mcp.ts	Other tests and fixtures	100644	319935e664099a53cb798b750e300a7bd1d9c4d7
+tests/e2e/src/harness/upstream-oauth-mcp.ts	Other tests and fixtures	100644	7aed6b8a47f0da643f70ff9f5f6a0e0955067b7e
+tests/e2e/src/harness/upstream-openai.ts	Other tests and fixtures	100644	5a5a99e4bbb103e6aa84c7b0fbb4886e73b9444d
+tests/e2e/src/harness/upstream-rest.ts	Other tests and fixtures	100644	26a942c8e222da1bee8c2f066db51a74c70c2a53
+tests/e2e/src/harness/window-headroom.test.ts	Other tests and fixtures	100644	740159015ece9bcc9df6bf6555601855808862a5
+tests/e2e/src/real-provider/semantic-embedding-usage-1747-real-provider.smoke.ts	Other tests and fixtures	100644	a2d961ef5abc10f5af5c3341a9745a86c68cef21
+tests/e2e/tsconfig.json	Other tests and fixtures	100644	73e047ee18f05cd8b771bcb8d56898908ac9e068
+tests/e2e/vitest.config.ts	Other tests and fixtures	100644	2dc3bbc22a5402416b91c19f716fe5002fccb7fd
+tests/e2e/vitest.real-provider.config.ts	Other tests and fixtures	100644	b76b9f4ad8b51054c816c1f26e9a9c47d450e836
+tools/mcp-conformance/package-lock.json	Build, docs or repository support	100644	259a79f8a8c9c712d91896323211628fbe08f1eb
+tools/mcp-conformance/package.json	Build, docs or repository support	100644	c72494ca6081ca5ba813a940e3783c38039623dd

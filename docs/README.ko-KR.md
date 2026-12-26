@@ -21,6 +21,7 @@
 | 메트릭, 추적 및 감사 보존 | [OPERATIONS.md](OPERATIONS.md) |
 | 알림 outbox 성능 의사결정 근거 | [NOTIFICATION_OUTBOX_PERFORMANCE.md](NOTIFICATION_OUTBOX_PERFORMANCE.md) |
 | ContextForge 비교(동등성 인증 아님) | [COMPATIBILITY.md](COMPATIBILITY.md) |
+| AISIX OSS LLM 이전 시 확인 사항과 검증 결과 | [소스 코드 비교표](llm-aisix-matrix/README.md) |
 | Native Image 엔지니어링 불변 조건 | [NATIVE_IMAGE.md](NATIVE_IMAGE.md) |
 
 ## 릴리스 및 검증

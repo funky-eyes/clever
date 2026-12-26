@@ -1,0 +1,68 @@
+# IDs|0.4.0 review recommendation|Reason and acceptance condition
+P01|Retain design|Keep generation and count estimates separate. Map missing counts and zero deliberately in downstream usage reports.
+P04|Close gap|Recheck the later explicit Azure native mode against the deployment, Entra and API key cases. Keep automatic routing and stored continuations separate.
+P05|Close gap|Check both public formats against each selected native System One provider. Preserve question order and reject missing results before reporting usage.
+P07|Close gap|Verify the requested encoding reaches Foundry, the result matches that encoding and conflicting selections fail before dispatch.
+E35|Close gap|Recheck the later publisher route with matching and mismatched projects and locations. Include authorization on a cache hit and the chosen SDK URL.
+P08 J08|Retain design|Keep owner-bound video handles. For a legacy Sora dependency require explicit product scope review and a supported provider before adding a migration target.
+P09 P10|Environment check|Confirm actual supported dimensions and generated output with the chosen vendor before altering resolution conversion.
+P11|Close gap|Retest the later submission mapping for PROCESSING, an immediate poll, a terminal result and a contradictory in-band error.
+P12|Retain design|An unknown provider state does not establish job failure. Return a bounded error until a documented state is recognized.
+P13|Retain design|Preserve bounded delivery by default. Review the later redirect option only for clients permitted to receive signed asset locations.
+P14|Environment check|Keep retrieval opt-in. Confirm the load balancer uses the configured affinity header with real sidecar replicas before relying on turn continuity.
+P16 P17 P19|Close gap|Recheck the opt-in modes at the later Headroom revision against the target wire, including omitted usage, failure and per-round budgets. Keep default behavior explicit.
+P20|Retain design|Preserve the gateway's safe quota error contract and map error codes explicitly for clients.
+P21|Close gap|Agree a wire-level identifier bound with the sidecar and test multi-byte IDs on both sides before accepting them.
+C01 C03 K05|Retain design|Keep tenant and policy-aware isolation and supported cache backends. Migrate cache settings explicitly and start cold where storage formats differ.
+C04|Retain design|Honor caller and provider directives conservatively. Verify bypass, refresh and storage independently when calculating any reduction in hit rate.
+C05|Retain design|Keep conservative defaults. If enabling the later caller-scoped exact reply option, verify refusal, empty stop and length responses across replicas and confirm they never seed semantic matching.
+C06 C08|Retain design|Bound saved history and search cost. Rebuild embeddings when the transcript or storage format changes and measure recall.
+C09|Retain design|Keep authorization and payload inspection before delivery. Reconcile inspection calls separately from fresh generations.
+C10|Close gap|Map attachment order and exclusions explicitly and test overlapping policies. A silent scope change can remove required inspection.
+C12 C13 C14|Retain design|Keep explicit local text bindings and the separate binary policy. Require deployment review where unsupported content or cross-message inspection is mandatory.
+C15 X07 X08|Close gap|Define the supported extension contract, inputs and failure behavior before migrating a script. A general HTTP plugin cannot substitute for untested hook stages.
+C16|Close gap|Verify precise Lakera masking and destination requirements. Test both directions and ensure that a changed destination cannot inherit an unrelated credential.
+C17|Close gap|Decide which category thresholds, destinations and response checks are required. Verify redaction and failure behavior before adding any new disclosure path.
+C18|Close gap|Compare Analyzer spans and score thresholds with anonymization results, including non-ASCII offsets and overlapping entities. Keep output handling explicit.
+C19|Close gap|Map the five outstanding service selectors individually. An inference provider or log exporter cannot validate a moderation rule.
+X01|Close gap|Exercise ApplyGuardrail ID, version and region on a controlled service. Test pass, block, replacement, malformed success and timeout independently.
+X02|Close gap|Verify prompt and document chunking, shieldPrompt authentication and a denial within a later chunk before exposing the inspected text.
+X03|Close gap|Specify moderation severity and blocklist handling for each direction. Reject incomplete or ambiguous service results according to the configured failure policy.
+X04|Close gap|Check the signed Text Moderation Plus request and risk mapping. Validate the error and timeout policy without sending any real caller content.
+X05|Close gap|Check the MultiModalGuard service level, block and replacement responses. Confirm protected fields stay local when the inspection mode excludes them.
+R01 R03 R13|Close gap|Model each required policy expression and trusted claim source explicitly, preserving existing authorization precedence. Test missing values and overlapping rules.
+R05 Q03 Q04|Retain design|Preserve the intentional per-replica enforcement boundary. Size limits per serving replica and communicate the effect of rolling changes and failure.
+R06 R07 D03|Retain design|Preserve explicit target scope and existing session assignment. Publish key translation and plan for redistribution during migration.
+R09 R10|Retain design|Keep bounded retries and probes. Translate precedence and timeout settings explicitly to avoid unexpected duplicate requests.
+T01|Close gap|Keep quota charging as the default. If an exemption is enabled, release the reserved token once for an estimated attempt. Retain the request, concurrency lifecycle, monetary policy and exported event in both accounting paths.
+T04|Close gap|Emit only attributable cache savings from a response that passed the last permission check. Exclude replayed usage from billing and reject invented token counts when no saved usage is available.
+T05|Close gap|Verify one committed terminal event per job. Compare its aggregate counts with per-line attribution separately. Never replay synchronous usage, expose payloads or infer missing cost from the job summary.
+T02|Retain design|Keep units and timing fields explicit and document conversion between attempt start, duration and completion time.
+T03 T07 T11|Retain design|Keep bounded metadata and caller privacy. Require a separate data handling decision before adding payload or identity capture.
+T06|Close gap|Check queue overflow, transient errors, retries and shutdown per destination. An ambiguous upload must not lead to duplicate billable usage.
+T08 T10|Environment check|Verify destination-supported encoding, region and identity policy before advertising service interoperability. No live cloud account was used.
+T12|Retain design|Preserve bounded metric labels and publish a mapping for existing dashboards before switching alerts.
+B01 B02 B03 B15 B27 F01|Retain design|Preserve explicit adapter, capability and target selection. Translate each provider URL and surface declaration independently during migration.
+B04 B05 B06|Retain design|Keep outbound routing, header ownership and trust policy centralized. Review trusted endpoints and approved headers separately from imported provider configuration.
+B07 B08|Retain design|Keep validated request and response fields. Add per-wire transformations only when a measured provider contract needs them.
+B10|Retain design|Keep accounts bound to their endpoint and version. Migrate account preferences and confirm failover and cooldown before switching.
+B12|Retain design|Keep provider identity internal. Adapt catalog readers to gateway-owned model metadata and verify permitted aliases.
+B17 Q01|Environment check|Identify the required cloud or identity mode before enabling any additional credential source. A controlled exchange cannot qualify an account.
+H09|Close gap|Retest the later Vertex and Bedrock format conversions with the intended models. Compare MIME, translated schema, fallback and unsupported combinations before enabling client traffic.
+V04|Close gap|Recheck the later Titan batch path with ordered inputs, duplicates, a partial failure and the physical attempt limit. Reconcile actual provider invocations and related charges separately.
+H11 F09|Retain design|Keep the explicit media allowlist and download bounds. Prepare accepted inline media or an approved host if the previous path used remote conversion.
+H16 J02 J06 W12 W13|Retain design|Keep the separately authorized Clever extension and test the older request form. Flag clients that expect the AISIX rejection or absence.
+M05|Retain design|Keep strict image validation. Communicate the single-image and encoding requirements before accepting older payloads.
+J01|Retain design|Keep current grants and ownership checks. Recreate or map external handles through an authorized migration process.
+W02 W07 W08 W09|Retain design|Keep one caller credential and reserved route precedence. Translate method, mount, identity and grants explicitly.
+W06|Close gap|List required rewrite rules and test precedence before switching. A simple mount cannot represent all pre-routing rewrites.
+G02 G12|Close gap|Inventory required detectors or media hooks and add controlled positive, negative and unsupported-content cases before enabling those policies.
+G08|Retain design|Enforcement must avoid releasing uninspected content. Document the holdback, size and latency tradeoff for streaming clients.
+D04|Retain design|Keep workload-based pricing and exclusion of missing prices. Populate comparable prices for every eligible target and compare representative input and output limits before switching.
+D05 D06|Retain design|Preserve the current sampling and load formulas pending measured changes. Compare cold starts, unequal weights and tail latency with representative traffic.
+D10 D13|Close gap|Provide an explicit semantic affinity or streaming ensemble mode only with bounded state, validated cancellation and reconciled internal billing.
+D12|Retain design|Keep explicit quorum, distinct judge and bounded panel size. Rebuild membership from authorized providers before enabling the mode.
+A01 A02|Retain design|Keep explicit prices and monetary reservations. Convert units and currencies deliberately, then reconcile pending and settled amounts on a representative ledger.
+A04|Retain design|Preserve member balances across keys of the same verified team member. Confirm that unrelated members and teams retain separate limits.
+A05|Retain design|Translate nested selector rules to the authorized alias and each eligible target. Check every fallback because the applicable cap can change.
+A06|Retain design|Preserve separate provider and account selectors. Exercise an account switch within one provider to verify the desired cap.

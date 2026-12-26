@@ -1,0 +1,494 @@
+AISIX fixture	Relation	Topic	Related checks	Issues
+tests/e2e/src/cases/a2a-card-scheme-e2e.test.ts	Other protocols	A2A		—
+tests/e2e/src/cases/a2a-gateway-e2e.test.ts	Other protocols	A2A		—
+tests/e2e/src/cases/a2a-json-rpc-error-telemetry-e2e.test.ts	Other protocols	A2A		—
+tests/e2e/src/cases/a2a-protocol-telemetry-e2e.test.ts	Other protocols	A2A		—
+tests/e2e/src/cases/access-log-auth-denial-e2e.test.ts	Direct	Referenced by a review row	L04	446
+tests/e2e/src/cases/access-log-body-bytes-e2e.test.ts	Direct	Referenced by a review row	L04	446
+tests/e2e/src/cases/access-log-switch-e2e.test.ts	Related	Access logs and privacy	L04 T02	446
+tests/e2e/src/cases/access-log-token-columns-e2e.test.ts	Direct	Referenced by a review row	L04	446
+tests/e2e/src/cases/access-log-unrouted-e2e.test.ts	Related	Access logs and privacy	L04 T02	446
+tests/e2e/src/cases/admin-disabled-e2e.test.ts	Adjacent infrastructure	Administration and deployment		—
+tests/e2e/src/cases/aliyun-sls-content-capture-e2e.test.ts	Related	SLS privacy and truncation	T08 L04	446
+tests/e2e/src/cases/aliyun-sls-exporter-e2e.test.ts	Direct	Referenced by a review row	T08	446
+tests/e2e/src/cases/allowed-models-e2e.test.ts	Related	Caller and model permission	B12 Q08 R12	449
+tests/e2e/src/cases/anthropic-cache-tpm-commit-e2e.test.ts	Related	Prompt cache attribution	B25 T01 H19	446 450
+tests/e2e/src/cases/anthropic-content-blocks-cross-provider-e2e.test.ts	Direct	Referenced by a review row	H18	450
+tests/e2e/src/cases/anthropic-count-tokens-e2e.test.ts	Direct	Referenced by a review row	P01 H21 E09	450
+tests/e2e/src/cases/anthropic-effort-output-config-e2e.test.ts	Related	Anthropic translation	H09 H10 H18 H20	450
+tests/e2e/src/cases/anthropic-stream-tool-calls-e2e.test.ts	Direct	Referenced by a review row	H08	450
+tests/e2e/src/cases/anthropic-streaming-usage-e2e.test.ts	Related	Streaming usage	H14 H19 T01	446 450
+tests/e2e/src/cases/anthropic-structured-output-e2e.test.ts	Related	Anthropic translation	H09 H10 H18 H20	450
+tests/e2e/src/cases/anthropic-tools-cross-provider-e2e.test.ts	Direct	Referenced by a review row	H18	450
+tests/e2e/src/cases/anthropic-upstream-e2e.test.ts	Direct	Referenced by a review row	B23 B25 E08	450
+tests/e2e/src/cases/api-base-path-prefix-e2e.test.ts	Direct	Referenced by a review row	B03	450
+tests/e2e/src/cases/api-base-tolerance-e2e.test.ts	Direct	Referenced by a review row	B03	450
+tests/e2e/src/cases/apikey-allow-all-models-e2e.test.ts	Related	Caller and model permission	B12 Q08 R12	449
+tests/e2e/src/cases/apikey-allowed-model-ids-e2e.test.ts	Direct	Referenced by a review row	B13 Q02	449
+tests/e2e/src/cases/apikey-lifecycle-e2e.test.ts	Direct	Referenced by a review row	B13	449
+tests/e2e/src/cases/array-content-answer-e2e.test.ts	Related	Chat response shapes	H03 H14 B28	446 450
+tests/e2e/src/cases/audio-chat-style-usage-e2e.test.ts	Direct	Referenced by a review row	H12	450
+tests/e2e/src/cases/audio-duration-cost-basis-e2e.test.ts	Direct	Referenced by a review row	M02 A12	429 446 450
+tests/e2e/src/cases/audio-images-usage-e2e.test.ts	Direct	Referenced by a review row	M03 E15 E16	446 450
+tests/e2e/src/cases/audio-stream-relay-e2e.test.ts	Direct	Referenced by a review row	M01 E14	450
+tests/e2e/src/cases/audio-streaming-duration-e2e.test.ts	Direct	Referenced by a review row	M02	446 450
+tests/e2e/src/cases/audio-streaming-usage-e2e.test.ts	Direct	Referenced by a review row	M01	450
+tests/e2e/src/cases/audio-timeout-e2e.test.ts	Direct	Referenced by a review row	M02 M03	446 450
+tests/e2e/src/cases/audio-unscannable-transcript-e2e.test.ts	Direct	Referenced by a review row	G12	445
+tests/e2e/src/cases/auth-baseline-e2e.test.ts	Related	Caller and model permission	B12 Q08 R12	449
+tests/e2e/src/cases/azure-openai-api-base-e2e.test.ts	Direct	Referenced by a review row	B15	450
+tests/e2e/src/cases/azure-openai-dotted-deployment-e2e.test.ts	Direct	Referenced by a review row	B14	450
+tests/e2e/src/cases/azure-openai-endpoints-e2e.test.ts	Direct	Referenced by a review row	B15 M05	450
+tests/e2e/src/cases/azure-openai-realtime-jobs-e2e.test.ts	Direct	Referenced by a review row	B15 J04 W04	445 450
+tests/e2e/src/cases/background-health-e2e.test.ts	Direct	Referenced by a review row	R10	449
+tests/e2e/src/cases/batch-files-finetuning-e2e.test.ts	Direct	Referenced by a review row	F11 J04 J05 J06 E22 E26 E27 E29 E30 E31 E33 E34	450
+tests/e2e/src/cases/bedrock-anonymize-mask-e2e.test.ts	Direct	Referenced by a review row	X01	467
+tests/e2e/src/cases/bedrock-auth-modes-e2e.test.ts	Direct	Referenced by a review row	B17	450
+tests/e2e/src/cases/bedrock-converse-and-chat-completions-e2e.test.ts	Direct	Referenced by a review row	B18	450
+tests/e2e/src/cases/bedrock-converse-stable-body-e2e.test.ts	Direct	Referenced by a review row	B18	450
+tests/e2e/src/cases/bedrock-converse-stream-reasoning-e2e.test.ts	Direct	Referenced by a review row	B19	450
+tests/e2e/src/cases/bedrock-converse-unnamed-tool-result-e2e.test.ts	Direct	Referenced by a review row	B19	450
+tests/e2e/src/cases/bedrock-credential-isolation-e2e.test.ts	Direct	Referenced by a review row	B17	450
+tests/e2e/src/cases/bedrock-env-proxy-e2e.test.ts	Related	Cloud endpoint transport	B03 B04 B17 W04	445 450
+tests/e2e/src/cases/bedrock-forward-header-precedence-e2e.test.ts	Direct	Referenced by a review row	B06	450
+tests/e2e/src/cases/bedrock-guardrail-failure-tag-e2e.test.ts	Direct	Referenced by a review row	X01	467
+tests/e2e/src/cases/body-edges-e2e.test.ts	Related	Request body and route validation	H17 E03 E13	450
+tests/e2e/src/cases/budget-conditional-e2e.test.ts	Direct	Referenced by a review row	A05 A06 A07	429 449
+tests/e2e/src/cases/budget-documents-e2e.test.ts	Direct	Referenced by a review row	A02 A08	429 446
+tests/e2e/src/cases/budget-quarterly-e2e.test.ts	Direct	Referenced by a review row	A03 A04	429 449
+tests/e2e/src/cases/budget-strict-mode-e2e.test.ts	Direct	Referenced by a review row	A02 A10	429 446
+tests/e2e/src/cases/budget-timezone-e2e.test.ts	Direct	Referenced by a review row	A03	429
+tests/e2e/src/cases/byo-anthropic-adapter-e2e.test.ts	Related	Anthropic translation	H09 H10 H18 H20	450
+tests/e2e/src/cases/cache-creation-ttl-usage-event-e2e.test.ts	Related	Prompt cache attribution	B25 T01 H19	446 450
+tests/e2e/src/cases/cache-edges-model-and-disabled-e2e.test.ts	Direct	Referenced by a review row	K01	447
+tests/e2e/src/cases/cache-env-namespace-e2e.test.ts	Direct	Referenced by a review row	C01 K01	447
+tests/e2e/src/cases/cache-fingerprint-collision-e2e.test.ts	Direct	Referenced by a review row	K01	447
+tests/e2e/src/cases/cache-hit-attribution-1571-e2e.test.ts	Direct	Referenced by a review row	T04 K06	446 447
+tests/e2e/src/cases/cache-hit-latency-floor-e2e.test.ts	Direct	Referenced by a review row	K06	446 447
+tests/e2e/src/cases/cache-hit-output-guardrail-e2e.test.ts	Direct	Referenced by a review row	C09	445 447
+tests/e2e/src/cases/cache-hit-reported-usage-e2e.test.ts	Direct	Referenced by a review row	K06	446 447
+tests/e2e/src/cases/cache-policy-backend-e2e.test.ts	Direct	Referenced by a review row	K05	447
+tests/e2e/src/cases/cache-policy-e2e.test.ts	Direct	Referenced by a review row	C04	447
+tests/e2e/src/cases/cache-redis-outage-e2e.test.ts	Direct	Referenced by a review row	C03 K05	447
+tests/e2e/src/cases/cache-scenarios-e2e.test.ts	Direct	Referenced by a review row	C05 K03	447
+tests/e2e/src/cases/cache-semantic-e2e.test.ts	Direct	Referenced by a review row	C06 K04	447
+tests/e2e/src/cases/cache-semantic-redis-e2e.test.ts	Direct	Referenced by a review row	K04	447
+tests/e2e/src/cases/cache-streaming-not-cached-e2e.test.ts	Direct	Referenced by a review row	K02	447
+tests/e2e/src/cases/cache-ttl-eviction-e2e.test.ts	Direct	Referenced by a review row	C02 C08 K03	447
+tests/e2e/src/cases/caller-credential-isolation-e2e.test.ts	Related	Caller and model permission	B12 Q08 R12	449
+tests/e2e/src/cases/caller-shape-refusal-message-e2e.test.ts	Related	Chat response shapes	H03 H14 B28	446 450
+tests/e2e/src/cases/chat-anthropic-stream-input-tokens-e2e.test.ts	Related	Streaming usage	H14 H19 T01	446 450
+tests/e2e/src/cases/chat-bridge-include-usage-abort-e2e.test.ts	Direct	Referenced by a review row	H14	446 450
+tests/e2e/src/cases/chat-bridge-include-usage-e2e.test.ts	Direct	Referenced by a review row	H14	446 450
+tests/e2e/src/cases/chat-claude-stream-early-stop-usage-e2e.test.ts	Related	Streaming usage	H14 H19 T01	446 450
+tests/e2e/src/cases/chat-completions-surface-e2e.test.ts	Direct	Referenced by a review row	E03	450
+tests/e2e/src/cases/chat-developer-role-native-providers-e2e.test.ts	Direct	Referenced by a review row	H04	450
+tests/e2e/src/cases/chat-media-parts-native-providers-e2e.test.ts	Direct	Referenced by a review row	H11 F08 F09 F10	450
+tests/e2e/src/cases/chat-stream-audio-e2e.test.ts	Direct	Referenced by a review row	H13	450
+tests/e2e/src/cases/chat-stream-forced-include-usage-2028-e2e.test.ts	Direct	Referenced by a review row	H14	446 450
+tests/e2e/src/cases/chat-usage-audio-tokens-e2e.test.ts	Direct	Referenced by a review row	H12 H13	450
+tests/e2e/src/cases/chat-usage-details-as-reported-e2e.test.ts	Related	Chat response shapes	H03 H14 B28	446 450
+tests/e2e/src/cases/claim-mapping-e2e.test.ts	Direct	Referenced by a review row	R12 Q08	449
+tests/e2e/src/cases/claude-platform-native-messages-e2e.test.ts	Direct	Referenced by a review row	B24	450
+tests/e2e/src/cases/claude-platform-prompt-caching-e2e.test.ts	Related	Prompt cache attribution	B25 T01 H19	446 450
+tests/e2e/src/cases/claude-thinking-continuity-e2e.test.ts	Related	Anthropic translation	H09 H10 H18 H20	450
+tests/e2e/src/cases/client-cancel-usage-1571-e2e.test.ts	Direct	Referenced by a review row	H15	450
+tests/e2e/src/cases/client-facing-model-echo-e2e.test.ts	Related	Client identity and attribution	B12 T02 L01	446 449
+tests/e2e/src/cases/client-facing-usage-protocol-matrix-e2e.test.ts	Related	Client identity and attribution	B12 T02 L01	446 449
+tests/e2e/src/cases/client-request-id-e2e.test.ts	Direct	Referenced by a review row	W13	446
+tests/e2e/src/cases/client-type-1045-e2e.test.ts	Related	Client identity and attribution	B12 T02 L01	446 449
+tests/e2e/src/cases/cohere-provider-routes-e2e.test.ts	Direct	Referenced by a review row	P06 P07 B16 B27 V07	446 450
+tests/e2e/src/cases/cohere-upstream-urls-e2e.test.ts	Direct	Referenced by a review row	V06	450
+tests/e2e/src/cases/completions-legacy-e2e.test.ts	Direct	Referenced by a review row	H16 E04	450
+tests/e2e/src/cases/completions-output-guardrail-e2e.test.ts	Direct	Referenced by a review row	G11	445
+tests/e2e/src/cases/completions-tpm-commit-e2e.test.ts	Related	Rate limit accounting	Q03 Q04 Q05 R01	449
+tests/e2e/src/cases/concurrency-e2e.test.ts	Related	Rate limit accounting	Q03 Q04 Q05 R01	449
+tests/e2e/src/cases/config-error-key-path-e2e.test.ts	Related	Configuration and snapshot changes	Q07 B12	449
+tests/e2e/src/cases/config-forward-compat-e2e.test.ts	Direct	Referenced by a review row	Q07	449
+tests/e2e/src/cases/config-last-known-good-e2e.test.ts	Direct	Referenced by a review row	Q07 L11	448 449
+tests/e2e/src/cases/consistent-hash-routing-e2e.test.ts	Direct	Referenced by a review row	R07 D03	449
+tests/e2e/src/cases/content-capture-base64-media-e2e.test.ts	Direct	Referenced by a review row	L04	446
+tests/e2e/src/cases/cooldown-contract-e2e.test.ts	Direct	Referenced by a review row	D07	449
+tests/e2e/src/cases/cooldown-opt-in-e2e.test.ts	Direct	Referenced by a review row	D07	449
+tests/e2e/src/cases/cost-attribution-tags-e2e.test.ts	Direct	Referenced by a review row	A01	429 446
+tests/e2e/src/cases/cost-aware-routing-e2e.test.ts	Direct	Referenced by a review row	D04 A07	429 449
+tests/e2e/src/cases/count-tokens-usage-event-e2e.test.ts	Related	Usage estimates	T01 P01	446 450
+tests/e2e/src/cases/cross-provider-matrix-e2e.test.ts	Direct	Referenced by a review row	B01 L11	448 450
+tests/e2e/src/cases/datadog-exporter-e2e.test.ts	Direct	Referenced by a review row	T07	446
+tests/e2e/src/cases/debug-headers-opt-in-e2e.test.ts	Related	Request headers and rewrites	B03 B06 W06 W10	449 450
+tests/e2e/src/cases/decisions-e2e.test.ts	Direct	Referenced by a review row	P05 V08 E11 E12	450
+tests/e2e/src/cases/deepseek-reasoning-content-e2e.test.ts	Direct	Referenced by a review row	H10	450
+tests/e2e/src/cases/default-log-level-e2e.test.ts	Adjacent infrastructure	Administration and deployment		—
+tests/e2e/src/cases/default-upstream-base-e2e.test.ts	Direct	Referenced by a review row	B03	450
+tests/e2e/src/cases/direct-model-retries-e2e.test.ts	Related	Routing attempts	R09 D01 D08 L01	446 449
+tests/e2e/src/cases/dispatched-provenance-e2e.test.ts	Related	Routing attempts	R09 D01 D08 L01	446 449
+tests/e2e/src/cases/downstream-connection-e2e.test.ts	Adjacent infrastructure	Administration and deployment		—
+tests/e2e/src/cases/downstream-new-connection-timeout-e2e.test.ts	Direct	Referenced by a review row	B30	449
+tests/e2e/src/cases/drain-late-request-e2e.test.ts	Adjacent infrastructure	Shutdown and connection pools		—
+tests/e2e/src/cases/drain-observability-e2e.test.ts	Direct	Referenced by a review row	L07 L09	446 464
+tests/e2e/src/cases/drain-websocket-upgrade-e2e.test.ts	Adjacent infrastructure	Shutdown and connection pools		—
+tests/e2e/src/cases/effort-mapping-e2e.test.ts	Direct	Referenced by a review row	R11	449
+tests/e2e/src/cases/embedding-failure-log-redaction-e2e.test.ts	Direct	Referenced by a review row	V02	450
+tests/e2e/src/cases/embeddings-e2e.test.ts	Direct	Referenced by a review row	V01 V02 E05	450
+tests/e2e/src/cases/embeddings-missing-prompt-tokens-e2e.test.ts	Direct	Referenced by a review row	V02	450
+tests/e2e/src/cases/embeddings-native-providers-e2e.test.ts	Direct	Referenced by a review row	V04 V05	450
+tests/e2e/src/cases/ensemble-cancel-usage-e2e.test.ts	Direct	Referenced by a review row	D14	446 449
+tests/e2e/src/cases/ensemble-failed-subcall-usage-e2e.test.ts	Direct	Referenced by a review row	D12 D14	446 449
+tests/e2e/src/cases/ensemble-prometheus-metrics-e2e.test.ts	Related	Exported metrics	L02 L03 T12	446
+tests/e2e/src/cases/ensemble-stream-multi-usage-frame-617-e2e.test.ts	Direct	Referenced by a review row	D13	446 449
+tests/e2e/src/cases/ensemble-stream-options-panel-e2e.test.ts	Direct	Referenced by a review row	D13	446 449
+tests/e2e/src/cases/ensemble-usage-estimation-796-e2e.test.ts	Direct	Referenced by a review row	D14	446 449
+tests/e2e/src/cases/env-var-tolerance-e2e.test.ts	Adjacent infrastructure	Administration and deployment		—
+tests/e2e/src/cases/error-envelope-normalization-e2e.test.ts	Related	Error conversion and usage	B28 B29 T01	446 449 450
+tests/e2e/src/cases/error-source-metric-e2e.test.ts	Related	Exported metrics	L02 L03 T12	446
+tests/e2e/src/cases/estimate-pool-size-e2e.test.ts	Related	Usage estimates	T01 P01	446 450
+tests/e2e/src/cases/etcd-auth-connect-e2e.test.ts	Related	Configuration and snapshot changes	Q07 B12	449
+tests/e2e/src/cases/etcd-compaction-resync-e2e.test.ts	Direct	Referenced by a review row	Q07	449
+tests/e2e/src/cases/etcd-large-config-e2e.test.ts	Related	Configuration and snapshot changes	Q07 B12	449
+tests/e2e/src/cases/etcd-reconnect-blackhole-e2e.test.ts	Related	Configuration and snapshot changes	Q07 B12	449
+tests/e2e/src/cases/etcd-timeouts-e2e.test.ts	Related	Configuration and snapshot changes	Q07 B12	449
+tests/e2e/src/cases/etcd-watch-keepalive-e2e.test.ts	Related	Configuration and snapshot changes	Q07 B12	449
+tests/e2e/src/cases/export-classifier-model-ref-e2e.test.ts	Direct	Referenced by a review row	D11	449
+tests/e2e/src/cases/export-mcp-anonymous-key-e2e.test.ts	Other protocols	MCP		—
+tests/e2e/src/cases/export-ratelimit-conditions-e2e.test.ts	Direct	Referenced by a review row	R01	449
+tests/e2e/src/cases/export-roundtrip-e2e.test.ts	Adjacent infrastructure	Administration and deployment		—
+tests/e2e/src/cases/exporter-endpoint-userinfo-e2e.test.ts	Direct	Referenced by a review row	L05	446
+tests/e2e/src/cases/exporter-error-redaction-e2e.test.ts	Direct	Referenced by a review row	L05	446
+tests/e2e/src/cases/exporter-pipeline-control-runtime-901-e2e.test.ts	Direct	Referenced by a review row	T06	446
+tests/e2e/src/cases/exporter-pipeline-reap-954-e2e.test.ts	Direct	Referenced by a review row	L07	446
+tests/e2e/src/cases/exporter-plain-http-endpoint-e2e.test.ts	Direct	Referenced by a review row	L06	446
+tests/e2e/src/cases/failed-request-attribution-1325-e2e.test.ts	Related	Routing attempts	R09 D01 D08 L01	446 449
+tests/e2e/src/cases/failure-row-block-mask-parity-e2e.test.ts	Related	Access logs and privacy	L04 T02	446
+tests/e2e/src/cases/failure-row-content-e2e.test.ts	Related	Access logs and privacy	L04 T02	446
+tests/e2e/src/cases/failure-row-metadata-only-e2e.test.ts	Related	Access logs and privacy	L04 T02	446
+tests/e2e/src/cases/fallback-e2e.test.ts	Related	Routing attempts	R09 D01 D08 L01	446 449
+tests/e2e/src/cases/fallback-edges-e2e.test.ts	Related	Routing attempts	R09 D01 D08 L01	446 449
+tests/e2e/src/cases/fallback-on-statuses-e2e.test.ts	Direct	Referenced by a review row	R09 D08	449
+tests/e2e/src/cases/file-resource-source-e2e.test.ts	Related	Configuration and snapshot changes	Q07 B12	449
+tests/e2e/src/cases/files-guardrail-scope-e2e.test.ts	Direct	Referenced by a review row	J03 G12	445 450
+tests/e2e/src/cases/final-attempt-marker-e2e.test.ts	Related	Routing attempts	R09 D01 D08 L01	446 449
+tests/e2e/src/cases/forward-client-headers-e2e.test.ts	Related	Request headers and rewrites	B03 B06 W06 W10	449 450
+tests/e2e/src/cases/fun-asr-e2e.test.ts	Direct	Referenced by a review row	C13 W05 A12 E21	429 445 446
+tests/e2e/src/cases/gateway-error-message-usage-e2e.test.ts	Related	Error conversion and usage	B28 B29 T01	446 449 450
+tests/e2e/src/cases/gateway-key-header-oauth-delegate-e2e.test.ts	Related	Caller and model permission	B12 Q08 R12	449
+tests/e2e/src/cases/gauge-retirement-e2e.test.ts	Related	Exported metrics	L02 L03 T12	446
+tests/e2e/src/cases/gemini-chat-close-e2e.test.ts	Direct	Referenced by a review row	H24	450
+tests/e2e/src/cases/gemini-chat-e2e.test.ts	Related	Gemini calls	H22 H23 B26	450
+tests/e2e/src/cases/gemini-content-e2e.test.ts	Direct	Referenced by a review row	B26 H22 H24 W12 E02 E35	450
+tests/e2e/src/cases/gemini-ingress-thought-signature-origin-e2e.test.ts	Direct	Referenced by a review row	H23	450
+tests/e2e/src/cases/gemini-native-e2e.test.ts	Direct	Referenced by a review row	B26 H22 H24	450
+tests/e2e/src/cases/gemini-openai-compat-embeddings-e2e.test.ts	Direct	Referenced by a review row	V03	450
+tests/e2e/src/cases/gemini-openai-compat-parallel-tool-calls-e2e.test.ts	Direct	Referenced by a review row	H08 H22	450
+tests/e2e/src/cases/gemini-openai-compat-thought-signature-e2e.test.ts	Direct	Referenced by a review row	H23	450
+tests/e2e/src/cases/global-catalog-watch-e2e.test.ts	Related	Configuration and snapshot changes	Q07 B12	449
+tests/e2e/src/cases/global-pricing-e2e.test.ts	Direct	Referenced by a review row	A01	429 446
+tests/e2e/src/cases/graceful-drain-e2e.test.ts	Adjacent infrastructure	Shutdown and connection pools		—
+tests/e2e/src/cases/graceful-drain-h2-e2e.test.ts	Adjacent infrastructure	Shutdown and connection pools		—
+tests/e2e/src/cases/graceful-drain-sse-e2e.test.ts	Adjacent infrastructure	Shutdown and connection pools		—
+tests/e2e/src/cases/group-model-condition-ratelimit-e2e.test.ts	Related	Rate limit accounting	Q03 Q04 Q05 R01	449
+tests/e2e/src/cases/guardrail-aliyun-ai-guardrail-e2e.test.ts	Direct	Referenced by a review row	X05	467
+tests/e2e/src/cases/guardrail-aliyun-body-code-e2e.test.ts	Direct	Referenced by a review row	X04	467
+tests/e2e/src/cases/guardrail-aliyun-e2e.test.ts	Direct	Referenced by a review row	X04	467
+tests/e2e/src/cases/guardrail-aliyun-request-id-e2e.test.ts	Direct	Referenced by a review row	X04	467
+tests/e2e/src/cases/guardrail-applied-set-e2e.test.ts	Direct	Referenced by a review row	C10 G14	445
+tests/e2e/src/cases/guardrail-block-log-name-e2e.test.ts	Related	Guardrail attribution and selection	C10 G04 G10 T02	445 446
+tests/e2e/src/cases/guardrail-blocked-usage-flag-e2e.test.ts	Related	Guardrail attribution and selection	C10 G04 G10 T02	445 446
+tests/e2e/src/cases/guardrail-buffer-cap-enforced-hit-e2e.test.ts	Direct	Referenced by a review row	G08	445
+tests/e2e/src/cases/guardrail-bypass-reason-e2e.test.ts	Direct	Referenced by a review row	G09	445
+tests/e2e/src/cases/guardrail-call-failure-cause-e2e.test.ts	Direct	Referenced by a review row	X06	467
+tests/e2e/src/cases/guardrail-custom-script-e2e.test.ts	Direct	Referenced by a review row	C15 X07 X09	445 452
+tests/e2e/src/cases/guardrail-custom-script-model-e2e.test.ts	Direct	Referenced by a review row	X08	452
+tests/e2e/src/cases/guardrail-custom-streamed-output-e2e.test.ts	Direct	Referenced by a review row	C15 X08 X09	445 452
+tests/e2e/src/cases/guardrail-custom-verdict-diagnostics-e2e.test.ts	Direct	Referenced by a review row	X07	452
+tests/e2e/src/cases/guardrail-disabled-bypass-e2e.test.ts	Direct	Referenced by a review row	G14	445
+tests/e2e/src/cases/guardrail-enforced-hits-llm-family-e2e.test.ts	Direct	Referenced by a review row	G11	445
+tests/e2e/src/cases/guardrail-index-invalidation-e2e.test.ts	Direct	Referenced by a review row	G14	445
+tests/e2e/src/cases/guardrail-input-messages-latest-turn-e2e.test.ts	Direct	Referenced by a review row	G04	445
+tests/e2e/src/cases/guardrail-keyword-e2e.test.ts	Direct	Referenced by a review row	G01	445
+tests/e2e/src/cases/guardrail-keyword-message-locations-e2e.test.ts	Direct	Referenced by a review row	G01 G04	445
+tests/e2e/src/cases/guardrail-lakera-e2e.test.ts	Direct	Referenced by a review row	C16	467
+tests/e2e/src/cases/guardrail-mcp-mask-writeback-e2e.test.ts	Other protocols	MCP		—
+tests/e2e/src/cases/guardrail-metrics-e2e.test.ts	Related	Exported metrics	L02 L03 T12	446
+tests/e2e/src/cases/guardrail-model-scope-e2e.test.ts	Related	Guardrail attribution and selection	C10 G04 G10 T02	445 446
+tests/e2e/src/cases/guardrail-monitor-full-output-scan-e2e.test.ts	Direct	Referenced by a review row	G07	445
+tests/e2e/src/cases/guardrail-monitor-mode-e2e.test.ts	Direct	Referenced by a review row	G07	445
+tests/e2e/src/cases/guardrail-monitor-provider-failure-e2e.test.ts	Direct	Referenced by a review row	G07 X06	445 467
+tests/e2e/src/cases/guardrail-monitor-telemetry-e2e.test.ts	Direct	Referenced by a review row	G07	445
+tests/e2e/src/cases/guardrail-openai-moderation-e2e.test.ts	Direct	Referenced by a review row	C17	467
+tests/e2e/src/cases/guardrail-output-e2e.test.ts	Direct	Referenced by a review row	G06	445
+tests/e2e/src/cases/guardrail-phase-applicability-e2e.test.ts	Direct	Referenced by a review row	G11 G12	445
+tests/e2e/src/cases/guardrail-pii-capture-group-e2e.test.ts	Direct	Referenced by a review row	G02	445
+tests/e2e/src/cases/guardrail-pii-grouped-card-e2e.test.ts	Direct	Referenced by a review row	G02	445
+tests/e2e/src/cases/guardrail-pii-mask-unsupported-e2e.test.ts	Direct	Referenced by a review row	G02	445
+tests/e2e/src/cases/guardrail-pii-redaction-e2e.test.ts	Direct	Referenced by a review row	G02	445
+tests/e2e/src/cases/guardrail-presidio-e2e.test.ts	Direct	Referenced by a review row	C18	467
+tests/e2e/src/cases/guardrail-reasoning-parts-e2e.test.ts	Related	Guardrail attribution and selection	C10 G04 G10 T02	445 446
+tests/e2e/src/cases/guardrail-scan-no-tool-call-ids-e2e.test.ts	Direct	Referenced by a review row	C11 G05	445
+tests/e2e/src/cases/guardrail-segment-parity-e2e.test.ts	Direct	Referenced by a review row	G06	445
+tests/e2e/src/cases/guardrail-semantic-e2e.test.ts	Direct	Referenced by a review row	G03	445
+tests/e2e/src/cases/guardrail-semantic-score-e2e.test.ts	Direct	Referenced by a review row	G03	445
+tests/e2e/src/cases/guardrail-textless-request-e2e.test.ts	Direct	Referenced by a review row	G09	445
+tests/e2e/src/cases/guardrail-textless-streamed-output-e2e.test.ts	Direct	Referenced by a review row	G09	445
+tests/e2e/src/cases/guardrail-unattached-notice-e2e.test.ts	Direct	Referenced by a review row	G14	445
+tests/e2e/src/cases/guardrail-window-chat-tool-call-cap-e2e.test.ts	Direct	Referenced by a review row	G05	445
+tests/e2e/src/cases/guardrail-window-stream-hold-e2e.test.ts	Direct	Referenced by a review row	G08	445
+tests/e2e/src/cases/headroom-e2e.test.ts	Direct	Referenced by a review row	P14 P15 P16 P17 P18 P19 P20	444
+tests/e2e/src/cases/health-minimal-e2e.test.ts	Adjacent infrastructure	Administration and deployment		—
+tests/e2e/src/cases/heartbeat-applied-revision-e2e.test.ts	Related	Configuration and snapshot changes	Q07 B12	449
+tests/e2e/src/cases/image-without-pr-get-auxv-e2e.test.ts	Adjacent infrastructure	Administration and deployment		—
+tests/e2e/src/cases/images-edits-e2e.test.ts	Direct	Referenced by a review row	M06 E07	450
+tests/e2e/src/cases/images-generations-e2e.test.ts	Direct	Referenced by a review row	M04 M05 E06	450
+tests/e2e/src/cases/in-band-error-200-e2e.test.ts	Related	Error conversion and usage	B28 B29 T01	446 449 450
+tests/e2e/src/cases/internal-call-usage-2075-e2e.test.ts	Direct	Referenced by a review row	D14	446 449
+tests/e2e/src/cases/invalid-upstream-config-400-e2e.test.ts	Related	Error conversion and usage	B28 B29 T01	446 449 450
+tests/e2e/src/cases/invalid-upstream-credentials-401-e2e.test.ts	Direct	Referenced by a review row	B28	450
+tests/e2e/src/cases/jobs-owner-scope-e2e.test.ts	Direct	Referenced by a review row	F11 J01 J02 J03 J05 J07 E23 E24 E25 E28 E32	446 450
+tests/e2e/src/cases/json-mode-e2e.test.ts	Related	Structured outputs	H09 K03	447 450
+tests/e2e/src/cases/jwt-auth-e2e.test.ts	Direct	Referenced by a review row	Q01	449
+tests/e2e/src/cases/jwt-binding-updates-e2e.test.ts	Direct	Referenced by a review row	Q01 Q08	449
+tests/e2e/src/cases/jwt-fetch-concurrency-e2e.test.ts	Related	JWT and issuer metadata	Q01 R12	449
+tests/e2e/src/cases/jwt-hmac-auth-e2e.test.ts	Direct	Referenced by a review row	Q01	449
+tests/e2e/src/cases/jwt-tag-claims-e2e.test.ts	Direct	Referenced by a review row	R03 R13	449
+tests/e2e/src/cases/latency-aware-routing-e2e.test.ts	Direct	Referenced by a review row	D05	449
+tests/e2e/src/cases/latency-guardrail-holdback-e2e.test.ts	Related	Held output	G08 G10 L02	445 446
+tests/e2e/src/cases/latency-histograms-e2e.test.ts	Direct	Referenced by a review row	L02	446
+tests/e2e/src/cases/latency-upstream-downstream-e2e.test.ts	Direct	Referenced by a review row	L02 L10	438 446
+tests/e2e/src/cases/least-busy-passthrough-endpoints-e2e.test.ts	Direct	Referenced by a review row	D06	449
+tests/e2e/src/cases/least-busy-routing-e2e.test.ts	Direct	Referenced by a review row	D06	449
+tests/e2e/src/cases/listener-tls-e2e.test.ts	Adjacent infrastructure	Administration and deployment		—
+tests/e2e/src/cases/log-sink-backpressure-e2e.test.ts	Direct	Referenced by a review row	A10 L07	429 446
+tests/e2e/src/cases/managed-cp-base-url-e2e.test.ts	Adjacent infrastructure	Administration and deployment		—
+tests/e2e/src/cases/mcp-access-policy-e2e.test.ts	Other protocols	MCP		—
+tests/e2e/src/cases/mcp-anonymous-access-e2e.test.ts	Other protocols	MCP		—
+tests/e2e/src/cases/mcp-anonymous-server-ids-e2e.test.ts	Other protocols	MCP		—
+tests/e2e/src/cases/mcp-cleartext-credential-warn-e2e.test.ts	Other protocols	MCP		—
+tests/e2e/src/cases/mcp-client-credentials-e2e.test.ts	Other protocols	MCP		—
+tests/e2e/src/cases/mcp-guardrail-e2e.test.ts	Other protocols	MCP		—
+tests/e2e/src/cases/mcp-oauth-advertised-scopes-e2e.test.ts	Other protocols	MCP		—
+tests/e2e/src/cases/mcp-openapi-e2e.test.ts	Other protocols	MCP		—
+tests/e2e/src/cases/mcp-request-logging-e2e.test.ts	Other protocols	MCP		—
+tests/e2e/src/cases/mcp-resource-url-path-prefix-e2e.test.ts	Other protocols	MCP		—
+tests/e2e/src/cases/mcp-scoped-endpoint-e2e.test.ts	Other protocols	MCP		—
+tests/e2e/src/cases/mcp-server-ratelimit-e2e.test.ts	Other protocols	MCP		—
+tests/e2e/src/cases/mcp-server-reference-ids-e2e.test.ts	Other protocols	MCP		—
+tests/e2e/src/cases/mcp-token-exchange-obo-e2e.test.ts	Other protocols	MCP		—
+tests/e2e/src/cases/mcp-tool-failure-telemetry-e2e.test.ts	Other protocols	MCP		—
+tests/e2e/src/cases/mcp-upstream-message-cap-e2e.test.ts	Other protocols	MCP		—
+tests/e2e/src/cases/mcp-user-oauth-e2e.test.ts	Other protocols	MCP		—
+tests/e2e/src/cases/mcp-user-oauth-keyless-e2e.test.ts	Other protocols	MCP		—
+tests/e2e/src/cases/mcp-user-oauth-managed-e2e.test.ts	Other protocols	MCP		—
+tests/e2e/src/cases/memory-observability-e2e.test.ts	Related	Exported metrics	L02 L03 T12	446
+tests/e2e/src/cases/messages-cross-provider-extras-e2e.test.ts	Direct	Referenced by a review row	B22 H17	450
+tests/e2e/src/cases/messages-cross-provider-stream-usage-e2e.test.ts	Direct	Referenced by a review row	H19	446 450
+tests/e2e/src/cases/messages-guardrail-error-code-726-e2e.test.ts	Direct	Referenced by a review row	H17	450
+tests/e2e/src/cases/messages-input-guardrail-e2e.test.ts	Direct	Referenced by a review row	G10	445
+tests/e2e/src/cases/messages-model-group-e2e.test.ts	Related	Groups and provider selection	B01 B02 B10 R06	449 450
+tests/e2e/src/cases/messages-openai-cache-tokens-e2e.test.ts	Direct	Referenced by a review row	H19	446 450
+tests/e2e/src/cases/messages-output-guardrail-e2e.test.ts	Direct	Referenced by a review row	G10	445
+tests/e2e/src/cases/messages-reasoning-state-envelope-e2e.test.ts	Direct	Referenced by a review row	H20	450
+tests/e2e/src/cases/messages-stream-delta-only-usage-e2e.test.ts	Direct	Referenced by a review row	H19	446 450
+tests/e2e/src/cases/messages-streaming-output-guardrail-e2e.test.ts	Related	Held output	G08 G10 L02	445 446
+tests/e2e/src/cases/messages-streaming-toolcall-guardrail-e2e.test.ts	Direct	Referenced by a review row	G10	445
+tests/e2e/src/cases/messages-system-role-e2e.test.ts	Direct	Referenced by a review row	H04	450
+tests/e2e/src/cases/metric-cardinality-model-label-e2e.test.ts	Direct	Referenced by a review row	L03	446
+tests/e2e/src/cases/metric-cardinality-passthrough-e2e.test.ts	Related	Exported metrics	L02 L03 T12	446
+tests/e2e/src/cases/metric-endpoint-parity-e2e.test.ts	Related	Exported metrics	L02 L03 T12	446
+tests/e2e/src/cases/metric-label-selection-e2e.test.ts	Direct	Referenced by a review row	T12	446
+tests/e2e/src/cases/metric-name-labels-e2e.test.ts	Related	Exported metrics	L02 L03 T12	446
+tests/e2e/src/cases/metrics-concurrent-scrapes-e2e.test.ts	Direct	Referenced by a review row	L03 L09	446 464
+tests/e2e/src/cases/metrics-dimensions-890-e2e.test.ts	Related	Exported metrics	L02 L03 T12	446
+tests/e2e/src/cases/metrics-histogram-buckets-e2e.test.ts	Direct	Referenced by a review row	L03	446
+tests/e2e/src/cases/model-group-member-ratelimit-e2e.test.ts	Direct	Referenced by a review row	Q05	449
+tests/e2e/src/cases/model-group-single-shot-endpoints-e2e.test.ts	Related	Groups and provider selection	B01 B02 B10 R06	449 450
+tests/e2e/src/cases/model-ip-restriction-e2e.test.ts	Direct	Referenced by a review row	Q02	449
+tests/e2e/src/cases/model-kind-dead-knobs-e2e.test.ts	Related	Groups and provider selection	B01 B02 B10 R06	449 450
+tests/e2e/src/cases/model-reference-ids-e2e.test.ts	Related	Groups and provider selection	B01 B02 B10 R06	449 450
+tests/e2e/src/cases/models-list-model-group-e2e.test.ts	Direct	Referenced by a review row	B12 E01	449 450
+tests/e2e/src/cases/multidim-ratelimit-policy-e2e.test.ts	Direct	Referenced by a review row	R02	449
+tests/e2e/src/cases/non-utf8-prompt-reject-e2e.test.ts	Related	Request body and route validation	H17 E03 E13	450
+tests/e2e/src/cases/nondispatched-upstream-latency-e2e.test.ts	Direct	Referenced by a review row	L02	446
+tests/e2e/src/cases/object-store-gcs-endpoint-585-e2e.test.ts	Related	GCS endpoint	T09 L06	446
+tests/e2e/src/cases/oidc-discovery-tls-diagnostics-e2e.test.ts	Related	JWT and issuer metadata	Q01 R12	449
+tests/e2e/src/cases/openai-bridge-tool-call-finish-reason-e2e.test.ts	Related	OpenAI client and tools	H05 H08 E03	450
+tests/e2e/src/cases/openai-cache-write-ttl-usage-event-e2e.test.ts	Related	Prompt cache attribution	B25 T01 H19	446 450
+tests/e2e/src/cases/openai-cache-write-usage-e2e.test.ts	Related	Prompt cache attribution	B25 T01 H19	446 450
+tests/e2e/src/cases/openai-embeddings-base64-e2e.test.ts	Direct	Referenced by a review row	V01	450
+tests/e2e/src/cases/openai-sdk-compat.test.ts	Related	OpenAI client and tools	H05 H08 E03	450
+tests/e2e/src/cases/openai-tools-roundtrip-e2e.test.ts	Related	OpenAI client and tools	H05 H08 E03	450
+tests/e2e/src/cases/openrouter-stream-reasoning-e2e.test.ts	Direct	Referenced by a review row	B08	450
+tests/e2e/src/cases/otlp-genai-semconv-e2e.test.ts	Direct	Referenced by a review row	L08	446
+tests/e2e/src/cases/otlp-knobs-e2e.test.ts	Direct	Referenced by a review row	L08	446
+tests/e2e/src/cases/otlp-requested-model-id-e2e.test.ts	Direct	Referenced by a review row	L08	446
+tests/e2e/src/cases/otlp-structured-output-e2e.test.ts	Related	Trace field projection	T11 L08	446
+tests/e2e/src/cases/param-handling-bedrock-e2e.test.ts	Direct	Referenced by a review row	B07	450
+tests/e2e/src/cases/param-handling-by-target-contract-e2e.test.ts	Direct	Referenced by a review row	H01 H02 H03 H06	450
+tests/e2e/src/cases/param-handling-claude-bridges-e2e.test.ts	Direct	Referenced by a review row	H07	450
+tests/e2e/src/cases/param-handling-vertex-gemini-e2e.test.ts	Direct	Referenced by a review row	B07 H07	450
+tests/e2e/src/cases/passthrough-chat-media-guardrail-e2e.test.ts	Direct	Referenced by a review row	G13	445
+tests/e2e/src/cases/passthrough-guardrail-e2e.test.ts	Direct	Referenced by a review row	G13	445
+tests/e2e/src/cases/passthrough-model-acl-e2e.test.ts	Direct	Referenced by a review row	W09	449 450
+tests/e2e/src/cases/passthrough-model-rate-limit-e2e.test.ts	Direct	Referenced by a review row	W09	449 450
+tests/e2e/src/cases/passthrough-redirect-boundary-e2e.test.ts	Direct	Referenced by a review row	W10	450
+tests/e2e/src/cases/passthrough-rerank-dashscope-usage-e2e.test.ts	Direct	Referenced by a review row	V07 W11	446 450
+tests/e2e/src/cases/passthrough-responses-media-guardrail-e2e.test.ts	Direct	Referenced by a review row	G13	445
+tests/e2e/src/cases/passthrough-route-e2e.test.ts	Direct	Referenced by a review row	W07 W08 W10	449 450
+tests/e2e/src/cases/passthrough-scan-coverage-e2e.test.ts	Direct	Referenced by a review row	G13	445
+tests/e2e/src/cases/passthrough-usage-dimensions-e2e.test.ts	Direct	Referenced by a review row	W11	446 450
+tests/e2e/src/cases/path-param-reject-e2e.test.ts	Related	Request body and route validation	H17 E03 E13	450
+tests/e2e/src/cases/per-attempt-telemetry-e2e.test.ts	Direct	Referenced by a review row	T02	446
+tests/e2e/src/cases/policy-candidate-index-e2e.test.ts	Related	Guardrail attribution and selection	C10 G04 G10 T02	445 446
+tests/e2e/src/cases/prometheus-metrics-e2e.test.ts	Direct	Referenced by a review row	L03	446
+tests/e2e/src/cases/provider-key-api-base-repoint-e2e.test.ts	Direct	Referenced by a review row	B09	450
+tests/e2e/src/cases/provider-key-apis-e2e.test.ts	Direct	Referenced by a review row	B02 H21 F01	450
+tests/e2e/src/cases/provider-key-name-pairing-e2e.test.ts	Related	Groups and provider selection	B01 B02 B10 R06	449 450
+tests/e2e/src/cases/provider-key-resolve-addresses-e2e.test.ts	Direct	Referenced by a review row	B05	450
+tests/e2e/src/cases/provider-key-rotation-e2e.test.ts	Direct	Referenced by a review row	B09 B10	449 450
+tests/e2e/src/cases/provider-key-tls-e2e.test.ts	Direct	Referenced by a review row	B04	450
+tests/e2e/src/cases/provider-request-id-logging-e2e.test.ts	Direct	Referenced by a review row	B29	449 450
+tests/e2e/src/cases/provider-structured-output-e2e.test.ts	Direct	Referenced by a review row	H09	450
+tests/e2e/src/cases/proxy-listeners-e2e.test.ts	Adjacent infrastructure	Administration and deployment		—
+tests/e2e/src/cases/proxy-protocol-e2e.test.ts	Adjacent infrastructure	Administration and deployment		—
+tests/e2e/src/cases/ratelimit-attempt-counting-1954-e2e.test.ts	Direct	Referenced by a review row	Q05 A09	429 446 449
+tests/e2e/src/cases/ratelimit-cluster-e2e.test.ts	Direct	Referenced by a review row	Q03 A11	429 449
+tests/e2e/src/cases/ratelimit-day-window-e2e.test.ts	Direct	Referenced by a review row	Q04	449
+tests/e2e/src/cases/ratelimit-e2e.test.ts	Direct	Referenced by a review row	Q06	449
+tests/e2e/src/cases/ratelimit-exclude-estimated-usage-e2e.test.ts	Direct	Referenced by a review row	T01	446
+tests/e2e/src/cases/ratelimit-sliding-window-e2e.test.ts	Direct	Referenced by a review row	R05 Q04	449
+tests/e2e/src/cases/ratelimit-standard-headers-e2e.test.ts	Direct	Referenced by a review row	Q06	449
+tests/e2e/src/cases/realtime-close-e2e.test.ts	Direct	Referenced by a review row	W03	445 450
+tests/e2e/src/cases/realtime-env-proxy-e2e.test.ts	Related	Cloud endpoint transport	B03 B04 B17 W04	445 450
+tests/e2e/src/cases/realtime-model-echo-e2e.test.ts	Direct	Referenced by a review row	W03	445 450
+tests/e2e/src/cases/realtime-refused-handshake-e2e.test.ts	Direct	Referenced by a review row	W03	445 450
+tests/e2e/src/cases/realtime-ws-e2e.test.ts	Direct	Referenced by a review row	C12 C14 W01 W02 E20	445 450
+tests/e2e/src/cases/reasoning-effort-translation-e2e.test.ts	Direct	Referenced by a review row	H10	450
+tests/e2e/src/cases/reasoning-model-token-cap-936-e2e.test.ts	Direct	Referenced by a review row	H10	450
+tests/e2e/src/cases/recorded-usage-raw-e2e.test.ts	Related	Usage estimates	T01 P01	446 450
+tests/e2e/src/cases/request-e2e-latency-side-e2e.test.ts	Direct	Referenced by a review row	L02 L10	438 446
+tests/e2e/src/cases/request-id-header-e2e.test.ts	Direct	Referenced by a review row	L01	446
+tests/e2e/src/cases/request-id-uuid-e2e.test.ts	Direct	Referenced by a review row	L01	446
+tests/e2e/src/cases/request-latency-label-lifetime-e2e.test.ts	Related	Exported metrics	L02 L03 T12	446
+tests/e2e/src/cases/request-metrics-endpoint-coverage-e2e.test.ts	Related	Exported metrics	L02 L03 T12	446
+tests/e2e/src/cases/rerank-e2e.test.ts	Direct	Referenced by a review row	V06 E10	450
+tests/e2e/src/cases/resource-tags-e2e.test.ts	Direct	Referenced by a review row	A06	429 449
+tests/e2e/src/cases/response-id-never-empty-e2e.test.ts	Related	Chat response shapes	H03 H14 B28	446 450
+tests/e2e/src/cases/responses-azure-native-e2e.test.ts	Direct	Referenced by a review row	P04	450
+tests/e2e/src/cases/responses-bridge-additional-tools-e2e.test.ts	Direct	Referenced by a review row	F02	450
+tests/e2e/src/cases/responses-bridge-codex-parity-e2e.test.ts	Direct	Referenced by a review row	F04	450
+tests/e2e/src/cases/responses-bridge-custom-tool-reply-e2e.test.ts	Direct	Referenced by a review row	F04	450
+tests/e2e/src/cases/responses-bridge-reasoning-e2e.test.ts	Direct	Referenced by a review row	F05	450
+tests/e2e/src/cases/responses-bridge-request-parity-e2e.test.ts	Direct	Referenced by a review row	F05	450
+tests/e2e/src/cases/responses-bridge-tool-parameters-e2e.test.ts	Direct	Referenced by a review row	F03	450
+tests/e2e/src/cases/responses-bridge-tool-search-e2e.test.ts	Direct	Referenced by a review row	F03	450
+tests/e2e/src/cases/responses-bridge-unknown-fields-e2e.test.ts	Direct	Referenced by a review row	F05	450
+tests/e2e/src/cases/responses-context-affinity-e2e.test.ts	Direct	Referenced by a review row	F06	450
+tests/e2e/src/cases/responses-cross-provider-e2e.test.ts	Direct	Referenced by a review row	F01	450
+tests/e2e/src/cases/responses-endpoint-e2e.test.ts	Direct	Referenced by a review row	E13	450
+tests/e2e/src/cases/responses-lite-tools-native-key-e2e.test.ts	Direct	Referenced by a review row	F02	450
+tests/e2e/src/cases/responses-mcp-call-arguments-mask-1621-e2e.test.ts	Related	Responses tool arguments	C11 G05 F02	445 450
+tests/e2e/src/cases/responses-reasoning-state-envelope-e2e.test.ts	Direct	Referenced by a review row	F06	450
+tests/e2e/src/cases/responses-stream-reasoning-part-scope-e2e.test.ts	Direct	Referenced by a review row	F07	450
+tests/e2e/src/cases/responses-streaming-monitor-guardrail-e2e.test.ts	Direct	Referenced by a review row	G10	445
+tests/e2e/src/cases/responses-streaming-usage-e2e.test.ts	Direct	Referenced by a review row	F07	450
+tests/e2e/src/cases/retried-attempt-usage-1136-e2e.test.ts	Direct	Referenced by a review row	A09	429 446
+tests/e2e/src/cases/retry-backoff-e2e.test.ts	Direct	Referenced by a review row	D08	449
+tests/e2e/src/cases/retry-on-429-vs-background-ignore-e2e.test.ts	Direct	Referenced by a review row	D07	449
+tests/e2e/src/cases/routing-priority-edit-e2e.test.ts	Direct	Referenced by a review row	D01	449
+tests/e2e/src/cases/routing-strategies-e2e.test.ts	Direct	Referenced by a review row	D01	449
+tests/e2e/src/cases/runtime-mixed-filtering-e2e.test.ts	Related	Configuration and snapshot changes	Q07 B12	449
+tests/e2e/src/cases/runtime-status-e2e.test.ts	Adjacent infrastructure	Administration and deployment		—
+tests/e2e/src/cases/semantic-classifier-e2e.test.ts	Related	Semantic routing	D09 D10 D11	449
+tests/e2e/src/cases/semantic-member-gates-e2e.test.ts	Related	Semantic routing	D09 D10 D11	449
+tests/e2e/src/cases/semantic-model-acl-e2e.test.ts	Related	Semantic routing	D09 D10 D11	449
+tests/e2e/src/cases/semantic-protocols-groups-e2e.test.ts	Related	Semantic routing	D09 D10 D11	449
+tests/e2e/src/cases/semantic-routing-e2e.test.ts	Direct	Referenced by a review row	D09 D11	449
+tests/e2e/src/cases/semantic-session-affinity-e2e.test.ts	Direct	Referenced by a review row	D10	449
+tests/e2e/src/cases/server-header-identity-e2e.test.ts	Adjacent infrastructure	Administration and deployment		—
+tests/e2e/src/cases/shutdown-drain-e2e.test.ts	Adjacent infrastructure	Shutdown and connection pools		—
+tests/e2e/src/cases/sls-content-capture-masked-e2e.test.ts	Direct	Referenced by a review row	L04	446
+tests/e2e/src/cases/sls-content-capture-nontext-e2e.test.ts	Related	SLS privacy and truncation	T08 L04	446
+tests/e2e/src/cases/sls-content-capture-responses-completions-e2e.test.ts	Related	SLS privacy and truncation	T08 L04	446
+tests/e2e/src/cases/sls-failure-content-e2e.test.ts	Related	SLS privacy and truncation	T08 L04	446
+tests/e2e/src/cases/sls-structured-truncation-e2e.test.ts	Related	SLS privacy and truncation	T08 L04	446
+tests/e2e/src/cases/smoke.test.ts	Adjacent infrastructure	Administration and deployment		—
+tests/e2e/src/cases/snapshot-retirement-e2e.test.ts	Related	Configuration and snapshot changes	Q07 B12	449
+tests/e2e/src/cases/sse-exporter-diagnostics-e2e.test.ts	Direct	Referenced by a review row	L08	446
+tests/e2e/src/cases/sse-frames-and-reasoning-scope-e2e.test.ts	Related	Server sent events	H14 H15 F07 T11	446 450
+tests/e2e/src/cases/sse-line-terminators-e2e.test.ts	Related	Server sent events	H14 H15 F07 T11	446 450
+tests/e2e/src/cases/startup-config-gate-e2e.test.ts	Related	Configuration and snapshot changes	Q07 B12	449
+tests/e2e/src/cases/status-config-e2e.test.ts	Adjacent infrastructure	Administration and deployment		—
+tests/e2e/src/cases/status-config-hash-e2e.test.ts	Adjacent infrastructure	Administration and deployment		—
+tests/e2e/src/cases/status-models-e2e.test.ts	Related	Configuration and snapshot changes	Q07 B12	449
+tests/e2e/src/cases/stream-chunk-without-model-e2e.test.ts	Related	Server sent events	H14 H15 F07 T11	446 450
+tests/e2e/src/cases/stream-failure-usage-status-e2e.test.ts	Related	Server sent events	H14 H15 F07 T11	446 450
+tests/e2e/src/cases/stream-output-buffer-cap-e2e.test.ts	Related	Held output	G08 G10 L02	445 446
+tests/e2e/src/cases/stream-output-raw-hold-cap-e2e.test.ts	Direct	Referenced by a review row	G08	445
+tests/e2e/src/cases/stream-reasoning-parts-e2e.test.ts	Related	Server sent events	H14 H15 F07 T11	446 450
+tests/e2e/src/cases/stream-terminal-status-e2e.test.ts	Direct	Referenced by a review row	H15	450
+tests/e2e/src/cases/streaming-edges-e2e.test.ts	Direct	Referenced by a review row	H15	450
+tests/e2e/src/cases/streaming-tpm-commit-e2e.test.ts	Related	Rate limit accounting	Q03 Q04 Q05 R01	449
+tests/e2e/src/cases/streaming-usage-accumulation-e2e.test.ts	Related	Streaming usage	H14 H19 T01	446 450
+tests/e2e/src/cases/tag-routing-e2e.test.ts	Direct	Referenced by a review row	R08	449
+tests/e2e/src/cases/team-member-ratelimit-e2e.test.ts	Direct	Referenced by a review row	Q05	449
+tests/e2e/src/cases/telemetry-admission-e2e.test.ts	Related	Exporter configuration bounds	T06 L07	446
+tests/e2e/src/cases/telemetry-cp-bounds-e2e.test.ts	Related	Exporter configuration bounds	T06 L07	446
+tests/e2e/src/cases/telemetry-cp-floats-e2e.test.ts	Related	Exporter configuration bounds	T06 L07	446
+tests/e2e/src/cases/thinking-cross-protocol-e2e.test.ts	Related	Cross-protocol reasoning	H10 H20 H23	450
+tests/e2e/src/cases/timeout-fallback-e2e.test.ts	Direct	Referenced by a review row	D08	449
+tests/e2e/src/cases/token-metrics-endpoint-coverage-e2e.test.ts	Related	Exported metrics	L02 L03 T12	446
+tests/e2e/src/cases/token-usage-passthrough-e2e.test.ts	Direct	Referenced by a review row	W11	446 450
+tests/e2e/src/cases/tokens-by-client-model-1044-e2e.test.ts	Related	Exported metrics	L02 L03 T12	446
+tests/e2e/src/cases/tokens-by-client-total-1002-e2e.test.ts	Related	Exported metrics	L02 L03 T12	446
+tests/e2e/src/cases/tool-choice-without-tools-e2e.test.ts	Direct	Referenced by a review row	H05	450
+tests/e2e/src/cases/tool-result-media-cross-protocol-e2e.test.ts	Direct	Referenced by a review row	F08	450
+tests/e2e/src/cases/tools-cross-provider-e2e.test.ts	Direct	Referenced by a review row	H05	450
+tests/e2e/src/cases/top-level-conversation-field-e2e.test.ts	Related	Request body and route validation	H17 E03 E13	450
+tests/e2e/src/cases/tpc-shared-pool-drain-e2e.test.ts	Adjacent infrastructure	Shutdown and connection pools		—
+tests/e2e/src/cases/trace-hierarchy-e2e.test.ts	Direct	Referenced by a review row	T11	446
+tests/e2e/src/cases/ttft-first-frame-e2e.test.ts	Related	First token and latency	L02 T02	446
+tests/e2e/src/cases/ttft-side-e2e.test.ts	Related	First token and latency	L02 T02	446
+tests/e2e/src/cases/unsupported-capability-501-e2e.test.ts	Related	Error conversion and usage	B28 B29 T01	446 449 450
+tests/e2e/src/cases/upstream-401-error-code-e2e.test.ts	Direct	Referenced by a review row	B28	450
+tests/e2e/src/cases/upstream-empty-error-body-e2e.test.ts	Direct	Referenced by a review row	B28	450
+tests/e2e/src/cases/upstream-error-body-stall-e2e.test.ts	Direct	Referenced by a review row	B28	450
+tests/e2e/src/cases/upstream-error-text-family-e2e.test.ts	Related	Error conversion and usage	B28 B29 T01	446 449 450
+tests/e2e/src/cases/upstream-header-context-e2e.test.ts	Related	Request headers and rewrites	B03 B06 W06 W10	449 450
+tests/e2e/src/cases/upstream-pool-idle-e2e.test.ts	Adjacent infrastructure	Shutdown and connection pools		—
+tests/e2e/src/cases/upstream-protocol-cache-tokens-e2e.test.ts	Related	Prompt cache attribution	B25 T01 H19	446 450
+tests/e2e/src/cases/upstream-request-id-on-errors-e2e.test.ts	Direct	Referenced by a review row	B29	449 450
+tests/e2e/src/cases/upstream-retry-after-passthrough-e2e.test.ts	Direct	Referenced by a review row	B29	449 450
+tests/e2e/src/cases/upstream-timeout-defaults-e2e.test.ts	Direct	Referenced by a review row	B30	449
+tests/e2e/src/cases/upstream-tls-trust-e2e.test.ts	Direct	Referenced by a review row	B04	450
+tests/e2e/src/cases/upstream-url-userinfo-e2e.test.ts	Related	Request headers and rewrites	B03 B06 W06 W10	449 450
+tests/e2e/src/cases/upstream-user-agent-e2e.test.ts	Related	Request headers and rewrites	B03 B06 W06 W10	449 450
+tests/e2e/src/cases/url-rewrite-e2e.test.ts	Related	Request headers and rewrites	B03 B06 W06 W10	449 450
+tests/e2e/src/cases/url-rewrite-routing-e2e.test.ts	Direct	Referenced by a review row	W06	449 450
+tests/e2e/src/cases/usage-cache-counters-e2e.test.ts	Direct	Referenced by a review row	K06	446 447
+tests/e2e/src/cases/usage-client-source-e2e.test.ts	Related	Client identity and attribution	B12 T02 L01	446 449
+tests/e2e/src/cases/usage-estimated-total-e2e.test.ts	Related	Usage estimates	T01 P01	446 450
+tests/e2e/src/cases/usage-estimation-1074-e2e.test.ts	Related	Usage estimates	T01 P01	446 450
+tests/e2e/src/cases/usage-estimation-opaque-payloads-1816-e2e.test.ts	Related	Usage estimates	T01 P01	446 450
+tests/e2e/src/cases/usage-event-attribution-1317-e2e.test.ts	Direct	Referenced by a review row	L01	446
+tests/e2e/src/cases/usage-event-every-request-e2e.test.ts	Direct	Referenced by a review row	L01	446
+tests/e2e/src/cases/usage-event-latency-modality-e2e.test.ts	Related	First token and latency	L02 T02	446
+tests/e2e/src/cases/usage-event-request-headers-e2e.test.ts	Related	Client identity and attribution	B12 T02 L01	446 449
+tests/e2e/src/cases/usage-member-attribution-e2e.test.ts	Direct	Referenced by a review row	T03 Q08 A04	429 446 449
+tests/e2e/src/cases/usage-occurred-at-millis-e2e.test.ts	Direct	Referenced by a review row	T02	446
+tests/e2e/src/cases/usage-operation-e2e.test.ts	Related	Operation identity	L01 T02	446
+tests/e2e/src/cases/usage-provider-key-e2e.test.ts	Related	Client identity and attribution	B12 T02 L01	446 449
+tests/e2e/src/cases/usage-service-tier-e2e.test.ts	Related	Client identity and attribution	B12 T02 L01	446 449
+tests/e2e/src/cases/usage-total-tokens-every-family-e2e.test.ts	Related	Usage estimates	T01 P01	446 450
+tests/e2e/src/cases/vertex-gemini-function-calling-e2e.test.ts	Direct	Referenced by a review row	B21	450
+tests/e2e/src/cases/vertex-gemini-system-only-e2e.test.ts	Related	Gemini calls	H22 H23 B26	450
+tests/e2e/src/cases/vertex-secret-shape-error-e2e.test.ts	Direct	Referenced by a review row	B20	450
+tests/e2e/src/cases/video-followup-failure-labels-e2e.test.ts	Direct	Referenced by a review row	J09	446 450
+tests/e2e/src/cases/videos-e2e.test.ts	Direct	Referenced by a review row	P11 E17	450
+tests/e2e/src/cases/videos-providers-e2e.test.ts	Direct	Referenced by a review row	P08 P09 P10 P12 J09 E18 E19	446 450
+tests/e2e/src/cases/videos-sora-content-proxy-e2e.test.ts	Direct	Referenced by a review row	P13 J08	450
+tests/e2e/src/cases/vision-input-e2e.test.ts	Related	Vision input	H11 F08	450
+tests/e2e/src/cases/vision-messages-e2e.test.ts	Related	Vision input	H11 F08	450
+tests/e2e/src/cases/vision-messages-edges-e2e.test.ts	Direct	Referenced by a review row	H11	450
+tests/e2e/src/cases/weighted-routing-distribution-e2e.test.ts	Direct	Referenced by a review row	R06 D02	449
+tests/e2e/src/cases/wildcard-identity-e2e.test.ts	Related	Wildcard alias identity	B11 B12	449
+tests/e2e/src/cases/wildcard-metric-label-family-e2e.test.ts	Related	Exported metrics	L02 L03 T12	446
+tests/e2e/src/cases/wildcard-routing-e2e.test.ts	Direct	Referenced by a review row	B11	449
+tests/e2e/src/real-provider/semantic-embedding-usage-1747-real-provider.smoke.ts	Live fixture	Semantic embedding usage	C06 D14 K06	446 447 449

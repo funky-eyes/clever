@@ -1,0 +1,213 @@
+Path	Kind	Review checks	Scope	Git blob
+core/src/test/java/icu/funkye/clever/audit/DataPlaneAuditServiceTest.java	Java test source or fixture	L04 L09	Referenced in review	adf7551c74d1e9d18f6f152154f6785d43a0fdac
+core/src/test/java/icu/funkye/clever/auth/LlmOidcCallerContractTest.java	Java test source or fixture	R12 R13 Q01	Referenced in review	97e0a81ee6682226a4cc4071cc76dbf55f4f526d
+core/src/test/java/icu/funkye/clever/auth/LlmUsageIdentityTest.java	Java test source or fixture	T03	Referenced in review	25ed5d3728893ba4a38e88da3b3fcf0b55a62508
+core/src/test/java/icu/funkye/clever/llm/AnthropicChatTest.java	Java test source or fixture	B23 B24 B25 H04 H19	Referenced in review	991580bad260e601c9d591c97ccbc69bc34ba37b
+core/src/test/java/icu/funkye/clever/llm/AnthropicLegacyChatTest.java	Java test source or fixture	H07	Referenced in review	4b95888274a08117ccfd77909a113337bc456919
+core/src/test/java/icu/funkye/clever/llm/AnthropicLegacyHistoryTest.java	Java test source or fixture	H07	Referenced in review	6b253586a21c8f9ca949d263e3939a625b50e721
+core/src/test/java/icu/funkye/clever/llm/AnthropicMessagesTest.java	Java test source or fixture	P02 B24 H17 H19 H20 E08	Referenced in review	f13faa69a608d07c78670ee3ae2a01908489755e
+core/src/test/java/icu/funkye/clever/llm/AnthropicPromptCacheTest.java	Java test source or fixture	B25	Referenced in review	2ab13c65bec485db5ebbea1fa4d2ab0461853399
+core/src/test/java/icu/funkye/clever/llm/AzureOpenAiJobsContractTest.java	Java test source or fixture	T05 B15 J04 J05 E23 E28 E29 E30 E32 E34	Referenced in review	a949f8718d27aaeba48f09b3a14c40abbe63a221
+core/src/test/java/icu/funkye/clever/llm/AzureOpenAiMediaContractTest.java	Java test source or fixture	B15 M01 M02 M05 M06 J02 E14 E24	Referenced in review	3bdf18e4a805e532a14596aaf6af8b36fb0a7be8
+core/src/test/java/icu/funkye/clever/llm/AzureOpenAiTest.java	Java test source or fixture	B14 B15 B16 W04 X02	Referenced in review	e4b1b4e1b8907bee4723aed32acd3a7915bbd33d
+core/src/test/java/icu/funkye/clever/llm/BedrockDocumentsTest.java	Java test source or fixture	H11	Referenced in review	7e87bedd98ce8f6e61729c83d7aa5ad5c937b1a7
+core/src/test/java/icu/funkye/clever/llm/BedrockLegacyFunctionTest.java	Java test source or fixture	B19 H07	Referenced in review	db19ec228c70913534fe953e98d70b411f141134
+core/src/test/java/icu/funkye/clever/llm/BedrockLlmTest.java	Java test source or fixture	B17 B18 B19 H21 V04 X01	Referenced in review	9998680bb73b51966d15c1619e42a2ba65635ebf
+core/src/test/java/icu/funkye/clever/llm/EscapedArguments.java	Java test source or fixture		Inventory only	ae54f178ebc75d17a4587f6755984883f922b8d1
+core/src/test/java/icu/funkye/clever/llm/GeminiGenerateContentTest.java	Java test source or fixture		Inventory only	47bac145f967bc04ba8548a24d41ad6bd88c22e7
+core/src/test/java/icu/funkye/clever/llm/GeminiGenerateHttpContractTest.java	Java test source or fixture	B26 H22 H23 H24 V03 W12 G11 E02 E35	Referenced in review	b38e73f1708e417582814bf6b75f11985f9b3728
+core/src/test/java/icu/funkye/clever/llm/GeminiGenerateRequestContractTest.java	Java test source or fixture	H22 H23	Referenced in review	72d622b9edaa192cec74966698c756323d62abb6
+core/src/test/java/icu/funkye/clever/llm/GeminiGenerateResponseContractTest.java	Java test source or fixture	H22	Referenced in review	34078c997fb37fe8acf2eb765be7c09669123ba7
+core/src/test/java/icu/funkye/clever/llm/LlmAccountingBenchmark.java	Java test source or fixture		Inventory only	b9e849f5f8a6d8459f2dc607748b2f4d517baed7
+core/src/test/java/icu/funkye/clever/llm/LlmAccountingLifecycleTest.java	Java test source or fixture	A09	Referenced in review	8d1df0bb0128773f4d3ed7e7bf25ee1c1ca8a11a
+core/src/test/java/icu/funkye/clever/llm/LlmAdvancedRoutingHttpTest.java	Java test source or fixture	R06 R07 D01 D02 D03 D04	Referenced in review	aee2b683ee320c4f03ac3231fe2302188e869a84
+core/src/test/java/icu/funkye/clever/llm/LlmAsyncExplanationLookupTest.java	Java test source or fixture	W13	Referenced in review	2f8a994f087b45095ffc0e630d58a415f4046c00
+core/src/test/java/icu/funkye/clever/llm/LlmAsyncUsageStoreTest.java	Java test source or fixture		Inventory only	17f65f83914a0e3f999bcc1bc0fb0530826f9492
+core/src/test/java/icu/funkye/clever/llm/LlmAttemptDiagnosticsTest.java	Java test source or fixture	T11 L01 L02 L08	Referenced in review	23a7cef1e0d2e101c9773efa25ddef2a583353ba
+core/src/test/java/icu/funkye/clever/llm/LlmAttributionHttpTest.java	Java test source or fixture	T03 Q08 L01	Referenced in review	2569f4f8d0a31b097f0c41bedceccec833ff28d9
+core/src/test/java/icu/funkye/clever/llm/LlmBackgroundHealthHttpTest.java	Java test source or fixture	R10	Referenced in review	60d26b17d2c378a20e5426a576ab255c0085efbd
+core/src/test/java/icu/funkye/clever/llm/LlmBillingAdmissionTest.java	Java test source or fixture	A09	Referenced in review	26a713b3dab48114ce82f017384bc8a247eab850
+core/src/test/java/icu/funkye/clever/llm/LlmBillingHealthTest.java	Java test source or fixture	A10	Referenced in review	617333cb26d0fc6b316ac696a58d36c69100ba39
+core/src/test/java/icu/funkye/clever/llm/LlmBudgetPeriodTest.java	Java test source or fixture	A03	Referenced in review	7ba9cf90a3a3cdd7a9341fce29a880e58d704cdc
+core/src/test/java/icu/funkye/clever/llm/LlmBudgetPublicationTest.java	Java test source or fixture	A03	Referenced in review	f9066705df41e785ed7f7ab3af9160fec8b02e87
+core/src/test/java/icu/funkye/clever/llm/LlmBudgetTagMatchingTest.java	Java test source or fixture	R03 A05 A06	Referenced in review	1985d5bd7ecc80b88510f0498cd4af00d7c18b50
+core/src/test/java/icu/funkye/clever/llm/LlmCacheHeadersTest.java	Java test source or fixture	C04	Referenced in review	1e22fb89071f74e0adde71dfac300df87ef42937
+core/src/test/java/icu/funkye/clever/llm/LlmCallerAccessContractTest.java	Java test source or fixture	B13 Q01	Referenced in review	2519915510c9260bbdf7d8561a8d30eaf68e9b86
+core/src/test/java/icu/funkye/clever/llm/LlmChatEnsembleTest.java	Java test source or fixture	D12 D13	Referenced in review	a5ba1e86fde82993adc2e0f236e5ffef3e18815b
+core/src/test/java/icu/funkye/clever/llm/LlmChatExtensionsHttpTest.java	Java test source or fixture	C01 C02 C03 C04 C05 C06 C09 C16 C17 C18 T04 G02 G03 G07 X03 X05 X06 D09 D10 D11 D12 D13 D14	Referenced in review	9409f0b48a0898b22a4bcacd282996fa87ee02d9
+core/src/test/java/icu/funkye/clever/llm/LlmChatGuardrailEscapedArgumentsTest.java	Java test source or fixture	G05	Referenced in review	c904c29402b83c4956057a59c00b49442225600f
+core/src/test/java/icu/funkye/clever/llm/LlmChatGuardrailEscapedFramingTest.java	Java test source or fixture		Inventory only	4d61f6f41c1aa8816ff51c402ff7fa559f727db2
+core/src/test/java/icu/funkye/clever/llm/LlmChatGuardrailEscapedInspectionTextsTest.java	Java test source or fixture	G05	Referenced in review	aa233cc518e5c9c02c9a6728b5f2afd824390039
+core/src/test/java/icu/funkye/clever/llm/LlmChatGuardrailEscapedJoinedInputTest.java	Java test source or fixture		Inventory only	c64a1fd5606d7f619e2bdf65313d0a3969c27708
+core/src/test/java/icu/funkye/clever/llm/LlmChatGuardrailEscapedJoinedSmokeTest.java	Java test source or fixture		Inventory only	56d6ae82602834749d0dfdb96535d2a065798ea3
+core/src/test/java/icu/funkye/clever/llm/LlmChatGuardrailEscapedOutputExternalTest.java	Java test source or fixture		Inventory only	432466dcd79b67aa09a79e7264024d3e4ab14708
+core/src/test/java/icu/funkye/clever/llm/LlmChatGuardrailEscapedOutputSplitTest.java	Java test source or fixture	G06	Referenced in review	0eb7bbb0a24c7b60dae33f8896cf582f295bd460
+core/src/test/java/icu/funkye/clever/llm/LlmChatGuardrailEscapedOutputTest.java	Java test source or fixture	G06	Referenced in review	b72e6e0794fe1e9d4dc9c30daed502dc4ea1ac70
+core/src/test/java/icu/funkye/clever/llm/LlmChatGuardrailEscapedScopeTest.java	Java test source or fixture		Inventory only	5ee88cbb42c738ff8c9222161a12346573380b19
+core/src/test/java/icu/funkye/clever/llm/LlmChatGuardrailEscapedSemanticHttpTest.java	Java test source or fixture	G03 X08	Referenced in review	a13381be5fae337bcafc80952fcff0c4a51e811e
+core/src/test/java/icu/funkye/clever/llm/LlmChatGuardrailEscapedStreamTest.java	Java test source or fixture	G08	Referenced in review	d8c57c83b2f0eb3d262322779e826600fdbdc581
+core/src/test/java/icu/funkye/clever/llm/LlmChatGuardrailEscapesTest.java	Java test source or fixture		Inventory only	243b99d98dff70028307bd9b5ad290bfda36de8d
+core/src/test/java/icu/funkye/clever/llm/LlmChatGuardrailToolArgumentsHttpTest.java	Java test source or fixture	C11 G05	Referenced in review	015e8c5951417f61e439082f5a4bc06f404f2ad5
+core/src/test/java/icu/funkye/clever/llm/LlmChatGuardrailToolArgumentsOutputTest.java	Java test source or fixture		Inventory only	dfe20f6a6b793130a3b32faf212b083afa233395
+core/src/test/java/icu/funkye/clever/llm/LlmChatGuardrailToolHistoryHttpTest.java	Java test source or fixture	C11	Referenced in review	793f0d7c8a0f3a53b465680e8295fbf8a3f05cc4
+core/src/test/java/icu/funkye/clever/llm/LlmChatGuardrailToolHistoryInputTest.java	Java test source or fixture		Inventory only	2ca5bd2a49638ab828c4474c1473e1a48452d79f
+core/src/test/java/icu/funkye/clever/llm/LlmChatGuardrailsTest.java	Java test source or fixture	G01 G02 G07	Referenced in review	6d61b79dbb0684304efc1eda2c230472a40145c6
+core/src/test/java/icu/funkye/clever/llm/LlmChatPolicyHttpTest.java	Java test source or fixture	C10 G01 G06 G08 G09 G10 G14 K02 K03 K06	Referenced in review	d95c71ec4fbddb3893218b637ac551632211bb08
+core/src/test/java/icu/funkye/clever/llm/LlmClientIpTest.java	Java test source or fixture	Q02	Referenced in review	8c474d8b8a029044d9641db88ae9bdea2d3fc4b9
+core/src/test/java/icu/funkye/clever/llm/LlmConditionalQuotaContractTest.java	Java test source or fixture	R02	Referenced in review	133ecf7f26dccf360a49ea6a5813b42a334aa9f3
+core/src/test/java/icu/funkye/clever/llm/LlmConditionalQuotaHttpTest.java	Java test source or fixture	R01 Q05 Q06	Referenced in review	6bfb1337b4bce7d7dfec45025e4a5a4c1da6f890
+core/src/test/java/icu/funkye/clever/llm/LlmCooldownHttpCrossDatabaseTest.java	Java test source or fixture	D07	Referenced in review	d355623d08eaff21e29121fb04a1e4851c0640ff
+core/src/test/java/icu/funkye/clever/llm/LlmCooldownHttpSnapshotTest.java	Java test source or fixture	D07	Referenced in review	1a6643914a517b69bcbc60d40cc5344da79f66a6
+core/src/test/java/icu/funkye/clever/llm/LlmDataPlaneJdbcIsolationTest.java	Java test source or fixture		Inventory only	64bb321596b5ff17a6d952e69452ff7ff9ab7928
+core/src/test/java/icu/funkye/clever/llm/LlmDatabaseOutageHttpTest.java	Java test source or fixture	K05 Q07 L11	Referenced in review	8b3aa6ba23a4e96b0ed4e0652ed5730bfad53363
+core/src/test/java/icu/funkye/clever/llm/LlmDatadogUsageExporterTest.java	Java test source or fixture	T06 T07 T12 L07	Referenced in review	518b16526a23d9cb9f25116f7290349edd842b9d
+core/src/test/java/icu/funkye/clever/llm/LlmDispatchDeadlineTest.java	Java test source or fixture	B30	Referenced in review	351bf424630c937873201e1802dc10493a020477
+core/src/test/java/icu/funkye/clever/llm/LlmEffortMappingTest.java	Java test source or fixture	R11 H10	Referenced in review	e2c10b877eaece45abacacfe9301a3c120e5ecfa
+core/src/test/java/icu/funkye/clever/llm/LlmExactChatCacheTest.java	Java test source or fixture	C01 C02 C05 T04 K01 K02 K03	Referenced in review	d2c3dd0fb3be2a15ba11b7f7c218fad5223907b9
+core/src/test/java/icu/funkye/clever/llm/LlmExternalChatInspectorTest.java	Java test source or fixture	C16 C17 C18 C19 X01 X02 X03 X04 X05 X06	Referenced in review	85bd0af31d6d78c44984050079204a62fb98a28e
+core/src/test/java/icu/funkye/clever/llm/LlmFileStoreContractTest.java	Java test source or fixture	J01 J02 J03	Referenced in review	263e8e3fb587833754b888f98ae544aa1cd2e541
+core/src/test/java/icu/funkye/clever/llm/LlmGuardrailBindingsTest.java	Java test source or fixture	C10 G10 G12 G14	Referenced in review	8de074902dfddb663c647a77de2b92793c87d313
+core/src/test/java/icu/funkye/clever/llm/LlmGuardrailInputWindowTest.java	Java test source or fixture	G04	Referenced in review	00f26645bb3a99555449a36e76b1abe8b578c863
+core/src/test/java/icu/funkye/clever/llm/LlmGuardrailRuleWindowTest.java	Java test source or fixture	G04	Referenced in review	5d91092a67979f59a6616d444e1fe130fc626b91
+core/src/test/java/icu/funkye/clever/llm/LlmHeadroomContinuationHttpTest.java	Java test source or fixture	P15 P16 P17 P18 P19 P20 P21	Referenced in review	d6cea48523f5f206b6695c537b4dde0f22a16aed
+core/src/test/java/icu/funkye/clever/llm/LlmHeadroomHttpTest.java	Java test source or fixture	P14 P21	Referenced in review	17bd508c8c8309580a0eadd9f9535a343247d4da
+core/src/test/java/icu/funkye/clever/llm/LlmHeadroomTranscriptTest.java	Java test source or fixture	P15	Referenced in review	fbc22637436435e8cb95acb94193206737be4533
+core/src/test/java/icu/funkye/clever/llm/LlmHeadroomTurnTest.java	Java test source or fixture		Inventory only	167e6f0dd09dd4f6b286329170f1417787dfe9c7
+core/src/test/java/icu/funkye/clever/llm/LlmHttpPluginCrossDatabaseTest.java	Java test source or fixture	C15 X07 X08 X09	Referenced in review	8fae118c16c46ada50e0de4d1161b85fb16a32b1
+core/src/test/java/icu/funkye/clever/llm/LlmHttpPluginSnapshotTest.java	Java test source or fixture	C15 X07 X09	Referenced in review	4a86b319b02859fbba15cf55f735a06743ed697e
+core/src/test/java/icu/funkye/clever/llm/LlmInstructionHistoryTest.java	Java test source or fixture	H04	Referenced in review	01c410953672588f17b0aa8e9dfa067a0cf8528c
+core/src/test/java/icu/funkye/clever/llm/LlmInstructionPolicyTest.java	Java test source or fixture	H04	Referenced in review	9ae387a5928093624e31fbee508935600872a026
+core/src/test/java/icu/funkye/clever/llm/LlmJdbcChatCacheTest.java	Java test source or fixture	C03 C07 C08 K01 K04 K05	Referenced in review	acbde2fb838f654697793c36e0ffd3d42e0a7db8
+core/src/test/java/icu/funkye/clever/llm/LlmJobDatabaseOutageHttpTest.java	Java test source or fixture	J07	Referenced in review	ade1a4878dc927ab0e6cff3dd6eea4d53c38c631
+core/src/test/java/icu/funkye/clever/llm/LlmJobStoreContractTest.java	Java test source or fixture	J01 J07	Referenced in review	d02001d646e28fdd545fcc23e02606c6758ee138
+core/src/test/java/icu/funkye/clever/llm/LlmLocalAccountCooldownsTest.java	Java test source or fixture		Inventory only	71bd7fe863a842d33beebfd64be234c571079bd8
+core/src/test/java/icu/funkye/clever/llm/LlmLocalBillingAccuracyTest.java	Java test source or fixture	A01 A12	Referenced in review	08a3eb2091e2900d933ab833a43baf68913a81ff
+core/src/test/java/icu/funkye/clever/llm/LlmLocalBudgetAdmissionTest.java	Java test source or fixture	A02	Referenced in review	b569069e2baa1a07140ade6254181c82ef96b15c
+core/src/test/java/icu/funkye/clever/llm/LlmLocalFileStoreTest.java	Java test source or fixture	J03	Referenced in review	d5517276c28905c231136b50b269dc1382ffc93c
+core/src/test/java/icu/funkye/clever/llm/LlmLocalHealthStoreTest.java	Java test source or fixture	D07	Referenced in review	c231afe7f6469541b4c9b20e5db6434f6c5dac70
+core/src/test/java/icu/funkye/clever/llm/LlmLocalJobStoreTest.java	Java test source or fixture	J07	Referenced in review	40727dc0afffb2d96aa48ef1c3efcd4a3868cd91
+core/src/test/java/icu/funkye/clever/llm/LlmLocalQuotaAdmissionTest.java	Java test source or fixture	R02 R05 T01 Q04	Referenced in review	ac39a3be44df26ad28c65ee9c2acd57356ecabf3
+core/src/test/java/icu/funkye/clever/llm/LlmLocalRoutingSignalsTest.java	Java test source or fixture	D05 D06	Referenced in review	7150ab34fe21c26a17b5b6bf2fc2f514c01df8d0
+core/src/test/java/icu/funkye/clever/llm/LlmLocalVideoStoreTest.java	Java test source or fixture	J09	Referenced in review	4d3b34f0b497329bf2c5492eecbd7e937bd060ca
+core/src/test/java/icu/funkye/clever/llm/LlmMediaAccountRefreshScenario.java	Java test source or fixture		Inventory only	026c3d51d6cb31e6ce093f6edfb16911a1f18dd4
+core/src/test/java/icu/funkye/clever/llm/LlmMemberAccountRefreshTest.java	Java test source or fixture	Q08	Referenced in review	14ccbdaef1a274c65be69d11c6171640f2846a95
+core/src/test/java/icu/funkye/clever/llm/LlmMemberBudgetIsolationTest.java	Java test source or fixture	A04	Referenced in review	c152e146b396f76c7b1e5faf2e4d53bbebedd352
+core/src/test/java/icu/funkye/clever/llm/LlmMemberBudgetJdbcIntegrationTest.java	Java test source or fixture	A04	Referenced in review	ce3e442e2e5aeef20fb7fb24125323b17d6f2519
+core/src/test/java/icu/funkye/clever/llm/LlmMetricTargetSelectionTest.java	Java test source or fixture	D04 D05 D06	Referenced in review	19cb9a49861b7a9e93f3514fd99b7417fc7ea487
+core/src/test/java/icu/funkye/clever/llm/LlmModelNetworksContractTest.java	Java test source or fixture	Q02	Referenced in review	cce3d2a9fefa1dcee7a8d0f2116c550656ee7f27
+core/src/test/java/icu/funkye/clever/llm/LlmMultipartFormTest.java	Java test source or fixture	M02	Referenced in review	5b59aedee4e95fd7086a2fe9a05e60267c10f1b2
+core/src/test/java/icu/funkye/clever/llm/LlmObjectUsageExporterTest.java	Java test source or fixture	T09 T10 L05 L06 L07	Referenced in review	149563bb66408c226af230a5515989236e4e78e1
+core/src/test/java/icu/funkye/clever/llm/LlmPassthroughHttpTest.java	Java test source or fixture	V07 W06 W07 W08 W09 W10 W11 G13	Referenced in review	fd6274091a6a480d61db2f91626095de6a2cc8f8
+core/src/test/java/icu/funkye/clever/llm/LlmProtocolGuardrailsTest.java	Java test source or fixture	G09 G10 G11 G13 X09	Referenced in review	93fb65a6fb707f022ce6f792dbe1329224b90e2b
+core/src/test/java/icu/funkye/clever/llm/LlmProtocolMatrixHttpTest.java	Java test source or fixture	P01 P02 B02 B03 B07 B28 H01 H16 H17 H18 H20 H21 E04 E09	Referenced in review	c6f3e095132470aae8967c25975761a8b517ad94
+core/src/test/java/icu/funkye/clever/llm/LlmProviderAccountStoreContractTest.java	Java test source or fixture	B09 B10 A06	Referenced in review	ce4812478e26ed92f53f9c7491ffc53034f635a7
+core/src/test/java/icu/funkye/clever/llm/LlmProviderThrottleTest.java	Java test source or fixture	B10 B29	Referenced in review	ee155e58392591349cf2d3f38a164433644d2308
+core/src/test/java/icu/funkye/clever/llm/LlmQuotaContractTest.java	Java test source or fixture	Q03 Q04 Q05 Q06 A11	Referenced in review	cb43b610e9d670144e9c3e3f35760a176e61629c
+core/src/test/java/icu/funkye/clever/llm/LlmQuotaPolicyTest.java	Java test source or fixture	R01 R03 R04	Referenced in review	f36b6a144ee6d9e1ce63c58035424707102bf573
+core/src/test/java/icu/funkye/clever/llm/LlmRealtimeBinaryPolicyTest.java	Java test source or fixture	C14	Referenced in review	e9a2ede3df67181876eb50835c630969c4f7da76
+core/src/test/java/icu/funkye/clever/llm/LlmRealtimeContractTest.java	Java test source or fixture	C12 C13 C14 W01 W02 W03 W04 W05 A12 E20 E21	Referenced in review	280114a81482f851163657712e1355cede9e72f1
+core/src/test/java/icu/funkye/clever/llm/LlmRealtimeSocketTest.java	Java test source or fixture	C12 W03	Referenced in review	9d556e6ae665d728a89d54adae3010cf963b3e83
+core/src/test/java/icu/funkye/clever/llm/LlmRealtimeWireTest.java	Java test source or fixture	C13 W01 W02 W05	Referenced in review	712413b088e2f8bd31421726395ab1deebf9a5eb
+core/src/test/java/icu/funkye/clever/llm/LlmRegistryContractTest.java	Java test source or fixture	R08 B01 B04 B05 B06 B11 B12 B13 E01	Referenced in review	2479c4281d8e5e9e0c678b29d2fb057ab5cf2a2c
+core/src/test/java/icu/funkye/clever/llm/LlmReplicaQuotaAdmissionTest.java	Java test source or fixture	R05 Q03	Referenced in review	aca1c66c9b097d5a700ce9a6398cc348c66b22c8
+core/src/test/java/icu/funkye/clever/llm/LlmResourceSnapshotTest.java	Java test source or fixture		Inventory only	4706834546d3c442800e99fafe06846f06422c6f
+core/src/test/java/icu/funkye/clever/llm/LlmResourceWriteQueueTest.java	Java test source or fixture		Inventory only	d61ae7af5edc964fa75ecbb73c27b2a2cb5674ce
+core/src/test/java/icu/funkye/clever/llm/LlmResponsesAffinityTest.java	Java test source or fixture	F06	Referenced in review	14a3f228483e5d84bfdcf948480a613266905aee
+core/src/test/java/icu/funkye/clever/llm/LlmRetryPolicyTest.java	Java test source or fixture	R09 D08	Referenced in review	8e481737b0e2730bb18d03b4cc2f1e0cc5298d5e
+core/src/test/java/icu/funkye/clever/llm/LlmRoutingOptionsTest.java	Java test source or fixture	R06 R07 D01 D02 D03	Referenced in review	48ab21bea04f970ff5cc3760b9d687d62c2d7e7d
+core/src/test/java/icu/funkye/clever/llm/LlmS3UsageExporterTest.java	Java test source or fixture	T02 T10 L05	Referenced in review	aa569b5ccce898b90a17f2c59d014e8ead88b58f
+core/src/test/java/icu/funkye/clever/llm/LlmSecurityAuditHttpTest.java	Java test source or fixture	B29 W13 L04	Referenced in review	f7cea455857e8e360e4ebb1c828ce02d96c2a8e9
+core/src/test/java/icu/funkye/clever/llm/LlmSemanticChatCacheTest.java	Java test source or fixture	C06 C07 C08 K02 K04	Referenced in review	4d4339a90f27b178e2dc7961e40eec41b9b79811
+core/src/test/java/icu/funkye/clever/llm/LlmSemanticRoutingTest.java	Java test source or fixture	D09 D10 D11	Referenced in review	4285efc30b2558a28a6b35be34734b8186db9bb3
+core/src/test/java/icu/funkye/clever/llm/LlmSessionLoginReplicaIsolationTest.java	Java test source or fixture		Inventory only	417051c047669c03fb7eeab680fc6a23700f369d
+core/src/test/java/icu/funkye/clever/llm/LlmSlsUsageExporterTest.java	Java test source or fixture	T08 X04 L04 L07	Referenced in review	0439c577175bc3fdd907c6ebac8aaf12a53b7a4a
+core/src/test/java/icu/funkye/clever/llm/LlmSnapshotCallerTest.java	Java test source or fixture		Inventory only	197611aaa28ec9d1863371c4c8851bc5acb516d5
+core/src/test/java/icu/funkye/clever/llm/LlmSpendRoutingHttpTest.java	Java test source or fixture	A01 A05 A07 A08	Referenced in review	a0ddb5c54f203381a00f7283fad433f6ec566027
+core/src/test/java/icu/funkye/clever/llm/LlmSubjectIdentityPublicationTest.java	Java test source or fixture	Q08	Referenced in review	6e2b3af06113d0c315784d307548968e40048966
+core/src/test/java/icu/funkye/clever/llm/LlmTargetBudgetDenialsTest.java	Java test source or fixture	A07	Referenced in review	30a6e485ab78a40effc9e38932b7f6237b197e37
+core/src/test/java/icu/funkye/clever/llm/LlmTargetTimeoutHttpTest.java	Java test source or fixture	R09 B30 H15 D08	Referenced in review	a931ccad2e9aa1e30378044e1c1c8278081f684e
+core/src/test/java/icu/funkye/clever/llm/LlmUnrelatedRoleChangeTest.java	Java test source or fixture		Inventory only	41a43400bf0d626942f6d5e7d889b4a98cd7fe45
+core/src/test/java/icu/funkye/clever/llm/LlmUsageAttributionTest.java	Java test source or fixture	K06	Referenced in review	8bfbe80e7c496e92499016bb39a4fa63bbeff49a
+core/src/test/java/icu/funkye/clever/llm/LlmUsageContractTest.java	Java test source or fixture	T01 T02 T12 K06 D14 A08 A11 L10	Referenced in review	400d7e2aadb75d253e5bd0955211f43dd56238ea
+core/src/test/java/icu/funkye/clever/llm/LlmUsageEstimatorTest.java	Java test source or fixture	V02	Referenced in review	c66d02f8031a5a2b91b2a4dfbdd3b819ec049311
+core/src/test/java/icu/funkye/clever/llm/LlmUsageEventCodecTest.java	Java test source or fixture	L01	Referenced in review	964be1984b7481bdc8f29b95f13911ccda8f45c6
+core/src/test/java/icu/funkye/clever/llm/LlmUsageJournalTest.java	Java test source or fixture	A10	Referenced in review	33e749dcd18165c395522ed222373d93d5160291
+core/src/test/java/icu/funkye/clever/llm/LlmUsageWriteQueueTest.java	Java test source or fixture	A10	Referenced in review	72bd24f847e756566d2aabab080916646c92139e
+core/src/test/java/icu/funkye/clever/llm/MiniMaxResponsesContractTest.java	Java test source or fixture		Inventory only	4994f322c7c845701e48112f5f0e4d26a2abfd22
+core/src/test/java/icu/funkye/clever/llm/OpenAiAnthropicBridgeTest.java	Java test source or fixture	H08 H18	Referenced in review	d7088aeba9aa1ff8c432266ae22423e8ef90078f
+core/src/test/java/icu/funkye/clever/llm/OpenAiAudioUploadTest.java	Java test source or fixture	M01 M02 G12 E15	Referenced in review	83415e19e1e545bf06ec8852c9f1954ed3bb8455
+core/src/test/java/icu/funkye/clever/llm/OpenAiBatchJobsTest.java	Java test source or fixture	T05 J04 E27	Referenced in review	2ddcabf2c1e7e24dfc24425dfa58e6cc05292a10
+core/src/test/java/icu/funkye/clever/llm/OpenAiChatAudioContractTest.java	Java test source or fixture	H12 H13	Referenced in review	961dd25daf7c00afd16f002900b638d3d61d80d8
+core/src/test/java/icu/funkye/clever/llm/OpenAiChatContentTest.java	Java test source or fixture	H11	Referenced in review	7420d8dcfb5de46f62f9f5d44d7550496ff4f3dd
+core/src/test/java/icu/funkye/clever/llm/OpenAiChatLogprobsTest.java	Java test source or fixture	H02	Referenced in review	e0f0b2554bebff4fd62c71aa9bc12717e6aa4da0
+core/src/test/java/icu/funkye/clever/llm/OpenAiChatTest.java	Java test source or fixture	B06 B07 B08 B28 H01 H03 H09 H10 E03	Referenced in review	8192d8f7ea9fe811f333409b966556b6db54f1d9
+core/src/test/java/icu/funkye/clever/llm/OpenAiDecisionsHttpTest.java	Java test source or fixture	P05 V08 E11 E12	Referenced in review	40677c19f65fe57686ff47a9abc498217e289f43
+core/src/test/java/icu/funkye/clever/llm/OpenAiDecisionsTest.java	Java test source or fixture	P05 V08	Referenced in review	b3e9e01593f41d772f689939c78f9d7569d3da5c
+core/src/test/java/icu/funkye/clever/llm/OpenAiEmbeddingsTest.java	Java test source or fixture	P07 B27 V01 V02 V03 V04 V05 E05	Referenced in review	17c79e2e85ac39267b882ae8842c71d809be939d
+core/src/test/java/icu/funkye/clever/llm/OpenAiFilesWireTest.java	Java test source or fixture	J01 E22 E25 E26	Referenced in review	1e17663c5b3fa437a29decc8b4e539be4596ac80
+core/src/test/java/icu/funkye/clever/llm/OpenAiFineTuningJobsTest.java	Java test source or fixture	J05 J06 E31 E33	Referenced in review	abe298e4fbe0e14c76033f989ec586ab4869c85b
+core/src/test/java/icu/funkye/clever/llm/OpenAiImageEditContractTest.java	Java test source or fixture	M06 E07	Referenced in review	8ef909a7e9c11ea268e6f5eb11b4a8d7fa34e7dd
+core/src/test/java/icu/funkye/clever/llm/OpenAiImageGenerationContractTest.java	Java test source or fixture	M04 M05 E06	Referenced in review	7e04b3604d4358a94867051e8466d802b287060b
+core/src/test/java/icu/funkye/clever/llm/OpenAiLegacyCompatibilityTest.java	Java test source or fixture	H06	Referenced in review	9bb2b57a6cef6079a99fbe686762dd9e655ad8f4
+core/src/test/java/icu/funkye/clever/llm/OpenAiLegacyFunctionHttpTest.java	Java test source or fixture	H06	Referenced in review	f56608fd67ebf21efc1b9b9914cf9d9a4a1a7815
+core/src/test/java/icu/funkye/clever/llm/OpenAiLegacyFunctionTest.java	Java test source or fixture	H06	Referenced in review	6f4252aa52237007d61d99e46021815201030e04
+core/src/test/java/icu/funkye/clever/llm/OpenAiMultiChoiceStreamTest.java	Java test source or fixture	T01 H01 H14	Referenced in review	0e86d4f1b3dcf04d5faff8490cd982214998a959
+core/src/test/java/icu/funkye/clever/llm/OpenAiRerankContractTest.java	Java test source or fixture	P06 P07 B03 B16 B27 V06 V07 G11 E10	Referenced in review	cbb1e012f5adb4df83f74232d426b53c5fb7e4c3
+core/src/test/java/icu/funkye/clever/llm/OpenAiResponsesChatBridgeTest.java	Java test source or fixture	F02 F03 F04 F05 F07	Referenced in review	c523364fcc639366b42b81335f07440256ae811f
+core/src/test/java/icu/funkye/clever/llm/OpenAiResponsesCloudBridgeContractTest.java	Java test source or fixture	P04 B02 F01 F08 F09 F10	Referenced in review	48afc72cddc18643e0770fc7487609efa91cce8d
+core/src/test/java/icu/funkye/clever/llm/OpenAiResponsesFilesHttpTest.java	Java test source or fixture	F11	Referenced in review	d413aeb2689723be72ef60956194be18bb26b25f
+core/src/test/java/icu/funkye/clever/llm/OpenAiResponsesNativeLiteTest.java	Java test source or fixture	P03 F02 E13	Referenced in review	955de3ef6ba5a4e632d974858a6d7a4e95b56dac
+core/src/test/java/icu/funkye/clever/llm/OpenAiResponsesNativeSearchTest.java	Java test source or fixture	F03	Referenced in review	5b06ffcedc0b553ddc1b8ea85e0002bfed165579
+core/src/test/java/icu/funkye/clever/llm/OpenAiResponsesTest.java	Java test source or fixture	P03 F05 F07	Referenced in review	77149f825f9ccf25ba7f8a10866435a1771e1ca9
+core/src/test/java/icu/funkye/clever/llm/OpenAiSpeechContractTest.java	Java test source or fixture	M03 E16	Referenced in review	269f24dc13917587eedeaa940bef3046fef6d823
+core/src/test/java/icu/funkye/clever/llm/OpenAiStreamTest.java	Java test source or fixture	B08 H02 H03 H08 H14 H15	Referenced in review	5145895b633643f26ff61fd13b6385a84a4c08b2
+core/src/test/java/icu/funkye/clever/llm/OpenAiTextCompletionsTest.java	Java test source or fixture	H16 E04	Referenced in review	2f54db16312047a0ec0114c23ee0ade8a511d1ca
+core/src/test/java/icu/funkye/clever/llm/OpenAiToolsTest.java	Java test source or fixture	H05	Referenced in review	6ce85191367aaff87a7f39cb7da313ce4c9e0f1b
+core/src/test/java/icu/funkye/clever/llm/OpenAiVideoHttpTest.java	Java test source or fixture	P08 P11 P13 J08 J09 E17 E18 E19	Referenced in review	4562f30951f7c30785c589a08d9d95831e50acea
+core/src/test/java/icu/funkye/clever/llm/OpenAiVideoJobsTest.java	Java test source or fixture	P09 P10 P11 J08	Referenced in review	8958c074fb22221139f51a398fa342e647cee970
+core/src/test/java/icu/funkye/clever/llm/RunwayVideoWireTest.java	Java test source or fixture	P12	Referenced in review	38d8b7ba7d16f99e531ad7c020ae0f3597b10830
+core/src/test/java/icu/funkye/clever/llm/StreamUsageAssertions.java	Java test source or fixture		Inventory only	f989a65cf06d25d976296cddc6580f94df2c7c27
+core/src/test/java/icu/funkye/clever/llm/VertexLegacyFunctionTest.java	Java test source or fixture	B21 H07	Referenced in review	8275627fc7b3b8065d198edad68741d682acb05f
+core/src/test/java/icu/funkye/clever/llm/VertexLlmTest.java	Java test source or fixture	B20 B21 B22 H09 H21 V05	Referenced in review	0d261b2555b038a12f2759a6aec9bd68f238ac1b
+core/src/test/java/icu/funkye/clever/observability/LatencySummaryTest.java	Java test source or fixture	L02 L03 L09	Referenced in review	23716bc319e6153bda71f3afee1ab4808f7d5b93
+core/src/test/java/icu/funkye/clever/observability/OtlpHttpTraceExporterTest.java	Java test source or fixture	T11 L08 L09	Referenced in review	e9506743c2753eaa0c2612069f00cbb52a65ab87
+core/src/test/java/icu/funkye/clever/observability/PlatformRuntimeMetricsTest.java	Java test source or fixture	L02 L03	Referenced in review	e2f5cd4d28990e153ff6ad05660131823ff389e9
+core/src/test/java/icu/funkye/clever/persistence/jdbc/JdbcLlmAccountingConcurrencyTest.java	Java test source or fixture	A09 A11 L10	Referenced in review	35ee173d9bcfeed5e97f07b577564618db47ae44
+core/src/test/java/icu/funkye/clever/persistence/jdbc/JdbcLlmBudgetSnapshotTest.java	Java test source or fixture	A02 A03	Referenced in review	d2d670a82b2491bcc23d5860f1a55bcd6eebab02
+core/src/test/java/icu/funkye/clever/persistence/jdbc/JdbcLlmCompositeSnapshotCrossDatabaseTest.java	Java test source or fixture	Q07 L11	Referenced in review	ab4cf626b1a382c1c3bc75bb8ca559e79faf8244
+core/src/test/java/icu/funkye/clever/persistence/jdbc/JdbcLlmRouteSnapshotTest.java	Java test source or fixture	G14 Q07	Referenced in review	1f86940e1f84bc3b415698afa2b3fe6e8bd47e52
+core/src/test/java/icu/funkye/clever/snapshot/BoundedSnapshotTest.java	Java test source or fixture	L09	Referenced in review	1910e6c2737f50f5e83bea281c0d046931a1215c
+core/src/test/java/icu/funkye/clever/upstream/ApacheRemoteMediaClientTest.java	Java test source or fixture	F09 F10	Referenced in review	f69049ede2d3eaf054ae761e9319949f2151668f
+scripts/smoke_llm_anthropic.py	Controlled smoke harness	B23 H19 E08	Referenced in review	482b97d609936ff2a895e7380829749f9e471f2c
+scripts/smoke_llm_audio_upload.py	Controlled smoke harness	M01 E14 E15	Referenced in review	f0832e18f55b4ad6b717539d4e9d81d520e2cf28
+scripts/smoke_llm_azure.py	Controlled smoke harness	B14	Referenced in review	cda854d02dde4fcbba96a983e7cafbb44bc38b4f
+scripts/smoke_llm_batch_jobs.py	Controlled smoke harness	J04 E27 E28 E29 E30	Referenced in review	209d82d1de4b62b81f97dd00814f1873d63a77e5
+scripts/smoke_llm_claude_code.py	Controlled smoke harness		Inventory only	a9ca1751beadd6b4e971607f726dea4a5329a0a8
+scripts/smoke_llm_codex_cli.py	Controlled smoke harness	F04	Referenced in review	fe613222bc7cc61328b9073f6e05f13d870cfcf8
+scripts/smoke_llm_completions.py	Controlled smoke harness	H16	Referenced in review	8fde5e47cb1a18a78e19a7099c1aaeb2d59353e6
+scripts/smoke_llm_console.mjs	Controlled smoke harness		Inventory only	b968b0f4ed031140c6469ad552087085b320d9b0
+scripts/smoke_llm_console.py	Controlled smoke harness		Inventory only	63607447224417cb98a1c82103de92c971f76fc9
+scripts/smoke_llm_database_outage.py	Controlled smoke harness		Inventory only	89224b063e3a4ff45ced028f6fe3fc60ed05110a
+scripts/smoke_llm_decisions.py	Controlled smoke harness	V08 E11 E12	Referenced in review	a7a6a31fc2154513f1930a5d4a4591414e1dd059
+scripts/smoke_llm_embeddings.py	Controlled smoke harness	V01 E05	Referenced in review	5cea2fc76c920ebe34c968b1d65230295c5814b6
+scripts/smoke_llm_files.py	Controlled smoke harness	J02 J03 E22 E23 E24 E25 E26	Referenced in review	23715068e12cf725120012c3a044359bb068fe4f
+scripts/smoke_llm_fine_tuning_jobs.py	Controlled smoke harness	J05 J06 E31 E32 E33 E34	Referenced in review	51e97bcdeabafb35de6772fe97eb047375bde197
+scripts/smoke_llm_gemini.py	Controlled smoke harness	B26 H24 L11 E02	Referenced in review	1e4b09b9d9e166cb6d9579f44bd12ddaeaac2461
+scripts/smoke_llm_image_edit.py	Controlled smoke harness	M06 E07	Referenced in review	83f2ad775e993e948b466550bfb02b25aead12c6
+scripts/smoke_llm_legacy_functions.py	Controlled smoke harness	H06	Referenced in review	900e1efa4675c5244618c08ce7e0bdacfefdc9a9
+scripts/smoke_llm_multimodal.py	Controlled smoke harness	H11	Referenced in review	4e2f2aa2abaf27e33989df9f0c1bc2182a95b3b9
+scripts/smoke_llm_openai_sdk.py	Controlled smoke harness	L11 E03	Referenced in review	6a75c0ce1fc82b6e41d32a496891ae926c4f5a15
+scripts/smoke_llm_passthrough.py	Controlled smoke harness	W08 W10 W11	Referenced in review	b2af40b8b476ae41253d1b1bf09f7b6f437fb705
+scripts/smoke_llm_provider_accounts.py	Controlled smoke harness	B09 B10	Referenced in review	a03979220fb8ca51a2051360519b4f39ba74c738
+scripts/smoke_llm_quota.py	Controlled smoke harness	Q06	Referenced in review	462fda1ef6ece277d574f4b025869dd1ae1670df
+scripts/smoke_llm_realtime.py	Controlled smoke harness	W01 E20	Referenced in review	59abdc91a49dc30e02c37052a9e209f711be3d6d
+scripts/smoke_llm_reasoning.py	Controlled smoke harness	B08 H10	Referenced in review	717349583468aba71c2b27f0fce6993eb750f475
+scripts/smoke_llm_responses.py	Controlled smoke harness	F07 E13	Referenced in review	d98995d8db0b7fd4c70f183d9c9dd1165e9f0bf8
+scripts/smoke_llm_responses_affinity.py	Controlled smoke harness	F06	Referenced in review	ba1d2fcb0fe0fa2abc42846aa8b641d5db296ad3
+scripts/smoke_llm_responses_bridge.py	Controlled smoke harness	F01	Referenced in review	d4d27eb38e09e923e491331caa7f4c0c6446694a
+scripts/smoke_llm_routing.py	Controlled smoke harness		Inventory only	57d0bfa2a65dbfddfc0c39925dec8064d5246cd7
+scripts/smoke_llm_stream_transports.py	Controlled smoke harness	H14 H15	Referenced in review	93d2db52fd1ed72aa31ee7b0e4f4c326e835dcc7
+scripts/smoke_llm_structured_output.py	Controlled smoke harness	H09	Referenced in review	a566160aba4ff84c3588d6c7443434e33394069a
+scripts/smoke_llm_tools.py	Controlled smoke harness	H05	Referenced in review	e183219d73a094ecd8d46fe0ac7df10999661409
+scripts/smoke_llm_usage.py	Controlled smoke harness		Inventory only	aa4618867d891600e12a75816ad5b45ba2212c5c
+scripts/smoke_llm_video_jobs.py	Controlled smoke harness	P13 J09 E17 E18 E19	Referenced in review	4c7b464bceeba4aeee783f0c3ad84af5dc307047

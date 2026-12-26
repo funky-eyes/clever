@@ -1,0 +1,11 @@
+Revision	Path	Lines
+3061a56f4bd1bdd81d026d8065b777a2e18deec3	crates/aisix-proxy/src/lib.rs	14578
+3061a56f4bd1bdd81d026d8065b777a2e18deec3	schemas/resources/guardrail.schema.json	2070
+3061a56f4bd1bdd81d026d8065b777a2e18deec3	schemas/resources/provider_key.schema.json	413
+af56118ea7a54a755a61e9b55a198e7df5c5da14	core/src/main/java/icu/funkye/clever/llm/OpenAiApi.java	2413
+af56118ea7a54a755a61e9b55a198e7df5c5da14	core/src/main/java/icu/funkye/clever/llm/OpenAiJobs.java	382
+af56118ea7a54a755a61e9b55a198e7df5c5da14	core/src/main/java/icu/funkye/clever/server/Http1WebSocketUpgrade.java	388
+af56118ea7a54a755a61e9b55a198e7df5c5da14	docs/llm-aisix-controls.md	207
+af56118ea7a54a755a61e9b55a198e7df5c5da14	docs/llm-aisix-operations.md	44
+af56118ea7a54a755a61e9b55a198e7df5c5da14	docs/llm-aisix-providers.md	313
+af56118ea7a54a755a61e9b55a198e7df5c5da14	docs/llm-registry.md	1690

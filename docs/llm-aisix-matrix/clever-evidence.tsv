@@ -1,0 +1,365 @@
+Path	Git blob	Checks
+core/src/main/java/icu/funkye/clever/audit/DataPlaneAuditService.java	1663775bbd52c14a18d0ec71be7e5c4fa5bfdff2	L04 L09
+core/src/main/java/icu/funkye/clever/auth/LlmOidcCallers.java	80f307757bdb91d973e8a2f255b985febcdcfd02	R12 R13 Q01 Q08
+core/src/main/java/icu/funkye/clever/auth/LlmUsageIdentity.java	d8e5bce547ccda6f075d6da3921a0b8be3919f58	R13 T03 Q08
+core/src/main/java/icu/funkye/clever/llm/AnthropicChat.java	105b455ee3a096e02a8936c2e0054568381a3cfb	B23 B24 B25 H07
+core/src/main/java/icu/funkye/clever/llm/AnthropicEvents.java	07b1fcd9816ed48b1ebb4a90793123588b94155d	B23
+core/src/main/java/icu/funkye/clever/llm/AnthropicMessageEvents.java	e984120e5f606b4b8a36b31cd9efb1d61b3e48f2	H19
+core/src/main/java/icu/funkye/clever/llm/AnthropicMessages.java	202195d6259e6b896094ee667ff084ca2ef1e766	P01 P02 B22 B24 H17 H19 H20 H21 E08 E09
+core/src/main/java/icu/funkye/clever/llm/AnthropicOutputEvents.java	ef0cd8057dfd4e2ddb27bb9c5cc74d06d0f367bd	H19
+core/src/main/java/icu/funkye/clever/llm/AnthropicPromptCache.java	729d6d4143e283a013d3cb7188eb9ce5523aef34	B25
+core/src/main/java/icu/funkye/clever/llm/AzureCohere.java	1784c90368e125fd156e7d797a2c2c2664bd941e	P06 P07 B16 B27 V06
+core/src/main/java/icu/funkye/clever/llm/AzureOpenAi.java	e70dd6aceb13f3836e1fa334637b34ede199e612	P04 B14 B15 B16 M05 W04 X02
+core/src/main/java/icu/funkye/clever/llm/BedrockConverse.java	67ab4bd9573b66323ad7bde89ce1720ebf5b2663	B18 B19 H07 H11
+core/src/main/java/icu/funkye/clever/llm/BedrockEventStream.java	8dad1b6e75d225d250a7d3737aa79fc9341810e4	B19
+core/src/main/java/icu/funkye/clever/llm/BedrockLlm.java	ba2629777db4f4d41d2f074e9711a06fdf36578a	P06 B17 B18 H21 V04 X01
+core/src/main/java/icu/funkye/clever/llm/BedrockSigV4.java	83c6f873fb345a01668973aee54ca9e87e833907	B17
+core/src/main/java/icu/funkye/clever/llm/GeminiGenerateContent.java	72ddf85b6c9de596c184a8847a58ec681b479b47	B26 H24 W12 E02 E35
+core/src/main/java/icu/funkye/clever/llm/GeminiGenerateRequest.java	47959945fc6409d8017e04b63fae33cd81fbfb47	H22 H23
+core/src/main/java/icu/funkye/clever/llm/GeminiGenerateResponse.java	ea8adf13c61b907c888e9ab39c46f39680915b27	H22 H23 H24
+core/src/main/java/icu/funkye/clever/llm/GeminiToolSchema.java	2a1b115d70d0b5070f1d89d2c7642361738962de	H22
+core/src/main/java/icu/funkye/clever/llm/GoogleGemini.java	08e2e3594b9356e9edd7067de5edaa6696967ef8	B26 V03
+core/src/main/java/icu/funkye/clever/llm/LlmAccountingAttempt.java	8d7913d04b82f5a0791fa937d0bb047fc080c3eb	A09
+core/src/main/java/icu/funkye/clever/llm/LlmAsyncExplanationLookup.java	ba5d1855c471866f02d09f743736f0f69278c589	W13
+core/src/main/java/icu/funkye/clever/llm/LlmBackgroundHealth.java	e5d72b391a2c88457832f8aa18aa7e6dcde8593d	R10
+core/src/main/java/icu/funkye/clever/llm/LlmBillingHealth.java	e8e1e99eb0ccd2f0aee65314d7b9bebe76240740	A10
+core/src/main/java/icu/funkye/clever/llm/LlmBudgetNotifier.java	3af25a80c75b61461480f473135c561bcac8246b	A08
+core/src/main/java/icu/funkye/clever/llm/LlmBudgetTags.java	36f484f66cae5b13f941e88fbb4acbefd0cc6b44	R03 A05 A06
+core/src/main/java/icu/funkye/clever/llm/LlmCacheControl.java	a4e223fa62bf73fa1aab8c5ae8a4a86e8a586361	C04 K03
+core/src/main/java/icu/funkye/clever/llm/LlmCallerAccess.java	b58e2e7883a0f94beaea24a03aaef2cf565e88ee	B09 B11 B12 B13 W09 Q01 Q02 Q07 Q08 L11 E01
+core/src/main/java/icu/funkye/clever/llm/LlmChatEnsemble.java	166202fcdfee7310916f74de0fa77326b5801441	D12 D13 D14
+core/src/main/java/icu/funkye/clever/llm/LlmChatGuardrails.java	666ef6f8e40fd1fa5330142972352531c8f5c566	C09 C11 C15 G01 G02 G04 G05 G06 G07 G08 G09 X06
+core/src/main/java/icu/funkye/clever/llm/LlmClientIp.java	9e4810033a5e407a421b9515a9bd3822d0c8117c	Q02
+core/src/main/java/icu/funkye/clever/llm/LlmDatabaseAccounting.java	6f65f996fc3d1102fe50ce886630ea3b1ca9aa3c	Q03 A02 A09
+core/src/main/java/icu/funkye/clever/llm/LlmDatadogUsageExporter.java	ce09e19bf813a369d1b3de5edcc87677ca846d2b	T07
+core/src/main/java/icu/funkye/clever/llm/LlmEffortMapping.java	3c8d76f45af962b416eb0649909d0b5072dcd86c	R11 H10
+core/src/main/java/icu/funkye/clever/llm/LlmExactChatCache.java	f31a5294c73c84cde84a96397cf4125e78204133	C01 C02 C03 C05 T04 K01 K02 K03
+core/src/main/java/icu/funkye/clever/llm/LlmExternalChatInspector.java	ac8569a04e3c7532d8e178e26bd660867cf97fdc	C16 C17 C18 C19 G02 X01 X02 X03 X04 X05 X06 X07
+core/src/main/java/icu/funkye/clever/llm/LlmFileStore.java	de3eb63c9430adda9f7d705ccfa7de5c30fb1fbc	J01 J02
+core/src/main/java/icu/funkye/clever/llm/LlmFunAsr.java	8a77bc13921fbf109df90ab77ef7926c76420a95	C13 W05 A12 E21
+core/src/main/java/icu/funkye/clever/llm/LlmFunAsrWire.java	3a894df5f4dc92b5d146ae87beaab46ca46a227c	C13 W05 E21
+core/src/main/java/icu/funkye/clever/llm/LlmGuardrailBindings.java	29e0f33b268135230c142417388de5e587686157	C10 C12 G01 G10 G11 G12 G14
+core/src/main/java/icu/funkye/clever/llm/LlmHeadroom.java	f2404b737dde5754c88612ef443b8a4117380e84	P14 P16 P19 P21
+core/src/main/java/icu/funkye/clever/llm/LlmHeadroomTranscript.java	2006549ec57537c53abe62c736276953aafddcae	P15
+core/src/main/java/icu/funkye/clever/llm/LlmHeadroomTurn.java	1d81300e4c80710b712bb0afe90c6137ec6d71a6	P15 P18 P20 P21
+core/src/main/java/icu/funkye/clever/llm/LlmHealthPolicy.java	4da217298988763e9ce99b5bc9f33b041b1f0cb8	R10 D07
+core/src/main/java/icu/funkye/clever/llm/LlmHttpPluginSnapshot.java	f4192ea84eb25fc9bde2bb0f64ea404890dda243	C15 X07 X08 X09
+core/src/main/java/icu/funkye/clever/llm/LlmInstructionHistory.java	f0ce7379812518cb1944ff5a2af0d4461fe065d7	H04
+core/src/main/java/icu/funkye/clever/llm/LlmInstructionPolicy.java	69f68879f4bd8195278e9ab60c79a3fd3ce5516b	H04
+core/src/main/java/icu/funkye/clever/llm/LlmJdbcChatCache.java	3ac1703afb4328683c8a25f29c2eb08cc8027d8a	C03 C07 C08 K05
+core/src/main/java/icu/funkye/clever/llm/LlmJobStore.java	a3c7f9da038df5f2bfe26bad2e536da0d3a3d12e	J01 J07
+core/src/main/java/icu/funkye/clever/llm/LlmLocalAccounting.java	ee3a9ebd8cc3272263627b580bcc3dff326ac955	A09
+core/src/main/java/icu/funkye/clever/llm/LlmLocalBudgetAdmission.java	3dbd74f6528e7ef2dc6664bdfdcae4a60bb6eb77	T01 A02 A03 A04
+core/src/main/java/icu/funkye/clever/llm/LlmLocalFileStore.java	386e2ac21dbc5edaac1e6d01bf996acf6ef06152	J03
+core/src/main/java/icu/funkye/clever/llm/LlmLocalHealthStore.java	48b5945f8ac549ab07378d5b25ef8196d545beba	D07
+core/src/main/java/icu/funkye/clever/llm/LlmLocalJobStore.java	b5c080731c96e60e4d2319992c2cad3f356d0fa6	J07
+core/src/main/java/icu/funkye/clever/llm/LlmLocalQuotaAdmission.java	081aca4b28082607d210e558a3f080994054fbac	R02 R05 T01 Q03 Q04 Q05
+core/src/main/java/icu/funkye/clever/llm/LlmLocalRoutingSignals.java	da6c526b6ba1eae466b7313b769038c8856b0dd9	D05 D06
+core/src/main/java/icu/funkye/clever/llm/LlmLocalVideoStore.java	085df9cb326a9e5e7321dd57055343d8673c7397	J09
+core/src/main/java/icu/funkye/clever/llm/LlmManagementApi.java	ef660e8a041c8f9479a0c60577ada9d6d05d36f3	P14 C02 B01 B04 B05 B13
+core/src/main/java/icu/funkye/clever/llm/LlmModelNetworks.java	28adc3b0c5328d18465fae6d7047080b6e5d35be	Q02
+core/src/main/java/icu/funkye/clever/llm/LlmMultipartForm.java	b838124887bfaba00c2a116b83f8fed2decf71ff	M02 M06
+core/src/main/java/icu/funkye/clever/llm/LlmNativeClassifier.java	6d21b4e835e186ae836244fcd38cd327169d6041	D11
+core/src/main/java/icu/funkye/clever/llm/LlmObjectUsageExporter.java	72c09fa7a173518d25345eb64b0f22d428ec4f55	T09 T10 L05 L06
+core/src/main/java/icu/funkye/clever/llm/LlmPassthrough.java	af5ec1702908cd21d7999b5c1f38660f06899fdb	W08 W09 G13
+core/src/main/java/icu/funkye/clever/llm/LlmPassthroughMatch.java	d90c5857bdda4381ac98195b7a8dd8cbcae5517e	W06 W07 W10
+core/src/main/java/icu/funkye/clever/llm/LlmPassthroughUsage.java	80bc130d96a87f9bbe6e411c6c22cb5c9bdf6cc0	V07 W11
+core/src/main/java/icu/funkye/clever/llm/LlmPassthroughWire.java	4dbdc484b5bfec9fbad68602a96ab7744ea20a72	W09 W10 W11
+core/src/main/java/icu/funkye/clever/llm/LlmPriceSnapshot.java	200956010203ad5d142ca37fc32d42aff76c55de	D04 A01 A12
+core/src/main/java/icu/funkye/clever/llm/LlmProtocolGuardrails.java	9a9a771075dc0c25f383cd0bbe3a78500ba92df8	C13 G05 G06 G07 G09 G10 G11 G12 G13 X09
+core/src/main/java/icu/funkye/clever/llm/LlmProviderAccountStore.java	2f15ddc0ca90ddb56f7e185c0145df95d301a5a0	B09 B10 A06
+core/src/main/java/icu/funkye/clever/llm/LlmProviderParameters.java	062b4a1c4fc668dea49f46b40792929add36e504	B06 B07 B08
+core/src/main/java/icu/funkye/clever/llm/LlmProviderThrottle.java	2d936ecb4b70199566db68bcaf6c239a797ff833	B10 B29
+core/src/main/java/icu/funkye/clever/llm/LlmQuotaManagementApi.java	01f381590e550ee29cf9ff1688cea9343d534cfc	R01
+core/src/main/java/icu/funkye/clever/llm/LlmQuotaPolicy.java	50fda708d55d14dfc7fdd26e6a6f87588ec65d32	R01 R02 R03 R04 R05 Q05
+core/src/main/java/icu/funkye/clever/llm/LlmQuotaStore.java	5ceaa17f4e0e1dda298b9eacd8d6e28b7e3d8648	Q06
+core/src/main/java/icu/funkye/clever/llm/LlmRateLimitHeaders.java	c32b077f73dd4ddc0fff64e81b87128d856f8b30	B29 Q06
+core/src/main/java/icu/funkye/clever/llm/LlmRealtime.java	9fc02e3fbcdefa4f1508f5150fcad9c5d94bc7a3	C12 C14 W01 W02 W03 W04 E20
+core/src/main/java/icu/funkye/clever/llm/LlmRealtimeBinaryPolicy.java	a86c3470bc32554f9410baa6ac0b95ab258d9d3c	C14
+core/src/main/java/icu/funkye/clever/llm/LlmRealtimeSocket.java	9074bdc9eef7ac84246085c08b5c0999c8e48d2d	W03
+core/src/main/java/icu/funkye/clever/llm/LlmRealtimeWire.java	56706ecc0f411b6ab5bdf1c48c495d2cc7c01779	C12 W01 W02 W03 E20
+core/src/main/java/icu/funkye/clever/llm/LlmRegistry.java	e148fe14de538525b20708f2dea289b74227a592	P05 P08 C01 R06 B01 B02 B04 B05 B13 B14 B27 J08
+core/src/main/java/icu/funkye/clever/llm/LlmRequestExplanation.java	edf00b0ff23781fa83ec974e044d5ec2355fda34	B29 W13 L01
+core/src/main/java/icu/funkye/clever/llm/LlmResponsesAffinity.java	61e71bae0f76ca0fd6ecac62db4aaf1ca7aa5d75	F06
+core/src/main/java/icu/funkye/clever/llm/LlmResponsesSurface.java	40429502b9836a81e06a23a371e59c82fac4e384	P04 B02 F01
+core/src/main/java/icu/funkye/clever/llm/LlmRetryPolicy.java	f6f49336fd668ed56511a7a569b8d6eae446f48e	R09 D08
+core/src/main/java/icu/funkye/clever/llm/LlmRoutingOptions.java	64fb4fca69fc91dea1335f8ed5755d9a9246fef3	R07 R09 D01 D02 D03
+core/src/main/java/icu/funkye/clever/llm/LlmRoutingTags.java	bba809282a7c094dfeb3355f76924cc0dc901390	R08
+core/src/main/java/icu/funkye/clever/llm/LlmS3UsageExporter.java	d956d6d08ac26ad93c71336d5f00199f0aeb52d2	T02 T03 T04 T10 L05
+core/src/main/java/icu/funkye/clever/llm/LlmSemanticChatCache.java	c37d812703bbfa9b986b96d51ae951b71344ec91	C06 C07 C08 K02 K04
+core/src/main/java/icu/funkye/clever/llm/LlmSemanticGuardrail.java	bd4f93cfd1d253d471d3e4f1156a3b92a9fc4c2b	G03
+core/src/main/java/icu/funkye/clever/llm/LlmSemanticProbe.java	cdfcb58af4ccc955adc4f3462db30da3fb058e2f	C06 G03 X08 K04 K06 D09 D14
+core/src/main/java/icu/funkye/clever/llm/LlmSemanticRouting.java	f2ec223e2b13e3274e93d27b09364ed2dcffc9e2	D09 D10 D11
+core/src/main/java/icu/funkye/clever/llm/LlmSharedChatCache.java	4ec371967f715ea84a44af327c98483171c03461	K01 K05
+core/src/main/java/icu/funkye/clever/llm/LlmSlsUsageExporter.java	0a7225aaa7041988664f7352065182313b62d2ed	T08 X04 L04
+core/src/main/java/icu/funkye/clever/llm/LlmSpendStore.java	002a492165204ca66e22c56a4a2d11d65cdf8f4c	A01 A03 A04 A08
+core/src/main/java/icu/funkye/clever/llm/LlmSseSummary.java	b3cfc21279acf8529d45ff4a48d8615fa611bfbf	H14 H15 L08
+core/src/main/java/icu/funkye/clever/llm/LlmTargetBudgetDenials.java	ac6cf4ac89ea05ff3f9346121aabcff58f99b62c	A07
+core/src/main/java/icu/funkye/clever/llm/LlmTargetSelection.java	f36e413bbf27b4cb106e7e5d1e1f226188d79dfe	R06 R07 D01 D02 D03 D04 D05 D06 A07
+core/src/main/java/icu/funkye/clever/llm/LlmTargetTimeouts.java	d0f02652de3107a8afe0dba1456d1bdfc9e545d5	B30 D08
+core/src/main/java/icu/funkye/clever/llm/LlmUsageAttempt.java	21593f9e4fcea1ff68ce0d99d9962ec067af34ff	P17 T01 T11 K06 D14 A12 L01 L02
+core/src/main/java/icu/funkye/clever/llm/LlmUsageAttribution.java	386bb7647644f271be13c49fcab62d43fb1cde4e	K06 L04
+core/src/main/java/icu/funkye/clever/llm/LlmUsageEstimator.java	6b4258293af094ac124eb16f63fcbf03b6b293e3	V02
+core/src/main/java/icu/funkye/clever/llm/LlmUsageEventCodec.java	fa94206c23d147ce19ea0288feb43459b84b4c1e	L01
+core/src/main/java/icu/funkye/clever/llm/LlmUsageEventPublisher.java	3523569b7c2d09d1c994c5a55492f5dc5b90a5c1	L07
+core/src/main/java/icu/funkye/clever/llm/LlmUsageExportWorker.java	fe52e9cd4ca5ed2b810a13fb31027a0fecfde735	T06 L07
+core/src/main/java/icu/funkye/clever/llm/LlmUsageJournal.java	0a33ea3ac133888f553502a1c21c7ab669a15b08	A10
+core/src/main/java/icu/funkye/clever/llm/LlmUsageWriteQueue.java	447c1fa0c0cac1b8276bb2dc389825978185dbac	A10
+core/src/main/java/icu/funkye/clever/llm/LlmWildcardAlias.java	8bfcc6dae794723ebb006b9a774a6ce1c2a1298e	B11
+core/src/main/java/icu/funkye/clever/llm/OpenAiAnthropicBridge.java	8351e63c0382ef81df29b87d04a444ae4eca87ca	H18 H20
+core/src/main/java/icu/funkye/clever/llm/OpenAiAnthropicEvents.java	12a34f5df0e4936724b4f2839e3d1197fe187710	H08 H18
+core/src/main/java/icu/funkye/clever/llm/OpenAiApi.java	fd29d8a8fdb6bfbafb51a25d03fa6921fbaff062	P16 P17 P19 P20 C04 C09 B02 B10 B12 B28 B30 H09 H17 F01 V08 M03 M04 J06 W06 W07 W08 W12 W13 K02 D10 D12 D13 L10 L11 E01 E02 E03 E04 E05 E06 E07 E08 E09 E10 E11 E12 E13 E14 E15 E16 E17 E18 E19 E22 E23 E24 E25 E26 E27 E28 E29 E30 E31 E32 E33 E34 E35
+core/src/main/java/icu/funkye/clever/llm/OpenAiAudioUpload.java	99add1b82a1b9310b6db9fc37e928555118945d0	M01 M02 G12 E14 E15
+core/src/main/java/icu/funkye/clever/llm/OpenAiBatchJobs.java	d7534aaf546c32c6c70f15ebc26e1144656f34cf	T05 J04 E27 E29
+core/src/main/java/icu/funkye/clever/llm/OpenAiChatAdapter.java	9da3cb879b2e669db88345ea39d717799751a9ee	P01 P05 B03 B04 B06 B07 B08 B28 H01 H03 H05 H10 E03
+core/src/main/java/icu/funkye/clever/llm/OpenAiChatAudio.java	ecb4e1b968675a98839553ae0a6a013bdd4121ba	H12 H13
+core/src/main/java/icu/funkye/clever/llm/OpenAiChatContent.java	557eccc6a3f281ff2b5a53dac010d4813c9ea65b	H03 H11 H12
+core/src/main/java/icu/funkye/clever/llm/OpenAiChatJson.java	6407a2f7067e337f2938e8050589832a3b4faef8	H09
+core/src/main/java/icu/funkye/clever/llm/OpenAiChatLogprobs.java	ba408858c0248030030626eb43368a40bdf8b763	H02
+core/src/main/java/icu/funkye/clever/llm/OpenAiDecisions.java	8866d4d88656f84f34b8bf4a17a1c18790554346	P05 V08 E11 E12
+core/src/main/java/icu/funkye/clever/llm/OpenAiEmbeddings.java	b9836e31aa04a89830efc9a45bf33aa5a3a57037	P07 V01 V02 V03 V04 V05 E05
+core/src/main/java/icu/funkye/clever/llm/OpenAiFiles.java	0310992a9a9afe4df2b0e5a664ddd2131bd0e4de	F11 J02 J03 E22 E23 E24 E25 E26
+core/src/main/java/icu/funkye/clever/llm/OpenAiFilesWire.java	a35fca5d1741880ac5fd0da3c2a2ea7872157891	J01 E22
+core/src/main/java/icu/funkye/clever/llm/OpenAiFineTuningJobs.java	d3e8c1fd60c105fef18a1fa26500749677c6d521	J05 J06 E31 E33
+core/src/main/java/icu/funkye/clever/llm/OpenAiImageEdit.java	225e3e84940a438684c8223861a9aaac12545d15	M06 E07
+core/src/main/java/icu/funkye/clever/llm/OpenAiImageGeneration.java	421015360da6619f1aff55cf7df9d1afc89ad334	M04 M05 E06
+core/src/main/java/icu/funkye/clever/llm/OpenAiJobFiles.java	102ffc32aaba768700351356f083824005e0c94c	J01 J07
+core/src/main/java/icu/funkye/clever/llm/OpenAiJobJsonLines.java	fa5aa16099071d22ef7cdb4f13ae2742b1bb0f6f	J04 J05
+core/src/main/java/icu/funkye/clever/llm/OpenAiJobs.java	cc4d62ab08e00cbb2be88e3461ca77fb970f7cb1	T05 J05 J06 E27 E28 E29 E30 E31 E32 E33 E34
+core/src/main/java/icu/funkye/clever/llm/OpenAiRerank.java	4e7f080f2f59307945f75dac45a6687503cf2607	B03 V06 V07 G11 E10
+core/src/main/java/icu/funkye/clever/llm/OpenAiResourceTransport.java	6166201e9b38003c3e3228062555b3fbace0fa09	B15
+core/src/main/java/icu/funkye/clever/llm/OpenAiResponseEvents.java	cc248fa82d46d31c17f7e51c0e3c0053168e4833	P03 F07
+core/src/main/java/icu/funkye/clever/llm/OpenAiResponses.java	c48be52e58d90bfe816e84631fbc7a3b681890b6	P03 F02 F03 F05 F06 E13
+core/src/main/java/icu/funkye/clever/llm/OpenAiResponsesBridgeTools.java	7ec3b7cafe28c0659215cad6181684c36075e493	F02 F03
+core/src/main/java/icu/funkye/clever/llm/OpenAiResponsesChatBridge.java	8fd7f5728bf21d9158247de3c9701b6249805bde	F04 F05 F08
+core/src/main/java/icu/funkye/clever/llm/OpenAiResponsesChatEvents.java	9dd06f82e711183f27eead33bf4abd2c8eee016d	F04 F07
+core/src/main/java/icu/funkye/clever/llm/OpenAiResponsesFiles.java	438c6d1c1ae025673c847d9ccfcd93260394b429	F11
+core/src/main/java/icu/funkye/clever/llm/OpenAiResponsesMedia.java	250d056508b2f3b13fba2a762d90a879461ea740	F08 F09 F10
+core/src/main/java/icu/funkye/clever/llm/OpenAiSpeech.java	1e004263748868295cfc03ca3ef55de82c3934e9	M03 E16
+core/src/main/java/icu/funkye/clever/llm/OpenAiSseDecoder.java	9f85244a6813172c381226d094d2e80817bee042	H15
+core/src/main/java/icu/funkye/clever/llm/OpenAiStreamChunks.java	2fafa7f3c683165d48eb8da5eb6362c6166da7d1	B08 H01 H02 H06 H08 H13 H14
+core/src/main/java/icu/funkye/clever/llm/OpenAiStreams.java	72729991cd868814c8c051ad35045da67e463260	H14 H15 H16 M01 G08
+core/src/main/java/icu/funkye/clever/llm/OpenAiTextCompletions.java	cfcae94d0c414777301f62c8ccb50ddd08dd475b	H16 E04
+core/src/main/java/icu/funkye/clever/llm/OpenAiTools.java	fe7625b24cba97d16d6be71e745eda3af242096a	H05 H06
+core/src/main/java/icu/funkye/clever/llm/OpenAiVideoJobs.java	515d4a90ff44920d212b6d29329cd19ae26a91cd	P08 P13 J08 J09 E17 E18 E19
+core/src/main/java/icu/funkye/clever/llm/OpenAiVideoWire.java	c6812ba6370b4461e5753623d4fc517fb1c6b20a	P11 J08
+core/src/main/java/icu/funkye/clever/llm/RunwayVideoWire.java	39bf073adcab1532a8fdb91387603159c34b8b08	P12
+core/src/main/java/icu/funkye/clever/llm/SeedanceVideoWire.java	31223556573f9a52baea1b50690751299ede66bd	P10
+core/src/main/java/icu/funkye/clever/llm/VertexGeminiWire.java	eecccc49e35f3ae5c2bb52783fd4e75a76cad07b	B21 H09 H23
+core/src/main/java/icu/funkye/clever/llm/VertexLlm.java	7ed84d25627f8f121128a8672a7019f8604fdfad	B20 B21 B22 H07 H21 V05
+core/src/main/java/icu/funkye/clever/llm/VertexOAuth.java	25943b085e465a96b2fffb1a75baa7d9adae69a5	B20
+core/src/main/java/icu/funkye/clever/llm/WanVideoWire.java	140076c2d101f277926161dc737bcc3dad2a8b4a	P09
+core/src/main/java/icu/funkye/clever/observability/LatencySummary.java	7c31bf7f6f9fd29441bc82b74e019f0f76146f4e	L02 L03 L09
+core/src/main/java/icu/funkye/clever/observability/OtlpHttpTraceExporter.java	87f467e739df032728b1241d826b53655195efaa	T11 L08 L09
+core/src/main/java/icu/funkye/clever/observability/PlatformRuntimeMetrics.java	11c90ad16c9a9151bba4cc3ce247339a815da238	T12 L02 L03
+core/src/main/java/icu/funkye/clever/observability/TelemetrySettings.java	d912b75b2a4d5cc0bef4ee42d8300366b1d7e626	T11 L08
+core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmBudgetAlerts.java	a002f233691ff3f58b468ede429553691608f89d	A08
+core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmBudgetTags.java	848a681d1dc3d59f7e2b76ca725586cb8e64592d	A06
+core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmCompositeSnapshotLoader.java	4d58b6a706abcd4630f055ecceb17e20b4322e67	Q07
+core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmConditionalBudgets.java	3b06cb0c27978fff3cd6c45328fd74f4deffa4a4	A05
+core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmHealthStore.java	635d2be2539b9816b420eda1fe7d5b9dcc716f75	D07
+core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmQuotaStore.java	4d8a62f24b7d690165ca4f82d92d5c34c165b630	Q03 Q04 Q05 A11
+core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmRouteSnapshot.java	7b470d5c9a3d346ebc007d6a0339e870e4ffec3d	G14 K05 Q07
+core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmSpendStore.java	1e6bbc5f167b73a2ca309e5d0eb92cc58b16afa3	A02 A03 A04 A07 A11
+core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmUsageStore.java	76192c79f78a1ec424a5ddb16cf9417f128d3c9f	T01 T02 A09 A11 L10 L11
+core/src/main/java/icu/funkye/clever/server/Http1WebSocketUpgrade.java	b1e535fd583bfbad55998eaa623621a9941922be	E20 E21
+core/src/main/java/icu/funkye/clever/snapshot/BoundedSnapshot.java	4d00a2b5c910b6cb8f076cc034e8032dff68c38c	L09
+core/src/main/java/icu/funkye/clever/upstream/ApacheRemoteMediaClient.java	ae57f1df041dd19b9af5aa91de58eb8ffa18a436	F09 F10
+core/src/test/java/icu/funkye/clever/audit/DataPlaneAuditServiceTest.java	adf7551c74d1e9d18f6f152154f6785d43a0fdac	L04 L09
+core/src/test/java/icu/funkye/clever/auth/LlmOidcCallerContractTest.java	97e0a81ee6682226a4cc4071cc76dbf55f4f526d	R12 R13 Q01
+core/src/test/java/icu/funkye/clever/auth/LlmUsageIdentityTest.java	25ed5d3728893ba4a38e88da3b3fcf0b55a62508	T03
+core/src/test/java/icu/funkye/clever/llm/AnthropicChatTest.java	991580bad260e601c9d591c97ccbc69bc34ba37b	B23 B24 B25 H04 H19
+core/src/test/java/icu/funkye/clever/llm/AnthropicLegacyChatTest.java	4b95888274a08117ccfd77909a113337bc456919	H07
+core/src/test/java/icu/funkye/clever/llm/AnthropicLegacyHistoryTest.java	6b253586a21c8f9ca949d263e3939a625b50e721	H07
+core/src/test/java/icu/funkye/clever/llm/AnthropicMessagesTest.java	f13faa69a608d07c78670ee3ae2a01908489755e	P02 B24 H17 H19 H20 E08
+core/src/test/java/icu/funkye/clever/llm/AnthropicPromptCacheTest.java	2ab13c65bec485db5ebbea1fa4d2ab0461853399	B25
+core/src/test/java/icu/funkye/clever/llm/AzureOpenAiJobsContractTest.java	a949f8718d27aaeba48f09b3a14c40abbe63a221	T05 B15 J04 J05 E23 E28 E29 E30 E32 E34
+core/src/test/java/icu/funkye/clever/llm/AzureOpenAiMediaContractTest.java	3bdf18e4a805e532a14596aaf6af8b36fb0a7be8	B15 M01 M02 M05 M06 J02 E14 E24
+core/src/test/java/icu/funkye/clever/llm/AzureOpenAiTest.java	e4b1b4e1b8907bee4723aed32acd3a7915bbd33d	B14 B15 B16 W04 X02
+core/src/test/java/icu/funkye/clever/llm/BedrockDocumentsTest.java	7e87bedd98ce8f6e61729c83d7aa5ad5c937b1a7	H11
+core/src/test/java/icu/funkye/clever/llm/BedrockLegacyFunctionTest.java	db19ec228c70913534fe953e98d70b411f141134	B19 H07
+core/src/test/java/icu/funkye/clever/llm/BedrockLlmTest.java	9998680bb73b51966d15c1619e42a2ba65635ebf	B17 B18 B19 H21 V04 X01
+core/src/test/java/icu/funkye/clever/llm/GeminiGenerateHttpContractTest.java	b38e73f1708e417582814bf6b75f11985f9b3728	B26 H22 H23 H24 V03 W12 G11 E02 E35
+core/src/test/java/icu/funkye/clever/llm/GeminiGenerateRequestContractTest.java	72d622b9edaa192cec74966698c756323d62abb6	H22 H23
+core/src/test/java/icu/funkye/clever/llm/GeminiGenerateResponseContractTest.java	34078c997fb37fe8acf2eb765be7c09669123ba7	H22
+core/src/test/java/icu/funkye/clever/llm/LlmAccountingLifecycleTest.java	8d1df0bb0128773f4d3ed7e7bf25ee1c1ca8a11a	A09
+core/src/test/java/icu/funkye/clever/llm/LlmAdvancedRoutingHttpTest.java	aee2b683ee320c4f03ac3231fe2302188e869a84	R06 R07 D01 D02 D03 D04
+core/src/test/java/icu/funkye/clever/llm/LlmAsyncExplanationLookupTest.java	2f8a994f087b45095ffc0e630d58a415f4046c00	W13
+core/src/test/java/icu/funkye/clever/llm/LlmAttemptDiagnosticsTest.java	23a7cef1e0d2e101c9773efa25ddef2a583353ba	T11 L01 L02 L08
+core/src/test/java/icu/funkye/clever/llm/LlmAttributionHttpTest.java	2569f4f8d0a31b097f0c41bedceccec833ff28d9	T03 Q08 L01
+core/src/test/java/icu/funkye/clever/llm/LlmBackgroundHealthHttpTest.java	60d26b17d2c378a20e5426a576ab255c0085efbd	R10
+core/src/test/java/icu/funkye/clever/llm/LlmBillingAdmissionTest.java	26a713b3dab48114ce82f017384bc8a247eab850	A09
+core/src/test/java/icu/funkye/clever/llm/LlmBillingHealthTest.java	617333cb26d0fc6b316ac696a58d36c69100ba39	A10
+core/src/test/java/icu/funkye/clever/llm/LlmBudgetPeriodTest.java	7ba9cf90a3a3cdd7a9341fce29a880e58d704cdc	A03
+core/src/test/java/icu/funkye/clever/llm/LlmBudgetPublicationTest.java	f9066705df41e785ed7f7ab3af9160fec8b02e87	A03
+core/src/test/java/icu/funkye/clever/llm/LlmBudgetTagMatchingTest.java	1985d5bd7ecc80b88510f0498cd4af00d7c18b50	R03 A05 A06
+core/src/test/java/icu/funkye/clever/llm/LlmCacheHeadersTest.java	1e22fb89071f74e0adde71dfac300df87ef42937	C04
+core/src/test/java/icu/funkye/clever/llm/LlmCallerAccessContractTest.java	2519915510c9260bbdf7d8561a8d30eaf68e9b86	B13 Q01
+core/src/test/java/icu/funkye/clever/llm/LlmChatEnsembleTest.java	a5ba1e86fde82993adc2e0f236e5ffef3e18815b	D12 D13
+core/src/test/java/icu/funkye/clever/llm/LlmChatExtensionsHttpTest.java	9409f0b48a0898b22a4bcacd282996fa87ee02d9	C01 C02 C03 C04 C05 C06 C09 C16 C17 C18 T04 G02 G03 G07 X03 X05 X06 D09 D10 D11 D12 D13 D14
+core/src/test/java/icu/funkye/clever/llm/LlmChatGuardrailEscapedArgumentsTest.java	c904c29402b83c4956057a59c00b49442225600f	G05
+core/src/test/java/icu/funkye/clever/llm/LlmChatGuardrailEscapedInspectionTextsTest.java	aa233cc518e5c9c02c9a6728b5f2afd824390039	G05
+core/src/test/java/icu/funkye/clever/llm/LlmChatGuardrailEscapedOutputSplitTest.java	0eb7bbb0a24c7b60dae33f8896cf582f295bd460	G06
+core/src/test/java/icu/funkye/clever/llm/LlmChatGuardrailEscapedOutputTest.java	b72e6e0794fe1e9d4dc9c30daed502dc4ea1ac70	G06
+core/src/test/java/icu/funkye/clever/llm/LlmChatGuardrailEscapedSemanticHttpTest.java	a13381be5fae337bcafc80952fcff0c4a51e811e	G03 X08
+core/src/test/java/icu/funkye/clever/llm/LlmChatGuardrailEscapedStreamTest.java	d8c57c83b2f0eb3d262322779e826600fdbdc581	G08
+core/src/test/java/icu/funkye/clever/llm/LlmChatGuardrailToolArgumentsHttpTest.java	015e8c5951417f61e439082f5a4bc06f404f2ad5	C11 G05
+core/src/test/java/icu/funkye/clever/llm/LlmChatGuardrailToolHistoryHttpTest.java	793f0d7c8a0f3a53b465680e8295fbf8a3f05cc4	C11
+core/src/test/java/icu/funkye/clever/llm/LlmChatGuardrailsTest.java	6d61b79dbb0684304efc1eda2c230472a40145c6	G01 G02 G07
+core/src/test/java/icu/funkye/clever/llm/LlmChatPolicyHttpTest.java	d95c71ec4fbddb3893218b637ac551632211bb08	C10 G01 G06 G08 G09 G10 G14 K02 K03 K06
+core/src/test/java/icu/funkye/clever/llm/LlmClientIpTest.java	8c474d8b8a029044d9641db88ae9bdea2d3fc4b9	Q02
+core/src/test/java/icu/funkye/clever/llm/LlmConditionalQuotaContractTest.java	133ecf7f26dccf360a49ea6a5813b42a334aa9f3	R02
+core/src/test/java/icu/funkye/clever/llm/LlmConditionalQuotaHttpTest.java	6bfb1337b4bce7d7dfec45025e4a5a4c1da6f890	R01 Q05 Q06
+core/src/test/java/icu/funkye/clever/llm/LlmCooldownHttpCrossDatabaseTest.java	d355623d08eaff21e29121fb04a1e4851c0640ff	D07
+core/src/test/java/icu/funkye/clever/llm/LlmCooldownHttpSnapshotTest.java	1a6643914a517b69bcbc60d40cc5344da79f66a6	D07
+core/src/test/java/icu/funkye/clever/llm/LlmDatabaseOutageHttpTest.java	8b3aa6ba23a4e96b0ed4e0652ed5730bfad53363	K05 Q07 L11
+core/src/test/java/icu/funkye/clever/llm/LlmDatadogUsageExporterTest.java	518b16526a23d9cb9f25116f7290349edd842b9d	T06 T07 T12 L07
+core/src/test/java/icu/funkye/clever/llm/LlmDispatchDeadlineTest.java	351bf424630c937873201e1802dc10493a020477	B30
+core/src/test/java/icu/funkye/clever/llm/LlmEffortMappingTest.java	e2c10b877eaece45abacacfe9301a3c120e5ecfa	R11 H10
+core/src/test/java/icu/funkye/clever/llm/LlmExactChatCacheTest.java	d2c3dd0fb3be2a15ba11b7f7c218fad5223907b9	C01 C02 C05 T04 K01 K02 K03
+core/src/test/java/icu/funkye/clever/llm/LlmExternalChatInspectorTest.java	85bd0af31d6d78c44984050079204a62fb98a28e	C16 C17 C18 C19 X01 X02 X03 X04 X05 X06
+core/src/test/java/icu/funkye/clever/llm/LlmFileStoreContractTest.java	263e8e3fb587833754b888f98ae544aa1cd2e541	J01 J02 J03
+core/src/test/java/icu/funkye/clever/llm/LlmGuardrailBindingsTest.java	8de074902dfddb663c647a77de2b92793c87d313	C10 G10 G12 G14
+core/src/test/java/icu/funkye/clever/llm/LlmGuardrailInputWindowTest.java	00f26645bb3a99555449a36e76b1abe8b578c863	G04
+core/src/test/java/icu/funkye/clever/llm/LlmGuardrailRuleWindowTest.java	5d91092a67979f59a6616d444e1fe130fc626b91	G04
+core/src/test/java/icu/funkye/clever/llm/LlmHeadroomContinuationHttpTest.java	d6cea48523f5f206b6695c537b4dde0f22a16aed	P15 P16 P17 P18 P19 P20 P21
+core/src/test/java/icu/funkye/clever/llm/LlmHeadroomHttpTest.java	17bd508c8c8309580a0eadd9f9535a343247d4da	P14 P21
+core/src/test/java/icu/funkye/clever/llm/LlmHeadroomTranscriptTest.java	fbc22637436435e8cb95acb94193206737be4533	P15
+core/src/test/java/icu/funkye/clever/llm/LlmHttpPluginCrossDatabaseTest.java	8fae118c16c46ada50e0de4d1161b85fb16a32b1	C15 X07 X08 X09
+core/src/test/java/icu/funkye/clever/llm/LlmHttpPluginSnapshotTest.java	4a86b319b02859fbba15cf55f735a06743ed697e	C15 X07 X09
+core/src/test/java/icu/funkye/clever/llm/LlmInstructionHistoryTest.java	01c410953672588f17b0aa8e9dfa067a0cf8528c	H04
+core/src/test/java/icu/funkye/clever/llm/LlmInstructionPolicyTest.java	9ae387a5928093624e31fbee508935600872a026	H04
+core/src/test/java/icu/funkye/clever/llm/LlmJdbcChatCacheTest.java	acbde2fb838f654697793c36e0ffd3d42e0a7db8	C03 C07 C08 K01 K04 K05
+core/src/test/java/icu/funkye/clever/llm/LlmJobDatabaseOutageHttpTest.java	ade1a4878dc927ab0e6cff3dd6eea4d53c38c631	J07
+core/src/test/java/icu/funkye/clever/llm/LlmJobStoreContractTest.java	d02001d646e28fdd545fcc23e02606c6758ee138	J01 J07
+core/src/test/java/icu/funkye/clever/llm/LlmLocalBillingAccuracyTest.java	08a3eb2091e2900d933ab833a43baf68913a81ff	A01 A12
+core/src/test/java/icu/funkye/clever/llm/LlmLocalBudgetAdmissionTest.java	b569069e2baa1a07140ade6254181c82ef96b15c	A02
+core/src/test/java/icu/funkye/clever/llm/LlmLocalFileStoreTest.java	d5517276c28905c231136b50b269dc1382ffc93c	J03
+core/src/test/java/icu/funkye/clever/llm/LlmLocalHealthStoreTest.java	c231afe7f6469541b4c9b20e5db6434f6c5dac70	D07
+core/src/test/java/icu/funkye/clever/llm/LlmLocalJobStoreTest.java	40727dc0afffb2d96aa48ef1c3efcd4a3868cd91	J07
+core/src/test/java/icu/funkye/clever/llm/LlmLocalQuotaAdmissionTest.java	ac39a3be44df26ad28c65ee9c2acd57356ecabf3	R02 R05 T01 Q04
+core/src/test/java/icu/funkye/clever/llm/LlmLocalRoutingSignalsTest.java	7150ab34fe21c26a17b5b6bf2fc2f514c01df8d0	D05 D06
+core/src/test/java/icu/funkye/clever/llm/LlmLocalVideoStoreTest.java	4d3b34f0b497329bf2c5492eecbd7e937bd060ca	J09
+core/src/test/java/icu/funkye/clever/llm/LlmMemberAccountRefreshTest.java	14ccbdaef1a274c65be69d11c6171640f2846a95	Q08
+core/src/test/java/icu/funkye/clever/llm/LlmMemberBudgetIsolationTest.java	c152e146b396f76c7b1e5faf2e4d53bbebedd352	A04
+core/src/test/java/icu/funkye/clever/llm/LlmMemberBudgetJdbcIntegrationTest.java	ce3e442e2e5aeef20fb7fb24125323b17d6f2519	A04
+core/src/test/java/icu/funkye/clever/llm/LlmMetricTargetSelectionTest.java	19cb9a49861b7a9e93f3514fd99b7417fc7ea487	D04 D05 D06
+core/src/test/java/icu/funkye/clever/llm/LlmModelNetworksContractTest.java	cce3d2a9fefa1dcee7a8d0f2116c550656ee7f27	Q02
+core/src/test/java/icu/funkye/clever/llm/LlmMultipartFormTest.java	5b59aedee4e95fd7086a2fe9a05e60267c10f1b2	M02
+core/src/test/java/icu/funkye/clever/llm/LlmObjectUsageExporterTest.java	149563bb66408c226af230a5515989236e4e78e1	T09 T10 L05 L06 L07
+core/src/test/java/icu/funkye/clever/llm/LlmPassthroughHttpTest.java	fd6274091a6a480d61db2f91626095de6a2cc8f8	V07 W06 W07 W08 W09 W10 W11 G13
+core/src/test/java/icu/funkye/clever/llm/LlmProtocolGuardrailsTest.java	93fb65a6fb707f022ce6f792dbe1329224b90e2b	G09 G10 G11 G13 X09
+core/src/test/java/icu/funkye/clever/llm/LlmProtocolMatrixHttpTest.java	c6f3e095132470aae8967c25975761a8b517ad94	P01 P02 B02 B03 B07 B28 H01 H16 H17 H18 H20 H21 E04 E09
+core/src/test/java/icu/funkye/clever/llm/LlmProviderAccountStoreContractTest.java	ce4812478e26ed92f53f9c7491ffc53034f635a7	B09 B10 A06
+core/src/test/java/icu/funkye/clever/llm/LlmProviderThrottleTest.java	ee155e58392591349cf2d3f38a164433644d2308	B10 B29
+core/src/test/java/icu/funkye/clever/llm/LlmQuotaContractTest.java	cb43b610e9d670144e9c3e3f35760a176e61629c	Q03 Q04 Q05 Q06 A11
+core/src/test/java/icu/funkye/clever/llm/LlmQuotaPolicyTest.java	f36b6a144ee6d9e1ce63c58035424707102bf573	R01 R03 R04
+core/src/test/java/icu/funkye/clever/llm/LlmRealtimeBinaryPolicyTest.java	e9a2ede3df67181876eb50835c630969c4f7da76	C14
+core/src/test/java/icu/funkye/clever/llm/LlmRealtimeContractTest.java	280114a81482f851163657712e1355cede9e72f1	C12 C13 C14 W01 W02 W03 W04 W05 A12 E20 E21
+core/src/test/java/icu/funkye/clever/llm/LlmRealtimeSocketTest.java	9d556e6ae665d728a89d54adae3010cf963b3e83	C12 W03
+core/src/test/java/icu/funkye/clever/llm/LlmRealtimeWireTest.java	712413b088e2f8bd31421726395ab1deebf9a5eb	C13 W01 W02 W05
+core/src/test/java/icu/funkye/clever/llm/LlmRegistryContractTest.java	2479c4281d8e5e9e0c678b29d2fb057ab5cf2a2c	R08 B01 B04 B05 B06 B11 B12 B13 E01
+core/src/test/java/icu/funkye/clever/llm/LlmReplicaQuotaAdmissionTest.java	aca1c66c9b097d5a700ce9a6398cc348c66b22c8	R05 Q03
+core/src/test/java/icu/funkye/clever/llm/LlmResponsesAffinityTest.java	14a3f228483e5d84bfdcf948480a613266905aee	F06
+core/src/test/java/icu/funkye/clever/llm/LlmRetryPolicyTest.java	8e481737b0e2730bb18d03b4cc2f1e0cc5298d5e	R09 D08
+core/src/test/java/icu/funkye/clever/llm/LlmRoutingOptionsTest.java	48ab21bea04f970ff5cc3760b9d687d62c2d7e7d	R06 R07 D01 D02 D03
+core/src/test/java/icu/funkye/clever/llm/LlmS3UsageExporterTest.java	aa569b5ccce898b90a17f2c59d014e8ead88b58f	T02 T10 L05
+core/src/test/java/icu/funkye/clever/llm/LlmSecurityAuditHttpTest.java	f7cea455857e8e360e4ebb1c828ce02d96c2a8e9	B29 W13 L04
+core/src/test/java/icu/funkye/clever/llm/LlmSemanticChatCacheTest.java	4d4339a90f27b178e2dc7961e40eec41b9b79811	C06 C07 C08 K02 K04
+core/src/test/java/icu/funkye/clever/llm/LlmSemanticRoutingTest.java	4285efc30b2558a28a6b35be34734b8186db9bb3	D09 D10 D11
+core/src/test/java/icu/funkye/clever/llm/LlmSlsUsageExporterTest.java	0439c577175bc3fdd907c6ebac8aaf12a53b7a4a	T08 X04 L04 L07
+core/src/test/java/icu/funkye/clever/llm/LlmSpendRoutingHttpTest.java	a0ddb5c54f203381a00f7283fad433f6ec566027	A01 A05 A07 A08
+core/src/test/java/icu/funkye/clever/llm/LlmSubjectIdentityPublicationTest.java	6e2b3af06113d0c315784d307548968e40048966	Q08
+core/src/test/java/icu/funkye/clever/llm/LlmTargetBudgetDenialsTest.java	30a6e485ab78a40effc9e38932b7f6237b197e37	A07
+core/src/test/java/icu/funkye/clever/llm/LlmTargetTimeoutHttpTest.java	a931ccad2e9aa1e30378044e1c1c8278081f684e	R09 B30 H15 D08
+core/src/test/java/icu/funkye/clever/llm/LlmUsageAttributionTest.java	8bfbe80e7c496e92499016bb39a4fa63bbeff49a	K06
+core/src/test/java/icu/funkye/clever/llm/LlmUsageContractTest.java	400d7e2aadb75d253e5bd0955211f43dd56238ea	T01 T02 T12 K06 D14 A08 A11 L10
+core/src/test/java/icu/funkye/clever/llm/LlmUsageEstimatorTest.java	c66d02f8031a5a2b91b2a4dfbdd3b819ec049311	V02
+core/src/test/java/icu/funkye/clever/llm/LlmUsageEventCodecTest.java	964be1984b7481bdc8f29b95f13911ccda8f45c6	L01
+core/src/test/java/icu/funkye/clever/llm/LlmUsageJournalTest.java	33e749dcd18165c395522ed222373d93d5160291	A10
+core/src/test/java/icu/funkye/clever/llm/LlmUsageWriteQueueTest.java	72bd24f847e756566d2aabab080916646c92139e	A10
+core/src/test/java/icu/funkye/clever/llm/OpenAiAnthropicBridgeTest.java	d7088aeba9aa1ff8c432266ae22423e8ef90078f	H08 H18
+core/src/test/java/icu/funkye/clever/llm/OpenAiAudioUploadTest.java	83415e19e1e545bf06ec8852c9f1954ed3bb8455	M01 M02 G12 E15
+core/src/test/java/icu/funkye/clever/llm/OpenAiBatchJobsTest.java	2ddcabf2c1e7e24dfc24425dfa58e6cc05292a10	T05 J04 E27
+core/src/test/java/icu/funkye/clever/llm/OpenAiChatAudioContractTest.java	961dd25daf7c00afd16f002900b638d3d61d80d8	H12 H13
+core/src/test/java/icu/funkye/clever/llm/OpenAiChatContentTest.java	7420d8dcfb5de46f62f9f5d44d7550496ff4f3dd	H11
+core/src/test/java/icu/funkye/clever/llm/OpenAiChatLogprobsTest.java	e0f0b2554bebff4fd62c71aa9bc12717e6aa4da0	H02
+core/src/test/java/icu/funkye/clever/llm/OpenAiChatTest.java	8192d8f7ea9fe811f333409b966556b6db54f1d9	B06 B07 B08 B28 H01 H03 H09 H10 E03
+core/src/test/java/icu/funkye/clever/llm/OpenAiDecisionsHttpTest.java	40677c19f65fe57686ff47a9abc498217e289f43	P05 V08 E11 E12
+core/src/test/java/icu/funkye/clever/llm/OpenAiDecisionsTest.java	b3e9e01593f41d772f689939c78f9d7569d3da5c	P05 V08
+core/src/test/java/icu/funkye/clever/llm/OpenAiEmbeddingsTest.java	17c79e2e85ac39267b882ae8842c71d809be939d	P07 B27 V01 V02 V03 V04 V05 E05
+core/src/test/java/icu/funkye/clever/llm/OpenAiFilesWireTest.java	1e17663c5b3fa437a29decc8b4e539be4596ac80	J01 E22 E25 E26
+core/src/test/java/icu/funkye/clever/llm/OpenAiFineTuningJobsTest.java	abe298e4fbe0e14c76033f989ec586ab4869c85b	J05 J06 E31 E33
+core/src/test/java/icu/funkye/clever/llm/OpenAiImageEditContractTest.java	8ef909a7e9c11ea268e6f5eb11b4a8d7fa34e7dd	M06 E07
+core/src/test/java/icu/funkye/clever/llm/OpenAiImageGenerationContractTest.java	7e04b3604d4358a94867051e8466d802b287060b	M04 M05 E06
+core/src/test/java/icu/funkye/clever/llm/OpenAiLegacyCompatibilityTest.java	9bb2b57a6cef6079a99fbe686762dd9e655ad8f4	H06
+core/src/test/java/icu/funkye/clever/llm/OpenAiLegacyFunctionHttpTest.java	f56608fd67ebf21efc1b9b9914cf9d9a4a1a7815	H06
+core/src/test/java/icu/funkye/clever/llm/OpenAiLegacyFunctionTest.java	6f4252aa52237007d61d99e46021815201030e04	H06
+core/src/test/java/icu/funkye/clever/llm/OpenAiMultiChoiceStreamTest.java	0e86d4f1b3dcf04d5faff8490cd982214998a959	T01 H01 H14
+core/src/test/java/icu/funkye/clever/llm/OpenAiRerankContractTest.java	cbb1e012f5adb4df83f74232d426b53c5fb7e4c3	P06 P07 B03 B16 B27 V06 V07 G11 E10
+core/src/test/java/icu/funkye/clever/llm/OpenAiResponsesChatBridgeTest.java	c523364fcc639366b42b81335f07440256ae811f	F02 F03 F04 F05 F07
+core/src/test/java/icu/funkye/clever/llm/OpenAiResponsesCloudBridgeContractTest.java	48afc72cddc18643e0770fc7487609efa91cce8d	P04 B02 F01 F08 F09 F10
+core/src/test/java/icu/funkye/clever/llm/OpenAiResponsesFilesHttpTest.java	d413aeb2689723be72ef60956194be18bb26b25f	F11
+core/src/test/java/icu/funkye/clever/llm/OpenAiResponsesNativeLiteTest.java	955de3ef6ba5a4e632d974858a6d7a4e95b56dac	P03 F02 E13
+core/src/test/java/icu/funkye/clever/llm/OpenAiResponsesNativeSearchTest.java	5b06ffcedc0b553ddc1b8ea85e0002bfed165579	F03
+core/src/test/java/icu/funkye/clever/llm/OpenAiResponsesTest.java	77149f825f9ccf25ba7f8a10866435a1771e1ca9	P03 F05 F07
+core/src/test/java/icu/funkye/clever/llm/OpenAiSpeechContractTest.java	269f24dc13917587eedeaa940bef3046fef6d823	M03 E16
+core/src/test/java/icu/funkye/clever/llm/OpenAiStreamTest.java	5145895b633643f26ff61fd13b6385a84a4c08b2	B08 H02 H03 H08 H14 H15
+core/src/test/java/icu/funkye/clever/llm/OpenAiTextCompletionsTest.java	2f54db16312047a0ec0114c23ee0ade8a511d1ca	H16 E04
+core/src/test/java/icu/funkye/clever/llm/OpenAiToolsTest.java	6ce85191367aaff87a7f39cb7da313ce4c9e0f1b	H05
+core/src/test/java/icu/funkye/clever/llm/OpenAiVideoHttpTest.java	4562f30951f7c30785c589a08d9d95831e50acea	P08 P11 P13 J08 J09 E17 E18 E19
+core/src/test/java/icu/funkye/clever/llm/OpenAiVideoJobsTest.java	8958c074fb22221139f51a398fa342e647cee970	P09 P10 P11 J08
+core/src/test/java/icu/funkye/clever/llm/RunwayVideoWireTest.java	38d8b7ba7d16f99e531ad7c020ae0f3597b10830	P12
+core/src/test/java/icu/funkye/clever/llm/VertexLegacyFunctionTest.java	8275627fc7b3b8065d198edad68741d682acb05f	B21 H07
+core/src/test/java/icu/funkye/clever/llm/VertexLlmTest.java	0d261b2555b038a12f2759a6aec9bd68f238ac1b	B20 B21 B22 H09 H21 V05
+core/src/test/java/icu/funkye/clever/observability/LatencySummaryTest.java	23716bc319e6153bda71f3afee1ab4808f7d5b93	L02 L03 L09
+core/src/test/java/icu/funkye/clever/observability/OtlpHttpTraceExporterTest.java	e9506743c2753eaa0c2612069f00cbb52a65ab87	T11 L08 L09
+core/src/test/java/icu/funkye/clever/observability/PlatformRuntimeMetricsTest.java	e2f5cd4d28990e153ff6ad05660131823ff389e9	L02 L03
+core/src/test/java/icu/funkye/clever/persistence/jdbc/JdbcLlmAccountingConcurrencyTest.java	35ee173d9bcfeed5e97f07b577564618db47ae44	A09 A11 L10
+core/src/test/java/icu/funkye/clever/persistence/jdbc/JdbcLlmBudgetSnapshotTest.java	d2d670a82b2491bcc23d5860f1a55bcd6eebab02	A02 A03
+core/src/test/java/icu/funkye/clever/persistence/jdbc/JdbcLlmCompositeSnapshotCrossDatabaseTest.java	ab4cf626b1a382c1c3bc75bb8ca559e79faf8244	Q07 L11
+core/src/test/java/icu/funkye/clever/persistence/jdbc/JdbcLlmRouteSnapshotTest.java	1f86940e1f84bc3b415698afa2b3fe6e8bd47e52	G14 Q07
+core/src/test/java/icu/funkye/clever/snapshot/BoundedSnapshotTest.java	1910e6c2737f50f5e83bea281c0d046931a1215c	L09
+core/src/test/java/icu/funkye/clever/upstream/ApacheRemoteMediaClientTest.java	f69049ede2d3eaf054ae761e9319949f2151668f	F09 F10
+docs/llm-accounting-strategies.md	2d70aef0c4d9feccfcfca2550773893354c43175	A09
+docs/llm-aisix-cache-responses.md	1720b779b68f26f721b432465ca76d35a36364af	K03
+docs/llm-aisix-chat-tool-inspection.md	8c74dcf23106f16882bf0c820ec6242223f3d073	G05
+docs/llm-aisix-controls.md	d538b99143658a4a8f9b3a0e3c12da892333f2db	—
+docs/llm-aisix-custom-guardrail.md	e5f869073b54d15e248c8efdf573ed3b063c1f47	X07 X08 X09
+docs/llm-aisix-external-guardrails.md	d1dac8e664b98d85c18b9004308133da73042fff	X01 X02 X03 X04 X05 X06
+docs/llm-aisix-legacy-functions.md	c71df3eed6735758e521d9ee67a15c1795bd5257	H06
+docs/llm-aisix-operations.md	680c8144ca1f747e0ac5947982ddef463c845e11	—
+docs/llm-aisix-parity.md	335cb562c132f88cd8a550331d4049cd61321558	L09
+docs/llm-aisix-providers.md	79bafb1300a578b4dc3c12c416dd1767f4a008e5	—
+docs/llm-attribution-export.md	c792bf9c33836b709bd138be06fa2214b8fae1f1	L04
+docs/llm-registry.md	4b7f1718adc9f9394b1a76d609ac669d0f5e8dbe	P01 P02 P03 P04 P05 P06 P07 P08 P09 P10 P11 P12 P13 P14 P15 P16 P17 P18 P19 P20 P21 C01 C02 C03 C04 C05 C06 C07 C08 C09 C10 C11 C12 C13 C14 C15 C16 C17 C18 C19 R01 R02 R03 R04 R05 R06 R07 R08 R09 R10 R11 R12 R13 T01 T02 T03 T04 T05 T06 T07 T08 T09 T10 T11 T12 B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B11 B12 B13 B14 B15 B16 B17 B18 B19 B20 B21 B22 B23 B24 B25 B26 B27 B28 B29 B30 H01 H02 H03 H04 H05 H07 H08 H09 H10 H11 H12 H13 H14 H16 H17 H18 H19 H20 H21 H22 H23 H24 F01 F02 F03 F04 F05 F06 F07 F08 F09 F10 F11 V01 V02 V03 V04 V05 V06 V07 V08 M01 M02 M03 M04 M05 M06 J01 J02 J03 J04 J05 J06 J07 J08 J09 W01 W02 W03 W04 W05 W06 W07 W08 W09 W10 W11 W12 W13 G01 G02 G03 G04 G06 G07 G08 G09 G10 G11 G12 G13 G14 K01 K02 K04 K05 K06 D01 D02 D03 D04 D05 D06 D07 D08 D09 D10 D11 D12 D13 D14 Q01 Q02 Q03 Q04 Q05 Q06 Q07 Q08 A01 A02 A03 A04 A05 A06 A07 A08 A10 A12 L01 L02 L03 L05 L06 L07 E01 E02 E03 E04 E05 E06 E07 E08 E09 E10 E11 E12 E13 E14 E15 E16 E17 E18 E19 E20 E21 E22 E23 E24 E25 E26 E27 E28 E29 E30 E31 E32 E33 E34 E35
+docs/llm-replica-contract.md	c384b4eb49a388cae7681ce7ae84a9ac88273c31	A11 L10
+docs/llm-sse-diagnostics.md	bba68a005fc64108abb4ab990d0621d152481510	H15 L08
+docs/release-candidate.md	118af7bd5bff872fc2acdd76b6197c83fe0ae612	L11
+scripts/smoke_llm_anthropic.py	482b97d609936ff2a895e7380829749f9e471f2c	B23 H19 E08
+scripts/smoke_llm_audio_upload.py	f0832e18f55b4ad6b717539d4e9d81d520e2cf28	M01 E14 E15
+scripts/smoke_llm_azure.py	cda854d02dde4fcbba96a983e7cafbb44bc38b4f	B14
+scripts/smoke_llm_batch_jobs.py	209d82d1de4b62b81f97dd00814f1873d63a77e5	J04 E27 E28 E29 E30
+scripts/smoke_llm_codex_cli.py	fe613222bc7cc61328b9073f6e05f13d870cfcf8	F04
+scripts/smoke_llm_completions.py	8fde5e47cb1a18a78e19a7099c1aaeb2d59353e6	H16
+scripts/smoke_llm_decisions.py	a7a6a31fc2154513f1930a5d4a4591414e1dd059	V08 E11 E12
+scripts/smoke_llm_embeddings.py	5cea2fc76c920ebe34c968b1d65230295c5814b6	V01 E05
+scripts/smoke_llm_files.py	23715068e12cf725120012c3a044359bb068fe4f	J02 J03 E22 E23 E24 E25 E26
+scripts/smoke_llm_fine_tuning_jobs.py	51e97bcdeabafb35de6772fe97eb047375bde197	J05 J06 E31 E32 E33 E34
+scripts/smoke_llm_gemini.py	1e4b09b9d9e166cb6d9579f44bd12ddaeaac2461	B26 H24 L11 E02
+scripts/smoke_llm_image_edit.py	83f2ad775e993e948b466550bfb02b25aead12c6	M06 E07
+scripts/smoke_llm_legacy_functions.py	900e1efa4675c5244618c08ce7e0bdacfefdc9a9	H06
+scripts/smoke_llm_multimodal.py	4e2f2aa2abaf27e33989df9f0c1bc2182a95b3b9	H11
+scripts/smoke_llm_openai_sdk.py	6a75c0ce1fc82b6e41d32a496891ae926c4f5a15	L11 E03
+scripts/smoke_llm_passthrough.py	b2af40b8b476ae41253d1b1bf09f7b6f437fb705	W08 W10 W11
+scripts/smoke_llm_provider_accounts.py	a03979220fb8ca51a2051360519b4f39ba74c738	B09 B10
+scripts/smoke_llm_quota.py	462fda1ef6ece277d574f4b025869dd1ae1670df	Q06
+scripts/smoke_llm_realtime.py	59abdc91a49dc30e02c37052a9e209f711be3d6d	W01 E20
+scripts/smoke_llm_reasoning.py	717349583468aba71c2b27f0fce6993eb750f475	B08 H10
+scripts/smoke_llm_responses.py	d98995d8db0b7fd4c70f183d9c9dd1165e9f0bf8	F07 E13
+scripts/smoke_llm_responses_affinity.py	ba1d2fcb0fe0fa2abc42846aa8b641d5db296ad3	F06
+scripts/smoke_llm_responses_bridge.py	d4d27eb38e09e923e491331caa7f4c0c6446694a	F01
+scripts/smoke_llm_stream_transports.py	93d2db52fd1ed72aa31ee7b0e4f4c326e835dcc7	H14 H15
+scripts/smoke_llm_structured_output.py	a566160aba4ff84c3588d6c7443434e33394069a	H09
+scripts/smoke_llm_tools.py	e183219d73a094ecd8d46fe0ac7df10999661409	H05
+scripts/smoke_llm_video_jobs.py	4c7b464bceeba4aeee783f0c3ad84af5dc307047	P13 J09 E17 E18 E19

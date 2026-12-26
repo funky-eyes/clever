@@ -297,6 +297,8 @@ Only MCP `2026-07-28` is supported on the downstream data plane. Legacy MCP hand
 
 ## LLM gateway quick start
 
+Before migrating from AISIX OSS, compare the [LLM contracts](../../llm-aisix-matrix/README.md) and the [later changes](../../llm-aisix-matrix/evidence.md) for your providers. Each gateway replica enforces its own RPM and concurrency limits. Database accounting can share TPM and daily token reservations.
+
 1. Use the same primary database, JWT signing secret, and encryption key on both replicas. Sign in to `/console/` as a platform administrator and open **LLM gateway → Platform catalog**.
 2. Add an upstream provider URL and credential in **Providers**. Create a `chat` alias in **Model aliases**, select its provider, and enter the upstream model ID. For team-scoped access, use **Manage team access** on the alias to grant it to a team. Changing a provider URL with a stored key requires replacing or clearing the key.
 3. In **Platform catalog → Caller tokens**, create a named token and grant `chat`. Save the token value in a secret manager when it appears. An empty model list grants no models. To rotate, issue a replacement token, switch clients, and revoke the old token. Under **Granted models**, edit the selected models or suspend and reactivate the same token. The existing bearer, usage history and quotas stay associated with its caller ID.
