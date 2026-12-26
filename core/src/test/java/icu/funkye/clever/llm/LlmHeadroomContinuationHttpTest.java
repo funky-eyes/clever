@@ -528,8 +528,17 @@ class LlmHeadroomContinuationHttpTest {
                         .doesNotContain(RETRIEVE, HASH, previous);
             });
             var total = gateway.usage.aggregate(gateway.team, null, gateway.model.id());
+            // OpenAiStreams can deliver the last SSE frame before its usage writer commits.
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (total.pending() > 0 && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+                total = gateway.usage.aggregate(gateway.team, null, gateway.model.id());
+            }
             assertThat(total.requests()).isEqualTo(4);
             assertThat(total.attempts()).isEqualTo(4);
+            assertThat(total.pending()).isZero();
+            assertThat(total.succeeded()).isEqualTo(4);
+            assertThat(total.reported()).isEqualTo(4);
             assertThat(total.output()).isEqualByComparingTo("24");
         }
     }

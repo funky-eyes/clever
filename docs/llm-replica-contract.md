@@ -21,11 +21,11 @@ Use matching versions, migrations, policy settings, clocks, JWT signing keys, cr
 
 Before dispatch, a transaction reserves the applicable token windows and budget holds, captures the price and records the pending attempt. A refusal rolls back the transaction. Exhausted limits return HTTP 429. If Clever cannot verify admission against the primary, it returns HTTP 503 without dispatch or fallback to local accounting. `CLEVER_LLM_BUDGET_FAIL_MODE` controls asynchronous delivery only. Database mode rejects any nonblank `CLEVER_LLM_USAGE_JOURNAL_DIR`, `CLEVER_LLM_USAGE_JOURNAL_KEY` or `CLEVER_LLM_USAGE_JOURNAL_CAPACITY` at startup.
 
-LLM migration 50 adds an index and a subtotal for the active team budget. Allow maintenance time for index creation on large ledgers. The first successful admission for a new policy revision, currency or window rebuilds the subtotal from terminal quotes. Rebuilds can scan and update a large window. Rejected requests leave a cold window cold.
+LLM migration 51 adds [blocking budget balances](llm-budget-balances.md) for teams, callers, providers, individual members and conditional policies. Each balance tracks the current policy version, currency and both boundaries of the budget window. Reservations update the corresponding rows in the same transaction as usage, token quotas and spend. Settlement replaces each reservation with the terminal amount calculated at the pinned price. An expired pending hold continues to count.
 
-Subsequent checks add all unposted charges and every pending hold, including expired holds. When at least 64 terminal quotes await posting, each successful admission adds one batch of 64 to the subtotal while holding the team budget lock. A rollback discards both the subtotal change and the posting markers. Any remaining quotes still count toward the next admission. A large backlog can therefore increase read cost across many requests, especially after deferred writes. Scoped and conditional budgets still read the ledger.
+Allow maintenance time for index creation on large ledgers. The first successful admission for a new revision, currency, window or subject can scan the applicable ledger. Rejected requests leave a cold window cold. Subsequent checks use the balances. Migration 50's team subtotal remains available for rebuilds. A warm team admission can post a batch of 64 unposted terminal quotes to that subtotal. Its balance already includes those quotes, all remaining ones and every pending hold. A rollback discards the reservation, subtotal change and posting markers together.
 
-Budget reports always read the ledger. Treat terminal quotes as immutable. To rebuild after a suspected discrepancy, pause writers, reconcile the ledger, save the team budget with its current settings and version, then verify a controlled admission before reopening traffic. A failed admission leaves the rebuild pending. Continue to drain old writers before switching accounting modes.
+Budget reports and warning thresholds still read the ledger. Treat terminal quotes as immutable. Follow the [reconciliation and recovery procedure](llm-budget-balances.md#verify-and-rebuild) before reopening traffic after a discrepancy. Drain old writers before migrating or switching accounting modes.
 
 The transaction releases its connection and locks before inference, including streams and Realtime sessions. On completion a second transaction reconciles tokens and spend together by request ID and attempt number. Repeating settlement for the same attempt cannot charge it twice. For a daily limit of five tokens, once A settles five, B rejects the next metered attempt in that window. **Allow headroom.** Several requests can each reserve one token before any of them finishes. Their actual usage and final cost can exceed the reservations.
 
@@ -87,13 +87,13 @@ To isolate history size, a separate SQL comparison used one team and currency wi
 
 #### Separate caller budgets and model quotas
 
-On PostgreSQL, [spend reservation and settlement](../core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmSpendStore.java#L368-L425) both take a shared lock on the team row. Publishing a budget or changing its selectors still requires the exclusive lock. This also protects the first policy publication. At READ COMMITTED, the next statement sees a policy committed while accounting waited. After locking the budget rows, the transaction reads charges in a separate statement so it sees holds and settlements committed by a previous lock holder.
+On PostgreSQL, [spend reservation and settlement](../core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmSpendStore.java) both take a shared lock on the team row. Publishing a budget or changing its selectors still requires the exclusive lock. This also protects the first policy publication. At READ COMMITTED, the next statement sees a policy committed while accounting waited. After locking the budget rows, the transaction reads charges in a separate statement so it sees holds and settlements committed by a previous lock holder.
 
 - An active team budget serializes accounting on its own row. Otherwise, if any conditional budget is active, every caller locks the same first active policy in ID order, even when that policy applies to only some requests.
-- In the remaining case, the transaction locks matching caller and provider budgets plus all active member budgets in scope and key order. This includes warning thresholds. Settlement has no member ID at this point, so a member budget still serializes the team.
+- In the remaining case, the transaction locks matching caller and provider budgets plus all active member budgets in scope and key order. This includes warning thresholds. A member policy serializes team accounting even though each member has a separate balance.
 - Callers with independent budgets and model quotas can now proceed together within one team. A shared quota can still serialize requests before they reach spend reservation. The extra one to three locking queries per transaction can increase latency when contention is low. MySQL and H2 retain the exclusive team lock.
 
-The change applies to synchronous database accounting. It does not change deferred quote insertion, bound the number of unposted ledger rows read, or change the reservation size. An older replica requesting an exclusive team lock can still serialize accounting during a rolling update.
+These measurements isolate the PostgreSQL team lock change before migration 51. The current deferred writer takes the exclusive team lock and invalidates the team's balances. Drain the old fleet before handing admission responsibility to the upgraded gateways.
 
 ##### Earlier measurements with an exclusive team lock
 
@@ -115,7 +115,7 @@ To repeat the comparison, use three fresh PostgreSQL 16.16 databases, one per Gr
 
 #### Cost of aggregating an active budget window
 
-For PostgreSQL caller budgets, [the window probe](../core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmSpendStore.java#L941-L999) checks for a 2,049th spend row for the team and currency in the half-open budget window. This adds a query to each caller aggregate. It can stop after 2,049 matches, but the database may inspect more rows to find them.
+For PostgreSQL caller reports and cold backfills, [the window probe](../core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmSpendStore.java) checks for a 2,049th spend row for the team and currency in the half-open budget window. This adds a query to each caller aggregate. It can stop after 2,049 matches, but the database may inspect more rows to find them. Warm admission skips both the probe and the aggregate.
 
 - For up to 2,048 matches the sum reads spend and looks up the caller by usage primary key (request ID and attempt number). A plan prepared against a tiny ledger cannot rescan that spend range for each matching usage row.
 - For larger windows the sum uses the original join. This lets PostgreSQL start from a sparse caller or choose a hash join. A generic plan or outdated statistics can still make the join expensive.
@@ -137,7 +137,7 @@ The SQL probe used the migrated PostgreSQL 16.16 tables and indexes on a separat
 
 #### What a balance row changes
 
-[Issue #429](https://github.com/funky-eyes/clever/issues/429) asks whether a fixed set of limits can be checked without summing the active ledger on each admission. Production still uses the sums. Three isolated experiments tested different parts of a possible replacement. None changed the deployed schema or lock order.
+[Issue #429](https://github.com/funky-eyes/clever/issues/429) asks whether a fixed set of limits can be checked without summing the active ledger on each admission. The following three isolated experiments predate the [production balances](llm-budget-balances.md) introduced by migration 51. None changed the deployed schema or lock order.
 
 The first experiment kept the team lock and compared the team sum above with a conditional update of a prefilled balance. The key was team, policy revision, currency and both window boundaries. One active USD window and 2,048 historical windows were present. The update added a USD 1 reservation only if the estimated spend plus all reservations including the new one stayed within USD 10. The runner checked the reservation then rolled the transaction back. It alternated statement order across seven pairs per size on PostgreSQL 16.16 with one CPU, 850 MiB and 128 MiB shared buffers.
 
@@ -213,9 +213,9 @@ For [#429](https://github.com/funky-eyes/clever/issues/429), an isolated GraalVM
 | Backfill | An unrecognized caller, an unknown quote state and a missing estimate each stopped publication. After fixture repair, the team had USD 0.25 estimated and USD 2 reserved. The expired pending and uncertain holds each counted once. The refunded row, next day and other currency contributed zero. |
 | Interruption | An explicit rollback left the previous values visible. On PostgreSQL and MySQL, a separate JVM also halted after the first rewrite before commit, then another halted immediately after commit. A peer saw all old or all new values respectively. A stale rebuild and a cooperating writer that had read the old generation were refused. |
 | Price change | Two late estimates for 250,000 input tokens used the rates stored at admission. Versions 7 and 8 charged USD 0.25 and USD 0.50 respectively. Replays changed neither balance. |
-| Writer unaware of the generation | A synthetic ledger-only reservation left the team and one caller short by one hold. Rebuilding restored the team to USD 1 estimated and USD 2 reserved. The current [JDBC usage store](../core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmUsageStore.java) then settled that attempt and rejected its duplicate. The same two balances were stale again. Two successive rebuilds both returned USD 1.50 estimated and USD 1 reserved for the team. |
+| Writer unaware of the generation | A synthetic ledger-only reservation left the team and one caller short by one hold. Rebuilding restored the team to USD 1 estimated and USD 2 reserved. The pre-migration [JDBC usage store](../core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmUsageStore.java) then settled that attempt and rejected its duplicate. The same two balances were stale again. Two successive rebuilds both returned USD 1.50 estimated and USD 1 reserved for the team. |
 
-The prototype used synthetic spend rows and controlled writes. Only the last settlement and its replay went through the current usage store. The experiment predates migration 50. Before a rollout, verify every scope and budget window, changes to policies and billing modes, writer exclusion across replicas, database recovery and the time that backfill blocks traffic. The process exits above test client loss with a running database.
+The prototype used synthetic spend rows and controlled writes. Only the last settlement and its replay went through the then-current usage store. The experiment predates migrations 50 and 51. Before a rollout, verify every scope and budget window, changes to policies and billing modes, writer exclusion across replicas, database recovery and the time that backfill blocks traffic. The process exits above test client loss with a running database.
 
 ## Active and standby handover
 

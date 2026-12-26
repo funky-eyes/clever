@@ -245,6 +245,29 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             String accountId,
             boolean localRates)
             throws SQLException {
+        // The legacy routed API can supply the selected account separately. Match the same identity
+        // that insert() will persist, including in the unmetered shortcut and conditional policies.
+        if (accountId != null && model.selectedAccountId() == null) {
+            model = new LlmRegistry.Model(
+                    model.id(),
+                    model.teamId(),
+                    model.name(),
+                    model.providerId(),
+                    model.providerModel(),
+                    model.enabled(),
+                    model.version(),
+                    model.capability(),
+                    model.catalogModelId(),
+                    model.anthropicPromptCache(),
+                    model.selectedProviderTags(),
+                    accountId,
+                    model.selectedAccountTags(),
+                    model.selectedMemberId(),
+                    model.networks(),
+                    model.passthroughMatch(),
+                    model.requestParameters(),
+                    model.budgetTags());
+        }
         Long expectedPriceVersion = attempt == null ? null : attempt.priceVersion();
         // Passthrough token counts have no trusted priceable model identity.
         boolean reserveSpend = attempt == null
