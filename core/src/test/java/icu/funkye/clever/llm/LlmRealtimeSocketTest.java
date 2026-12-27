@@ -25,6 +25,7 @@ import io.netty.handler.codec.http.websocketx.ContinuationWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.PingWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.PongWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
+import io.netty.handler.codec.http.websocketx.WebSocketClientProtocolHandler;
 import io.netty.handler.codec.http.websocketx.WebSocketFrame;
 import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolConfig;
 import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolHandler;
@@ -59,6 +60,20 @@ class LlmRealtimeSocketTest {
     static final String SECRET = "fixture-provider-key";
     private static final Map<String, String> HEADERS = Map.of("Authorization", "Bearer " + SECRET);
     static final String CREATED = "{\"type\":\"session.created\",\"session\":{\"model\":\"supplier\"}}";
+
+    private static RequestAbortSignal abortSignal(CompletableFuture<Void> aborted) {
+        return new RequestAbortSignal() {
+            @Override
+            public boolean isAborted() {
+                return aborted.isDone();
+            }
+
+            @Override
+            public CompletionStage<Void> whenAborted() {
+                return aborted;
+            }
+        };
+    }
 
     @Test
     void negotiatesActualFramesAndAppliesBackpressureBeforeAndAfterTheDownstreamUpgrade() throws Exception {
@@ -116,7 +131,7 @@ class LlmRealtimeSocketTest {
         try (var upstream = new Supplier()) {
             var eventLoops = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
             var aborted = new CompletableFuture<Void>();
-            var closed = new CompletableFuture<Integer>();
+            var closed = new LinkedBlockingQueue<Integer>();
             var socket = new LlmRealtimeSocket(new LlmRealtimeSocket.Listener() {
                 @Override
                 public CompletionStage<Void> textFromUpstream(String message) {
@@ -125,20 +140,10 @@ class LlmRealtimeSocketTest {
 
                 @Override
                 public void closed(int status) {
-                    closed.complete(status);
+                    closed.add(status);
                 }
             });
-            var abort = new RequestAbortSignal() {
-                @Override
-                public boolean isAborted() {
-                    return aborted.isDone();
-                }
-
-                @Override
-                public CompletionStage<Void> whenAborted() {
-                    return aborted;
-                }
-            };
+            var abort = abortSignal(aborted);
             try {
                 socket.connect(
                         eventLoops,
@@ -150,7 +155,7 @@ class LlmRealtimeSocketTest {
                 take(upstream.opened);
                 aborted.complete(null);
                 take(upstream.disconnected);
-                assertThat(closed.get(3, TimeUnit.SECONDS)).isEqualTo(1011);
+                assertThat(take(closed)).isEqualTo(1011);
                 assertThat(upstream.inbound).isEmpty();
                 assertThatThrownBy(() -> socket.connect(
                                 eventLoops,
@@ -164,6 +169,9 @@ class LlmRealtimeSocketTest {
                 socket.close(1001);
                 eventLoops.shutdownGracefully(0, 1, TimeUnit.SECONDS).sync();
             }
+            assertThat(closed)
+                    .as("no second notification after abort and shutdown")
+                    .isEmpty();
         }
     }
 
@@ -297,10 +305,67 @@ class LlmRealtimeSocketTest {
     }
 
     @Test
-    void interruptDuringUpgradeClosesTheTransportBeforeAnyApplicationFrame() throws Exception {
+    void deadlineIncludesTimeQueuedBehindABusyEventLoop() throws Exception {
         var loops = new ClientLoops();
         var listener = new PendingDelivery();
         var socket = new LlmRealtimeSocket(listener);
+        var busy = new CompletableFuture<Void>();
+        var resume = new CompletableFuture<Void>();
+        var upstream = new Supplier();
+        try (upstream) {
+            var target = LlmRealtimeWire.target(upstream.base(), "supplier", POLICY);
+            // Registration and the transport's own timers cannot run until the event loop is available.
+            var task = loops.next().submit(() -> {
+                busy.complete(null);
+                resume.orTimeout(10, TimeUnit.SECONDS).join();
+            });
+            busy.get(3, TimeUnit.SECONDS);
+            assertThatThrownBy(() -> socket.connect(loops, null, target, HEADERS, 150, RequestAbortSignal.NONE))
+                    .isInstanceOf(HttpTimeoutException.class)
+                    .hasMessage("Realtime upstream upgrade timed out")
+                    .hasNoCause();
+            assertThat(resume).isNotDone();
+            resume.complete(null);
+            task.get(3, TimeUnit.SECONDS);
+            loops.client.closeFuture().get(3, TimeUnit.SECONDS);
+            loops.drain();
+            assertThat(socket.isOpen()).isFalse();
+        } finally {
+            resume.complete(null);
+            socket.close(1001);
+            loops.shutdownGracefully(0, 1, TimeUnit.SECONDS).sync();
+        }
+        // Both event loops must finish before checking for a late upgrade or application frame.
+        assertThat(upstream.opened).isEmpty();
+        assertThat(upstream.inbound).isEmpty();
+        assertThat(upstream.binary).isEmpty();
+        assertThat(listener.texts).isEmpty();
+        assertThat(listener.statuses).isEmpty();
+    }
+
+    private enum UpgradeEnd {
+        INTERRUPT,
+        CANCEL,
+        PEER_EOF,
+        HANDSHAKE_TIMEOUT
+    }
+
+    @Test
+    void interruptDuringUpgradeClosesTheTransportBeforeAnyApplicationFrame() throws Exception {
+        assertUnfinishedUpgrade(UpgradeEnd.INTERRUPT);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"CANCEL", "PEER_EOF", "HANDSHAKE_TIMEOUT"})
+    void releasesAnUnfinishedUpgradeWithoutApplicationCallbacks(UpgradeEnd end) throws Exception {
+        assertUnfinishedUpgrade(end);
+    }
+
+    private static void assertUnfinishedUpgrade(UpgradeEnd end) throws Exception {
+        var loops = new ClientLoops();
+        var listener = new PendingDelivery();
+        var socket = new LlmRealtimeSocket(listener);
+        var aborted = new CompletableFuture<Void>();
         try (var stalled = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
             stalled.setSoTimeout(5_000);
             var base = URI.create("http://127.0.0.1:" + stalled.getLocalPort() + "/v1");
@@ -308,7 +373,7 @@ class LlmRealtimeSocketTest {
             var outcome = new CompletableFuture<Void>();
             var connecting = Thread.startVirtualThread(() -> {
                 try {
-                    socket.connect(loops, null, target, HEADERS, 15_000, RequestAbortSignal.NONE);
+                    socket.connect(loops, null, target, HEADERS, 15_000, abortSignal(aborted));
                     outcome.complete(null);
                 } catch (Exception failure) {
                     outcome.completeExceptionally(failure);
@@ -319,15 +384,37 @@ class LlmRealtimeSocketTest {
                 var input =
                         new BufferedReader(new InputStreamReader(peer.getInputStream(), StandardCharsets.ISO_8859_1));
                 assertThat(input.readLine()).startsWith("GET /v1/realtime?");
-                // Interrupt only after the supplier has received the complete upgrade request.
+                // The supplier receives the complete upgrade request, but never replies with a 101.
                 String header;
                 do {
                     header = input.readLine();
                     assertThat(header).isNotNull();
                 } while (!header.isEmpty());
-                connecting.interrupt();
-                assertThatThrownBy(() -> outcome.get(3, TimeUnit.SECONDS))
-                        .hasCauseInstanceOf(InterruptedException.class);
+                assertThat(loops.client.isActive()).isTrue();
+                switch (end) {
+                    case INTERRUPT -> connecting.interrupt();
+                    case CANCEL -> aborted.complete(null);
+                    case PEER_EOF -> peer.shutdownOutput();
+                    // Deliver Netty's protocol event before the caller's separate wait budget expires.
+                    case HANDSHAKE_TIMEOUT ->
+                        loops.client
+                                .pipeline()
+                                .fireUserEventTriggered(
+                                        WebSocketClientProtocolHandler.ClientHandshakeStateEvent.HANDSHAKE_TIMEOUT);
+                }
+                var failure = assertThatThrownBy(() -> outcome.get(3, TimeUnit.SECONDS))
+                        .cause();
+                switch (end) {
+                    case INTERRUPT -> failure.isInstanceOf(InterruptedException.class);
+                    case HANDSHAKE_TIMEOUT ->
+                        failure.isInstanceOf(HttpTimeoutException.class)
+                                .hasMessage("Realtime upstream upgrade timed out")
+                                .hasNoCause();
+                    case CANCEL, PEER_EOF ->
+                        failure.isExactlyInstanceOf(IOException.class)
+                                .hasMessage("Realtime upstream upgrade failed")
+                                .hasNoCause();
+                }
                 assertThat(input.read()).isEqualTo(-1);
                 loops.client.closeFuture().get(3, TimeUnit.SECONDS);
                 assertThat(socket.isOpen()).isFalse();
