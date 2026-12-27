@@ -62,3 +62,60 @@ test('the policy reader accepts old configurations and rejects malformed switche
     { ...policy, timeout_ms: 0 }, { ...policy, timeout_ms: 60001 }, { ...policy, timeout_ms: 2.5 },
     { ...policy, fail_open: null }]) assert.equal(validHeadroom(value), false);
 });
+
+test('UTF-8 byte limits persist on both reversible and compression-only policies', async () => {
+  assert.ok(page.includes("name={['headroom', 'turn_id_utf8']}"));
+  const { validHeadroom, headroomFields, headroomPayload } = await import('../src/llm-headroom.ts');
+  const stored = { ...base, has_credential: true, turn_id_utf8: true };
+  assert.ok(validHeadroom(stored));
+  const fields = headroomFields(stored);
+  assert.equal(fields.turn_id_utf8, true);
+  for (const stateful of [true, false]) {
+    const body = headroomPayload(fields, stateful, false);
+    assert.deepEqual(body, { ...base, ccr_retrieval: false, turn_id_utf8: true });
+    assert.ok(!Object.hasOwn(headroomPayload({ ...fields, turn_id_utf8: false }, stateful, false), 'turn_id_utf8'));
+  }
+  for (const bad of ['on', null, 0, []]) assert.equal(validHeadroom({ ...stored, turn_id_utf8: bad }), false);
+  for (const locale of ['en-US', 'zh-CN']) {
+    assert.match(translate(locale, 'llmHeadroomUtf8'), /UTF-8/);
+    assert.match(translate(locale, 'llmHeadroomUtf8Help'), /128/);
+  }
+});
+
+test('local usage estimation needs both a reversible turn and aggregate visibility', async () => {
+  assert.ok(page.includes("name={['headroom', 'estimate_missing_usage']}"));
+  const { validHeadroom, headroomFields, headroomPayload } = await import('../src/llm-headroom.ts');
+  const stored = { ...base, has_credential: true, ccr_retrieval: true, aggregate_usage: true, estimate_missing_usage: true };
+  const fields = headroomFields(stored);
+  assert.equal(fields.estimate_missing_usage, true);
+  assert.deepEqual(headroomPayload(fields, false, false), { ...base, ccr_retrieval: true, aggregate_usage: true, estimate_missing_usage: true });
+  for (const hidden of [{ aggregate_usage: false }, { ccr_retrieval: false }, { estimate_missing_usage: false }]) {
+    assert.equal(headroomPayload({ ...fields, ...hidden }, false, false).estimate_missing_usage, undefined);
+  }
+  assert.equal(headroomPayload(fields, true, false).estimate_missing_usage, undefined);
+  assert.ok(validHeadroom(stored));
+  for (const invalid of [{ aggregate_usage: false }, { ccr_retrieval: false }, { estimate_missing_usage: null },
+    { estimate_missing_usage: 'true' }]) assert.equal(validHeadroom({ ...stored, ...invalid }), false);
+  for (const locale of ['en-US', 'zh-CN']) {
+    assert.match(translate(locale, 'llmHeadroomEstimateHelp'), /X-Clever-Usage-Estimated/);
+    assert.match(translate(locale, 'llmHeadroomEstimate'), /Estimate|估算/);
+  }
+});
+
+test('retrieval cache is opt-in and requires an active aggregate policy and eligible Chat cache', async () => {
+  const { validHeadroom, headroomFields, headroomPayload } = await import('../src/llm-headroom.ts');
+  const active = { ...base, has_credential: true, ccr_retrieval: true, aggregate_usage: true, cache_retrieval: true };
+  assert.equal(validHeadroom(active), true);
+  assert.equal(headroomFields(active).cache_retrieval, true);
+  assert.equal(headroomPayload(active, false, false, true).cache_retrieval, true);
+  for (const flags of [{ ccr_retrieval: false }, { aggregate_usage: false }, { cache_retrieval: 'true' }]) {
+    assert.equal(validHeadroom({ ...active, ...flags }), false);
+  }
+  for (const flags of [{ ccr_retrieval: false }, { aggregate_usage: false }, { cache_retrieval: false }]) {
+    assert.equal(headroomPayload({ ...active, ...flags }, false, false, true).cache_retrieval, undefined);
+  }
+  assert.equal(headroomPayload(active, true, false, true).cache_retrieval, undefined);
+  assert.equal(headroomPayload(active, false, false, false).cache_retrieval, undefined);
+  assert.ok(page.includes("name={['headroom', 'cache_retrieval']}"));
+  for (const locale of ['en-US', 'zh-CN']) assert.match(translate(locale, 'llmHeadroomCache'), /CCR/);
+});

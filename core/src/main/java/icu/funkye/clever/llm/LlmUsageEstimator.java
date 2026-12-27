@@ -3,12 +3,15 @@ package icu.funkye.clever.llm;
 import tools.jackson.databind.JsonNode;
 
 import java.util.Locale;
+import java.util.Set;
 
 /** Bounded token approximation. Operation-local state contains counts only, including for Chat SSE. */
 final class LlmUsageEstimator {
     private static final int MAX_UNITS = 65_536;
     private static final int MAX_NODES = 4_096;
     private static final int MAX_DEPTH = 32;
+    private static final Set<String> MEDIA_BLOCKS =
+            Set.of("image", "document", "input_image", "input_file", "input_audio", "output_audio", "audio", "video");
     private final int divisor;
     private final long input;
     private final Meter output = new Meter();
@@ -18,9 +21,13 @@ final class LlmUsageEstimator {
         this.input = input;
     }
 
-    static LlmUsageEstimator chat(JsonNode body, String model, boolean azure) {
+    private static int chatDivisor(String model, boolean azure) {
         String name = model.substring(model.lastIndexOf('/') + 1).toLowerCase(Locale.ROOT);
-        int divisor = azure || name.startsWith("gpt-") || name.matches("o[1-9](-.*)?") ? 4 : 3;
+        return azure || name.startsWith("gpt-") || name.matches("o[1-9](-.*)?") ? 4 : 3;
+    }
+
+    static LlmUsageEstimator chat(JsonNode body, String model, boolean azure) {
+        int divisor = chatDivisor(model, azure);
         var prompt = new Meter();
         if (!prompt.add(3 * divisor)) return null;
         for (var message : body.path("messages")) {
@@ -36,6 +43,39 @@ final class LlmUsageEstimator {
             if (value != null && !prompt.node(value, 0)) return null;
         }
         return new LlmUsageEstimator(divisor, rounded(prompt.units(), divisor));
+    }
+
+    static LlmUsageStore.Counts headroom(
+            LlmHeadroomTranscript.Wire wire,
+            JsonNode request,
+            JsonNode response,
+            boolean azure,
+            boolean needsInput,
+            boolean needsOutput) {
+        if (wire == LlmHeadroomTranscript.Wire.CHAT) {
+            String model = request.path("model").asText("");
+            var meter = needsInput ? chat(request, model, azure) : new LlmUsageEstimator(chatDivisor(model, azure), 0);
+            if (meter == null) return null;
+            if (!needsOutput) return new LlmUsageStore.Counts(meter.input, 0, null, meter.input, null, true);
+            for (var choice : response.path("choices")) meter.observe(choice.path("message"));
+            return meter.counts();
+        }
+        var prompt = new Meter();
+        if (needsInput) {
+            for (String key : new String[] {wire.history, "instructions", "system", "tools"}) {
+                var part = request.get(key);
+                if (part != null && !prompt.node(part, 0, true)) return null;
+            }
+        }
+        var generated = new Meter();
+        if (needsOutput
+                && !generated.node(
+                        response.path(wire == LlmHeadroomTranscript.Wire.MESSAGES ? "content" : "output"), 0, true))
+            return null;
+        int divisor = wire == LlmHeadroomTranscript.Wire.RESPONSES ? 4 : 3;
+        long input = rounded(prompt.units(), divisor);
+        long output = rounded(generated.units(), divisor);
+        return new LlmUsageStore.Counts(input, output, null, input + output, null, true);
     }
 
     static LlmUsageStore.Counts embedding(OpenAiEmbeddings.Request request) {
@@ -119,12 +159,18 @@ final class LlmUsageEstimator {
         }
 
         boolean node(JsonNode value, int depth) {
+            return node(value, depth, false);
+        }
+
+        private boolean node(JsonNode value, int depth, boolean nativeContent) {
             if (depth > MAX_DEPTH || !visit() || !add(1)) return false;
             if (value.isObject()) {
+                // Inline media and references have a different metering contract from text.
+                if (nativeContent && MEDIA_BLOCKS.contains(value.path("type").stringValue(""))) return false;
                 for (var field : value.properties())
-                    if (!text(field.getKey()) || !node(field.getValue(), depth + 1)) return false;
+                    if (!text(field.getKey()) || !node(field.getValue(), depth + 1, nativeContent)) return false;
             } else if (value.isArray()) {
-                for (var item : value) if (!node(item, depth + 1)) return false;
+                for (var item : value) if (!node(item, depth + 1, nativeContent)) return false;
             } else if (!text(value.asText())) return false;
             return true;
         }

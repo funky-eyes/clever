@@ -402,7 +402,11 @@ Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat
 
 在**路由策略**里按优先级添加请求头、Cookie、调用方密钥 ID 和客户端 IP。网关使用首个非空值，自定义来源会跳过响应缓存。主备目标的重试次数留空时继承模型默认值，可独立填 0–5 次，0 表示不重试该目标。首次调用、重试、切换账号和故障切换合计最多 9 次。语义查找和 Headroom CCR 续调用另计。
 
-在 Responses 模型别名的 **Headroom 策略**中选择可信的压缩服务。有状态别名只发送本次请求中符合条件的历史，始终关闭 CCR。支持检索的无状态路由可开启 CCR，并单独允许经 OpenAI Chat 或 Anthropic Messages 桥接的请求。供应商的每次调用都单独计量。可选的用量汇总要求各轮均上报用量。启用 `X-Clever-Headroom-Affinity` 后，请配置负载均衡器，将同一路由键的请求发往同一 Headroom 实例。
+在 Responses 模型别名的 **Headroom 策略**中选择可信的压缩服务。有状态别名只发送本次请求中符合条件的历史，始终关闭 CCR。支持检索的无状态路由可开启 CCR，并单独允许经 OpenAI Chat 或 Anthropic Messages 桥接的请求。供应商的每次调用都单独计量。汇总用量时默认要求各轮均上报用量。启用 `X-Clever-Headroom-Affinity` 后，请配置负载均衡器，将同一路由键的请求发往同一 Headroom 实例。
+
+升级所有副本后，可启用 `turn_id_utf8`，将 Headroom 轮次 ID 限制在 128 个 UTF-8 字节以内。启用 CCR 和用量汇总后，才可开启 `estimate_missing_usage`。符合条件的非流式响应含估算值时会带上 `X-Clever-Usage-Estimated: true`。估算值默认计入令牌配额，预留费用仍记为不确定支出。两项默认关闭，回退前请关闭。
+
+如需在同一调用者重复发送相同 Chat 请求时复用已完成的 CCR 回复，请启用 `cache_retrieval`、检索及用量汇总，并设置正数缓存期限。仅支持调用者级精确缓存和直接路由。命中时重新核验授权和审查规则，返回首次汇总值，不再压缩、生成或重复记账。估算用量、未发生续接及含应用工具的请求不写入此缓存。
 
 [用量导出](../../llm-registry.md#object-storage-usage-export)可独立配置 S3 兼容 HTTPS 端点、Google Cloud Storage 和 Azure Blob。请使用专用凭据。异步投递可能丢失事件。如需替换 Azure Blob 默认地址，请将 `CLEVER_LLM_AZURE_BLOB_ENDPOINT` 设为可信的 HTTPS 源地址。如需自定义 GCS XML API 地址，请仅将 `CLEVER_LLM_GCS_ENDPOINT` 设为可信的 HTTPS 源地址。该地址会收到存储访问令牌，令牌仍由 Google 签发。
 

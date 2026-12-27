@@ -256,7 +256,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                     request, model.name(), input, tools, abort, usage, deadline, anthropic, azure);
         try {
             var result = buffered(
-                    request, abort, model.name(), remaining(deadline), tools, anthropic, usage, null, false, 1);
+                    request, abort, model.name(), remaining(deadline), tools, anthropic, azure, usage, null, false, 1);
             return bridgeResponse(input, chat, model, result, usage, !anthropic, azure);
         } catch (IOException | InterruptedException | RuntimeException e) {
             finishFailure(usage, abort, e);
@@ -282,7 +282,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 usage.expectChat(chat, model.providerModel(), azure);
                 usage.observedChat(result.path("choices").path(0).path("message"));
             }
-            usage.finish(SUCCESS, counts, null);
+            usage.finish(SUCCESS, LlmHeadroomEstimates.metered(counts), null);
         }
         return response;
     }
@@ -355,13 +355,17 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             checkStatus(response.statusCode(), response.headers(), response.body());
             var types = response.headers().allValues("content-type");
             if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
-            var result = OpenAiResponses.response(response.body(), model.name(), input);
+            var result = OpenAiResponses.response(
+                    LlmHeadroomEstimates.complete(
+                            LlmHeadroomTranscript.Wire.RESPONSES, request.body(), response.body(), false),
+                    model.name(),
+                    input);
             result.body().put("id", ids.expose().apply(result.body().path("id").textValue()));
             var output = OpenAiApi.json(200, result.body());
             if (output.body().length > maxResponseBytes) throw Failure.provider();
             if (usage != null) {
                 if (result.hasAnswerContent()) usage.content();
-                usage.finish(SUCCESS, result.counts(), null);
+                usage.finish(SUCCESS, LlmHeadroomEstimates.metered(result.counts()), null);
             }
             return output;
         } catch (IOException | InterruptedException | RuntimeException e) {
@@ -924,7 +928,10 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             checkStatus(response.statusCode(), response.headers(), response.body());
             var types = response.headers().allValues("content-type");
             if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
-            var body = AnthropicMessages.message(OpenAiChatJson.object(response.body()), model.name());
+            var body = AnthropicMessages.message(
+                    OpenAiChatJson.object(LlmHeadroomEstimates.complete(
+                            LlmHeadroomTranscript.Wire.MESSAGES, request.body(), response.body(), false)),
+                    model.name());
             if (!AnthropicMessages.stopReason(body.path("stop_reason"))) throw Failure.provider();
             var toolIds = new java.util.HashSet<String>();
             boolean hasContent = false;
@@ -941,7 +948,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             if (result.body().length > maxResponseBytes) throw Failure.provider();
             if (usage != null) {
                 if (hasContent) usage.content();
-                usage.finish(SUCCESS, counts, null);
+                usage.finish(SUCCESS, LlmHeadroomEstimates.metered(counts), null);
             }
             return result;
         } catch (IOException | InterruptedException | RuntimeException e) {
@@ -1593,6 +1600,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                     remaining(deadline),
                     tools,
                     anthropic,
+                    azure,
                     usage,
                     audioFormat,
                     logprobs,
@@ -1609,7 +1617,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                     if (OpenAiChatJson.hasContent(msg)) usage.content();
                     if (estimate) usage.observedChat(msg);
                 }
-                usage.finish(SUCCESS, counts, null);
+                usage.finish(SUCCESS, LlmHeadroomEstimates.metered(counts), null);
             }
             return response;
         } catch (IOException | InterruptedException | RuntimeException e) {
@@ -1625,6 +1633,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             Duration budget,
             OpenAiTools.Selection tools,
             boolean anthropic,
+            boolean azure,
             LlmUsageAttempt usage,
             String audioFormat,
             boolean logprobs,
@@ -1634,10 +1643,15 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         checkStatus(response.statusCode(), response.headers(), response.body());
         var types = response.headers().allValues("content-type");
         if (types.size() != 1 || !JsonContentType.matches(types.getFirst())) throw Failure.provider();
+        var payload = LlmHeadroomEstimates.complete(
+                anthropic ? LlmHeadroomTranscript.Wire.MESSAGES : LlmHeadroomTranscript.Wire.CHAT,
+                request.body(),
+                response.body(),
+                azure);
         return anthropic
-                ? OpenAiChatJson.response(AnthropicChat.response(response.body(), tools.legacy()), alias, tools)
+                ? OpenAiChatJson.response(AnthropicChat.response(payload, tools.legacy()), alias, tools)
                 : OpenAiChatJson.response(
-                        OpenAiChatJson.object(response.body()), alias, tools, audioFormat, logprobs, expectedChoices);
+                        OpenAiChatJson.object(payload), alias, tools, audioFormat, logprobs, expectedChoices);
     }
 
     @Override
