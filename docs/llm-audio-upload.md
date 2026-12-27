@@ -46,8 +46,35 @@ The upstream SSE body must fit `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES`, and each ev
 | `srt` | UTF-8 SubRip subtitles |
 | `vtt` | UTF-8 WebVTT subtitles |
 
-Audio durations are in seconds. The gateway returns available provider duration and duration usage in JSON. Valid provider-reported token usage settles the existing token and spend accounting, while duration-only responses and responses with no valid token counts use the existing unknown-token accounting. Admitted attempts retain per-attempt request, concurrency and retry accounting. Clever cancels an in-flight upstream exchange when the caller disconnects. Use the `x-clever-request-id` header to look up admitted attempts through the authorized diagnostics API. [Request and attempt diagnostics](llm-registry.md#request-and-attempt-diagnostics)
+Audio durations are in seconds. The gateway returns available provider duration and duration usage in JSON. Valid token reports count toward token quotas. A duration cannot be converted to tokens. Admitted attempts retain per-attempt request, concurrency and retry accounting. Clever cancels an in-flight upstream exchange when the caller disconnects. Use the `x-clever-request-id` header to look up admitted attempts through the authorized diagnostics API. [Request and attempt diagnostics](llm-registry.md#request-and-attempt-diagnostics)
 
 Unsupported media types or a mismatch between file metadata and its signature return HTTP 415. Malformed multipart and unsupported fields or response formats return HTTP 400. An oversized form returns HTTP 413. Requests for an ungranted alias or an alias configured for another operation return HTTP 403.
+
+## Charging for uploaded audio
+
+By default, a dispatched upload that returns a valid transcript keeps its provisional amount as uncertain spend. A valid token report still contributes to token usage and quotas. It does not settle the monetary quote for these routes.
+
+To opt in to duration pricing, upgrade all serving replicas and local journal readers. Check that you trust every upstream that serves uploaded audio, including fallbacks. Set `audio_per_second` for each exact upstream model in [Spend & budgets](llm-registry.md#spend-estimates-and-team-budgets), then set `CLEVER_LLM_AUDIO_REPORTED_DURATION=true` on all replicas and restart them. The property is `clever.llm.audio.reported.duration`. This global switch accepts lowercase `true` and `false`. The default is `false`. It leaves WebSocket pricing unchanged.
+
+An upload can settle at the original rate only on success. For transcription streams the final `transcript.text.done` report requires a clean stream end or the optional `[DONE]` marker. A delta, a segment timestamp or an upload header cannot establish the charge.
+
+| Provider report | Settlement |
+| --- | --- |
+| JSON or final transcription event with `"usage":{"type":"duration","seconds":2.75}` | At 2 currency units per second, one attempt costs 5.50 and records 2,750 milliseconds. |
+| Buffered `verbose_json` with `"duration":2.75` and no `usage` field | The same calculation applies. |
+| Both fields present | They must agree exactly. |
+| Ambiguous, unsupported or missing report, or no rate per second | The quote stays uncertain. An accepted duration remains visible in usage even if a rate is missing. |
+
+Seconds must be a positive JSON number no greater than 999,999,999.999, exactly representable in whole milliseconds. A duration usage object must contain only `type` and `seconds`. Token reports, extra usage fields and conflicting durations cannot establish a duration charge. No rounding, media probing or token conversion is applied.
+
+Admission still uses the configured hold. Missing pricing with a blocking budget fails before dispatch. A matching price without a duration rate can still reserve the hold. A zero duration rate explicitly prices a valid report at zero. Settlement can exceed the hold and block later calls. A failed or interrupted upload cannot settle from a partial report. Existing release rules for connection failures and upstream HTTP 429 still apply.
+
+A local journal records a confirmed duration with the original quote, attempt and admission window. Replaying that entry after disabling the switch still uses the recorded duration. An older entry without duration keeps its original accounting. Before a downgrade, disable the switch, drain in-flight requests and local journals, and reconcile pending attempts. An older binary can read these receipts but cannot settle uploaded audio by duration.
+
+### Migration comparison
+
+The [pinned upload implementation](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/audio.rs#L2593-L2636) can infer a duration from an uploaded file. In a separate loopback comparison a one-second WAV with a missing or zero-length report recorded one second there. The gateway keeps the hold uncertain in both cases. When migrating from a system that accepted untyped or conflicting seconds, arrange for the provider to send consistent typed readings before enabling duration pricing.
+
+## Upstream lifecycle
 
 OpenAI has scheduled its hosted `/v1/audio/translations` endpoint and `whisper-1` model to shut down on February 26, 2027. Check the lifecycle of the upstream configured for your translation alias. [OpenAI transcription API](https://developers.openai.com/api/reference/resources/audio/subresources/transcriptions/methods/create) · [OpenAI translation API](https://developers.openai.com/api/reference/resources/audio/subresources/translations/methods/create)

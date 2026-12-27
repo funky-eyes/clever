@@ -103,7 +103,7 @@ In **Model aliases → Routing policy**, choose ordered failover, weighted round
 
 - Eligible targets are grouped by priority. The gateway tries higher tiers first and applies the configured strategy within each tier. Equal priority defaults to zero for existing configurations.
 - Ordered failover follows the configured target order within each tier, with the primary first if it belongs to that tier.
-- Weighted round robin distributes first attempts smoothly in proportion to eligible target weights within a tier. Each replica starts its own rotation per model version and eligible target set. Within each tier the selected target is tried first, followed by the other targets in configured order.
+- Weighted round robin distributes first attempts smoothly in proportion to eligible target weights within a tier. Each replica starts its own rotation per model version and eligible target set. The default `fallback_order` is `registered`. With A, B and C in one tier and B selected, a retryable refusal goes to A before C. Set `"fallback_order":"cyclic"` to try C before A. Both options honor target retries, eligibility, priority and `max_fallbacks`. Each new request still starts at the weighted pick.
 - Session affinity uses weighted rendezvous hashing across eligible targets. By default, send exactly one `X-Clever-Session-ID` header containing 1–128 ASCII letters, digits, or characters from `._~-`. The gateway scopes the hash to the caller token and stable model ID and keeps the header at the gateway. Missing headers use weighted round robin. Invalid or duplicate headers return HTTP 400 for this strategy. Replicas with the same eligible targets and weights choose the same order. Removing a target moves sessions previously assigned to that target. Restoring the same target and weight restores its assignments. Rotating the caller token can move its sessions.
 
 - Lowest cost estimates the current request from each target's versioned input and output rates. The input estimate is the request's byte length divided by four and rounded up. The output estimate uses the requested token limit or 256 by default, and zero for embeddings and reranking. Targets without prices are excluded. Mixed currencies or a pool with no prices return HTTP 503 with `routing_price_unavailable`. If the selected price version changes before admission, HTTP 503 with `routing_price_changed` lets the caller resolve a fresh route. Token-counting, Speech, image generation and editing, and audio upload requests use configured order for this strategy.
@@ -112,7 +112,11 @@ In **Model aliases → Routing policy**, choose ordered failover, weighted round
 
 The versioned `PUT .../models/{id}/fallbacks` body accepts `strategy` with values `failover`, `round_robin`, `consistent_hash`, `least_cost`, `least_latency` and `least_busy`, plus `primary_weight` and `weight` on each target. Omitted weights retain the current value for existing providers and default to 1 for new ones. Omitting the strategy preserves its current value. A GET for the default configuration may omit these fields. Set `primary_priority` and each target's `priority` to signed 32-bit integers. Omitted priorities retain the current value for existing targets and default to zero for new targets. The routing policy and target list change atomically with the model version.
 
-Custom hash sources and per-target retry overrides are unavailable for Files, Batch, fine-tuning, video, Realtime, Fun-ASR, passthrough and semantic classifier models.
+For `round_robin`, omitting `fallback_order` keeps the current order. Send `null` or `registered` to restore registration order. Switching away from `round_robin` clears the setting. A request for `cyclic` with another strategy is rejected. The read response omits the default. Upgrade all replicas and management clients before enabling cyclic fallback or customized background checks. Earlier writers can lose the optional settings when saving an alias.
+
+Cyclic fallback, custom hash sources and per-target retry overrides are unavailable for Files, Batch, fine-tuning, video, Realtime, Fun-ASR, passthrough and semantic classifier models.
+
+When moving an [AISIX model group](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-core/src/models/routing.rs#L165-L197), resolve each source `model_id` first. Register the resulting provider and upstream model under the intended team. Clever stores each `provider_id` and `provider_model` on the alias, so later edits to a different alias do not update these targets. Review each credential, grant and budget before sending traffic. To use the [AISIX default key order](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-core/src/models/routing.rs#L141-L146), configure `consistent_hash` with `"hash_on":[{"type":"header","name":"x-aisix-routing-key"},{"type":"api_key"}]`. Recheck session placement during cutover because the two hash algorithms differ.
 
 For `consistent_hash`, the optional `hash_on` array selects the first nonempty key in order. For example, this update replaces the target list with one fallback. Use the current version and the actual provider ID.
 
@@ -154,8 +158,10 @@ Set **Retry policy** in the same routing editor or send a `retry_policy` object 
 ```
 
 - `max_fallbacks` allows 0–2 additional targets in routing order and defaults to 2. `same_target_retries` allows 0–2 repeats before advancing and defaults to 0. Use `primary_retries` on the alias and `retries` on individual targets to override that default with 0–5 repeats. Zero disables same-target retries. Omission preserves an existing override by provider ID, and `null` restores inheritance. These settings share a ceiling of nine admitted inference attempts, including account switches. An early target can exhaust this budget before the last fallback. Semantic lookups before inference and Headroom CCR follow-up calls after a successful response count separately.
-- `delay_ms` adds a fixed 0–5,000 ms wait before each retry or failover and defaults to 0. `retryable_statuses` defaults to `[429]` and accepts any distinct subset of upstream 409, 425, 429, 500, 503 and 529. Opt in only for errors the provider can safely replay. A provider may still bill the earlier attempt, particularly on HTTP 500. An empty array disables retries triggered by upstream HTTP statuses.
-- `max_retry_after_ms` caps the accepted upstream `Retry-After` delay at 0–5,000 ms. Zero ignores hints. Otherwise a valid single delta-seconds or HTTP-date hint can extend the fixed delay. A hint exceeding the cap or remaining deadline ends the request with the upstream error. Invalid or repeated header values are ignored.
+- `delay_ms` sets a minimum 0–5,000 ms wait before each retry or failover and defaults to 0. `retryable_statuses` defaults to `[429]` and accepts any distinct subset of upstream 409, 425, 429, 500, 503 and 529. Opt in only for errors the provider can safely replay. A provider may still bill the earlier attempt, particularly on HTTP 500. An empty array disables retries triggered by upstream HTTP statuses.
+- `max_retry_after_ms` caps the accepted upstream `Retry-After` delay at 0–5,000 ms. Zero ignores hints. Otherwise a valid single delta-seconds or HTTP-date hint can extend the fixed delay. When applied, a hint exceeding the cap or remaining deadline ends the request with the upstream error. Invalid or repeated header values are ignored.
+- `backoff` defaults to `"fixed"`. With this setting a valid hint can delay a switch to another target. Select **Exponential with jitter** under **Same-target wait** or send `"backoff": "exponential"` to use 250, 500, 1,000, 2,000 and 2,000 ms for consecutive retries of one inference target. A positive accepted hint replaces the base, even if shorter. The gateway takes the greater of the base and `delay_ms`, adds a random 0–250 ms and caps the wait at 5,000 ms. A target or account switch uses only `delay_ms` and resets the sequence. An HTTP 422 or a broken stream after output starts never triggers replay.
+- Upgrade every reader and writer before enabling exponential waits. The versioned retry JSON shares the existing column. Earlier readers can reject the extra key. Send `"backoff": "fixed"` to remove the key before changing to a non-inference capability.
 
 Each attempt rechecks current access and credentials and receives the remainder of one request deadline. Database and DNS operations have their own timeout behavior. Without a configured target timeout, an upstream read timeout, lost response or malformed response ends the request.
 
@@ -171,24 +177,62 @@ A retry rechecks caller authorization, alias version and the chosen provider’s
 
 Enable **Target health checks** in **Model aliases → Routing policy** or set `health_policy` in the same versioned replacement. Health checks are disabled by default. Set `failure_threshold` to 1–10 consecutive failures and `cooldown_ms` to 250–300,000 ms. Enabling with an empty policy uses three failures and 30 seconds. Omitted fields preserve their current values. Set `health_policy` to `null` to disable it. Teams granted a platform alias inherit its configuration and share that alias's health state.
 
-- Upstream HTTP 408, 429 and 5xx responses, transport failures and interruptions reported by a committed upstream stream can count toward cooldown. A successful response resets the counter. Caller authorization, quota failures and client cancellation leave target health unchanged.
+- By default, upstream HTTP 408, 429 and 5xx, provider timeouts and transport failures count toward cooldown. A successful response resets the counter. Caller authorization, quota failures and client cancellation leave target health unchanged. Pooled-account 429s follow the independent [account selection rules](#manage-a-secondary-provider-api-key).
 - Cooldown excludes a target before routing and is checked again before each attempt. If no eligible target is available, the gateway returns HTTP 503 with `upstream_unavailable`. A request that already received an upstream failure preserves that error when its remaining retry choices are blocked.
-- At expiry, one authorized inference attempt across all replicas verifies recovery within the existing request deadline. Success restores eligibility and failure starts another cooldown. Other calls can use healthy targets while recovery is in progress. Passive checks use normal traffic and the existing provider credential.
+- On routes without semantic selection, when the initial inference health check excludes every eligible target, the HTTP 503 response can include `Retry-After` in whole seconds rounded up. The gateway takes the earliest available estimate across eligible targets. Each estimate covers passive cooldown, recovery leases and the earlier of the next scheduled probe or health expiry. An overdue or running probe, expired wait or unknown interval suppresses the header. The hint offers no guarantee of recovery. It does not change the result of an earlier provider request or the limits on replay.
+- At expiry, one authorized request can test recovery while other requests use healthy targets. JDBC-backed health coordinates that lease across replicas. Snapshot health coordinates it within one replica. Success restores eligibility and failure restarts cooldown. Passive checks use normal traffic and the existing provider credential.
 - A new model or provider version starts with fresh health state. Existing streams may finish, and their results cannot clear a newer cooldown. The authorized routing response includes `target_health` with each usable registration's provider ID and one of `healthy`, `cooldown`, `recovery_due` and `recovering`. [AISIX runtime health](https://docs.api7.ai/ai-gateway/deployment/health-checks)
+
+Upgrade all readers and writers before setting custom cooldown rules. An older process can ignore or overwrite the optional settings in the routing JSON. The custom controls require an inference target. Clear them before switching to a non-inference capability. For example, this policy cools an alias target on the first listed upstream failure, for 30 seconds by default or up to 10 minutes if the provider gives a valid hint.
+
+```json
+{
+  "health_policy": {
+    "failure_threshold": 1,
+    "cooldown_ms": 30000,
+    "trigger_statuses": [401, 408, 429, 500, 502, 503, 504],
+    "trigger_on_timeout": true,
+    "trigger_on_transport": true,
+    "max_retry_after_ms": 600000
+  }
+}
+```
+
+- In **Choose cooldown status codes**, select up to 16 distinct codes from 401, 408, 409, 425, 429 and 500–599. An empty list ignores HTTP statuses. Set `trigger_statuses` to `null` or turn off custom codes to restore the defaults. Triggering cooldown never authorizes a replay. A provider authentication failure still returns 502 to the caller.
+- `trigger_on_timeout` and `trigger_on_transport` default to true. They apply independently to local provider timeouts and transport failures after dispatch, including upstream interruptions on a committed stream. An actual HTTP 408 or 504 follows the status list. A committed stream never switches targets.
+- `health_policy.max_retry_after_ms` defaults to zero for fixed cooldown. Set 250–600,000 to use one positive `Retry-After` value on the failure that triggers cooldown. Delta seconds and valid HTTP dates are supported. The delay is clamped to 250 ms through the configured maximum. Missing, duplicate, invalid or nonpositive hints leave `cooldown_ms` in effect. The separate `retry_policy.max_retry_after_ms` determines whether the same request can wait before another attempt.
 
 ### Background Chat checks
 
 Set `CLEVER_LLM_BACKGROUND_HEALTH_ENABLED=true` on a replica that should run background checks. To opt in an individual model, add `"background_check":{"interval_seconds":60,"timeout_seconds":3}` to that model's versioned `health_policy` in the routing policy API. The interval must be 5–3,600 seconds. The timeout must be 1–10 seconds and cannot exceed the interval. The actual deadline also respects the gateway's upstream timeout. Set `background_check` to `null` to stop probing the model and clear its effective background health state.
 
-The probe applies to the primary of a concrete team OpenAI-compatible Chat alias. It sends a short non-streaming message with an eight-token output limit to the registered provider, using its current credential. Probes can incur provider charges and are excluded from caller quotas and usage records. Replicas sharing a database claim each probe once for the same target revision. Passive cooldowns continue independently.
+Only a concrete team OpenAI-compatible Chat primary can issue background probes. Each probe uses the registered provider and its current credential. Probes can incur provider charges and are excluded from caller quotas and usage records. Gateways using the shared JDBC health store claim each probe once per target revision and interval. Snapshot deployments use replica-local health, so several gateways can probe the same model. Passive cooldowns continue independently. Clear `background_check` before switching to an incompatible capability, adapter or provider model template. A rejected change keeps the prior alias version and policy.
 
-A failed probe reports `unhealthy` and routes new Chat traffic to an eligible fallback. A valid Chat response restores eligibility. HTTP 408, 429 and probe timeouts preserve the current state. If the gateway stops checking, a failure expires after three configured intervals. The authorized routing policy response includes `last_check_at_ms` and, when available, `last_check_status` on the primary target. [AISIX background health checks](https://github.com/api7/aisix/blob/bc8bc6e51db5f81b034ef1ece96f6f121962f3b6/crates/aisix-proxy/src/background.rs)
+In **Routing policy**, enable health checks and then background checks. An equivalent `background_check` object in `health_policy` looks like this.
+
+```json
+{
+  "interval_seconds": 30,
+  "timeout_seconds": 5,
+  "prompt": "Respond with OK",
+  "max_tokens": 8,
+  "ignore_statuses": [408, 429],
+  "stale_after_seconds": 90
+}
+```
+
+- `prompt` selects a public template. The exact choices are `Respond with OK.` (default), `Respond with OK` and `ping`. Operators who can read the routing policy can see the choice. `max_tokens` sets an output cap of 1–32 tokens, default 8.
+- `ignore_statuses` replaces the complete list. Supply up to 16 distinct integer HTTP statuses from 300 through 599. The default `[408, 429]` preserves the current health on a timeout or throttling response. A probe timeout counts as 408. Use `[]` to treat every failure as unhealthy. A malformed success response always counts as failure.
+- `stale_after_seconds` sets the validity of an unhealthy observation from 1 to 10,800 seconds. By default it lasts three probe intervals. An ignored status renews an unexpired unhealthy observation. A valid Chat response clears it. During an unhealthy period new Chat requests can use eligible fallbacks.
+- Omitted fields retain their values. For each of these four optional fields, `null` restores the default. The routing API includes `last_check_at_ms` and, when available, `last_check_status` on the primary. The original `health_policy` column keeps failure, cooldown, interval and timeout settings. Additional probe settings share `routing_options` under the same model revision. [AISIX background checks](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/background.rs#L96-L106)
 
 ### Spend estimates and team budgets
 
 Open **Spend & budgets** to configure prices for an owned provider and its exact upstream model ID. Prices accept USD, CNY and EUR and support input, cached input and output rates per million tokens. The cached input rate defaults to the input rate. Set the provisional amount to reserve for each attempt. The gateway uses the selected target's price version, including when it switches providers. Team grants use the platform model's provider prices and charge the calling team's budget.
 
-For DashScope Fun-ASR at `/api-ws/v1/inference`, set **Fun-ASR input audio per second** for the exact upstream model ID. Set the token rates to zero for a dedicated Fun-ASR model. A positive rate requires a positive per-attempt hold. A blocking budget requires a duration rate in its currency before the task can start. Each task settles against the rate captured at admission and the highest cumulative provider-reported duration, including partial reports if the task ends early. Usage keeps the duration in milliseconds and leaves token counts empty. An attempt dispatched without a duration report keeps the hold as uncertain spend.
+For DashScope Fun-ASR at `/api-ws/v1/inference`, set **Input audio per second (Fun-ASR and metered uploads)** for the exact upstream model ID. Set the token rates to zero for a dedicated Fun-ASR model. A positive rate requires a positive per-attempt hold. A blocking budget requires a duration rate in its currency before the task can start. Each task settles against the rate captured at admission and the highest cumulative provider-reported duration, including partial reports if the task ends early. Usage keeps the duration in milliseconds and leaves token counts empty. An attempt dispatched without a duration report keeps the hold as uncertain spend.
+
+For uploaded transcription and translation, the same rate can settle successful requests with an unambiguous duration report when `CLEVER_LLM_AUDIO_REPORTED_DURATION=true`. Upgrade all replicas and journal readers before enabling it. The default keeps the hold. [Upload billing and replay](llm-audio-upload.md#charging-for-uploaded-audio)
 
 A team can set a day, week, month or quarter cap in one currency. Choose the IANA timezone in **Spend & budgets** or leave the default UTC. Upgrade every serving replica before enabling newly supported budget settings. In `local` mode (the default), the JDBC gateway reserves the configured amount locally before calling the upstream. It writes usage to the shared primary asynchronously. Each replica incorporates committed monetary spend through its existing snapshot refresh. Two replicas can reserve the same remaining balance before either sees the other's charge. For multi-active billing, [use `database` mode](llm-replica-contract.md#choose-a-billing-topology) to reserve token capacity and money in one transaction before dispatch. A rejected attempt receives HTTP 429 with `budget_exceeded` and `Retry-After` in seconds to the applicable reset. Budget denials also include `X-Clever-Budget-Period` and `X-Clever-Budget-Resets-At-Ms` with the absolute reset in Unix milliseconds. Positive blocking limits require a matching price. Missing or mismatched pricing returns HTTP 503 with `budget_price_unavailable`. Token-counting requests use request and concurrency quotas and leave monetary estimates unchanged.
 
@@ -263,7 +307,7 @@ Use `GET` and `PUT /teams/{team}/llm/budget-tags/{kind}/{id}` with team-scoped r
 | `model` | Team model ID | Alias values for `model_tag:<key>` |
 | `target` | `{modelId}:{providerId}` | Primary or fallback target values for `model_tag:<key>` |
 
-Tag keys and values follow the provider tag rules below. Each model condition can match the alias or the selected target, even if both define the key. Missing values fail equality. Request headers cannot set budget tags. There is no JWT tag-claim mapping or nested model-group inheritance. Bindings follow stable team and subject IDs. Clear them before removing a subject if a future grant to the same ID should start without those labels.
+Tag keys and values follow the provider tag rules below. Each model condition can match the alias or the selected target, even if both define the key. Missing values fail equality. Request headers cannot set budget tags. A configured OIDC issuer can [supply verified cost tags](#apply-verified-cost-tags) for its own requests. Nested model-group inheritance is unavailable. Bindings follow stable team and subject IDs. Clear them before removing a subject if a future grant to the same ID should start without those labels.
 
 LLM migration 48 adds one assignment table, two nullable conditional selector columns and three attempt-tag tables. Upgrade all writers and readers before enabling these features. Older gateways cannot enforce these policies or replay tagged V2 journal records. The new reader also accepts V1. Local balances include published spend and local reservations, subject to refresh lag and the existing delivery health policy. Use database accounting for transactional reservations across replicas.
 
@@ -429,9 +473,33 @@ An issuer profile can define `claim_mappings` instead of or alongside direct `bi
 
 An exact subject binding takes precedence, including a disabled binding or one whose target no longer authorizes the request. With no binding, the first enabled mapping whose conditions all match selects the caller. Smaller priorities run first, then names in ascending order. Priority defaults to zero. Set `enabled` to `false` to skip a mapping. A literal claim name takes precedence over a dotted path through nested objects. `exact` compares a string and `contains` searches the string members of an array. Both use case-sensitive comparison and accept any of the values listed in the condition.
 
-An unmapped identity or an inactive or wrongly scoped caller receives HTTP 401. Requests needing an additional model grant receive HTTP 403. Every identity mapped to the same caller shares its quotas, budgets and aggregate usage. Chat caching stays partitioned by issuer, subject and caller only under the default caller scope, while team scope shares eligible entries across the alias's authorized team callers. Request explanations are always partitioned by verified issuer, subject and bound caller, even when cache scope is team. The gateway does not attach raw claims, JWT subjects or mapping names to usage records. To break down usage by verified local token owner, OIDC identity, issuer or selected rule, see [team-scoped usage attribution](llm-attribution-export.md). Collection requires the dedicated `CLEVER_LLM_USAGE_ATTRIBUTION_KEY` on each gateway. [AISIX claim mappings](https://docs.api7.ai/ai-gateway/traffic-controls/claim-mappings)
+An unmapped identity or an inactive or wrongly scoped caller receives HTTP 401. Requests needing an additional model grant receive HTTP 403. Identities mapped to the same caller share caller-wide quotas, budgets and aggregate usage. Tag conditions can distinguish their effective cost labels. Chat caching stays partitioned by issuer, subject and caller only under the default caller scope, while team scope shares eligible entries across the alias's authorized team callers. Request explanations are always partitioned by verified issuer, subject and bound caller, even when cache scope is team. Usage records omit JWTs, raw subjects and mapping names. When enabled, the cost tags below retain selected claim values. To break down usage by verified local token owner, OIDC identity, issuer or selected rule, see [team-scoped usage attribution](llm-attribution-export.md). Collection requires the dedicated `CLEVER_LLM_USAGE_ATTRIBUTION_KEY` on each gateway. [AISIX claim mappings](https://docs.api7.ai/ai-gateway/traffic-controls/claim-mappings)
 
 The [claim-mapping verification matrix](llm-oidc-claim-mapping-verification.md) records the checked selection, revocation and identity-ownership contracts, source revisions and remaining attribution differences.
+
+### Apply verified cost tags
+
+To classify priced attempts by business unit or region, add `tag_claims` to an issuer in `CLEVER_LLM_OIDC_ISSUERS`. Omit it or set it to `{}` to keep existing behavior. Restart all serving replicas with the same settings. This example lets a reviewed issuer supply two cost labels.
+
+```json
+[
+  {
+    "issuer": "https://identity.example.com",
+    "audience": "clever-inference",
+    "bindings": [
+      {"subject":"reporting-job","team_id":"<team-id>","caller_id":"<token.id>"}
+    ],
+    "tag_claims": {"region":"billing.region","department":"cost_unit"}
+  }
+]
+```
+
+After JWT verification and caller resolution, each valid value replaces the matching team or caller tag for this request. For example, a verified `billing.region` value of `east` overrides a static `region=west` and matches a conditional spend selector of `{"tag:region":"east"}`. Local API tokens keep their original member, team and caller tags. An external identity cannot inherit the bound API token owner's member tags. These labels grant no permissions. Request headers cannot set them.
+
+- Configure at most 32 lowercase tag keys using the resource tag rules. Each claim name is 1–512 ASCII characters using letters, digits, underscores, hyphens and dot or slash separators. A literal claim, including an HTTPS namespaced claim, wins over dotted traversal. A missing or invalid value leaves the previous assignment in force. Keep a team or caller budget for requests that have no matching tag.
+- Strings and finite numbers produce one label. For a nonempty array of strings and numbers, Clever removes duplicates, sorts by UTF-8 bytes and joins with commas. An invalid element invalidates the entire array. Each value and the combined result must fit the 128-code-point limit and pass resource tag validation. Objects, booleans and nulls are ignored.
+- Use only classifications controlled by the issuer. Map no secrets or personal identifiers. Clever rejects reserved identity, authorization and credential names in the configuration, and ignores apparent email addresses and common bearer credential formats. These checks cannot detect arbitrary sensitive data under a custom name. Review the issuer's [standard claims](https://openid.net/specs/openid-connect-core-1_0.html#StandardClaims) and [access token privacy guidance](https://www.rfc-editor.org/rfc/rfc9068#section-6) before enabling the mapping.
+- Effective values are recorded in clear text for budget reservations and priced usage, including deferred settlement. The optional usage attribution key is independent of this storage. Upstreams do not receive the selected labels. Treat the usage journal and tag tables as sensitive.
 
 ## Use an OpenAI client
 
@@ -647,7 +715,7 @@ Run `python3 scripts/smoke_llm_reasoning.py core/target/clever-core-<version>.ja
 
 ### Streaming chat
 
-Use `stream=True` with the Python SDK and iterate over the response. Each text delta carries the public model alias. The finish chunk precedes `data: [DONE]`. Clever requests usage from the provider on every stream. To receive its reported usage, pass `stream_options={"include_usage": True}`. A provider may omit usage.
+Use `stream=True` with the Python SDK and iterate over the response. Each text delta carries the public model alias. The finish chunk precedes `data: [DONE]`. For ordinary OpenAI-compatible Chat, Clever requests usage upstream. To receive the final reported aggregate in a separate chunk before `[DONE]`, pass `stream_options={"include_usage": True}`. A provider may omit usage. See [usage timing and exceptions](llm-stream-usage.md#openai-compatible-chat-streams). A separate [progress setting](llm-stream-usage.md#optional-upstream-progress-counts) can permit the upstream boolean `continuous_usage_stats`. It is off by default.
 
 The gateway validates the first event before sending HTTP 200. Provider errors before that point use the ordinary JSON error response. A malformed event, premature EOF or idle timeout after the first chunk produces an SSE error and ends the stream. Expiration of the overall deadline or a failed downstream write closes the stream. Treat a stream missing `[DONE]` as incomplete.
 
@@ -1002,6 +1070,8 @@ LLM upstream I/O uses the lifecycle-owned Apache HttpClient 5 async NIO transpor
 
 Run `python3 scripts/smoke_llm_anthropic.py <first-installation> <second-installation>` with GraalVM 25, the OpenAI Python SDK and a disposable shared PostgreSQL database configured through `CLEVER_TEST_POSTGRES_URL`, `CLEVER_TEST_POSTGRES_USER` and `CLEVER_TEST_POSTGRES_PASSWORD`.
 
+For an omitted opening usage report or a provider correction, see [streamed Messages accounting](llm-stream-usage.md#anthropic-messages-upstream). The native and translated routes apply different rules to a lowered output count. Both require a valid terminal delta followed by `message_stop`.
+
 ### Anthropic prompt caching
 
 In **LLM gateway → Model aliases**, select a native **Anthropic Messages** provider with a Claude model ID beginning with `claude-`. Turn on **Anthropic prompt caching**, then choose a lifetime of **5 minutes** or **1 hour** and a limit of **one** or **two** automatic breakpoints. The option is off by default. Its defaults when enabled are five minutes and two breakpoints.
@@ -1224,15 +1294,21 @@ The caller, alias and provider must all have capacity before an upstream attempt
 
 ### Multi-replica deployments
 
-Both [accounting modes](llm-replica-contract.md#choose-a-billing-topology) enforce RPM, conditional rate limits and concurrency per replica. In `database` mode, replicas share TPM, daily token quotas and monetary reservations. Sharing a database does not provide a cluster-wide RPM limit. For example, with a caller limit of `rpm: 1`, two concurrent requests from the same caller can both be admitted if they reach different replicas in the same minute. In `local` mode each replica also counts tokens locally, writes usage asynchronously and refreshes committed spend separately. Seeing updated spend on a standby does not synchronize its token counters.
+Both [accounting modes](llm-replica-contract.md#choose-a-billing-topology) enforce RPM, conditional rate limits and concurrency per replica. In `database` mode, replicas share direct TPM, direct daily token quotas and monetary reservations. Conditional token limits stay local to each gateway. Sharing a database does not provide a cluster-wide RPM limit. For example, with a caller limit of `rpm: 1`, two concurrent requests from the same caller can both be admitted if they reach different replicas in the same minute. In `local` mode each replica also counts tokens locally, writes usage asynchronously and refreshes committed spend separately. Seeing updated spend on a standby does not synchronize its token counters.
 
 To reduce split counting for caller quotas, configure the load balancer in front of Clever to use consistent hashing on a stable caller identifier. Requests that use the same hash key and backend set are routed to the same replica. Rolling upgrades, scaling and failures can move the caller to another replica. In `local` mode that replica may still admit an attempt after the caller's token usage has reached the limit and been committed to the database. Traffic from different callers can still reach different replicas and count separately against per-process model and provider limits.
 
 ### Quota windows and responses
 
-RPM and TPM use fixed UTC minutes. Daily tokens reset at UTC midnight. A metered attempt provisionally counts as one token. The final usage replaces that unit with the provider's reported total, including a refund for zero, or the available local estimate. Cached input is already included. In-flight requests can collectively exceed the token limit. A late completion adjusts only its admission windows that are still current.
+RPM and TPM use fixed UTC minutes. Daily tokens reset at UTC midnight. A metered attempt provisionally counts as one token. By default, final usage replaces that unit with the provider's reported total, including a refund for zero, or the available local estimate. Cached input is already included. In-flight requests can collectively exceed the token limit. A late completion adjusts only its admission windows that are still current.
 
-In both modes the serving replica releases its local concurrency slot on completion or lease expiry.
+To exclude local estimates from caller, model, provider and conditional token limits, set `clever.llm.quota.exclude.estimated.usage=true` or `CLEVER_LLM_QUOTA_EXCLUDE_ESTIMATED_USAGE=true`. The environment overrides the file. The default is `false`. Only lowercase `true` and `false` are accepted. The switch applies at startup in both accounting modes.
+
+**Enable this only when you trust every caller.** A caller can close a stream before the provider reports usage. When Clever can estimate that interrupted attempt, the exemption also covers the generated tokens already delivered to the caller. Retain the default for untrusted traffic.
+
+When enabled, an `estimated` or `estimated_incomplete` attempt releases its provisional token in the original TPM and daily windows. The exemption covers that entire attempt, including any reported component combined with a local estimate. Other attempts in the same request are settled independently. Exclusion leaves request limits unchanged. Fully reported counts remain authoritative even on interrupted attempts. When neither a provider count nor a local estimate is available, direct limits and conditional admission accounting keep their provisional token. Conditional completion accounting adds zero. Usage reports and exports retain the original counts and state. An approximation cannot confirm a monetary charge or release a financial hold.
+
+In both modes the serving replica releases its local concurrency slot on completion or lease expiry. Review the [journal upgrade order](llm-replica-contract.md#estimated-token-quota-policy) before changing this setting.
 
 In `database` mode the database clock determines the token window. The JDBC gate locks the caller, model and provider quota rows in that order and commits their debits and the pending attempt together. Replaying an attempt or its terminal event cannot double-charge it. Editing a policy preserves its existing counters, and requests already in flight retain their original attribution. A failed terminal write leaves the attempt pending for inspection. If no final token count or estimate is available, the provisional unit stays charged. [AISIX implementation](https://github.com/api7/aisix/blob/a31ba1e2e1d97e89eb2a7e3cc15b850f4c4b5684/crates/aisix-proxy/src/quota.rs)
 
@@ -1242,7 +1318,7 @@ A routed Chat Completions success using a local Clever token with a caller RPM l
 
 ## Conditional request quotas
 
-Use **LLM gateway → Quotas → Conditional policies** or the management API to add fixed request windows and scheduled suspensions. Team policies use `/teams/{team}/llm/quota-policies`. The platform catalog uses `/llm/quota-policies` and matches the platform scope. Team reads require `llm.read` and writes require `llm.manage` in the exact team. Platform policy administration requires global `llm.manage`. Upgrade all serving replicas before enabling a policy.
+Use **LLM gateway → Quotas → Conditional policies** to create a rule with optional groups and suspension periods. Team policies use `/teams/{team}/llm/quota-policies`. The platform catalog uses `/llm/quota-policies` and matches the platform scope. Team reads require `llm.read` and writes require `llm.manage` in the exact team. Platform policy administration requires global `llm.manage`. Upgrade all serving replicas and administration clients before enabling the new fields. Old replicas reject definitions with unknown fields and an older editor could drop the new conditions when replacing a policy.
 
 Send `POST` to the collection to create a policy, or `GET` to list its `items`. Read an individual policy at `/{id}`; `PUT` replaces the definition and requires its current integer `version`. A policy starts at version zero. Delete with `DELETE /{id}?version=<version>`. An outdated version returns HTTP 409.
 
@@ -1266,6 +1342,36 @@ Send `POST` to the collection to create a policy, or `GET` to list its `items`. 
 
 `match` accepts exact `caller_id`, `model_id` and `provider_id` selectors. Team policies also accept `member_id`. Every included selector must match the current authorized attempt. An empty or omitted match covers the whole scope. A provider selector matches the provider registration selected for the attempt, including a fallback provider.
 
+**Additional conditions.** A policy applies when its exact selectors and all top-level `conditions` match. An omitted or empty list adds no filter. In the console choose **Add condition** or **Add group**. For example, this policy gives each verified caller region a sliding allowance of 20 requests per hour for either the Chat family or an alias tagged as a report. A missing region skips the rule.
+
+```json
+{
+  "name": "Regional reporting",
+  "conditions": [
+    {"logic": "or", "children": [
+      {"dimension": "model_name", "operator": "~*", "value": "^chat"},
+      {"dimension": "model_tag:purpose", "operator": "in", "value": ["report", "summary"]}
+    ]}
+  ],
+  "group_by": "caller_tag:region",
+  "window": "hour",
+  "window_type": "sliding",
+  "max_requests": 20
+}
+```
+
+A group accepts `logic` set to `and` or `or` with nonempty `children`. Groups and leaves can set `negate` to a boolean. An absent dimension fails the leaf even for `~=` or `negate: true`. An OR sibling can still match. Group negation flips the combined result, so a negated group may match when every child lacks data. Every dimension comes from the authenticated request or selected route. An inference header cannot assert a caller ID, member ID or cost tag.
+
+| Condition dimension | Value |
+| --- | --- |
+| `team`, `member`, `api_key` or `caller`, `model` | Scope, verified local owner, caller or registered model ID. `api_key` and `caller` use the same stable identifier. |
+| `model_name`, `provider` | Clever alias name and selected provider registration ID. The alias stays the same across fallback targets. |
+| `tag:<key>` | Effective caller budget tag, also used by **grouping** `caller_tag:<key>`. |
+| `model_tag:<key>` | Corresponding model or target budget tag. Either value can satisfy a positive test. `~=` requires every present value to differ. Negation applies after combining them. |
+| `provider_key_tag:<key>` | Selected provider account tag. An absent account supplies no value. |
+
+Every leaf accepts case-sensitive `==`, `~=` and `in`. Use a single nonempty string for the first two and an array of 1–64 nonempty strings for `in`. Exact IDs use 1–36 ASCII letters, digits, underscores or hyphens. Caller IDs allow up to 64 characters. The platform scope uses `@platform` as its team ID. New exact references are checked in the policy scope at write time. String dimensions (name, provider and tags) additionally accept RE2/J searches with `~~` or case-insensitive `~*`. Anchor the pattern for a whole-string test. Lookaround and backreferences are unsupported. Patterns are limited to 256 UTF-8 bytes, a conservative product of counted repetitions of 128 and a compiled program size of 512. Other values are limited to 512 UTF-8 bytes. The top level is depth one. A tree allows three levels, 16 leaves, up to 128 distinct exact ID references and 48 KiB of compact UTF-8 JSON. Invalid shapes and operators return HTTP 400 before writing.
+
 To limit one team member across their tokens, enter their case-sensitive user ID in **Team member ID** (`match.member_id`) and keep the default `team` grouping. The ID must belong to that team when added or changed. Only an enabled team member verified as the local API token owner can match. An unbound caller, a caller-supplied header or an OIDC subject alone cannot establish membership. To give each verified member a separate allowance, leave the filter blank and group by `member`.
 
 `group_by` accepts a single dimension or an array of up to eight distinct dimensions. For example, `["member", "model", "tag:region"]` gives each member a separate request limit for each combination of model and region. Two tokens owned by the same verified member share that limit. Reordering the array preserves the counter. Unknown and duplicate dimensions return HTTP 400.
@@ -1279,16 +1385,84 @@ To limit one team member across their tokens, enter their case-sensitive user ID
 | `provider` | Selected provider registration ID. |
 | `provider_key` | Selected account ID on a platform OpenAI-compatible or Anthropic provider. Team-owned providers have no separate account ID. |
 | `tag:<key>` | Configured account tag value, falling back to the provider tag with the same key. Use a lowercase ASCII letter followed by up to 62 lowercase letters, digits or underscores. |
+| `caller_tag:<key>` | Effective caller budget tag. For a configured `region` this gives one bucket per region across the callers of this policy scope. |
 
-**Missing dimensions skip the entire policy.** For example, a request without a verified member can still pass a member policy. Add a separate `team` or `caller` policy for a limit that also covers those requests. Caller-supplied headers and routing tags never supply grouping values. The console accepts tag dimensions such as `tag:region` in the grouping selector. Upgrade all replicas before writing new dimensions. Original single `team` and `caller` policies keep their existing keys.
+**Missing grouping dimensions skip the entire policy.** For example, a request without a verified member can still pass a member policy. Add a separate `team` or `caller` policy for a limit that also covers those requests. Caller-supplied headers and routing tags never supply grouping values. The console accepts tag dimensions such as `tag:region` in the grouping selector. Upgrade all replicas before writing new dimensions. Original single `team` and `caller` policies keep their existing keys.
 
-Choose `second`, `minute`, `hour` or `day` with a positive `max_requests` value. Windows align to UTC epoch boundaries. The standard gateway uses local admission time on each replica and settles usage asynchronously. Direct JDBC admission uses the database clock and commits usage and reservations together. [Multi-replica limits](#multi-replica-deployments) apply to every grouping. Counter identity uses the policy ID, grouping bucket, window duration and current slot. Editing the name, selectors, cap, enablement or schedules preserves the current count when grouping and duration stay the same. Changing grouping or duration resets persistent counters. When a replica observes that change during admission, it starts a fresh set of buckets. Cancelling an older request only releases its original reservation. If the grouping changes and changes back between observations, the replica can retain the previous count until the window ends.
+**Combine multiple limits.** Choose this option to enforce several limits on the same group. One policy can enforce up to seven limits. For example, the following policy admits up to 20 attempts per minute and three simultaneous attempts from each caller. At 5,000 tokens in the day window, the gateway pauses new metered attempts from that caller.
 
-Choose dimensions with a manageable number of distinct combinations. Each replica tracks up to 65,536 local conditional counters. New combinations fail closed when no expired slot can be reclaimed. The database retains one row per observed combination until the policy is removed or its grouping or window changes. Expired rows are excluded from new admission snapshots.
+```json
+{
+  "name": "Per-caller controls",
+  "group_by": "caller",
+  "limits": {
+    "rpm": 20,
+    "tpd": 5000,
+    "concurrency": 3,
+    "window_type": "sliding"
+  }
+}
+```
+
+Use at least one numeric limit inside `limits`. Omit unused dimensions. An explicit zero blocks every attempt to which that dimension applies. Each value must be an integer between 0 and 9,223,372,036,854,775,807 inclusive, except that `concurrency` accepts up to 4,294,967,295. The console preserves these values as decimal digits, including values above JavaScript's safe integer range. Omit top-level `window`, `window_type` and `max_requests` when using `limits`. The only supported `action` is `reject`, which is the default and is omitted on readback.
+
+| Field | Each accepted attempt |
+| --- | --- |
+| `rps`, `rpm`, `rph`, `rpd` | Uses one request per second, minute, hour or day window respectively. The second window is always fixed. |
+| `tpm`, `tpd` | Counts total tokens per minute or day according to `limits.token_accounting`. Token counting and Fun-ASR calls bypass these two limits. |
+| `concurrency` | Holds a slot until completion, cancellation or lease expiry. It has no time window. |
+
+All direct and conditional checks must pass together before reservation. A later admission failure cancels every local reservation for that attempt. Token limits stop new work once recorded usage reaches the limit. In-flight attempts can exceed it. Token quotas do not cap monetary charges.
+
+**Token charge time.** Include `limits.token_accounting` only with `tpm` or `tpd`. The table assumes the default [estimated usage policy](#quota-windows-and-responses). With exclusion enabled, an estimated attempt releases its starting reservation or adds zero at completion. The setting has no effect on missing usage.
+
+| Value | At admission | When usage arrives | Missing usage |
+| --- | --- | --- | --- |
+| `admission` (default, omitted on readback) | Reserve one token. | Replace the reservation with reported or estimated tokens in the starting window. | Keep the reservation. |
+| `completion` | Check recorded usage and leave the token count unchanged. | Add the reported or estimated total to the completion window once. | Count zero tokens. |
+
+For example, with `"limits":{"tpm":100,"token_accounting":"completion","concurrency":2}`, a call starting at 12:00:59 and finishing at 12:01:03 counts toward 12:01. Both concurrent calls may start before either reports usage. A zero cap always blocks applicable calls. An error or cancellation with reported token usage still counts if the gateway receives it at settlement. Once the gateway reclaims an expired attempt, a late result can no longer change this local counter. A backward clock never credits an earlier slot. Admissions that would rewind a slot fail until the clock catches up.
+
+Changing this option preserves compatible counters. In-flight attempts finish with the option they started with. The choice affects only the combined policy's local token counters. Direct quotas, monetary budgets and usage records retain their existing accounting rules.
+
+Each gateway keeps all combined counters in memory, even in `database` mode and with fixed windows. Restarting that gateway clears the counters. A legacy direct JDBC call that matches a combined policy fails closed. Use `limits.window_type` to control minute, hour and day counters together. The default is `fixed`. Changing the cap, filters or schedules preserves usage for unchanged dimensions. A grouping change or a switch between the single and combined formats starts new counters. Changing the window type resets only the affected windows. Removing a dimension detaches its in-flight reservations. Reintroducing it starts a fresh count. A replica must observe an edit for these resets to take effect.
+
+For the [AISIX comparison](llm-aisix-operations.md), see the [seven limit fields](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-core/src/models/rate_limit.rs#L1-L87) and [local admission and settlement](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-ratelimit/src/store/local.rs#L184-L264). AISIX checks existing usage at admission and adds tokens to the completion window. Clever supports that timing as an explicit option. Clever includes available token estimates by default and uses signed 64-bit request and token limits.
+
+**Single request limit.** Choose `second`, `minute`, `hour` or `day` with a positive `max_requests` value. The default `window_type` is `fixed`, aligned to UTC epoch boundaries. Select `sliding` explicitly for minute, hour or day limits. A sliding second is invalid. Each replica counts its own upstream attempts in both accounting modes. Sliding counters start empty after a process restart and never enter the shared JDBC counter table. The legacy direct JDBC-only adapter refuses a matching sliding policy because it has no local admission state. [Multi-replica limits](#multi-replica-deployments) apply to every grouping.
+
+| Sliding window | Epoch-aligned step | Counted buckets including the current one |
+| --- | --- | ---: |
+| Minute | 10 seconds | 7 |
+| Hour | 5 minutes | 13 |
+| Day | 1 hour | 25 |
+
+A request recorded at 12:00:59 in a minute window first leaves the count at 12:02:00. This conservative approximation retains each request for one window and at most one extra step. For exhausted windows, HTTP 429 includes the whole seconds until enough usage expires, rounded up. Changes to the name, selectors, conditions, cap, enablement or schedules preserve the current count. For single limits, changing grouping, duration or window type clears the stored fixed counters and starts fresh local buckets when a replica observes the change. An older cancellation releases only its original reservation. An edit and immediate reversal between observations can leave the previous count in place until expiration.
+
+Choose dimensions with a manageable number of distinct combinations. Each replica tracks up to 65,536 local conditional counters and 8,192 active local quota reservations. A pending completion keeps its group active even across window boundaries. Each configured dimension uses one counter per observed group. New combinations fail closed when no expired slot can be reclaimed. For single fixed request policies the database retains one row per observed combination until the policy is removed or its grouping or window changes. Expired rows are excluded from new admission snapshots.
 
 Each schedule suspends its own policy during a half-open interval in the named IANA timezone. Supply either weekly `days_of_week` or explicit `dates` in `YYYY-MM-DD` format. An overnight interval belongs to its start day. `24:00` is valid for the end time. Repeated local hours on daylight-saving transitions follow the selected wall time in both offsets. Overlapping schedules suspend the policy whenever any window applies. The existing count carries across suspension and resumption.
 
-Each admitted upstream attempt consumes one unit from all matching active policies, including admitted retries. Refusals consume zero units, and duplicate attempts or completion writes cannot charge the bucket twice. The existing caller, model, provider, token and concurrency gates also apply. A refusal tied to a provider selector, provider, account or resource tag can trigger fallback to another eligible target. Each fallback gets its own quota check. A refusal shared across all targets ends the request with HTTP 429. The gateway includes the reset time in `Retry-After`. [AISIX rate limit policies](https://docs.api7.ai/ai-gateway/traffic-controls/rate-limit-policies)
+Refusals consume zero units, and duplicate attempts or completion writes cannot charge the bucket twice. The existing caller, model, provider, token and concurrency gates also apply. A refusal tied to a provider selector, provider, account or resource tag can trigger fallback to another eligible target. Each fallback gets its own quota check. A refusal shared across all targets ends the request with HTTP 429. For conditional policies, the gateway includes `Retry-After` when a positive wait can be calculated. A concurrency refusal or explicit zero alone has no scheduled reset. [AISIX rate limit policies](https://docs.api7.ai/ai-gateway/traffic-controls/rate-limit-policies)
+
+### Counting retries in a combined policy
+
+By default each attempt that passes admission counts once, including retries. To count one call across ordinary retries and failovers, set `limits.request_accounting` to `request`. Use this only on a combined policy with at least one of `rps`, `rpm`, `rph` or `rpd`. Set it back to `attempt` for the default behavior. The API omits the default on read.
+
+```json
+{
+  "name": "interactive",
+  "group_by": "caller",
+  "conditions": [{"dimension": "model_name", "operator": "==", "value": "chat"}],
+  "limits": {"rpm": 3, "request_accounting": "request", "tpm": 12000, "concurrency": 2}
+}
+```
+
+For example, two failed attempts at the primary and a successful fallback use one unit of the policy's three requests per minute. They still produce three distinct attempts. Direct caller, model and provider limits, charges, tokens, in-flight slots and other policies continue to apply independently. An upstream denial, a network timeout or a client cancellation after admission consumes the request. An attempt rejected during admission consumes nothing.
+
+A policy using `request` must be independent of the target. Remove `match.provider_id`, grouping by `provider`, `provider_key` or `tag:*`, and conditions on `provider`, `model_tag:*` or `provider_key_tag:*`. This includes conditions inside OR and NOT expressions. Grouping by `caller_tag:*` and conditions on verified or managed caller tags are allowed. Keep a separate per-target policy when both limits are needed.
+
+Only a successfully admitted attempt counts for a particular policy revision and group. A retry in the same call can use its original request charge even across a window boundary. Policy edits keep compatible counters but cannot reuse an earlier revision's charge. Repeating a client request, including an identical client ID or idempotency key, starts a new call. Each ensemble panel, judge, semantic embedding, Headroom continuation and extra split embedding dispatch uses independent admission. Combined policies remain per replica in either accounting mode. Upgrade all readers and writers before enabling the option. Restore `attempt` before reverting to an older version.
 
 ## Chat guardrails and exact response caching
 
@@ -1409,6 +1583,8 @@ Higher integer `priority` is considered first, with zero as the default. Equal p
 
 A semantic definition compares each nonblank inspected field with up to eight combined allow and deny examples. A deny score at or above its threshold blocks even if an allow example matches. When allow examples exist, every inspected field must meet the allow threshold for at least one example. Thresholds are cosine scores in `[0, 1]` and default to 0.85. Deny/allow checks produce a block or a monitor event because the score describes the whole field. Input windows use `all` by default and can select `latest_turn`.
 
+For semantic screening and routing, a cosine threshold of `1` requires identical directions after reading the provider's coordinates as finite 32-bit floats. Positive rescaling and the sign of zero do not affect that comparison. If two directions differ, the score stays below one even when the dot product rounds up to one.
+
 The examples and inspected text, after local redaction, are sent in one batch per definition and stage to an authorized OpenAI-compatible Embeddings alias in the caller's team or platform scope. This uses the caller's existing grants, quota and usage accounting. A semantic stage screens at most 16 text fields totaling 16,384 UTF-16 code units. Each definition has a 50–1,000 ms timeout, with a one-second aggregate deadline per stage inside the Chat request deadline. Enforcing input failures return HTTP 503 and output failures return HTTP 502 unless that stage explicitly enables fail-open. An enforcing SSE policy still uses the bounded full-output buffer. Monitor failures and fail-open decisions preserve content and make the result ineligible for cache admission. Input screening runs before both cache lookups and generation dispatch. Output screening runs before delivery and cache admission, including for cached replies.
 
 The catalog limits configuration to 32 definitions, 128 bindings, 64 local rules, four semantic definitions and four external definitions across the deployment.
@@ -1520,7 +1696,7 @@ A hit carries `x-clever-cache: hit`, a fresh completion ID and timestamp, and it
 
 Cache TTL defaults to zero. With a positive TTL, the default `cache_backend: "auto"` shares eligible exact replies and, if configured, their semantic vectors through the deployment's existing PostgreSQL or MySQL database. Replicas use the same database. H2 uses process-local caching in automatic mode. Select `memory` for process-local caching or `shared` to require a shared backend. Omitting the field preserves the saved setting. Existing Redis policies migrate to `auto` and warm the replacement cache with fresh traffic.
 
-The shared backend stores exact replies and their optional vectors together in up to 1,024 slots. A slot collision can evict an entry. The JVM scores at most 32 live candidates in the request's semantic partition using cosine similarity, with up to 3,072 coordinates per entry. Shared hits require no vector database extension. When writes are allowed, a semantic hit can also populate an exact entry for the new request with the original expiry. Expired rows are ignored, then removed by periodic background cleanup. Cache storage failures are treated as misses.
+The shared backend stores exact replies and their optional vectors together in up to 1,024 slots. A slot collision can evict an entry. The JVM scores at most 32 live candidates in the request's semantic partition using cosine similarity, with up to 3,072 coordinates per entry. Shared hits require no vector database extension. When writes are allowed, a semantic hit can also populate an exact entry for the new request with the original expiry. Expired rows are ignored, then removed by periodic background cleanup. A failed cache lookup counts as a miss. If only the optional copy to the exact cache fails, the gateway can still serve the semantic hit after checking that the caller, route and policy remain eligible.
 
 Cache SQL is specific to eligible, enabled Chat caching. Existing authorization, routing, usage and other store operations follow their respective data-plane contracts.
 
@@ -1744,7 +1920,7 @@ For example, the following value of `external_guardrails` checks user input and 
 
 ### Semantic Chat response caching
 
-An eligible semantic hit also fills the exact layer for the paraphrased request. Its copy expires at the source entry's original deadline. Requests with `Cache-Control: no-store` skip this write.
+An eligible semantic hit can populate the exact layer for the paraphrased request. The copy keeps the original deadline. Requests with `Cache-Control: no-store` skip this write. The gateway checks authorization and request cancellation again after the copy attempt, even if it failed. A revoked caller cannot receive the cached text once the gateway observes that revocation. An aborted request cannot finish as a hit. See the [two-gateway checks](llm-replica-contract.md).
 
 In memory, a reply and its vector share one expiry deadline. Replacing, expiring or evicting a reply removes its vector. If the closest reply is gone, another live candidate in the same partition can still qualify at the configured threshold. An exact refresh without a new embedding cannot reuse the previous vector. A concurrent refresh also prevents an earlier hit from populating the paraphrase key with an obsolete reply.
 
@@ -1783,9 +1959,25 @@ Set `semantic_routing` on the versioned Chat policy `PUT`. Omit it to retain the
 }
 ```
 
+Use **Example similarity threshold** to override the policy threshold for an individual example. Set `examples[].threshold` to a number from 0 to 1 or omit it to inherit the policy value. To set one minimum for several examples of the same provider, enter that minimum on each example. The gateway compares the highest qualifying score for each eligible provider. If two qualifying scores tie, the earlier example wins.
+
 The gateway checks Chat input first and sends one batched embedding request with the latest user text and the configured examples. The lookup uses up to one second and leaves a 100 ms reserve within the request deadline. The best eligible example at or above the threshold wins, with ties resolved by example order. A below-threshold comparison uses the default. Missing, oversized or media-bearing latest user content also uses the default. The `default` failure mode uses the configured default when the embedding route or result is unavailable. The `error` mode returns HTTP 503 with `semantic_routing_unavailable`. A required but unavailable default returns `semantic_routing_target_unavailable`.
 
 The selected Chat provider is the only candidate for this request. Its existing safe same-target retry policy still applies. The embedding and Chat attempts have independent authorization, quotas, and usage entries under the same request ID. Chat response caches are bypassed while semantic routing is active.
+
+#### Keep a successful semantic selection for a session
+
+To use the same provider on later Chat turns, turn on **Keep the selected provider for this session**. The setting is off by default. Both embedding and native classifier policies accept this member inside `semantic_routing`.
+
+```json
+{"session_affinity": {"enabled": true, "ttl_seconds": 3600}}
+```
+
+Send one `X-Clever-Session-ID` or `X-Aisix-Session-ID` per request. Choose 1–128 case-sensitive ASCII letters, digits or `._~-` and avoid personal data. A missing header uses ordinary semantic routing. With affinity enabled, duplicate or invalid IDs return HTTP 400 before model dispatch. Chat requests marked `X-Claude-Code-Request-Class: auxiliary` can follow an existing selection but cannot create one.
+
+The gateway remembers a matched provider after a successful buffered reply or after a complete stream with `[DONE]`. A default fallback, failed dispatch, rejected reply or interrupted stream cannot establish a selection. Concurrent first turns can reach different providers. The first successful completion controls later turns. A successful reuse renews the idle timeout, which accepts 60–604800 seconds and defaults to 3600.
+
+The choice belongs to the caller, Chat alias and policy revision. Reuse checks the authorized embedding or classifier registration and the current Chat candidate, including routing tags and health. An invalid selection returns to ordinary lookup within the same deadline. On a hit the gateway skips the routing lookup even for a long follow-up turn. Normal input and output guards, Chat permissions, quotas and usage still apply. A hit incurs no embedding or classifier attempt. The map holds up to 4096 entries per gateway instance, uses a digest of the session identifier and retains no message text. Eviction and restart discard choices. Use a fresh session ID to start a new choice.
 
 ### Native semantic classifiers
 
@@ -1812,9 +2004,17 @@ Use **Chat policy → Ensemble** to choose one or two panel providers and a dist
 }
 ```
 
-This mode accepts one nonblank plain-text user message of up to 1,024 UTF-16 units and a buffered plain assistant response. Streaming, tools, media and multi-message histories fail before panel dispatch. Eligible generation options match the plain-text exact-cache subset. Each panel receives the guarded request. Panel replies pass output inspection before the judge sees them. The bounded judge input separates the question and panel texts as structured data, then passes the input policy before dispatch. The judge response passes the output policy before delivery. Panel text is limited to 2,048 UTF-16 units per successful reply. The normalized ensemble request and the serialized judge payload each have a 24 KiB limit.
+This mode accepts one nonblank plain-text user message of up to 1,024 UTF-16 units and returns a buffered plain assistant response by default. Tools, media and multi-message histories fail before panel dispatch. Eligible generation options match the plain-text exact-cache subset. Each panel receives the guarded request. Panel replies pass output inspection before the judge sees them. The bounded judge input separates the question and panel texts as structured data, then passes the input policy before dispatch. The judge response passes the output policy before delivery. Panel text is limited to 2,048 UTF-16 units per successful reply. The normalized ensemble request and the serialized judge payload each have a 24 KiB limit.
 
 Panel targets run in parallel within a limited portion of the shared deadline. The judge uses the remaining deadline when enough panel replies succeed. A panel that is unavailable, denied by quota, times out, or returns an unusable reply contributes no answer. Each provider dispatch has its own grant and configuration check, quota and spend admission, and usage record. Diagnostics list panel attempts in their configured ordinal slots and the judge at the next ordinal. The gateway returns the judge's completion with the public Chat alias. Cached responses and retries are bypassed in ensemble mode.
+
+In the Chat policy editor, enable **Allow streamed judge replies** (`ensemble.stream_judge: true`) to accept `stream: true` requests on Chat Completions. Omit this setting or set it to `false` to reject such requests before contacting a panel member. The panel always runs with buffered replies, without client streaming options. Only the judge streams. Its chunks use the public alias. Output inspection still applies and can delay or block delivery.
+
+Before enabling new Chat policy fields on a shared database, upgrade all gateways that read the policy. Earlier readers can reject unfamiliar settings such as `ensemble.stream_judge`, `ensemble.aggregate_usage`, per-example thresholds and semantic session affinity.
+
+With `stream_options.include_usage: true`, a successful stream sends one final usage chunk with empty `choices` immediately before `[DONE]`. It adds the judge’s final report to those of the successful panel members whose replies reached the judge. Earlier provisional counts and repeated copies of the final report do not add tokens. The gateway omits this total if a report is missing, final reports disagree, token counts cannot be reconciled or the sum overflows. It never substitutes local estimates or adds a second billing entry. A failed or interrupted stream can still incur provider charges. Use the per-attempt usage records for reconciliation.
+
+For buffered requests, enable **Show combined usage in buffered replies** (`ensemble.aggregate_usage: true`) to return the same combined counts in `usage`. The same completeness checks apply. The combined response must fit 32 KiB and `CLEVER_UPSTREAM_MAX_RESPONSE_BYTES`. If the counts would exceed either limit, Clever omits `usage`. If even the reply without counts is too large, the gateway returns HTTP 502 and keeps the original usage history. Without this setting or when it is false, a buffered reply shows the judge’s own usage when reported. The setting leaves streaming and billing unchanged.
 
 ## Files
 
@@ -1994,6 +2194,16 @@ Clever checks its built-in routes and reserved namespaces first. Among mount mat
 Set `passthrough_match` to `{"buffered_usage":"rerank"}` on a fixed `POST` alias, or add `buffered_usage` to a mount. A policy with no host or prefix applies only to `/v1/passthrough/{alias}`. Choose `rerank` for JSON requests with `query` and `documents`, or `dashscope_native` for DashScope requests with `model` and an object-valued `input`. The `model` in the body passes to the provider unchanged. Clever attributes usage to the granted alias and its registered provider.
 
 A recognized JSON request of up to 256 KiB reserves token quota before dispatch. Clever reads up to 256 KiB of completed JSON for metering alongside the original byte relay. Rerank records token counts such as Jina's `usage.total_tokens` or Cohere's `meta.billed_units.input_tokens`. DashScope uses reported total and output tokens when available. Without a total, flat image tokens are added to input. Cached tokens are included in input, and any reasoning tokens are included in the provider's output count. SSE, unrecognized bodies, invalid counts and responses above the inspection limit provide no token report. Clever relays response bytes without rewriting them. [AISIX passthrough envelope detection](https://docs.api7.ai/ai-gateway/endpoints/provider-passthrough#envelope-detection-and-usage)
+
+#### Typed rerank and raw JSON
+
+Choose `/v1/rerank` for a typed rerank contract. It validates the result array, uses the registered upstream model and rejects a top-level `error` field, including null. On malformed success envelopes the caller gets a sanitized HTTP 502 and no token report. An explicitly metered raw operation preserves a successful provider HTTP body, including application-specific error fields. Its `SUCCESS` outcome means the relay completed. A valid usage report in that body can still reconcile a token quota. A passthrough path has no trusted model identity for pricing and creates no monetary ledger entry. Interpret application errors at the caller and enable this option only for a trusted operation.
+
+For example, a completed HTTP 200 body carrying both `"error":{"message":"example"}` and `"usage":{"total_tokens":37}` contributes 37 input tokens on a raw `rerank` mapping. The typed route rejects that body. With a price of one unit per token and a 60-unit hold, a valid typed report of 37 settles at 37. A mixed typed success and error retains 60 as uncertain spend. On the typed route a provider HTTP 429 releases the hold, while HTTP 503 leaves it uncertain. Neither status contributes response tokens. A missing count leaves the provisional quota reservation in place.
+
+Both paths accept `meta.billed_units.input_tokens`. A `search_units` value alone does not represent a token count. Conflicting token counts remain unreported. The raw route caps individual readings at 4,294,967,295. Configuring a price named after the method and path cannot enable monetary enforcement. Use an explicitly registered typed model where a spend budget must apply.
+
+The [loopback contracts](../core/src/test/java/icu/funkye/clever/llm/LlmPassthroughHttpTest.java) compare the two paths on the same synthetic JSON. The pinned AISIX implementation uses [envelope detection](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/passthrough_route.rs#L1960-L1979), [raw usage observation](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/passthrough_route.rs#L1263-L1282) and [raw error handling](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/passthrough_route.rs#L4421-L4435). In a controlled check of that AISIX revision, both routes returned the mixed `error` body and logged 37 input tokens. Its raw route also observed the 37-token report on HTTP 429 and 503. The typed route recorded zero input tokens on both HTTP failures. These are log observations. They do not establish prices or amounts charged by an external account.
 
 ## Console acceptance
 

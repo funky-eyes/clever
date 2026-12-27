@@ -310,7 +310,7 @@ class LlmLocalBillingAccuracyTest {
      * A completion whose real cost is unknown must retain its provisional hold as an uncertain charge,
      * never release it as if the call were free. This covers token counts Jackson cannot trust (flagged
      * estimated, negative, or a cached count outside [0, input]) and the modalities with no deterministic
-     * actual (image generation/editing, transcription/translation). Each case fills a 5-dollar budget with a
+     * actual from tokens alone (image generation/editing, transcription/translation). Each case fills a 5-dollar budget with a
      * 2-dollar hold, so exactly 3 dollars must remain: a 3-dollar request fits and a 4-dollar request is
      * refused. Refunding the hold would leave 5 remaining and wrongly admit the 4-dollar request.
      */
@@ -399,6 +399,25 @@ class LlmLocalBillingAccuracyTest {
                 .isTrue();
         unknownAdmission.finish(unknownKey, null, null, false);
         assertBoundary(unknownAdmission, unknownBudget, "asr-unknown", "3", "4", 1);
+    }
+
+    @Test
+    void uploadDurationCanReplaceItsOriginalHoldOnlyOnce() {
+        for (var kind : List.of(LlmRoutingSignal.Kind.TRANSCRIPTION, LlmRoutingSignal.Kind.TRANSLATION)) {
+            for (long duration : List.of(1_000L, 4_000L, -1L, 0L, 1_000_000_000_000L)) {
+                var budget = snapshot(BigDecimal.valueOf(5));
+                var admission = new LlmLocalBudgetAdmission();
+                String label = "upload-" + kind + "-" + duration;
+                var key = new LlmUsageStore.Key(label, 1);
+                assertThat(admission.begin(budget, key, "c", MODEL, asrPricing("2", "1"), kind, 1, 10_000))
+                        .isTrue();
+                admission.finish(key, null, duration, false);
+                admission.finish(key, null, 500L, false);
+                int remaining = duration == 1_000L ? 4 : duration == 4_000L ? 1 : 3;
+                assertBoundary(
+                        admission, budget, label, Integer.toString(remaining), Integer.toString(remaining + 1), 1);
+            }
+        }
     }
 
     // ----- a late completion after cancel adds nothing ----------------------------------------

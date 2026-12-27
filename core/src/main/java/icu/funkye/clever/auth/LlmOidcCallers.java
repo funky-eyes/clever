@@ -34,7 +34,8 @@ public final class LlmOidcCallers {
             .reader()
             .with(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-    private static final Set<String> ISSUER_FIELDS = Set.of("issuer", "audience", "bindings", "claim_mappings");
+    private static final Set<String> ISSUER_FIELDS =
+            Set.of("issuer", "audience", "bindings", "claim_mappings", "tag_claims");
     private static final Set<String> BINDING_FIELDS = Set.of("subject", "caller_id", "team_id", "enabled");
     private static final Set<String> MAPPING_FIELDS = Set.of("name", "priority", "match", "resolve", "enabled");
     private static final Set<String> CONDITION_FIELDS = Set.of("claim", "op", "values");
@@ -103,7 +104,8 @@ public final class LlmOidcCallers {
             var direct = bindings(profile.get("bindings"));
             var mappings = mappings(profile.get("claim_mappings"));
             if (direct.isEmpty() && mappings.isEmpty()) throw invalid("requires bindings or claim_mappings");
-            issuers.put(issuer, new Issuer(verifier, direct, mappings));
+            issuers.put(
+                    issuer, new Issuer(verifier, direct, mappings, LlmOidcTagClaims.parse(profile.get("tag_claims"))));
         }
         return new LlmOidcCallers(issuers);
     }
@@ -120,7 +122,28 @@ public final class LlmOidcCallers {
         return verifyForUsage(request, auth, snapshots).identity();
     }
 
-    public record VerifiedCaller(AuthService.ApiCaller identity, LlmUsageAttribution attribution) {}
+    public record VerifiedCaller(AuthService.ApiCaller identity, LlmUsageAttribution attribution, VerifiedTags tags) {
+        public VerifiedCaller(AuthService.ApiCaller identity, LlmUsageAttribution attribution) {
+            this(identity, attribution, null);
+        }
+    }
+
+    /** Request-scoped classifications are usable only by the caller this issuer selected. */
+    public static final class VerifiedTags {
+        private final CallerTarget target;
+        private final Map<String, String> values;
+
+        private VerifiedTags(CallerTarget target, Map<String, String> values) {
+            this.target = target;
+            this.values = values;
+        }
+
+        public Map<String, String> forCaller(String team, String credential) {
+            if (!target.teamId().equals(team) || !target.callerId().equals(credential))
+                throw new IllegalArgumentException("OIDC cost tag scope does not match the selected caller");
+            return values;
+        }
+    }
 
     public VerifiedCaller verifyForUsage(
             GatewayRequest request,
@@ -147,20 +170,32 @@ public final class LlmOidcCallers {
         Binding binding = issuer.bindings().get(verified.identity().subject());
         if (binding != null) {
             if (!binding.enabled()) throw new AuthenticationException("OIDC inference caller is not enabled");
-            var target = binding.target();
-            return new VerifiedCaller(
-                    auth.oidcBoundLlmCaller(target.callerId(), target.teamId(), verified, snapshots),
-                    usage.oidc(target.teamId(), verified.identity(), null));
+            return bound(auth, snapshots, issuer, jwt, binding.target(), null);
         }
         for (ClaimMapping mapping : issuer.mappings()) {
             if (mapping.matches(jwt.claims())) {
-                var target = mapping.target();
-                return new VerifiedCaller(
-                        auth.oidcBoundLlmCaller(target.callerId(), target.teamId(), verified, snapshots),
-                        usage.oidc(target.teamId(), verified.identity(), mapping.name()));
+                return bound(auth, snapshots, issuer, jwt, mapping.target(), mapping.name());
             }
         }
         throw new AuthenticationException("OIDC inference caller is not enabled");
+    }
+
+    private VerifiedCaller bound(
+            AuthService auth,
+            java.util.function.Supplier<DataPlaneAuthenticationSnapshot> snapshots,
+            Issuer issuer,
+            OidcAuthenticator.VerifiedJwt jwt,
+            CallerTarget target,
+            String mapping)
+            throws AuthenticationException {
+        var identity = auth.oidcBoundLlmCaller(target.callerId(), target.teamId(), jwt.verified(), snapshots);
+        var tags = issuer.tags().select(jwt.claims());
+        // Never release classifications for a missing, revoked or wrong-team binding.
+        if (!tags.isEmpty()) identity.current();
+        return new VerifiedCaller(
+                identity,
+                usage.oidc(target.teamId(), jwt.verified().identity(), mapping),
+                tags.isEmpty() ? null : new VerifiedTags(target, tags));
     }
 
     private VerifiedCaller local(AuthService.ApiCaller caller) {
@@ -273,7 +308,11 @@ public final class LlmOidcCallers {
         return new IllegalArgumentException(SETTING + " " + message);
     }
 
-    private record Issuer(OidcAuthenticator verifier, Map<String, Binding> bindings, List<ClaimMapping> mappings) {}
+    private record Issuer(
+            OidcAuthenticator verifier,
+            Map<String, Binding> bindings,
+            List<ClaimMapping> mappings,
+            LlmOidcTagClaims tags) {}
 
     private record CallerTarget(String callerId, String teamId) {}
 

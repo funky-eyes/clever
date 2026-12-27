@@ -145,16 +145,16 @@ final class LlmUsageJournalFiles implements AutoCloseable {
         return "%016x.usage".formatted(last);
     }
 
-    void stage(String name, LlmUsageEvent.AttemptCompleted event) throws IOException {
+    void stage(String name, LlmUsageEventCodec.Receipt event) throws IOException {
         check(directory, true);
         var target = directory.resolve(name);
         var temp = directory.resolve(name + TEMP);
         if (Files.exists(target, NOFOLLOW_LINKS)) {
             // Directory fsync may have failed after a successful rename.
-            if (!read(name).key().equals(event.key())) throw unsafe();
+            if (!read(name).sameAttempt(event)) throw unsafe();
         } else {
             if (Files.exists(temp, NOFOLLOW_LINKS)) {
-                if (!read(temp, name).key().equals(event.key())) throw unsafe();
+                if (!read(temp, name).sameAttempt(event)) throw unsafe();
             } else {
                 byte[] envelope = seal(name, LlmUsageEventCodec.encode(event));
                 try (var channel = create(temp)) {
@@ -170,11 +170,11 @@ final class LlmUsageJournalFiles implements AutoCloseable {
         }
     }
 
-    LlmUsageEvent.AttemptCompleted read(String name) throws IOException {
+    LlmUsageEventCodec.Receipt read(String name) throws IOException {
         return read(directory.resolve(name), name);
     }
 
-    private LlmUsageEvent.AttemptCompleted read(Path file, String name) throws IOException {
+    private LlmUsageEventCodec.Receipt read(Path file, String name) throws IOException {
         check(file, false);
         try (var channel = FileChannel.open(file, READ, NOFOLLOW_LINKS)) {
             return LlmUsageEventCodec.decode(unseal(name, readFully(channel)));

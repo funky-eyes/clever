@@ -784,6 +784,14 @@ class AzureOpenAiMediaContractTest {
         }
 
         Fixture(LlmChatGuardrails rules) throws Exception {
+            this(rules, icu.funkye.clever.config.RuntimeSettings.getenv());
+        }
+
+        Fixture(Map<String, String> settings) throws Exception {
+            this(new LlmChatGuardrails(), settings);
+        }
+
+        Fixture(LlmChatGuardrails rules, Map<String, String> settings) throws Exception {
             upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             upstream.createContext("/", this::handle);
             upstream.start();
@@ -815,7 +823,8 @@ class AzureOpenAiMediaContractTest {
                     LIMIT,
                     PlatformRuntimeMetrics.disabled(),
                     usage,
-                    new AzureOpenAi(transport, URI.create(origin)));
+                    new AzureOpenAi(transport, URI.create(origin)),
+                    settings);
             var router = new Router();
             new LlmManagementApi(auth, registry, targets, audit).register(router, usage);
             new TokenApi(auth, tokens, jwt, audit, registry).register(router);

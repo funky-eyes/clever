@@ -15,38 +15,12 @@ public final class LlmJdbcUsageEventConsumer implements LlmUsageEventConsumer {
 
     @Override
     public void accept(LlmUsageEvent event) throws SQLException {
+        accept(event, LlmEstimatedQuota.CHARGE);
+    }
+
+    void accept(LlmUsageEvent event, LlmEstimatedQuota estimates) throws SQLException {
         switch (event) {
-            case LlmUsageEvent.AttemptCompleted attempt -> {
-                durable.recordDeferred(
-                        attempt.key(),
-                        attempt.credentialId(),
-                        attempt.model(),
-                        attempt.streaming(),
-                        attempt.startedMillis(),
-                        attempt.leaseMillis(),
-                        attempt.countOnly(),
-                        attempt.route(),
-                        attempt.accountId(),
-                        attempt.pricing(),
-                        attempt.quotaScopes(),
-                        attempt.rates());
-                if (attempt.audio())
-                    durable.finishAudio(
-                            attempt.key(),
-                            attempt.outcome(),
-                            attempt.audioMillis(),
-                            attempt.duration(),
-                            attempt.first(),
-                            attempt.refundable());
-                else
-                    durable.finish(
-                            attempt.key(),
-                            attempt.outcome(),
-                            attempt.counts(),
-                            attempt.duration(),
-                            attempt.first(),
-                            attempt.refundable());
-            }
+            case LlmUsageEvent.AttemptCompleted attempt -> durable.recordCompleted(attempt, estimates);
             case LlmUsageEvent.ExplanationCreated created ->
                 durable.saveExplanation(created.requestId(), created.owner(), created.explanation());
             case LlmUsageEvent.ExplanationFinished finished ->

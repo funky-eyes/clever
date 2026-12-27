@@ -817,8 +817,8 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             price = readPrice(r, 1);
             team = r.getString(7);
             estimated = switch (r.getString(8)) {
-                case "FUN_ASR" -> price.estimateAudio(audioDurationMillis);
-                case "IMAGE_GENERATION", "IMAGE_EDITING", "TRANSCRIPTION", "TRANSLATION" -> null;
+                case "FUN_ASR", "TRANSCRIPTION", "TRANSLATION" -> price.estimateAudio(audioDurationMillis);
+                case "IMAGE_GENERATION", "IMAGE_EDITING" -> null;
                 case null, default -> estimateTokens(price, counts);
             };
             caller = r.getString(9);

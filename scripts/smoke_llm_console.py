@@ -387,6 +387,7 @@ def verify(jar):
                 time.sleep(0.1)
             else:
                 raise AssertionError("Revoked token reached the upstream")
+        browser(second, actor, "chat-routing")
         assert len(server.calls) == 2
         assert all(
             headers.get("Authorization") == "Bearer " + rotated

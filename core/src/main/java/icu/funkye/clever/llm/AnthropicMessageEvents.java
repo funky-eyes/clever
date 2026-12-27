@@ -8,7 +8,6 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.HashSet;
 import java.util.Set;
 
-import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 import static icu.funkye.clever.llm.OpenAiChatJson.textEquals;
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.SUCCESS;
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.UPSTREAM_ERROR;
@@ -23,7 +22,7 @@ final class AnthropicMessageEvents implements AnthropicOutputEvents {
     private final Set<String> tools;
     private final LlmUsageAttempt usage;
     private final boolean beta;
-    private final ObjectNode reported = JSON.createObjectNode();
+    private final AnthropicStreamUsage reported = new AnthropicStreamUsage(AnthropicStreamUsage.Output.CUMULATIVE);
     private final HashSet<String> toolIds = new HashSet<>();
     private boolean started;
     private boolean stopped;
@@ -64,8 +63,9 @@ final class AnthropicMessageEvents implements AnthropicOutputEvents {
     @Override
     public byte[] project(byte[] data) {
         var event = OpenAiChatJson.object(data);
-        if (event == null || !event.path("type").isTextual()) throw Failure.provider();
+        if (event == null || terminal != null || !event.path("type").isTextual()) throw Failure.provider();
         String type = event.path("type").textValue();
+        if (event.hasNonNull("error") && !"error".equals(type)) throw Failure.provider();
         if (!started && "ping".equals(type)) return null;
         if (!started && !"message_start".equals(type)) throw Failure.provider();
         switch (type) {
@@ -90,9 +90,9 @@ final class AnthropicMessageEvents implements AnthropicOutputEvents {
 
     private void start(ObjectNode event) {
         if (started) throw Failure.provider();
-        var message = AnthropicMessages.message(event.path("message"), alias);
+        var message = AnthropicMessages.message(AnthropicStreamUsage.start(event.path("message")), alias);
         if (!message.path("content").isEmpty() || !message.path("stop_reason").isNull()) throw Failure.provider();
-        updateUsage(message.path("usage"));
+        if (message.has("usage")) updateUsage(message.get("usage"));
         started = true;
     }
 
@@ -161,10 +161,7 @@ final class AnthropicMessageEvents implements AnthropicOutputEvents {
     }
 
     private void updateUsage(JsonNode update) {
-        if (!(update instanceof ObjectNode object)
-                || !update.path("output_tokens").isIntegralNumber()) throw Failure.provider();
-        reported.setAll(object);
-        counts = AnthropicMessages.counts(reported);
+        counts = OpenAiChatJson.reported(reported.update(update));
     }
 
     private void index(JsonNode event) {

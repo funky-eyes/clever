@@ -172,7 +172,8 @@ public final class LlmCallerAccess {
                 snapshot,
                 llmSnapshots,
                 httpPolicy,
-                verified.attribution());
+                verified.attribution(),
+                verified.tags());
         caller.current();
         // Record the verified subject's identity for this request, once, so a later change confined to OTHER
         // subjects does not fence it. A change to this subject, its tokens or anything else still does. The
@@ -199,7 +200,12 @@ public final class LlmCallerAccess {
             JdbcLlmCompositeSnapshotLoader.Snapshot snapshot,
             java.util.function.Supplier<JdbcLlmCompositeSnapshotLoader.Snapshot> snapshots,
             icu.funkye.clever.routing.Router.McpHttpSnapshot httpPolicy,
-            LlmUsageAttribution attribution) {
+            LlmUsageAttribution attribution,
+            LlmOidcCallers.VerifiedTags tags) {
+        LlmRegistry.Model withTags(LlmRegistry.Model selected) {
+            return LlmBudgetTags.bind(selected, credentialId(), tags);
+        }
+
         String credentialId() {
             return identity.credentialId();
         }
@@ -277,10 +283,7 @@ public final class LlmCallerAccess {
             routes = routes.stream()
                     .map(route -> {
                         var health = route.health();
-                        return health == null
-                                ? route
-                                : route.withHealth(new LlmHealthStore.Candidate(
-                                        health.target(), localHealth.phase(health.target()), health.background()));
+                        return health == null ? route : route.withHealth(localHealth.candidate(health));
                     })
                     .toList();
         if (routes.isEmpty()) {
@@ -401,7 +404,7 @@ public final class LlmCallerAccess {
         String member = owner != null && snapshot.authentication().activeMember(owner, route.teamId()) ? owner : null;
         var model = snapshot.routes().budgetModel(caller.credentialId(), route, account, member);
         return asyncUsage.budgetExcluded(
-                snapshot.budgets(), caller.credentialId(), model, snapshotPricing(caller, route), now);
+                snapshot.budgets(), caller.credentialId(), caller.withTags(model), snapshotPricing(caller, route), now);
     }
 
     boolean hasTargetBudgets(Caller caller) throws AuthenticationException {
@@ -454,7 +457,7 @@ public final class LlmCallerAccess {
         String id = caller.credentialId();
         var guardedTransport = (LlmRegistry.Dispatch<T>) (model, adapter, uri, key) -> {
             requireSource(caller, model.networks());
-            return transport.send(id, model, adapter, uri, key);
+            return transport.send(id, caller.withTags(model), adapter, uri, key);
         };
         if (caller.snapshot() != null)
             return caller.snapshot()
@@ -493,7 +496,8 @@ public final class LlmCallerAccess {
         String id = caller.credentialId();
         var guardedTransport = (LlmRegistry.Dispatch<T>) (model, adapter, uri, secret) -> {
             requireSource(caller, model.networks());
-            return LlmProviderThrottle.inspectOpenAi(adapter, () -> transport.send(id, model, adapter, uri, secret));
+            var selected = caller.withTags(model);
+            return LlmProviderThrottle.inspectOpenAi(adapter, () -> transport.send(id, selected, adapter, uri, secret));
         };
         if (caller.snapshot() != null) {
             caller.current();

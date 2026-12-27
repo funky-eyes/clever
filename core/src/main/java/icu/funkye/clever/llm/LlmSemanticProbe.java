@@ -30,7 +30,7 @@ final class LlmSemanticProbe {
     private record Lookup(Result result, LlmJdbcChatCache.Match sharedMatch, boolean embeddingOffered) {}
 
     /** A non-null wrapper reserves ordinal one, even if the work was denied or timed out. */
-    record BatchAttempt<T>(T result) {}
+    record BatchAttempt<T>(T result, LlmRegistry.Route source) {}
 
     private final Semaphore inFlight = new Semaphore(16);
     private final LlmCallerAccess callers;
@@ -141,10 +141,10 @@ final class LlmSemanticProbe {
                     callers.recheck(caller, route);
                     var current = callers.semanticEmbeddingRoute(caller, team, embeddingModelId);
                     adapter.remaining(probeDeadline);
-                    return sameRevision(route, current) ? result : null;
+                    return sameRevision(route, current) ? new BatchAttempt<>(result, route) : null;
                 },
                 abort);
-        return task == null ? null : new BatchAttempt<>(await(task, probeDeadline));
+        return offered(task, probeDeadline);
     }
 
     BatchAttempt<LlmSemanticRouting.Rank> lookupClassifier(
@@ -198,12 +198,52 @@ final class LlmSemanticProbe {
                     callers.recheck(caller, route);
                     var current = callers.semanticClassifierRoute(caller, team, settings);
                     adapter.remaining(probeDeadline);
-                    return sameRevision(route, current)
-                            ? LlmNativeClassifier.rank(input, result, settings.minConfidence())
-                            : null;
+                    if (!sameRevision(route, current)) return null;
+                    return new BatchAttempt<>(LlmNativeClassifier.rank(input, result, settings.minConfidence()), route);
                 },
                 abort);
-        return task == null ? null : new BatchAttempt<>(await(task, probeDeadline));
+        return offered(task, probeDeadline);
+    }
+
+    private static <T> BatchAttempt<T> offered(FutureTask<BatchAttempt<T>> task, long deadline)
+            throws InterruptedException {
+        if (task == null) return null;
+        var attempt = await(task, deadline);
+        return attempt == null ? new BatchAttempt<>(null, null) : attempt;
+    }
+
+    static long sessionDeadline(LlmSemanticRouting.Settings settings, long deadline) {
+        // A stale session must share one optional lookup budget with any fresh decision.
+        long limit = settings.classifier() == null
+                ? LOOKUP_NANOS
+                : TimeUnit.MILLISECONDS.toNanos(settings.classifier().timeoutMs());
+        long now = System.nanoTime();
+        return now + Math.min(deadline - now, limit + CHAT_RESERVE_NANOS);
+    }
+
+    boolean currentSession(
+            LlmCallerAccess.Caller caller,
+            String team,
+            LlmSemanticRouting.Settings settings,
+            LlmSemanticSessions.Revision expected,
+            RequestAbortSignal abort,
+            long deadline,
+            LlmCallerStore.Recheck guardRevision)
+            throws InterruptedException {
+        long end = deadline - CHAT_RESERVE_NANOS;
+        if (end - System.nanoTime() <= 0 || abort.isAborted()) return false;
+        var task = start(
+                () -> {
+                    guardRevision.run();
+                    var current = settings.classifier() == null
+                            ? callers.semanticEmbeddingRoute(caller, team, settings.embeddingModelId())
+                            : callers.semanticClassifierRoute(caller, team, settings.classifier());
+                    if (current == null) return false;
+                    callers.recheck(caller, current);
+                    return expected.equals(LlmSemanticSessions.Revision.of(current));
+                },
+                abort);
+        return task != null && Boolean.TRUE.equals(await(task, end));
     }
 
     private static boolean sameRevision(LlmRegistry.Route route, LlmRegistry.Route current) {

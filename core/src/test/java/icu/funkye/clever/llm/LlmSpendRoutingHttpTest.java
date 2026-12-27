@@ -25,6 +25,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -72,11 +73,18 @@ class LlmSpendRoutingHttpTest {
 
     private enum Scenario {
         ROUTING,
+        QUOTAS,
         MEMBERS,
         TAGS,
         WEIGHTS,
         UNVERIFIED,
         ALL_EXCLUDED
+    }
+
+    @Test
+    @Timeout(30)
+    void conditionalQuotaWindows() throws Exception {
+        for (boolean database : List.of(false, true)) exercise(h2(), database, Scenario.QUOTAS);
     }
 
     @Test
@@ -130,6 +138,7 @@ class LlmSpendRoutingHttpTest {
             String backup = id();
             String last = id();
             var change = new AtomicReference<Change>();
+            var rejectNext = new AtomicBoolean();
             var throttle = new AtomicReference<String>();
             for (String provider : List.of(primary, backup, last)) {
                 upstream.createContext("/" + provider + CHAT, exchange -> {
@@ -145,7 +154,9 @@ class LlmSpendRoutingHttpTest {
                                 throw new java.io.IOException(e);
                             }
                         }
-                        var bytes = (limited ? "{\"error\":{\"message\":\"busy\"}}" : COMPLETION)
+                        var bytes = (limited || rejectNext.getAndSet(false)
+                                        ? "{\"error\":{\"message\":\"busy\"}}"
+                                        : COMPLETION)
                                 .getBytes(StandardCharsets.UTF_8);
                         exchange.getResponseHeaders().set("Content-Type", "application/json");
                         exchange.sendResponseHeaders(limited ? 429 : 200, bytes.length);
@@ -161,23 +172,25 @@ class LlmSpendRoutingHttpTest {
             var model = new LlmRegistry.Model(id(), team, "chat", primary, "native", true, 0);
             registry.createModel(model);
             var targets = List.of(new LlmRegistry.Target(backup, "native"), new LlmRegistry.Target(last, "native"));
-            registry.replaceFallbacks(team, model.id(), routing(0, targets, 0));
+            registry.replaceFallbacks(team, model.id(), routing(0, targets, scenario == Scenario.QUOTAS ? 1 : 0));
             long now = Instant.now().getEpochSecond();
             var token = new ApiTokenRecord(
                     id(), owner.id(), id(), Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
             var callers = stores.require(LlmCallerStore.class);
             callers.issue(token, Set.of(model.id()));
-            stores.require(LlmQuotaStore.class)
-                    .replace(
-                            team,
-                            LlmQuotaStore.Scope.CALLER,
-                            token.jti(),
-                            0,
-                            new LlmQuotaStore.Limits(null, 1L, null, null));
+            if (scenario != Scenario.QUOTAS)
+                stores.require(LlmQuotaStore.class)
+                        .replace(
+                                team,
+                                LlmQuotaStore.Scope.CALLER,
+                                token.jti(),
+                                0,
+                                new LlmQuotaStore.Limits(null, 1L, null, null));
             var bearer = jwt.issueApiToken(token);
             var durable = (JdbcLlmUsageStore) stores.require(LlmUsageStore.class);
             var spend = durable.spend();
             var cap = scenario == Scenario.TAGS
+                            || scenario == Scenario.QUOTAS
                             || scenario == Scenario.MEMBERS
                             || scenario == Scenario.UNVERIFIED
                             || scenario == Scenario.ALL_EXCLUDED
@@ -224,7 +237,7 @@ class LlmSpendRoutingHttpTest {
                                 registry,
                                 new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
                                 new AuditTrailService(stores.require(AuditTrailStore.class), identities))
-                        .register(router, durable);
+                        .register(router, durable, stores.require(LlmQuotaStore.class));
                 new OpenAiApi(access, adapter, 65536).register(router);
                 try (var gateway = new NettyHttp1TestServer(router)) {
                     var sessions = new SessionTokenService(stores.require(SessionTokenStore.class));
@@ -251,7 +264,9 @@ class LlmSpendRoutingHttpTest {
                         probe.weights(registry, targets);
                         return;
                     }
-                    if (scenario == Scenario.MEMBERS) {
+                    if (scenario == Scenario.QUOTAS) {
+                        probe.quotas(change, rejectNext);
+                    } else if (scenario == Scenario.MEMBERS) {
                         probe.members(identities, callers, jwt, owner.id(), now);
                     } else if (scenario == Scenario.TAGS) {
                         probe.tags(token.jti(), owner.id());
@@ -321,6 +336,16 @@ class LlmSpendRoutingHttpTest {
                         assertThat(hits).containsExactly(backup);
                     }
                 }
+            }
+            if (scenario == Scenario.QUOTAS) {
+                var summary = durable.aggregate(team, null, null);
+                assertThat(summary.attempts()).isEqualTo(10);
+                assertThat(summary.pending()).isZero();
+                assertThat(summary.succeeded()).isEqualTo(9);
+                assertThat(summary.upstreamErrors()).isOne();
+                assertThat(summary.incomplete()).isOne();
+                assertThat(summary.total()).isEqualByComparingTo("72");
+                return;
             }
             if (scenario == Scenario.ALL_EXCLUDED) {
                 // Checked after the queue closed: every refusal preceded admission.
@@ -446,7 +471,8 @@ class LlmSpendRoutingHttpTest {
             // A cooling-down candidate leaves the candidate list before the loop. Order the policy first and
             // observe failures on that version's target, so the health state is not reset by a later change.
             // A route carries a health target only when the policy configures one.
-            var healthPolicy = new LlmHealthPolicy(1, 10_000);
+            var healthPolicy =
+                    new LlmHealthPolicy(1, 30_000, null, new LlmHealthPolicy.Cooldown(null, true, true, 30000));
             registry.replaceFallbacks(
                     team,
                     model.id(),
@@ -472,11 +498,18 @@ class LlmSpendRoutingHttpTest {
             for (var route : access.candidates(access.verify(listed), "chat")) {
                 if (route.providerId().equals(primary)) continue;
                 for (int i = 0; i < route.health().target().policy().failureThreshold(); i++)
-                    health.observe(health.acquire(route.health().target(), 1_000), LlmHealthStore.Outcome.FAILURE);
+                    health.observe(
+                            health.acquire(route.health().target(), 1_000),
+                            LlmHealthStore.Outcome.FAILURE,
+                            route.providerId().equals(backup) ? 10_000L : 20_000L);
             }
             var outage = gateway.post(CHAT, bearer, BODY);
             assertThat(outage.statusCode()).as(outage.body()).isEqualTo(503);
             assertThat(outage.body()).contains("upstream_unavailable").doesNotContain("budget_exceeded");
+            assertThat(outage.headers().firstValueAsLong("retry-after").orElseThrow())
+                    .isBetween(1L, 10L);
+            assertThat(outage.headers().firstValue("cache-control")).contains("no-store");
+            assertThat(outage.headers().firstValue("x-clever-request-id")).isPresent();
             assertThat(hits).isEmpty();
         }
 
@@ -640,6 +673,176 @@ class LlmSpendRoutingHttpTest {
                     .isEqualTo(401);
             assertThat(gateway.post(CHAT, bearer, BODY).statusCode()).isEqualTo(200);
             assertThat(hits).hasSize(3);
+        }
+
+        void quotas(AtomicReference<Change> change, AtomicBoolean rejectNext) throws Exception {
+            var json = tools.jackson.databind.json.JsonMapper.builderWithJackson2Defaults()
+                    .build();
+            String base = "/teams/" + team + "/llm/";
+            String path = base + "quota-policies";
+            String policy =
+                    """
+                {"name":"regional","group_by":"caller_tag:region","window":"minute","window_type":"sliding","max_requests":1,
+                 "conditions":[{"dimension":"api_key","operator":"==","value":"%s"},
+                    {"logic":"or","children":[{"dimension":"tag:missing","operator":"==","negate":true,"value":"east"},
+                                              {"dimension":"model_name","operator":"~*","value":"^CHAT$"}]}]}
+                """
+                            .formatted(credential);
+            assertThat(gateway.get(path, null).statusCode()).isEqualTo(401);
+            assertThat(gateway.post(path, bearer, policy).statusCode()).isEqualTo(403);
+            for (String invalid : List.of(
+                    policy.replace("minute", "second"),
+                    policy.replace("^CHAT$", "("),
+                    policy.replace(credential, "invalid\\u0000id"),
+                    policy.replace("api_key", "header:api-key"),
+                    policy.replace("\"negate\":true", "\"negate\":1"),
+                    policy.replace("\"sliding\"", "null"))) {
+                assertThat(gateway.post(path, admin, invalid).statusCode()).isEqualTo(400);
+            }
+            assertThat(json.readTree(gateway.get(path, admin).body()).path("items"))
+                    .isEmpty();
+            var created = gateway.post(path, admin, policy);
+            assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+            var saved = json.readTree(created.body());
+            var item = path + "/" + saved.path("id").textValue();
+            assertThat(json.readTree(gateway.get(item, admin).body())).isEqualTo(saved);
+            assertThat(saved.path("window_type").textValue()).isEqualTo("sliding");
+            assertThat(saved.path("conditions").size()).isEqualTo(2);
+            refresh.apply();
+            var forged = Map.of("X-Caller-Tag-Region", List.of("east"));
+            assertThat(gateway.post(CHAT, bearer, BODY, forged).statusCode()).isEqualTo(200);
+            assertThat(gateway.put(
+                                    base + "budget-tags/team/" + team,
+                                    admin,
+                                    """
+                {"version":0,"tags":{"region":"east"}}""")
+                            .statusCode())
+                    .isEqualTo(200);
+            refresh.apply();
+            assertThat(gateway.post(CHAT, bearer, BODY).statusCode()).isEqualTo(200);
+            var denied = gateway.post(CHAT, bearer, BODY, Map.of("X-Caller-Tag-Region", List.of("west")));
+            assertThat(denied.statusCode()).as(denied.body()).isEqualTo(429);
+            assertThat(denied.body()).contains("quota_exceeded");
+            assertThat(Long.parseLong(denied.headers().firstValue("retry-after").orElseThrow()))
+                    .isBetween(1L, 70L);
+            assertThat(hits).containsExactly(primary, primary);
+            String revised = policy.replace("\"max_requests\":1", "\"version\":0,\"max_requests\":2");
+            assertThat(gateway.put(item, admin, revised).statusCode()).isEqualTo(200);
+            assertThat(gateway.put(item, admin, revised).statusCode()).isEqualTo(409);
+            refresh.apply();
+            assertThat(gateway.post(CHAT, bearer, BODY).statusCode()).isEqualTo(200);
+            assertThat(gateway.post(CHAT, bearer, BODY).statusCode()).isEqualTo(429);
+            assertThat(hits).containsExactly(primary, primary, primary);
+
+            // A target-specific limit can advance to the next provider. A caller-only denial above cannot.
+            String byProvider =
+                    """
+                {"version":1,"name":"provider","group_by":"provider","window":"hour","window_type":"sliding","max_requests":1,
+                 "conditions":[{"dimension":"provider","operator":"==","value":"%s"}]}"""
+                            .formatted(primary);
+            assertThat(gateway.put(item, admin, byProvider).statusCode()).isEqualTo(200);
+            refresh.apply();
+            assertThat(gateway.post(CHAT, bearer, BODY).statusCode()).isEqualTo(200);
+            assertThat(gateway.post(CHAT, bearer, BODY).statusCode()).isEqualTo(200);
+            assertThat(hits).containsExactly(primary, primary, primary, primary, backup);
+
+            String mixed =
+                    """
+                {"version":2,"name":"all","group_by":"team","action":"reject",
+                 "conditions":[{"dimension":"model_name","operator":"==","value":"chat"}],
+                 "limits":{"window_type":"sliding","rps":100,"rpm":20,"rph":30,"rpd":40,
+                           "tpm":8,"tpd":16,"concurrency":1}}""";
+            for (String bad : List.of(
+                    mixed.replace("\"rph\":30", "\"rph\":-1"),
+                    mixed.replace("\"reject\"", "\"queue\""),
+                    mixed.replace("\"tpd\":16", "\"tps\":16"),
+                    mixed.replace("\"limits\":", "\"window\":\"minute\",\"limits\":"))) {
+                assertThat(gateway.put(item, admin, bad).statusCode()).isEqualTo(400);
+            }
+            var applied = gateway.put(item, admin, mixed);
+            assertThat(applied.statusCode()).as(applied.body()).isEqualTo(200);
+            assertThat(gateway.put(item, admin, mixed).statusCode()).isEqualTo(409);
+            assertThat(json.readTree(gateway.get(item, admin).body())
+                            .path("limits")
+                            .path("tpm")
+                            .longValue())
+                    .isEqualTo(8);
+            refresh.apply();
+            var concurrent = new AtomicReference<HttpResponse<String>>();
+            change.set(() -> concurrent.set(gateway.post(CHAT, bearer, BODY)));
+            assertThat(gateway.post(CHAT, bearer, BODY).statusCode()).isEqualTo(200);
+            assertThat(concurrent.get().statusCode()).isEqualTo(429);
+            assertThat(concurrent.get().headers().firstValue("retry-after")).isEmpty();
+            var noTokens = gateway.post(CHAT, bearer, BODY);
+            assertThat(noTokens.statusCode()).isEqualTo(429);
+            assertThat(Long.parseLong(
+                            noTokens.headers().firstValue("retry-after").orElseThrow()))
+                    .isBetween(1L, 70L);
+            String raised = mixed.replace("\"version\":2", "\"version\":3").replace("\"tpm\":8", "\"tpm\":100");
+            assertThat(gateway.put(item, admin, raised).statusCode()).isEqualTo(200);
+            refresh.apply();
+            assertThat(gateway.post(CHAT, bearer, BODY).statusCode()).isEqualTo(200);
+            var noDaily = gateway.post(CHAT, bearer, BODY);
+            assertThat(noDaily.statusCode()).isEqualTo(429);
+            assertThat(Long.parseLong(
+                            noDaily.headers().firstValue("retry-after").orElseThrow()))
+                    .isBetween(1L, 90000L);
+            assertThat(hits).containsExactly(primary, primary, primary, primary, backup, primary, primary);
+            String disabled = mixed.replace("\"version\":2", "\"version\":4,\"enabled\":false");
+            assertThat(gateway.put(item, admin, disabled).statusCode()).isEqualTo(200);
+            String blocked =
+                    """
+                    {"name":"avoid","limits":{"rps":0},"action":"reject","match":{"provider_id":"%s"}}
+                    """
+                            .formatted(primary);
+            assertThat(gateway.post(path, bearer, blocked).statusCode()).isEqualTo(403);
+            assertThat(gateway.post(path, admin, blocked).statusCode()).isEqualTo(201);
+            refresh.apply();
+            assertThat(gateway.post(CHAT, bearer, BODY).statusCode()).isEqualTo(200);
+            String completion =
+                    """
+                    {"name":"on finish","limits":{"token_accounting":"completion","window_type":"sliding","tpm":1,"concurrency":1}}
+                    """;
+            assertThat(gateway.post(path, admin, completion.replace("completion", "settle"))
+                            .statusCode())
+                    .isEqualTo(400);
+            var after = gateway.post(path, admin, completion);
+            assertThat(after.statusCode()).as(after.body()).isEqualTo(201);
+            var current = json.readTree(after.body());
+            assertThat(current.path("limits").path("token_accounting").textValue())
+                    .isEqualTo("completion");
+            refresh.apply();
+            // The selected backup returns an error envelope without usage. Concurrency must still be released.
+            rejectNext.set(true);
+            var failed = gateway.post(CHAT, bearer, BODY);
+            assertThat(failed.statusCode()).as(failed.body()).isEqualTo(502);
+            assertThat(gateway.post(CHAT, bearer, BODY).statusCode()).isEqualTo(200);
+            var exhausted = gateway.post(CHAT, bearer, BODY);
+            assertThat(exhausted.statusCode()).isEqualTo(429);
+            assertThat(Long.parseLong(
+                            exhausted.headers().firstValue("retry-after").orElseThrow()))
+                    .isBetween(1L, 70L);
+            assertThat(gateway.put(
+                                    path + "/" + current.path("id").textValue(),
+                                    admin,
+                                    completion.replace("\"name\":", "\"version\":0,\"enabled\":false,\"name\":"))
+                            .statusCode())
+                    .isEqualTo(200);
+            assertThat(gateway.post(
+                                    path,
+                                    admin,
+                                    """
+                    {"name":"freeze","limits":{"rpm":0}}
+                    """)
+                            .statusCode())
+                    .isEqualTo(201);
+            refresh.apply();
+            var frozen = gateway.post(CHAT, bearer, BODY);
+            assertThat(frozen.statusCode()).isEqualTo(429);
+            assertThat(frozen.headers().firstValue("retry-after")).isEmpty();
+            assertThat(hits)
+                    .containsExactly(
+                            primary, primary, primary, primary, backup, primary, primary, backup, backup, backup);
         }
 
         void tags(String credential, String owner) throws Exception {

@@ -11,6 +11,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -24,7 +25,7 @@ public final class LlmSemanticRouting {
             Set.of("embedding_model_id", "threshold", "default_provider_id", "failure_mode", "examples");
     private static final Set<String> CLASSIFIER_FIELDS =
             Set.of("default_provider_id", "failure_mode", "classifier", "routes");
-    private static final Set<String> EXAMPLE_FIELDS = Set.of("text", "provider_id");
+    private static final Set<String> EXAMPLE_FIELDS = Set.of("text", "provider_id", "threshold");
 
     public enum FailureMode {
         DEFAULT("default"),
@@ -49,14 +50,40 @@ public final class LlmSemanticRouting {
         }
     }
 
-    public record Example(String text, String providerId) {
+    private static boolean validThreshold(double value) {
+        return Double.isFinite(value) && value >= 0 && value <= 1;
+    }
+
+    public record Example(String text, String providerId, Double threshold) {
+        public Example(String text, String providerId) {
+            this(text, providerId, null);
+        }
+
         public Example {
-            if (!validText(text, MAX_EXAMPLE_LENGTH) || !validId(providerId)) throw invalidSettings();
+            if (!validText(text, MAX_EXAMPLE_LENGTH)
+                    || !validId(providerId)
+                    || threshold != null && !validThreshold(threshold)) throw invalidSettings();
         }
 
         @Override
         public String toString() {
             return "Semantic routing example";
+        }
+    }
+
+    public record SessionAffinity(boolean enabled, int ttlSeconds) {
+        public SessionAffinity {
+            if (ttlSeconds < 60 || ttlSeconds > 604800) throw invalidSettings();
+        }
+
+        private static SessionAffinity parse(JsonNode settings) {
+            if (!settings.isObject() || !Set.of("enabled", "ttl_seconds").containsAll(settings.propertyNames()))
+                throw invalidSettings();
+            var enabled = settings.get("enabled");
+            var ttl = settings.get("ttl_seconds");
+            if (enabled != null && !enabled.isBoolean()
+                    || ttl != null && (!ttl.isIntegralNumber() || !ttl.canConvertToInt())) throw invalidSettings();
+            return new SessionAffinity(enabled != null && enabled.booleanValue(), ttl == null ? 3600 : ttl.intValue());
         }
     }
 
@@ -66,14 +93,13 @@ public final class LlmSemanticRouting {
             String defaultProviderId,
             FailureMode failureMode,
             List<Example> examples,
-            LlmNativeClassifier.Settings classifier) {
+            LlmNativeClassifier.Settings classifier,
+            SessionAffinity sessionAffinity) {
         public Settings {
             if (!validId(defaultProviderId) || failureMode == null || examples == null) throw invalidSettings();
             if (classifier == null) {
                 if (!validId(embeddingModelId)
-                        || !Double.isFinite(threshold)
-                        || threshold < 0
-                        || threshold > 1
+                        || !validThreshold(threshold)
                         || examples.isEmpty()
                         || examples.size() > MAX_EXAMPLES
                         || examples.stream().anyMatch(Objects::isNull)) throw invalidSettings();
@@ -88,37 +114,59 @@ public final class LlmSemanticRouting {
                 double threshold,
                 String defaultProviderId,
                 FailureMode failureMode,
+                List<Example> examples,
+                LlmNativeClassifier.Settings classifier) {
+            this(embeddingModelId, threshold, defaultProviderId, failureMode, examples, classifier, null);
+        }
+
+        public Settings(
+                String embeddingModelId,
+                double threshold,
+                String defaultProviderId,
+                FailureMode failureMode,
                 List<Example> examples) {
             this(embeddingModelId, threshold, defaultProviderId, failureMode, examples, null);
         }
 
         public static Settings parse(JsonNode body) {
             if (body == null || !body.isObject()) throw invalidSettings();
-            if (body.propertyNames().equals(CLASSIFIER_FIELDS))
+            var fields = new HashSet<>(body.propertyNames());
+            var affinity =
+                    fields.remove("session_affinity") ? SessionAffinity.parse(body.get("session_affinity")) : null;
+            if (fields.equals(CLASSIFIER_FIELDS))
                 return new Settings(
                         null,
                         0,
                         requiredText(body, "default_provider_id"),
                         FailureMode.fromWire(requiredText(body, "failure_mode")),
                         List.of(),
-                        LlmNativeClassifier.Settings.parse(body.path("classifier"), body.path("routes")));
-            if (!body.propertyNames().equals(SETTINGS_FIELDS)) throw invalidSettings();
+                        LlmNativeClassifier.Settings.parse(body.path("classifier"), body.path("routes")),
+                        affinity);
+            if (!fields.equals(SETTINGS_FIELDS)) throw invalidSettings();
             var examples = body.path("examples");
             var threshold = body.path("threshold");
             if (!examples.isArray() || examples.isEmpty() || examples.size() > MAX_EXAMPLES || !threshold.isNumber())
                 throw invalidSettings();
-            var rules = new ArrayList<Example>(examples.size());
-            for (var example : examples) {
-                if (!example.isObject() || !example.propertyNames().equals(EXAMPLE_FIELDS)) throw invalidSettings();
-                rules.add(new Example(requiredText(example, "text"), requiredText(example, "provider_id")));
-            }
             try {
+                var rules = new ArrayList<Example>(examples.size());
+                for (var example : examples) {
+                    if (!example.isObject() || !EXAMPLE_FIELDS.containsAll(example.propertyNames()))
+                        throw invalidSettings();
+                    var minimum = example.get("threshold");
+                    if (minimum != null && !minimum.isNumber()) throw invalidSettings();
+                    rules.add(new Example(
+                            requiredText(example, "text"),
+                            requiredText(example, "provider_id"),
+                            minimum == null ? null : minimum.doubleValue()));
+                }
                 return new Settings(
                         requiredText(body, "embedding_model_id"),
                         threshold.doubleValue(),
                         requiredText(body, "default_provider_id"),
                         FailureMode.fromWire(requiredText(body, "failure_mode")),
-                        rules);
+                        rules,
+                        null,
+                        affinity);
             } catch (JsonNodeException failure) {
                 throw invalidSettings();
             }
@@ -129,14 +177,20 @@ public final class LlmSemanticRouting {
                     .createObjectNode()
                     .put("default_provider_id", defaultProviderId)
                     .put("failure_mode", failureMode.wireName());
+            if (sessionAffinity != null)
+                result.putObject("session_affinity")
+                        .put("enabled", sessionAffinity.enabled())
+                        .put("ttl_seconds", sessionAffinity.ttlSeconds());
             if (classifier != null) {
                 classifier.write(result);
                 return result;
             }
             result.put("embedding_model_id", embeddingModelId).put("threshold", threshold);
             var rules = result.putArray("examples");
-            for (var example : examples)
-                rules.addObject().put("text", example.text()).put("provider_id", example.providerId());
+            for (var example : examples) {
+                var entry = rules.addObject().put("text", example.text()).put("provider_id", example.providerId());
+                if (example.threshold() != null) entry.put("threshold", example.threshold());
+            }
             return result;
         }
 
@@ -146,12 +200,23 @@ public final class LlmSemanticRouting {
         }
     }
 
-    record Decision(LlmRegistry.Route route, boolean lookupOffered) {}
+    record Decision(LlmRegistry.Route route, boolean lookupOffered, LlmSemanticSessions.Update update) {
+        Decision(LlmRegistry.Route route, boolean lookupOffered) {
+            this(route, lookupOffered, null);
+        }
+
+        static GatewayResponse delivered(Decision decision, GatewayResponse response, RequestAbortSignal abort) {
+            return decision == null || decision.update() == null
+                    ? response
+                    : decision.update().accept(response, abort);
+        }
+    }
 
     /** A null provider represents a successful lookup without a threshold match. */
     record Rank(LlmRegistry.Route route) {}
 
     private final LlmSemanticProbe probe;
+    private final LlmSemanticSessions sessions = new LlmSemanticSessions(System::nanoTime);
 
     LlmSemanticRouting(LlmSemanticProbe probe) {
         this.probe = Objects.requireNonNull(probe);
@@ -171,14 +236,40 @@ public final class LlmSemanticRouting {
             long deadline,
             LlmCallerStore.Recheck guardRevision)
             throws Exception {
+        return select(settings, body, routes, caller, requestId, abort, deadline, guardRevision, null);
+    }
+
+    Decision select(
+            Settings settings,
+            ObjectNode body,
+            List<LlmRegistry.Route> routes,
+            LlmCallerAccess.Caller caller,
+            String requestId,
+            RequestAbortSignal abort,
+            long deadline,
+            LlmCallerStore.Recheck guardRevision,
+            LlmSemanticSessions.Session session)
+            throws Exception {
         if (abort.isAborted()) throw new IOException("Request aborted");
         if (routes.isEmpty()) throw unavailableTarget();
+        String teamId = routes.getFirst().teamId();
+        var pin = session == null ? null : sessions.find(session);
+        if (pin != null) {
+            var selected = target(pin.target().providerId(), routes);
+            deadline = LlmSemanticProbe.sessionDeadline(settings, deadline);
+            if (selected != null
+                    && pin.target().equals(LlmSemanticSessions.Revision.of(selected))
+                    && probe.currentSession(caller, teamId, settings, pin.auxiliary(), abort, deadline, guardRevision)
+                    && sessions.find(session) == pin)
+                return new Decision(selected, false, sessions.touch(session, pin));
+            if (abort.isAborted()) throw new IOException("Request aborted");
+            sessions.invalidate(session, pin);
+        }
         String text = latestUserText(body);
         if (text == null) return new Decision(defaultRoute(settings, routes), false);
 
         LlmSemanticProbe.BatchAttempt<Rank> attempt;
         var classifier = settings.classifier();
-        String teamId = routes.getFirst().teamId();
         if (classifier != null) {
             var eligible = new java.util.LinkedHashMap<String, LlmRegistry.Route>();
             for (var rule : classifier.rules()) {
@@ -214,8 +305,12 @@ public final class LlmSemanticRouting {
                     null,
                     "The semantic routing lookup is temporarily unavailable.");
         }
-        var selected = ranked == null || ranked.route() == null ? defaultRoute(settings, routes) : ranked.route();
-        return new Decision(selected, attempt != null);
+        if (ranked == null || ranked.route() == null)
+            return new Decision(defaultRoute(settings, routes), attempt != null);
+        var update = session != null && session.create()
+                ? sessions.match(session, ranked.route(), LlmSemanticSessions.Revision.of(attempt.source()))
+                : null;
+        return new Decision(ranked.route(), true, update);
     }
 
     static String latestUserText(ObjectNode body) {
@@ -259,8 +354,10 @@ public final class LlmSemanticRouting {
             var example = OpenAiEmbeddings.normalizedVector(data.get(i + 1), i + 1, query.length);
             if (example == null) return null;
             double score = OpenAiEmbeddings.cosine(query, example);
-            var target = target(settings.examples().get(i).providerId(), routes);
-            if (target != null && score >= settings.threshold() && score > bestScore) {
+            var rule = settings.examples().get(i);
+            var target = target(rule.providerId(), routes);
+            double threshold = rule.threshold() == null ? settings.threshold() : rule.threshold();
+            if (target != null && score >= threshold && score > bestScore) {
                 best = target;
                 bestScore = score;
             }

@@ -21,6 +21,7 @@ final class LlmHealthAttempt {
     private final AtomicBoolean completed = new AtomicBoolean();
     private volatile boolean dispatched;
     private int status;
+    private long retryAfterMs;
 
     LlmHealthAttempt(LlmHealthStore store, LlmHealthStore.Permit permit, RequestAbortSignal abort) {
         this(store, permit, abort, false);
@@ -47,8 +48,14 @@ final class LlmHealthAttempt {
     }
 
     static void status(int status) {
+        status(status, 0);
+    }
+
+    static void status(int status, long retryAfterMs) {
         var attempt = current();
-        if (attempt != null) attempt.status = status;
+        if (attempt == null) return;
+        attempt.status = status;
+        attempt.retryAfterMs = retryAfterMs;
     }
 
     GatewayResponse execute(java.util.concurrent.Callable<GatewayResponse> dispatch) throws Exception {
@@ -65,14 +72,23 @@ final class LlmHealthAttempt {
     private LlmHealthStore.Outcome dispatchOutcome(Exception error) {
         if (!dispatched || abort.isAborted() || error instanceof InterruptedException) return NEUTRAL;
         if (status == 429 && accountScopedRateLimit) return NEUTRAL;
-        if (status == 408 || status == 429 || status >= 500 && status <= 599) return FAILURE;
-        return status < 400 && error instanceof IOException ? FAILURE : NEUTRAL;
+        // HTTP 408/504 have an explicit status even though the adapter raises a timeout.
+        if (status >= 400) return permit.target().policy().cooldown().counts(status) ? FAILURE : NEUTRAL;
+        if (!(error instanceof IOException)) return NEUTRAL;
+        return transportFailure(error instanceof java.net.http.HttpTimeoutException
+                || error instanceof java.net.SocketTimeoutException);
+    }
+
+    LlmHealthStore.Outcome transportFailure(boolean timeout) {
+        var rules = permit.target().policy().cooldown();
+        boolean enabled = timeout ? rules.triggerOnTimeout() : rules.triggerOnTransport();
+        return enabled ? FAILURE : NEUTRAL;
     }
 
     void finish(LlmHealthStore.Outcome outcome) {
         if (!completed.compareAndSet(false, true)) return;
         try {
-            store.observe(permit, outcome);
+            store.observe(permit, outcome, retryAfterMs);
         } catch (SQLException e) {
             LOG.log(System.Logger.Level.WARNING, "LLM health observation could not be persisted");
         }

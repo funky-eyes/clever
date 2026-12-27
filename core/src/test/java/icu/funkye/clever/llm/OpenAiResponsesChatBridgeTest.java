@@ -34,6 +34,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -381,6 +382,7 @@ class OpenAiResponsesChatBridgeTest {
             String team,
             LlmUsageStore usage,
             AtomicReference<String> completion,
+            AtomicReference<String> nativeReply,
             AtomicReference<JsonNode> observed,
             AtomicInteger count,
             AtomicReference<RuntimeException> failure) {
@@ -515,8 +517,124 @@ class OpenAiResponsesChatBridgeTest {
         });
     }
 
+    private record NativeReply(String alias, String wire, boolean stream, boolean valid) {}
+
+    @Test
+    void nativeResponsesRejectConflictingErrorsBeforePublishingUsage() throws Exception {
+        var ongoing = OpenAiChatJson.object(
+                bytes(
+                        """
+                {"id":"resp_1","object":"response","created_at":10,
+                 "model":"provider-private","status":"in_progress","output":[]}
+                """));
+        var done = ongoing.deepCopy().put("status", "completed");
+        done.putObject("usage").put("input_tokens", 6).put("output_tokens", 4).put("total_tokens", 10);
+        var clean = done.deepCopy().putNull("error");
+        var mixed = done.deepCopy();
+        mixed.putObject("error").put("code", "server_error").put("message", "private-error-detail");
+        var stream =
+                """
+                event: response.created
+                data: {"type":"response.created","sequence_number":0,"response":%s}
+
+                event: response.completed
+                data: {"type":"response.completed","sequence_number":1,"response":%s,"error":%s}
+
+                """;
+        var replies = List.of(
+                new NativeReply("p03-omitted", done.toString(), false, true),
+                new NativeReply("p03-null", clean.toString(), false, true),
+                new NativeReply("p03-mixed", mixed.toString(), false, false),
+                new NativeReply("p03-false", done.deepCopy().put("error", false).toString(), false, false),
+                new NativeReply(
+                        "p03-failed", mixed.deepCopy().put("status", "failed").toString(), false, false),
+                new NativeReply("p03-stream-control", stream.formatted(ongoing, clean, "null"), true, true),
+                new NativeReply("p03-stream-inner", stream.formatted(ongoing, mixed, "null"), true, false),
+                new NativeReply("p03-stream-outer", stream.formatted(ongoing, clean, mixed.get("error")), true, false));
+        withBridge(replies, bridge -> {
+            for (var reply : replies) verifyNativeReply(bridge, reply);
+        });
+    }
+
+    private static void verifyNativeReply(Bridge bridge, NativeReply reply) throws Exception {
+        int before = bridge.count.get();
+        boolean stream = reply.stream;
+        boolean valid = reply.valid;
+        bridge.nativeReply.set(reply.wire);
+        var result = bridge.gateway.post(
+                "/v1/responses",
+                bridge.bearer,
+                """
+                {"model":"%s","input":"hello","stream":%s}
+                """
+                        .formatted(reply.alias, stream));
+        assertThat(bridge.failure.get()).isNull();
+        assertThat(bridge.count.get()).isEqualTo(before + 1);
+        assertThat(bridge.nativeReply.get()).isNull();
+        assertThat(bridge.observed.get().path("model").textValue()).isEqualTo("provider-private");
+        assertThat(bridge.observed.get().path("input").textValue()).isEqualTo("hello");
+        assertThat(bridge.observed.get().path("stream").asBoolean(false)).isEqualTo(stream);
+        assertThat(result.statusCode()).as(result.body()).isEqualTo(valid || stream ? 200 : 502);
+        assertThat(result.headers().firstValue("content-type").orElseThrow())
+                .startsWith(stream ? "text/event-stream" : "application/json");
+        assertThat(result.body()).doesNotContain("private-error-detail", "provider-private", "vendor-model");
+        var receipt = result.headers().firstValue("x-clever-request-id").orElseThrow();
+        var attempt = StreamUsageAssertions.settled(bridge.usage, bridge.team, receipt);
+        assertThat(attempt.alias()).isEqualTo(reply.alias);
+        assertThat(attempt.providerModel()).isEqualTo("provider-private");
+        assertThat(attempt.streaming()).isEqualTo(stream);
+        JsonNode terminal;
+        if (stream) {
+            var events = result.body()
+                    .lines()
+                    .filter(line -> line.startsWith("data: "))
+                    .map(line -> OpenAiChatJson.object(bytes(line.substring(6))))
+                    .toList();
+            assertThat(result.body().lines().filter(line -> line.startsWith("event: ")))
+                    .containsExactly("event: response.created", valid ? "event: response.completed" : "event: error");
+            assertThat(events)
+                    .extracting(e -> e.path("type").textValue())
+                    .containsExactly("response.created", valid ? "response.completed" : "error");
+            assertThat(events)
+                    .extracting(e -> e.path("sequence_number").asInt(-1))
+                    .containsExactly(0, 1);
+            assertThat(events.getFirst().at("/response/status").textValue()).isEqualTo("in_progress");
+            assertThat(events.getFirst().at("/response/model").textValue()).isEqualTo(reply.alias);
+            terminal = valid ? events.getLast().path("response") : events.getLast();
+        } else {
+            var json = OpenAiChatJson.object(bytes(result.body()));
+            terminal = valid ? json : json.path("error");
+        }
+        if (valid) {
+            assertThat(terminal.path("model").textValue()).isEqualTo(reply.alias);
+            assertThat(terminal.path("status").textValue()).isEqualTo("completed");
+            assertThat(terminal.path("error").isNull()).isTrue();
+            assertThat(terminal.at("/usage/input_tokens").intValue()).isEqualTo(6);
+            assertThat(terminal.at("/usage/output_tokens").intValue()).isEqualTo(4);
+            assertThat(terminal.at("/usage/total_tokens").intValue()).isEqualTo(10);
+            assertThat(attempt.outcome()).isEqualTo("SUCCESS");
+            assertThat(attempt.usageState()).isEqualTo("provider_reported");
+            assertThat(attempt.inputTokens()).isEqualTo(6L);
+            assertThat(attempt.outputTokens()).isEqualTo(4L);
+            assertThat(attempt.totalTokens()).isEqualTo(10L);
+        } else {
+            assertThat(terminal.path("code").textValue()).isEqualTo("upstream_error");
+            assertThat(result.body())
+                    .doesNotContain("response.completed", "input_tokens", "output_tokens", "total_tokens");
+            assertThat(attempt.outcome()).isEqualTo("UPSTREAM_ERROR");
+            assertThat(attempt.inputTokens()).isNull();
+            assertThat(attempt.outputTokens()).isNull();
+            assertThat(attempt.totalTokens()).isNull();
+        }
+    }
+
     private static void withBridge(BridgeTest test) throws Exception {
+        withBridge(List.of(), test);
+    }
+
+    private static void withBridge(List<NativeReply> extra, BridgeTest test) throws Exception {
         var completion = new AtomicReference<>(liteCompletion());
+        var nativeReply = new AtomicReference<String>();
         var observed = new AtomicReference<JsonNode>();
         var count = new AtomicInteger();
         var fixtureFailure = new AtomicReference<RuntimeException>();
@@ -540,7 +658,25 @@ class OpenAiResponsesChatBridgeTest {
         upstream.createContext("/v1/responses", exchange -> {
             try (exchange) {
                 count.incrementAndGet();
-                exchange.sendResponseHeaders(500, -1);
+                String reply = nativeReply.getAndSet(null);
+                if (reply == null
+                        || !"POST".equals(exchange.getRequestMethod())
+                        || !"/v1/responses".equals(exchange.getRequestURI().toString())) {
+                    exchange.sendResponseHeaders(500, -1);
+                    return;
+                }
+                var sent =
+                        OpenAiChatJson.requestObject(exchange.getRequestBody().readAllBytes());
+                observed.set(sent);
+                byte[] wire = bytes(reply);
+                exchange.getResponseHeaders()
+                        .set(
+                                "Content-Type",
+                                sent.path("stream").asBoolean(false) ? "text/event-stream" : "application/json");
+                exchange.sendResponseHeaders(200, wire.length);
+                exchange.getResponseBody().write(wire);
+            } catch (RuntimeException failure) {
+                fixtureFailure.set(failure);
             }
         });
         upstream.start();
@@ -622,7 +758,21 @@ class OpenAiResponsesChatBridgeTest {
                     now,
                     now + 3600,
                     null);
-            registry.issue(token, Set.of(bridge.id(), nativeModel.id(), autoModel.id(), stateModel.id()));
+            var grants = new HashSet<>(Set.of(bridge.id(), nativeModel.id(), autoModel.id(), stateModel.id()));
+            for (var reply : extra) {
+                var model = new LlmRegistry.Model(
+                        UUID.randomUUID().toString(),
+                        team,
+                        reply.alias,
+                        provider.id(),
+                        "provider-private",
+                        true,
+                        0,
+                        LlmRegistry.Capability.RESPONSES);
+                registry.createModel(model);
+                grants.add(model.id());
+            }
+            registry.issue(token, grants);
             String bearer = jwt.issueApiToken(token);
             var router = new Router();
             var target = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
@@ -644,7 +794,15 @@ class OpenAiResponsesChatBridgeTest {
                     .register(router);
             try (var gateway = new NettyHttp1TestServer(router)) {
                 test.run(new Bridge(
-                        gateway, bearer, team, adapter.usageStore(), completion, observed, count, fixtureFailure));
+                        gateway,
+                        bearer,
+                        team,
+                        adapter.usageStore(),
+                        completion,
+                        nativeReply,
+                        observed,
+                        count,
+                        fixtureFailure));
             }
         } finally {
             upstream.stop(0);

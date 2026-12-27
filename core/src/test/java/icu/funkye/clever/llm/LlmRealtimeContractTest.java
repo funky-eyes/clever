@@ -631,6 +631,76 @@ class LlmRealtimeContractTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({
+        "2.75,1.75,false,2750,5.50",
+        "2.75,2.75,false,2750,5.50",
+        "2.75,,false,2750,5.50",
+        "2.75,1.75,true,2750,5.50",
+        ",,true,,",
+        ",,false,,"
+    })
+    void funAsrKeepsTheGreatestCumulativeSecondsAndNeverBillsTheSameTaskTwice(
+            String interim, String terminal, boolean failed, Long millis, String amount) throws Exception {
+        try (var fixture = new Fixture(MINUTE, MINUTE, null, LlmRealtimeSocketTest.SECRET, null, 1, true)) {
+            var spend = fixture.usage.spend();
+            spend.replacePricing(
+                    fixture.model.providerId(),
+                    fixture.model.providerModel(),
+                    0,
+                    new LlmSpendStore.Price(
+                            LlmSpendStore.Currency.USD,
+                            BigDecimal.ZERO,
+                            null,
+                            BigDecimal.ZERO,
+                            BigDecimal.TEN,
+                            BigDecimal.valueOf(2)));
+            var peer = new Peer();
+            var session =
+                    fixture.realtime.open(funAsrRequest(fixture.bearer), peer).session();
+            session.connected();
+            String id = UUID.randomUUID().toString();
+            runFunAsr(fixture, session, peer, id);
+            byte[] audio = {0, -1, -128, 9};
+            session.binary(audio).toCompletableFuture().get(3, TimeUnit.SECONDS);
+            assertThat(take(fixture.supplier.binary)).containsExactly(audio);
+            if (interim != null) relayFunAsr(fixture, peer, id, "result-generated", interim);
+            session.text(finishFunAsr(id)).toCompletableFuture().get(3, TimeUnit.SECONDS);
+            assertThat(take(fixture.supplier.inbound)).isEqualTo(finishFunAsr(id));
+
+            String event = failed ? "task-failed" : "task-finished";
+            String detail = failed ? ",\"error_code\":\"BadRequest\",\"error_message\":\"fixture-detail\"" : "";
+            String report = terminal == null ? "{}" : "{\"usage\":{\"duration\":" + terminal + "}}";
+            var frame = "{\"header\":{\"task_id\":\"" + id + "\",\"event\":\"" + event + "\"" + detail
+                    + "},\"payload\":" + report + "}";
+            fixture.supplier.send(new TextWebSocketFrame(frame));
+            String reply = take(peer.inbound);
+            if (failed) {
+                assertThat(reply).contains(id, "task-failed", "upstream_error").doesNotContain("fixture-detail");
+                assertThat(take(peer.closed)).isEqualTo(1011);
+            } else {
+                assertThat(reply).isEqualTo(frame);
+                session.close(1000, "");
+            }
+            take(fixture.supplier.disconnected);
+            var usage = fixture.settled();
+            assertThat(usage.requests()).isOne();
+            assertThat(usage.attempts()).isOne();
+            assertThat(usage.succeeded()).isEqualTo(failed ? 0 : 1);
+            assertThat(usage.upstreamErrors()).isEqualTo(failed ? 1 : 0);
+            assertThat(usage.total()).isNull();
+            if (millis == null) assertThat(usage.audioDurationMillis()).isNull();
+            else assertThat(usage.audioDurationMillis()).isEqualByComparingTo(BigDecimal.valueOf(millis));
+            assertThat(spend.totals(fixture.team, null, null, null))
+                    .singleElement()
+                    .satisfies(totals -> {
+                        assertThat(totals.estimated()).isEqualByComparingTo(amount == null ? "0" : amount);
+                        assertThat(totals.held()).isZero();
+                        assertThat(totals.uncertain()).isEqualByComparingTo(amount == null ? "10" : "0");
+                    });
+        }
+    }
+
     @Test
     void aFunAsrProviderCloseFailsTheSessionAndRetainsTheReportedDuration() throws Exception {
         try (var fixture = new Fixture(MINUTE, MINUTE, null, LlmRealtimeSocketTest.SECRET, null, 1, true)) {

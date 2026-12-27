@@ -53,20 +53,26 @@ final class LlmTargetSelection {
         return ordered;
     }
 
+    static String sessionId(List<String> headers) {
+        if (headers.size() != 1 || !SESSION_ID.matcher(headers.getFirst()).matches())
+            throw OpenAiApi.Failure.invalid(null, "Expected one valid X-Clever-Session-ID.");
+        return headers.getFirst();
+    }
+
     private List<Route> orderTier(
             List<Route> routes, RoutingStrategy strategy, String callerId, List<String> sessionHeaders) {
         if (strategy == RoutingStrategy.CONSISTENT_HASH && !sessionHeaders.isEmpty()) {
-            if (sessionHeaders.size() != 1
-                    || !SESSION_ID.matcher(sessionHeaders.getFirst()).matches())
-                throw OpenAiApi.Failure.invalid(null, "Expected one valid X-Clever-Session-ID.");
+            String session = sessionId(sessionHeaders);
             if (routes.size() == 1) return routes;
-            return rendezvous(routes, callerId, sessionHeaders.getFirst());
+            return rendezvous(routes, callerId, session);
         }
         if (routes.size() <= 1) return routes;
         int selected = weightedRoundRobin(routes);
         if (selected == 0) return routes;
         var ordered = new ArrayList<>(routes);
-        ordered.addFirst(ordered.remove(selected));
+        if (strategy == RoutingStrategy.ROUND_ROBIN
+                && routes.getFirst().routingOptions().cyclic()) java.util.Collections.rotate(ordered, -selected);
+        else ordered.addFirst(ordered.remove(selected));
         return ordered;
     }
 

@@ -40,13 +40,20 @@ type Semantic = { embedding_model_id: string; threshold: number; include_history
 type SemanticRouting = {
   default_provider_id: string;
   failure_mode: keyof typeof routingFailures;
+  session_affinity?: { enabled: boolean; ttl_seconds: number };
   embedding_model_id?: string;
   threshold?: number;
-  examples?: { text: string; provider_id: string }[];
+  examples?: { text: string; provider_id: string; threshold?: number }[];
   classifier?: { type: ClassifierType; model_id: string; min_confidence: number; timeout_ms: number };
   routes?: { name: string; description: string; provider_id: string }[];
 };
-type Ensemble = { panel_provider_ids: string[]; judge_provider_id: string; min_successful: number };
+type Ensemble = {
+  panel_provider_ids: string[];
+  judge_provider_id: string;
+  min_successful: number;
+  stream_judge?: boolean;
+  aggregate_usage?: boolean;
+};
 type Policy = {
   version: number;
   guardrails: { mode: keyof typeof modes; rules: GuardrailRule[]; input_messages?: keyof typeof inputWindows } | null;
@@ -76,6 +83,8 @@ type Fields = {
   semantic: Semantic;
   routingMode: keyof typeof routingModes;
   semanticRouting: SemanticRouting;
+  sessionAffinity?: boolean;
+  sessionIdleSeconds: number;
   routingBackend: keyof typeof decisionBackends;
   ensemble: Ensemble;
 };
@@ -130,6 +139,8 @@ function policyView(raw: unknown, invalid: string): Policy {
     || !ensemble.panel_provider_ids.every(validId)
     || new Set(ensemble.panel_provider_ids).size !== ensemble.panel_provider_ids.length
     || !validId(ensemble.judge_provider_id) || ensemble.panel_provider_ids.includes(ensemble.judge_provider_id)
+    || (ensemble.stream_judge !== undefined && typeof ensemble.stream_judge !== 'boolean')
+    || (ensemble.aggregate_usage !== undefined && typeof ensemble.aggregate_usage !== 'boolean')
     || !Number.isInteger(ensemble.min_successful) || ensemble.min_successful < 1
     || ensemble.min_successful > ensemble.panel_provider_ids.length)) throw new Error(invalid);
   return value;
@@ -139,6 +150,10 @@ function validRoutingPolicy(routing: SemanticRouting): boolean {
   const probability = (value: unknown): value is number =>
     typeof value === 'number' && Number.isFinite(value) && 0 <= value && value <= 1;
   if (!validId(routing.default_provider_id) || !Object.hasOwn(routingFailures, routing.failure_mode)) return false;
+  const affinity = routing.session_affinity;
+  if (affinity !== undefined && (!affinity || typeof affinity.enabled !== 'boolean'
+    || !Number.isInteger(affinity.ttl_seconds) || affinity.ttl_seconds < 60 || affinity.ttl_seconds > 604800
+    || Object.keys(affinity).some(key => key !== 'enabled' && key !== 'ttl_seconds'))) return false;
   const { classifier, routes } = routing;
   if (classifier != null) {
     return (classifier.type === 'gemini_decision' || classifier.type === 'jev')
@@ -154,7 +169,8 @@ function validRoutingPolicy(routing: SemanticRouting): boolean {
   return validId(routing.embedding_model_id) && probability(routing.threshold)
     && Array.isArray(routing.examples) && routing.examples.length >= 1 && routing.examples.length <= maxRoutingExamples
     && routing.examples.every(example => !!example && typeof example.text === 'string' && !!example.text
-      && example.text.length <= maxExampleLength && validId(example.provider_id));
+      && example.text.length <= maxExampleLength && validId(example.provider_id)
+      && (example.threshold === undefined || probability(example.threshold)));
 }
 
 
@@ -189,6 +205,7 @@ export function LlmChatPolicy({
   const ttl = Form.useWatch('cache_ttl_seconds', form);
   const routingMode = Form.useWatch('routingMode', form);
   const routingBackend = Form.useWatch('routingBackend', form) ?? 'embeddings';
+  const sessionAffinity = Form.useWatch('sessionAffinity', form);
   const customRouting = !headroomOnly && (routingMode === 'semantic' || routingMode === 'ensemble');
   const panelIds = Form.useWatch(['ensemble', 'panel_provider_ids'], form) ?? [];
   const judgeId = Form.useWatch(['ensemble', 'judge_provider_id'], form);
@@ -263,6 +280,8 @@ export function LlmChatPolicy({
         semantic: value.semantic_cache ?? { embedding_model_id: '', threshold: 0.98 },
         routingMode: value.semantic_routing ? 'semantic' : value.ensemble ? 'ensemble' : 'standard',
         routingBackend: value.semantic_routing?.classifier?.type ?? 'embeddings',
+        sessionAffinity: value.semantic_routing?.session_affinity?.enabled,
+        sessionIdleSeconds: value.semantic_routing?.session_affinity?.ttl_seconds ?? 3600,
         semanticRouting: value.semantic_routing ?? {
           embedding_model_id: '', default_provider_id: primaryProviderId, failure_mode: 'default',
           threshold: 0.8, examples: [],
@@ -338,9 +357,14 @@ export function LlmChatPolicy({
     setBusy(true);
     setError('');
     const { default_provider_id, failure_mode, embedding_model_id, threshold, examples, classifier, routes } = values.semanticRouting ?? {};
+    const session_affinity = values.sessionAffinity === undefined ? undefined
+      : { enabled: values.sessionAffinity, ttl_seconds: values.sessionIdleSeconds ?? 3600 };
     const semanticRouting = values.routingBackend === 'embeddings'
-      ? { default_provider_id, failure_mode, embedding_model_id, threshold, examples }
-      : { default_provider_id, failure_mode, classifier: { ...classifier, type: values.routingBackend }, routes };
+      ? {
+        default_provider_id, failure_mode, embedding_model_id, threshold, session_affinity,
+        examples: examples?.map(example => ({ ...example, threshold: example.threshold ?? undefined })),
+      }
+      : { default_provider_id, failure_mode, classifier: { ...classifier, type: values.routingBackend }, routes, session_affinity };
     const payload = {
       version,
       guardrails: !headroomOnly && values.guardrails_enabled ? { mode: values.mode, rules, input_messages: values.input_messages } : null,
@@ -801,6 +825,14 @@ export function LlmChatPolicy({
       {customRouting && routingError && <Alert type="error" showIcon title={routingError} />}
       {customRouting && fallbackIds === undefined && !routingError && <Skeleton active />}
       {!headroomOnly && routingMode === 'semantic' && fallbackIds !== undefined && <>
+        <Form.Item name="sessionAffinity" label={t('llmRoutingSessionAffinity')} valuePropName="checked"
+          extra={t('llmRoutingSessionHelp')}>
+          <Switch />
+        </Form.Item>
+        <Form.Item name="sessionIdleSeconds" hidden={!sessionAffinity} label={t('llmRoutingSessionTimeout')}
+          rules={[{ required: !!sessionAffinity, type: 'integer', min: 60, max: 604800 }]}>
+          <InputNumber min={60} max={604800} precision={0} />
+        </Form.Item>
         <Form.Item name="routingBackend" label={t('llmRoutingBackend')} rules={[{ required: true }]}>
           <Select options={options(decisionBackends)} onChange={() =>
             form.setFieldValue(['semanticRouting', 'classifier', 'model_id'], undefined)} />
@@ -847,6 +879,10 @@ export function LlmChatPolicy({
               <Form.Item name={[name, 'text']} label={t('llmChatRoutingExampleText')}
                 rules={[{ required: true, max: maxExampleLength }]}>
                 <Input.TextArea rows={2} maxLength={maxExampleLength} />
+              </Form.Item>
+              <Form.Item name={[name, 'threshold']} label={t('llmChatRoutingExampleThreshold')}
+                extra={t('llmChatRoutingExampleInherit')} rules={[{ type: 'number', min: 0, max: 1 }]}>
+                <InputNumber min={0} max={1} step={0.01} />
               </Form.Item>
               <Form.Item name={[name, 'provider_id']} label={t('llmProvider')} rules={[{ required: true }]}>
                 <Select options={providerOptions} />
@@ -895,6 +931,14 @@ export function LlmChatPolicy({
         <Form.Item name={['ensemble', 'min_successful']} label={t('llmChatEnsembleRequired')}
           rules={[{ required: true, type: 'integer', min: 1, max: Math.max(1, panelIds.length) }]}>
           <InputNumber min={1} max={Math.max(1, panelIds.length)} precision={0} />
+        </Form.Item>
+        <Form.Item name={['ensemble', 'stream_judge']} label={t('llmChatEnsembleStreamJudge')}
+          valuePropName="checked" extra={t('llmChatEnsembleStreamHelp')}>
+          <Switch aria-label={t('llmChatEnsembleStreamJudge')} />
+        </Form.Item>
+        <Form.Item name={['ensemble', 'aggregate_usage']} label={t('llmChatEnsembleAggregateUsage')}
+          valuePropName="checked" extra={t('llmChatEnsembleAggregateHelp')}>
+          <Switch aria-label={t('llmChatEnsembleAggregateUsage')} />
         </Form.Item>
       </>}
     </Form>

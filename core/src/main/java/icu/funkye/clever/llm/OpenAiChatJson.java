@@ -133,6 +133,10 @@ final class OpenAiChatJson {
     }
 
     static ObjectNode request(byte[] bytes) {
+        return request(bytes, false);
+    }
+
+    static ObjectNode request(byte[] bytes, boolean continuousUsage) {
         ObjectNode body = requestObject(bytes);
         if (body == null) throw Failure.invalid(null, "Expected a single UTF-8 JSON object.");
         if (body.path("functions").isNull()) body.remove("functions");
@@ -185,11 +189,18 @@ final class OpenAiChatJson {
             JsonNode options = body.get("stream_options");
             if (!body.path("stream").asBoolean(false)
                     || !options.isObject()
-                    || !Set.of("include_usage").containsAll(options.propertyNames())
+                    || !Set.of("include_usage", "continuous_usage_stats").containsAll(options.propertyNames())
                     || (options.has("include_usage")
                             && !options.get("include_usage").isBoolean()))
                 throw Failure.invalid(
                         "stream_options", "Expected streaming options with an optional boolean include_usage.");
+            if (options.has("continuous_usage_stats")
+                    && (!continuousUsage
+                            || !options.get("continuous_usage_stats").isBoolean()
+                            || !supportsProgress(body)))
+                throw Failure.invalid(
+                        "stream_options",
+                        "Continuous usage requires an enabled, single-choice Chat stream without tools or audio.");
         }
         if (body.has("n")) {
             var n = body.get("n");
@@ -208,6 +219,19 @@ final class OpenAiChatJson {
         range(body, "presence_penalty", -2, 2);
         if (body.has("stop")) validateStop(body.get("stop"));
         return body;
+    }
+
+    private static boolean supportsProgress(ObjectNode body) {
+        if (body.path("n").asInt(1) != 1
+                || !java.util.Collections.disjoint(
+                        body.propertyNames(),
+                        Set.of("tools", "tool_choice", "parallel_tool_calls", "functions", "function_call", "audio"))
+                || OpenAiChatContent.hasAudio(body.path("messages"))) return false;
+        for (var message : body.path("messages")) {
+            if (!java.util.Collections.disjoint(message.propertyNames(), Set.of("tool_calls", "function_call"))
+                    || Set.of("tool", "function").contains(message.path("role").textValue())) return false;
+        }
+        return true;
     }
 
     private static void validateResponseFormat(JsonNode format) {

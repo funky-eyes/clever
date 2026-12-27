@@ -184,9 +184,10 @@ export function registryPayload(kind: Collection, values: RegistryFields, old?: 
 }
 
 // Database BIGINT limits and DECIMAL usage totals must survive JSON parsing without rounding.
-function numbers(raw: unknown, numericFields?: readonly string[]): Record<string, unknown> {
+function numbers(raw: unknown, numericFields?: readonly string[], unquoted?: readonly string[]): Record<string, unknown> {
   if (typeof raw !== 'string') throw new Error('invalid_llm_response');
   const value = JSON.parse(raw, (key: string, v: unknown, context?: { source?: string }) => {
+    if (typeof v === 'string' && unquoted?.includes(key)) throw new Error('invalid_llm_number');
     if (typeof v !== 'number' || (numericFields && !numericFields.includes(key))) return v;
     const digits = context?.source ?? (Number.isSafeInteger(v) ? String(v) : '');
     if (!/^(0|[1-9]\d*)$/.test(digits)) throw new Error('invalid_llm_number');
@@ -249,7 +250,24 @@ export function readUsage(raw: unknown): NumericReport {
 
 export const quotaWindows = ['second', 'minute', 'hour', 'day'] as const;
 export const quotaDimensions = ['team', 'member', 'caller', 'model', 'provider', 'provider_key'] as const;
-export type QuotaDimension = (typeof quotaDimensions)[number] | `tag:${string}`;
+export type QuotaDimension = (typeof quotaDimensions)[number] | `tag:${string}` | `caller_tag:${string}`;
+export const quotaConditionKeys = ['team', 'member', 'api_key', 'caller', 'model', 'model_name', 'provider'] as const;
+export const quotaOperators = ['==', '~=', 'in', '~~', '~*'] as const;
+export type QuotaCondition = {
+  dimension: string;
+  operator: typeof quotaOperators[number];
+  value: string | string[];
+  negate?: boolean;
+} | {
+  logic: 'and' | 'or';
+  children: QuotaCondition[];
+  negate?: boolean;
+};
+export const maxQuotaLeaves = 16;
+export const maxQuotaDepth = 3;
+export const maxQuotaOptions = 64;
+export const quotaAllowsRegex = (dimension: string) =>
+  dimension === 'provider' || dimension === 'model_name' || /^(?:tag|model_tag|provider_key_tag):[a-z][a-z0-9_]{0,62}$/.test(dimension);
 export const maxQuotaDimensions = 8;
 export const weekDays = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
 export type QuotaWindow = (typeof quotaWindows)[number];
@@ -263,13 +281,27 @@ type Schedule = {
   days_of_week?: WeekDay[];
   dates?: string[];
 };
+export const quotaMetrics = ['rps', 'rpm', 'rph', 'rpd', 'tpm', 'tpd', 'concurrency'] as const;
+type CombinedLimits = Partial<Record<typeof quotaMetrics[number], string>> & {
+  window_type?: 'fixed' | 'sliding';
+  token_accounting?: 'admission' | 'completion';
+  request_accounting?: 'attempt' | 'request';
+};
+
+export function hasRequestLimit(limits?: CombinedLimits): boolean {
+  return !!(limits?.rps || limits?.rpm || limits?.rph || limits?.rpd);
+}
 export type ConditionalQuotaFields = {
   name: string;
   enabled: boolean;
   match?: Match;
   group_by: QuotaDimension[];
-  window: QuotaWindow;
-  max_requests: string;
+  window?: QuotaWindow;
+  window_type?: 'fixed' | 'sliding';
+  conditions?: QuotaCondition[];
+  max_requests?: string;
+  limits?: CombinedLimits;
+  action?: 'reject';
   schedules?: Schedule[];
 };
 export type ConditionalQuota = ConditionalQuotaFields & {
@@ -287,18 +319,87 @@ function quotaGroup(value: unknown): QuotaDimension[] {
   if (!keys.length || keys.length > maxQuotaDimensions) throw new Error('Invalid quota grouping');
   const groups = keys.map((key) => key === 'api_key' ? 'caller' : key);
   if (new Set(groups).size !== groups.length || !groups.every((key) =>
-    typeof key === 'string' && (quotaDimensions.some((fixed) => fixed === key) || /^tag:[a-z][a-z0-9_]{0,62}$/.test(key)))) {
+    typeof key === 'string' && (quotaDimensions.some((fixed) => fixed === key) || /^(?:caller_)?tag:[a-z][a-z0-9_]{0,62}$/.test(key)))) {
     throw new Error('Invalid quota grouping');
   }
   return groups;
 }
 
+function quotaRule(fields: ConditionalQuotaFields, editing = false): boolean {
+  const { window, window_type: mode, limits, conditions, max_requests: cap, action } = fields;
+  if (limits === undefined) {
+    if (action !== undefined || !long(cap) || cap === '0' || !quotaWindows.some((w) => w === window)) return false;
+    if (mode !== undefined && mode !== 'fixed' && !(mode === 'sliding' && window !== 'second')) return false;
+  } else {
+    if (window !== undefined || cap !== undefined || mode !== undefined || !record(limits)
+        || (action !== undefined && action !== 'reject')) return false;
+    let present = false;
+    for (const [key, value] of Object.entries(limits)) {
+      if (key === 'window_type') {
+        if (value !== undefined && value !== 'fixed' && value !== 'sliding') return false;
+        continue;
+      }
+      if (key === 'token_accounting') {
+        if (editing && value === undefined) continue;
+        if ((value !== 'admission' && value !== 'completion') || (!limits.tpm && !limits.tpd)) return false;
+        continue;
+      }
+      if (key === 'request_accounting') {
+        if (editing && value === undefined) continue;
+        if ((value !== 'attempt' && value !== 'request') || !hasRequestLimit(limits)) return false;
+        if (value === 'request' && (fields.match?.provider_id || quotaGroup(fields.group_by)
+          .some((group) => group === 'provider' || group === 'provider_key' || group.startsWith('tag:')))) return false;
+        continue;
+      }
+      if (!quotaMetrics.some((metric) => metric === key)) return false;
+      if (editing && (value === undefined || value === '')) continue;
+      if (!long(value) || (key === 'concurrency' && BigInt(value) > 4294967295n)) return false;
+      present = true;
+    }
+    if (!present) return false;
+  }
+  if (conditions === undefined) return true;
+  let leaves = 0;
+  const encoder = new TextEncoder();
+  const text = (input: unknown, max = 512) =>
+    typeof input === 'string' && input.length > 0 && input.length <= max && encoder.encode(input).length <= max;
+  function valid(nodes: unknown, depth: number): boolean {
+    if (!Array.isArray(nodes) || depth > maxQuotaDepth || nodes.length > maxQuotaLeaves || (!nodes.length && depth > 1)) return false;
+    return nodes.every((node) => {
+      if (!record(node) || ('negate' in node && typeof node.negate !== 'boolean')) return false;
+      if ('logic' in node) {
+        return (node.logic === 'and' || node.logic === 'or')
+          && Object.keys(node).every((key) => ['logic', 'children', 'negate'].includes(key))
+          && valid(node.children, depth + 1);
+      }
+      const { dimension, operator, value } = node;
+      if (++leaves > maxQuotaLeaves || typeof dimension !== 'string'
+          || !Object.keys(node).every((key) => ['dimension', 'operator', 'value', 'negate'].includes(key))
+          || !quotaOperators.some((op) => op === operator)
+          || (!quotaConditionKeys.some((key) => key === dimension) && !quotaAllowsRegex(dimension))) return false;
+      if (limits?.request_accounting === 'request' && (dimension === 'provider'
+          || dimension.startsWith('model_tag:') || dimension.startsWith('provider_key_tag:'))) return false;
+      if (operator === '~~' || operator === '~*') return quotaAllowsRegex(dimension) && text(value, 256);
+      const exact = (item: unknown) => {
+        if (typeof item !== 'string') return false;
+        if (dimension === 'caller' || dimension === 'api_key') return /^[A-Za-z0-9_-]{1,64}$/.test(item);
+        if (dimension === 'team' && item === '@platform') return true;
+        if (['team', 'member', 'model', 'provider'].includes(dimension)) return memberId.test(item);
+        return text(item);
+      };
+      return operator === 'in'
+        ? Array.isArray(value) && value.length > 0 && value.length <= maxQuotaOptions && value.every(exact)
+        : exact(value);
+    });
+  }
+  return valid(conditions, 1) && encoder.encode(JSON.stringify(conditions)).length <= 48 * 1024;
+}
+
 export function readConditionalQuotas(raw: unknown): ConditionalQuota[] {
-  const { items } = numbers(raw, ['max_requests', 'version']);
+  const { items } = numbers(raw, ['max_requests', 'version', ...quotaMetrics], quotaMetrics);
   if (!Array.isArray(items) || !items.every((row) =>
     typeof row?.id === 'string' && typeof row.name === 'string' && typeof row.enabled === 'boolean'
-    && long(row.version) && long(row.max_requests) && row.max_requests !== '0'
-    && quotaWindows.includes(row.window)
+    && long(row.version) && quotaRule(row)
     && record(row.match)
     && Object.keys(row.match).every((key) => ['caller_id', 'member_id', 'model_id', 'provider_id'].includes(key)
       && typeof row.match[key] === 'string' && (key !== 'member_id' || memberId.test(row.match[key])))
@@ -315,7 +416,7 @@ export function readConditionalQuotas(raw: unknown): ConditionalQuota[] {
 }
 
 export function conditionalQuotaBody(fields: ConditionalQuotaFields, version?: string): string {
-  if (!long(fields.max_requests) || fields.max_requests === '0' || (version !== undefined && !long(version))) {
+  if (!quotaRule(fields, true) || (version !== undefined && !long(version))) {
     throw new Error('Invalid quota policy limit or version');
   }
   const schedules = (fields.schedules ?? []).map((schedule) => {
@@ -340,9 +441,22 @@ export function conditionalQuotaBody(fields: ConditionalQuotaFields, version?: s
     .map(([key, value]) => [key, value.trim()]));
   const groups = quotaGroup(fields.group_by);
   const values = { name: fields.name.trim(), enabled: fields.enabled, match, group_by: groups.length === 1 ? groups[0] : groups,
-    window: fields.window, schedules };
-  const exactNumbers = version === undefined
-    ? '"max_requests":' + fields.max_requests
-    : '"max_requests":' + fields.max_requests + ',"version":' + version;
+    window: fields.window, schedules,
+    ...(fields.window_type === 'sliding' ? { window_type: 'sliding' } : {}),
+    ...(fields.conditions?.length ? { conditions: fields.conditions } : {}),
+  };
+  // Only validated digit strings enter numeric JSON positions. Never round through a JS number.
+  const { limits } = fields;
+  let exactNumbers: string;
+  if (limits) {
+    const entries = quotaMetrics.filter((key) => limits[key]).map((key) => JSON.stringify(key) + ':' + limits[key]);
+    if (limits.window_type === 'sliding') entries.push('"window_type":"sliding"');
+    if (limits.token_accounting === 'completion') entries.push('"token_accounting":"completion"');
+    if (limits.request_accounting === 'request') entries.push('"request_accounting":"request"');
+    exactNumbers = '"limits":{' + entries.join(',') + '}';
+  } else {
+    exactNumbers = '"max_requests":' + fields.max_requests;
+  }
+  if (version !== undefined) exactNumbers += ',"version":' + version;
   return JSON.stringify(values).slice(0, -1) + ',' + exactNumbers + '}';
 }

@@ -33,7 +33,15 @@ AISIX provides subject/provider/mapping fields in usage telemetry. Clever can at
 
 Clever loads operator-managed issuer profiles at replica startup. [`AuthService.oidcBoundLlmCaller`](../core/src/main/java/icu/funkye/clever/auth/AuthService.java) checks the current token and delegation for a human-delegated caller even when it uses an authentication snapshot. A bootstrap caller uses the snapshot's own check. These fixtures establish neither a deployment-wide revocation deadline nor the ability to recall requests already sent.
 
-AISIX uses resource snapshots for mappings. Clever currently selects the `sub` claim and supports its documented RS256 inference profile. AISIX additionally has provider options such as `identity_claim`, `required_scopes`, `bound_claims` and `tag_claims`. Those broader provider options require their own scoped comparison before any compatibility claim.
+AISIX uses resource snapshots for mappings. Clever currently selects the `sub` claim and supports its documented RS256 inference profile. AISIX additionally has provider options such as `identity_claim`, `required_scopes` and `bound_claims`. Those broader provider options require their own scoped comparison before any compatibility claim.
+
+## Verified cost tags
+
+This section compares the current issuer option with [AISIX OSS 3061a56](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/jwt.rs#L1042-L1077). It supplements the earlier identity-selection baseline.
+
+- [Issuer selection](../core/src/main/java/icu/funkye/clever/auth/LlmOidcCallers.java) verifies the JWT and resolves a live caller before releasing the selected tags. The optional [selector](../core/src/main/java/icu/funkye/clever/auth/LlmOidcTagClaims.java) prefers literal claim names to dotted paths. Missing, malformed or oversized claims leave the corresponding administrative assignment intact. Array normalization follows the [AISIX tag value rules](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-core/src/models/tags.rs#L11-L94). Clever also restricts configuration names and value shapes to reduce accidental disclosure.
+- [Effective labels](../core/src/main/java/icu/funkye/clever/llm/LlmBudgetTags.java) apply to one bound team and caller. Local API tokens keep their existing member layer. An OIDC request can combine up to 32 issuer values, 32 caller assignments and 32 team assignments. The existing V2 journal retains the effective labels and omits the issuer binding object. Review [privacy and storage](llm-registry.md#apply-verified-cost-tags) before enabling this option.
+- [LlmOidcTagClaimsTest](../core/src/test/java/icu/funkye/clever/auth/LlmOidcTagClaimsTest.java) (unit) · [LlmOidcTagBudgetTest](../core/src/test/java/icu/funkye/clever/llm/LlmOidcTagBudgetTest.java) (loopback HTTP and JDBC) cover two discovery issuers sharing a caller, direct and mapped subjects, revocation, spoofed headers, both accounting modes, budget denials, charged tag rows and journal replay. [Storage Matrix](../core/src/test/java/icu/funkye/clever/llm/LlmCooldownHttpCrossDatabaseTest.java) also runs the cost-tag scenario in both modes on its PostgreSQL and MySQL databases.
 
 ## Reproduce
 
@@ -42,7 +50,7 @@ Use GraalVM JDK 25 and run the focused cases from the repository root.
 ```sh
 mvn -pl core -am -Dskip.installnodenpm=true -Dskip.npm=true \
   -Dsurefire.failIfNoSpecifiedTests=false \
-  -Dtest='LlmAttributionHttpTest,LlmUsageIdentityTest,LlmUsageAttributionTest,LlmUsageContractTest#h2,LlmOidcCallerContractTest,LlmCallerAccessContractTest#h2,LlmSnapshotCallerTest,OidcAudienceShapeTest,OidcAuthorizedPartyBindingTest' test
+  -Dtest='LlmOidcTagClaimsTest,LlmOidcTagBudgetTest,LlmAttributionHttpTest,LlmUsageIdentityTest,LlmUsageAttributionTest,LlmUsageContractTest#h2,LlmOidcCallerContractTest,LlmCallerAccessContractTest#h2,LlmSnapshotCallerTest,OidcAudienceShapeTest,OidcAuthorizedPartyBindingTest' test
 ```
 
-The contract fixture starts a loopback OIDC discovery/JWKS service, signs synthetic JWTs, serves a loopback model endpoint, uses the production HTTP routes and persists records in H2. Real identity-provider interoperability and PostgreSQL/MySQL execution of these added assertions remain outside this fixture's measured scope. The comparison is source-based for AISIX, whose Rust runtime was not executed in this verification.
+The contract fixture starts a loopback OIDC discovery/JWKS service, signs synthetic JWTs, serves a loopback model endpoint, uses the production HTTP routes and persists records in H2. This command uses no external identity provider or production account. The PostgreSQL and MySQL scenarios run separately. The comparison is source-based for AISIX, whose Rust runtime was not executed in this verification.

@@ -27,8 +27,11 @@ import icu.funkye.clever.upstream.ApacheLlmTransport;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URI;
@@ -650,6 +653,158 @@ class LlmPassthroughHttpTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({
+        "false,200,JINA,200,37",
+        "true,200,JINA,200,37",
+        "false,200,COHERE,200,51",
+        "true,200,COHERE,200,51",
+        "false,200,SEARCH,200,",
+        "true,200,SEARCH,200,",
+        "false,200,CONFLICT,200,",
+        "true,200,CONFLICT,200,",
+        "false,200,MIXED,200,37",
+        "true,200,MIXED,502,",
+        "false,200,NULL_ERROR,200,37",
+        "true,200,NULL_ERROR,502,",
+        "false,429,JINA,429,",
+        "true,429,JINA,429,",
+        "false,503,JINA,502,",
+        "true,503,JINA,502,"
+    })
+    @Timeout(20)
+    void comparesTypedRerankAndExplicitPassthroughBillingForTheSamePayload(
+            boolean typed, int upstreamStatus, String envelope, int status, Long tokens) throws Exception {
+        String billedModel = typed ? "registered-model" : "POST /rerank";
+        try (var fixture = new Fixture()) {
+            LlmRegistry.Model alias;
+            if (typed) {
+                alias = new LlmRegistry.Model(
+                        id(),
+                        fixture.team,
+                        "rank",
+                        fixture.registration.id(),
+                        billedModel,
+                        true,
+                        0,
+                        LlmRegistry.Capability.RERANK);
+                fixture.registry.createModel(alias);
+            } else {
+                var policy =
+                        new LlmPassthroughMatch(null, List.of(), List.of(), LlmPassthroughMatch.BufferedUsage.RERANK);
+                alias = fixture.alias("rank", billedModel, policy);
+            }
+            var token = fixture.issue(fixture.team, Set.of(alias.id()));
+            var price = new LlmSpendStore.Price(
+                    LlmSpendStore.Currency.USD,
+                    BigDecimal.valueOf(1_000_000),
+                    null,
+                    BigDecimal.ZERO,
+                    BigDecimal.valueOf(60));
+            fixture.usage.spend().replacePricing(fixture.registration.id(), billedModel, 0, price);
+            new JdbcLlmQuotaStore(fixture.db)
+                    .replace(
+                            fixture.team,
+                            LlmQuotaStore.Scope.MODEL,
+                            alias.id(),
+                            0,
+                            new LlmQuotaStore.Limits(null, 1L, null, 100L));
+
+            String usage = "\"usage\":{\"total_tokens\":37}";
+            String fields =
+                    switch (envelope) {
+                        case "JINA" -> usage;
+                        case "COHERE" -> "\"meta\":{\"billed_units\":{\"input_tokens\":51,\"search_units\":1}}";
+                        case "SEARCH" -> "\"meta\":{\"billed_units\":{\"search_units\":1}}";
+                        case "CONFLICT" -> "\"usage\":{\"prompt_tokens\":15,\"total_tokens\":37}";
+                        case "MIXED" -> "\"error\":{\"message\":\"fixture-detail\"}," + usage;
+                        case "NULL_ERROR" -> "\"error\":null," + usage;
+                        default -> throw new AssertionError();
+                    };
+            var source =
+                    "{\"id\":\"upstream-only\",\"results\":[{\"index\":0,\"relevance_score\":0.9}]," + fields + "}\n";
+            fixture.provider.usageReply.set(source.getBytes(StandardCharsets.UTF_8));
+            fixture.provider.mode.set("rank-" + upstreamStatus);
+            var input = "{\"model\":\"rank\",\"query\":\"hello\",\"documents\":[\"sample\"]}";
+            String path = typed ? "/v1/rerank" : PATH + alias.name();
+            assertThat(fixture.gateway.post(path, "invalid", input).statusCode())
+                    .isEqualTo(401);
+            assertThat(fixture.provider.calls).hasValue(0);
+            assertThat(fixture.usage.aggregate(fixture.team, null, alias.id()).attempts())
+                    .isZero();
+            var response = fixture.gateway.post(path, token, input);
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(status);
+            assertThat(fixture.provider.calls).hasValue(1);
+            assertThat(fixture.provider.request).hasValue("POST /upstream/rerank");
+            var forwarded = fixture.provider.requestBytes.get();
+            if (typed) {
+                assertThat(OpenAiChatJson.JSON.readTree(forwarded).path("model").stringValue(null))
+                        .isEqualTo(billedModel);
+            } else {
+                assertThat(forwarded).isEqualTo(input.getBytes(StandardCharsets.UTF_8));
+            }
+            if (status != 200) {
+                assertThat(response.body())
+                        .contains(status == 429 ? "upstream_rate_limit" : "upstream_error")
+                        .doesNotContain("upstream-only", "fixture-detail", "total_tokens");
+            } else if (typed) {
+                var body = OpenAiChatJson.JSON.readTree(response.body());
+                assertThat(body.path("model").stringValue(null)).isEqualTo("rank");
+                assertThat(body.has("usage")).isEqualTo(tokens != null);
+                if (tokens != null)
+                    assertThat(body.at("/usage/total_tokens").longValue()).isEqualTo(tokens);
+                assertThat(response.body())
+                        .doesNotContain("upstream-only", "billed_units", "search_units", "fixture-detail");
+            } else {
+                assertThat(response.body()).isEqualTo(source);
+            }
+            var attempt = fixture.awaitAttempt(response);
+            assertThat(attempt.operation()).isEqualTo(typed ? "RERANK" : "PASSTHROUGH");
+            assertThat(attempt.providerModel()).isEqualTo(billedModel);
+            assertThat(attempt.alias()).isEqualTo(alias.name());
+            assertThat(attempt.totalTokens()).isEqualTo(tokens);
+            assertThat(attempt.outcome()).isEqualTo(status == 200 ? "SUCCESS" : "UPSTREAM_ERROR");
+            assertThat(attempt.usageState())
+                    .isEqualTo(status != 200 ? "incomplete" : tokens == null ? "unavailable" : "provider_reported");
+            var requestId = response.headers().firstValue("x-clever-request-id").orElseThrow();
+            var key = new LlmUsageStore.Key(requestId, 1);
+            assertThat(fixture.usage.finish(
+                            key,
+                            PlatformRuntimeMetrics.LlmStreamOutcome.SUCCESS,
+                            new LlmUsageStore.Counts(1, 0, null, 1),
+                            1,
+                            null))
+                    .isFalse();
+            assertThat(fixture.usage.settledUsage(List.of(key))).singleElement().satisfies(receipt -> {
+                assertThat(receipt.operation()).isEqualTo(attempt.operation());
+                assertThat(receipt.upstreamModel()).isEqualTo(billedModel);
+                assertThat(receipt.totalTokens()).isEqualTo(tokens);
+                assertThat(receipt.outcome()).isEqualTo(attempt.outcome());
+            });
+            // A raw path has no trusted model identity. Even a price named after the operation
+            // cannot turn a quota reading into a monetary charge.
+            var spend = fixture.usage.spend().totals(fixture.team, null, alias.id(), fixture.registration.id());
+            if (!typed) {
+                assertThat(spend).isEmpty();
+                assertThat(fixture.usage.spend().totals(fixture.team, null, null, null))
+                        .isEmpty();
+            } else
+                assertThat(spend).singleElement().satisfies(totals -> {
+                    assertThat(totals.estimated())
+                            .isEqualByComparingTo(BigDecimal.valueOf(tokens == null ? 0L : tokens));
+                    assertThat(totals.held()).isZero();
+                    assertThat(totals.uncertain()).isEqualByComparingTo(tokens == null && status != 429 ? "60" : "0");
+                });
+            try (var c = fixture.db.getConnection();
+                    var query = c.createStatement();
+                    var row = query.executeQuery("SELECT day_used FROM clever_llm_quota WHERE scope_kind='MODEL'")) {
+                assertThat(row.next()).isTrue();
+                assertThat(row.getBigDecimal(1)).isEqualByComparingTo(BigDecimal.valueOf(tokens == null ? 1L : tokens));
+                assertThat(row.next()).isFalse();
+            }
+        }
+    }
+
     @Test
     void discardsAnUnknownLengthObservationThatExceedsTheInspectionLimit() {
         var capture = LlmPassthroughUsage.response(LlmPassthroughMatch.BufferedUsage.RERANK, -1, "application/json");
@@ -1199,6 +1354,9 @@ class LlmPassthroughHttpTest {
                     case "partial" -> reply(exchange, 206, "text/plain", EVENT);
                     case "chunked", "overflow", "hold" -> chunked(exchange, behavior);
                     case "guard-json" -> reply(exchange, 200, "application/json", usageReply.get());
+                    case "rank-200" -> reply(exchange, 200, "application/json", usageReply.get());
+                    case "rank-429" -> reply(exchange, 429, "application/json", usageReply.get());
+                    case "rank-503" -> reply(exchange, 503, "application/json", usageReply.get());
                     case "usage-json" -> reply(exchange, 202, "application/json; charset=utf-8", usageReply.get());
                     case "usage-sse" -> reply(exchange, 200, "text/event-stream", usageReply.get());
                     case "usage-chunked" -> {

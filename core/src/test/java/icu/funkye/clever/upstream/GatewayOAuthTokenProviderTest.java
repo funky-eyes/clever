@@ -1994,6 +1994,42 @@ class GatewayOAuthTokenProviderTest {
     }
 
     @Test
+    void sameRevisionDataPlaneTokensShareUntilTheirLastOwnerCloses() throws Exception {
+        var gateway = gateway("http://localhost:12345/mcp", authorizationCodeConfig(12345));
+        var store = new InMemoryOAuthStore();
+        var user = new Principal("user-1", CredentialType.SESSION, Set.of(), Set.of(), false);
+        long now = Instant.now().getEpochSecond();
+        store.saveToken(bound(
+                gateway,
+                new GatewayOAuthToken("g1", "user-1", "shared", null, "Bearer", now + 3600, List.of(), now, now)));
+        try (var provider = provider(64 * 1024, 0, store)) {
+            assertThat(provider.accessToken(gateway, user)).isEqualTo("shared");
+            Object shared;
+            try (var held = provider.resolveDataPlaneAccessToken(gateway, user, null, () -> {})) {
+                held.check();
+                shared = held.rejectedUser();
+                var peer = provider.resolveDataPlaneAccessToken(gateway, user, null, () -> {});
+                try (peer) {
+                    peer.check();
+                    assertThat(shared).isNotNull().isSameAs(peer.rejectedUser());
+                }
+                // A second close must not release the remaining owner's state.
+                peer.close();
+                held.check();
+                try (var next = provider.resolveDataPlaneAccessToken(gateway, user, null, () -> {})) {
+                    next.check();
+                    assertThat(shared).isSameAs(next.rejectedUser());
+                }
+            }
+            try (var later = provider.resolveDataPlaneAccessToken(gateway, user, null, () -> {})) {
+                later.check();
+                assertThat((Object) later.rejectedUser()).isNotNull().isNotSameAs(shared);
+            }
+            assertThat(store.refreshLeaseAttempts).hasValue(0);
+        }
+    }
+
+    @Test
     void rejectedDataPlaneTokenStaysBlockedWhenBackgroundDeletionFails() throws Exception {
         var gateway = gateway("http://localhost:12345/mcp", authorizationCodeConfig(12345));
         var store = new InMemoryOAuthStore();
@@ -2015,9 +2051,15 @@ class GatewayOAuthTokenProviderTest {
         });
         try (var provider = provider(64 * 1024, 0, store)) {
             assertThat(provider.accessToken(gateway, user)).isEqualTo("rejected");
-            try (var held = provider.resolveDataPlaneAccessToken(gateway, user, null, () -> {})) {
+            try (var held = provider.resolveDataPlaneAccessToken(gateway, user, null, () -> {});
+                    var peer = provider.resolveDataPlaneAccessToken(gateway, user, null, () -> {})) {
                 held.check();
+                peer.check();
                 provider.discardDataPlaneRejectedUserToken(held);
+                assertThatThrownBy(peer::check)
+                        .isInstanceOfSatisfying(McpServiceException.class, denial -> assertThat(denial.code())
+                                .isEqualTo(-32001))
+                        .hasMessageContaining("rejected");
                 var worker = deletion.get(5, TimeUnit.SECONDS);
                 assertThat(worker).isNotSameAs(Thread.currentThread());
                 assertThat(worker.join(Duration.ofSeconds(5))).isTrue();

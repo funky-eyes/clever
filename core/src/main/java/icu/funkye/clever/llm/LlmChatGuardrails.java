@@ -1935,8 +1935,7 @@ public final class LlmChatGuardrails {
         }
     }
 
-    private record Frame(
-            byte[] bytes, ObjectNode json, ObjectNode delta, boolean terminal, boolean done, boolean error) {
+    record Frame(byte[] bytes, ObjectNode json, ObjectNode delta, boolean terminal, boolean done, boolean error) {
         static Frame parse(byte[] bytes) {
             if (Arrays.equals(bytes, HEARTBEAT)) return new Frame(bytes, null, null, false, false, false);
             if (Arrays.equals(bytes, OpenAiStreamChunks.DONE)) return new Frame(bytes, null, null, false, true, false);

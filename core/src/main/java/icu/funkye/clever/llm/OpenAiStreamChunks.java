@@ -14,6 +14,9 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
     private static final byte[] PREFIX = "data: ".getBytes(StandardCharsets.US_ASCII);
     private final String alias;
     private final boolean includeUsage;
+    // Capture during dispatch. The asynchronous ensemble relay must compare all terminal
+    // reports before publishing a combined total, even if a later report restores the first.
+    private final boolean ensemble = LlmUsageAttempt.ensemble();
     private final boolean azure;
     private final boolean logprobs;
     private final OpenAiChatAudio.Stream audio;
@@ -22,6 +25,8 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
     private long created;
     private int unfinished;
     private boolean sawContent;
+    private JsonNode finalUsage;
+    private boolean ended;
     private final OpenAiTools.Selection tools;
     private final LlmUsageAttempt attempt;
     volatile LlmUsageStore.Counts counts;
@@ -71,9 +76,34 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
 
     @Override
     public byte[] project(byte[] data) {
-        byte[] frame = done(data) ? DONE : project(OpenAiChatJson.object(data));
+        if (ended) throw OpenAiApi.Failure.provider();
+        byte[] frame;
+        if (done(data)) {
+            ended = true;
+            frame = finalUsage == null ? DONE : usageFrame();
+        } else if (includeUsage && !ensemble && !azure && audio == null && !legacy()) {
+            // On ordinary Chat SSE, wait for the provider marker before publishing one aggregate.
+            // Retain only the projected counts. A cancellation cannot suppress settlement.
+            var chunk = transform(OpenAiChatJson.object(data));
+            var reading = chunk.remove("usage");
+            if (counts != null) finalUsage = reading;
+            frame = chunk.path("choices").isEmpty() ? null : frame(OpenAiChatJson.JSON.writeValueAsBytes(chunk));
+        } else {
+            frame = project(OpenAiChatJson.object(data));
+        }
         if (audio != null && frame != null) audio.frame(frame.length);
         return frame;
+    }
+
+    boolean donePending() {
+        return ended && finalUsage != null;
+    }
+
+    private byte[] usageFrame() {
+        var chunk = header();
+        chunk.putArray("choices");
+        chunk.set("usage", finalUsage);
+        return frame(OpenAiChatJson.JSON.writeValueAsBytes(chunk));
     }
 
     boolean done(byte[] data) {
@@ -92,8 +122,18 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
         return result == null ? null : frame(OpenAiChatJson.JSON.writeValueAsBytes(result));
     }
 
+    private ObjectNode header() {
+        return OpenAiChatJson.JSON
+                .createObjectNode()
+                .put("id", id)
+                .put("object", "chat.completion.chunk")
+                .put("created", created)
+                .put("model", alias);
+    }
+
     ObjectNode transform(ObjectNode src) {
-        if (azure && src != null && !src.has("error") && OpenAiTools.absent(src.path("usage"))) {
+        if (src == null || src.hasNonNull("error")) throw OpenAiApi.Failure.provider();
+        if (azure && !src.has("error") && OpenAiTools.absent(src.path("usage"))) {
             var choices = src.path("choices");
             if (id == null
                     && choices.isArray()
@@ -129,8 +169,7 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
                 }
             }
         }
-        if (src == null
-                || !OpenAiChatJson.textEquals(src.path("object"), "chat.completion.chunk")
+        if (!OpenAiChatJson.textEquals(src.path("object"), "chat.completion.chunk")
                 || !OpenAiChatJson.nonempty(src.path("id"))
                 || !OpenAiChatJson.whole(src.path("created"))
                 || !OpenAiChatJson.nonempty(src.path("model"))
@@ -139,12 +178,7 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
         if (id != null && !id.equals(chunkId)) throw OpenAiApi.Failure.provider();
         id = chunkId;
         created = src.get("created").longValue();
-        var result = OpenAiChatJson.JSON
-                .createObjectNode()
-                .put("id", id)
-                .put("object", "chat.completion.chunk")
-                .put("created", created)
-                .put("model", alias);
+        var result = header();
         var output = result.putArray("choices");
         var choices = src.get("choices");
         var usage = src.get("usage");

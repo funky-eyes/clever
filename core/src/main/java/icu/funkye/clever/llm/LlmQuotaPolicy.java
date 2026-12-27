@@ -17,13 +17,23 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.function.Function;
 
-/** Fixed request windows and optional suspensions for an authorized LLM team. */
+/** Per-gateway quotas and optional suspensions for an authorized LLM team. */
 public record LlmQuotaPolicy(String id, long version, Definition definition) {
     public static final int MAX_POLICIES_PER_SCOPE = 100;
     private static final JsonMapper JSON =
             JsonMapper.builderWithJackson2Defaults().build();
-    private static final Set<String> DEFINITION_FIELDS =
-            Set.of("name", "enabled", "match", "group_by", "window", "max_requests", "schedules");
+    static final Set<String> DEFINITION_FIELDS = Set.of(
+            "name",
+            "enabled",
+            "match",
+            "conditions",
+            "group_by",
+            "window",
+            "window_type",
+            "max_requests",
+            "limits",
+            "action",
+            "schedules");
     private static final Set<String> MATCH_FIELDS = Set.of("caller_id", "member_id", "model_id", "provider_id");
     private static final Set<String> SCHEDULE_FIELDS =
             Set.of("timezone", "days_of_week", "dates", "start_time", "end_time");
@@ -42,14 +52,14 @@ public record LlmQuotaPolicy(String id, long version, Definition definition) {
             for (String raw : dimensions) {
                 String dimension = "api_key".equals(raw) ? "caller" : raw;
                 if (dimension == null
-                        || !(FIXED.contains(dimension) || dimension.matches("tag:[a-z][a-z0-9_]{0,62}"))
+                        || !(FIXED.contains(dimension) || dimension.matches("(?:caller_)?tag:[a-z][a-z0-9_]{0,62}"))
                         || !unique.add(dimension))
                     throw new IllegalArgumentException("Invalid or repeated group_by dimension");
             }
             if (unique.isEmpty()) unique.add("team");
             dimensions = unique.stream()
                     .sorted(Comparator.comparingInt(
-                                    (String key) -> key.startsWith("tag:") ? FIXED.size() : FIXED.indexOf(key))
+                                    (String key) -> key.contains(":") ? FIXED.size() : FIXED.indexOf(key))
                             .thenComparing(Comparator.naturalOrder()))
                     .toList();
         }
@@ -73,6 +83,8 @@ public record LlmQuotaPolicy(String id, long version, Definition definition) {
                             case "provider" -> model.providerId();
                             case "provider_key" -> model.selectedAccountId();
                             default -> {
+                                if (key.startsWith("caller_tag:"))
+                                    yield model.budgetTags().caller().get(key.substring("caller_tag:".length()));
                                 String tag = key.substring("tag:".length());
                                 yield model.selectedAccountTags()
                                         .getOrDefault(
@@ -93,15 +105,17 @@ public record LlmQuotaPolicy(String id, long version, Definition definition) {
     }
 
     public enum Window {
-        SECOND(1_000),
-        MINUTE(60_000),
-        HOUR(3_600_000),
-        DAY(86_400_000);
+        SECOND(1_000, 1_000),
+        MINUTE(60_000, 10_000),
+        HOUR(3_600_000, 300_000),
+        DAY(86_400_000, 3_600_000);
 
         private final long millis;
+        private final long step;
 
-        Window(long millis) {
+        Window(long millis, long step) {
             this.millis = millis;
+            this.step = step;
         }
 
         public long slot(long now) {
@@ -110,6 +124,14 @@ public record LlmQuotaPolicy(String id, long version, Definition definition) {
 
         public long retryAfter(long now) {
             return (millis - Math.floorMod(now, millis) + 999) / 1000;
+        }
+
+        long stepMillis(boolean sliding) {
+            return sliding ? step : millis;
+        }
+
+        int slots(boolean sliding) {
+            return sliding && this != SECOND ? Math.toIntExact(millis / step) + 1 : 1;
         }
     }
 
@@ -165,7 +187,46 @@ public record LlmQuotaPolicy(String id, long version, Definition definition) {
             Window window,
             long maxRequests,
             List<Suspension> suspensions,
-            String memberId) {
+            String memberId,
+            LlmQuotaConditions conditions,
+            boolean sliding,
+            LlmQuotaLimits limits) {
+        public Definition(
+                String name,
+                boolean enabled,
+                Match match,
+                Group group,
+                Window window,
+                long maxRequests,
+                List<Suspension> suspensions,
+                String memberId,
+                LlmQuotaConditions conditions,
+                boolean sliding) {
+            this(name, enabled, match, group, window, maxRequests, suspensions, memberId, conditions, sliding, null);
+        }
+
+        public Definition(
+                String name,
+                boolean enabled,
+                Match match,
+                Group group,
+                Window window,
+                long maxRequests,
+                List<Suspension> suspensions,
+                String memberId) {
+            this(
+                    name,
+                    enabled,
+                    match,
+                    group,
+                    window,
+                    maxRequests,
+                    suspensions,
+                    memberId,
+                    LlmQuotaConditions.EMPTY,
+                    false);
+        }
+
         public Definition(
                 String name,
                 boolean enabled,
@@ -179,18 +240,23 @@ public record LlmQuotaPolicy(String id, long version, Definition definition) {
 
         public Definition {
             validateId(memberId, 36);
+            boolean invalidLimits = limits == null
+                    ? window == null || maxRequests <= 0 || sliding && window == Window.SECOND
+                    : window != null || maxRequests != 0 || sliding;
             if (name == null
                     || name.isBlank()
                     || name.length() > 100
                     || name.chars().anyMatch(Character::isISOControl)
                     || match == null
                     || group == null
-                    || window == null
-                    || maxRequests <= 0
+                    || invalidLimits
+                    || conditions == null
                     || suspensions == null
                     || suspensions.size() > 8) {
                 throw new IllegalArgumentException("Invalid LLM quota policy definition");
             }
+            if (limits != null && limits.perRequest() && targetOnly(match, group, conditions))
+                throw new IllegalArgumentException("Per-request quotas cannot depend on the selected target");
             suspensions = List.copyOf(suspensions);
         }
 
@@ -205,19 +271,36 @@ public record LlmQuotaPolicy(String id, long version, Definition definition) {
         /** Missing grouping data makes the entire policy inapplicable to this attempt. */
         public String bucket(String caller, LlmRegistry.Model model, Instant when) {
             if (memberId != null && !memberId.equals(model.selectedMemberId())) return null;
-            return match.includes(caller, model) && active(when) ? group.bucket(caller, model) : null;
+            return match.includes(caller, model) && active(when) && conditions.matches(caller, model)
+                    ? group.bucket(caller, model)
+                    : null;
         }
 
         public boolean targetOnly() {
-            return match.providerId() != null || group.perTarget();
+            return targetOnly(match, group, conditions);
+        }
+
+        private static boolean targetOnly(Match match, Group group, LlmQuotaConditions conditions) {
+            return match.providerId() != null || group.perTarget() || conditions.perTarget();
+        }
+
+        /** Called after a match. A shared arm of an OR can make the denial apply to all targets. */
+        public boolean targetOnly(String caller, LlmRegistry.Model model) {
+            return match.providerId() != null || group.perTarget() || conditions.canVary(caller, model);
+        }
+
+        /** Only the original fixed request window can be seeded from or deferred to SQL. */
+        public boolean persistentWindow() {
+            return limits == null && !sliding;
         }
 
         public ObjectNode toJson() {
-            var node = JSON.createObjectNode()
-                    .put("name", name)
-                    .put("enabled", enabled)
-                    .put("window", wire(window))
-                    .put("max_requests", maxRequests);
+            var node = JSON.createObjectNode().put("name", name).put("enabled", enabled);
+            if (limits == null) {
+                node.put("window", wire(window)).put("max_requests", maxRequests);
+                if (sliding) node.put("window_type", "sliding");
+            } else limits.write(node.putObject("limits"));
+            conditions.write(node);
             if (group.dimensions().size() == 1)
                 node.put("group_by", group.dimensions().getFirst());
             else group.dimensions().forEach(node.putArray("group_by")::add);
@@ -266,19 +349,45 @@ public record LlmQuotaPolicy(String id, long version, Definition definition) {
         requireFields(match, MATCH_FIELDS);
         var enabled = object.get("enabled");
         if (enabled != null && !enabled.isBoolean()) throw new IllegalArgumentException("Expected boolean enabled");
-        var requests = object.path("max_requests");
-        if (!requests.isIntegralNumber() || !requests.canConvertToLong() || requests.longValue() <= 0) {
-            throw new IllegalArgumentException("Expected positive max_requests");
+        LlmQuotaLimits limits = null;
+        Window window = null;
+        long maximum = 0;
+        if (object.has("limits")) {
+            if (object.has("max_requests")
+                    || object.has("window")
+                    || object.has("window_type")
+                    || !"reject".equals(text(object, "action", "reject")))
+                throw new IllegalArgumentException("Invalid combined quota fields");
+            limits = LlmQuotaLimits.parse(object.get("limits"));
+        } else {
+            var requests = object.path("max_requests");
+            if (object.has("action")
+                    || !requests.isIntegralNumber()
+                    || !requests.canConvertToLong()
+                    || requests.longValue() <= 0) throw new IllegalArgumentException("Expected positive max_requests");
+            maximum = requests.longValue();
+            window = window(text(object, "window", null));
         }
         return new Definition(
                 text(object, "name", null),
                 enabled == null || enabled.booleanValue(),
                 new Match(optional(match, "caller_id"), optional(match, "model_id"), optional(match, "provider_id")),
                 group(object.get("group_by")),
-                window(text(object, "window", null)),
-                requests.longValue(),
+                window,
+                maximum,
                 schedules(object.get("schedules")),
-                optional(match, "member_id"));
+                optional(match, "member_id"),
+                LlmQuotaConditions.parse(object.get("conditions")),
+                sliding(object),
+                limits);
+    }
+
+    static boolean sliding(JsonNode object) {
+        return switch (text(object, "window_type", "fixed")) {
+            case "fixed" -> false;
+            case "sliding" -> true;
+            default -> throw new IllegalArgumentException("Invalid quota window type");
+        };
     }
 
     private static List<Suspension> schedules(JsonNode value) {
@@ -359,7 +468,7 @@ public record LlmQuotaPolicy(String id, long version, Definition definition) {
         return value.textValue();
     }
 
-    private static void validateId(String value, int limit) {
+    static void validateId(String value, int limit) {
         if (value != null && (value.length() > limit || !value.matches("[A-Za-z0-9_-]+"))) {
             throw new IllegalArgumentException("Invalid quota match identifier");
         }

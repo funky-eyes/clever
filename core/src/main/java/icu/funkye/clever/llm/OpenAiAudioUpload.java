@@ -1,6 +1,7 @@
 package icu.funkye.clever.llm;
 
 import icu.funkye.clever.llm.OpenAiApi.Failure;
+import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
@@ -142,13 +143,17 @@ final class OpenAiAudioUpload {
         }
 
         Result response(ApacheLlmTransport.Response upstream) {
+            return response(upstream, false);
+        }
+
+        Result response(ApacheLlmTransport.Response upstream, boolean meterDuration) {
             var types = upstream.headers().allValues("content-type");
             if (types.size() != 1) throw Failure.provider();
             String type = LlmMultipartForm.mediaTypeName(types.getFirst());
             if (type == null) throw Failure.provider();
             if (format.json()) {
                 if (!format.mime.equals(type)) throw Failure.provider();
-                return jsonResponse(upstream.body());
+                return jsonResponse(upstream.body(), meterDuration, format == Format.VERBOSE_JSON);
             }
             if (!format.mime.equals(type) && !"text/plain".equals(type)) throw Failure.provider();
             validateUtf8(upstream.body());
@@ -164,11 +169,11 @@ final class OpenAiAudioUpload {
                             "pragma",
                             "no-cache"),
                     upstream.body());
-            return new Result(response, null);
+            return new Result(response, null, null);
         }
     }
 
-    record Result(GatewayResponse response, LlmUsageStore.Counts counts) {}
+    record Result(GatewayResponse response, LlmUsageStore.Counts counts, Long audioDurationMillis) {}
 
     private OpenAiAudioUpload() {}
 
@@ -337,8 +342,8 @@ final class OpenAiAudioUpload {
         return true;
     }
 
-    private static Result jsonResponse(byte[] bytes) {
-        var source = OpenAiChatJson.object(bytes);
+    private static Result jsonResponse(byte[] bytes, boolean meterDuration, boolean verbose) {
+        var source = meterDuration ? OpenAiChatJson.requestObject(bytes) : OpenAiChatJson.object(bytes);
         // A document that also carries an error object is not a transcript, even if it has text and usage.
         if (source == null || source.has("error") || !source.path("text").isTextual()) throw Failure.provider();
         var target = OpenAiChatJson.JSON.createObjectNode().set("text", source.get("text"));
@@ -355,7 +360,30 @@ final class OpenAiAudioUpload {
             target.set(key, value);
         }
         var counts = copyUsage(source.path("usage"), target);
-        return new Result(OpenAiApi.json(200, target), counts);
+        Long millis = meterDuration ? reportedMillis(source, verbose) : null;
+        return new Result(OpenAiApi.json(200, target), counts, millis);
+    }
+
+    // A container header, an untyped seconds field and a token report are not duration receipts.
+    private static Long reportedMillis(ObjectNode source, boolean verbose) {
+        var usage = source.get("usage");
+        if (usage == null) return verbose ? milliseconds(source.path("duration")) : null;
+        if (!OpenAiChatJson.textEquals(usage.path("type"), "duration") || usage.size() != 2) return null;
+        Long millis = milliseconds(usage.path("seconds"));
+        if (millis == null || source.has("duration") && !millis.equals(milliseconds(source.get("duration"))))
+            return null;
+        return millis;
+    }
+
+    private static Long milliseconds(JsonNode value) {
+        if (!value.isNumber()) return null;
+        // Read decimal seconds losslessly. Bound the scale before moving the decimal point.
+        var seconds = value.decimalValue();
+        if (seconds.precision() - (long) seconds.scale() > 9) return null;
+        seconds = seconds.stripTrailingZeros();
+        if (seconds.scale() > 3) return null;
+        long millis = seconds.movePointRight(3).longValueExact();
+        return LlmUsageStore.chargeableUpload(LlmStreamOutcome.SUCCESS, millis) ? millis : null;
     }
 
     private static LlmUsageStore.Counts copyUsage(JsonNode usage, ObjectNode target) {
@@ -406,14 +434,25 @@ final class OpenAiAudioUpload {
     static final class Stream extends OpenAiStreams.BoundedChunks {
         private static final byte[] MARKER = "[DONE]".getBytes(StandardCharsets.US_ASCII);
         private final boolean diarized;
+        private final boolean meterDuration;
+        private volatile Long audioDurationMillis;
         private final LlmUsageAttempt usage;
         private boolean done;
         private volatile LlmUsageStore.Counts counts;
 
         Stream(Request input, int maxBytes, LlmUsageAttempt usage) {
+            this(input, maxBytes, usage, false);
+        }
+
+        Stream(Request input, int maxBytes, LlmUsageAttempt usage, boolean meterDuration) {
             super(maxBytes);
+            this.meterDuration = meterDuration;
             diarized = input.format() == Format.DIARIZED_JSON;
             this.usage = usage;
+        }
+
+        Long audioDurationMillis() {
+            return audioDurationMillis;
         }
 
         @Override
@@ -434,11 +473,14 @@ final class OpenAiAudioUpload {
                 if (Arrays.equals(data, MARKER)) return OpenAiStreamChunks.DONE;
                 throw Failure.provider();
             }
-            var source = OpenAiChatJson.eventObject(data);
+            var source = meterDuration ? OpenAiChatJson.requestObject(data) : OpenAiChatJson.eventObject(data);
             if (source == null || source.has("error")) throw Failure.provider();
             var target = projectEvent(source);
             copyLogprobs(source.get("logprobs"), target);
-            if (done) counts = copyUsage(source.path("usage"), target);
+            if (done) {
+                counts = copyUsage(source.path("usage"), target);
+                if (meterDuration) audioDurationMillis = reportedMillis(source, false);
+            }
             if (usage != null) usage.content();
             return OpenAiStreamChunks.frame(OpenAiChatJson.JSON.writeValueAsBytes(target));
         }

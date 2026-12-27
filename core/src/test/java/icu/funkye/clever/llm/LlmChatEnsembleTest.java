@@ -87,6 +87,356 @@ class LlmChatEnsembleTest {
                         .isEqualTo("ensemble_targets_unavailable"));
     }
 
+    private static LlmChatEnsemble.Settings streamingJudge() {
+        return LlmChatEnsemble.Settings.parse(settings(2).toJson().put("stream_judge", true));
+    }
+
+    @Test
+    void streamingOnlyAppliesToTheJudgeAndOnlyWhenRequested() throws Exception {
+        var selected = streamingJudge();
+        assertThat(selected.toJson().path("stream_judge").booleanValue()).isTrue();
+        assertThat(LlmChatEnsemble.Settings.parse(settings(2).toJson().put("stream_judge", false)))
+                .isEqualTo(settings(2));
+        for (var malformed : List.of("null", "1", "\"true\"", "{}", "[]")) {
+            var input = settings(2).toJson();
+            input.set("stream_judge", JSON.readTree(malformed));
+            assertThatThrownBy(() -> LlmChatEnsemble.Settings.parse(input))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        var engine = new LlmChatEnsemble(3);
+        var input = request("plain").put("stream", true);
+        input.putObject("stream_options").put("include_usage", true);
+        var original = input.deepCopy();
+        var closed = new AtomicInteger();
+        var abort = new Abort();
+        var response = engine.run(
+                selected,
+                input,
+                ROUTES,
+                deadline(3000),
+                abort,
+                (route, body, ordinal, end, signal) -> {
+                    if (ordinal <= 2) {
+                        assertThat(body.path("stream").asBoolean(false)).isFalse();
+                        assertThat(body.has("stream_options")).isFalse();
+                        return completion("proposal");
+                    }
+                    assertThat(body.path("stream").booleanValue()).isTrue();
+                    assertThat(body.path("stream_options").path("include_usage").booleanValue())
+                            .isTrue();
+                    assertThat(judgeData(body).path("proposed_answers")).hasSize(2);
+                    return GatewayResponse.stream(
+                            200,
+                            Map.of("content-type", "text/event-stream"),
+                            sink -> {
+                                throw new AssertionError("A cancelled response must not produce");
+                            },
+                            closed::incrementAndGet);
+                },
+                ALLOW);
+        assertThat(input).isEqualTo(original);
+        assertThat(response.streaming()).isTrue();
+        assertThat(closed).hasValue(0);
+        assertThatThrownBy(() -> engine.run(
+                        selected,
+                        input,
+                        ROUTES,
+                        deadline(3000),
+                        abort,
+                        (route, body, ordinal, end, signal) -> {
+                            throw new AssertionError("Unexpected dispatch");
+                        },
+                        ALLOW))
+                .isInstanceOfSatisfying(
+                        OpenAiApi.Failure.class, f -> assertThat(f.code).isEqualTo("ensemble_overloaded"));
+        abort.completion.complete(null);
+        response.abortStream();
+        response.abortStream();
+        assertThat(closed).hasValue(1);
+        long end = deadline(3000);
+        while (true) {
+            try {
+                var buffered = engine.run(
+                        selected,
+                        request("plain"),
+                        ROUTES,
+                        end,
+                        RequestAbortSignal.NONE,
+                        (route, body, ordinal, until, signal) -> completion("answer"),
+                        ALLOW);
+                assertThat(responseText(buffered)).isEqualTo("answer");
+                return;
+            } catch (OpenAiApi.Failure pending) {
+                if (!"ensemble_overloaded".equals(pending.code) || System.nanoTime() >= end) throw pending;
+                Thread.sleep(5);
+            }
+        }
+    }
+
+    @Test
+    void aJudgeOpeningAfterCancellationClosesExactlyOnce() throws Exception {
+        var settings = streamingJudge();
+        var abort = new Abort();
+        var engine = new LlmChatEnsemble(3);
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var closed = new CountDownLatch(1);
+        var request = new FutureTask<>(() -> engine.run(
+                settings,
+                request("question").put("stream", true),
+                ROUTES,
+                deadline(5000),
+                abort,
+                (route, body, ordinal, end, signal) -> {
+                    if (ordinal <= 2) return completion("proposal");
+                    entered.countDown();
+                    try {
+                        release.await();
+                    } catch (InterruptedException cancelled) {
+                        release.await();
+                    }
+                    return GatewayResponse.stream(
+                            200,
+                            Map.of("content-type", "text/event-stream"),
+                            sink -> {
+                                throw new AssertionError("Expected a closed stream");
+                            },
+                            closed::countDown);
+                },
+                ALLOW));
+        Thread.startVirtualThread(request);
+        try {
+            assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
+            abort.completion.complete(null);
+            assertThatThrownBy(() -> request.get(2, TimeUnit.SECONDS))
+                    .isInstanceOf(ExecutionException.class)
+                    .hasCauseInstanceOf(IOException.class);
+            assertThatThrownBy(() -> engine.run(
+                            settings,
+                            request("next"),
+                            ROUTES,
+                            deadline(3000),
+                            RequestAbortSignal.NONE,
+                            (route, body, ordinal, end, signal) -> {
+                                throw new AssertionError("Unexpected dispatch");
+                            },
+                            ALLOW))
+                    .isInstanceOfSatisfying(
+                            OpenAiApi.Failure.class, f -> assertThat(f.code).isEqualTo("ensemble_overloaded"));
+        } finally {
+            release.countDown();
+        }
+        assertThat(closed.await(2, TimeUnit.SECONDS)).isTrue();
+    }
+
+    @Test
+    void includesOnlyCompleteProviderReportsAndNeverWrapsCounts() throws Exception {
+        var input = request("plain").put("stream", true);
+        input.putObject("stream_options").put("include_usage", true);
+        for (String scenario : List.of(
+                "complete",
+                "both",
+                "missingPanel",
+                "overflow",
+                "missingJudge",
+                "interrupted",
+                "failedPanel",
+                "excess",
+                "conflicting",
+                "reference")) {
+            var engine = new LlmChatEnsemble(3);
+            var policy = settings(1).toJson().put("stream_judge", true);
+            if (scenario.equals("both")) policy.put("aggregate_usage", true);
+            var settings = LlmChatEnsemble.Settings.parse(policy);
+            var available = JSON.createObjectNode()
+                    .put("prompt_tokens", 8)
+                    .put("completion_tokens", 3)
+                    .put("total_tokens", 13);
+            available.putObject("completion_tokens_details").put("reasoning_tokens", 2);
+            available.putObject("prompt_tokens_details").put("cached_tokens", 2).put("cache_write_tokens", 1);
+            var response = engine.run(
+                    settings,
+                    input,
+                    ROUTES,
+                    deadline(3000),
+                    RequestAbortSignal.NONE,
+                    (route, body, ordinal, end, signal) -> {
+                        if (ordinal < 3) {
+                            if (ordinal == 1 && scenario.equals("failedPanel")) throw OpenAiApi.Failure.provider();
+                            if (ordinal == 1 && scenario.equals("missingPanel")) return completion("without report");
+                            var json =
+                                    OpenAiChatJson.object(completion("proposal").body());
+                            if (scenario.equals("reference")) {
+                                json.putObject("usage")
+                                        .put("prompt_tokens", 5)
+                                        .put("completion_tokens", 11)
+                                        .put("total_tokens", 16);
+                            } else if (ordinal == 1 && scenario.equals("overflow")) {
+                                json.putObject("usage")
+                                        .put("prompt_tokens", Long.MAX_VALUE)
+                                        .put("completion_tokens", 0)
+                                        .put("total_tokens", Long.MAX_VALUE);
+                            } else if (ordinal == 2 && scenario.equals("excess"))
+                                json.set("usage", available.deepCopy().put("total_tokens", 19));
+                            else json.set("usage", available.deepCopy());
+                            return OpenAiApi.json(200, json);
+                        }
+                        return GatewayResponse.stream(200, Map.of(), sink -> {
+                            var event = JSON.createObjectNode()
+                                    .put("object", "chat.completion.chunk")
+                                    .put("model", "model")
+                                    .put("created", 10)
+                                    .put("id", "judge");
+                            var choice = event.putArray("choices").addObject().put("index", 0);
+                            choice.putObject("delta").put("content", "answer");
+                            choice.put("finish_reason", "stop");
+                            if (scenario.equals("reference"))
+                                event.putObject("usage")
+                                        .put("prompt_tokens", 30)
+                                        .put("completion_tokens", 7)
+                                        .put("total_tokens", 37);
+                            else if (!scenario.equals("missingJudge")) event.set("usage", available.deepCopy());
+                            sink.write(OpenAiStreamChunks.frame(JSON.writeValueAsBytes(event)));
+                            if (scenario.equals("conflicting")) {
+                                event.putArray("choices");
+                                event.set(
+                                        "usage",
+                                        available
+                                                .deepCopy()
+                                                .put("total_tokens", 14)
+                                                .put("prompt_tokens", 9));
+                                sink.write(OpenAiStreamChunks.frame(JSON.writeValueAsBytes(event)));
+                            }
+                            if (!scenario.equals("interrupted")) sink.write(OpenAiStreamChunks.DONE);
+                        });
+                    },
+                    ALLOW);
+            var frames = new java.util.ArrayList<String>();
+            var sink = new icu.funkye.clever.routing.GatewayStreamSink() {
+                @Override
+                public void write(byte[] frame) {
+                    frames.add(new String(frame, java.nio.charset.StandardCharsets.UTF_8));
+                }
+
+                @Override
+                public boolean isOpen() {
+                    return true;
+                }
+            };
+            response.stream().produce(sink);
+            assertThat(frames.getFirst()).contains("answer").doesNotContain("prompt_tokens");
+            if (scenario.equals("reference")) {
+                // AISIX 3061a56f ensemble_streaming_usage_frame_is_panel_judge_aggregate.
+                assertThat(frames).hasSize(3);
+                var usage = JSON.readTree(frames.get(1).substring(6)).path("usage");
+                assertThat(usage.path("prompt_tokens").longValue()).isEqualTo(40);
+                assertThat(usage.path("completion_tokens").longValue()).isEqualTo(29);
+                assertThat(usage.path("total_tokens").longValue()).isEqualTo(69);
+            } else if (List.of("complete", "both", "failedPanel").contains(scenario)) {
+                int paid = scenario.equals("failedPanel") ? 2 : 3;
+                assertThat(frames).hasSize(3);
+                var usage = JSON.readTree(frames.get(1).substring(6)).path("usage");
+                assertThat(usage.path("prompt_tokens").longValue()).isEqualTo(8 * paid);
+                assertThat(usage.path("completion_tokens").longValue()).isEqualTo(5 * paid);
+                assertThat(usage.path("total_tokens").longValue()).isEqualTo(13 * paid);
+                assertThat(usage.at("/prompt_tokens_details/cached_tokens").longValue())
+                        .isEqualTo(2 * paid);
+                assertThat(usage.at("/prompt_tokens_details/cache_write_tokens").longValue())
+                        .isEqualTo(paid);
+                assertThat(usage.at("/completion_tokens_details/reasoning_tokens")
+                                .longValue())
+                        .isEqualTo(2 * paid);
+            } else assertThat(frames).as(scenario).hasSize(scenario.equals("interrupted") ? 1 : 2);
+            if (!scenario.equals("interrupted")) assertThat(frames.getLast()).contains("[DONE]");
+        }
+    }
+
+    @Test
+    void bufferedBillingReportsAreOptInAndIndependentFromStreaming() throws Exception {
+        var policy = settings(2).toJson().put("aggregate_usage", true);
+        var enabled = LlmChatEnsemble.Settings.parse(policy);
+        assertThat(enabled.toJson()).isEqualTo(policy);
+        assertThat(new LlmChatEnsemble.Settings(List.of("a", "b"), "judge", 2, true))
+                .isEqualTo(streamingJudge());
+        assertThat(LlmChatEnsemble.Settings.parse(settings(2).toJson().put("aggregate_usage", false)))
+                .isEqualTo(settings(2));
+        for (var value : List.of("null", "1", "\"true\"", "{}", "[]")) {
+            var malformed = settings(2).toJson();
+            malformed.set("aggregate_usage", JSON.readTree(value));
+            assertThatThrownBy(() -> LlmChatEnsemble.Settings.parse(malformed))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        var engine = new LlmChatEnsemble();
+        assertThatThrownBy(() -> engine.run(
+                        enabled,
+                        request("test").put("stream", true),
+                        ROUTES,
+                        deadline(3000),
+                        RequestAbortSignal.NONE,
+                        (a, b, c, d, e) -> {
+                            throw new AssertionError("unexpected dispatch");
+                        },
+                        ALLOW))
+                .isInstanceOfSatisfying(OpenAiApi.Failure.class, error -> assertThat(error.status)
+                        .isEqualTo(400));
+        for (String scenario : List.of("all", "missing", "zero", "overflow", "split", "excess", "limit")) {
+            var response = engine.run(
+                    enabled,
+                    request("plain"),
+                    ROUTES,
+                    deadline(3000),
+                    RequestAbortSignal.NONE,
+                    (route, body, ordinal, end, signal) -> {
+                        var result = OpenAiChatJson.object(
+                                completion("answer " + ordinal).body());
+                        if (scenario.equals("missing") && ordinal == 2) return OpenAiApi.json(200, result);
+                        long input =
+                                switch (scenario) {
+                                    case "zero" -> 0;
+                                    case "overflow" -> ordinal == 1 ? Long.MAX_VALUE : 1;
+                                    default -> 2;
+                                };
+                        long completion = input == 2 ? 1 : 0;
+                        long extra = scenario.equals("split") || scenario.equals("excess") ? 2 : 0;
+                        var report = result.putObject("usage")
+                                .put("prompt_tokens", input)
+                                .put("completion_tokens", completion)
+                                .put("total_tokens", input + completion + extra);
+                        if (scenario.equals("split"))
+                            report.putObject("completion_tokens_details").put("reasoning_tokens", 2);
+                        if (scenario.equals("limit")) {
+                            if (ordinal < 3)
+                                report.putObject("prompt_tokens_details").put("cached_tokens", 1);
+                            else {
+                                result.put("id", "");
+                                result.put("id", "a".repeat(32 * 1024 - JSON.writeValueAsBytes(result).length));
+                                assertThat(JSON.writeValueAsBytes(result)).hasSize(32 * 1024);
+                            }
+                        }
+                        return OpenAiApi.json(200, result);
+                    },
+                    ALLOW);
+            assertThat(responseText(response)).isEqualTo("answer 3");
+            var payload = OpenAiChatJson.object(response.body());
+            assertThat(response.body().length).isLessThanOrEqualTo(32 * 1024);
+            if (List.of("missing", "overflow", "excess", "limit").contains(scenario)) {
+                assertThat(payload.has("usage")).as(scenario).isFalse();
+            } else {
+                var report = payload.path("usage");
+                assertThat(report.isObject()).isTrue();
+                int prompt = scenario.equals("zero") ? 0 : 6;
+                int completion = scenario.equals("zero") ? 0 : scenario.equals("split") ? 9 : 3;
+                assertThat(report.path("prompt_tokens").longValue()).isEqualTo(prompt);
+                assertThat(report.path("completion_tokens").longValue()).isEqualTo(completion);
+                assertThat(report.path("total_tokens").longValue()).isEqualTo(prompt + completion);
+                if (scenario.equals("split"))
+                    assertThat(report.at("/completion_tokens_details/reasoning_tokens")
+                                    .longValue())
+                            .isEqualTo(6);
+            }
+        }
+    }
+
     @Test
     void runsPanelConcurrentlyAndQuotesOnlyGuardedAnswersInConfigurationOrder() throws Exception {
         var input = request("question \"with braces }\"").put("max_tokens", 100);

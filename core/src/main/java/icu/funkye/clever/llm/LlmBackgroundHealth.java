@@ -8,7 +8,6 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.net.http.HttpTimeoutException;
 import java.sql.SQLException;
-import java.time.Duration;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -89,22 +88,22 @@ public final class LlmBackgroundHealth implements AutoCloseable {
         if (permit == null) return;
         var outcome = SKIPPED;
         Integer status = null;
+        var check = selected.policy().background();
         try {
             if (Thread.currentThread().isInterrupted()) return;
-            var budget = Duration.ofSeconds(selected.policy().background().timeoutSeconds());
             var result = registry.dispatchCurrent(
                     route,
                     targets,
                     (model, wire, base, secret) ->
                             !Thread.currentThread().isInterrupted() && health.backgroundLeaseCurrent(permit)
-                                    ? adapter.backgroundProbe(model, base, secret, budget)
+                                    ? adapter.backgroundProbe(model, base, secret, check)
                                     : null);
             if (result == null) return;
             status = result.status();
-            outcome = result.valid() ? SUCCESS : status == 429 || status == 408 ? IGNORED : FAILURE;
+            outcome = result.valid() ? SUCCESS : check.ignoreStatuses().contains(status) ? IGNORED : FAILURE;
         } catch (HttpTimeoutException timeout) {
             status = 408;
-            outcome = IGNORED;
+            outcome = check.ignoreStatuses().contains(status) ? IGNORED : FAILURE;
         } catch (IOException upstream) {
             outcome = FAILURE;
         } catch (InterruptedException stop) {

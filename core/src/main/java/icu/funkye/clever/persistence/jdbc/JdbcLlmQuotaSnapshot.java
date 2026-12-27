@@ -90,7 +90,8 @@ public record JdbcLlmQuotaSnapshot(
             while (rows.next()) {
                 var rule = new LlmQuotaPolicy(
                         rows.getString(2), rows.getLong(3), LlmQuotaPolicy.fromJson(rows.getString(4)));
-                firstSlots.put(rule.id(), rule.definition().window().slot(startedAt));
+                if (rule.definition().persistentWindow())
+                    firstSlots.put(rule.id(), rule.definition().window().slot(startedAt));
                 policies.computeIfAbsent(rows.getString(1), ignored -> new ArrayList<>())
                         .add(rule);
             }
@@ -108,7 +109,8 @@ public record JdbcLlmQuotaSnapshot(
                 // No new local reservation can use a window already expired when this load began.
                 String policy = rows.getString(1);
                 long slot = rows.getLong(3);
-                if (slot < firstSlots.get(policy)) continue;
+                Long first = firstSlots.get(policy);
+                if (first == null || slot < first) continue;
                 counters.put(new CounterKey(policy, rows.getString(2)), new Counter(slot, rows.getLong(4)));
             }
         }

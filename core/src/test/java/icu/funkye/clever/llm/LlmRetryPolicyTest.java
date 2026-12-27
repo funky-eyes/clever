@@ -23,6 +23,94 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class LlmRetryPolicyTest {
     @Test
+    void repeatedAttemptsResetOnSwitchAndDoNotShortenHints() throws Exception {
+        var all = Set.of(409, 425, 429, 500, 503, 529);
+        var policy = new LlmRetryPolicy(2, 2, 0, all, 5000, LlmRetryPolicy.Backoff.EXPONENTIAL);
+        var failure = new java.net.ConnectException();
+        int[] expected = {0, 250, 500, 1000, 2000, 2000};
+        for (int i = 0; i < expected.length; i++) {
+            assertThat(policy.retryDelay(failure, i, 0)).isEqualTo(expected[i]);
+            assertThat(policy.retryDelay(failure, i, 250)).isEqualTo(expected[i] + (i == 0 ? 0 : 250));
+        }
+        var rejected = OpenAiApi.Failure.rejectedByProvider(429, 1000);
+        assertThat(policy.retryDelay(rejected, 4, 0)).isEqualTo(1000);
+        assertThat(policy.retryDelay(rejected, 4, 250)).isEqualTo(1250);
+        assertThat(policy.retryDelay(rejected, 0, 0)).isZero();
+        var fixed = new LlmRetryPolicy(2, 2, 120, all, 5000);
+        assertThat(fixed.retryDelay(rejected, 0, 0)).isEqualTo(1000);
+        assertThat(fixed.retryDelay(failure, 2, 0)).isEqualTo(120);
+        assertThat(policy.retryDelay(OpenAiApi.Failure.rejectedByProvider(429, 5000), 1, 250))
+                .isEqualTo(5000);
+        assertThat(policy.retryDelay(OpenAiApi.Failure.rejectedByProvider(429, 5001), 1, 0))
+                .isNegative();
+        var capped = new LlmRetryPolicy(2, 2, 5000, all, 5000, LlmRetryPolicy.Backoff.EXPONENTIAL);
+        assertThat(capped.toJson().toString().length()).isLessThanOrEqualTo(256);
+        assertThat(capped.retryDelay(rejected, 2, 250)).isEqualTo(5000);
+        assertThat(capped.retryDelay(rejected, 0, 250)).isEqualTo(5000);
+        var ignored = new LlmRetryPolicy(2, 2, 300, all, 0, LlmRetryPolicy.Backoff.EXPONENTIAL);
+        assertThat(ignored.retryDelay(rejected, 1, 250)).isEqualTo(550);
+        assertThat(ignored.retryDelay(rejected, 2, 250)).isEqualTo(750);
+        for (int[] invalid : List.of(new int[] {-1, 0}, new int[] {1, -1}, new int[] {1, 251}))
+            org.assertj.core.api.Assertions.assertThatIllegalArgumentException()
+                    .isThrownBy(() -> policy.retryDelay(failure, invalid[0], invalid[1]));
+    }
+
+    @Test
+    void callerCancellationInterruptsExponentialWaitEvenBeforeTheFirstRetry() {
+        var policy = LlmRetryPolicy.fromStorage("{\"backoff\":\"exponential\",\"delay_ms\":5000}");
+        var aborted = new java.util.concurrent.CompletableFuture<Void>();
+        var signal = new RequestAbortSignal() {
+            public boolean isAborted() {
+                return aborted.isDone();
+            }
+
+            public java.util.concurrent.CompletionStage<Void> whenAborted() {
+                aborted.complete(null);
+                return aborted;
+            }
+        };
+        for (int i = 0; i < 2; i++)
+            org.assertj.core.api.Assertions.assertThatIOException()
+                    .isThrownBy(() -> policy.pause(new java.net.ConnectException(), 1, Duration.ofSeconds(6), signal))
+                    .withMessage("Request aborted");
+    }
+
+    @Test
+    void exponentialWaitIsExplicitPreservedAndConstrainedByTheRequestDeadline() throws Exception {
+        var old = new LlmRetryPolicy(1, 2, 0, Set.of(429), 5000);
+        assertThat(old.toJson().has("backoff")).isFalse();
+        var configured = LlmRetryPolicy.parse(OpenAiChatJson.JSON.readTree("{\"backoff\":\"exponential\"}"), old);
+        assertThat(configured.toJson().path("backoff").textValue()).isEqualTo("exponential");
+        assertThat(LlmRetryPolicy.fromStorage(configured.toJson().toString())).isEqualTo(configured);
+        assertThat(LlmRetryPolicy.parse(OpenAiChatJson.JSON.createObjectNode(), configured))
+                .isEqualTo(configured);
+        var fixed = LlmRetryPolicy.parse(OpenAiChatJson.JSON.readTree("{\"backoff\":\"fixed\"}"), configured);
+        assertThat(fixed).isEqualTo(old);
+        for (String bad : List.of("false", "true", "null", "[]", "1", "{}", "\"exponential \"", "\"linear\"")) {
+            org.assertj.core.api.Assertions.assertThatIllegalArgumentException()
+                    .isThrownBy(() -> LlmRetryPolicy.fromStorage("{\"backoff\":" + bad + "}"));
+        }
+        org.assertj.core.api.Assertions.assertThatIllegalArgumentException()
+                .isThrownBy(
+                        () -> LlmRetryPolicy.fromStorage("{\"backoff\":\"exponential\",\"retryable_statuses\":[422]}"));
+        var failure = OpenAiApi.Failure.rejectedByProvider(429, 0);
+        assertThat(fixed.pause(failure, Duration.ofMillis(250), RequestAbortSignal.NONE))
+                .isTrue();
+        assertThat(configured.pause(failure, Duration.ofMillis(250), RequestAbortSignal.NONE))
+                .isFalse();
+        assertThat(configured.pause(
+                        OpenAiApi.Failure.rejectedByProvider(429, 5001), Duration.ofDays(1), RequestAbortSignal.NONE))
+                .isFalse();
+        assertThat(configured.pause(
+                        OpenAiApi.Failure.rejectedByProvider(429, 3000),
+                        Duration.ofSeconds(3),
+                        RequestAbortSignal.NONE))
+                .isFalse();
+        assertThat(configured.pauseWithoutProviderHint(Duration.ofMillis(1), RequestAbortSignal.NONE))
+                .isTrue();
+    }
+
+    @Test
     void parsesSingleDeltaSecondsOrHttpDateAtTheObservedTime() {
         var now = Instant.parse("2015-10-21T07:27:59Z");
         assertThat(LlmRetryPolicy.retryAfterMillis(headers(List.of("2")), now)).isEqualTo(2000);

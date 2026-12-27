@@ -11,6 +11,7 @@ import static icu.funkye.clever.llm.OpenAiChatJson.textEquals;
 
 final class AnthropicEvents {
     private final OpenAiStreamChunks chunks;
+    private final AnthropicStreamUsage reported = new AnthropicStreamUsage(AnthropicStreamUsage.Output.TERMINAL);
     private ObjectNode header;
     private ObjectNode usage;
     private volatile LlmUsageStore.Counts counts;
@@ -41,7 +42,8 @@ final class AnthropicEvents {
 
     ObjectNode projectChunk(byte[] data) {
         var src = OpenAiChatJson.object(data);
-        if (src == null || !src.path("type").isTextual() || donePending) throw Failure.provider();
+        if (src == null || src.hasNonNull("error") || !src.path("type").isTextual() || donePending)
+            throw Failure.provider();
         String type = src.path("type").textValue();
         if ("ping".equals(type)) return null;
         if ("message_start".equals(type)) return start(src.path("message"));
@@ -56,17 +58,18 @@ final class AnthropicEvents {
         };
     }
 
-    private ObjectNode start(JsonNode message) {
+    private ObjectNode start(JsonNode source) {
+        var message = AnthropicStreamUsage.start(source);
         if (header != null
+                || message.hasNonNull("error")
                 || !textEquals(message.path("type"), "message")
                 || !textEquals(message.path("role"), "assistant")
                 || !message.path("content").isArray()
-                || !message.path("content").isEmpty()
-                || !(message.path("usage") instanceof ObjectNode initial)) throw Failure.provider();
-        header = AnthropicChat.responseHeader(
+                || !message.path("content").isEmpty()) throw Failure.provider();
+        var initial = AnthropicChat.responseHeader(
                 message, "chat.completion.chunk", Instant.now().getEpochSecond());
-        usage = initial;
-        AnthropicChat.usage(usage);
+        if (message.has("usage")) reported.update(message.get("usage"));
+        header = initial;
         return emit(JSON.createObjectNode().put("role", "assistant"), null);
     }
 
@@ -150,19 +153,15 @@ final class AnthropicEvents {
     }
 
     private ObjectNode finish(JsonNode source) {
-        if (block != null
-                || finished
-                || !(source.path("usage") instanceof ObjectNode terminal)
-                || !terminal.hasNonNull("output_tokens")) throw Failure.provider();
-        usage.setAll(terminal);
-        // Validate the settled counts before publishing the final choice.
-        var normalizedUsage = AnthropicChat.usage(usage);
-        finished = true;
+        if (block != null || finished) throw Failure.provider();
         String reason = AnthropicChat.stopReason(source.path("delta").path("stop_reason"));
+        // Validate the settled counts before publishing the final choice.
+        usage = reported.update(source.path("usage"));
         // A legacy tool_use stop maps onto the single function_call finish; a plain stop stays a normal stop.
         if (chunks.legacy() && "tool_calls".equals(reason)) reason = "function_call";
         var chunk = emit(JSON.createObjectNode(), reason);
-        counts = OpenAiChatJson.reported(normalizedUsage);
+        finished = true;
+        counts = OpenAiChatJson.reported(usage);
         return chunk;
     }
 
@@ -170,7 +169,7 @@ final class AnthropicEvents {
         if (!finished) throw Failure.provider();
         var finalUsage = JSON.createObjectNode().setAll(header);
         finalUsage.putArray("choices");
-        finalUsage.set("usage", AnthropicChat.usage(usage));
+        finalUsage.set("usage", usage);
         var normalized = chunks.transform(finalUsage);
         donePending = true;
         usage = header = null;

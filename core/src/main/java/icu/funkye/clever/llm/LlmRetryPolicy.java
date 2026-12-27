@@ -22,22 +22,47 @@ import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /** Versioned retry limits shared by all inference protocols for an alias. */
 public record LlmRetryPolicy(
-        int maxFallbacks, int sameTargetRetries, int delayMs, Set<Integer> retryableStatuses, int maxRetryAfterMs) {
+        int maxFallbacks,
+        int sameTargetRetries,
+        int delayMs,
+        Set<Integer> retryableStatuses,
+        int maxRetryAfterMs,
+        Backoff backoff) {
     // Target overrides redistribute the existing attempt budget, including account failover.
     static final int MAX_INFERENCE_ATTEMPTS = 9;
     private static final int MAX_SAME_TARGET_RETRIES = 2;
     private static final int MAX_DELAY_MS = 5_000;
+    private static final int MAX_JITTER_MS = 250;
     private static final Set<Integer> PROVIDER_REJECTIONS = Set.of(409, 425, 429, 500, 503, 529);
-    private static final Set<String> FIELDS =
-            Set.of("max_fallbacks", "same_target_retries", "delay_ms", "retryable_statuses", "max_retry_after_ms");
+    private static final Set<String> FIELDS = Set.of(
+            "max_fallbacks", "same_target_retries", "delay_ms", "retryable_statuses", "max_retry_after_ms", "backoff");
     public static final LlmRetryPolicy DEFAULT = new LlmRetryPolicy(LlmRegistry.MAX_FALLBACKS, 0, 0, Set.of(429), 0);
 
+    public enum Backoff {
+        FIXED,
+        EXPONENTIAL;
+
+        private static Backoff parse(JsonNode value, Backoff current) {
+            if (value == null) return current;
+            if (OpenAiChatJson.textEquals(value, "fixed")) return FIXED;
+            if (OpenAiChatJson.textEquals(value, "exponential")) return EXPONENTIAL;
+            throw new IllegalArgumentException("Retry backoff must be fixed or exponential");
+        }
+    }
+
+    public LlmRetryPolicy(
+            int maxFallbacks, int sameTargetRetries, int delayMs, Set<Integer> retryableStatuses, int maxRetryAfterMs) {
+        this(maxFallbacks, sameTargetRetries, delayMs, retryableStatuses, maxRetryAfterMs, Backoff.FIXED);
+    }
+
     public LlmRetryPolicy {
+        java.util.Objects.requireNonNull(backoff);
         if (maxFallbacks < 0
                 || maxFallbacks > LlmRegistry.MAX_FALLBACKS
                 || sameTargetRetries < 0
@@ -62,7 +87,8 @@ public record LlmRetryPolicy(
                 integer(node, "same_target_retries", current.sameTargetRetries()),
                 integer(node, "delay_ms", current.delayMs()),
                 statuses(node.get("retryable_statuses"), current.retryableStatuses()),
-                integer(node, "max_retry_after_ms", current.maxRetryAfterMs()));
+                integer(node, "max_retry_after_ms", current.maxRetryAfterMs()),
+                Backoff.parse(node.get("backoff"), current.backoff()));
     }
 
     public static LlmRetryPolicy fromStorage(String value) {
@@ -78,6 +104,7 @@ public record LlmRetryPolicy(
                 .put("max_retry_after_ms", maxRetryAfterMs);
         var statuses = value.putArray("retryable_statuses");
         retryableStatuses.stream().sorted().forEach(statuses::add);
+        if (backoff == Backoff.EXPONENTIAL) value.put("backoff", "exponential");
         return value;
     }
 
@@ -117,14 +144,29 @@ public record LlmRetryPolicy(
 
     boolean pause(Throwable failure, Duration remaining, RequestAbortSignal abort)
             throws IOException, InterruptedException {
+        return pause(failure, 1, remaining, abort);
+    }
+
+    boolean pause(Throwable failure, int repeat, Duration remaining, RequestAbortSignal abort)
+            throws IOException, InterruptedException {
         if (abort.isAborted()) throw new IOException("Request aborted");
-        long delay = delayMs;
-        if (maxRetryAfterMs > 0 && failure instanceof OpenAiApi.Failure f) {
-            // Respect a valid hint or stop. Shortening it could repeat a throttled request early.
-            if (f.retryAfterMs > maxRetryAfterMs) return false;
-            delay = Math.max(delay, f.retryAfterMs);
-        }
-        return pause(delay, remaining, abort);
+        int jitter = backoff == Backoff.EXPONENTIAL && repeat > 0
+                ? ThreadLocalRandom.current().nextInt(MAX_JITTER_MS + 1)
+                : 0;
+        long delay = retryDelay(failure, repeat, jitter);
+        return delay >= 0 && pause(delay, remaining, abort);
+    }
+
+    /** Repeat 1 is the first retry of this target. Repeat 0 switches targets. */
+    long retryDelay(Throwable failure, int repeat, int jitter) {
+        if (repeat < 0 || jitter < 0 || jitter > MAX_JITTER_MS) throw new IllegalArgumentException();
+        if (backoff == Backoff.EXPONENTIAL && repeat == 0) return delayMs;
+        long hint = maxRetryAfterMs > 0 && failure instanceof OpenAiApi.Failure f ? f.retryAfterMs : 0;
+        // Stop when the provider requires a longer wait. Never truncate a valid hint.
+        if (hint > maxRetryAfterMs) return -1;
+        if (backoff == Backoff.FIXED) return Math.max(delayMs, hint);
+        long base = hint > 0 ? hint : 250L << Math.min(repeat - 1, 3);
+        return Math.min(MAX_DELAY_MS, Math.max(delayMs, base) + jitter);
     }
 
     boolean pauseWithoutProviderHint(Duration remaining, RequestAbortSignal abort)

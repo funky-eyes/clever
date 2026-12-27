@@ -36,7 +36,8 @@ public final class LlmChatEnsemble {
     private static final int MAX_ANSWER_UNITS = 2048;
     private static final int MAX_JUDGE_BYTES = 24 * 1024;
     private static final int MAX_RESPONSE_BYTES = 32 * 1024;
-    private static final Set<String> FIELDS = Set.of("panel_provider_ids", "judge_provider_id", "min_successful");
+    private static final Set<String> FIELDS =
+            Set.of("panel_provider_ids", "judge_provider_id", "min_successful", "stream_judge", "aggregate_usage");
     private static final Set<String> MESSAGE_FIELDS = Set.of("role", "content");
     private static final Pattern ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
     private static final String JUDGE_INSTRUCTIONS =
@@ -47,7 +48,20 @@ public final class LlmChatEnsemble {
             Return the answer itself without describing the panel or the judging process.
             """;
 
-    public record Settings(List<String> panelProviderIds, String judgeProviderId, int minSuccessful) {
+    public record Settings(
+            List<String> panelProviderIds,
+            String judgeProviderId,
+            int minSuccessful,
+            boolean streamJudge,
+            boolean aggregateUsage) {
+        public Settings(List<String> panelProviderIds, String judgeProviderId, int minSuccessful) {
+            this(panelProviderIds, judgeProviderId, minSuccessful, false);
+        }
+
+        public Settings(List<String> panelProviderIds, String judgeProviderId, int minSuccessful, boolean streamJudge) {
+            this(panelProviderIds, judgeProviderId, minSuccessful, streamJudge, false);
+        }
+
         public Settings {
             if (panelProviderIds == null
                     || panelProviderIds.isEmpty()
@@ -64,7 +78,8 @@ public final class LlmChatEnsemble {
         }
 
         public static Settings parse(JsonNode input) {
-            if (input == null || !input.isObject() || !input.propertyNames().equals(FIELDS)) throw invalidSettings();
+            if (input == null || !input.isObject() || !FIELDS.containsAll(input.propertyNames()))
+                throw invalidSettings();
             var panel = input.path("panel_provider_ids");
             var judge = input.path("judge_provider_id");
             var minimum = input.path("min_successful");
@@ -79,7 +94,19 @@ public final class LlmChatEnsemble {
                 if (!id.isTextual()) throw invalidSettings();
                 ids.add(id.textValue());
             }
-            return new Settings(ids, judge.textValue(), minimum.intValue());
+            return new Settings(
+                    ids,
+                    judge.textValue(),
+                    minimum.intValue(),
+                    flag(input, "stream_judge"),
+                    flag(input, "aggregate_usage"));
+        }
+
+        private static boolean flag(JsonNode input, String field) {
+            var value = input.get(field);
+            if (value == null) return false;
+            if (!value.isBoolean()) throw invalidSettings();
+            return value.booleanValue();
         }
 
         public ObjectNode toJson() {
@@ -88,6 +115,8 @@ public final class LlmChatEnsemble {
                     .put("min_successful", minSuccessful);
             var panel = value.putArray("panel_provider_ids");
             panelProviderIds.forEach(panel::add);
+            if (streamJudge) value.put("stream_judge", true);
+            if (aggregateUsage) value.put("aggregate_usage", true);
             return value;
         }
     }
@@ -106,28 +135,57 @@ public final class LlmChatEnsemble {
 
     private record Member(LlmRegistry.Route route, int ordinal) {}
 
+    private record Answer(String text, JsonNode usage) {
+        @Override
+        public String toString() {
+            return "Ensemble answer";
+        }
+    }
+
     private final Semaphore inFlight;
+    private final int aggregateLimit;
 
     LlmChatEnsemble() {
         this(MAX_ACTIVE_ATTEMPTS);
     }
 
     LlmChatEnsemble(int capacity) {
-        inFlight = new Semaphore(capacity);
+        this(capacity, MAX_RESPONSE_BYTES);
     }
 
-    static void validateRequest(ObjectNode body) {
+    static LlmChatEnsemble withResponseLimit(int maxResponseBytes) {
+        return new LlmChatEnsemble(MAX_ACTIVE_ATTEMPTS, maxResponseBytes);
+    }
+
+    private LlmChatEnsemble(int capacity, int maxResponseBytes) {
+        inFlight = new Semaphore(capacity);
+        aggregateLimit = Math.min(maxResponseBytes, MAX_RESPONSE_BYTES);
+    }
+
+    static ObjectNode validateRequest(ObjectNode body, boolean allowStreaming) {
+        ObjectNode panel = body;
+        if (allowStreaming && body.path("stream").asBoolean(false)) {
+            // Only the top-level streaming fields differ. Clone per worker after validating the byte limit.
+            panel = JSON.createObjectNode().setAll(body);
+            panel.remove("stream");
+            panel.remove("stream_options");
+        }
         var messages = body.path("messages");
         if (!messages.isArray()
                 || messages.size() != 1
                 || !textEquals(messages.get(0).path("role"), "user")
-                || !LlmExactChatCache.eligible(body))
-            throw OpenAiApi.Failure.invalid("messages", "The ensemble requires one non-streaming plain user message.");
+                || !LlmExactChatCache.eligible(panel))
+            throw OpenAiApi.Failure.invalid(
+                    "messages",
+                    allowStreaming
+                            ? "The ensemble requires one plain user message."
+                            : "The ensemble requires one non-streaming plain user message.");
         String question = messages.get(0).path("content").textValue();
         if (!validText(question, MAX_QUESTION_UNITS))
             throw OpenAiApi.Failure.invalid(
                     "messages", "The ensemble requires nonblank UTF-8 text up to 1024 UTF-16 code units.");
         requireBoundedRequest(body);
+        return panel;
     }
 
     GatewayResponse run(
@@ -139,7 +197,7 @@ public final class LlmChatEnsemble {
             Dispatch send,
             Inspect inspect)
             throws Exception {
-        validateRequest(body);
+        var panelBody = validateRequest(body, settings.streamJudge());
         active(abort, deadline);
         var judge = member(routes, settings.judgeProviderId());
         var panel = new ArrayList<Member>(settings.panelProviderIds().size());
@@ -150,38 +208,75 @@ public final class LlmChatEnsemble {
         if (judge == null || panel.size() < settings.minSuccessful()) throw unavailable();
         int unstarted = panel.size() + 1;
         if (!inFlight.tryAcquire(unstarted)) throw overloaded();
-        List<FutureTask<String>> workers = new ArrayList<>(panel.size());
+        List<FutureTask<Answer>> workers = new ArrayList<>(panel.size());
         try {
             long remaining = deadline - System.nanoTime();
             long panelDeadline = deadline - remaining / 3;
             for (var member : panel) {
                 // Each adapter receives its own request tree and finishes its own usage attempt.
-                var request = body.deepCopy();
-                var task = start(() -> panelReply(member, request, panelDeadline, abort, send, inspect), abort);
+                var request = panelBody.deepCopy();
+                var task = start(
+                        () -> panelReply(member, request, panelDeadline, abort, send, inspect),
+                        abort,
+                        inFlight::release);
                 unstarted--;
                 workers.add(task);
             }
             var answers = panelReplies(workers, settings.minSuccessful(), panelDeadline, abort);
             active(abort, deadline);
             var judgeBody = judgeRequest(body, answers);
+            var stream = body.path("stream").asBoolean(false) ? new LlmEnsembleStream(inFlight) : null;
             var task = start(
                     () -> {
                         active(abort, deadline);
                         var response = send.send(
                                 judge, judgeBody, settings.panelProviderIds().size() + 1, deadline, abort);
-                        if (replyText(response, MAX_RESPONSE_BYTES) == null) throw OpenAiApi.Failure.provider();
+                        if (stream != null) stream.open(response);
+                        else if (answer(response, MAX_RESPONSE_BYTES) == null) throw OpenAiApi.Failure.provider();
                         active(abort, deadline);
                         return response;
                     },
-                    abort);
+                    abort,
+                    stream == null ? inFlight::release : stream::release);
             unstarted--;
-            var response = judgeReply(task, deadline, abort);
-            active(abort, deadline);
-            return response;
+            boolean handedOff = false;
+            try {
+                var response = judgeReply(task, deadline, abort);
+                active(abort, deadline);
+                if (stream == null) return settings.aggregateUsage() ? combined(response, answers) : response;
+                var inspected = inspect.inspect(response, deadline, abort);
+                active(abort, deadline);
+                var result = stream.attach(
+                        inspected,
+                        abort,
+                        answers.stream().map(Answer::usage).toList(),
+                        body.path("stream_options").path("include_usage").asBoolean(false));
+                handedOff = true;
+                return result;
+            } finally {
+                if (stream != null && !handedOff) stream.abort();
+            }
         } finally {
             workers.forEach(task -> task.cancel(true));
             inFlight.release(unstarted);
         }
+    }
+
+    // The judge and panel have already settled separately. Only change the caller's copy.
+    private GatewayResponse combined(GatewayResponse judge, List<Answer> answers) {
+        var reply = OpenAiChatJson.object(judge.body());
+        var usage =
+                LlmHeadroomUsage.chatTotal(answers.stream().map(Answer::usage).toList(), reply.path("usage"));
+        if (usage != null) {
+            reply.set("usage", usage);
+            var bytes = JSON.writeValueAsBytes(reply);
+            if (bytes.length <= aggregateLimit) return new GatewayResponse(judge.status(), judge.headers(), bytes);
+        }
+        // A missing or oversized total must never look like a complete judge-only report.
+        reply.remove("usage");
+        var bytes = JSON.writeValueAsBytes(reply);
+        if (bytes.length > aggregateLimit) throw OpenAiApi.Failure.provider();
+        return new GatewayResponse(judge.status(), judge.headers(), bytes);
     }
 
     private static LlmRegistry.Route member(List<LlmRegistry.Route> routes, String id) {
@@ -205,7 +300,7 @@ public final class LlmChatEnsemble {
         return selected;
     }
 
-    private <T> FutureTask<T> start(Callable<T> work, RequestAbortSignal abort) {
+    private static <T> FutureTask<T> start(Callable<T> work, RequestAbortSignal abort, Runnable onExit) {
         var task = new FutureTask<>(work);
         if (abort != RequestAbortSignal.NONE) abort.whenAborted().thenRun(() -> task.cancel(true));
         // A timed-out resolver or authorization call retains its permit until the worker actually exits.
@@ -213,28 +308,29 @@ public final class LlmChatEnsemble {
             try {
                 task.run();
             } finally {
-                inFlight.release();
+                onExit.run();
             }
         });
         return task;
     }
 
-    private static String panelReply(
+    private static Answer panelReply(
             Member member, ObjectNode request, long deadline, RequestAbortSignal abort, Dispatch send, Inspect inspect)
             throws Exception {
         active(abort, deadline);
         var response = send.send(member.route(), request, member.ordinal(), deadline, abort);
-        if (replyText(response, MAX_ANSWER_UNITS) == null) return null;
+        var original = answer(response, MAX_ANSWER_UNITS);
+        if (original == null) return null;
         active(abort, deadline);
         var approved = inspect.inspect(response, deadline, abort);
-        var answer = replyText(approved, MAX_ANSWER_UNITS);
+        var checked = answer(approved, MAX_ANSWER_UNITS);
         active(abort, deadline);
-        return answer;
+        return checked == null ? null : new Answer(checked.text(), original.usage());
     }
 
-    private static List<String> panelReplies(
-            List<FutureTask<String>> workers, int minimum, long deadline, RequestAbortSignal abort) throws Exception {
-        var successes = new ArrayList<String>(workers.size());
+    private static List<Answer> panelReplies(
+            List<FutureTask<Answer>> workers, int minimum, long deadline, RequestAbortSignal abort) throws Exception {
+        var successes = new ArrayList<Answer>(workers.size());
         var failures = new ArrayList<Throwable>(workers.size());
         try {
             for (var worker : workers) {
@@ -264,11 +360,11 @@ public final class LlmChatEnsemble {
                 "The ensemble panel did not provide enough usable replies.");
     }
 
-    private static ObjectNode judgeRequest(ObjectNode body, List<String> answers) {
+    private static ObjectNode judgeRequest(ObjectNode body, List<Answer> answers) {
         var data = JSON.createObjectNode()
                 .put("question", body.path("messages").get(0).path("content").textValue());
         var proposals = data.putArray("proposed_answers");
-        answers.forEach(proposals::add);
+        for (var answer : answers) proposals.add(answer.text());
         var request = body.deepCopy();
         var messages = request.putArray("messages");
         messages.addObject().put("role", "system").put("content", JUDGE_INSTRUCTIONS);
@@ -314,7 +410,7 @@ public final class LlmChatEnsemble {
         if (failure instanceof Error error) throw error;
     }
 
-    private static String replyText(GatewayResponse response, int maxUnits) {
+    private static Answer answer(GatewayResponse response, int maxUnits) {
         if (response == null) return null;
         if (response.streaming()) {
             response.abortStream();
@@ -337,7 +433,7 @@ public final class LlmChatEnsemble {
         var content = message.path("content");
         if (!content.isTextual()) return null;
         String answer = content.textValue();
-        return validText(answer, maxUnits) ? answer : null;
+        return validText(answer, maxUnits) ? new Answer(answer, reply.path("usage")) : null;
     }
 
     private static boolean validText(String value, int maxUnits) {

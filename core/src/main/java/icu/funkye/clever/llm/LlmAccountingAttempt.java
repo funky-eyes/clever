@@ -112,7 +112,7 @@ final class LlmAccountingAttempt {
         return new LlmUsageEvent.AttemptCompleted(
                 key,
                 credential,
-                model,
+                LlmBudgetTags.settled(model),
                 streaming,
                 started,
                 leaseMillis,

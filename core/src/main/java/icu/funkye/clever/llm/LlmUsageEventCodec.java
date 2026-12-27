@@ -13,19 +13,45 @@ import java.util.*;
  * Callers must authenticate ciphertext before decoding. Never log the plaintext projection.
  */
 final class LlmUsageEventCodec {
-    private static final int V2 = 0x434c5502;
+    // V1/V2 charge estimates. V3/V4 preserve the same payload but explicitly exclude this estimate.
+    // An old reader must reject an excluded estimate before delivery, never silently charge it.
     private static final int V1 = 0x434c5501;
+    private static final int V2 = 0x434c5502;
+    private static final int V3 = 0x434c5503;
+    private static final int V4 = 0x434c5504;
     private static final int MAX_BYTES =
             256 * 1024 - 12 - 16; // Encrypted record includes the nonce and authentication tag.
 
     private LlmUsageEventCodec() {}
 
-    static byte[] encode(LlmUsageEvent.AttemptCompleted e) throws IOException {
+    record Receipt(LlmUsageEvent.AttemptCompleted event, LlmEstimatedQuota estimates) {
+        Receipt {
+            Objects.requireNonNull(event);
+            Objects.requireNonNull(estimates);
+            if (estimates == LlmEstimatedQuota.EXCLUDE
+                    && (event.counts() == null || !event.counts().estimated()))
+                throw new IllegalArgumentException("Expected estimated usage");
+        }
+
+        static Receipt capture(LlmUsageEvent.AttemptCompleted event, LlmEstimatedQuota policy) {
+            return new Receipt(
+                    event, event.counts() != null && event.counts().estimated() ? policy : LlmEstimatedQuota.CHARGE);
+        }
+
+        boolean sameAttempt(Receipt other) {
+            return estimates == other.estimates
+                    && event.key().equals(other.event().key());
+        }
+    }
+
+    static byte[] encode(Receipt receipt) throws IOException {
+        var e = receipt.event();
         var bytes = new ByteArrayOutputStream(512);
         try (var out = new DataOutputStream(bytes)) {
             var tags = e.model().budgetTags();
             boolean tagged = !tags.equals(LlmBudgetTags.EMPTY);
-            out.writeInt(tagged ? V2 : V1);
+            if (receipt.estimates() == LlmEstimatedQuota.EXCLUDE) out.writeInt(tagged ? V4 : V3);
+            else out.writeInt(tagged ? V2 : V1);
             out.writeUTF(e.key().requestId());
             out.writeInt(e.key().attempt());
             out.writeUTF(e.credentialId());
@@ -103,11 +129,11 @@ final class LlmUsageEventCodec {
         return bytes.toByteArray();
     }
 
-    static LlmUsageEvent.AttemptCompleted decode(byte[] bytes) throws IOException {
+    static Receipt decode(byte[] bytes) throws IOException {
         if (bytes.length > MAX_BYTES) throw invalid();
         try (var in = new DataInputStream(new ByteArrayInputStream(bytes))) {
             int format = in.readInt();
-            if (format != V1 && format != V2) throw invalid();
+            if (format < V1 || format > V4) throw invalid();
             var key = new LlmUsageStore.Key(in.readUTF(), in.readInt());
             String caller = in.readUTF();
             var model = new LlmRegistry.Model(
@@ -125,7 +151,7 @@ final class LlmUsageEventCodec {
                     text(in),
                     tags(in),
                     text(in));
-            if (format == V2)
+            if (format == V2 || format == V4)
                 model = model.withBudgetTags(
                         new LlmBudgetTags(tags(in, LlmBudgetTags.MAX_EFFECTIVE), tags(in), tags(in)));
             boolean stream = in.readBoolean();
@@ -187,7 +213,7 @@ final class LlmUsageEventCodec {
                     in.readBoolean(),
                     in.readBoolean());
             if (in.read() != -1) throw invalid();
-            return event;
+            return new Receipt(event, format >= V3 ? LlmEstimatedQuota.EXCLUDE : LlmEstimatedQuota.CHARGE);
         } catch (IOException | RuntimeException malformed) {
             throw invalid();
         }

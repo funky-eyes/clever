@@ -84,6 +84,7 @@ final class JdbcLlmQuotaPolicies {
             // reservation that read the old definition must then fail its version check or see the committed change,
             // so it can no longer reinsert a counter for the old window after the delete.
             if (!current.definition().group().equals(definition.group())
+                    || current.definition().sliding() != definition.sliding()
                     || current.definition().window() != definition.window()) {
                 try (var statement =
                         connection.prepareStatement("DELETE FROM clever_llm_rate_counter WHERE policy_id=?")) {
@@ -137,6 +138,23 @@ final class JdbcLlmQuotaPolicies {
         if (member != null && (current == null || !member.equals(current.memberId()))) {
             if (LlmRegistry.PLATFORM.equals(team)) throw new NoSuchElementException();
             JdbcLlmConditionalBudgets.verifyMember(connection, team, member);
+        }
+        for (var reference : definition.conditions().references()) {
+            if (current != null && current.conditions().references().contains(reference)) continue;
+            var id = reference.id();
+            switch (reference.dimension()) {
+                case "caller" -> checkSelector(connection, team, Scope.CALLER, null, id);
+                case "model" -> checkSelector(connection, team, Scope.MODEL, null, id);
+                case "provider" -> checkSelector(connection, team, Scope.TARGET, null, id);
+                case "member" -> {
+                    if (LlmRegistry.PLATFORM.equals(team)) throw new NoSuchElementException();
+                    JdbcLlmConditionalBudgets.verifyMember(connection, team, id);
+                }
+                case "team" -> {
+                    if (!team.equals(id)) throw new NoSuchElementException();
+                }
+                default -> throw new NoSuchElementException();
+            }
         }
     }
 
@@ -237,6 +255,7 @@ final class JdbcLlmQuotaPolicies {
             Connection connection, List<LlmQuotaPolicy> policies, String credential, LlmRegistry.Model model, long now)
             throws SQLException {
         if (policies.isEmpty()) return Reservations.NONE;
+        model = JdbcLlmBudgetTags.resolve(connection, credential, model);
         var when = Instant.ofEpochMilli(now);
         var counters = new ArrayList<Counter>();
         long callerWait = -1;
@@ -245,10 +264,13 @@ final class JdbcLlmQuotaPolicies {
             var definition = policy.definition();
             var bucket = definition.bucket(credential, model, when);
             if (bucket == null) continue;
+            // The production strategies both reserve these rates locally. A legacy direct JDBC caller
+            // cannot replace a rolling or combined limit with a shared fixed counter.
+            if (!definition.persistentWindow()) throw new SQLException("This quota requires per-gateway admission");
             var counter = counter(connection, policy, bucket, now);
             if (counter.used() < definition.maxRequests()) {
                 counters.add(counter);
-            } else if (definition.targetOnly()) {
+            } else if (definition.targetOnly(credential, model)) {
                 targetWait = Math.max(targetWait, definition.window().retryAfter(now));
             } else {
                 callerWait = Math.max(callerWait, definition.window().retryAfter(now));

@@ -189,9 +189,7 @@ final class JdbcLlmBackgroundHealth {
                     long now = databaseTime(c);
                     boolean unhealthy = outcome == LlmHealthStore.BackgroundOutcome.FAILURE
                             || outcome == LlmHealthStore.BackgroundOutcome.IGNORED && blocked(c, target);
-                    long expiry = unhealthy
-                            ? now + 3000L * target.policy().background().intervalSeconds()
-                            : 0;
+                    long expiry = unhealthy ? now + target.policy().background().staleAfterMillis() : 0;
                     try (var update = prepare(
                             c,
                             """

@@ -115,6 +115,80 @@ class OpenAiStreamTest {
     }
 
     @Test
+    void chatErrorsAreRejectedBeforePublishingChoicesOrUsageButDoNotReplaceAnEarlierReport() {
+        for (boolean azure : List.of(true, false)) {
+            for (String error : List.of("{\"message\":\"private\"}", "\"private\"", "false")) {
+                var chunks = new OpenAiStreamChunks("public", true, null, OpenAiTools.Selection.NONE, azure);
+                String mixed = "{\"error\":" + error + ",";
+                assertThatThrownBy(() -> chunks.project(bytes(mixed + DELTA.substring(1))))
+                        .isInstanceOf(OpenAiApi.Failure.class);
+                assertThat(chunks.counts()).isNull();
+                chunks.project(bytes("{\"error\":null," + FINISH.substring(1)));
+                chunks.project(bytes("{\"error\":null," + USAGE.substring(1)));
+                var first = chunks.counts();
+                assertThat(first.total()).isEqualTo(6);
+                assertThatThrownBy(() -> chunks.project(
+                                bytes(mixed + USAGE.substring(1).replace("\"total_tokens\":6", "\"total_tokens\":8"))))
+                        .isInstanceOf(OpenAiApi.Failure.class);
+                assertThat(chunks.counts()).isEqualTo(first);
+            }
+        }
+    }
+
+    @Test
+    void ensembleReportsReachTheRelayAfterDispatchAndDoNotChangeNestedOrLaterChat() throws Exception {
+        var route = new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.CHAT, 1, 5000, null, null, null, false);
+        var telemetry = TelemetryTracer.disabled();
+        var judge = LlmUsageAttempt.withEnsembleRoute(route, telemetry, "openai", () -> {
+            var chat =
+                    LlmUsageAttempt.withRoute(route, telemetry, "openai", () -> new OpenAiStreamChunks("chat", true));
+            chat.project(bytes(FINISH));
+            assertThat(chat.project(bytes(USAGE))).isNull();
+            assertThat(chat.donePending()).isFalse();
+            assertThat(chat.project(bytes("[DONE]"))).isNotEqualTo(OpenAiStreamChunks.DONE);
+            assertThat(chat.donePending()).isTrue();
+            return new OpenAiStreamChunks("judge", true);
+        });
+        assertThat(LlmUsageAttempt.ensemble()).isFalse();
+        judge.project(bytes(FINISH));
+        assertThat(new String(judge.project(bytes(USAGE)), StandardCharsets.UTF_8))
+                .contains("\"total_tokens\":6");
+        var corrected = USAGE.replace(
+                "\"completion_tokens\":4,\"total_tokens\":6", "\"completion_tokens\":5,\"total_tokens\":7");
+        assertThat(new String(judge.project(bytes(corrected)), StandardCharsets.UTF_8))
+                .contains("\"total_tokens\":7");
+        assertThat(judge.counts().total()).isEqualTo(7);
+        assertThat(judge.project(bytes("[DONE]"))).isSameAs(OpenAiStreamChunks.DONE);
+        assertThat(judge.donePending()).isFalse();
+    }
+
+    @Test
+    void separatesTheLastReportedAggregateWithoutRetainingChoiceContentOrAddingInterimReports() {
+        var chunks = new OpenAiStreamChunks("public", true);
+        var report = OpenAiChatJson.object(bytes(USAGE)).get("usage");
+        var early = OpenAiChatJson.object(bytes(DELTA)).set("usage", report);
+        var content = new String(chunks.project(bytes(early.toString())), StandardCharsets.UTF_8);
+        assertThat(content).contains("你好").doesNotContain("usage", "total_tokens");
+        assertThat(chunks.counts()).isNull();
+        var terminal = OpenAiChatJson.object(bytes(FINISH)).set("usage", report);
+        assertThat(new String(chunks.project(bytes(terminal.toString())), StandardCharsets.UTF_8))
+                .contains("\"finish_reason\":\"stop\"")
+                .doesNotContain("total_tokens", "private");
+        assertThat(chunks.counts().total()).isEqualTo(6);
+        assertThat(chunks.project(bytes(USAGE.replace(
+                        "\"completion_tokens\":4,\"total_tokens\":6", "\"completion_tokens\":5,\"total_tokens\":7"))))
+                .isNull();
+        assertThat(chunks.counts().total()).isEqualTo(7);
+        String last = new String(chunks.project(bytes("[DONE]")), StandardCharsets.UTF_8);
+        assertThat(last)
+                .contains("\"total_tokens\":7", "\"choices\":[]", "\"model\":\"public\"")
+                .doesNotContain("你好", "finish_reason", "[DONE]", "private");
+        assertThatThrownBy(() -> chunks.project(bytes(USAGE))).isInstanceOf(OpenAiApi.Failure.class);
+        assertThatThrownBy(() -> chunks.project(bytes("[DONE]"))).isInstanceOf(OpenAiApi.Failure.class);
+        assertThat(chunks.counts().total()).isEqualTo(7);
+    }
+
+    @Test
     void validatesChunkOrderAndSeparatesAccountingFromCallerProjection() {
         for (boolean show : List.of(true, false)) {
             var chunks = new OpenAiStreamChunks("public", show);
@@ -126,11 +200,14 @@ class OpenAiStreamTest {
             assertThatThrownBy(() -> chunks.project(bytes(DELTA.replace("\"r\"", "\"other\""))))
                     .isInstanceOf(OpenAiApi.Failure.class);
             chunks.project(bytes(FINISH));
-            byte[] frame = chunks.project(bytes(USAGE));
-            if (show) assertThat(new String(frame, StandardCharsets.UTF_8)).contains("\"total_tokens\":6");
-            else assertThat(frame).isNull();
+            assertThat(chunks.project(bytes(USAGE))).isNull();
             assertThat(chunks.counts().total()).isEqualTo(6);
-            assertThat(chunks.project(bytes("[DONE]"))).isSameAs(OpenAiStreamChunks.DONE);
+            assertThat(chunks.donePending()).isFalse();
+            var frame = chunks.project(bytes("[DONE]"));
+            assertThat(chunks.donePending()).isEqualTo(show);
+            if (show)
+                assertThat(new String(frame, StandardCharsets.UTF_8)).contains("\"total_tokens\":6", "\"choices\":[]");
+            else assertThat(frame).isSameAs(OpenAiStreamChunks.DONE);
         }
     }
 
