@@ -26,6 +26,42 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @Timeout(30)
 class BedrockConversationHttpTest {
+    @Test
+    void checksTheDecodedMessageInsideASuccessfulInvokeChunk() throws Exception {
+        fixture(CLAUDE, CHAT, false, 65536, client -> {
+            var frames = invoke(false);
+            var start = JSON.createObjectNode().put("type", "message_start");
+            var inner = message();
+            start.set("message", inner);
+            inner.putObject("error").put("message", "b19-private-detail");
+            frames.set(0, chunk(start));
+            Surface.INVOKE.rejected(client, encode(frames), true, false);
+
+            inner.putNull("error");
+            frames.set(0, chunk(start));
+            var ok = Surface.INVOKE.send(client, encode(frames));
+            assertThat(ok.statusCode()).as(ok.body()).isEqualTo(200);
+            assertThat(ok.body()).contains("fixture-391", "event: message_stop").doesNotContain("b19-private-detail");
+            usage(client, ok, true, "SUCCESS", 46L, 119L);
+        });
+    }
+
+    @Test
+    void checksTheReturnedMessageBeforeAcceptingAValidInvokeResponse() throws Exception {
+        fixture(CLAUDE, CHAT, false, 65536, client -> {
+            var body = request(false).put("max_tokens", 2048);
+            body.putObject("thinking").put("type", "enabled").put("budget_tokens", 1024);
+            var mixed = (ObjectNode) JSON.readTree(bufferedInvoke());
+            mixed.putObject("error").put("message", "b19-private-detail");
+            client.nextReply().set(JSON.writeValueAsBytes(mixed));
+            var result = client.gateway().post("/v1/messages?beta=true", client.bearer(), body.toString());
+            takeCall(client, CLAUDE, "invoke");
+            assertThat(result.statusCode()).as(result.body()).isEqualTo(502);
+            assertThat(result.body()).doesNotContain("msg_b19", "b19-private-detail", SIGNATURE, REDACTED);
+            usage(client, result, false, "UPSTREAM_ERROR", null, null);
+        });
+    }
+
     private static final String CLAUDE = "us.anthropic.claude-haiku-4-5-20251001-v1:0";
     private static final String DEEPSEEK = "us.deepseek.r1-v1:0";
     private static final String PROMPT = "What is 17 * 23?";

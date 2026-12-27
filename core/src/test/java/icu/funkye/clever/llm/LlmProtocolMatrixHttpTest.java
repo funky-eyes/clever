@@ -377,10 +377,10 @@ class LlmProtocolMatrixHttpTest {
 
     private static void assertUsage(JdbcLlmUsageStore usage, String team, HttpResponse<?> response) throws Exception {
         var receipt = response.headers().firstValue("x-clever-request-id").orElseThrow();
-        assertThat(usage.diagnostics(team, receipt)).singleElement().satisfies(attempt -> {
-            assertThat(attempt.alias()).isEqualTo("text");
-            assertThat(attempt.totalTokens()).isEqualTo(5);
-        });
+        var attempt = StreamUsageAssertions.settled(usage, team, receipt);
+        assertThat(attempt.outcome()).isEqualTo("SUCCESS");
+        assertThat(attempt.alias()).isEqualTo("text");
+        assertThat(attempt.totalTokens()).isEqualTo(5L);
     }
 
     private record Call(String path, String authorization, String apiKey, JsonNode body) {}
@@ -402,6 +402,125 @@ class LlmProtocolMatrixHttpTest {
              "usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}
             """;
     private volatile String messageReply = MESSAGE_REPLY;
+
+    @Test
+    void nativeCountsOnlyAcceptAbsentOrNullErrorsAndNeverRecordTokens() throws Exception {
+        record Reply(String json, Integer expected) {}
+        var replies = new java.util.ArrayList<>(List.of(
+                new Reply("{\"input_tokens\":17}", 17),
+                new Reply("{\"input_tokens\":0}", 0),
+                new Reply("{\"input_tokens\":17,\"error\":null}", 17)));
+        for (var error : List.of(
+                "\"private-count-detail\"",
+                "false",
+                "0",
+                "[]",
+                "{}",
+                "{\"type\":\"api_error\"}",
+                "{\"message\":\"\"}",
+                "{\"code\":0}",
+                "\"\"",
+                "{\"message\":{\"detail\":\"private-count-detail\"}}")) {
+            replies.add(new Reply("{\"input_tokens\":17,\"error\":" + error + "}", null));
+        }
+        exercise((gateway, token, usage, team) -> {
+            var body =
+                    """
+                    {"model":"claude","messages":[{"role":"user","content":"Question"}]}
+                    """;
+            for (var reply : replies) {
+                countReply = reply.json();
+                var result = gateway.post(COUNT, token, body);
+                assertThat(calls).hasSize(1);
+                assertThat(calls.removeFirst().path()).isEqualTo(COUNT);
+                if (reply.expected() == null) {
+                    assertThat(result.statusCode()).as(reply.json()).isEqualTo(502);
+                    assertThat(result.body()).doesNotContain("private-count-detail", "vendor-claude", "input_tokens");
+                } else {
+                    assertThat(result.statusCode()).as(reply.json()).isEqualTo(200);
+                    assertThat(JSON.readTree(result.body()))
+                            .isEqualTo(JSON.createObjectNode()
+                                    .put("input_tokens", reply.expected().intValue()));
+                }
+                var receipt = result.headers().firstValue("x-clever-request-id").orElseThrow();
+                var attempt = StreamUsageAssertions.settled(usage, team, receipt);
+                assertThat(attempt.operation()).isEqualTo("COUNT");
+                assertThat(attempt.outcome()).isEqualTo(reply.expected() == null ? "UPSTREAM_ERROR" : "SUCCESS");
+                assertThat(attempt.inputTokens()).isNull();
+                assertThat(attempt.outputTokens()).isNull();
+                assertThat(attempt.totalTokens()).isNull();
+            }
+        });
+    }
+
+    @Test
+    void nativeJsonChecksMessageErrorsBeforeReportingSuccess() throws Exception {
+        checkMessageEnvelope(false);
+    }
+
+    @Test
+    void nativeEventsCheckMessageErrorsBeforeStartingTheStream() throws Exception {
+        checkMessageEnvelope(true);
+    }
+
+    private void checkMessageEnvelope(boolean stream) throws Exception {
+        exercise((gateway, token, usage, team) -> {
+            var request =
+                    """
+                    {"model":"claude","stream":%b,"max_tokens":64,
+                      "messages":[{"role":"user","content":"Question"}]}
+                    """
+                            .formatted(stream);
+            var message = (ObjectNode) JSON.readTree(MESSAGE_REPLY);
+            if (stream) {
+                message.putArray("content");
+                message.putNull("stop_reason");
+                ((ObjectNode) message.path("usage")).put("output_tokens", 0);
+            }
+            for (var field :
+                    List.of("null", "{\"type\":\"api_error\",\"message\":\"private-provider-error\"}", "false")) {
+                message.set("error", JSON.readTree(field));
+                messageReply = stream
+                        ? """
+                        data: {"type":"message_start","message":%s}
+
+                        data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+                        data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"done"}}
+
+                        data: {"type":"content_block_stop","index":0}
+
+                        data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}
+
+                        data: {"type":"message_stop"}
+
+                        """
+                                .formatted(message)
+                        : message.toString();
+                var result = gateway.post(MESSAGES, token, request);
+                assertThat(calls).hasSize(1);
+                assertThat(calls.removeFirst().path()).isEqualTo(MESSAGES);
+                assertThat(result.body()).doesNotContain("vendor-claude", "private-provider-error");
+                var receipt = result.headers().firstValue("x-clever-request-id").orElseThrow();
+                var attempt = StreamUsageAssertions.settled(usage, team, receipt);
+                assertThat(attempt.streaming()).isEqualTo(stream);
+                if (field.equals("null")) {
+                    assertThat(result.statusCode()).as(result.body()).isEqualTo(200);
+                    assertThat(result.body()).contains("done", "\"model\":\"claude\"");
+                    assertThat(attempt.outcome()).isEqualTo("SUCCESS");
+                    assertThat(attempt.totalTokens()).isEqualTo(5L);
+                } else {
+                    assertThat(result.statusCode()).as(result.body()).isEqualTo(502);
+                    assertThat(result.body())
+                            .doesNotContain("event: message_start", "msg_reply", "done", "input_tokens");
+                    assertThat(attempt.outcome()).isEqualTo("UPSTREAM_ERROR");
+                    assertThat(attempt.inputTokens()).isNull();
+                    assertThat(attempt.outputTokens()).isNull();
+                    assertThat(attempt.totalTokens()).isNull();
+                }
+            }
+        });
+    }
 
     @Test
     void preservesNativeInstructionPositionsAndMarksOnlyTranslatedInstructionsOnCustomTargets() throws Exception {

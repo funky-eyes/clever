@@ -13,7 +13,7 @@ See the [mapping of historical checks](llm-aisix-matrix/previous.md) and [inspec
 - The opening table in `docs/llm-aisix-cache-matrix.md` describes `bcb2122`. Its one-hour maximum, caller-only key and single-message summary have changed. Keep the old experimental counts tied to their original revisions. See items 1, 2, 5 and 6.
 - The historical tool-argument omission in `docs/llm-aisix-parity.md` no longer describes current Chat inspection. Item 11 links tests that assert upstream call counts.
 - The Realtime comparison in `docs/llm-aisix-parity.md` uses AISIX `11bf123`. Items 12–14 use `3061a56` directly. Binary forwarding has an explicit Clever exception. It does not enable content screening.
-- The inventory in the opening description of #467 predates Lakera support in Clever. The later `docs/llm-aisix-external-guardrails.md` records this change. Five dedicated selectors still lack a matching Chat inspector. See items 16–19.
+- The inventory in the opening description of #467 predates Lakera support in Clever. The later `docs/llm-aisix-external-guardrails.md` records this change. Clever now also supports five additional Chat inspection services. Items 16–19 distinguish the controlled checks from live provider verification.
 - The older custom extension comparison used a temporary HTTP fixture. Item 15 links committed generic hook tests and scopes their claims to those stages.
 
 ## Source and fixture references

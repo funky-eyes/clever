@@ -229,6 +229,15 @@ def wait_caller_snapshots(bases, bearer, expected_models=()):
             time.sleep(0.1)
 
 
+def wait_model_update(manage, bases, team, model_id, alias):
+    """A newly issued grant can only be discovered in a snapshot taken after the model write."""
+    probe = manage("POST", "/tokens", {
+        "name": "probe-" + secrets.token_hex(6), "team_id": team, "permissions": ["llm.invoke"],
+        "allowed_model_ids": [model_id],
+    }, 201)
+    wait_caller_snapshots(bases, probe["access_token"], (alias,))
+
+
 def wait_caller_revoked(base, bearer):
     """Require two consecutive denials before the one-shot SDK rejection check."""
     deadline = time.monotonic() + 15

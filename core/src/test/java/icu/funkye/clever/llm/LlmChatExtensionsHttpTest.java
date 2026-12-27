@@ -25,6 +25,8 @@ import icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
 import icu.funkye.clever.persistence.jdbc.JdbcSessionTokenStore;
+import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.routing.RequestAbortSignal;
 import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.server.NettyHttp1TestServer;
@@ -41,21 +43,26 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.BitSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.IntConsumer;
 
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -1696,11 +1703,15 @@ class LlmChatExtensionsHttpTest {
             var secondCache = dialect == StandardDatabaseDialect.H2
                     ? new LlmJdbcChatCache(secondCacheDb, true)
                     : sharedStore(secondCacheDb, dialect, cipher);
+            var peerRouter = chatCacheRouter(
+                    new LlmCallerAccess(auth, new JdbcLlmRegistry(db, cipher), targets),
+                    adapter,
+                    new LlmExactChatCache(secondCache),
+                    LlmCacheHeaders.configured(null),
+                    false,
+                    false);
             try (var a = withCache(new LlmCallerAccess(auth, registry, targets), adapter, firstCache);
-                    var b = withCache(
-                            new LlmCallerAccess(auth, new JdbcLlmRegistry(db, cipher), targets),
-                            adapter,
-                            secondCache)) {
+                    var b = new NettyHttp1TestServer(peerRouter)) {
                 assertThat(registry.chatPolicy(team, chat.id()).cacheBackend())
                         .isEqualTo(LlmRegistry.CacheBackend.AUTO);
                 String initial = prompt("first semantic request");
@@ -1874,6 +1885,8 @@ class LlmChatExtensionsHttpTest {
                 assertThat(deniedResponse.body()).doesNotContain("answer-14");
                 assertThat(provider.chatCalls).hasValue(14);
                 assertThat(provider.embeddingCalls).hasValue(embeddingsBeforeDenied);
+                verifyPromotionRevocation(
+                        db, registry, owner.id(), team, chat.id(), vector.id(), b, peerRouter, secondCacheDb, provider);
                 var teamSemantic = b.post(CHAT, fresh, prompt("shared paraphrase"));
                 assertThat(answer(teamSemantic)).isEqualTo("answer-14");
                 assertThat(teamSemantic.headers().firstValue("x-clever-cache")).contains("semantic-hit");
@@ -2622,6 +2635,131 @@ class LlmChatExtensionsHttpTest {
         assertThat(provider.chatCalls).hasValue(before + 5);
     }
 
+    private static void verifyCancelledPromotion(Router router, String racing, String paraphrase, CacheDataSource cache)
+            throws Exception {
+        var closed = new CompletableFuture<Void>();
+        var abort = new RequestAbortSignal() {
+            @Override
+            public boolean isAborted() {
+                return closed.isDone();
+            }
+
+            @Override
+            public CompletableFuture<Void> whenAborted() {
+                return closed;
+            }
+        };
+        // Close the request on the promotion lease and simulate an optional cache write failure.
+        // The direct handler result is observable even though a closed client cannot read it.
+        cache.onPromotion(() -> {
+            closed.complete(null);
+            cache.unavailable = true;
+        });
+        try {
+            var request = new GatewayRequest(
+                    "POST",
+                    CHAT,
+                    null,
+                    Map.of("authorization", List.of("Bearer " + racing), "content-type", List.of("application/json")),
+                    paraphrase.getBytes(StandardCharsets.UTF_8),
+                    new InetSocketAddress("127.0.0.1", 9000),
+                    Map.of(),
+                    null,
+                    abort);
+            var response = router.lookup("POST", CHAT).handler().handle(request);
+            assertThat(abort.isAborted()).isTrue();
+            assertThat(response.status()).isEqualTo(502);
+            assertThat(JSON.readTree(response.body()).at("/error/code").textValue())
+                    .isEqualTo("upstream_error");
+            assertThat(response.headers()).doesNotContainKey("x-clever-cache");
+        } finally {
+            cache.unavailable = false;
+            cache.onLease = null;
+        }
+    }
+
+    private static void verifyPromotionRevocation(
+            HikariDataSource db,
+            JdbcLlmRegistry registry,
+            String owner,
+            String team,
+            String chat,
+            String vector,
+            NettyHttp1TestServer peer,
+            Router router,
+            CacheDataSource cache,
+            Provider provider)
+            throws Exception {
+        String racing = token(registry, owner, team, Set.of(chat, vector));
+        String jti = JWT.verify(racing).jti();
+        var routes = registry.candidates(jti, team, "chat");
+        var policy = registry.chatPolicy(team, chat);
+        var occupied = occupiedSlots(db);
+        // Avoid the source slot (promotion would skip its JDBC lease) and any unrelated live row.
+        String paraphrase = null;
+        for (int i = 0; i < 1024; i++) {
+            String candidate = prompt("shared during promotion " + i);
+            var key = LlmExactChatCache.key(
+                    JSON.readValue(candidate, ObjectNode.class),
+                    "local:" + jti,
+                    routes,
+                    policy.version(),
+                    true,
+                    policy.cacheScope());
+            if (!occupied.get(Integer.parseInt(key.digest(), 0, 3, 16) % 1024)) {
+                paraphrase = candidate;
+                break;
+            }
+        }
+        assertThat(paraphrase).isNotNull();
+        int reads = cache.requests.get();
+        int generations = provider.chatCalls.get();
+        int embeddings = provider.embeddingCalls.get();
+        var withoutPromotion = peer.post(CHAT, racing, paraphrase, Map.of("Cache-Control", List.of("no-store")));
+        assertThat(answer(withoutPromotion)).isEqualTo("answer-14");
+        assertThat(withoutPromotion.headers().firstValue("x-clever-cache")).contains("semantic-hit");
+        assertThat(cache.requests).hasValue(reads + 3);
+
+        verifyCancelledPromotion(router, racing, paraphrase, cache);
+        assertThat(cache.requests).hasValue(reads + 7);
+        // Optional promotion failure must not stop an authorized semantic reply.
+        cache.onPromotion(() -> cache.unavailable = true);
+        try {
+            var missedWrite = peer.post(CHAT, racing, paraphrase);
+            assertThat(answer(missedWrite)).isEqualTo("answer-14");
+            assertThat(missedWrite.headers().firstValue("x-clever-cache")).contains("semantic-hit");
+            assertThat(cache.requests).hasValue(reads + 11);
+        } finally {
+            cache.unavailable = false;
+            cache.onLease = null;
+        }
+        var revoke = new FutureTask<>(() -> new JdbcApiTokenStore(db)
+                .revoke(jti, owner, false, Instant.now().getEpochSecond()));
+        cache.onPromotion(revoke);
+        try {
+            var denied = peer.post(CHAT, racing, paraphrase);
+            assertThat(cache.requests).hasValue(reads + 15);
+            assertThat(revoke.get(1, TimeUnit.SECONDS)).isTrue();
+            assertThat(provider.embeddingCalls).hasValue(embeddings + 4);
+            assertThat(provider.chatCalls).hasValue(generations);
+            assertThat(denied.statusCode()).isEqualTo(401);
+            assertThat(denied.body()).doesNotContain("answer-14");
+            assertThat(denied.headers().firstValue("x-clever-cache")).isEmpty();
+        } finally {
+            cache.onLease = null;
+        }
+    }
+
+    private static BitSet occupiedSlots(HikariDataSource db) throws SQLException {
+        var occupied = new BitSet();
+        try (var c = db.getConnection();
+                var query = c.createStatement();
+                var rows = query.executeQuery("SELECT slot FROM clever_llm_chat_cache")) {
+            while (rows.next()) occupied.set(rows.getInt(1));
+        }
+        return occupied;
+    }
+
     private static void verifySharedPromotion(
             HikariDataSource db,
             LlmJdbcChatCache writer,
@@ -2630,13 +2768,7 @@ class LlmChatExtensionsHttpTest {
             LlmJdbcChatCache.Snapshot original)
             throws SQLException {
         // Choose an unused slot so a collision cannot explain the rejected stale promotion.
-        var occupied = new java.util.BitSet();
-        try (var c = db.getConnection();
-                var query = c.createStatement();
-                var rows = query.executeQuery("SELECT slot FROM clever_llm_chat_cache")) {
-            while (rows.next()) occupied.set(rows.getInt(1));
-        }
-        int slot = occupied.nextClearBit(0);
+        int slot = occupiedSlots(db).nextClearBit(0);
         assertThat(slot).isLessThan(1024);
         var target = new LlmExactChatCache.Key("%03x".formatted(slot) + "a".repeat(61));
         var current = peer.read(source, LIMIT);
@@ -2729,6 +2861,17 @@ class LlmChatExtensionsHttpTest {
             boolean exactTextBlocks,
             boolean exactJsonObject)
             throws Exception {
+        return new NettyHttp1TestServer(
+                chatCacheRouter(access, adapter, cache, headers, exactTextBlocks, exactJsonObject));
+    }
+
+    private static Router chatCacheRouter(
+            LlmCallerAccess access,
+            OpenAiChatAdapter adapter,
+            LlmExactChatCache cache,
+            LlmCacheHeaders headers,
+            boolean exactTextBlocks,
+            boolean exactJsonObject) {
         var router = new Router();
         new OpenAiApi(
                         access,
@@ -2745,20 +2888,31 @@ class LlmChatExtensionsHttpTest {
                         exactTextBlocks,
                         exactJsonObject)
                 .register(router);
-        return new NettyHttp1TestServer(router);
+        return router;
     }
 
     private static final class CacheDataSource extends HikariDataSource {
         private final AtomicInteger requests = new AtomicInteger();
         private volatile boolean unavailable;
+        private volatile IntConsumer onLease;
 
         CacheDataSource(HikariConfig config) {
             super(config);
         }
 
+        void onPromotion(Runnable action) {
+            // The first three leases read the exact key, nearest vector and matched payload.
+            int promotion = requests.get() + 4;
+            onLease = index -> {
+                if (index == promotion) action.run();
+            };
+        }
+
         @Override
         public Connection getConnection() throws SQLException {
-            requests.incrementAndGet();
+            int index = requests.incrementAndGet();
+            var callback = onLease;
+            if (callback != null) callback.accept(index);
             if (unavailable) throw new SQLException("Test cache storage unavailable");
             return super.getConnection();
         }

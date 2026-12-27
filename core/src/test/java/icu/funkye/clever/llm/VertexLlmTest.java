@@ -696,6 +696,39 @@ class VertexLlmTest {
                             .doesNotContain("private-claude", "event: error");
                     assertClaudeRequest(fixture.lastCall(), true);
 
+                    String id = "\"id\":\"msg_fixture\"";
+                    String conflict = id + ",\"error\":{\"type\":\"api_error\",\"message\":\"private-vertex-error\"}";
+                    fixture.claudeReply = CLAUDE_REPLY.replace(id, conflict);
+                    fixture.claudeStream = CLAUDE_STREAM.replace(id, conflict);
+                    for (boolean stream : List.of(false, true)) {
+                        int before = fixture.calls.size();
+                        var failed = gateway.post(messages, bearer, CLAUDE_BODY.formatted(stream), headers);
+                        assertThat(failed.statusCode())
+                                .as("Vertex Claude stream=%s", stream)
+                                .isEqualTo(502);
+                        assertThat(failed.body())
+                                .doesNotContain(
+                                        "private-vertex-error",
+                                        "private-claude",
+                                        "msg_fixture",
+                                        "new-signature",
+                                        "message_start",
+                                        "input_tokens");
+                        assertThat(fixture.calls.stream().skip(before).filter(call -> !call.path()
+                                        .equals("/token")))
+                                .singleElement()
+                                .satisfies(call -> assertClaudeRequest(call, stream));
+                        var failedId = failed.headers()
+                                .firstValue("x-clever-request-id")
+                                .orElseThrow();
+                        var attempt = settled(usage, team, failedId);
+                        assertThat(attempt.streaming()).isEqualTo(stream);
+                        assertThat(attempt.outcome()).isEqualTo("UPSTREAM_ERROR");
+                        assertThat(attempt.inputTokens()).isNull();
+                        assertThat(attempt.outputTokens()).isNull();
+                        assertThat(attempt.totalTokens()).isNull();
+                    }
+
                     var countBody =
                             """
                             {"model":"claude","messages":[{"role":"user","content":"count only"}]}

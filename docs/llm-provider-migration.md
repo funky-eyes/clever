@@ -95,6 +95,7 @@ The official upstream examples for counting and Responses do not cover all contr
 | --- | --- |
 | Count and non-null `error` | Reject the estimate. A count receipt has no inference tokens. |
 | Completed response and non-null `error` | Reject the buffered result or terminal event. Do not publish its token totals as successful usage. |
+| Anthropic Message with a non-null `error` | Reject the message before exposing content or using its counters. For SSE, the same rule applies to the message nested in `message_start`. |
 | Bedrock event containing a non-null `error` | Reject the envelope before consuming its payload. Preserve confirmed counts from earlier events. A field named `error` inside a legitimate tool argument is application data. |
 | Runway submission timeout after dispatch | Record the failed attempt and retain the request quota. Verify the provider's state separately before resubmitting. |
 

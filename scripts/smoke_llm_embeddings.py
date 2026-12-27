@@ -15,7 +15,7 @@ import time
 
 from openai import OpenAI
 
-from smoke_llm_openai_sdk import api, expect_error, gateway
+from smoke_llm_openai_sdk import api, expect_error, gateway, wait_caller_revoked, wait_caller_snapshots, wait_model_update
 
 
 class Provider(BaseHTTPRequestHandler):
@@ -79,6 +79,7 @@ class Provider(BaseHTTPRequestHandler):
 def exercise(installations):
     settings = {
         "CLEVER_DB_DIALECT": "postgresql",
+        "CLEVER_LLM_ACCOUNTING_MODE": "database",
         "CLEVER_DB_URL": os.environ["CLEVER_TEST_POSTGRES_URL"],
         "CLEVER_DB_USER": os.environ["CLEVER_TEST_POSTGRES_USER"],
         "CLEVER_DB_PASSWORD": os.environ["CLEVER_TEST_POSTGRES_PASSWORD"],
@@ -133,6 +134,7 @@ def exercise(installations):
 
         issued = token([public_id, chat_id])
         access = issued["access_token"]
+        wait_caller_snapshots((first, second), access, ("embed-public", "chat-public"))
 
         def sdk(replica, credential=access):
             return stack.enter_context(OpenAI(base_url=replica + "/v1", api_key=credential, max_retries=0))
@@ -148,7 +150,9 @@ def exercise(installations):
         expect_error(lambda: b.chat.completions.create(model="embed-public", messages=[
             {"role": "user", "content": "hello"},
         ]), 403, "model_access_denied")
-        expect_error(lambda: embed(sdk(second, token([], other_team)["access_token"])), 403, "model_access_denied")
+        foreign = token([], other_team)["access_token"]
+        wait_caller_snapshots((first, second), foreign)
+        expect_error(lambda: embed(sdk(second, foreign)), 403, "model_access_denied")
         expect_error(lambda: embed(sdk(second, "invalid")), 401, "invalid_api_key")
         for raw in (b'{"model":"embed-public","input":[]}', b'{"model":"embed-public","input":["text",1]}',
                     b'{"model":"embed-public","input":"x","input":"y"}', b'{"model":"embed-public","input":"x"}{}'):
@@ -198,11 +202,14 @@ def exercise(installations):
         provider.mode = "ok"
         quota_path = root + "quotas/models/" + public_id
         manage("PUT", quota_path, {"version": 0, "daily_tokens": 3})
+        wait_model_update(manage, (first, second), team, public_id, "embed-public")
         assert embed(a).usage.total_tokens == 3
         hits = len(provider.calls)
         expect_error(lambda: embed(b), 429, "quota_exceeded")
         assert len(provider.calls) == hits
-        hidden = sdk(second, token([hidden_id])["access_token"])
+        hidden_access = token([hidden_id])["access_token"]
+        wait_caller_snapshots((first, second), hidden_access, ("embed-hidden",))
+        hidden = sdk(second, hidden_access)
         assert embed(hidden, model="embed-hidden").model == "embed-hidden"
         backup_key = secrets.token_urlsafe(20)
         backup = manage("POST", root + "providers", {
@@ -214,6 +221,7 @@ def exercise(installations):
             "version": 0,
             "targets": [{"provider_id": backup, "provider_model": "wire-backup"}],
         })
+        wait_model_update(manage, (first, second), team, hidden_id, "embed-hidden")
         provider.mode = "fallback"
         assert embed(hidden, model="embed-hidden").model == "embed-hidden"
         backup_call = provider.calls[-1]
@@ -224,6 +232,7 @@ def exercise(installations):
         assert (attempts["requests"], attempts["attempts"], attempts["tokens"]["total"]) == (2, 3, 6)
         manage("DELETE", "/tokens/" + issued["token"]["id"], expected=204)
         hits = len(provider.calls)
+        wait_caller_revoked(second, access)
         expect_error(lambda: embed(b), 401, "invalid_api_key")
         assert len(provider.calls) == hits
         print("PASS two installed replicas, four SDK input shapes, float/base64, zero-dispatch grant/capability fences, "
