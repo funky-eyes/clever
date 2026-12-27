@@ -58,6 +58,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -359,6 +361,10 @@ class OpenAiVideoHttpTest {
         "alibaba, redirect",
         "volcengine, redirect",
         "runwayml, redirect",
+        "zhipuai, default",
+        "zhipuai, redirect",
+        "runwayml, unconfirmed",
+        "runwayml, timeout",
         "alibaba, different-port",
         "volcengine, missing-trust"
     })
@@ -366,7 +372,7 @@ class OpenAiVideoHttpTest {
     void submitsPollsAndDownloadsNativeVideoWithTheOriginalGrant(String wire, String delivery) throws Exception {
         var previousTls = SSLContext.getDefault();
         try (var asset = new SignedAsset();
-                var provider = new NativeProvider(wire, asset.url());
+                var provider = new NativeProvider(wire, asset.url(), delivery);
                 var db = database()) {
             SSLContext.setDefault(asset.clientTls);
             try (var transport = new ApacheLlmTransport(2, TIMEOUT);
@@ -430,7 +436,13 @@ class OpenAiVideoHttpTest {
                         TelemetryTracer.disabled(),
                         settings);
                 var downloads = new Router();
-                try (var adapter = new OpenAiChatAdapter(transport, TIMEOUT, LIMIT, LIMIT, METRICS, usage)) {
+                try (var adapter = new OpenAiChatAdapter(
+                        transport,
+                        delivery.equals("timeout") ? Duration.ofSeconds(1) : TIMEOUT,
+                        LIMIT,
+                        LIMIT,
+                        METRICS,
+                        usage)) {
                     var router = new Router();
                     var events = new java.util.concurrent.CopyOnWriteArrayList<LlmChatGuardrails.Event>();
                     var api = new OpenAiApi(
@@ -457,13 +469,56 @@ class OpenAiVideoHttpTest {
                         awaitQuotaWindow();
                         var createdResponse =
                                 gateway.post(VIDEOS, caller, REQUEST, Map.of("x-caller-private", List.of("private")));
+                        provider.releaseReply.countDown();
+                        if (delivery.equals("unconfirmed") || delivery.equals("timeout")) {
+                            boolean timeout = delivery.equals("timeout");
+                            error(
+                                    createdResponse,
+                                    timeout ? 504 : 502,
+                                    timeout ? "upstream_timeout" : "upstream_error");
+                            assertThat(createdResponse.body())
+                                    .doesNotContain(NATIVE_ID, SECRET, "一朵花绽放", "private-reply", "total_tokens");
+                            // Dispatch occurred. Never retry or refund the accepted request when the outcome is
+                            // unknown.
+                            error(gateway.post(VIDEOS, caller, REQUEST), 429, "quota_exceeded");
+                            assertThat(provider.calls).hasValue(1);
+                            assertThat(provider.submissions).hasValue(1);
+                            assertThat(provider.submission.get().path("model").textValue())
+                                    .isEqualTo("gen4.5");
+                            assertThat(asset.calls).hasValue(0);
+                            var receipt = createdResponse
+                                    .headers()
+                                    .firstValue("x-clever-request-id")
+                                    .orElseThrow();
+                            assertThat(usage.diagnostics(team, receipt))
+                                    .singleElement()
+                                    .satisfies(attempt -> {
+                                        assertThat(attempt.operation()).isEqualTo("VIDEO");
+                                        assertThat(attempt.outcome()).isEqualTo(timeout ? "TIMEOUT" : "UPSTREAM_ERROR");
+                                        assertThat(attempt.inputTokens()).isNull();
+                                        assertThat(attempt.outputTokens()).isNull();
+                                        assertThat(attempt.totalTokens()).isNull();
+                                    });
+                            var settled = usage.aggregate(team, null, model.id());
+                            assertThat(settled.requests()).isOne();
+                            assertThat(settled.attempts()).isOne();
+                            assertThat(settled.pending()).isZero();
+                            assertThat(settled.succeeded()).isZero();
+                            assertThat(settled.reported()).isZero();
+                            assertThat(settled.timedOut()).isEqualTo(timeout ? 1L : 0L);
+                            assertThat(settled.upstreamErrors()).isEqualTo(timeout ? 0L : 1L);
+                            assertThat(settled.total()).isNull();
+                            return;
+                        }
                         var created = body(createdResponse, 200);
                         assertThat(created.path("model").stringValue(null)).isEqualTo("video");
                         assertThat(events).hasSize(2).endsWith(guardEvent(LlmChatGuardrails.Mode.MONITOR));
-                        assertThat(created.path("status").stringValue(null)).isEqualTo("queued");
+                        assertThat(created.path("status").stringValue(null))
+                                .isEqualTo(provider.zhipu ? "in_progress" : "queued");
                         assertThat(createdResponse.body()).doesNotContain(NATIVE_ID, SECRET, "一朵花绽放");
                         assertThat(provider.submissions).hasValue(1);
-                        assertThat(provider.submission.get()).isEqualTo(provider.expected());
+                        assertThat(provider.submission.get())
+                                .isEqualTo(provider.expected(created.path("id").textValue()));
                         error(gateway.post(VIDEOS, caller, REQUEST), 429, "quota_exceeded");
                         int checks = events.size();
                         String path = VIDEOS + "/" + created.path("id").stringValue(null);
@@ -479,6 +534,16 @@ class OpenAiVideoHttpTest {
                             var unknown = gateway.get(path, caller);
                             error(unknown, 502, "upstream_error");
                             assertThat(unknown.body()).doesNotContain("unknown-private-state", NATIVE_ID, SECRET);
+                            // A failed poll leaves the existing charge and the nonterminal job unchanged.
+                            var unchanged = usage.aggregate(team, null, model.id());
+                            assertThat(unchanged.requests()).isOne();
+                            assertThat(unchanged.attempts()).isOne();
+                            assertThat(unchanged.succeeded()).isOne();
+                            assertThat(unchanged.upstreamErrors()).isZero();
+                            assertThat(unchanged.reported()).isZero();
+                            assertThat(unchanged.total()).isNull();
+                            assertThat(provider.submissions).hasValue(1);
+                            assertThat(asset.calls).hasValue(0);
                             provider.runwayState.set("RUNNING");
                         }
                         assertThat(body(gateway.get(path, caller), 200)
@@ -489,13 +554,15 @@ class OpenAiVideoHttpTest {
                                 .isEqualTo(409);
                         assertThat(asset.calls).hasValue(0);
                         provider.completed.set(true);
-                        provider.resultUrl.set(null);
-                        error(gateway.get(path, caller), 502, null);
-                        assertThat(asset.calls).hasValue(0);
-                        provider.resultUrl.set(asset.url());
                         provider.pollId.set("mismatched-native-id");
                         error(gateway.get(path, caller), 502, null);
                         provider.pollId.set(NATIVE_ID);
+                        provider.resultUrl.set(null);
+                        // Zhipu requires the asset only for a download. Its status response may omit the URL.
+                        if (provider.zhipu) error(proxy.get(path + "/content", caller), 502, "upstream_error");
+                        else error(gateway.get(path, caller), 502, null);
+                        assertThat(asset.calls).hasValue(0);
+                        provider.resultUrl.set(asset.url());
                         var complete = gateway.get(path, caller);
                         assertThat(body(complete, 200).path("model").stringValue(null))
                                 .isEqualTo("video");
@@ -805,6 +872,9 @@ class OpenAiVideoHttpTest {
     static final class NativeProvider implements AutoCloseable {
         private final boolean wan;
         private final boolean runway;
+        private final boolean zhipu;
+        private final String delivery;
+        private final CountDownLatch releaseReply = new CountDownLatch(1);
         private final AtomicReference<String> runwayState = new AtomicReference<>("RUNNING");
         private final HttpServer server;
         final AtomicInteger calls = new AtomicInteger();
@@ -817,6 +887,12 @@ class OpenAiVideoHttpTest {
                 new java.util.concurrent.atomic.AtomicBoolean();
 
         NativeProvider(String wire, String assetUrl) throws IOException {
+            this(wire, assetUrl, "default");
+        }
+
+        NativeProvider(String wire, String assetUrl, String delivery) throws IOException {
+            this.delivery = delivery;
+            zhipu = "zhipuai".equals(wire);
             wan = WanVideoWire.ADAPTER.equals(wire);
             runway = RunwayVideoWire.ADAPTER.equals(wire);
             resultUrl = new AtomicReference<>(assetUrl);
@@ -834,6 +910,10 @@ class OpenAiVideoHttpTest {
                         : runway ? "/v1/text_to_video" : "/api/v3/contents/generations/tasks";
                 String pollPrefix =
                         wan ? "/api/v1/tasks/" : runway ? "/v1/tasks/" : "/api/v3/contents/generations/tasks/";
+                if (zhipu) {
+                    submitPath = "/api/paas/v4/videos/generations";
+                    pollPrefix = "/api/paas/v4/async-result/";
+                }
                 boolean post = path.equals(submitPath) && "POST".equals(exchange.getRequestMethod());
                 boolean poll = path.equals(pollPrefix + NATIVE_ID) && "GET".equals(exchange.getRequestMethod());
                 var headers = exchange.getRequestHeaders();
@@ -855,9 +935,33 @@ class OpenAiVideoHttpTest {
                 if (post) {
                     submissions.incrementAndGet();
                     submission.set(JSON.readTree(exchange.getRequestBody()));
+                    if (delivery.equals("timeout")) {
+                        try {
+                            if (!releaseReply.await(8, TimeUnit.SECONDS))
+                                throw new IOException("Timed out waiting for the caller to finish");
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            throw new IOException(interrupted);
+                        }
+                        return;
+                    }
+                    if (delivery.equals("unconfirmed")) {
+                        var rejected = JSON.createObjectNode().put("id", NATIVE_ID);
+                        rejected.putObject("error").put("message", "private-reply");
+                        rejected.putObject("usage").put("total_tokens", 999);
+                        Provider.reply(exchange, 200, "application/json", rejected.toString());
+                        return;
+                    }
                 }
                 var response = JSON.createObjectNode();
-                if (wan) {
+                if (zhipu) {
+                    response.put("id", post ? NATIVE_ID : pollId.get())
+                            .put("model", model())
+                            .put("task_status", !post && completed.get() ? "SUCCESS" : "PROCESSING");
+                    response.set("request_id", submission.get().path("request_id"));
+                    if (!post && completed.get())
+                        response.putArray("video_result").addObject().put("url", resultUrl.get());
+                } else if (wan) {
                     var output = response.putObject("output")
                             .put("task_id", post ? NATIVE_ID : pollId.get())
                             .put("task_status", post ? "PENDING" : completed.get() ? "SUCCEEDED" : "RUNNING");
@@ -888,15 +992,24 @@ class OpenAiVideoHttpTest {
         }
 
         String base() {
-            return "http://127.0.0.1:" + server.getAddress().getPort()
-                    + (wan ? "/compatible-mode/v1/" : runway ? "/v1/" : "/api/v3/");
+            String base = "http://127.0.0.1:" + server.getAddress().getPort();
+            if (zhipu) return base + "/api/paas/v4/";
+            return base + (wan ? "/compatible-mode/v1/" : runway ? "/v1/" : "/api/v3/");
         }
 
         String model() {
+            if (zhipu) return MODEL;
             return wan ? "wan2.6-t2v" : runway ? "gen4.5" : "doubao-seedance-2-0-260128";
         }
 
-        private JsonNode expected() {
+        private JsonNode expected(String publicId) {
+            if (zhipu)
+                return JSON.createObjectNode()
+                        .put("model", MODEL)
+                        .put("prompt", "一朵花绽放")
+                        .put("duration", 5)
+                        .put("size", "1280x720")
+                        .put("request_id", OpenAiVideoWire.requestId(publicId));
             if (runway)
                 return JSON.readTree(
                         """
@@ -916,6 +1029,7 @@ class OpenAiVideoHttpTest {
 
         @Override
         public void close() {
+            releaseReply.countDown();
             server.stop(0);
         }
     }

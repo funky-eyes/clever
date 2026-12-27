@@ -1,5 +1,6 @@
 package icu.funkye.clever.llm;
 
+import icu.funkye.clever.config.RuntimeSettings;
 import icu.funkye.clever.llm.OpenAiApi.Failure;
 import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.routing.GatewayResponse;
@@ -43,6 +44,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
     private final icu.funkye.clever.observability.PlatformRuntimeMetrics metrics;
     private final LlmUsageStore usageStore;
     private final OpenAiStreams streams;
+    private final boolean completeToolDeltas;
     private final AzureOpenAi azure;
     private final BedrockLlm bedrock = new BedrockLlm();
     private final VertexLlm vertex = new VertexLlm();
@@ -87,6 +89,19 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             icu.funkye.clever.observability.PlatformRuntimeMetrics metrics,
             LlmUsageStore usageStore,
             AzureOpenAi azure) {
+        this(http, timeout, maxRequestBytes, maxResponseBytes, metrics, usageStore, azure, RuntimeSettings.getenv());
+    }
+
+    OpenAiChatAdapter(
+            ApacheLlmTransport http,
+            Duration timeout,
+            int maxRequestBytes,
+            int maxResponseBytes,
+            icu.funkye.clever.observability.PlatformRuntimeMetrics metrics,
+            LlmUsageStore usageStore,
+            AzureOpenAi azure,
+            Map<String, String> settings) {
+        this.completeToolDeltas = completeToolDeltas(settings);
         this.metrics = metrics;
         this.usageStore = usageStore;
         this.streams = new OpenAiStreams(http, timeout, maxResponseBytes, metrics);
@@ -95,6 +110,18 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         this.timeout = timeout;
         this.maxRequestBytes = maxRequestBytes;
         this.maxResponseBytes = maxResponseBytes;
+    }
+
+    static boolean completeToolDeltas(Map<String, String> settings) {
+        String key = "CLEVER_LLM_CHAT_COMPLETE_TOOL_DELTAS";
+        var value = settings.get(key);
+        if (value == null || value.isBlank() || "false".equalsIgnoreCase(value)) return false;
+        if ("true".equalsIgnoreCase(value)) return true;
+        throw new IllegalArgumentException(key + " must be true or false");
+    }
+
+    private OpenAiTools.Selection streamTools(OpenAiTools.Selection tools, boolean anthropic, boolean azure) {
+        return completeToolDeltas && !anthropic && !azure ? tools.withCompleteDeltas() : tools;
     }
 
     LlmHeadroom headroom(UpstreamTargetPolicy targets) {
@@ -255,7 +282,15 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         if (usage != null && input.stream() && !anthropic) usage.expectChat(chat, model.providerModel(), azure);
         if (input.stream())
             return streams.openResponsesFromChat(
-                    request, model.name(), input, tools, abort, usage, deadline, anthropic, azure);
+                    request,
+                    model.name(),
+                    input,
+                    streamTools(tools, anthropic, azure),
+                    abort,
+                    usage,
+                    deadline,
+                    anthropic,
+                    azure);
         try {
             var result = buffered(
                     request, abort, model.name(), remaining(deadline), tools, anthropic, azure, usage, null, false, 1);
@@ -1579,6 +1614,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         if (usage != null && streaming && !anthropic && audioFormat == null)
             usage.expectChat(body, model.providerModel(), azure);
         if (streaming) {
+            tools = streamTools(tools, anthropic, azure);
             return messagesOutput
                     ? streams.openMessagesFromChat(request, model.name(), tools, abort, usage, deadline, azure)
                     : streams.open(

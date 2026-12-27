@@ -481,8 +481,8 @@ tests/e2e/src/cases/vertex-gemini-function-calling-e2e.test.ts	Direct	Referenced
 tests/e2e/src/cases/vertex-gemini-system-only-e2e.test.ts	Related	Gemini calls	H22 H23 B26	450
 tests/e2e/src/cases/vertex-secret-shape-error-e2e.test.ts	Direct	Referenced by a review row	B20	450
 tests/e2e/src/cases/video-followup-failure-labels-e2e.test.ts	Direct	Referenced by a review row	J09	446 450
-tests/e2e/src/cases/videos-e2e.test.ts	Direct	Referenced by a review row	P11 E17	450
-tests/e2e/src/cases/videos-providers-e2e.test.ts	Direct	Referenced by a review row	P08 P09 P10 P12 J09 E18 E19	446 450
+tests/e2e/src/cases/videos-e2e.test.ts	Direct	Referenced by a review row	P09 P13 E17	450
+tests/e2e/src/cases/videos-providers-e2e.test.ts	Direct	Referenced by a review row	P08 P10 P11 P12 P13 J09 E18 E19	446 450
 tests/e2e/src/cases/videos-sora-content-proxy-e2e.test.ts	Direct	Referenced by a review row	P13 J08	450
 tests/e2e/src/cases/vision-input-e2e.test.ts	Related	Vision input	H11 F08	450
 tests/e2e/src/cases/vision-messages-e2e.test.ts	Related	Vision input	H11 F08	450

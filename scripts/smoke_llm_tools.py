@@ -118,6 +118,13 @@ class Provider(BaseHTTPRequestHandler):
             self.wfile.flush()
 
         try:
+            if mode == "whole-calls":
+                send({"role": "assistant", "tool_calls": [call(0, "weather", ARGUMENTS)]})
+                send({"tool_calls": [call(1, "time", "{}")]})
+                send({}, "stop")
+                send(usage=USAGE)
+                self.wfile.write(b"data: [DONE]\n\n")
+                return
             first = {"index": 0, **call(0, "weather", ARGUMENTS[:10])}
             if mode == "bad-first":
                 first["index"] = 128
@@ -197,6 +204,7 @@ def verify(jar):
         "CLEVER_BOOTSTRAP_ADMIN_PASSWORD": secrets.token_urlsafe(32),
         "CLEVER_UPSTREAM_REQUEST_TIMEOUT_MS": "8000",
         "CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS": "250",
+        "CLEVER_LLM_CHAT_COMPLETE_TOOL_DELTAS": "true",
     }
     with ExitStack() as stack:
         providers = []
@@ -416,9 +424,38 @@ def verify(jar):
         # The malformed continuation leaves one validated tool-call prefix available for estimation.
         assert usage["estimated_tokens"] == {"attempts": 1, "input": 71, "output": 7, "total": 78}, usage
         assert usage["tokens"] == {"input": 77, "output": 16, "cached": None, "total": 93}, usage
+        with chat(
+            "whole-calls", tools=tools, stream=True, stream_options={"include_usage": True}
+        ) as stream:
+            frames = list(stream)
+            first_call, second_call = (
+                frame.choices[0].delta.tool_calls[0] for frame in frames[:2]
+            )
+            assert (first_call.index, first_call.id, first_call.function.name, first_call.function.arguments) == (
+                0, "call_0", "weather", ARGUMENTS
+            )
+            assert (second_call.index, second_call.id, second_call.function.name, second_call.function.arguments) == (
+                1, "call_1", "time", "{}"
+            )
+            assert len(frames) == 4 and all(frame.model == "chat" for frame in frames)
+            assert frames[2].choices[0].finish_reason == "tool_calls"
+            assert frames[3].usage.total_tokens == 5
+        assert len(primary.hits) == 9 and not backup.hits
+        authorized, path, body = primary.hits[-1]
+        assert authorized and path == "/v1/chat/completions" and body["model"] == "vendor-native"
+        for _ in range(100):
+            status, updated = api(first, "GET", root + "usage?" + query, bearer=admin)
+            assert status == 200
+            if updated["usage_states"]["provider_reported"] == 4:
+                break
+            time.sleep(0.05)
+        assert (updated["requests"], updated["attempts"], updated["first_content_events"]) == (9, 9, 5), updated
+        assert updated["usage_states"] == {**usage["usage_states"], "provider_reported": 4}, updated
+        assert updated["estimated_tokens"] == usage["estimated_tokens"], updated
+        assert updated["tokens"] == {"input": 79, "output": 19, "cached": None, "total": 98}, updated
         print(
-            "PASS function tools via OpenAI SDK on two replicas; JSON, tool result, incremental SSE, zero replay, "
-            "15 provider-reported tokens and 78 estimated tokens from one interrupted attempt"
+            "PASS OpenAI SDK function tools on two replicas including indexed fragments and whole calls "
+            "without indices, zero replay, 20 provider-reported tokens and 78 estimated tokens"
         )
 
 

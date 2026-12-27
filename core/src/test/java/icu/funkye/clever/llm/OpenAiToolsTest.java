@@ -103,6 +103,73 @@ class OpenAiToolsTest {
                 .isInstanceOf(OpenAiApi.Failure.class);
     }
 
+    @Test
+    void acceptsOnlyCompleteDistinctIndexlessCallsWithinTheSelectedChoice() {
+        var allowed = new OpenAiTools.Selection(Set.of("lookup"), 2).withCompleteDeltas();
+        String second = CALL.replace("call_1", "call_2");
+        String calls = CALL + "," + second;
+        var stream = new OpenAiStreamChunks("public", false, null, allowed);
+        var result = stream.transform(OpenAiChatJson.object(chunk(calls, "\"stop\"")));
+        var choice = result.at("/choices/0");
+        assertThat(choice.at("/delta/tool_calls/0/index").asInt(-1)).isZero();
+        assertThat(choice.at("/delta/tool_calls/1/index").asInt(-1)).isOne();
+        assertThat(choice.path("finish_reason").stringValue(null)).isEqualTo("tool_calls");
+        assertThat(stream.project(bytes("[DONE]"))).isSameAs(OpenAiStreamChunks.DONE);
+        for (String invalid : List.of(
+                CALL.replace("{}", "{"),
+                CALL.replace("{}", "[]"),
+                CALL.replace("{}", "null"),
+                CALL.replace("{}", "{}{}"),
+                CALL.replace("{}", "{\\\"a\\\":1,\\\"a\\\":2}"),
+                CALL.replace("{}", " ".repeat(65535) + "{}"),
+                CALL.replace("{}", "{\\\"a\\\":\\\"\\\\uD800\\\"}"),
+                CALL.replace("\"{}\"", "null"),
+                CALL.replace(",\"arguments\":\"{}\"", ""),
+                CALL.replace("\"id\":\"call_1\",", ""),
+                CALL.replace("call_1", "\\uD800"),
+                CALL.replace("\"type\":\"function\",", ""),
+                CALL.replace("lookup", "wrong"),
+                CALL.replace("\"id\":", "\"index\":null,\"id\":"),
+                CALL + "," + CALL,
+                START + "," + second,
+                second + "," + START)) {
+            var candidate = new OpenAiStreamChunks("public", false, null, allowed);
+            assertThatThrownBy(() -> candidate.project(chunk(invalid, "\"tool_calls\"")))
+                    .isInstanceOf(OpenAiApi.Failure.class);
+        }
+        for (var limited : List.of(
+                ONE,
+                new OpenAiTools.Selection(Set.of("lookup"), 2),
+                new OpenAiTools.Selection(Set.of(), 0).withCompleteDeltas(),
+                new OpenAiTools.Selection(Set.of("lookup"), 1, true).withCompleteDeltas())) {
+            var candidate = new OpenAiStreamChunks("public", false, null, limited);
+            assertThatThrownBy(() -> candidate.project(chunk(CALL, "\"stop\""))).isInstanceOf(OpenAiApi.Failure.class);
+        }
+        for (var pair :
+                List.of(List.of(START, second), List.of(CALL, TAIL), List.of(CALL, START), List.of(CALL, CALL))) {
+            var candidate = new OpenAiStreamChunks("public", false, null, allowed);
+            candidate.project(chunk(pair.getFirst(), "null"));
+            assertThatThrownBy(() -> candidate.project(chunk(pair.getLast(), "\"tool_calls\"")))
+                    .isInstanceOf(OpenAiApi.Failure.class);
+        }
+        var limited = new OpenAiStreamChunks("public", false, null, ONE.withCompleteDeltas());
+        limited.project(chunk(CALL, "null"));
+        assertThatThrownBy(() -> limited.project(chunk(second, "\"tool_calls\"")))
+                .isInstanceOf(OpenAiApi.Failure.class);
+        var indexed = new OpenAiStreamChunks("public", false, null, allowed);
+        indexed.project(chunk(START, "null"));
+        assertThatThrownBy(() -> indexed.project(chunk(TAIL, "\"stop\""))).isInstanceOf(OpenAiApi.Failure.class);
+
+        var boundary = new OpenAiStreamChunks("public", false, null, allowed);
+        var exact = CALL.replace("{}", " ".repeat(65534) + "{}");
+        var last = boundary.transform(OpenAiChatJson.object(chunk(exact, "\"length\"")));
+        assertThat(last.at("/choices/0/finish_reason").stringValue(null)).isEqualTo("length");
+        assertThat(last.at("/choices/0/delta/tool_calls/0/function/arguments")
+                        .stringValue()
+                        .length())
+                .isEqualTo(65536);
+    }
+
     private static String request(String definitions, String options) {
         return """
                 {"model":"public","tools":[%s],%s,

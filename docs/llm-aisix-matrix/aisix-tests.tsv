@@ -487,8 +487,8 @@ tests/e2e/src/cases/vertex-gemini-function-calling-e2e.test.ts	E2E case	B21	Refe
 tests/e2e/src/cases/vertex-gemini-system-only-e2e.test.ts	E2E case		Inventory only	acf91739920a787525147c7db887576c8827deda
 tests/e2e/src/cases/vertex-secret-shape-error-e2e.test.ts	E2E case	B20	Referenced in review	630e9a5a51eec5d52fecd6d0d681539594a4f86b
 tests/e2e/src/cases/video-followup-failure-labels-e2e.test.ts	E2E case	J09	Referenced in review	e8f535dc72b2c2642d3735ee3ccb1017b514e7c3
-tests/e2e/src/cases/videos-e2e.test.ts	E2E case	P11 E17	Referenced in review	5bc763c352c4086926efb24fd8979efe10b7c927
-tests/e2e/src/cases/videos-providers-e2e.test.ts	E2E case	P08 P09 P10 P12 J09 E18 E19	Referenced in review	4ea570ea79e0cfa6c0439f1bbe874a7423928331
+tests/e2e/src/cases/videos-e2e.test.ts	E2E case	P09 P13 E17	Referenced in review	5bc763c352c4086926efb24fd8979efe10b7c927
+tests/e2e/src/cases/videos-providers-e2e.test.ts	E2E case	P08 P10 P11 P12 P13 J09 E18 E19	Referenced in review	4ea570ea79e0cfa6c0439f1bbe874a7423928331
 tests/e2e/src/cases/videos-sora-content-proxy-e2e.test.ts	E2E case	P13 J08	Referenced in review	736f0095dc1aec824bf10341f0d39893592941ce
 tests/e2e/src/cases/vision-input-e2e.test.ts	E2E case		Inventory only	b4d0ec5388bd5560dccc8a8cbd5e7ac3358cde34
 tests/e2e/src/cases/vision-messages-e2e.test.ts	E2E case		Inventory only	319437fb5917a8e6c4fa7d6e5b4a88b1d119308a

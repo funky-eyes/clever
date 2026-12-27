@@ -72,9 +72,9 @@ class BedrockBatchHttpTest {
             {"model":"alias","input":["one","two","one"],"dimensions":256,"encoding_format":"base64"}
             """;
 
-    private record Call(String path, String authorization, String session, JsonNode body) {}
+    record Call(String path, String authorization, String session, JsonNode body) {}
 
-    private record Client(
+    record Client(
             NettyHttp1TestServer gateway,
             String bearer,
             String team,
@@ -86,7 +86,8 @@ class BedrockBatchHttpTest {
             JdbcLlmRegistry registry,
             String provider,
             String tokenId,
-            AtomicReference<Runnable> onReply) {
+            AtomicReference<Runnable> onReply,
+            AtomicReference<byte[]> nextReply) {
         HttpResponse<String> chat(String body) throws Exception {
             return gateway.post("/v1/chat/completions", bearer, body);
         }
@@ -135,7 +136,7 @@ class BedrockBatchHttpTest {
     }
 
     @FunctionalInterface
-    private interface Scenario {
+    interface Scenario {
         void verify(Client client) throws Exception;
     }
 
@@ -621,7 +622,7 @@ class BedrockBatchHttpTest {
         });
     }
 
-    private static void signed(Call call, String path) {
+    static void signed(Call call, String path) {
         assertThat(call.path).isEqualTo(path);
         assertThat(call.authorization)
                 .startsWith("AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/")
@@ -635,10 +636,25 @@ class BedrockBatchHttpTest {
 
     private static void fixture(String providerModel, boolean fallback, int responseLimit, Scenario scenario)
             throws Exception {
+        var capability = providerModel.startsWith("amazon.titan-")
+                ? LlmRegistry.Capability.EMBEDDINGS
+                : LlmRegistry.Capability.CHAT;
+        fixture(providerModel, capability, fallback, responseLimit, scenario);
+    }
+
+    static void fixture(
+            String providerModel,
+            LlmRegistry.Capability capability,
+            boolean fallback,
+            int responseLimit,
+            Scenario scenario)
+            throws Exception {
         var calls = new CopyOnWriteArrayList<Call>();
         var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var onReply = new AtomicReference<Runnable>();
-        upstream.createContext("/", exchange -> respond(exchange, calls, onReply.getAndSet(null)));
+        var nextReply = new AtomicReference<byte[]>();
+        upstream.createContext(
+                "/", exchange -> respond(exchange, calls, onReply.getAndSet(null), nextReply.getAndSet(null)));
         var config = new HikariConfig();
         config.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
         config.setUsername("sa");
@@ -657,17 +673,7 @@ class BedrockBatchHttpTest {
             String origin = "http://127.0.0.1:" + upstream.getAddress().getPort();
             var provider = new LlmRegistry.Provider(id(), team, "cloud", origin + "/fixture", "bedrock", true, true, 0);
             registry.createProvider(provider, AWS);
-            var model = new LlmRegistry.Model(
-                    id(),
-                    team,
-                    "alias",
-                    provider.id(),
-                    providerModel,
-                    true,
-                    0,
-                    providerModel.startsWith("amazon.titan-")
-                            ? LlmRegistry.Capability.EMBEDDINGS
-                            : LlmRegistry.Capability.CHAT);
+            var model = new LlmRegistry.Model(id(), team, "alias", provider.id(), providerModel, true, 0, capability);
             registry.createModel(model);
             if (fallback) {
                 var secondary =
@@ -718,7 +724,8 @@ class BedrockBatchHttpTest {
                         registry,
                         provider.id(),
                         token.jti(),
-                        onReply));
+                        onReply,
+                        nextReply));
             }
         } finally {
             upstream.stop(0);
@@ -729,13 +736,31 @@ class BedrockBatchHttpTest {
         return UUID.randomUUID().toString();
     }
 
-    private static void respond(HttpExchange exchange, List<Call> calls, Runnable onReply) throws IOException {
+    private static void respond(HttpExchange exchange, List<Call> calls, Runnable onReply, byte[] replyOverride)
+            throws IOException {
         try (exchange) {
             String path = exchange.getRequestURI().getRawPath();
             var headers = exchange.getRequestHeaders();
             var sent = JSON.readTree(exchange.getRequestBody().readAllBytes());
             calls.add(
                     new Call(path, headers.getFirst("Authorization"), headers.getFirst("x-amz-security-token"), sent));
+            if (replyOverride != null) {
+                if (onReply != null) onReply.run();
+                boolean stream = path.endsWith("-stream");
+                exchange.getResponseHeaders()
+                        .set("Content-Type", stream ? BedrockEventStream.CONTENT_TYPE : "application/json");
+                exchange.sendResponseHeaders(200, replyOverride.length);
+                var body = exchange.getResponseBody();
+                if (stream && replyOverride.length > 21) {
+                    // Write the prelude and the start of the header list separately.
+                    body.write(replyOverride, 0, 5);
+                    body.flush();
+                    body.write(replyOverride, 5, 16);
+                    body.flush();
+                    body.write(replyOverride, 21, replyOverride.length - 21);
+                } else body.write(replyOverride);
+                return;
+            }
             int status = 200;
             ObjectNode result = JSON.createObjectNode();
             var text = sent.path("inputText").stringValue("");

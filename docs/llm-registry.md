@@ -560,7 +560,11 @@ Send one to 128 unique `tools` of type `function`. Function names use 1–64 ASC
 
 For a tool completion, read `message.tool_calls`, which contains the call ID and function name with the argument string. The application validates that string and decides whether to execute the function. To continue the conversation, send the assistant message with its original `tool_calls` and a text `tool` message for each result using its `tool_call_id`. The gateway authorizes and meters this as a new completion.
 
-In SSE, consume `delta.tool_calls` by index. The first delta for an index identifies the function call and later deltas carry argument fragments. Assemble fragments in the client. Wait for `finish_reason=tool_calls` and `[DONE]` before executing. Clever validates the tool shape and selected function names without assembling or interpreting arguments. Text and tool responses use the same quotas, timeouts and usage reporting. [OpenAI function calling](https://developers.openai.com/api/docs/guides/function-calling)
+In SSE, consume `delta.tool_calls` by index. The first delta for an index identifies the function call and later deltas carry argument fragments. Assemble fragments in the client. Wait for `finish_reason=tool_calls` and `[DONE]` before executing. Clever validates indexed tool calls against the selected function names and forwards their argument fragments. Text and tool responses use the same quotas, timeouts and usage reporting. [OpenAI function calling](https://developers.openai.com/api/docs/guides/function-calling)
+
+If an OpenAI-compatible Chat endpoint streams whole tool calls without indices, set `CLEVER_LLM_CHAT_COMPLETE_TOOL_DELTAS=true` or `clever.llm.chat.complete.tool.deltas=true` on **every replica** and restart them. The option defaults to false. It applies to Chat SSE and the Messages, Responses and Gemini interfaces when translated through that Chat wire. Azure OpenAI, native provider protocols, legacy `function_call` and buffered replies keep their existing behavior.
+
+With this option, every unindexed call must have a unique ID in its choice, type `function`, an allowed function name and an argument string containing exactly one strict JSON object of at most 65,536 UTF-16 units. Clever assigns consecutive indices starting at zero per choice and maps a final `stop` to `tool_calls` for these calls. Explicit null indices, incomplete arguments, mixed indexed and unindexed calls in the same choice, and excess calls fail. Indexed streams still support argument fragments. Always wait for a successful terminal event and validate each argument against the tool's schema before execution.
 
 An OpenAI-compatible wire target, the dedicated Anthropic Chat adapter, eligible Vertex Gemini 2.0/2.5 targets, Vertex Claude and the Bedrock Converse Chat adapter also accept a strict legacy subset. Declare one to 128 unique `functions`. Omit `function_call` or set it to `auto`, `none` or `{"name":"…"}` for a declared name. History may carry an assistant `function_call` object with `name` and an `arguments` string containing one JSON object. Limit the argument string to 65,536 UTF-16 code units. Follow it by a `role: "function"` message with the matching name and text content. The dedicated Anthropic adapter links history `tool_use` and `tool_result` blocks by a generated ID. A legacy request may declare more than one `functions` entry, but more than one generated call in one choice is rejected. Do not mix legacy and modern fields. Undeclared calls and other shapes are rejected.
 
@@ -570,7 +574,7 @@ For the dedicated Anthropic adapter, omit `n` or set it to `1`. The adapter conv
 
 Run `python3 scripts/smoke_llm_legacy_functions.py <jar>` with the OpenAI Python SDK 2.14.0 against a disposable H2 database and a simulated Anthropic upstream.
 
-Run `python3 scripts/smoke_llm_tools.py <jar>` against a disposable PostgreSQL database with the environment under [Console acceptance](#console-acceptance).
+Run `python3 scripts/smoke_llm_tools.py <jar>` against a disposable PostgreSQL database with the environment under [Console acceptance](#console-acceptance). The fixture enables the complete-call option on two replicas and checks the original indexed stream, two unindexed calls, request counts and token settlement.
 
 ### Structured output
 

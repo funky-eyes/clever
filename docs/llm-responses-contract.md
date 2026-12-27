@@ -18,6 +18,38 @@ The native Lite gate checks the exact HTTPS host `api.openai.com`, port 443 and 
 
 AISIX [dispatch](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-proxy/src/dispatch.rs#L1164-L1190) treats vendor keys differently, including Azure and BYO. The [tool catalog](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-gateway/src/tool_calls.rs#L37-L73) resolves deferred tools. Its [Chat conversion](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-proxy/src/responses_bridge.rs#L716-L730) drops unsupported hosted declarations. Its [context affinity](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-proxy/src/responses_affinity.rs#L1-L27) also addresses encrypted reasoning. Clever does not translate that ciphertext. The AISIX [search replay](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/tests/e2e/src/cases/responses-bridge-tool-search-e2e.test.ts) and [Lite fallback](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/tests/e2e/src/cases/responses-lite-tools-native-key-e2e.test.ts) fixtures were unchanged at the inspected upstream head.
 
+## Restricting a stateless Chat bridge
+
+Declare tools normally. To limit this turn to one or more active functions or custom tools, set `tool_choice` to a subset. For example, the following input replays an object returned by `lookup` and requires a call to `forecast`.
+
+```json
+{
+  "model": "weather-bridge",
+  "store": false,
+  "input": [
+    {"role": "user", "content": "Can I cycle to work tomorrow?"},
+    {"type": "function_call", "call_id": "place", "name": "lookup", "arguments": "{}"},
+    {"type": "function_call_output", "call_id": "place", "output": {"city": "Kyoto"}}
+  ],
+  "tools": [
+    {"type": "function", "name": "lookup"},
+    {"type": "function", "name": "forecast"}
+  ],
+  "tool_choice": {
+    "type": "allowed_tools",
+    "mode": "required",
+    "tools": [{"type": "function", "name": "forecast"}]
+  },
+  "parallel_tool_calls": false
+}
+```
+
+Use `responses_bridge` or a `responses_auto` target eligible for Chat translation. The bridge sends the tool result as JSON text. Raw strings retain their contents. Each result must refer to a matching earlier call in the same input. Arrays, numbers, booleans and null remain unsupported as function results. Use a string if a client needs to supply those values as text. A forced native target and a stored Responses alias cannot handle either extension.
+
+Select `auto` to permit an answer without a call or `required` to require a tool on completion. List 1–128 distinct active tools. Names, namespaces and kinds must match. Use `{"type":"custom","namespace":"docs","name":"edit"}` for a namespaced custom tool. A deferred tool must first become active through the existing client search protocol when search is enabled. Unsupported selectors, undeclared names and ambiguous flattened aliases fail before provider dispatch.
+
+[The reference bridge](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/responses_bridge.rs#L1234-L1260) reduces `allowed_tools` to its mode. Clever also restricts the forwarded declarations, names exposed by replayed search results and accepted tool calls to the selected subset. Buffered and streamed responses preserve the caller's declarations and selector. [Unit cases](../core/src/test/java/icu/funkye/clever/llm/OpenAiResponsesToolChoiceTest.java) and [HTTP cases](../core/src/test/java/icu/funkye/clever/llm/OpenAiResponsesChatBridgeTest.java) cover these boundaries.
+
 ## Media contracts
 
 | Input | Supported behavior and exclusions | Loopback evidence |

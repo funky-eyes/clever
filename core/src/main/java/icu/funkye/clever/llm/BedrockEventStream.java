@@ -65,7 +65,7 @@ final class BedrockEventStream {
                 || !"application/json".equals(headers.get(":content-type"))) throw Failure.provider();
         var payload = java.util.Arrays.copyOfRange(bytes, PRELUDE + headerBytes, bytes.length - Integer.BYTES);
         var body = OpenAiChatJson.object(payload);
-        if (body == null) throw Failure.provider();
+        if (body == null || body.hasNonNull("error")) throw Failure.provider();
         return new Event(type, body);
     }
 

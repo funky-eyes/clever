@@ -10,7 +10,7 @@ from urllib.request import Request, urlopen
 
 from openai import OpenAI
 
-from smoke_llm_openai_sdk import Provider, ThreadingHTTPServer, api, expect_error, gateway
+from smoke_llm_openai_sdk import Provider, ThreadingHTTPServer, api, expect_error, gateway, wait_caller_snapshots
 
 
 USAGE = {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7}
@@ -116,6 +116,7 @@ def verify(upstream, base, admin):
         "name": "completions", "team_id": team, "permissions": ["llm.invoke"],
         "allowed_model_ids": [plain["id"], routed["id"], stream_routed["id"], chat["id"]],
     }, 201)["access_token"]
+    wait_caller_snapshots((base,), token, ("text", "routed", "stream-routed", "chat"))
 
     with OpenAI(base_url=base + "/v1", api_key=token, max_retries=0) as client:
         def complete(prompt="write a sentence", model="text", **options):

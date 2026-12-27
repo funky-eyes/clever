@@ -163,8 +163,8 @@ core/src/test/java/icu/funkye/clever/llm/OpenAiSpeechContractTest.java	Java test
 core/src/test/java/icu/funkye/clever/llm/OpenAiStreamTest.java	Java test source or fixture	B08 H02 H03 H08 H14 H15	Referenced in review	5145895b633643f26ff61fd13b6385a84a4c08b2
 core/src/test/java/icu/funkye/clever/llm/OpenAiTextCompletionsTest.java	Java test source or fixture	H16 E04	Referenced in review	2f54db16312047a0ec0114c23ee0ade8a511d1ca
 core/src/test/java/icu/funkye/clever/llm/OpenAiToolsTest.java	Java test source or fixture	H05	Referenced in review	6ce85191367aaff87a7f39cb7da313ce4c9e0f1b
-core/src/test/java/icu/funkye/clever/llm/OpenAiVideoHttpTest.java	Java test source or fixture	P08 P11 P13 J08 J09 E17 E18 E19	Referenced in review	4562f30951f7c30785c589a08d9d95831e50acea
-core/src/test/java/icu/funkye/clever/llm/OpenAiVideoJobsTest.java	Java test source or fixture	P09 P10 P11 J08	Referenced in review	8958c074fb22221139f51a398fa342e647cee970
+core/src/test/java/icu/funkye/clever/llm/OpenAiVideoHttpTest.java	Java test source or fixture	P08 P09 P10 P11 P13 J08 J09 E17 E18 E19	Referenced in review	4562f30951f7c30785c589a08d9d95831e50acea
+core/src/test/java/icu/funkye/clever/llm/OpenAiVideoJobsTest.java	Java test source or fixture	P11 J08	Referenced in review	8958c074fb22221139f51a398fa342e647cee970
 core/src/test/java/icu/funkye/clever/llm/RunwayVideoWireTest.java	Java test source or fixture	P12	Referenced in review	38d8b7ba7d16f99e531ad7c020ae0f3597b10830
 core/src/test/java/icu/funkye/clever/llm/StreamUsageAssertions.java	Java test source or fixture		Inventory only	f989a65cf06d25d976296cddc6580f94df2c7c27
 core/src/test/java/icu/funkye/clever/llm/VertexLegacyFunctionTest.java	Java test source or fixture	B21 H07	Referenced in review	8275627fc7b3b8065d198edad68741d682acb05f

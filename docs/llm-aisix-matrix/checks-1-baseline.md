@@ -141,9 +141,9 @@ AISIX passes the supplied pixel size to DashScope. On wan2.7-t2v Clever converts
 
 **0.4.0 review · Environment check.** Confirm actual supported dimensions and generated output with the chosen vendor before altering resolution conversion.
 
-- AISIX OSS — [videos.rs](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/videos.rs) · [videos-providers test](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/tests/e2e/src/cases/videos-providers-e2e.test.ts)
+- AISIX OSS — [videos.rs](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/videos.rs) · [videos test](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/tests/e2e/src/cases/videos-e2e.test.ts)
 - Clever JVM — [WanVideoWire](https://github.com/funky-eyes/clever/blob/af56118ea7a54a755a61e9b55a198e7df5c5da14/core/src/main/java/icu/funkye/clever/llm/WanVideoWire.java) · [Operator guide](https://github.com/funky-eyes/clever/blob/af56118ea7a54a755a61e9b55a198e7df5c5da14/docs/llm-registry.md?plain=1#L1602)
-- Controlled fixtures — [Unit OpenAiVideoJobsTest](https://github.com/funky-eyes/clever/blob/af56118ea7a54a755a61e9b55a198e7df5c5da14/core/src/test/java/icu/funkye/clever/llm/OpenAiVideoJobsTest.java)
+- Controlled fixtures — [Unit OpenAiVideoHttpTest](https://github.com/funky-eyes/clever/blob/af56118ea7a54a755a61e9b55a198e7df5c5da14/core/src/test/java/icu/funkye/clever/llm/OpenAiVideoHttpTest.java)
 
 ### P10
 
@@ -161,7 +161,7 @@ AISIX validates size syntax but omits size from the Ark payload. Clever derives 
 
 - AISIX OSS — [videos.rs](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/videos.rs) · [videos-providers test](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/tests/e2e/src/cases/videos-providers-e2e.test.ts)
 - Clever JVM — [SeedanceVideoWire](https://github.com/funky-eyes/clever/blob/af56118ea7a54a755a61e9b55a198e7df5c5da14/core/src/main/java/icu/funkye/clever/llm/SeedanceVideoWire.java) · [Operator guide](https://github.com/funky-eyes/clever/blob/af56118ea7a54a755a61e9b55a198e7df5c5da14/docs/llm-registry.md?plain=1#L1602)
-- Controlled fixtures — [Unit OpenAiVideoJobsTest](https://github.com/funky-eyes/clever/blob/af56118ea7a54a755a61e9b55a198e7df5c5da14/core/src/test/java/icu/funkye/clever/llm/OpenAiVideoJobsTest.java)
+- Controlled fixtures — [Unit OpenAiVideoHttpTest](https://github.com/funky-eyes/clever/blob/af56118ea7a54a755a61e9b55a198e7df5c5da14/core/src/test/java/icu/funkye/clever/llm/OpenAiVideoHttpTest.java) · [HTTP OpenAiVideoHttpTest](https://github.com/funky-eyes/clever/blob/af56118ea7a54a755a61e9b55a198e7df5c5da14/core/src/test/java/icu/funkye/clever/llm/OpenAiVideoHttpTest.java)
 
 ### P11
 
@@ -177,7 +177,7 @@ AISIX maps PROCESSING directly to in_progress. Clever reports queued on submissi
 
 **0.4.0 review · Close gap.** Retest the later submission mapping for PROCESSING, an immediate poll, a terminal result and a contradictory in-band error.
 
-- AISIX OSS — [videos.rs](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/videos.rs) · [videos test](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/tests/e2e/src/cases/videos-e2e.test.ts)
+- AISIX OSS — [videos.rs](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/videos.rs) · [videos-providers test](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/tests/e2e/src/cases/videos-providers-e2e.test.ts)
 - Clever JVM — [OpenAiVideoWire](https://github.com/funky-eyes/clever/blob/af56118ea7a54a755a61e9b55a198e7df5c5da14/core/src/main/java/icu/funkye/clever/llm/OpenAiVideoWire.java) · [Operator guide](https://github.com/funky-eyes/clever/blob/af56118ea7a54a755a61e9b55a198e7df5c5da14/docs/llm-registry.md?plain=1#L1602)
 - Controlled fixtures — [Unit OpenAiVideoJobsTest](https://github.com/funky-eyes/clever/blob/af56118ea7a54a755a61e9b55a198e7df5c5da14/core/src/test/java/icu/funkye/clever/llm/OpenAiVideoJobsTest.java) · [HTTP OpenAiVideoHttpTest](https://github.com/funky-eyes/clever/blob/af56118ea7a54a755a61e9b55a198e7df5c5da14/core/src/test/java/icu/funkye/clever/llm/OpenAiVideoHttpTest.java)
 
@@ -214,7 +214,7 @@ AISIX redirects four signed-asset providers and proxies Sora content. Clever def
 
 **0.4.0 review · Retain design.** Preserve bounded delivery by default. Review the later redirect option only for clients permitted to receive signed asset locations.
 
-- AISIX OSS — [videos.rs](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/videos.rs) · [videos-sora-content-proxy test](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/tests/e2e/src/cases/videos-sora-content-proxy-e2e.test.ts)
+- AISIX OSS — [videos.rs](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/videos.rs) · [videos test](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/tests/e2e/src/cases/videos-e2e.test.ts) · [videos-providers test](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/tests/e2e/src/cases/videos-providers-e2e.test.ts) · [videos-sora-content-proxy test](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/tests/e2e/src/cases/videos-sora-content-proxy-e2e.test.ts)
 - Clever JVM — [OpenAiVideoJobs](https://github.com/funky-eyes/clever/blob/af56118ea7a54a755a61e9b55a198e7df5c5da14/core/src/main/java/icu/funkye/clever/llm/OpenAiVideoJobs.java) · [Operator guide](https://github.com/funky-eyes/clever/blob/af56118ea7a54a755a61e9b55a198e7df5c5da14/docs/llm-registry.md?plain=1#L1602)
 - Controlled fixtures — [HTTP OpenAiVideoHttpTest](https://github.com/funky-eyes/clever/blob/af56118ea7a54a755a61e9b55a198e7df5c5da14/core/src/test/java/icu/funkye/clever/llm/OpenAiVideoHttpTest.java) · [SDK or smoke smoke_llm_video_jobs.py](https://github.com/funky-eyes/clever/blob/af56118ea7a54a755a61e9b55a198e7df5c5da14/scripts/smoke_llm_video_jobs.py)
 
@@ -265,6 +265,7 @@ Both protect ineligible history during initial compression. Review the continuat
 
 - [PR 544 · LlmHeadroomContinuationHttpTest.java](https://github.com/funky-eyes/clever/blob/ef7f00a912295da02b94213aec02be77ee756709/core/src/test/java/icu/funkye/clever/llm/LlmHeadroomContinuationHttpTest.java) The merged version adds opt-in affinity, cumulative provider usage and retrieval on two stateless Responses bridge paths. Controlled relay, receipt, timeout and quota tests do not establish live routing. Recheck mixed application tools, protocol guardrails, unsupported media and the selected usage mode before switching.
 - [PR 544 · OpenAiApi.java](https://github.com/funky-eyes/clever/blob/ef7f00a912295da02b94213aec02be77ee756709/core/src/main/java/icu/funkye/clever/llm/OpenAiApi.java) Stored Responses can compress eligible text explicitly sent by the caller without exposing provider-held history or enabling retrieval on a stored turn. Compare cache eligibility and missing-round usage separately. Do not infer paid settlement or release acceptance.
+- [PR 551 · llm-registry.md](https://github.com/funky-eyes/clever/blob/5e50ef9405db4e7edef173b599ec31aa6fc89caa/docs/llm-registry.md) The merged reference explains when operators can opt into estimating missing usage, caller-scoped retrieval caching and a byte limit on turn identifiers.
 
 **Pinned comparison**
 
@@ -284,6 +285,12 @@ Both disable retrieval during streaming. AISIX also exercises translated Respons
 
 - [PR 544 · LlmHeadroomContinuationHttpTest.java](https://github.com/funky-eyes/clever/blob/ef7f00a912295da02b94213aec02be77ee756709/core/src/test/java/icu/funkye/clever/llm/LlmHeadroomContinuationHttpTest.java) The merged version adds opt-in affinity, cumulative provider usage and retrieval on two stateless Responses bridge paths. Controlled relay, receipt, timeout and quota tests do not establish live routing. Recheck mixed application tools, protocol guardrails, unsupported media and the selected usage mode before switching.
 - [PR 544 · OpenAiApi.java](https://github.com/funky-eyes/clever/blob/ef7f00a912295da02b94213aec02be77ee756709/core/src/main/java/icu/funkye/clever/llm/OpenAiApi.java) Stored Responses can compress eligible text explicitly sent by the caller without exposing provider-held history or enabling retrieval on a stored turn. Compare cache eligibility and missing-round usage separately. Do not infer paid settlement or release acceptance.
+- [PR 551 · LlmHeadroom.java](https://github.com/funky-eyes/clever/blob/b2ebc9bb65f5aecc7c83d0f391c5206ef6345126/core/src/main/java/icu/funkye/clever/llm/LlmHeadroom.java) Reversible retrieval now has separate switches for a 128-byte UTF-8 turn ID, estimating absent counts and caching a completed retrieval. Existing policies keep their previous behavior. Upgrade every replica before enabling them.
+- [PR 551 · LlmHeadroomEstimates.java](https://github.com/funky-eyes/clever/blob/b2ebc9bb65f5aecc7c83d0f391c5206ef6345126/core/src/main/java/icu/funkye/clever/llm/LlmHeadroomEstimates.java) Estimate only missing components when explicitly authorized. Preserve explicit zeroes. A missing total can be derived exactly when both components are present. An estimate does not establish the provider bill or waive a token quota.
+- [PR 551 · LlmHeadroomUsageTest.java](https://github.com/funky-eyes/clever/blob/b2ebc9bb65f5aecc7c83d0f391c5206ef6345126/core/src/test/java/icu/funkye/clever/llm/LlmHeadroomUsageTest.java) Exercise partial counts, invalid numbers, nested calls and the retrieval policy prerequisites with synthetic inputs. Ordinary nested calls must not inherit the surrounding estimate.
+- [PR 551 · LlmHeadroomContinuationHttpTest.java](https://github.com/funky-eyes/clever/blob/b2ebc9bb65f5aecc7c83d0f391c5206ef6345126/core/src/test/java/icu/funkye/clever/llm/LlmHeadroomContinuationHttpTest.java) Check both physical generation rounds, final caller usage and uncertain spend. The cache covers completed buffered Chat retrievals with a caller-scoped exact key and positive TTL. A hit must recheck authorization without another generation charge.
+- [PR 551 · llm-headroom.test.mjs](https://github.com/funky-eyes/clever/blob/b2ebc9bb65f5aecc7c83d0f391c5206ef6345126/console/src/main/frontend/tests/llm-headroom.test.mjs) The console preserves each opt-in field and prevents invalid combinations. Validate any external policy writer and every serving replica separately.
+- [PR 551 · llm-registry.md](https://github.com/funky-eyes/clever/blob/5e50ef9405db4e7edef173b599ec31aa6fc89caa/docs/llm-registry.md) The merged reference explains when operators can opt into estimating missing usage, caller-scoped retrieval caching and a byte limit on turn identifiers.
 
 **Pinned comparison**
 
@@ -363,6 +370,10 @@ An initial provider 429 stops before relay in both fixtures. Clever sanitizes pr
 - [PR 544 · LlmHeadroomContinuationHttpTest.java](https://github.com/funky-eyes/clever/blob/ef7f00a912295da02b94213aec02be77ee756709/core/src/test/java/icu/funkye/clever/llm/LlmHeadroomContinuationHttpTest.java) The merged version adds opt-in affinity, cumulative provider usage and retrieval on two stateless Responses bridge paths. Controlled relay, receipt, timeout and quota tests do not establish live routing. Recheck mixed application tools, protocol guardrails, unsupported media and the selected usage mode before switching.
 - [PR 544 · LlmHeadroom.java](https://github.com/funky-eyes/clever/blob/ef7f00a912295da02b94213aec02be77ee756709/core/src/main/java/icu/funkye/clever/llm/LlmHeadroom.java) Controlled load balancing exercises turn affinity with an opt-in header. Validate routing at deployment. A sidecar must use a compatible identifier length. Compare the UTF-8 and UTF-16 boundaries before accepting multi-byte identifiers.
 - [PR 545 · LlmHeadroomContinuationHttpTest.java](https://github.com/funky-eyes/clever/blob/6a4f8d5078def73494b8d8a20c56f00a03323a0e/core/src/test/java/icu/funkye/clever/llm/LlmHeadroomContinuationHttpTest.java) The stream fixture now awaits asynchronous settlement before checking all four provider attempts. This is a test synchronization change. The real compression service remains unverified.
+- [PR 551 · LlmHeadroom.java](https://github.com/funky-eyes/clever/blob/b2ebc9bb65f5aecc7c83d0f391c5206ef6345126/core/src/main/java/icu/funkye/clever/llm/LlmHeadroom.java) Reversible retrieval now has separate switches for a 128-byte UTF-8 turn ID, estimating absent counts and caching a completed retrieval. Existing policies keep their previous behavior. Upgrade every replica before enabling them.
+- [PR 551 · LlmHeadroomHttpTest.java](https://github.com/funky-eyes/clever/blob/b2ebc9bb65f5aecc7c83d0f391c5206ef6345126/core/src/test/java/icu/funkye/clever/llm/LlmHeadroomHttpTest.java) Compare the optional byte limit with the historical limit on controlled UTF-8 turn identifiers. This does not establish live cross-replica affinity.
+- [PR 551 · llm-headroom.test.mjs](https://github.com/funky-eyes/clever/blob/b2ebc9bb65f5aecc7c83d0f391c5206ef6345126/console/src/main/frontend/tests/llm-headroom.test.mjs) The console preserves each opt-in field and prevents invalid combinations. Validate any external policy writer and every serving replica separately.
+- [PR 551 · llm-registry.md](https://github.com/funky-eyes/clever/blob/5e50ef9405db4e7edef173b599ec31aa6fc89caa/docs/llm-registry.md) The merged reference explains when operators can opt into estimating missing usage, caller-scoped retrieval caching and a byte limit on turn identifiers.
 
 **Pinned comparison**
 
@@ -495,6 +506,12 @@ Both inspect cached output. AISIX records cache attribution before the check. Cl
 
 **Guardrail binding and exclusion** · Difference · P1 · [#445](https://github.com/funky-eyes/clever/issues/445)
 
+**[Later evidence](evidence.md)**
+
+- [PR 552 · llm-registry.md](https://github.com/funky-eyes/clever/blob/68ce68ec5c1459ee7b522db32e6b22609aa2f45a/docs/llm-registry.md) The merged guide lists the text surfaces and rule limits for external review, including the separation between deployment configuration and encrypted alias credentials.
+
+**Pinned comparison**
+
 Clever resolves explicit surfaces and deployment, model, tag, team, caller, MCP, virtual-server and passthrough selectors. Its definition exclusions and specificity do not accept an AISIX attachment document unchanged.
 
 **0.4.0 review · Close gap.** Map attachment order and exclusions explicitly and test overlapping policies. A silent scope change can remove required inspection.
@@ -602,6 +619,16 @@ AISIX configures Analyzer and Anonymizer URLs, operator and entity rules. Clever
 ### C19
 
 **Dedicated screening services** · Difference · P1 · [#467](https://github.com/funky-eyes/clever/issues/467)
+
+**[Later evidence](evidence.md)**
+
+- [PR 552 · LlmScreeningService.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/main/java/icu/funkye/clever/llm/LlmScreeningService.java) Named inspectors add bounded service-specific configuration and credential binding for Chat. This does not enable matching selectors elsewhere.
+- [PR 552 · LlmScreeningClient.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/main/java/icu/funkye/clever/llm/LlmScreeningClient.java) Bedrock accepts static signing inputs or a bearer. Azure Shield and Text Moderation limit the inspected chunks and evaluate decisions separately. Live service behavior remains unverified.
+- [PR 552 · LlmScreeningWireTest.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/test/java/icu/funkye/clever/llm/LlmScreeningWireTest.java) Synthetic requests exercise all dedicated selectors, masking, interruption, explicit block decisions and the separately deployed extension protocol.
+- [PR 552 · llm-aisix-external-guardrails.md](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/docs/llm-aisix-external-guardrails.md) Distinguish signed and bearer credentials, selected fields, timeouts, handling of ambiguous masks and the remaining real service acceptance work.
+- [PR 552 · llm-registry.md](https://github.com/funky-eyes/clever/blob/68ce68ec5c1459ee7b522db32e6b22609aa2f45a/docs/llm-registry.md) The merged guide lists the text surfaces and rule limits for external review, including the separation between deployment configuration and encrypted alias credentials.
+
+**Pinned comparison**
 
 Five AISIX service selectors need individual integrations. At this revision the Clever Chat selector covers Presidio, OpenAI Moderation and Lakera. Live Bedrock, Azure and Aliyun calls remain unverified.
 
@@ -775,6 +802,13 @@ An AISIX tag_claims mapping can override effective cost tags. Clever subject res
 
 **Estimated usage** · Difference · P2 · [#446](https://github.com/funky-eyes/clever/issues/446)
 
+**[Later evidence](evidence.md)**
+
+- [PR 551 · LlmHeadroomEstimates.java](https://github.com/funky-eyes/clever/blob/b2ebc9bb65f5aecc7c83d0f391c5206ef6345126/core/src/main/java/icu/funkye/clever/llm/LlmHeadroomEstimates.java) Estimate only missing components when explicitly authorized. Preserve explicit zeroes. A missing total can be derived exactly when both components are present. An estimate does not establish the provider bill or waive a token quota.
+- [PR 551 · LlmHeadroomUsageTest.java](https://github.com/funky-eyes/clever/blob/b2ebc9bb65f5aecc7c83d0f391c5206ef6345126/core/src/test/java/icu/funkye/clever/llm/LlmHeadroomUsageTest.java) Exercise partial counts, invalid numbers, nested calls and the retrieval policy prerequisites with synthetic inputs. Ordinary nested calls must not inherit the surrounding estimate.
+
+**Pinned comparison**
+
 AISIX can exclude estimated tokens from token windows only. Requests, concurrency and the usage event still count. Clever applies estimates to active token quotas and records estimated or estimated_incomplete. Approximate tokens do not replace financial holds after dispatch.
 
 **0.4.0 review · Close gap.** Keep quota charging as the default. If an exemption is enabled, release the reserved token once for an estimated attempt. Retain the request, concurrency lifecycle, monetary policy and exported event in both accounting paths.
@@ -811,6 +845,13 @@ Clever derives optional team-scoped pseudonyms for verified identities and omits
 
 **Cache savings** · Difference · P2 · [#446](https://github.com/funky-eyes/clever/issues/446)
 
+**[Later evidence](evidence.md)**
+
+- [PR 548 · OpenAiApi.java](https://github.com/funky-eyes/clever/blob/a33fa9dcaf76f191d038fdacd1f1eb0d5e121a32/core/src/main/java/icu/funkye/clever/llm/OpenAiApi.java) Exact and semantic Chat hits can now emit optional savings metadata after the final reply check. Recheck disabled, revoked, blocked and aborted replies before migrating. A cache hit does not add a provider generation charge.
+- [PR 548 · LlmUsageObjectEventsTest.java](https://github.com/funky-eyes/clever/blob/b56005215f309e6c7922048349674cadb882ea2f/core/src/test/java/icu/funkye/clever/llm/LlmUsageObjectEventsTest.java) Controlled fixtures compare zero, unavailable and known counts and check cancellation and queue saturation. Replay metadata must remain separate from provider spend and omit responses, user identifiers and tool arguments.
+
+**Pinned comparison**
+
 AISIX can report cache layer and saved tokens. Clever replays original usage with a new response ID. Generation counters and billing must exclude that replay.
 
 **0.4.0 review · Close gap.** Emit only attributable cache savings from a response that passed the last permission check. Exclude replayed usage from billing and reject invented token counts when no saved usage is available.
@@ -823,6 +864,13 @@ AISIX can report cache layer and saved tokens. Clever replays original usage wit
 
 **Batch and fine-tuning work** · Difference · P2 · [#446](https://github.com/funky-eyes/clever/issues/446)
 
+**[Later evidence](evidence.md)**
+
+- [PR 548 · JdbcLlmJobStore.java](https://github.com/funky-eyes/clever/blob/a33fa9dcaf76f191d038fdacd1f1eb0d5e121a32/core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmJobStore.java) Optional terminal summaries follow the successful initial insert or terminal update. The committed winner publishes the first terminal transition. This boundary does not establish remote receipt, batch output ownership or per-line attribution.
+- [PR 548 · LlmUsageObjectJobsTest.java](https://github.com/funky-eyes/clever/blob/b56005215f309e6c7922048349674cadb882ea2f/core/src/test/java/icu/funkye/clever/llm/LlmUsageObjectJobsTest.java) Verify batch and fine-tuning projections, mixed queue isolation and omitted counts with the controlled receiver. A terminal summary contains no batch output or training file. Keep it separate from synchronous usage and paid reconciliation.
+
+**Pinned comparison**
+
 AISIX can attribute individual output lines to the creator. Clever stores a terminal batch summary and trained tokens separately. Missing counts remain absent and invalid totals fail projection.
 
 **0.4.0 review · Close gap.** Verify one committed terminal event per job. Compare its aggregate counts with per-line attribution separately. Never replay synchronous usage, expose payloads or infer missing cost from the job summary.
@@ -834,6 +882,13 @@ AISIX can attribute individual output lines to the creator. Clever stores a term
 ### T06
 
 **Delivery and loss** · Difference · P2 · [#446](https://github.com/funky-eyes/clever/issues/446)
+
+**[Later evidence](evidence.md)**
+
+- [PR 548 · LlmUsageObjectFormat.java](https://github.com/funky-eyes/clever/blob/a33fa9dcaf76f191d038fdacd1f1eb0d5e121a32/core/src/main/java/icu/funkye/clever/llm/LlmUsageObjectFormat.java) Object delivery can retry HTTP 429, 500, 502, 503 or 504 at most twice within the original two-second budget. The default is no retry. An ambiguous Retry-After or unconfirmed write still needs operator reconciliation.
+- [PR 548 · LlmUsageObjectRetryTest.java](https://github.com/funky-eyes/clever/blob/b56005215f309e6c7922048349674cadb882ea2f/core/src/test/java/icu/funkye/clever/llm/LlmUsageObjectRetryTest.java) The controlled receiver checks create-only retries with the original key and body, request signing, deadline exhaustion and event counters. Datadog and SLS retain their existing delivery rules. A failed upload does not rerun inference or modify the ledger.
+
+**Pinned comparison**
 
 AISIX exporters support transient retries. Each Clever JDBC usage exporter has a bounded queue, drains batches of up to 64 attempts and can lose records on overflow or upload failure. Inspect delivery counters separately from the ledger.
 
@@ -871,6 +926,12 @@ Both sign PutLogs protobuf. AISIX uses LZ4 block compression. Clever uses gzip a
 
 **GCS and Azure destinations** · Verified · P2 · [#446](https://github.com/funky-eyes/clever/issues/446)
 
+**[Later evidence](evidence.md)**
+
+- [PR 548 · LlmCloudIdentityTest.java](https://github.com/funky-eyes/clever/blob/b56005215f309e6c7922048349674cadb882ea2f/core/src/test/java/icu/funkye/clever/llm/LlmCloudIdentityTest.java) Native GCS can obtain a metadata token in the shared upload budget. Fixtures reject custom origins with cloud identity, mixed credentials and unusable metadata. Azure and custom endpoint credentials remain separate. No live cloud identity was tested.
+
+**Pinned comparison**
+
 Both support explicit object upload destinations. Clever requires HTTPS origins and separates the GCS upload host from the OAuth issuer. Live object reads, writes and IAM remain unverified.
 
 **0.4.0 review · Regression.** Retest the specific property above on the candidate. Preserve the stated boundary when reporting the result.
@@ -882,6 +943,13 @@ Both support explicit object upload destinations. Clever requires HTTPS origins 
 ### T10
 
 **Object credentials** · Difference · P2 · [#446](https://github.com/funky-eyes/clever/issues/446)
+
+**[Later evidence](evidence.md)**
+
+- [PR 548 · LlmAwsIdentityTest.java](https://github.com/funky-eyes/clever/blob/a33fa9dcaf76f191d038fdacd1f1eb0d5e121a32/core/src/test/java/icu/funkye/clever/llm/LlmAwsIdentityTest.java) Native S3 can select a bounded workload identity source. Fixtures exercise projected token renewal, regional STS, task and pod identities and IMDSv2. Verify actual trust policy, region and object permissions separately.
+- [PR 548 · LlmCloudIdentityTest.java](https://github.com/funky-eyes/clever/blob/b56005215f309e6c7922048349674cadb882ea2f/core/src/test/java/icu/funkye/clever/llm/LlmCloudIdentityTest.java) Native GCS can obtain a metadata token in the shared upload budget. Fixtures reject custom origins with cloud identity, mixed credentials and unusable metadata. Azure and custom endpoint credentials remain separate. No live cloud identity was tested.
+
+**Pinned comparison**
 
 AISIX cloud identity applies to native S3 or GCS and excludes custom endpoints. This Clever revision requires explicit object credentials. GCS and Azure endpoint selection is separate from credential selection.
 

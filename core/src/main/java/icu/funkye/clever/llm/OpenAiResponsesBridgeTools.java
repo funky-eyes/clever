@@ -5,6 +5,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -24,6 +25,7 @@ final class OpenAiResponsesBridgeTools {
             Set.of("type", "id", "status", "call_id", "name", "namespace", "input", "arguments", "execution");
     private static final Set<String> RESULT = Set.of("type", "id", "status", "call_id", "output", "execution", "tools");
     private static final Set<String> CHOICE = Set.of("type", "name", "namespace");
+    private static final Set<String> ALLOWED_TOOLS = Set.of("type", "mode", "tools");
 
     enum Kind {
         FUNCTION,
@@ -52,7 +54,7 @@ final class OpenAiResponsesBridgeTools {
         this.nativeWire = nativeWire;
     }
 
-    static OpenAiResponsesBridgeTools normalize(ObjectNode body) {
+    static OpenAiResponsesBridgeTools normalize(ObjectNode body, byte[] source) {
         JsonNode definitions = body.get("tools");
         JsonNode choice = body.get("tool_choice");
         JsonNode input = body.path("input");
@@ -79,6 +81,11 @@ final class OpenAiResponsesBridgeTools {
         });
         loaded.forEach(active::putIfAbsent);
         if (active.size() > MAX_ITEMS) throw invalidTools();
+        boolean restricted = choice != null && OpenAiResponses.matches(choice.path("type"), "allowed_tools");
+        if (restricted) {
+            restrictTools(choice, active);
+            body.set("tool_choice", choice.get("mode"));
+        }
         if (!active.isEmpty() || definitions != null) {
             var translated = body.putArray("tools");
             active.values().forEach(tool -> translated.add(tool.definition()));
@@ -86,12 +93,24 @@ final class OpenAiResponsesBridgeTools {
         if (input.isArray()) {
             var history = body.putArray("input");
             var prior = new HashMap<String, Kind>();
-            for (var item : input) {
-                var normalized = historyItem(item, prior);
+            JsonNode precise = null;
+            for (int i = 0; i < input.size(); i++) {
+                var item = input.get(i);
+                if (objectResult(item)) {
+                    // Re-read only requests using the new bridge shape. Retain the original parser's
+                    // representation elsewhere and never round high-precision result decimals to doubles.
+                    if (precise == null) {
+                        var exact = OpenAiChatJson.requestObject(source);
+                        if (exact == null) throw invalidInput();
+                        precise = exact.path("input");
+                    }
+                    item = precise.path(i);
+                }
+                var normalized = historyItem(item, prior, restricted ? active.keySet() : null);
                 if (normalized != null) history.add(normalized);
             }
         }
-        if (choice != null && choice.isObject()) {
+        if (!restricted && choice != null && choice.isObject()) {
             String type = choice.path("type").stringValue("");
             if ("any".equals(type) && choice.size() == 1) {
                 body.put("tool_choice", "required");
@@ -108,6 +127,46 @@ final class OpenAiResponsesBridgeTools {
         }
         var nativeInput = nativeSubset(input, definitions, choice, active, search) ? input : null;
         return new OpenAiResponsesBridgeTools(active, definitions, choice, nativeInput, false);
+    }
+
+    // Chat has no equivalent subset selector. Narrow both the wire declarations and output validation.
+    private static void restrictTools(JsonNode choice, Map<String, Tool> active) {
+        var mode = choice.path("mode");
+        var selected = choice.path("tools");
+        if (!fields(choice, ALLOWED_TOOLS)
+                || !(OpenAiResponses.matches(mode, "auto") || OpenAiResponses.matches(mode, "required"))
+                || !selected.isArray()
+                || selected.isEmpty()
+                || selected.size() > MAX_ITEMS) throw invalidChoice();
+        var allowed = HashSet.<String>newHashSet(selected.size());
+        for (var ref : selected) {
+            if (!fields(ref, CHOICE)
+                    || !OpenAiResponses.name(ref.path("name"))
+                    || ref.has("namespace") && !OpenAiResponses.name(ref.path("namespace"))) throw invalidChoice();
+            var kind =
+                    switch (ref.path("type").stringValue("")) {
+                        case "function" -> Kind.FUNCTION;
+                        case "custom" -> Kind.CUSTOM;
+                        default -> throw invalidChoice();
+                    };
+            var flat = callable(ref);
+            var tool = active.get(flat);
+            if (tool == null
+                    || tool.kind() != kind
+                    || !tool.name().equals(ref.path("name").textValue())
+                    || !Objects.equals(tool.namespace(), ref.path("namespace").stringValue(null))
+                    || !allowed.add(flat)) throw invalidChoice();
+        }
+        active.keySet().retainAll(allowed);
+    }
+
+    private static Failure invalidChoice() {
+        return Failure.invalid("tool_choice", "Select a nonempty subset of active tools using auto or required.");
+    }
+
+    private static boolean objectResult(JsonNode item) {
+        return OpenAiResponses.matches(item.path("type"), "function_call_output")
+                && item.path("output").isObject();
     }
 
     private static boolean nativeSubset(
@@ -154,7 +213,10 @@ final class OpenAiResponsesBridgeTools {
                         if (!Set.of("input_text", "output_text", "refusal")
                                 .contains(part.path("type").stringValue(""))) return false;
                 }
-                case "function_call", "function_call_output", "reasoning" -> {}
+                case "function_call_output" -> {
+                    if (!item.path("output").isTextual()) return false;
+                }
+                case "function_call", "reasoning" -> {}
                 default -> {
                     return false;
                 }
@@ -275,7 +337,7 @@ final class OpenAiResponsesBridgeTools {
                 && choice.isObject()
                 && (!OpenAiResponses.matches(choice.path("type"), "function") || choice.has("namespace"))) return true;
         for (var item : input) {
-            if (item.has("namespace")) return true;
+            if (item.has("namespace") || objectResult(item)) return true;
             switch (item.path("type").stringValue("")) {
                 case "additional_tools",
                         "custom_tool_call",
@@ -391,7 +453,7 @@ final class OpenAiResponsesBridgeTools {
                 + format.get("definition").textValue() + "\n```";
     }
 
-    private static JsonNode historyItem(JsonNode item, Map<String, Kind> prior) {
+    private static JsonNode historyItem(JsonNode item, Map<String, Kind> prior, Set<String> allowed) {
         String type = item.path("type").stringValue("");
         if ("additional_tools".equals(type)) return null;
         if (Set.of("function_call", "custom_tool_call", "tool_search_call").contains(type)) {
@@ -439,6 +501,7 @@ final class OpenAiResponsesBridgeTools {
                     throw invalidInput();
                 var matches = new LinkedHashMap<String, Tool>();
                 collect(item.path("tools"), matches, true);
+                if (allowed != null) matches.keySet().retainAll(allowed);
                 normalized.put(
                         "output",
                         matches.isEmpty()
@@ -448,7 +511,10 @@ final class OpenAiResponsesBridgeTools {
             } else {
                 if (item.has("execution") || item.has("tools")) throw invalidInput();
                 var output = item.path("output");
-                if (kind == Kind.FUNCTION && !output.isTextual()) throw invalidInput();
+                if (kind == Kind.FUNCTION
+                        && !output.isTextual()
+                        && (!(output instanceof ObjectNode result) || !OpenAiChatJson.wellFormedJsonStrings(result)))
+                    throw invalidInput();
                 normalized.put("output", absent(output) ? "" : output.isTextual() ? output.textValue() : json(output));
             }
             return normalized;
