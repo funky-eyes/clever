@@ -1,6 +1,6 @@
 # Usage export contracts
 
-[Issue #446](https://github.com/funky-eyes/clever/issues/446) compares [Clever ac3a089](https://github.com/funky-eyes/clever/tree/ac3a089c79bb110b27131a249d37eab68dd2554e) and [AISIX OSS 3061a56](https://github.com/api7/aisix/tree/3061a56f4bd1bdd81d026d8065b777a2e18deec3). The pinned links describe that comparison. Relative source and test links cover subsequent changes to identity selection and delivery checks. This guide covers the six Clever JDBC usage destinations. See the [operator guide](llm-registry.md#usage-delivery-and-monitoring) for setup and counters. Cloud permissions, provider billing and live delivery remain unverified.
+[Issue #446](https://github.com/funky-eyes/clever/issues/446) compares [Clever ac3a089](https://github.com/funky-eyes/clever/tree/ac3a089c79bb110b27131a249d37eab68dd2554e) and [AISIX OSS 3061a56](https://github.com/api7/aisix/tree/3061a56f4bd1bdd81d026d8065b777a2e18deec3). The pinned links describe that comparison. Relative source and test links cover subsequent changes to identity selection and delivery checks. This guide covers the six Clever JDBC usage destinations and the separate OTLP trace exporter. See the [operator guide](llm-registry.md#usage-delivery-and-monitoring) for setup and counters. Cloud permissions, provider billing and live delivery remain unverified.
 
 ## What a receiver can count
 
@@ -25,6 +25,19 @@ A separate loopback experiment extended the [Lakera Chat scenario](../core/src/t
 On each engine, the first fresh request and its cache hit produced one inference. Input refusals left that count unchanged. A fresh output refusal took the count from three to four. Rejection during reinspection of a warm entry left it at five. The run also covered split streams and a policy replacement during output review.
 
 Both receivers saw the same events including multiplicities. Counts by outcome, usage state and streaming flag matched the persisted rows. Payload checks found none of the selected text, credential, team, model ID or request ID markers. These checks cover only the synthetic fixtures. The 503 receiver read the bytes even though its exporter recorded failures. A failure counter cannot establish whether a remote system processed a batch. The experiment did not exercise overload, crash recovery or live cloud permissions.
+
+### What operators can see
+
+The [controlled HTTP test](../core/src/test/java/icu/funkye/clever/llm/LlmSlsUsageExporterTest.java) sends the same multipart audio with invalid, restricted and authorized credentials. It also sends a Chat request with local redaction enabled. The sinks receive different formats, so compare settled attempts before comparing byte counts.
+
+| Observation point | Visible in this test |
+| --- | --- |
+| Security audit | With [security auditing](OPERATIONS.md) enabled, the two rejections create events with correlation IDs and a category, reason and status. The rejected credential has no recorded user. The restricted credential retains its authenticated user ID. Neither rejection reaches the provider or creates a billable attempt. |
+| Authorized caller and provider | The provider gets the binary upload. Its HTTP 200 response contains an error alongside a transcript and token counts. The caller receives a sanitized 502. In the successful Chat exchange, the provider sees the masked question and the caller sees the masked answer. |
+| SLS and Datadog | Each receiver sees one incomplete transcription with no tokens and one successful Chat with 5 input and 3 output tokens. Neither copy carries prompts, answers, file bytes, masked text, credentials or the caller's request and response lengths. SLS `x-log-bodyrawsize` measures the uncompressed log protobuf. |
+| Settlement and delivery | The SLS receiver rejects both requests with 503. Datadog returns 202 twice. The ledger keeps the same two attempts and eight reported tokens. A receiver failure does not erase usage. |
+
+AISIX exercises [access log byte counts](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/tests/e2e/src/cases/access-log-body-bytes-e2e.test.ts), [masked SLS content](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/tests/e2e/src/cases/sls-content-capture-masked-e2e.test.ts) and [media omissions](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/tests/e2e/src/cases/content-capture-base64-media-e2e.test.ts) separately. Its [OTLP error redactor](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-obs/src/otlp_http_sink.rs#L913-L918) registers collector header values and endpoint query material. The [delivery pipeline](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-obs/src/sink/pipeline.rs#L638-L652) applies that redactor before reporting an error. These are distinct disclosure policies and do not establish identical access logs.
 
 ### Optional cache hit records
 
@@ -86,6 +99,16 @@ The [AISIX object encoder](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d
 
 A 2xx response counts the returned events as delivered. Missing rows count as failures even if the rest of a batch succeeds. On transport failure the remote write may already have happened. A crash can lose queued entries and process counters. Neither the queue nor a create-only object precondition establishes exactly-once delivery.
 
+## Trace delivery and diagnostics
+
+OTLP spans have a separate queue, endpoint and counter set. [AISIX OSS](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-obs/src/otlp_http_sink.rs#L310-L349) selects exporters by environment, samples by request ID and accepts exporter-specific headers. It can opt into [content capture](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-obs/src/otlp_http_sink.rs#L28-L41). Its [HTTP sink](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-obs/src/otlp_http_sink.rs#L837-L903) acknowledges records on 2xx and can include up to 200 characters of the collector's reply in an error.
+
+Clever [samples traces](../core/src/main/java/icu/funkye/clever/observability/TelemetryTracer.java) by trace ID. A [routed LLM attempt](../core/src/main/java/icu/funkye/clever/llm/LlmUsageAttempt.java) can carry a request ID and attempt number, provider, filtered model names, stream and fallback flags, outcome, time to first content in nanoseconds and an estimate flag. Only reported counts populate GenAI token attributes. Start and end times use Unix nanoseconds. Limit collector access to authorized operators. Correlation IDs and model names can reveal deployment details. Treat `CLEVER_OTEL_HEADERS` as a secret and use a trusted HTTPS collector.
+
+[Tracing](../core/src/main/java/icu/funkye/clever/observability/TelemetrySettings.java) defaults to off. When enabled, the [HTTP JSON exporter](../core/src/main/java/icu/funkye/clever/observability/OtlpHttpTraceExporter.java) queues up to 8,192 spans and drains up to 256 per batch by default. A full queue drops new spans. The default timeout is 5 seconds per send. The exporter tries at most three sends for HTTP 429, 502, 503, 504 or transient transport failures. The response size limit stops retries. A completed 2xx response, including partial success, increments `clever_telemetry_spans_exported_total` by the number sent. This counter cannot establish persistence, unique delivery or ordering across replicas.
+
+[Exporter warnings](../core/src/test/java/icu/funkye/clever/observability/OtlpHttpTraceExporterTest.java) report the terminal HTTP status or exception class. Collector bodies and exception messages can echo credentials and span data, so the exporter omits both. Check `clever_telemetry_export_failures_total` and correlate with the collector's own diagnostics.
+
 ## Credentials and destination trust
 
 - [Datadog](https://github.com/funky-eyes/clever/blob/ac3a089c79bb110b27131a249d37eab68dd2554e/core/src/main/java/icu/funkye/clever/llm/LlmDatadogUsageExporter.java) uses a site and API key. [SLS](https://github.com/funky-eyes/clever/blob/ac3a089c79bb110b27131a249d37eab68dd2554e/core/src/main/java/icu/funkye/clever/llm/LlmSlsUsageExporter.java) signs requests with an access key pair and supports a security token. Compare the AISIX [Datadog header](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-obs/src/sink/datadog.rs#L34-L48) and [SLS signing path](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-obs/src/sink/sls.rs#L135-L180).
@@ -99,6 +122,12 @@ The [object retry fixture](../core/src/test/java/icu/funkye/clever/llm/LlmUsageO
 The [current configuration guide](llm-registry.md#cloud-identity-for-usage-export) lists the supported identity sources. As in the [AISIX OSS selection logic](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-obs/src/sink/object_store.rs#L449-L536), this mode requires native S3 or GCS. Clever defaults to explicit credentials. The [S3 identity selector](../core/src/main/java/icu/funkye/clever/llm/LlmAwsIdentity.java) supports environment keys, regional STS web identity, ECS, EKS Pod Identity and EC2 IMDSv2. [GCS](../core/src/main/java/icu/funkye/clever/llm/VertexOAuth.java) uses the metadata token of the default workload. SDK profile files, general ADC discovery, arbitrary metadata hosts and IMDSv1 are outside this contract.
 
 Each worker owns its identity cache. The [direct metadata client](../core/src/main/java/icu/funkye/clever/llm/LlmCloudIdentity.java) bypasses proxies. The [regional STS exchange](../core/src/main/java/icu/funkye/clever/llm/LlmAwsSts.java) sends the projected token in the HTTPS form body and reads a bounded response with [JDK StAX](https://docs.oracle.com/en/java/javase/25/docs/api/java.xml/javax/xml/stream/XMLInputFactory.html) DTD and external entity support disabled. A failed identity exchange counts the affected events as failed without uploading them. A 401 invalidates the current credential for later batches. A 403 leaves the credential cached. Neither status replays a batch.
+
+## Reconciling metrics with a retry
+
+The [HTTP fixture](../core/src/test/java/icu/funkye/clever/llm/LlmAttemptDiagnosticsTest.java) requests Chat from a primary provider, receives HTTP 429 and streams the backup reply. An authenticated scrape of [`/metrics`](../core/src/main/java/icu/funkye/clever/observability/MetricsApi.java) shows one admitted request, two attempts, two terminal outcomes and ten reported tokens. A pre-dispatch rejection adds none. Each attempt contributes a duration. Only the backup returned content, so only that attempt contributes a first-content latency. The attempt record uses nanoseconds and the Prometheus sums use seconds. The two summaries expose counts and sums. They have no latency buckets or per-model series.
+
+The [concurrent scrape test](../core/src/test/java/icu/funkye/clever/observability/PlatformRuntimeMetricsTest.java) compares a paused set of writers with their final totals. During updates, each counter can advance separately. Reconcile counts after the writers settle. Attempt and token counters are per process and start over in a new registry. The tests do not measure collector throughput or prove cross-replica ordering.
 
 ## Regression evidence
 

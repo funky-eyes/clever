@@ -1598,7 +1598,10 @@ public final class OpenAiApi {
                                             route.adapter(),
                                             account == null ? null : account.id(),
                                             estimates,
-                                            requestQuota != null && dispatchKey == key ? requestQuota.issue(key) : null,
+                                            requestQuota == null
+                                                    ? null
+                                                    : requestQuota.forDispatch(
+                                                            key, dispatchKey, prepared.turn() != null),
                                             () -> healthAttempt == null
                                                     ? callers.dispatchAccount(caller, route, account, requestDispatch)
                                                     : healthAttempt.execute(() -> callers.dispatchAccount(

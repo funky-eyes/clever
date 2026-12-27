@@ -5,6 +5,9 @@ import com.sun.net.httpserver.HttpServer;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import icu.funkye.clever.audit.AuditTrailService;
+import icu.funkye.clever.audit.DataPlaneAuditService;
+import icu.funkye.clever.audit.DataPlaneAuditSettings;
+import icu.funkye.clever.audit.SecurityAuditService;
 import icu.funkye.clever.auth.AuthService;
 import icu.funkye.clever.auth.LocalJwtService;
 import icu.funkye.clever.auth.SessionTokenService;
@@ -775,6 +778,7 @@ class AzureOpenAiMediaContractTest {
         final NettyHttp1TestServer gateway;
         final JdbcLlmRegistry registry;
         final JdbcLlmUsageStore usage;
+        final DataPlaneAuditService securityQueue;
         final String origin;
         final String team;
         final String session;
@@ -792,6 +796,10 @@ class AzureOpenAiMediaContractTest {
         }
 
         Fixture(LlmChatGuardrails rules, Map<String, String> settings) throws Exception {
+            this(rules, settings, false);
+        }
+
+        Fixture(LlmChatGuardrails rules, Map<String, String> settings, boolean auditDenials) throws Exception {
             upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             upstream.createContext("/", this::handle);
             upstream.start();
@@ -828,6 +836,7 @@ class AzureOpenAiMediaContractTest {
             var router = new Router();
             new LlmManagementApi(auth, registry, targets, audit).register(router, usage);
             new TokenApi(auth, tokens, jwt, audit, registry).register(router);
+            securityQueue = auditDenials ? new DataPlaneAuditService(audit, new DataPlaneAuditSettings(false)) : null;
             new OpenAiApi(
                             new LlmCallerAccess(auth, registry, targets),
                             adapter,
@@ -835,7 +844,12 @@ class AzureOpenAiMediaContractTest {
                             LIMIT,
                             null,
                             icu.funkye.clever.observability.TelemetryTracer.disabled(),
-                            rules)
+                            rules,
+                            null,
+                            null,
+                            auditDenials
+                                    ? new SecurityAuditService(securityQueue, true, false)
+                                    : SecurityAuditService.disabled())
                     .register(router, new JdbcLlmFileStore(db), new JdbcLlmJobStore(db, usage.objectEvents()));
             gateway = new NettyHttp1TestServer(router);
             long now = Instant.now().getEpochSecond();
@@ -1006,6 +1020,7 @@ class AzureOpenAiMediaContractTest {
         @Override
         public void close() {
             gateway.close();
+            if (securityQueue != null) securityQueue.close();
             adapter.close();
             transport.close();
             db.close();

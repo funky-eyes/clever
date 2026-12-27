@@ -178,6 +178,73 @@ class OpenAiLegacyFunctionHttpTest {
     }
 
     @Test
+    void separatesCallerAuthenticationFromProviderRejectionAndRetryHints() throws Exception {
+        try (var f = fixture()) {
+            var upstreamStatus = new AtomicInteger();
+            f.upstream().createContext(PATH, exchange -> {
+                try (exchange) {
+                    f.calls().incrementAndGet();
+                    f.seen().set(OpenAiChatJson.object(exchange.getRequestBody().readAllBytes()));
+                    var headers = exchange.getResponseHeaders();
+                    headers.set("X-Request-Id", "provider-only-id");
+                    headers.set("Request-Id", "provider-only-alternate");
+                    headers.set("X-Clever-Request-Id", "provider-only-conflict");
+                    int status = upstreamStatus.get();
+                    byte[] body;
+                    if (status == 401) {
+                        headers.set("Content-Type", "text/plain");
+                        body = bytes(
+                                """
+                                {"error":{"message":"Incorrect API key provided: provider-only-detail",
+                                 "type":"invalid_request_error","code":"invalid_api_key"}}
+                                """);
+                    } else {
+                        headers.set("Content-Type", "application/json");
+                        headers.set("Retry-After", "30");
+                        body = bytes(
+                                """
+                                {"error":{"message":"slow down","type":"rate_limit_error"}}
+                                """);
+                    }
+                    exchange.sendResponseHeaders(status, body.length);
+                    exchange.getResponseBody().write(body);
+                }
+            });
+            // The guarded alias uses the default no-retry policy.
+            var request = plainRequest("guarded", false);
+            var denied = f.server().post(PATH, null, request);
+            assertThat(denied.statusCode()).isEqualTo(401);
+            assertThat(JSON.readTree(denied.body()).at("/error/code").textValue())
+                    .isEqualTo("invalid_api_key");
+            assertThat(f.calls()).hasValue(0);
+            String previous = denied.headers().firstValue("x-clever-request-id").orElseThrow();
+            assertThat(f.usage().diagnostics(f.team(), previous)).isEmpty();
+
+            for (int status : List.of(401, 429)) {
+                upstreamStatus.set(status);
+                int before = f.calls().get();
+                var response = f.server().post(PATH, f.bearer(), request);
+                assertThat(f.calls()).hasValue(before + 1);
+                assertThat(f.seen().getAndSet(null).path("model").textValue()).isEqualTo("gpt-fixture");
+                assertThat(response.statusCode()).as(response.body()).isEqualTo(status == 401 ? 502 : 429);
+                assertThat(JSON.readTree(response.body()).at("/error/code").textValue())
+                        .isEqualTo(status == 401 ? "upstream_error" : "upstream_rate_limit");
+                assertThat(response.body()).doesNotContain("invalid_api_key", "provider-only", "slow down");
+                String id = response.headers().firstValue("x-clever-request-id").orElseThrow();
+                assertThat(id).isNotEqualTo(previous).doesNotContain("provider-only");
+                assertThat(response.headers().allValues("x-clever-request-id")).containsExactly(id);
+                assertThat(response.headers().allValues("x-request-id")).containsExactly(id);
+                assertThat(response.headers().allValues("request-id")).isEmpty();
+                assertThat(response.headers().allValues("retry-after")).isEmpty();
+                var attempt = settled(f.usage(), f.team(), id);
+                assertThat(attempt.outcome()).isEqualTo("UPSTREAM_ERROR");
+                assertThat(attempt.totalTokens()).isNull();
+                previous = id;
+            }
+        }
+    }
+
+    @Test
     void rejectsEscapedKeywordHiddenInLegacyInputArgumentsWithoutDispatch() throws Exception {
         try (var f = fixture()) {
             f.reply().set(bufferedReply("lookup", "{\"q\":\"x\"}"));

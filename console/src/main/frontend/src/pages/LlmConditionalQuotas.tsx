@@ -249,7 +249,8 @@ export function LlmConditionalQuotas({ api, t, path, manage, models, providers, 
               : row.window && <span>{row.max_requests} / {t(windowText[row.window])}</span>}
             {t((row.limits?.window_type ?? row.window_type) === 'sliding' ? 'llmQuotaSliding' : 'llmQuotaFixed')}
             {hasRequestLimit(row.limits) && <span>{t('llmQuotaRequestAccounting')}{' '}
-              {t(row.limits?.request_accounting === 'request' ? 'llmQuotaPerRequest' : 'llmQuotaPerAttempt')}</span>}
+              {t(row.limits?.request_accounting === 'ccr_turn' ? 'llmQuotaPerTurn'
+                : row.limits?.request_accounting === 'request' ? 'llmQuotaPerRequest' : 'llmQuotaPerAttempt')}</span>}
             {(row.limits?.tpm || row.limits?.tpd) && <span>{t('llmQuotaTokenAccounting')}{' '}
               {t(row.limits.token_accounting === 'completion' ? 'llmQuotaOnCompletion' : 'llmQuotaOnAdmission')}</span>}
           </Space> },
@@ -324,9 +325,11 @@ export function LlmConditionalQuotas({ api, t, path, manage, models, providers, 
             </Space>
             {hasRequestLimit(watchedLimits) && <Form.Item name={['limits', 'request_accounting']}
               label={t('llmQuotaRequestAccounting')}
-              extra={t(watchedLimits?.request_accounting === 'request' ? 'llmQuotaRequestHelp' : 'llmQuotaAttemptHelp')}>
+              extra={t(watchedLimits?.request_accounting === 'ccr_turn' ? 'llmQuotaTurnHelp'
+                : watchedLimits?.request_accounting === 'request' ? 'llmQuotaRequestHelp' : 'llmQuotaAttemptHelp')}>
               <Select options={[{ value: 'attempt', label: t('llmQuotaPerAttempt') },
-                { value: 'request', label: t('llmQuotaPerRequest') }]} />
+                { value: 'request', label: t('llmQuotaPerRequest') },
+                { value: 'ccr_turn', label: t('llmQuotaPerTurn') }]} />
             </Form.Item>}
             {(watchedLimits?.tpm || watchedLimits?.tpd) && <Form.Item name={['limits', 'token_accounting']}
               label={t('llmQuotaTokenAccounting')}

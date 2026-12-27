@@ -11,6 +11,8 @@ import icu.funkye.clever.auth.MemberSeed;
 import icu.funkye.clever.auth.SessionTokenService;
 import icu.funkye.clever.auth.TokenApi;
 import icu.funkye.clever.config.CleverConfig;
+import icu.funkye.clever.observability.MetricsApi;
+import icu.funkye.clever.observability.OAuthRuntimeMetrics;
 import icu.funkye.clever.observability.OtlpHttpTraceExporter;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetrySettings;
@@ -385,6 +387,7 @@ class LlmAttemptDiagnosticsTest {
             var audit = new AuditTrailService(new JdbcAuditTrailStore(db), identities);
             var usage = new JdbcLlmUsageStore(db);
             var router = new Router(metrics, tracer);
+            new MetricsApi(auth, metrics, new OAuthRuntimeMetrics()).register(router);
             new LlmManagementApi(auth, registry, policy, audit).register(router, usage);
             new TokenApi(auth, tokenStore, jwt, audit, registry).register(router);
             long now = Instant.now().getEpochSecond();
@@ -493,6 +496,16 @@ class LlmAttemptDiagnosticsTest {
                     assertNoStore(gateway.get(reportPath + lookup + "&request_id=" + requestId, session), 400);
 
                     assertTraces(collector, requestId, endpoint, token, response.body());
+
+                    assertThat(gateway.post(CHAT, null, REQUEST).statusCode()).isEqualTo(401);
+                    assertThat(upstreamCalls).isEmpty();
+                    var admin = identities.createUser("scraper", null, null, "hash", true, List.of());
+                    String adminSession = sessions.issue(jwt, admin.id(), null, admin.version(), now, now + 3600)
+                            .token();
+                    var scrape = gateway.get("/metrics", adminSession);
+                    assertThat(scrape.statusCode()).isEqualTo(200);
+                    assertUsageScrape(scrape.body(), first, second, requestId, endpoint, token);
+
                     assertThat(report.toString()).doesNotContain("clever.llm.sse.");
 
                     String explainPath = "/teams/" + team + "/llm/usage/explain";
@@ -679,6 +692,37 @@ class LlmAttemptDiagnosticsTest {
         assertThat(attempt.path("fallback").isBoolean()).isTrue();
         assertThat(attempt.path("fallback").asBoolean()).isEqualTo(fallback);
         assertThat(attempt.path("outcome").asText()).isEqualTo(outcome);
+    }
+
+    private static void assertUsageScrape(
+            String body, JsonNode first, JsonNode second, String requestId, String endpoint, String token) {
+        var series = body.lines().filter(line -> line.startsWith("clever_llm_")).toList();
+        assertNoSensitiveData(String.join("\n", series), endpoint, token);
+        assertThat(series)
+                .noneMatch(line -> line.contains("_seconds_bucket")
+                        || line.contains(requestId)
+                        || line.contains("primary-model")
+                        || line.contains("backup-model"));
+        assertThat(series)
+                .contains(
+                        "clever_llm_requests_total 1",
+                        "clever_llm_attempts_total 2",
+                        "clever_llm_terminal_attempts_total{outcome=\"upstream_error\"} 1",
+                        "clever_llm_terminal_attempts_total{outcome=\"success\"} 1",
+                        "clever_llm_attempt_duration_seconds_count 2",
+                        "clever_llm_first_content_seconds_count 1",
+                        "clever_llm_streams_total{outcome=\"success\"} 1",
+                        "clever_llm_stream_reported_tokens_total 10",
+                        "clever_llm_input_tokens_total 7",
+                        "clever_llm_output_tokens_total 3",
+                        "clever_llm_total_tokens_total 10");
+        double duration = first.path("duration_ns").longValue() / 1e9
+                + second.path("duration_ns").longValue() / 1e9;
+        double firstContent = second.path("first_content_ns").longValue() / 1e9;
+        assertThat(series)
+                .contains(
+                        "clever_llm_attempt_duration_seconds_sum " + duration,
+                        "clever_llm_first_content_seconds_sum " + firstContent);
     }
 
     private static void assertTraces(

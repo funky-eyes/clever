@@ -478,7 +478,7 @@ class LlmRequestQuotaTest {
             assertThatIllegalArgumentException()
                     .isThrownBy(() -> LlmQuotaPolicy.fromJson(
                             "{\"name\":\"policy\",\"limits\":{\"rpd\":1,\"request_accounting\":" + invalid + "}}"));
-        for (String mode : List.of("request", "attempt"))
+        for (String mode : List.of("request", "attempt", "ccr_turn"))
             for (String limits : List.of("\"concurrency\":1", "\"tpd\":3", "\"tpm\":0"))
                 assertThatIllegalArgumentException()
                         .isThrownBy(() -> LlmQuotaPolicy.fromJson("{\"name\":\"policy\",\"limits\":{" + limits
@@ -489,6 +489,125 @@ class LlmRequestQuotaTest {
                                 """
             {"name":"old","max_requests":2,"window":"minute","request_accounting":"request"}
             """));
+    }
+
+    @Test
+    void aTurnReceiptBelongsOnlyToTheOriginalRootAndAuthorizedVersion() {
+        var policy = new LlmQuotaPolicy(
+                "turn",
+                1,
+                LlmQuotaPolicy.fromJson(
+                        """
+                {"name":"turn","limits":{"rpm":1,"request_accounting":"ccr_turn"}}
+                """));
+        var retry = settings(0, ONE).policies().get(TEAM).getFirst();
+        var rules = new JdbcLlmQuotaSnapshot(Map.of(), Map.of(TEAM, List.of(retry, policy)), Map.of());
+        var request = LlmRequestQuota.forRequest(rules, TEAM, REQUEST);
+        var root = key(1);
+        var second = key(2);
+        var first = request.issue(root).claim(root);
+        assertThat(first.alreadyPaid(policy, "group", "caller", MODEL)).isFalse();
+        assertThat(first.alreadyPaid(retry, "group", "caller", MODEL)).isFalse();
+        assertThat(request.redrive(root, second)).isNull();
+        first.confirm();
+        assertThat(request.redrive(key(1), second)).isNull();
+        assertThat(request.forDispatch(root, second, false)).isNull();
+        assertThat(request.redrive(root, key(3))).isNull();
+        assertThat(request.redrive(root, new LlmUsageStore.Key("other", 2))).isNull();
+        var ticket = request.redrive(root, second);
+        var next = ticket.claim(second);
+        assertThat(ticket.claim(second)).isNull();
+        assertThat(next.alreadyPaid(policy, "group", "caller", MODEL)).isTrue();
+        assertThat(next.alreadyPaid(retry, "group", "caller", MODEL)).isFalse();
+        assertThat(next.alreadyPaid(policy, "group", "other", MODEL)).isFalse();
+        assertThat(next.alreadyPaid(policy, "other", "caller", MODEL)).isFalse();
+        var replacement = new LlmQuotaPolicy("turn", 2, policy.definition());
+        assertThat(next.alreadyPaid(replacement, "group", "caller", MODEL)).isFalse();
+        for (var changed : List.of(
+                new LlmRegistry.Model("model", TEAM, "chat", "provider", "native", true, 2),
+                new LlmRegistry.Model("model", TEAM, "chat", "backup", "native", true, 1),
+                new LlmRegistry.Model("model", TEAM, "chat", "provider", "other", true, 1),
+                new LlmRegistry.Model(
+                        "model",
+                        TEAM,
+                        "chat",
+                        "provider",
+                        "native",
+                        true,
+                        1,
+                        MODEL.capability(),
+                        null,
+                        null,
+                        Map.of(),
+                        "backup",
+                        Map.of(),
+                        null),
+                MODEL.withBudgetTags(new LlmBudgetTags(Map.of(), Map.of("tier", "silver"), Map.of()))))
+            assertThat(next.alreadyPaid(policy, "group", "caller", changed)).isFalse();
+        next.confirm();
+        var third = key(3);
+        var follow = request.redrive(root, third).claim(third);
+        assertThat(follow.alreadyPaid(policy, "group", "caller", MODEL)).isTrue();
+        assertThat(follow.alreadyPaid(replacement, "group", "caller", MODEL)).isFalse();
+        follow.confirm();
+        var fourth = key(4);
+        var ordinary = request.issue(fourth).claim(fourth);
+        assertThat(ordinary.alreadyPaid(policy, "group", "caller", MODEL)).isFalse();
+        assertThat(ordinary.alreadyPaid(retry, "group", "caller", MODEL)).isTrue();
+        ordinary.confirm();
+        assertThat(request.redrive(root, key(5))).isNull();
+    }
+
+    @Test
+    void aTurnDoesNotExemptConcurrencyOrPayTheNextOrdinaryAttempt() throws Exception {
+        local((store, now) -> {
+            var policy = new LlmQuotaPolicy(
+                    "turn",
+                    1,
+                    LlmQuotaPolicy.fromJson(
+                            """
+                    {"name":"turn","limits":{"rpd":1,"concurrency":1,"request_accounting":"ccr_turn"}}
+                    """));
+            var rules = new JdbcLlmQuotaSnapshot(Map.of(), Map.of(TEAM, List.of(policy)), Map.of());
+            var request = LlmRequestQuota.forRequest(rules, TEAM, REQUEST);
+            var root = key(1);
+            var second = key(2);
+            assertThat(begin(store, request.issue(root), root, route(rules), "caller", MODEL))
+                    .isTrue();
+            assertThatThrownBy(() -> begin(store, request.redrive(root, second), second, route(rules), "caller", MODEL))
+                    .isInstanceOf(LlmQuotaStore.Exceeded.class);
+            assertThat(store.finish(root, SUCCESS, TWO, 10, null)).isTrue();
+            assertThat(begin(store, request.redrive(root, second), second, route(rules), "caller", MODEL))
+                    .isTrue();
+            assertThat(store.finish(second, SUCCESS, TWO, 10, null)).isTrue();
+            assertThatThrownBy(() -> step(store, request, 3, rules)).isInstanceOf(LlmQuotaStore.Exceeded.class);
+        });
+    }
+
+    @Test
+    void ccrTurnAcceptsModelTagsAndRejectsProviderSelectorsEvenInNestedGroups() {
+        var caps = Map.of(LlmQuotaLimits.Metric.RPD, 1L);
+        assertThat(new LlmQuotaLimits(caps, false, false, true).perRequest()).isTrue();
+        assertThatIllegalArgumentException().isThrownBy(() -> new LlmQuotaLimits(caps, false, false, null));
+        var raw =
+                """
+                {"name":"turn","limits":{"rpd":1,"request_accounting":"ccr_turn"},"group_by":["model","api_key"],
+                 "conditions":[{"logic":"or","negate":true,"children":[
+                    {"dimension":"model_tag:tier","operator":"~=","value":"gold"}]}]}
+                """;
+        var policy = LlmQuotaPolicy.fromJson(raw);
+        assertThat(policy.toJson().at("/limits/request_accounting").textValue()).isEqualTo("ccr_turn");
+        assertThat(LlmQuotaPolicy.fromJson(policy.toJson().toString())).isEqualTo(policy);
+        for (String invalid : List.of(
+                raw.replace("ccr_turn", "request"),
+                raw.replace("ccr_turn", "CCR_turn"),
+                raw.replace("api_key", "tag:tier"),
+                raw.replace("api_key", "provider"),
+                raw.replace("api_key", "provider_key"),
+                raw.replace("model_tag:tier", "provider_key_tag:tier"),
+                raw.replace("model_tag:tier", "provider"),
+                raw.replace("\"name\":", "\"match\":{\"provider_id\":\"provider\"},\"name\":")))
+            assertThatIllegalArgumentException().isThrownBy(() -> LlmQuotaPolicy.fromJson(invalid));
     }
 
     @Test

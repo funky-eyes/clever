@@ -285,7 +285,7 @@ export const quotaMetrics = ['rps', 'rpm', 'rph', 'rpd', 'tpm', 'tpd', 'concurre
 type CombinedLimits = Partial<Record<typeof quotaMetrics[number], string>> & {
   window_type?: 'fixed' | 'sliding';
   token_accounting?: 'admission' | 'completion';
-  request_accounting?: 'attempt' | 'request';
+  request_accounting?: 'attempt' | 'request' | 'ccr_turn';
 };
 
 export function hasRequestLimit(limits?: CombinedLimits): boolean {
@@ -346,8 +346,8 @@ function quotaRule(fields: ConditionalQuotaFields, editing = false): boolean {
       }
       if (key === 'request_accounting') {
         if (editing && value === undefined) continue;
-        if ((value !== 'attempt' && value !== 'request') || !hasRequestLimit(limits)) return false;
-        if (value === 'request' && (fields.match?.provider_id || quotaGroup(fields.group_by)
+        if ((value !== 'attempt' && value !== 'request' && value !== 'ccr_turn') || !hasRequestLimit(limits)) return false;
+        if (value !== 'attempt' && (fields.match?.provider_id || quotaGroup(fields.group_by)
           .some((group) => group === 'provider' || group === 'provider_key' || group.startsWith('tag:')))) return false;
         continue;
       }
@@ -377,8 +377,10 @@ function quotaRule(fields: ConditionalQuotaFields, editing = false): boolean {
           || !Object.keys(node).every((key) => ['dimension', 'operator', 'value', 'negate'].includes(key))
           || !quotaOperators.some((op) => op === operator)
           || (!quotaConditionKeys.some((key) => key === dimension) && !quotaAllowsRegex(dimension))) return false;
-      if (limits?.request_accounting === 'request' && (dimension === 'provider'
-          || dimension.startsWith('model_tag:') || dimension.startsWith('provider_key_tag:'))) return false;
+      const accounting = limits?.request_accounting;
+      if ((accounting === 'request' || accounting === 'ccr_turn') && (dimension === 'provider'
+          || dimension.startsWith('provider_key_tag:'))) return false;
+      if (accounting === 'request' && dimension.startsWith('model_tag:')) return false;
       if (operator === '~~' || operator === '~*') return quotaAllowsRegex(dimension) && text(value, 256);
       const exact = (item: unknown) => {
         if (typeof item !== 'string') return false;
@@ -453,6 +455,7 @@ export function conditionalQuotaBody(fields: ConditionalQuotaFields, version?: s
     if (limits.window_type === 'sliding') entries.push('"window_type":"sliding"');
     if (limits.token_accounting === 'completion') entries.push('"token_accounting":"completion"');
     if (limits.request_accounting === 'request') entries.push('"request_accounting":"request"');
+    if (limits.request_accounting === 'ccr_turn') entries.push('"request_accounting":"ccr_turn"');
     exactNumbers = '"limits":{' + entries.join(',') + '}';
   } else {
     exactNumbers = '"max_requests":' + fields.max_requests;

@@ -28,6 +28,76 @@ class PlatformRuntimeMetricsTest {
     }
 
     @Test
+    void concurrentUsageScrapesPreserveAttemptsAndASecondRegistryStartsEmpty() throws Exception {
+        var metrics = new PlatformRuntimeMetrics();
+        var empty = usageSamples(metrics);
+        int writers = 4;
+        int readers = 3;
+        var phase = new java.util.concurrent.CyclicBarrier(writers + readers);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var tasks = new java.util.ArrayList<java.util.concurrent.Future<?>>();
+            for (int i = 0; i < writers; i++) {
+                tasks.add(executor.submit(() -> {
+                    metrics.llmAttemptStarted(1);
+                    metrics.llmAttemptFinished(
+                            PlatformRuntimeMetrics.LlmStreamOutcome.UPSTREAM_ERROR, 250_000_000L, null);
+                    phase.await(10, TimeUnit.SECONDS);
+                    phase.await(10, TimeUnit.SECONDS);
+                    metrics.llmAttemptStarted(2);
+                    metrics.llmAttemptFinished(
+                            PlatformRuntimeMetrics.LlmStreamOutcome.SUCCESS, 500_000_000L, 125_000_000L);
+                    metrics.llmKnownTokens(7, 3, 2L, 10);
+                    metrics.llmStreamFinished(PlatformRuntimeMetrics.LlmStreamOutcome.SUCCESS, 10);
+                    return null;
+                }));
+            }
+            for (int i = 0; i < readers; i++) {
+                tasks.add(executor.submit(() -> {
+                    phase.await(10, TimeUnit.SECONDS);
+                    var half = usageSamples(metrics);
+                    phase.await(10, TimeUnit.SECONDS);
+                    // Sample while the writers can finish. Counts belong to distinct adders.
+                    var concurrent = usageSamples(metrics);
+                    assertThat(concurrent.keySet()).isEqualTo(empty.keySet());
+                    assertThat(half)
+                            .containsEntry("clever_llm_requests_total", 4.0)
+                            .containsEntry("clever_llm_attempts_total", 4.0)
+                            .containsEntry("clever_llm_attempt_duration_seconds_sum", 1.0)
+                            .containsEntry("clever_llm_first_content_seconds_count", 0.0);
+                    assertThat(concurrent.get("clever_llm_attempts_total")).isBetween(4.0, 8.0);
+                    assertThat(concurrent.get("clever_llm_total_tokens_total")).isBetween(0.0, 40.0);
+                    return null;
+                }));
+            }
+            for (var task : tasks) task.get(20, TimeUnit.SECONDS);
+        }
+        var completed = usageSamples(metrics);
+        assertThat(completed.keySet()).isEqualTo(empty.keySet());
+        assertThat(completed)
+                .containsEntry("clever_llm_requests_total", 4.0)
+                .containsEntry("clever_llm_attempts_total", 8.0)
+                .containsEntry("clever_llm_terminal_attempts_total{outcome=\"upstream_error\"}", 4.0)
+                .containsEntry("clever_llm_terminal_attempts_total{outcome=\"success\"}", 4.0)
+                .containsEntry("clever_llm_attempt_duration_seconds_count", 8.0)
+                .containsEntry("clever_llm_attempt_duration_seconds_sum", 3.0)
+                .containsEntry("clever_llm_first_content_seconds_count", 4.0)
+                .containsEntry("clever_llm_first_content_seconds_sum", 0.5)
+                .containsEntry("clever_llm_cached_tokens_total", 8.0)
+                .containsEntry("clever_llm_stream_reported_tokens_total", 40.0)
+                .containsEntry("clever_llm_total_tokens_total", 40.0);
+        assertThat(usageSamples(new PlatformRuntimeMetrics())).isEqualTo(empty);
+        assertThat(empty.values()).containsOnly(0.0);
+    }
+
+    private static java.util.Map<String, Double> usageSamples(PlatformRuntimeMetrics metrics) {
+        return metrics.prometheus()
+                .lines()
+                .filter(line -> line.startsWith("clever_llm_"))
+                .map(line -> line.split(" ", 2))
+                .collect(java.util.stream.Collectors.toMap(parts -> parts[0], parts -> Double.valueOf(parts[1])));
+    }
+
+    @Test
     void taskAndIoMetricsAcceptNullAndUnknownLabelsWithoutUnboundedSeries() throws Exception {
         var metrics = new PlatformRuntimeMetrics();
         assertThat(metrics.prometheus())

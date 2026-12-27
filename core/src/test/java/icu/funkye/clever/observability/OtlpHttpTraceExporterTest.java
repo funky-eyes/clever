@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpHeaders;
@@ -16,8 +17,14 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
+import java.util.logging.SimpleFormatter;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -146,6 +153,139 @@ class OtlpHttpTraceExporterTest {
         assertThat(batches).containsExactly(List.of("A"), List.of("B", "C"));
         assertThat(metrics.prometheus())
                 .contains("clever_telemetry_spans_enqueued_total 3", "clever_telemetry_spans_exported_total 3");
+    }
+
+    @Test
+    void collectorErrorsLogOnlyFinalStatusAfterRetry() throws Exception {
+        var requests = new AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/traces", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                byte[] body = ("fixture-response\r\n"
+                                + exchange.getRequestHeaders().getFirst("authorization"))
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("retry-after", "0");
+                exchange.sendResponseHeaders(requests.incrementAndGet() == 1 ? 503 : 400, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        var metrics = new PlatformRuntimeMetrics();
+        try (var warnings = new ExportWarnings()) {
+            try (var exporter = new OtlpHttpTraceExporter(
+                    warningSettings(server.getAddress().getPort()), metrics)) {
+                exporter.export(span("fixture-span"));
+            }
+            assertThat(requests.get()).isEqualTo(2);
+            warnings.assertFailure(metrics, "OTLP trace export failed with HTTP 400");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void transportErrorsLogOnlyTheFailureTypeAfterRetries() {
+        var attempts = new AtomicInteger();
+        var metrics = new PlatformRuntimeMetrics();
+        BoundedHttpClient client = (request, body, deadline, maxBytes, check, dispatched) -> {
+            attempts.incrementAndGet();
+            throw new IOException("fixture-message\nfixture-detail", new IOException("fixture-cause"));
+        };
+        try (var warnings = new ExportWarnings()) {
+            try (var exporter = new OtlpHttpTraceExporter(warningSettings(4318), metrics, client, true)) {
+                exporter.export(span("fixture-span"));
+            }
+            assertThat(attempts.get()).isEqualTo(3);
+            warnings.assertFailure(metrics, "OTLP trace export failed: java.io.IOException");
+        }
+    }
+
+    @Test
+    void workerFailureLogsOnlyTheFailureType() {
+        var metrics = new PlatformRuntimeMetrics();
+        BoundedHttpClient client = (request, body, deadline, maxBytes, check, dispatched) -> {
+            throw new AssertionError("fixture-worker");
+        };
+        try (var warnings = new ExportWarnings()) {
+            try (var exporter = new OtlpHttpTraceExporter(warningSettings(4318), metrics, client, true)) {
+                exporter.export(span("fixture-span"));
+            }
+            warnings.assertFailure(metrics, "OTLP trace exporter worker failure: java.lang.AssertionError");
+        }
+    }
+
+    @Test
+    void partialSuccessDoesNotLogTheReplyOrRetry() {
+        var attempts = new AtomicInteger();
+        var metrics = new PlatformRuntimeMetrics();
+        BoundedHttpClient client = (request, body, deadline, maxBytes, check, dispatched) -> {
+            attempts.incrementAndGet();
+            return new ApacheAsyncHttpTransport.Response(
+                    200,
+                    HttpHeaders.of(Map.of(), (key, value) -> true),
+                    """
+                    {"partialSuccess":{"rejectedSpans":"1","errorMessage":"fixture-partial"}}
+                    """
+                            .getBytes(StandardCharsets.UTF_8));
+        };
+        try (var warnings = new ExportWarnings()) {
+            try (var exporter = new OtlpHttpTraceExporter(warningSettings(4318), metrics, client, true)) {
+                exporter.export(span("fixture-span"));
+            }
+            assertThat(attempts.get()).isOne();
+            assertThat(warnings.messages).isEmpty();
+            assertThat(metrics.prometheus())
+                    .contains("clever_telemetry_export_failures_total 0", "clever_telemetry_spans_exported_total 1");
+        }
+    }
+
+    private static TelemetrySettings warningSettings(int port) {
+        return new TelemetrySettings(
+                true,
+                URI.create("http://127.0.0.1:" + port + "/v1/traces"),
+                "clever-test",
+                1.0,
+                8,
+                4,
+                Duration.ofMillis(25),
+                Duration.ofSeconds(5),
+                1024 * 1024,
+                4096,
+                false,
+                Map.of("authorization", "Bearer fixture-header"));
+    }
+
+    private static final class ExportWarnings extends Handler implements AutoCloseable {
+        private final Logger logger = Logger.getLogger(OtlpHttpTraceExporter.class.getName());
+        private final List<String> messages = new CopyOnWriteArrayList<>();
+
+        ExportWarnings() {
+            logger.addHandler(this);
+        }
+
+        @Override
+        public void publish(LogRecord record) {
+            messages.add(new SimpleFormatter().format(record));
+        }
+
+        void assertFailure(PlatformRuntimeMetrics metrics, String detail) {
+            assertThat(metrics.prometheus())
+                    .contains("clever_telemetry_export_failures_total 1", "clever_telemetry_spans_exported_total 0");
+            assertThat(messages)
+                    .singleElement()
+                    .asString()
+                    .doesNotContain("fixture-")
+                    .contains(detail);
+        }
+
+        @Override
+        public void flush() {}
+
+        @Override
+        public void close() {
+            logger.removeHandler(this);
+        }
     }
 
     private static SpanData span(String name) {

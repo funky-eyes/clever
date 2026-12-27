@@ -569,7 +569,7 @@ final class LlmLocalQuotaAdmission {
             if (group == null) continue;
             boolean alreadyPaid = claim != null
                     && rule.limits() != null
-                    && rule.limits().perRequest()
+                    && rule.limits().sharesRequests()
                     && claim.alreadyPaid(policy, group, credential, model);
             for (var limit : counters.limits) {
                 var dimension = limit.counters();

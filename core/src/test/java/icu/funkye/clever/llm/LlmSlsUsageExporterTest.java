@@ -4,14 +4,18 @@ import com.google.protobuf.CodedInputStream;
 import com.sun.net.httpserver.HttpServer;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import icu.funkye.clever.audit.AuditQuery;
+import icu.funkye.clever.audit.AuditRecord;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.persistence.JdbcSchemaMigrator;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
+import icu.funkye.clever.persistence.jdbc.JdbcAuditTrailStore;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmRegistry;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmUsageStore;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -33,6 +37,14 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.GZIPInputStream;
 
+import static icu.funkye.clever.llm.AzureOpenAiMediaContractTest.DEPLOYMENT;
+import static icu.funkye.clever.llm.AzureOpenAiMediaContractTest.MULTIPART;
+import static icu.funkye.clever.llm.AzureOpenAiMediaContractTest.bytes;
+import static icu.funkye.clever.llm.AzureOpenAiMediaContractTest.file;
+import static icu.funkye.clever.llm.AzureOpenAiMediaContractTest.form;
+import static icu.funkye.clever.llm.AzureOpenAiMediaContractTest.json;
+import static icu.funkye.clever.llm.AzureOpenAiMediaContractTest.reply;
+import static icu.funkye.clever.llm.AzureOpenAiMediaContractTest.text;
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.CLIENT_CLOSED;
 import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome.SUCCESS;
@@ -165,11 +177,9 @@ class LlmSlsUsageExporterTest {
                 .hasMessageNotContaining(TOKEN);
     }
 
-    @Test
-    void exportsCommittedProtobufAlongsideDatadogEvenWhenTheSlsIntakeFails() throws Exception {
+    private static HttpServer intake(LinkedBlockingQueue<Delivery> sls, LinkedBlockingQueue<Delivery> datadog)
+            throws IOException {
         var intake = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        var sls = new LinkedBlockingQueue<Delivery>();
-        var datadog = new LinkedBlockingQueue<Delivery>();
         intake.createContext(PATH, exchange -> {
             try (exchange) {
                 sls.add(new Delivery(
@@ -189,6 +199,279 @@ class LlmSlsUsageExporterTest {
             }
         });
         intake.start();
+        return intake;
+    }
+
+    @Test
+    void keepsDeniedUploadsFailedAudioAndMaskedChatOutOfCollectedContent() throws Exception {
+        var bindings = LlmGuardrailBindings.parse(
+                """
+                {"definitions":[{"id":"mask","local":{"mode":"enforce","rules":[
+                  {"direction":"both","action":"redact","literal":"hidden-fragment"}]}}],
+                 "bindings":[{"guardrail_id":"mask","scope":"deployment","surface":"chat"}]}
+                """);
+        var sls = new LinkedBlockingQueue<Delivery>();
+        var datadog = new LinkedBlockingQueue<Delivery>();
+        var intake = intake(sls, datadog);
+        var base = URI.create("http://127.0.0.1:" + intake.getAddress().getPort());
+        var metrics = new PlatformRuntimeMetrics();
+        try (var f = new AzureOpenAiMediaContractTest.Fixture(new LlmChatGuardrails(null, bindings), Map.of(), true)) {
+            var provider = f.provider("v1", "fixture-key");
+            var audio = f.alias(provider, LlmRegistry.Capability.AUDIO_TRANSCRIPTION);
+            var chat = f.alias(provider, LlmRegistry.Capability.CHAT);
+            var caller = f.caller(audio, chat);
+            var limited = f.caller(chat);
+            var path = "/v1/audio/transcriptions";
+            var binary = bytes("RIFF\0\0\0\0WAVE\0fixture-binary\0");
+            var upload = file("file", "fixture-private.wav", "audio/wav", binary);
+            var prompt = text("prompt", "fixture-audio-prompt");
+            var body = form(text("model", audio), upload, prompt);
+            String[] omitted = {
+                caller,
+                limited,
+                "invalid-caller",
+                "fixture-key",
+                "fixture-private.wav",
+                "fixture-binary",
+                Base64.getEncoder().encodeToString(binary),
+                "fixture-audio-prompt",
+                "fixture-transcript",
+                "fixture-error",
+                "fixture-question",
+                "fixture-answer",
+                "hidden-fragment",
+                "[REDACTED]",
+                ACCESS_KEY,
+                SECRET,
+                TOKEN,
+                DD_KEY,
+                f.team,
+                audio,
+                chat
+            };
+            String rejected;
+            String denied;
+            try (var dd = new LlmDatadogUsageExporter(
+                            f.transport,
+                            f.usage,
+                            base.resolve("/api/v2/logs"),
+                            DD_KEY,
+                            "gateway",
+                            16,
+                            metrics.datadogExport());
+                    var exporter = new LlmSlsUsageExporter(
+                            f.transport, f.usage, base.resolve(PATH), ACCESS_KEY, SECRET, TOKEN, metrics.slsExport())) {
+                var invalid = f.gateway.postBytes(path, "invalid-caller", MULTIPART, body);
+                assertThat(invalid.statusCode()).isEqualTo(401);
+                rejected = invalid.headers().firstValue("x-clever-request-id").orElseThrow();
+                var forbidden = f.gateway.postBytes(path, limited, MULTIPART, body);
+                assertThat(forbidden.statusCode()).isEqualTo(403);
+                denied = forbidden.headers().firstValue("x-clever-request-id").orElseThrow();
+                assertThat(f.observed).isEmpty();
+                assertThat(f.usage.aggregate(f.team, null, null).attempts()).isZero();
+
+                f.onResource.set((exchange, route, request) -> {
+                    reply(
+                            exchange,
+                            200,
+                            "application/json",
+                            bytes(
+                                    """
+                            {"text":"fixture-transcript","error":{"message":"fixture-error"},
+                             "usage":{"type":"tokens","input_tokens":77,"output_tokens":11,"total_tokens":88}}
+                            """));
+                    return true;
+                });
+                var failed = f.gateway.postBytes(path, caller, MULTIPART, body);
+                assertThat(failed.statusCode()).isEqualTo(502);
+                assertThat(new String(failed.body(), StandardCharsets.UTF_8)).doesNotContain(omitted);
+                assertThat(f.wire("audio/transcriptions", "v1", "").body())
+                        .isEqualTo(form(text("model", DEPLOYMENT), upload, prompt));
+                var error = assertDelivery(sls, datadog, "transcription", "upstream_error", "incomplete", omitted);
+                assertThat(error.sls())
+                        .doesNotContainKeys(
+                                "prompt_tokens",
+                                "completion_tokens",
+                                "total_tokens",
+                                "estimated_total_tokens",
+                                "audio_duration_ms");
+                assertThat(error.datadog().propertyNames())
+                        .doesNotContain(
+                                "gen_ai.usage.input_tokens",
+                                "gen_ai.usage.output_tokens",
+                                "clever.llm.total_tokens",
+                                "clever.llm.estimated_total_tokens",
+                                "clever.llm.audio_duration_ms");
+
+                assertMaskedChat(f, chat, caller, sls, datadog, omitted);
+            }
+            assertDenialAudit(f, rejected, denied, omitted);
+            var ledger = f.usage.aggregate(f.team, null, null);
+            assertThat(ledger.requests()).isEqualTo(2);
+            assertThat(ledger.attempts()).isEqualTo(2);
+            assertThat(ledger.pending()).isZero();
+            assertThat(ledger.upstreamErrors()).isOne();
+            assertThat(ledger.succeeded()).isOne();
+            assertThat(ledger.reported()).isOne();
+            assertThat(ledger.incomplete()).isOne();
+            assertThat(ledger.estimates().attempts()).isZero();
+            assertThat(ledger.total()).isEqualByComparingTo("8");
+            assertThat(f.observed).isEmpty();
+            assertThat(sls).isEmpty();
+            assertThat(datadog).isEmpty();
+            assertThat(metrics.prometheus())
+                    .contains(
+                            "clever_llm_usage_export_failures_total{destination=\"aliyun_sls\"} 2",
+                            "clever_llm_usage_export_delivered_total{destination=\"aliyun_sls\"} 0",
+                            "clever_llm_usage_export_delivered_total{destination=\"datadog\"} 2",
+                            "clever_llm_usage_export_failures_total{destination=\"datadog\"} 0")
+                    .doesNotContain(omitted);
+        } finally {
+            intake.stop(0);
+        }
+    }
+
+    private static void assertDenialAudit(
+            AzureOpenAiMediaContractTest.Fixture f, String rejected, String denied, String[] omitted) throws Exception {
+        f.securityQueue.close();
+        var audit = new JdbcAuditTrailStore(f.db)
+                .search(AuditQuery.latest(20)).stream()
+                        .filter(record -> "security_event".equals(record.resourceType()))
+                        .toList();
+        assertThat(audit).extracting(AuditRecord::correlationId).containsExactlyInAnyOrder(rejected, denied);
+        for (var event : audit) {
+            assertThat(event.resourceName()).isEqualTo("llm");
+            assertThat(event.toString()).doesNotContain(omitted);
+            var context = JSON.readTree(event.contextJson());
+            assertThat(context.propertyNames()).containsExactlyInAnyOrder("category", "reason", "http_status");
+            var invalid = rejected.equals(event.correlationId());
+            assertThat(context.path("http_status").intValue()).isEqualTo(invalid ? 401 : 403);
+            assertThat(context.path("reason").asText()).isEqualTo(invalid ? "credential_rejected" : "access_denied");
+            if (invalid) assertThat(event.userId()).isNull();
+            else assertThat(event.userId()).isNotBlank();
+        }
+    }
+
+    private static void assertMaskedChat(
+            AzureOpenAiMediaContractTest.Fixture f,
+            String chat,
+            String caller,
+            LinkedBlockingQueue<Delivery> sls,
+            LinkedBlockingQueue<Delivery> datadog,
+            String[] omitted)
+            throws Exception {
+        f.onResource.set((exchange, route, request) -> {
+            reply(
+                    exchange,
+                    200,
+                    "application/json",
+                    bytes(
+                            """
+                    {"id":"chatcmpl-example","object":"chat.completion","created":100,"model":"media.deploy",
+                     "choices":[{"index":0,"message":{"role":"assistant","content":"fixture-answer hidden-fragment"},
+                     "finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}
+                    """));
+            return true;
+        });
+        var chatResponse = json(
+                f.gateway.post(
+                        "/v1/chat/completions",
+                        caller,
+                        """
+                {"model":"%s","messages":[{"role":"user","content":"fixture-question hidden-fragment"}]}
+                """
+                                .formatted(chat)),
+                200);
+        assertThat(chatResponse.at("/choices/0/message/content").asText()).isEqualTo("fixture-answer [REDACTED]");
+        assertThat(JSON.readTree(f.wire("chat/completions", "v1", "").body())
+                        .at("/messages/0/content")
+                        .asText())
+                .isEqualTo("fixture-question [REDACTED]");
+        var success = assertDelivery(sls, datadog, "chat", "success", "provider_reported", omitted);
+        assertThat(success.sls())
+                .containsEntry("prompt_tokens", "5")
+                .containsEntry("completion_tokens", "3")
+                .containsEntry("total_tokens", "8");
+        assertThat(success.datadog().path("clever.llm.total_tokens").longValue())
+                .isEqualTo(8);
+    }
+
+    private record UsagePair(Map<String, String> sls, JsonNode datadog) {}
+
+    private static UsagePair assertDelivery(
+            LinkedBlockingQueue<Delivery> sls,
+            LinkedBlockingQueue<Delivery> datadog,
+            String operation,
+            String outcome,
+            String state,
+            String[] omitted)
+            throws Exception {
+        var event = sls.poll(5, TimeUnit.SECONDS);
+        var log = datadog.poll(5, TimeUnit.SECONDS);
+        assertThat(event).isNotNull();
+        assertThat(log).isNotNull();
+        byte[] protobuf = gunzip(event.body());
+        assertThat(event.headers().getFirst("x-log-bodyrawsize")).isEqualTo(Integer.toString(protobuf.length));
+        assertThat(event.headers().getFirst("DD-API-KEY")).isNull();
+        assertThat(log.headers().getFirst("Authorization")).isNull();
+        assertThat(log.headers().getFirst("x-acs-security-token")).isNull();
+        assertThat(new String(protobuf, StandardCharsets.UTF_8)).doesNotContain(omitted);
+        var fields = logContents(protobuf);
+        assertThat(fields.keySet())
+                .isSubsetOf(
+                        "schema_version",
+                        "occurred_at",
+                        "outcome",
+                        "usage_state",
+                        "stream",
+                        "duration_ns",
+                        "operation",
+                        "provider",
+                        "model_id",
+                        "fallback",
+                        "first_content_ns",
+                        "prompt_tokens",
+                        "completion_tokens",
+                        "total_tokens");
+        assertThat(fields)
+                .containsEntry("operation", operation)
+                .containsEntry("outcome", outcome)
+                .containsEntry("usage_state", state);
+        byte[] json = gunzip(log.body());
+        assertThat(new String(json, StandardCharsets.UTF_8)).doesNotContain(omitted);
+        var records = JSON.readTree(json);
+        assertThat(records.isArray()).isTrue();
+        assertThat(records.size()).isOne();
+        var entry = records.path(0);
+        assertThat(entry.path("gen_ai.operation.name").asText()).isEqualTo(operation);
+        assertThat(entry.path("clever.llm.outcome").asText()).isEqualTo(outcome);
+        assertThat(entry.path("clever.llm.usage_state").asText()).isEqualTo(state);
+        assertThat(entry.propertyNames())
+                .isSubsetOf(
+                        "service",
+                        "ddsource",
+                        "message",
+                        "timestamp",
+                        "clever.llm.outcome",
+                        "clever.llm.usage_state",
+                        "gen_ai.request.stream",
+                        "clever.llm.duration_ns",
+                        "gen_ai.operation.name",
+                        "gen_ai.provider.name",
+                        "gen_ai.request.model",
+                        "clever.llm.fallback",
+                        "clever.llm.first_content_ns",
+                        "gen_ai.usage.input_tokens",
+                        "gen_ai.usage.output_tokens",
+                        "clever.llm.total_tokens");
+        return new UsagePair(fields, entry);
+    }
+
+    @Test
+    void exportsCommittedProtobufAlongsideDatadogEvenWhenTheSlsIntakeFails() throws Exception {
+        var sls = new LinkedBlockingQueue<Delivery>();
+        var datadog = new LinkedBlockingQueue<Delivery>();
+        var intake = intake(sls, datadog);
         try (var transport = new ApacheLlmTransport(2, Duration.ofSeconds(1));
                 var db = new HikariDataSource(database())) {
             new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();

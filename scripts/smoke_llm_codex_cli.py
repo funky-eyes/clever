@@ -59,12 +59,15 @@ class Provider(BaseHTTPRequestHandler):
             assert capability == "responses"
             frames = self.tool_output_frames(step, tools, replay)
         else:
-            assert TOOL_NAME in tools
+            # Newer clients group their local goal reader under the goals namespace.
+            # Only the Chat bridge flattens that name. Never pick an arbitrary suffix match.
+            readers = [name for name in tools if name == TOOL_NAME or (bridge and name == "goals__get_goal")]
+            assert len(readers) == 1, "expected exactly one declared goal reader"
             assert step <= 3
             assert [call for call, _ in replay] == [f"call_{i}" for i in range(1, step)]
             for _, output in replay:
                 assert json.loads(output)["goal"] is None, "the actual CLI tool must return its local thread state"
-            frames = self.chat_frames(step) if bridge else self.responses_frames(step, capability)
+            frames = self.chat_frames(step, readers[0]) if bridge else self.responses_frames(step, capability)
         self.server.calls[capability] = step
 
         self.send_response(200)
@@ -95,7 +98,7 @@ class Provider(BaseHTTPRequestHandler):
         return self.responses_frames(step, "responses", final_step=2, final_text=final_text)
 
     @staticmethod
-    def chat_frames(step):
+    def chat_frames(step, reader):
         envelope = {"id": f"chatcmpl_{step}", "object": "chat.completion.chunk", "created": step,
                     "model": "responses_bridge"}
 
@@ -106,7 +109,7 @@ class Provider(BaseHTTPRequestHandler):
         yield chunk({"role": "assistant"})
         if step < 3:
             yield chunk({"tool_calls": [{"index": 0, "id": f"call_{step}", "type": "function",
-                                         "function": {"name": TOOL_NAME, "arguments": "{"}}]})
+                                         "function": {"name": reader, "arguments": "{"}}]})
             yield chunk({"tool_calls": [{"index": 0, "function": {"arguments": "}"}}]})
             yield chunk({}, "tool_calls")
         else:

@@ -388,6 +388,8 @@ OpenAI 互換プロバイダーのモデルエイリアスで**画像生成**を
 
 複合リクエスト上限の **Count requests by** は既定で **Each admitted attempt** です。ターゲットに依存しないポリシーに限り **Once across retries** を選ぶと、同じ呼び出しの再試行とフェイルオーバーを初回の受付と合わせて 1 件と数えます。直接上限、ターゲット別ルール、同時実行、トークン、費用は試行ごとに適用されます。各パネル、判定、検索後の追加呼び出しは個別に数えます。有効にする前に全レプリカを更新してください。
 
+**Once per Headroom turn**（`ccr_turn`）では、最初に許可された要求と同じターゲット、同じアカウントでの追加取得を 1 回と数えます。再試行と切り替えは別々に数えます。モデルタグで絞り込めますが、プロバイダーとアカウントの条件には別のポリシーが必要です。権限、直接制限、トークン、同時実行数、費用は毎回確認します。
+
 対応するエイリアスの機能を **Responses API** に設定し、呼び出しトークンにそのエイリアスを許可します。`client.responses.create(model="respond", input="こんにちは")` で呼び出し、会話を続ける場合は履歴とツールの結果を次のリクエストに含めます。 上流が Chat Completions または Anthropic Messages に対応する場合は、Chat アダプター経由の Responses API を選択します。呼び出し側は引き続き `/v1/responses` を使用します。 応答を保存できるネイティブ上流では、ステートフル Responses API を選択し、同じエイリアスの次のリクエストで返された ID を `previous_response_id` に指定します。 [Responses API](../../llm-registry.md#responses-api)
 
 ステートレスな Responses エイリアスで Chat ブリッジを使う場合、同じ入力内で対応する呼び出しが先にあれば `function_call_output` に JSON オブジェクトを指定できます。`tool_choice.type=allowed_tools` と `mode=auto` または `required` を指定すると、一覧のうち有効な関数とカスタムツールだけを上流に送ります。種類、名前、名前空間を正確に一致させてください。ネイティブ呼び出しと保存済みの会話の継続には従来の形式を使います。
@@ -541,6 +543,8 @@ Chat policy で意味に基づくモデルの選択、または範囲を限定�
 プラットフォームカタログで OpenAI 互換または Anthropic プロバイダーの API キーアカウントを開くと、予備キーの設定、クールダウンと上流の報告使用量の確認ができます。[プロバイダーアカウント](../../llm-registry.md#manage-a-secondary-provider-api-key)
 
 チームのモデルエイリアス画面でクライアント設定を開き、Claude Code または Codex のコマンドをコピーします。そのエイリアスに許可された Clever 呼び出しトークンを使用します。[CLI の設定](../../llm-registry.md#connect-claude-code-or-codex)
+
+Codex が名前空間付きのツールを送信する場合は、Chat 経由の Responses エイリアス（`responses_bridge`）を選択してください。サードパーティのネイティブ Responses エイリアスはこの宣言を拒否します。
 
 24 時間以内に SDK レスポンスの `x-clever-request-id` をルーティングの説明画面に貼り付けます。呼び出し元は自分の概要を確認できます。該当範囲の `llm.manage` 権限を持つ運用者は、選択先と試行のタイムラインを確認できます。[リクエストと試行の診断](../../llm-registry.md#request-and-attempt-diagnostics) 呼び出し元の説明は、各ノードで最近アクセスした最大 8,192 件のメモリービューを使います。他ノードや古いリクエストの最初の照会では、バックグラウンド読み取り中に説明が null になることがあります。再試行してください。データベース障害中は、そのノードに既にある説明だけを参照できます。
 
