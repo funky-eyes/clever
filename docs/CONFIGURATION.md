@@ -28,7 +28,7 @@ The Codecov GitHub App needs repository access, and Codecov needs a report from
 ```bash
 mvn clean test
 mvn clean package
-java -jar core/target/clever-core-0.4.0-SNAPSHOT.jar
+java -jar core/target/clever-core-0.4.0.jar
 ```
 
 The Maven build runs the pinned npm toolchain and packages the generated React console at `/console/`.
