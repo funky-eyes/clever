@@ -1523,6 +1523,13 @@ class LlmHeadroomContinuationHttpTest {
         ROUND_LIMIT
     }
 
+    static String providerStream(String path) {
+        for (var surface : Surface.values()) {
+            if (surface.path.equals(path)) return Mock.stream(surface);
+        }
+        throw new IllegalArgumentException(path);
+    }
+
     private enum Surface {
         CHAT("/v1/chat/completions", "openai", "messages", "completion_tokens", LlmRegistry.Capability.CHAT),
         MESSAGES("/v1/messages", "anthropic", "messages", "output_tokens", LlmRegistry.Capability.CHAT),

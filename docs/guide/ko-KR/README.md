@@ -476,13 +476,23 @@ WebSocket 텍스트를 검사하려면 `CLEVER_LLM_CHAT_GUARDRAIL_BINDINGS`에 `
 
 같은 편집기에서 Presidio Analyzer를 연결하고 권한이 있는 Embeddings 별칭으로 시맨틱 캐시를 활성화할 수 있습니다. 대화 기록 포함은 기본적으로 꺼져 있으며 켜면 system 및 developer 지시를 포함한 대상 기록이 임베딩 공급자에게 전송됩니다. 활성화 전에 모든 복제본을 업그레이드하고 이전 버전으로 되돌리기 전에 옵션을 끄세요. [외부 검사](../../llm-registry.md#external-content-safety-with-presidio) · [시맨틱 캐시](../../llm-registry.md#semantic-chat-response-caching)
 
+별도의 익명화 서비스를 사용하려면 **Presidio Analyzer and Anonymizer** 를 선택하고 두 HTTPS 기본 URL을 입력합니다. 출처가 같을 때만 인증 정보를 공유할 수 있습니다. **Redact** 를 선택하면 엔터티별 처리를 지정할 수 있습니다. 강제 모드에서 **Block** 을 선택하면 모든 일치를 차단합니다. 엔터티 목록을 비우면 모든 인식기를 사용합니다. 일치한 텍스트가 두 서비스로 전달될 수 있으므로 활성화하기 전에 두 주소를 모두 확인하세요. [연동 설정](../../llm-registry.md#presidio-pipeline)
+
 Chat 정책에서 `semantic_cache.include_user_role`을 켜면 단일 사용자 메시지를 임베딩할 때 앞에 사용자 역할을, 끝에 줄바꿈을 추가합니다. 기본값은 꺼짐이며 대화 기록은 별도로 설정합니다. 모든 복제본을 업그레이드한 후 켜고 유사도 임곗값을 다시 조정하세요. 이전 버전으로 돌아가기 전에 끄세요.
 
 모든 서비스 복제본을 업데이트한 다음 **External guardrails** 를 켜고 **OpenAI Moderation** 을 선택하세요. 별도의 OpenAI 키를 입력하고 시간 제한을 50~2,000ms로 설정합니다. 서비스를 변경하면 키를 재사용하지 않습니다. 저장하기 전에 `external_guardrails.input_messages`를 확인하세요. 모니터링 모드에서도 선택한 범위의 입력 텍스트를 `https://api.openai.com/v1/moderations`로 보내 `omni-moderation-latest`로 검사합니다. 기본값 `all`은 전체 메시지를 검사하며 `latest_turn`은 이미 답변한 기록과 system/developer 지시를 제외합니다.
 
 **Monitor** 모드는 탐지 결과를 기록하고 요청을 계속 처리합니다. **Enforce** 모드는 탐지된 입력을 추론 전에 차단합니다(HTTP 422). 원격 검사 실패 시 Enforce 모드는 기본적으로 HTTP 503을 반환합니다. 이 경우에도 처리를 계속해도 될 때만 `fail_open`을 켜세요. [OpenAI Moderation 설정](../../llm-registry.md#openai-moderation-for-input-text)
 
-모든 복제본을 업데이트한 뒤 **Lakera Guard** 를 선택하고 별도 API 키를 입력하세요. 입력, 출력 또는 양쪽을 검사할 수 있습니다. 모니터링 모드에서도 선택한 입력은 `user` 역할로, 캐시된 응답과 도구 인수를 포함한 출력은 `assistant` 역할로 `api.lakera.ai` 에 전송됩니다. 차단하려면 Lakera에서 해당 역할에 대해, Clever에서 해당 정책에 대해 Enforce를 켜세요. 실행 모드는 검사가 끝날 때까지 스트리밍 출력을 보류하고 모니터링 모드는 즉시 전달합니다. 장애 시 통과 설정은 입력과 출력에 각각 적용되며 기본값은 모두 꺼짐입니다. 입력과 출력에 공통으로 적용할 `project_id` 를 지정하세요. 비워 두면 기본 정책을 사용합니다. 프로젝트를 변경하거나 기본 정책으로 돌아갈 때는 API 키를 다시 입력하세요. [제한 및 장애 처리](../../llm-registry.md#lakera-guard-for-input-text)
+출력도 검사하려면 **Configure Moderation service and output checks** 를 켜고 HTTPS 기본 주소, 모델, 전송할 필드를 확인하세요. 모드나 주소를 바꾸면 키를 다시 입력하세요. 선택한 텍스트는 줄바꿈으로 연결됩니다. 모니터 모드에서도 출력에 캐시된 응답과 도구 인수가 포함될 수 있습니다. `category_thresholds` 가 비어 있지 않으면 지정된 범주만 비교하며 점수가 임곗값 이상이면 탐지합니다. `output_fail_open` 으로 출력 검사 실패 시 허용 여부를 별도로 설정할 수 있습니다. 기본값은 꺼짐입니다.
+
+모든 복제본을 업데이트한 뒤 **Lakera Guard** 를 선택하고 별도 API 키를 입력하세요. 입력, 출력 또는 양쪽을 검사할 수 있습니다. 모니터링 모드에서도 선택한 입력은 `user` 역할로, 캐시된 응답과 도구 인수를 포함한 출력은 `assistant` 역할로 설정된 서비스(기본값 `api.lakera.ai`) 에 전송됩니다. 차단하려면 Lakera에서 해당 역할에 대해, Clever에서 해당 정책에 대해 Enforce를 켜세요. 실행 모드는 검사가 끝날 때까지 스트리밍 출력을 보류하고 모니터링 모드는 즉시 전달합니다. 장애 시 통과 설정은 입력과 출력에 각각 적용되며 기본값은 모두 꺼짐입니다. 입력과 출력에 공통으로 적용할 `project_id` 를 지정하세요. 비워 두면 기본 정책을 사용합니다. 프로젝트를 변경하거나 기본 정책으로 돌아갈 때는 API 키를 다시 입력하세요. [제한 및 장애 처리](../../llm-registry.md#lakera-guard-for-input-text) 신뢰할 수 있는 HTTPS 서비스에만 `lakera_base_url` 을 입력하세요. Clever는 `/v2/guard` 를 추가하고 키와 선택한 텍스트를 보냅니다. 사용자 지정 주소를 변경하거나 지우면 키를 다시 입력해야 합니다.
+
+**채팅 정책**에서 Bedrock Guardrails, Azure Prompt Shield, Azure 텍스트 조정, 두 가지 Aliyun 서비스 중 하나 또는 신뢰할 수 있는 사용자 지정 HTTPS 서비스를 선택합니다. 별도 자격 증명을 설정하고 입력, 출력 또는 둘 다 검사하도록 지정합니다. 모니터링 모드에서도 텍스트가 해당 서비스로 전송됩니다. 적용 모드는 스트리밍 출력을 보류하며 캐시된 응답도 다시 검사합니다. Lakera에서는 위치가 확인된 개인 정보를 마스킹할 수 있습니다. 모든 복제본을 업그레이드한 후 설정을 활성화하세요. [자격 증명, 제한 및 장애 처리](../../llm-registry.md#external-chat-screening-services)
+
+사용자 지정 서비스에서 모델별로 규칙을 선택해야 할 때만 `include_model`을 켜세요. 입력, 출력, 캐시를 검사할 때 `model`에 공개 별칭을 보냅니다. 공급자 배포 이름과 호출자 자격 증명은 전달하지 않습니다.
+
+Messages, Responses, Gemini, 텍스트 완성 및 재정렬에는 [프로토콜 바인딩](../../llm-registry.md#external-review-for-text-protocols)에서 `external` 정의를 선택할 수 있습니다. `action=block`으로 설정하고 모든 입력 메시지를 검사하세요. 모니터링 모드에서도 선택한 서비스에 텍스트를 보냅니다. 배포 시 키를 주입하고 변경 후 모든 복제본을 다시 시작하세요. 강제 모드는 전체 출력을 검사한 뒤에 스트림을 전송합니다.
 
 Chat policy에서 의미 기반 모델 선택이나 제한된 패널과 평가 모델을 설정할 수 있습니다. [시맨틱 라우팅](../../llm-registry.md#semantic-model-routing) · [앙상블](../../llm-registry.md#multi-model-ensemble-and-judge)
 

@@ -476,13 +476,23 @@ Chat 輸出護欄會分別檢查每個回傳工具呼叫的參數，包括跨串
 
 同一編輯器也可連接 Presidio Analyzer，並透過獲授權的向量嵌入別名啟用語意快取。包含對話歷史預設關閉；啟用後，符合條件的歷史文字（包括 system 和 developer 指令）會傳送給向量供應商。啟用前須升級所有副本，回退舊版本前須關閉此選項。 [外部檢查](../../llm-registry.md#external-content-safety-with-presidio) · [語意快取](../../llm-registry.md#semantic-chat-response-caching)
 
+需要獨立的去識別化服務時，選擇 **Presidio 分析與去識別化服務**，填寫兩個 HTTPS 基底網址。僅同源網址可共用憑證。選擇**遮蓋**可依實體設定動作，在執行模式選擇**阻止**會攔截所有命中。實體清單留空時使用全部辨識器。命中的文字可能傳至兩個服務，啟用前請確認兩處網址均可信。[雙服務設定](../../llm-registry.md#presidio-pipeline)
+
 在聊天策略中啟用單條使用者訊息的角色標記，可在向量化時為單條提示詞加入使用者角色和結尾換行。此選項（`semantic_cache.include_user_role`）預設關閉，對話歷史仍由獨立開關控制。啟用前須升級所有副本，啟用後請重新校準相似度閾值，回退舊版本前須關閉此選項。
 
 升級所有服務副本後，啟用**外部護欄**並選擇 **OpenAI Moderation**。輸入獨立的 OpenAI 金鑰，將逾時設為 50–2,000 毫秒。切換檢查服務不會沿用金鑰。儲存前請確認 `external_guardrails.input_messages`。此選項會將所選範圍內的輸入文字傳送到 `https://api.openai.com/v1/moderations`，使用 `omni-moderation-latest` 審核，監測模式也會傳送。預設檢查全部訊息（`all`），選擇 `latest_turn` 可略過已回答的歷史訊息和 system/developer 指令。
 
 **監測**模式記錄命中後放行。**執行**模式會在推論前攔截命中的輸入（HTTP 422）。遠端審核失敗時，執行模式預設傳回 HTTP 503。僅在允許這類故障期間繼續請求時啟用 `fail_open`。[OpenAI Moderation 設定](../../llm-registry.md#openai-moderation-for-input-text)
 
-升級所有副本後，選擇 **Lakera Guard** 並輸入獨立的 API 金鑰。可檢查輸入、輸出或兩者。Clever 會依所選方向將輸入以 `user` 角色、輸出（含快取回覆與工具參數）以 `assistant` 角色傳送至 `api.lakera.ai`，監測模式也會傳送。若要攔截內容，請在 Lakera 為對應角色開啟攔截，並在 Clever 選擇**執行**。執行模式會暫存串流輸出直至檢查完成，監測模式則立即轉送。輸入與輸出的故障放行開關預設皆關閉。 可填入 `project_id` 為輸入和輸出指定同一專案，留空使用預設政策。切換專案或恢復預設政策時須重新輸入 API 金鑰。 [限制與故障處理](../../llm-registry.md#lakera-guard-for-input-text)
+如需審查輸出，請啟用 **Configure Moderation service and output checks**，並確認 HTTPS 基底網址、模型與欄位。切換模式或變更網址時須重新輸入金鑰。系統以換行符號串接選取的文字。即使僅監測，輸出也可能包含快取回覆與工具參數。`category_thresholds` 非空時，僅比較列出的類別，分數達到或超過門檻即命中。`output_fail_open` 可單獨決定輸出審查失敗時是否放行，預設關閉。
+
+升級所有副本後，選擇 **Lakera Guard** 並輸入獨立的 API 金鑰。可檢查輸入、輸出或兩者。Clever 會依所選方向將輸入以 `user` 角色、輸出（含快取回覆與工具參數）以 `assistant` 角色傳送至 設定的服務（預設 `api.lakera.ai`），監測模式也會傳送。若要攔截內容，請在 Lakera 為對應角色開啟攔截，並在 Clever 選擇**執行**。執行模式會暫存串流輸出直至檢查完成，監測模式則立即轉送。輸入與輸出的故障放行開關預設皆關閉。 可填入 `project_id` 為輸入和輸出指定同一專案，留空使用預設政策。切換專案或恢復預設政策時須重新輸入 API 金鑰。 [限制與故障處理](../../llm-registry.md#lakera-guard-for-input-text) 請只為信任的 HTTPS 服務填寫 `lakera_base_url`。Clever 會附加 `/v2/guard`，並傳送金鑰與所選文字。變更或清除自訂位址時須重新輸入金鑰。
+
+在**聊天策略**中選擇 Bedrock 防護機制、Azure 提示防護或文字審核、兩種阿里雲服務之一，或可信任的自訂 HTTPS 服務。請設定獨立憑證，再選擇檢查輸入、輸出或兩者。監測模式也會將文字傳給該服務。執行模式會暫存串流輸出並重新檢查快取回覆。Lakera 可選擇遮蔽位置明確的個人資料。請先升級所有副本再啟用這些設定。[憑證、上限與故障處理](../../llm-registry.md#external-chat-screening-services)
+
+僅在自訂服務需要依模型選擇規則時啟用 `include_model`。輸入、輸出和快取檢查會在 `model` 欄位傳送公開別名。閘道不會附加供應商部署名稱或呼叫者憑證。
+
+Messages、Responses、Gemini、文字補全及重新排序可在[通訊協定繫結](../../llm-registry.md#external-review-for-text-protocols)中選用 `external` 定義。設為 `action=block` 並檢查所有輸入訊息。監控模式也會向所選服務傳送文字。部署時注入密鑰，變更後重新啟動每個複本。強制模式須等完整輸出檢查結束才傳送串流內容。
 
 在聊天策略中設定語意選模，或讓有限數量的模型共同回答，再由評審模型生成最終回覆。 [語意路由](../../llm-registry.md#semantic-model-routing) · [多模型評審](../../llm-registry.md#multi-model-ensemble-and-judge)
 

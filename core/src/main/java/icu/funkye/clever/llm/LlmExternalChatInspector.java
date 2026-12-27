@@ -48,7 +48,8 @@ public final class LlmExternalChatInspector {
     private static final int MAX_SPANS = 128;
     private static final int MAX_ENTITIES = 32;
     private static final String MODERATION_ENDPOINT = "https://api.openai.com/v1/moderations";
-    private static final String LAKERA_ENDPOINT = "https://api.lakera.ai/v2/guard";
+    private static final String LAKERA_PATH = "/v2/guard";
+    private static final String LAKERA_ENDPOINT = "https://api.lakera.ai" + LAKERA_PATH;
     private static final String MODERATION_MODEL = "omni-moderation-latest";
     private static final Pattern LAKERA_PROJECT = Pattern.compile("project-[A-Za-z0-9_-]{1,120}");
     private static final Pattern LANGUAGE = Pattern.compile("[a-z]{2}");
@@ -74,12 +75,21 @@ public final class LlmExternalChatInspector {
             "fail_open",
             "input_messages",
             "output_fail_open",
-            "project_id");
+            "project_id",
+            "lakera_base_url",
+            "mask_pii");
 
     public enum Backend {
         PRESIDIO(null),
+        PRESIDIO_PIPELINE(null),
         OPENAI_MODERATION(MODERATION_ENDPOINT),
-        LAKERA(LAKERA_ENDPOINT);
+        LAKERA(LAKERA_ENDPOINT),
+        AZURE_CONTENT_SAFETY(null),
+        AZURE_CONTENT_SAFETY_TEXT_MODERATION(null),
+        ALIYUN_TEXT_MODERATION(null),
+        ALIYUN_AI_GUARDRAIL(null),
+        BEDROCK(null),
+        CUSTOM(null);
 
         private final String fixedEndpoint;
 
@@ -100,7 +110,37 @@ public final class LlmExternalChatInspector {
             Backend backend,
             boolean failOpen,
             boolean outputFailOpen,
-            String projectId) {
+            String projectId,
+            LlmScreeningService service) {
+        public Config(
+                String endpoint,
+                Direction direction,
+                Mode mode,
+                Action action,
+                String language,
+                List<String> entities,
+                int timeoutMs,
+                InputMessages inputMessages,
+                Backend backend,
+                boolean failOpen,
+                boolean outputFailOpen,
+                String projectId) {
+            this(
+                    endpoint,
+                    direction,
+                    mode,
+                    action,
+                    language,
+                    entities,
+                    timeoutMs,
+                    inputMessages,
+                    backend,
+                    failOpen,
+                    outputFailOpen,
+                    projectId,
+                    null);
+        }
+
         public Config(
                 String endpoint,
                 Direction direction,
@@ -193,19 +233,36 @@ public final class LlmExternalChatInspector {
                     || inputMessages == null
                     || backend == null
                     || timeoutMs < 50
-                    || timeoutMs > 2000) throw invalidConfig();
+                    || timeoutMs > (service == null ? 2000 : 5000)) throw invalidConfig();
             if (projectId != null
                     && (backend != Backend.LAKERA
                             || !LAKERA_PROJECT.matcher(projectId).matches())) throw invalidConfig();
-            if (outputFailOpen && (backend != Backend.LAKERA || direction == Direction.INPUT)) throw invalidConfig();
-            if (backend.fixedEndpoint != null) {
-                if (!backend.fixedEndpoint.equals(endpoint)
+            if (outputFailOpen && (service == null && backend != Backend.LAKERA || direction == Direction.INPUT))
+                throw invalidConfig();
+            if (service != null) {
+                if (backend != service.backend()
+                        || !service.endpoint().equals(endpoint)
+                        || language != null
+                        || !List.of().equals(entities)
+                        || action == Action.REDACT && !service.supportsRedaction()
+                        || direction == Direction.OUTPUT && (failOpen || inputMessages != InputMessages.ALL))
+                    throw invalidConfig();
+            } else if (backend.fixedEndpoint != null) {
+                if (backend == Backend.LAKERA) {
+                    if (endpoint == null
+                            || !endpoint.endsWith(LAKERA_PATH)
+                            || endpoint.length() > 2048
+                            || !LlmScreeningService.httpsBase(lakeraBase(endpoint))
+                                    .equals(lakeraBase(endpoint))) throw invalidConfig();
+                }
+                if (backend != Backend.LAKERA && !backend.fixedEndpoint.equals(endpoint)
                         || backend == Backend.OPENAI_MODERATION && direction != Direction.INPUT
                         || direction == Direction.OUTPUT && (failOpen || inputMessages != InputMessages.ALL)
-                        || action != Action.BLOCK
+                        || backend != Backend.LAKERA && action != Action.BLOCK
                         || language != null
                         || !List.of().equals(entities)) throw invalidConfig();
             } else {
+                if (backend != Backend.PRESIDIO) throw invalidConfig();
                 validateEndpoint(endpoint);
                 if (failOpen
                         || language == null
@@ -222,14 +279,31 @@ public final class LlmExternalChatInspector {
             entities = List.copyOf(entities);
         }
 
+        private static String lakeraBase(String endpoint) {
+            return endpoint.substring(0, endpoint.length() - LAKERA_PATH.length());
+        }
+
         // Preserve the exact context of every existing unscoped credential. A project-specific
         // binding cannot be mistaken for an HTTPS endpoint supplied by another inspector.
         public String credentialScope() {
+            if (backend == Backend.LAKERA && usesOperatorEndpoint())
+                return "lakera:" + endpoint + ":" + Objects.toString(projectId, "");
+            if (service instanceof LlmScreeningService.Presidio pipeline)
+                return wire(backend) + ":" + endpoint.length() + ":" + endpoint + pipeline.anonymizerEndpoint();
+            if (service != null) return wire(backend) + ":" + endpoint;
             return projectId == null ? endpoint : "lakera-project:" + projectId + ":" + endpoint;
         }
 
+        boolean usesOperatorEndpoint() {
+            return backend == Backend.PRESIDIO
+                    || backend == Backend.PRESIDIO_PIPELINE
+                    || backend == Backend.CUSTOM
+                    || backend == Backend.LAKERA && !LAKERA_ENDPOINT.equals(endpoint)
+                    || backend == Backend.OPENAI_MODERATION && !MODERATION_ENDPOINT.equals(endpoint);
+        }
+
         public boolean requiresCredential() {
-            return backend.fixedEndpoint != null;
+            return backend != Backend.PRESIDIO && backend != Backend.PRESIDIO_PIPELINE;
         }
 
         public static Config parse(JsonNode input) {
@@ -242,18 +316,30 @@ public final class LlmExternalChatInspector {
             if (input.has("backend")) {
                 var backend = wireValue(input, "backend", Backend.values());
                 var fields = backend == Backend.LAKERA ? LAKERA_FIELDS : MODERATION_FIELDS;
-                if (backend.fixedEndpoint == null || !fields.containsAll(input.propertyNames())) throw invalidConfig();
+                // The nested option explicitly opts in. Keep existing fixed-origin input policies unchanged.
+                var service =
+                        backend.fixedEndpoint == null || backend == Backend.OPENAI_MODERATION && input.has("moderation")
+                                ? LlmScreeningService.parse(backend, input)
+                                : null;
+                if (service == null && !fields.containsAll(input.propertyNames())) throw invalidConfig();
                 var project = input.get("project_id");
                 if (project != null && !project.isTextual()) throw invalidConfig();
                 var direction = wireValue(input, "direction", Direction.values());
                 if (direction == Direction.OUTPUT && (input.has("input_messages") || input.has("fail_open")))
                     throw invalidConfig();
                 if (direction == Direction.INPUT && input.has("output_fail_open")) throw invalidConfig();
+                var action = wireValue(input, "action", Action.values());
+                if (backend == Backend.LAKERA
+                        && (input.has("mask_pii") != (action == Action.REDACT)
+                                || input.has("mask_pii") && !optionalBoolean(input, "mask_pii"))) throw invalidConfig();
+                var endpoint = service == null ? backend.fixedEndpoint : service.endpoint();
+                if (backend == Backend.LAKERA && input.has("lakera_base_url"))
+                    endpoint = LlmScreeningService.httpsBase(string(input, "lakera_base_url")) + LAKERA_PATH;
                 return new Config(
-                        backend.fixedEndpoint,
+                        endpoint,
                         direction,
                         wireValue(input, "mode", Mode.values()),
-                        wireValue(input, "action", Action.values()),
+                        action,
                         null,
                         List.of(),
                         timeout.intValue(),
@@ -261,7 +347,8 @@ public final class LlmExternalChatInspector {
                         backend,
                         optionalBoolean(input, "fail_open"),
                         optionalBoolean(input, "output_fail_open"),
-                        project == null ? null : project.textValue());
+                        project == null ? null : project.textValue(),
+                        service);
             }
             if (!PRESIDIO_FIELDS.containsAll(input.propertyNames())) throw invalidConfig();
             var entities = input.path("entities");
@@ -297,9 +384,13 @@ public final class LlmExternalChatInspector {
                     .put("action", wire(action))
                     .put("timeout_ms", timeoutMs);
             if (inputMessages != InputMessages.ALL) node.put("input_messages", wire(inputMessages));
-            if (backend.fixedEndpoint != null) {
+            if (backend != Backend.PRESIDIO) {
                 node.put("backend", wire(backend));
+                if (service != null) service.writeTo(node);
                 if (projectId != null) node.put("project_id", projectId);
+                if (backend == Backend.LAKERA && usesOperatorEndpoint())
+                    node.put("lakera_base_url", lakeraBase(endpoint));
+                if (backend == Backend.LAKERA && action == Action.REDACT) node.put("mask_pii", true);
                 if (direction != Direction.OUTPUT) node.put("fail_open", failOpen);
                 if (direction != Direction.INPUT) node.put("output_fail_open", outputFailOpen);
                 return node;
@@ -325,18 +416,32 @@ public final class LlmExternalChatInspector {
     private final UpstreamTargetPolicy targets;
     private final String moderationEndpoint;
     private final String lakeraEndpoint;
+    private final URI loopbackOrigin;
 
     public LlmExternalChatInspector(ApacheLlmTransport http, UpstreamTargetPolicy targets) {
         this(http, targets, URI.create(MODERATION_ENDPOINT));
     }
 
-    // Package-local test injection. Management policy cannot set an endpoint for this backend.
+    // Package-local test injection for the legacy default origins.
     LlmExternalChatInspector(ApacheLlmTransport http, UpstreamTargetPolicy targets, URI moderationEndpoint) {
         this(http, targets, moderationEndpoint, URI.create(LAKERA_ENDPOINT));
     }
 
     LlmExternalChatInspector(
             ApacheLlmTransport http, UpstreamTargetPolicy targets, URI moderationEndpoint, URI lakeraEndpoint) {
+        this(http, targets, moderationEndpoint, lakeraEndpoint, null);
+    }
+
+    // Only a loopback origin may replace the host in wire tests. The adapter still supplies the path and query.
+    LlmExternalChatInspector(
+            ApacheLlmTransport http,
+            UpstreamTargetPolicy targets,
+            URI moderationEndpoint,
+            URI lakeraEndpoint,
+            URI loopbackOrigin) {
+        if (loopbackOrigin != null && !loopbackOrigin.toString().matches("http://127[.]0[.]0[.]1:[0-9]{1,5}"))
+            throw invalidConfig();
+        this.loopbackOrigin = loopbackOrigin;
         this.http = Objects.requireNonNull(http);
         this.targets = Objects.requireNonNull(targets);
         this.moderationEndpoint = testableEndpoint(moderationEndpoint, MODERATION_ENDPOINT);
@@ -368,12 +473,38 @@ public final class LlmExternalChatInspector {
             long deadline,
             RequestAbortSignal abort,
             BeforeDispatch check) {
-        if (texts.isEmpty()) return List.of();
+        return review(direction, config, credential, texts, deadline, abort, check)
+                .spans();
+    }
+
+    LlmScreeningResult review(
+            Direction direction,
+            Config config,
+            String credential,
+            List<String> texts,
+            long deadline,
+            RequestAbortSignal abort,
+            BeforeDispatch check) {
+        return review(direction, config, credential, texts, deadline, abort, check, null);
+    }
+
+    LlmScreeningResult review(
+            Direction direction,
+            Config config,
+            String credential,
+            List<String> texts,
+            long deadline,
+            RequestAbortSignal abort,
+            BeforeDispatch check,
+            String requestedModel) {
+        if (texts.isEmpty()) return LlmScreeningResult.masks(List.of());
         long now = System.nanoTime();
         long budget = Math.min(deadline - now, TimeUnit.MILLISECONDS.toNanos(config.timeoutMs()));
         if (budget <= 0 || abort.isAborted() || !inFlight.tryAcquire()) throw new Unavailable();
-        var phase = new InspectionPhase(now + budget, abort, new CompletableFuture<>(), new AtomicBoolean());
-        var task = new FutureTask<>(() -> inspectFields(direction, config, credential, texts, phase, check));
+        var phase = new InspectionPhase(
+                now + budget, abort, new CompletableFuture<>(), new AtomicBoolean(), new AtomicBoolean());
+        var task = new FutureTask<>(
+                () -> inspectFields(direction, config, credential, texts, phase, check, requestedModel));
         try {
             Thread.startVirtualThread(() -> {
                 try {
@@ -405,31 +536,55 @@ public final class LlmExternalChatInspector {
             throw new Unavailable();
         } catch (ExecutionException failure) {
             if (failure.getCause() instanceof AuthorizationCheckFailed denied) throw denied.response;
-            throw new Unavailable(phase.authorizedModeration().get());
+            throw phase.failure(deadline);
         } catch (Exception failure) {
             // Policy, DNS, authorization and transport errors may contain operator values.
-            throw new Unavailable(phase.authorizedModeration().get());
+            throw phase.failure(deadline);
         } finally {
             cancel.run();
         }
     }
 
-    private List<BitSet> inspectFields(
+    private LlmScreeningResult inspectFields(
             Direction direction,
             Config config,
             String credential,
             List<String> texts,
             InspectionPhase phase,
-            BeforeDispatch check)
+            BeforeDispatch check,
+            String requestedModel)
             throws Exception {
         phase.remaining();
-        validateCredential(credential);
         validateTexts(texts);
-        if (config.requiresCredential()) {
-            if (credential == null) throw new Unavailable();
-            if (config.backend() == Backend.LAKERA)
-                return lakera(direction, config.projectId(), credential, texts, phase, check);
-            return moderate(credential, texts, phase, check);
+        if (credential != null) LlmScreeningClient.validateCredential(config.service(), credential);
+        if (config.requiresCredential() || config.service() != null) {
+            if (config.requiresCredential() && credential == null) throw new Unavailable();
+            if (config.service() != null) {
+                return LlmScreeningClient.inspect(
+                        config.service(), direction, credential, texts, requestedModel, (url, headers, body, type) -> {
+                            phase.authorizedModeration().set(false);
+                            phase.remaining();
+                            var uri = URI.create(url);
+                            var endpoint = loopbackOrigin == null
+                                    ? uri
+                                    : loopbackOrigin.resolve(uri.getRawPath()
+                                            + (uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery()));
+                            var target = targets.validate(endpoint.toString());
+                            var request = new ApacheLlmTransport.Request(target, headers, body, type);
+                            checkModerationAuthority(phase, check);
+                            var response = http.send(request, phase.remaining(), MAX_RESPONSE_BYTES, phase);
+                            checkModerationAuthority(phase, check);
+                            var result = responseJson(response);
+                            if (config.backend() == Backend.PRESIDIO_PIPELINE
+                                    && config.endpoint().equals(url)) {
+                                if (!result.isArray()) throw new Unavailable();
+                                if (!result.isEmpty()) phase.finding().set(true);
+                            } else if (!result.isObject()) throw new Unavailable();
+                            return result;
+                        });
+            }
+            if (config.backend() == Backend.LAKERA) return lakera(direction, config, credential, texts, phase, check);
+            return LlmScreeningResult.masks(moderate(credential, texts, phase, check));
         }
         var results = new ArrayList<BitSet>(texts.size());
         for (var text : texts) {
@@ -459,30 +614,44 @@ public final class LlmExternalChatInspector {
         phase.remaining();
         checkAuthority(check);
         phase.remaining();
-        return results;
+        return LlmScreeningResult.masks(results);
     }
 
-    private List<BitSet> lakera(
+    static JsonNode readJson(String value) {
+        return READER.readValue(value);
+    }
+
+    private LlmScreeningResult lakera(
             Direction direction,
-            String projectId,
+            Config config,
             String credential,
             List<String> texts,
             InspectionPhase phase,
             BeforeDispatch check)
             throws Exception {
-        // One verdict covers the entire projection, including matches across field boundaries.
-        var content = String.join("\n", texts);
-        if (content.length() > MAX_TEXT_UNITS) throw new Unavailable();
         var payload = OpenAiChatJson.JSON.createObjectNode();
-        if (projectId != null) payload.put("project_id", projectId);
+        if (config.projectId() != null) payload.put("project_id", config.projectId());
         var role = direction == Direction.OUTPUT ? "assistant" : "user";
-        payload.putArray("messages").addObject().put("role", role).put("content", content);
-        var parsed = sendModeration(lakeraEndpoint, credential, payload, phase, check);
+        var messages = payload.putArray("messages");
+        boolean masking = config.action() == Action.REDACT;
+        if (masking) {
+            payload.put("payload", true).put("breakdown", true);
+            for (String text : texts) messages.addObject().put("role", role).put("content", text);
+        } else {
+            // The default policy keeps one verdict across field boundaries.
+            var content = String.join("\n", texts);
+            if (content.length() > MAX_TEXT_UNITS) throw new Unavailable();
+            messages.addObject().put("role", role).put("content", content);
+        }
+        var endpoint = config.usesOperatorEndpoint() ? config.endpoint() : lakeraEndpoint;
+        if (config.usesOperatorEndpoint() && loopbackOrigin != null)
+            endpoint = loopbackOrigin.resolve(URI.create(endpoint).getRawPath()).toString();
+        var parsed = sendModeration(endpoint, credential, payload, phase, check);
         var flagged = parsed.path("flagged");
         if (!flagged.isBoolean()) throw new Unavailable();
-        var results = new ArrayList<BitSet>(texts.size());
-        for (var text : texts) results.add(decision(text, flagged.booleanValue()));
-        return results;
+        if (!flagged.booleanValue() && parsed.has("error")) throw new Unavailable();
+        if (masking && flagged.booleanValue()) return LakeraMask.apply(parsed, texts);
+        return LlmScreeningResult.verdict(texts, flagged.booleanValue());
     }
 
     private JsonNode sendModeration(
@@ -521,7 +690,7 @@ public final class LlmExternalChatInspector {
         return results;
     }
 
-    private static BitSet decision(String text, boolean flagged) {
+    static BitSet decision(String text, boolean flagged) {
         var decision = new BitSet();
         if (flagged) decision.set(0, text.length());
         return decision;
@@ -566,7 +735,8 @@ public final class LlmExternalChatInspector {
             long deadline,
             RequestAbortSignal request,
             CompletableFuture<Void> cancelled,
-            AtomicBoolean authorizedModeration)
+            AtomicBoolean authorizedModeration,
+            AtomicBoolean finding)
             implements RequestAbortSignal {
         @Override
         public boolean isAborted() {
@@ -576,6 +746,15 @@ public final class LlmExternalChatInspector {
         @Override
         public CompletionStage<Void> whenAborted() {
             return cancelled.minimalCompletionStage();
+        }
+
+        Unavailable failure(long requestDeadline) {
+            // Failure bypass is only for a remote service error after authorization.
+            // It must never turn caller cancellation or a spent request budget into permission.
+            return new Unavailable(authorizedModeration.get()
+                    && !finding.get()
+                    && !request.isAborted()
+                    && requestDeadline - System.nanoTime() > 0);
         }
 
         Duration remaining() {

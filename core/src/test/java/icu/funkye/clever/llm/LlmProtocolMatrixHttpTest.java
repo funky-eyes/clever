@@ -58,6 +58,190 @@ class LlmProtocolMatrixHttpTest {
     private final List<Call> calls = new CopyOnWriteArrayList<>();
 
     @Test
+    void checksTheRequestedAliasBeforeTokenCountingOrGeneration() throws Exception {
+        try (var fixture = new LlmScreeningWireTest.Fixture()) {
+            fixture.reply = sent -> "claude".equals(sent.json().path("model").textValue())
+                            || "text".equals(sent.json().path("model").textValue())
+                    ? "{\"decision\":\"block\"}"
+                    : "{\"decision\":\"allow\"}";
+            var bindings = protocolBindings("enforce", false);
+            exercise(
+                    new LlmChatGuardrails(fixture.inspector, LlmGuardrailBindings.parse(bindings)),
+                    (gateway, token, usage, team) -> {
+                        for (String path : List.of(COUNT, "/v1/messages", LEGACY)) {
+                            String body = path.equals(LEGACY)
+                                    ? "{\"model\":\"text\",\"prompt\":\"private input\"}"
+                                    : "{\"model\":\"claude\",\"messages\":[{\"role\":\"user\",\"content\":\"private input\"}]"
+                                            + (path.equals(COUNT) ? "}" : ",\"max_tokens\":32}");
+                            assertThat(gateway.post(path, null, body).statusCode())
+                                    .isEqualTo(401);
+                            var denied = gateway.post(path, token, body);
+                            assertThat(denied.statusCode())
+                                    .as("%s %s", path, denied.body())
+                                    .isEqualTo(422);
+                            assertThat(denied.body())
+                                    .doesNotContain("private input", "service-credential", "key-anthropic");
+                        }
+                        assertThat(calls).isEmpty();
+                        assertThat(fixture.sent).hasSize(3);
+                        var approved = gateway.post(
+                                COUNT,
+                                token,
+                                "{\"model\":\"open\",\"messages\":[{\"role\":\"user\",\"content\":\"private input\"}]}");
+                        assertThat(approved.statusCode()).as(approved.body()).isEqualTo(200);
+                        assertThat(calls).hasSize(1);
+                        assertThat(calls.getFirst().body().path("model").asText())
+                                .isEqualTo("vendor-claude");
+                        assertThat(fixture.sent).hasSize(4).allSatisfy(call -> {
+                            assertThat(call.json().path("direction").asText()).isEqualTo("input");
+                            assertThat(call.auth()).isEqualTo("Bearer service-credential");
+                            assertThat(call.body())
+                                    .doesNotContain("vendor-claude", "key-anthropic", "vendor-text", token);
+                        });
+                        assertThat(fixture.sent.getLast().json().path("model").asText())
+                                .isEqualTo("open");
+                    });
+        }
+    }
+
+    private static String protocolBindings(String mode, boolean outputFailOpen) {
+        var external = LlmScreeningServiceTest.policy("custom")
+                .put("include_model", true)
+                .put("mode", mode)
+                .put("fail_open", false)
+                .put("output_fail_open", outputFailOpen)
+                .put("credential", "service-credential");
+        var catalog = JSON.createObjectNode();
+        catalog.putArray("definitions").addObject().put("id", "external").set("external", external);
+        var bindings = catalog.putArray("bindings");
+        for (String surface : List.of("messages", "responses", "completions"))
+            bindings.addObject()
+                    .put("guardrail_id", "external")
+                    .put("scope", "deployment")
+                    .put("surface", surface);
+        return catalog.toString();
+    }
+
+    @Test
+    @Timeout(60)
+    void provesWholeStreamJudgmentOnNativeAndBridgedEndpoints() throws Exception {
+        for (var policy : List.of("enforce", "monitor", "output-open")) {
+            try (var fixture = new LlmScreeningWireTest.Fixture()) {
+                var next = new java.util.concurrent.atomic.AtomicReference<>("allow");
+                fixture.reply =
+                        sent -> "input".equals(sent.json().path("direction").asText())
+                                ? "{\"decision\":\"allow\"}"
+                                : "{\"decision\":\"" + next.get() + "\"}";
+                boolean monitor = "monitor".equals(policy);
+                var bindings = LlmGuardrailBindings.parse(
+                        protocolBindings(monitor ? "monitor" : "enforce", "output-open".equals(policy)));
+                exercise(new LlmChatGuardrails(fixture.inspector, bindings), (gateway, token, usage, team) -> {
+                    for (String alias : List.of("claude", "chat", "native", "bridge")) {
+                        boolean messages = alias.equals("claude") || alias.equals("chat");
+                        String path = messages ? "/v1/messages" : "/v1/responses";
+                        String body = messages
+                                ? "{\"model\":\"" + alias
+                                        + "\",\"stream\":true,\"max_tokens\":32,\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}"
+                                : "{\"model\":\"" + alias + "\",\"stream\":true,\"input\":\"hello\"}";
+                        for (String decision : List.of("allow", "block", "unknown")) {
+                            calls.clear();
+                            fixture.sent.clear();
+                            next.set(decision);
+                            var reply = gateway.post(path, token, body);
+                            String detail = policy + " " + alias + " " + decision;
+                            assertThat(calls).as(detail).hasSize(1);
+                            if (monitor) {
+                                long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(3);
+                                while (fixture.sent.size() < 2 && System.nanoTime() < deadline) Thread.sleep(5);
+                            }
+                            assertThat(fixture.sent)
+                                    .as(detail + " " + reply.body())
+                                    .hasSize(2);
+                            var review = fixture.sent.getLast().json();
+                            assertThat(review.path("model").asText()).as(detail).isEqualTo(alias);
+                            assertThat(review.path("direction").asText()).isEqualTo("output");
+                            assertThat(review.path("segments").toString())
+                                    .as(detail)
+                                    .contains("streamed answer");
+                            if (monitor
+                                    || decision.equals("allow")
+                                    || decision.equals("unknown") && policy.equals("output-open")) {
+                                assertThat(reply.statusCode())
+                                        .as(detail + " " + reply.body())
+                                        .isEqualTo(200);
+                                assertThat(reply.body())
+                                        .as(detail)
+                                        .contains(messages ? "message_stop" : "response.completed");
+                            } else {
+                                boolean blocked = decision.equals("block");
+                                assertThat(reply.statusCode())
+                                        .as(detail + " " + reply.body())
+                                        .isEqualTo(blocked ? 422 : 502);
+                                assertThat(reply.body())
+                                        .as(detail)
+                                        .doesNotContain(
+                                                "streamed",
+                                                "answer",
+                                                "service-credential",
+                                                "message_stop",
+                                                "response.completed",
+                                                "[DONE]")
+                                        .contains(
+                                                messages
+                                                        ? (blocked
+                                                                ? "guardrail rejected"
+                                                                : "guardrail could not inspect")
+                                                        : (blocked ? "guardrail_blocked" : "guardrail_unavailable"));
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    @Test
+    void rotationDuringProtocolInspectionStopsDispatchOrDelivery() throws Exception {
+        for (String phase : List.of("input", "output")) {
+            try (var fixture = new LlmScreeningWireTest.Fixture()) {
+                var bindings = LlmGuardrailBindings.parse(protocolBindings("enforce", true));
+                exercise(new LlmChatGuardrails(fixture.inspector, bindings), (gateway, token, usage, team) -> {
+                    calls.clear();
+                    String body =
+                            """
+                            {"model":"native","input":"inspect this","stream":true}
+                            """;
+                    var once = new java.util.concurrent.atomic.AtomicBoolean();
+                    fixture.reply = sent -> {
+                        if (phase.equals(sent.json().path("direction").textValue()) && once.compareAndSet(false, true))
+                            rotateOpenAi.run();
+                        return "{\"decision\":\"allow\"}";
+                    };
+                    var rejected = gateway.post("/v1/responses", token, body);
+                    assertThat(rejected.statusCode())
+                            .as(phase + " " + rejected.body())
+                            .isEqualTo(403);
+                    assertThat(rejected.body())
+                            .contains("model_access_denied")
+                            .doesNotContain(
+                                    "streamed",
+                                    "answer",
+                                    "response.completed",
+                                    "key-openai",
+                                    "rotated-secret",
+                                    "service-credential");
+                    assertThat(calls).hasSize(phase.equals("input") ? 0 : 1);
+                    assertThat(fixture.sent).hasSize(phase.equals("input") ? 1 : 2);
+                    var approved = gateway.post("/v1/responses", token, body);
+                    assertThat(approved.statusCode()).as(approved.body()).isEqualTo(200);
+                    assertThat(approved.body()).contains("response.completed");
+                    assertThat(calls.getLast().authorization()).isEqualTo("Bearer rotated-secret");
+                });
+            }
+        }
+    }
+
+    @Test
     void distinguishesChatAndLegacyChoicesOnJsonAndSse() throws Exception {
         exercise((gateway, token, usage, team) -> {
             for (boolean stream : List.of(false, true)) {
@@ -198,6 +382,7 @@ class LlmProtocolMatrixHttpTest {
 
     private record Call(String path, String authorization, String apiKey, JsonNode body) {}
 
+    private volatile Runnable rotateOpenAi;
     private volatile String countReply = "{\"input_tokens\":17,\"provider_only\":true}";
 
     private void respond(HttpExchange exchange) throws IOException {
@@ -213,6 +398,8 @@ class LlmProtocolMatrixHttpTest {
             String reply =
                     switch (exchange.getRequestURI().getPath()) {
                         case COUNT -> countReply;
+                        case "/v1/messages", "/v1/chat/completions", "/v1/responses" ->
+                            splitStream(exchange.getRequestURI().getPath());
                         case LEGACY -> stream ? choiceStream() : CHOICES;
                         default -> "{}";
                     };
@@ -221,6 +408,27 @@ class LlmProtocolMatrixHttpTest {
             exchange.sendResponseHeaders(200, bytes.length);
             exchange.getResponseBody().write(bytes);
         }
+    }
+
+    private static String splitStream(String path) {
+        var original = LlmHeadroomContinuationHttpTest.providerStream(path);
+        var split = new StringBuilder();
+        boolean sent = false;
+        for (String event : original.split("\n\n")) {
+            if (!sent && event.contains("streamed answer")) {
+                split.append(event.replace("streamed answer", "streamed ")).append("\n\n");
+                event = event.replace("streamed answer", "answer").replace("\"role\":\"assistant\",", "");
+                sent = true;
+            }
+            if (sent && event.contains("\"sequence_number\"")) {
+                var frame = OpenAiChatJson.requestObject(
+                        event.substring("data: ".length()).getBytes(StandardCharsets.UTF_8));
+                frame.put("sequence_number", frame.path("sequence_number").intValue() + 1);
+                event = "data: " + frame;
+            }
+            split.append(event).append("\n\n");
+        }
+        return split.toString();
     }
 
     private static String choiceStream() {
@@ -245,6 +453,10 @@ class LlmProtocolMatrixHttpTest {
     }
 
     private void exercise(Check check) throws Exception {
+        exercise(new LlmChatGuardrails(), check);
+    }
+
+    private void exercise(LlmChatGuardrails rules, Check check) throws Exception {
         var config = new HikariConfig();
         config.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
         config.setUsername("sa");
@@ -267,15 +479,34 @@ class LlmProtocolMatrixHttpTest {
             var anthropic = new LlmRegistry.Provider(id(), team, "native", base, "anthropic", true, true, 0);
             registry.createProvider(openai, "key-openai");
             registry.createProvider(anthropic, "key-anthropic");
+            rotateOpenAi = () -> {
+                try {
+                    registry.updateProvider(openai, true, "rotated-secret");
+                } catch (java.sql.SQLException e) {
+                    throw new AssertionError(e);
+                }
+            };
             var chat = new LlmRegistry.Model(id(), team, "chat", openai.id(), "vendor-chat", true, 0, CHAT);
             var text = new LlmRegistry.Model(id(), team, "text", openai.id(), "vendor-text", true, 0, COMPLETIONS);
             var claude = new LlmRegistry.Model(id(), team, "claude", anthropic.id(), "vendor-claude", true, 0, CHAT);
-            for (var model : List.of(chat, text, claude)) registry.createModel(model);
+            var open = new LlmRegistry.Model(id(), team, "open", anthropic.id(), "vendor-claude", true, 0, CHAT);
+            var nativeModel = new LlmRegistry.Model(
+                    id(), team, "native", openai.id(), "vendor-native", true, 0, LlmRegistry.Capability.RESPONSES);
+            var bridge = new LlmRegistry.Model(
+                    id(),
+                    team,
+                    "bridge",
+                    openai.id(),
+                    "vendor-bridge",
+                    true,
+                    0,
+                    LlmRegistry.Capability.RESPONSES_BRIDGE);
+            for (var model : List.of(chat, text, claude, open, nativeModel, bridge)) registry.createModel(model);
             var jwt = new LocalJwtService(Optional.of("test-protocol-matrix-only-signing-key"));
             long now = Instant.now().getEpochSecond();
             var caller = new ApiTokenRecord(
                     id(), user.id(), "caller", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
-            registry.issue(caller, Set.of(chat.id(), text.id(), claude.id()));
+            registry.issue(caller, Set.of(chat.id(), text.id(), claude.id(), open.id(), nativeModel.id(), bridge.id()));
             var auth = new AuthService(
                     CleverConfig.fromSystem(),
                     jwt,
@@ -290,7 +521,11 @@ class LlmProtocolMatrixHttpTest {
                                 new LlmCallerAccess(
                                         auth, registry, new UpstreamTargetPolicy(Set.of("127.0.0.1"), false)),
                                 adapter,
-                                65536)
+                                65536,
+                                65536,
+                                cipher,
+                                icu.funkye.clever.observability.TelemetryTracer.disabled(),
+                                rules)
                         .register(router);
                 try (var gateway = new NettyHttp1TestServer(router)) {
                     check.run(gateway, jwt.issueApiToken(caller), usage, team);

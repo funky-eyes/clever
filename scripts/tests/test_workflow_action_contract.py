@@ -248,6 +248,17 @@ class WorkflowActionIntegrityTest(unittest.TestCase):
         self.assertIn("if: ${{ always() }}", aggregate)
         self.assertIn('test "$RUNTIME_RESULT" = success && test "$SNAPSHOT_RESULT" = success', aggregate)
 
+    def test_chat_storage_matrix_checks_every_screening_backend_on_both_databases(self):
+        runtime = (WORKFLOWS / "storage-matrix.yml").read_text().split("  snapshot-contracts:", 1)[0]
+        methods = re.findall(r"LlmChatExtensionsHttpTest#([a-zA-Z+]+)", runtime)
+        self.assertEqual(len(methods), 1)
+        expected = {engine + suffix for engine in ("postgres", "mysql")
+                    for suffix in ("", "OpenAi", "Lakera", "Presidio", "Custom")}
+        self.assertCountEqual(methods[0].split("+"), expected)
+        verification = runtime.split("Verify Chat, usage", 1)[1].split("      # Only", 1)[0]
+        self.assertIn("('OpenAi', 'Lakera', 'Presidio', 'Custom')", verification)
+        self.assertIn("if passed != expected or len(cases) != len(expected)", verification)
+
     def test_llm_snapshot_contracts_run_once_and_require_both_database_reports(self):
         storage = (WORKFLOWS / "storage-matrix.yml").read_text()
         snapshot = storage.split("  snapshot-contracts:", 1)[1].split("  cross-database:", 1)[0]

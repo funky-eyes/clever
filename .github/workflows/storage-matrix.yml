@@ -79,7 +79,7 @@ jobs:
       - name: Run real PostgreSQL and MySQL acceptance tests
         run: |
           mvn -B -ntp -pl core -am \
-            -Dtest=JdbcCrossDatabaseIntegrationTest,JdbcServerAssociationDeltaCrossDatabaseTest,VersionedDeleteCrossDatabaseTest,WorkloadVersionedIssueCrossDatabaseTest,JdbcCredentialFenceCrossDatabaseTest,LlmRegistryContractTest#postgres+mysql,LlmChatExtensionsHttpTest#postgres+mysql,LlmHeadroomContinuationHttpTest#postgres+mysql,LlmCallerAccessContractTest#postgres+mysql,LlmUsageContractTest#postgres+mysql,LlmUsageJournalTest#postgres+mysql,LlmProviderAccountStoreContractTest#postgres+mysql,LlmQuotaContractTest#postgres+mysql,LlmConditionalQuotaContractTest#postgres+mysql,LlmFileStoreContractTest#postgres+mysql,LlmJobStoreContractTest#postgres+mysql,LlmLocalJobStoreTest#postgres+mysql,JdbcLoginProtectionCrossDatabaseTest,JdbcPasswordResetCrossDatabaseTest,JdbcSessionTokenCrossDatabaseTest,JdbcTaskOutboxCrossDatabaseTest,JdbcDirectMrtrCrossDatabaseTest,JdbcDirectMrtrRealUpgradeCrossDatabaseTest \
+            -Dtest=JdbcCrossDatabaseIntegrationTest,JdbcServerAssociationDeltaCrossDatabaseTest,VersionedDeleteCrossDatabaseTest,WorkloadVersionedIssueCrossDatabaseTest,JdbcCredentialFenceCrossDatabaseTest,LlmRegistryContractTest#postgres+mysql,LlmChatExtensionsHttpTest#postgres+mysql+postgresOpenAi+mysqlOpenAi+postgresLakera+mysqlLakera+postgresPresidio+mysqlPresidio+postgresCustom+mysqlCustom,LlmHeadroomContinuationHttpTest#postgres+mysql,LlmCallerAccessContractTest#postgres+mysql,LlmUsageContractTest#postgres+mysql,LlmUsageJournalTest#postgres+mysql,LlmProviderAccountStoreContractTest#postgres+mysql,LlmQuotaContractTest#postgres+mysql,LlmConditionalQuotaContractTest#postgres+mysql,LlmFileStoreContractTest#postgres+mysql,LlmJobStoreContractTest#postgres+mysql,LlmLocalJobStoreTest#postgres+mysql,JdbcLoginProtectionCrossDatabaseTest,JdbcPasswordResetCrossDatabaseTest,JdbcSessionTokenCrossDatabaseTest,JdbcTaskOutboxCrossDatabaseTest,JdbcDirectMrtrCrossDatabaseTest,JdbcDirectMrtrRealUpgradeCrossDatabaseTest \
             -Dsurefire.failIfNoSpecifiedTests=false \
             test
 
@@ -90,10 +90,15 @@ jobs:
 
           for suite in ('LlmChatExtensionsHttpTest', 'LlmHeadroomContinuationHttpTest', 'LlmLocalJobStoreTest', 'LlmUsageContractTest', 'LlmUsageJournalTest'):
               report = f'core/target/surefire-reports/TEST-icu.funkye.clever.llm.{suite}.xml'
-              for engine in ('postgres', 'mysql'):
-                  case = ET.parse(report).getroot().find(f"testcase[@name='{engine}']")
-                  if case is None or any(case.find(kind) is not None for kind in ('skipped', 'failure', 'error')):
-                      raise SystemExit(f'The {engine} {suite} test did not pass')
+              expected = {'postgres', 'mysql'}
+              if suite == 'LlmChatExtensionsHttpTest':
+                  expected.update(engine + suffix for engine in ('postgres', 'mysql')
+                                  for suffix in ('OpenAi', 'Lakera', 'Presidio', 'Custom'))
+              cases = ET.parse(report).getroot().findall('testcase')
+              passed = {case.get('name') for case in cases
+                        if all(case.find(kind) is None for kind in ('skipped', 'failure', 'error'))}
+              if passed != expected or len(cases) != len(expected):
+                  raise SystemExit(f'The {suite} report did not pass each required case exactly once')
           PY
 
       # Only the database matrix performs packaged JVM runtime acceptance.

@@ -204,3 +204,183 @@ test('Lakera project changes never reuse a credential from another project or ba
     assert.match(translate(locale, 'llmLakeraProjectCredential'), /Lakera/);
   }
 });
+
+test('remote policies round-trip only their own fields and bind retained credentials to the exact service target', () => {
+  const azure = { endpoint: 'https://east.cognitiveservices.azure.com' };
+  const services = [
+    ['azure_content_safety', azure],
+    ['azure_content_safety_text_moderation', { ...azure, severity_threshold: 4,
+      categories: ['Hate', 'Violence'], severity_threshold_by_category: { Hate: 1 },
+      blocklist_names: ['restricted'], halt_on_blocklist_hit: true, output_type: 'EightSeverityLevels', text_source: 'concatenate_all_content' }],
+    ['bedrock', { region: 'us-east-1', guardrail_id: 'abc12345', guardrail_version: '1' }],
+    ['aliyun_text_moderation', { region: 'cn-shanghai', risk_level_threshold: 'medium' }],
+    ['aliyun_ai_guardrail', { region: 'cn-shanghai', service_level: 'pro' }],
+    ['custom', { endpoint: 'https://checks.example.org/v1/review' }],
+  ];
+  for (const [backend, options] of services) {
+    const view = { ...common, backend, timeout_ms: 3500, direction: 'both', action: 'block',
+      fail_open: false, output_fail_open: true, ...options };
+    assert.equal(validInspector(view), true, backend);
+    const { has_credential, ...wire } = view;
+    const fields = inspectorFields(view);
+    assert.deepEqual(inspectorPayload(fields, view, 'keep'), wire);
+    assert.deepEqual(inspectorPayload(fields, view, 'replace', 'new-key'), { ...wire, credential: 'new-key' });
+    const moved = options.region ? { region: 'ap-south-1' } : { endpoint: 'https://west.cognitiveservices.azure.com' };
+    assert.equal(typeof inspectorPayload({ ...fields, ...moved }, view, 'keep'), 'string');
+    assert.equal(typeof inspectorPayload(fields, view, 'clear'), 'string');
+    assert.equal(typeof inspectorPayload(fields, moderation, 'keep'), 'string');
+    assert.equal(typeof inspectorPayload(fields, undefined, 'keep'), 'string');
+    assert.equal(changeInspector(backend, moderation).inspectorCredential, undefined);
+    assert.equal(changeInspector(backend, moderation).inspectorCredentialMode, 'replace');
+    for (const bad of [{ credential: 'secret' }, { has_credential: false }, { timeout_ms: 5001 }, { direction: 'output' },
+      { output_fail_open: null }, { project_id: 'project-x' }, { secret_access_key: 'key' }]) {
+      assert.equal(validInspector({ ...view, ...bad }), false);
+    }
+    if (backend === 'bedrock') {
+      for (const update of [{ guardrail_id: 'changed' }, { guardrail_version: 'DRAFT' }]) {
+        assert.equal(typeof inspectorPayload({ ...fields, ...update }, view, 'keep'), 'string');
+      }
+    }
+  }
+  for (const locale of ['en-US', 'zh-CN']) {
+    for (const key of ['llmShieldBackend','llmAzureSafetyBackend','llmAliyunSafetyBackend','llmAliyunAiBackend','llmBedrockGuardBackend','llmCustomGuardBackend']) {
+      assert.ok(translate(locale, key) && translate(locale, key) !== key);
+    }
+  }
+});
+
+test('service-specific management fields are visible and changing destinations clears pending credentials', () => {
+  for (const name of ['guardrail_id', 'guardrail_version', 'region', 'service_level', 'risk_level_threshold',
+    'severity_threshold', 'severity_threshold_by_category', 'text_source', 'categories', 'blocklist_names', 'output_type']) {
+    assert.ok(page.includes("['external', '" + name + "'"), name);
+  }
+  assert.match(page, /onValuesChange=\{/);
+  assert.match(page, /inspectorCredential: undefined/);
+});
+
+test('Lakera only masks PII with both a reviewed projection and the redact action', () => {
+  const approved = { ...moderation, backend: 'lakera', direction: 'both', action: 'redact', mask_pii: true,
+    fail_open: false, output_fail_open: false, project_id: 'project-Test' };
+  assert.equal(validInspector(approved), true);
+  const view = inspectorFields(approved);
+  assert.equal(view.mask_pii, true);
+  const { has_credential, ...payload } = approved;
+  assert.deepEqual(inspectorPayload(view, approved, 'keep'), payload);
+  for (const bad of [{ mask_pii: false }, { mask_pii: 1 }, { action: 'block' }, { backend: 'openai_moderation' }])
+    assert.equal(validInspector({ ...approved, ...bad }), false);
+  assert.equal(inspectorPayload({ ...view, mask_pii: false }, approved, 'keep').action, 'block');
+  assert.equal(changeInspector('lakera', approved).external.mask_pii, false);
+});
+
+test('extended moderation binds its own origin, directions and selected category thresholds', () => {
+  const extended = { ...moderation, direction: 'both', fail_open: true, output_fail_open: false,
+    moderation: { endpoint: 'https://checks.example.org/v1', model: 'safety-v2',
+      category_thresholds: { 'self-harm/intent': 0.35, violence: 1 } } };
+  assert.equal(validInspector(extended), true);
+  const fields = inspectorFields(extended);
+  assert.equal(fields.extended_moderation, true);
+  const { has_credential, ...expected } = extended;
+  assert.deepEqual(inspectorPayload(fields, extended, 'keep'), expected);
+  assert.equal(inspectorPayload(fields, moderation, 'keep'), 'llmExternalEndpointCredential');
+  assert.equal(inspectorPayload(inspectorFields(moderation), extended, 'keep'), 'llmExternalEndpointCredential');
+  assert.equal(inspectorPayload({ ...fields, moderation_endpoint: 'https://other.example/v1' }, extended, 'keep'),
+    'llmExternalEndpointCredential');
+  const output = inspectorPayload({ ...fields, direction: 'output', output_fail_open: true }, extended, 'replace','new-key');
+  assert.equal(output.direction, 'output');
+  assert.equal(output.credential, 'new-key');
+  assert.equal(output.output_fail_open, true);
+  assert.ok(!('fail_open' in output || 'input_messages' in output));
+  const change = changeInspector('openai_moderation', extended);
+  assert.equal(change.inspectorCredential, undefined);
+  assert.equal(change.external.extended_moderation, true);
+  assert.equal(change.external.moderation_endpoint, extended.moderation.endpoint);
+  assert.equal(changeInspector('lakera', extended).external.extended_moderation, false);
+  for (const options of [null, {}, { ...extended.moderation, credential: 'x' },
+    { ...extended.moderation, endpoint:'http://checks.example/v1' },{...extended.moderation,model:'bad name'},
+    ...[[], {'':0}, {a:'0'}, {a:-1}, {a:1.2}, {a:NaN}, {a:Infinity}].map(category_thresholds=>({...extended.moderation,category_thresholds}))]) {
+    assert.equal(validInspector({...extended,moderation:options}),false);
+  }
+  for(const thresholds of [[{category:'bad name',score:1}], [{category:'x',score:0},{category:'x',score:1}],
+    Array.from({length:33},(_,i)=>({category:'category-'+i,score:0.1}))]){
+    assert.equal(inspectorPayload({...fields, moderation_thresholds:thresholds},extended,'keep'),'llmInvalidResponse');
+  }
+});
+
+test('advanced moderation shows an explicit opt-in, model, destination, bounded scores and per-direction failures', () => {
+  for (const name of ['extended_moderation', 'moderation_model', 'moderation_endpoint', 'moderation_thresholds']) {
+    assert.ok(page.includes("['external', '" + name + "'"), name);
+  }
+  for (const locale of ['en-US','zh-CN']) {
+    assert.match(translate(locale,'llmModerationScoresHelp'),/flagged/);
+    assert.match(translate(locale,'llmModerationEndpointHelp'),/HTTPS/);
+  }
+});
+
+test('model context is an explicit custom-only option', () => {
+  const view = { ...common, backend: 'custom', endpoint: 'https://checks.example.org/v1/review',
+    timeout_ms: 3500, direction: 'both', action: 'block', fail_open: false, output_fail_open: false, include_model: true };
+  assert.equal(validInspector(view), true);
+  const fields = inspectorFields(view);
+  assert.equal(fields.include_model, true);
+  const { has_credential, ...wire } = view;
+  assert.deepEqual(inspectorPayload(fields, view, 'keep'), wire);
+  assert.equal('include_model' in inspectorPayload({ ...fields, include_model: false }, view, 'keep'), false);
+  assert.equal(validInspector({ ...view, include_model: 'true' }), false);
+  assert.equal(validInspector({ ...view, include_model: null }), false);
+  assert.equal(validInspector({ ...view, backend: 'azure_content_safety',
+    endpoint: 'https://east.cognitiveservices.azure.com' }), false);
+  assert.ok(page.includes("name={['external', 'include_model']}"));
+  for (const locale of ['en-US', 'zh-CN']) assert.match(translate(locale, 'llmScreenModel'), /alias|别名/);
+});
+
+test('Lakera base changes clear any retained bearer and preserve legacy defaults', () => {
+  const view = { ...moderation, backend: 'lakera', project_id: 'project-West', fail_open: false,
+    lakera_base_url: 'https://review.example.org/team' };
+  const { has_credential, ...wire } = view;
+  const fields = inspectorFields(view);
+  assert.equal(validInspector(view),true);
+  assert.equal(fields.lakera_base_url,view.lakera_base_url);
+  assert.equal(changeInspector('lakera',view).external.lakera_base_url,view.lakera_base_url);
+  assert.equal(changeInspector('openai_moderation',view).external.lakera_base_url,'');
+  assert.deepEqual(inspectorPayload(fields,view,'keep'),wire);
+  for (const url of ['', 'https://review.example.org/other']) {
+    const next = { ...fields, lakera_base_url:url };
+    assert.equal(inspectorPayload(next,view,'keep'),'llmExternalEndpointCredential');
+    assert.equal(inspectorPayload(next,view,'replace','new-key').lakera_base_url,url || undefined);
+  }
+  for (const url of [null, '', 'http://review.example.org', 'https://review.example.org/../x',
+    'https://review.example.org/a%20b', 'https://review.example.org?x=y'])
+    assert.equal(validInspector({ ...view,lakera_base_url:url }),false);
+  for (const other of [presidio,moderation])
+    assert.equal(validInspector({ ...other,lakera_base_url:view.lakera_base_url }),false);
+});
+
+test('Presidio pipeline scopes a retained key to both HTTPS destinations', () => {
+  const config = { analyzer_url: 'https://checks.example.org/a', anonymizer_url: 'https://checks.example.org/b',
+    operator: 'mask', language: 'en', default_action: 'mask', score_threshold: 0.75,
+    entities: [{ type: 'PERSON' }, { type: 'EMAIL_ADDRESS', action: 'block' }] };
+  const view = { ...common, backend: 'presidio_pipeline', direction: 'both', action: 'redact',
+    fail_open: false, output_fail_open: false, presidio: config };
+  const { has_credential, ...publicFields } = view;
+  assert.equal(validInspector(view), true);
+  const fields = inspectorFields(view);
+  assert.deepEqual(inspectorPayload(fields, view, 'keep'), publicFields);
+  assert.deepEqual(inspectorPayload(fields, view, 'clear'), { ...publicFields, credential: null });
+  assert.equal(changeInspector(view.backend, moderation).inspectorCredentialMode, 'clear');
+  for (const name of ['analyzer_url', 'anonymizer_url']) {
+    const moved = { ...config, [name]: 'https://other.example.org' };
+    assert.equal(validInspector({ ...view, presidio: moved }), false);
+    assert.equal(validInspector({ ...view, presidio: moved, has_credential: false }), true);
+    assert.equal(typeof inspectorPayload({ ...fields, presidio: moved }, view, 'replace', 'key'), 'string');
+    assert.equal(typeof inspectorPayload({ ...fields, presidio: { ...config, [name]: 'https://checks.example.org/c' } }, view, 'keep'), 'string');
+    assert.deepEqual(inspectorPayload({ ...fields, presidio: moved }, view, 'clear'),
+      { ...publicFields, presidio: moved, credential: null });
+  }
+  for (const invalid of [null, {}, { ...config, score_threshold: 2 }, { ...config, language: true },
+    { ...config, entities: [{ type: 'A' }, { type: 'A' }] }, { ...config, operator: 'allow' },
+    { ...config, analyzer_url: 'http://checks.example.org/a' }, { ...config, secret: 'key' }]) {
+    assert.equal(validInspector({ ...view, presidio: invalid }), false);
+  }
+  assert.equal(validInspector({ ...presidio, presidio: config }), false);
+  assert.equal(validInspector({ ...moderation, presidio: config }), false);
+});

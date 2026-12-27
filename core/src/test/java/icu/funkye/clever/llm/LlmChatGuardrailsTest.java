@@ -235,6 +235,80 @@ class LlmChatGuardrailsTest {
     }
 
     @Test
+    void customMonitorRecordsRewritesAndBlocksSeparatelyWithoutChangingTheStream() throws Exception {
+        try (var fixture = new LlmScreeningWireTest.Fixture()) {
+            var guard = new LlmChatGuardrails(fixture.inspector, events::add);
+            var config = LlmExternalChatInspector.Config.parse(LlmScreeningServiceTest.policy("custom")
+                    .put("action", "redact")
+                    .put("mode", "monitor"));
+            for (var outcome : List.of(LlmChatGuardrails.Outcome.REDACT, LlmChatGuardrails.Outcome.BLOCK)) {
+                events.clear();
+                fixture.sent.clear();
+                fixture.reply = r -> outcome == LlmChatGuardrails.Outcome.BLOCK
+                        ? "{\"decision\":\"block\"}"
+                        : "{\"decision\":\"rewrite\",\"segments\":[\"replacement\"]}";
+                var output = new Sink();
+                var first = chunk("content", "ori", false);
+                var last = chunk("content", "ginal", true);
+                var stream = stream(sink -> {
+                    sink.write(first);
+                    assertThat(output.frames).hasSize(1);
+                    sink.write(last);
+                    sink.write(OpenAiStreamChunks.DONE);
+                });
+                var result = guard.inspectOutput(
+                        null,
+                        config,
+                        "fixture-token",
+                        stream,
+                        false,
+                        LlmScreeningWireTest.Fixture.deadline(),
+                        icu.funkye.clever.routing.RequestAbortSignal.NONE);
+                assertThat(result.reusable()).isFalse();
+                result.response().stream().produce(output);
+                assertThat(output.frames)
+                        .containsExactly(
+                                new String(first, StandardCharsets.UTF_8),
+                                new String(last, StandardCharsets.UTF_8),
+                                new String(OpenAiStreamChunks.DONE, StandardCharsets.UTF_8));
+                assertThat(fixture.sent).hasSize(1);
+                assertThat(fixture.sent.getFirst().json().at("/segments/0").asText())
+                        .isEqualTo("original");
+                assertThat(events).containsExactly(event(OUTPUT, MONITOR, outcome));
+            }
+        }
+    }
+
+    @Test
+    void customOutputReplacementIsSubjectToRedactionAndCannotBeCached() throws Exception {
+        try (var fixture = new LlmScreeningWireTest.Fixture()) {
+            var guard = new LlmChatGuardrails(fixture.inspector, events::add);
+            var config = LlmExternalChatInspector.Config.parse(
+                    LlmScreeningServiceTest.policy("custom").put("action", "redact"));
+            fixture.reply = r -> "{\"decision\":\"rewrite\",\"segments\":[\"secret\"]}";
+            var provider = GatewayResponse.json(
+                    200,
+                    "{\"object\":\"chat.completion\",\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"initial\"}}]}");
+            var result = guard.inspectOutput(
+                    policy(ENFORCE, OUTPUT, REDACT, "secret"),
+                    config,
+                    "fixture-token",
+                    provider,
+                    false,
+                    LlmScreeningWireTest.Fixture.deadline(),
+                    icu.funkye.clever.routing.RequestAbortSignal.NONE);
+            assertThat(result.reusable()).isFalse();
+            assertThat(fixture.sent).hasSize(1);
+            assertThat(fixture.sent.getFirst().json().at("/segments/0").asText())
+                    .isEqualTo("initial");
+            assertThat(OpenAiChatJson.object(result.response().body())
+                            .at("/choices/0/message/content")
+                            .asText())
+                    .isEqualTo("[REDACTED]");
+        }
+    }
+
+    @Test
     void monitorDetectsFragmentedToolArgumentsWithoutHoldingOutput() throws Exception {
         var output = new Sink();
         var stream = stream(sink -> {

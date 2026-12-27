@@ -466,7 +466,8 @@ public final class OpenAiApi {
                     case IMAGE_EDITING -> imageEdit.alias();
                     default -> initial.get("model").textValue();
                 };
-        var routes = callers.candidates(caller, alias);
+        var grants = callers.candidates(caller, alias);
+        var routes = grants;
         trace.alias(routes.getFirst().alias());
         var aliasCapability = routes.getFirst().capability();
         if (aliasCapability != capability && (aliasCapability.dedicatedEndpoint() || capability.dedicatedEndpoint())) {
@@ -590,15 +591,17 @@ public final class OpenAiApi {
         var generationPolicy =
                 headroomSurface ? callers.chatPolicy(caller, generationRoute) : LlmRegistry.ChatPolicy.DISABLED;
         var surface = protocolSurface(anthropic, gemini, responses, completions, rerank);
+        var protocolScope = surface == null
+                ? LlmChatGuardrails.Scope.EMPTY
+                : guardrails.modelScope(surface, caller, generationRoute, semanticProbe);
         var protocolGuard = surface == null
                 ? null
                 : new LlmProtocolGuardrails(
-                        guardrails,
-                        guardrails.modelScope(surface, caller, generationRoute, semanticProbe),
-                        surface,
-                        deadline,
-                        request.requestAborted(),
-                        () -> callers.recheck(caller, generationRoute));
+                        guardrails, protocolScope, surface, deadline, request.requestAborted(), () -> {
+                            callers.recheck(caller, generationRoute);
+                            if (protocolScope.definitions().stream().anyMatch(rule -> rule.external() != null))
+                                requireReviewRoutes(grants, callers.candidates(caller, alias));
+                        });
         var geminiBridge = gemini == null ? null : geminiBridge(gemini, routes, generationPolicy);
         if (gemini != null) {
             boolean nativeAvailable = !GoogleGemini.requiresChatPolicy(generationPolicy);
@@ -632,7 +635,10 @@ public final class OpenAiApi {
         boolean chat = plainChat || geminiBridge != null;
         var chatRoute = chat ? routes.getFirst() : null;
         var chatPolicy = chat ? generationPolicy : LlmRegistry.ChatPolicy.DISABLED;
-        var guardScope = plainChat ? guardrails.scope(caller, chatRoute, semanticProbe) : LlmChatGuardrails.Scope.EMPTY;
+        var guardScope = (plainChat
+                        ? guardrails.scope(caller, chatRoute, semanticProbe)
+                        : LlmChatGuardrails.Scope.EMPTY)
+                .withModel(chatPolicy.externalGuardrails(), alias);
         if (plainChat && body.path("n").asInt(1) > 1) {
             if (GoogleGemini.requiresChatPolicy(chatPolicy) || guardScope.active())
                 throw Failure.invalid("n", "Multiple choices require a model without Chat policy actions.");
@@ -760,7 +766,8 @@ public final class OpenAiApi {
                     view,
                     deadline,
                     abort,
-                    () -> recheckChatPolicy(caller, generationRoute, rerankPolicy));
+                    () -> recheckChatPolicy(caller, generationRoute, rerankPolicy),
+                    LlmChatGuardrails.Scope.EMPTY.withModel(rerankPolicy.externalGuardrails(), alias));
             OpenAiRerank.applyGuardrailInput(rerank, view);
         }
         boolean inputMatched = guardrails.inspectInput(
@@ -2241,6 +2248,23 @@ public final class OpenAiApi {
         } catch (IllegalArgumentException invalid) {
             throw Failure.invalid(null, invalid.getMessage());
         }
+    }
+
+    // A protocol review can span failover. Check the complete authorized set from before
+    // protocol selection, including fallback credentials, independent of transient health.
+    static void requireReviewRoutes(List<LlmRegistry.Route> expected, List<LlmRegistry.Route> current) {
+        if (expected.size() != current.size()) throw new LlmCallerAccess.Denied();
+        for (int i = 0; i < expected.size(); i++) {
+            if (!reviewRegistration(expected.get(i)).equals(reviewRegistration(current.get(i))))
+                throw new LlmCallerAccess.Denied();
+        }
+    }
+
+    private static LlmRegistry.Route reviewRegistration(LlmRegistry.Route route) {
+        var health = route.health();
+        return health == null
+                ? route
+                : route.withHealth(new LlmHealthStore.Candidate(health.target(), LlmHealthStore.Phase.HEALTHY));
     }
 
     private void recheckChatPolicy(
