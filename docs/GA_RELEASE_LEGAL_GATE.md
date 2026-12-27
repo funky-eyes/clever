@@ -232,6 +232,84 @@ redistribution terms and final LICENSE/NOTICE completeness. A lockfile's
 `license` string or a Maven coordinate is never sufficient license-compliance review.
 A green inventory check therefore does **not** unblock public GA.
 
+## Runtime components and generated browser helpers
+
+Keep attribution files separate from Maven Shade's shared resource names.
+The JVM verifier checks a single byte-identical entry under
+`META-INF/clever/LICENSES/third-party/` for each of the files below.
+The package contract also checks the original bytes in both installer
+layouts. Distribution tests use synthetic payloads. The release job
+checks the actual JAR and archive.
+
+Check the resolved version and original bytes before accepting an update.
+The tests pin SHA-256 over each stored text, including original whitespace.
+These links identify the source files. For text extracted from a larger
+file the digest covers the excerpt in Clever.
+
+| Upstream file | SHA-256 of retained text |
+| --- | --- |
+| [joni-2.2.6-LICENSE.txt](https://github.com/jruby/joni/blob/c607318fef3b7d709c75201f309f6c938c24a16a/LICENSE) | `cd6c90a4a6f514d1e797f090839d0fc553b61ff032037ec1cd94ab437ba68159` |
+| [jcodings-1.0.63-LICENSE.txt](https://github.com/jruby/jcodings/blob/536fd52a82c98e83973900d0d7d5d30c31880323/LICENSE.txt) | `5d3d477f7450dc6abb60ede67707f3365836cb4caf914f63d0c2baa3a5e7764e` |
+| [animal-sniffer-annotations-1.27-LICENSE.txt](https://github.com/mojohaus/animal-sniffer/blob/5adf3aad06658c44de48ba2fddf9819685230e5f/LICENSE) | `0d17e86dbd1f3504cfa311e67827e1569ad27bbfff29cc405194e4a2549e9df8` |
+| [protobuf-java-3.25.9-LICENSE.txt](https://github.com/protocolbuffers/protobuf/blob/081fbf471d9ee13a1d95c652796655e62d599c07/LICENSE) | `6e5e117324afd944dcf67f36cf329843bc1a92229a8cd9bb573d7a83130fea7d` |
+| [h2-2.4.240-LICENSE.txt](https://github.com/h2database/h2database/blob/c8eb81be7a30786b7534377a7e475bdaa08aeeb8/LICENSE.txt) | `827b84bb8f84dbd60d1a8955cefab142d65cc17d267e32996db400138a1e0fcf` |
+| [logback-1.5.18-LICENSE.txt](https://github.com/qos-ch/logback/blob/b2a02f065379a9b1ba5ff837fc08913b744774bc/LICENSE.txt) | `39a40e634ad63b550cc3e9e20d5a8dd740bed89f22650150b55fc298b9be736e` |
+| [lgpl-2.1.txt](https://github.com/spdx/license-list-data/blob/8a04f0303d95c4f932210b118588c662665bd383/text/LGPL-2.1-only.txt) | `5749785c8bdefafcb5d798270ed0a967036fe2ca63dcedade1627565dfef81d2` |
+| [rolldown-1.2.13-LICENSE.txt](https://github.com/rolldown/rolldown/blob/v1.2.13/LICENSE) | `23ecfff35a5a2e80d92142f75228912c3b1abc4b5a8337a821ff4397e2f9f734` |
+| [rolldown-1.2.13-THIRD-PARTY-LICENSE.txt](https://github.com/rolldown/rolldown/blob/v1.2.13/THIRD-PARTY-LICENSE) | `a877291d800ed43692f3f9ae09d8e01cc6f7293ad39d43896059c188ffbb8b7c` |
+| [vite-8.2.2-LICENSE.txt](https://github.com/vitejs/vite/blob/v8.2.2/LICENSE) | `692057af3d664cbb79ac38293eb50aa3c4987f8182e2a440136e59e08f1b4a54` |
+| [rolldown-1.2.13-es-module-shims-LICENSE.txt](https://github.com/guybedford/es-module-shims/blob/1.2.0/LICENSE) | `13dc18f97f767475f7ad48fdd12a2e45be30fb309c604730f406f625cf7d8f7f` |
+| [animal-sniffer-annotations-1.27-IgnoreJRERequirement.txt](https://repo.maven.apache.org/maven2/org/codehaus/mojo/animal-sniffer-annotations/1.27/animal-sniffer-annotations-1.27-sources.jar) | `406e252a6601b0a9d873d32d413b02fe2fa953d790e42a65dcde6ead022f82e5` |
+| [h2-2.4.240-CompressLZF.txt](https://repo.maven.apache.org/maven2/com/h2database/h2/2.4.240/h2-2.4.240-sources.jar) | `6778943157b9452f3940184357e293228522a207345f150c0497a0e61367e591` |
+| [h2-2.4.240-JdbcConnectionPool.txt](https://repo.maven.apache.org/maven2/com/h2database/h2/2.4.240/h2-2.4.240-sources.jar) | `4ceef5443126315580b1e0217b2f12f3ecf94c3a6b8f1f44dcc22efd43263258` |
+| [rc-async-validator-6.0.0-url-regex-LICENSE.txt](https://github.com/kevva/url-regex/blob/v5.0.0/license) | `b66429f3556ed500da908cf21c2e7f648ac1e0ec52274f0f49453ed3ee8f4369` |
+| [rc-async-validator-6.0.0-ip-regex-LICENSE.txt](https://github.com/sindresorhus/ip-regex/blob/v4.3.0/license) | `48da2f39e100d4085767e94966b43f4fa95ff6a0698fba57ed460914e35f94a0` |
+| [rc-input-1.3.1-react-textarea-autosize-LICENSE.txt](https://github.com/Andarist/react-textarea-autosize/blob/v3.3.0/LICENSE) | `2c2a938456c54cab1c4ecd38ea08230c063d9f1a478fc30ec5b172682f9fb1b1` |
+| [rc-util-1.14.1-mui-LICENSE.txt](https://github.com/mui/material-ui/blob/v6.4.12/LICENSE) | `f776953f07d3086635fd33953bcde47ba66fedaeb9a7cbc6ece2d4cb03cc56f8` |
+| [emotion-hash-0.8.0-murmurhash-js-LICENSE.txt](https://github.com/garycourt/murmurhash-js/blob/0197ce38bedac0e05f40b9d7152095d06db8292c/README.md) | `00309875dc165cf120f89b6d04ff97b9958bbc7b9db1a26457a602dcf4e35937` |
+
+The Protocol Buffers notice covers both Java and Java Util. Logback Classic
+and Core share the upstream Logback declaration. The H2 file includes the
+complete EPL 1.0 text as well as the MPL 2.0 text. The separate LGPL 2.1
+copy comes from SPDX. See [NOTICE](../NOTICE) for the corresponding source
+archives. Preserve each component's license options when reviewing a
+release. Shading may alter manifests, service registries, metadata and
+module descriptors even when class bytes match.
+
+The three source excerpts are original comment blocks from the linked
+source JARs. Animal Sniffer's `IgnoreJRERequirement.java` lines 3–26
+credit Kohsuke Kawaguchi and codehaus.org independently of the project
+license. H2's `CompressLZF.java` lines 1–47 retain the LZF attribution
+and disclaimer. Its `JdbcConnectionPool.java` lines 1–19 document the
+additional option specific to that class. Neither class changes the
+license declaration for all of H2.
+
+Several mapped modules reference other projects. The five files prefixed
+with `rc-` or `emotion-` name the **containing** package version. The
+links identify comparison sources for URL and IP patterns, textarea
+measurement, a React ref selection expression and a JavaScript hash
+implementation. The last two credits are precautionary. The hash notice
+starts at the copyright line in the linked README (byte offset 472)
+and runs through EOF. These upstream tags identify the texts used for
+comparison. Do not add them to the installed package count. The email
+example linked in NOTICE had no separate license text identified during
+review. No license is inferred for that example.
+
+The source map does not describe all JavaScript emitted before the first
+mapped module. For the pinned console build, the generated module-loading
+and interop helpers have separate credits in the browser license report.
+The Vite file retains the core MIT section. The Rolldown entry combines
+its license, Rollup and esbuild notices, and the es-module-shims credit
+for the module preload helper. The latter preserves the full upstream
+permission and disclaimer. The reference identifies the notice text and
+does not imply the inclusion of an entire es-module-shims distribution.
+This coverage is separate from the licenses of source-mapped modules.
+
+Recheck the generated preamble on bundler upgrades, including the npm
+integrity values, module sources, affected output and corresponding
+license text. Rebuild with the pinned lockfile. Verify the report in
+the final JAR independently of the npm dependency inventory.
+
 ## Exact-SHA release safety
 
 Build the RC only after committing the final LICENSE and NOTICE. Changes to those files

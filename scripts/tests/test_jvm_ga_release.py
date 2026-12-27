@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import struct
 import sys
 import tempfile
@@ -13,8 +14,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from verify_release_artifacts import EvidenceError
 from verify_jvm_release_artifacts import (
-    verify_jvm_artifacts, PROJECT_LEGAL_ENTRIES, THIRD_PARTY_LEGAL_ENTRIES,
-    FRONTEND_LICENSE_REPORT, FRONTEND_LICENSE_FALLBACKS,
+    verify_embedded_frontend_licenses, verify_jvm_artifacts, PROJECT_LEGAL_ENTRIES, THIRD_PARTY_LEGAL_ENTRIES,
+    FRONTEND_LICENSE_REPORT, FRONTEND_LICENSE_FALLBACKS, FRONTEND_RUNTIME_LICENSES,
 )
 
 SHA = "a" * 40
@@ -39,6 +40,12 @@ class JvmArtifactEvidenceTest(unittest.TestCase):
             {"name": name, "version": version, "identifier": "MIT",
              "text": (ROOT / "LICENSES/third-party" / filename).read_text().strip()}
             for (name, version), filename in FRONTEND_LICENSE_FALLBACKS.items()
+        )
+        self.frontend_licenses.extend(
+            {"name": name, "version": version, "identifier": "MIT",
+             "text": "\n\n".join((ROOT / "LICENSES/third-party" / filename).read_text().strip()
+                                  for filename in sources)}
+            for (name, version), sources in FRONTEND_RUNTIME_LICENSES.items()
         )
         with zipfile.ZipFile(self.root / JAR, "w") as jar:
             jar.writestr("META-INF/MANIFEST.MF",
@@ -157,6 +164,34 @@ class JvmArtifactEvidenceTest(unittest.TestCase):
                 self.write_frontend_license_report(json.dumps(entries))
                 with self.assertRaisesRegex(EvidenceError, "differs from pinned upstream"):
                     self.verify()
+
+    def test_generated_runtime_credits_cannot_be_removed_or_replaced(self):
+        for name, version in (("vite", "8.2.2"), ("rolldown", "1.2.13")):
+            entries = [entry for entry in self.frontend_licenses if entry["name"] != name]
+            with self.subTest(missing=name):
+                self.write_frontend_license_report(json.dumps(entries))
+                with self.assertRaisesRegex(EvidenceError, "omits a required"):
+                    self.verify()
+            with self.subTest(altered=name):
+                entries.append({"name": name, "version": version, "identifier": "MIT",
+                                "text": "MIT without the authors and original permission notice"})
+                self.write_frontend_license_report(json.dumps(entries))
+                with self.assertRaisesRegex(EvidenceError, "differs from pinned upstream"):
+                    self.verify()
+
+    def test_generated_license_source_must_be_a_regular_file(self):
+        source = self.root / "checkout"
+        lock = Path("console/src/main/frontend/package-lock.json")
+        (source / lock).parent.mkdir(parents=True)
+        shutil.copyfile(ROOT / lock, source / lock)
+        directory = Path("LICENSES/third-party")
+        shutil.copytree(ROOT / directory, source / directory)
+        vite = directory / "vite-8.2.2-LICENSE.txt"
+        (source / vite).unlink()
+        (source / vite).symlink_to(ROOT / vite)
+        with zipfile.ZipFile(self.root / JAR) as jar:
+            with self.assertRaisesRegex(EvidenceError, "unsafe frontend license source: vite"):
+                verify_embedded_frontend_licenses(jar, source)
 
     def test_tampered_jar_is_rejected(self):
         (self.root / JAR).write_bytes(b"tampered")

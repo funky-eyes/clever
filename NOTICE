@@ -55,6 +55,8 @@ at LICENSES/third-party/grpc-java-1.83.1-NOTICE.txt and
 LICENSES/third-party/netty-4.2.22.Final-NOTICE.txt.
 These are not Clever-owned license terms; the applicable Apache License 2.0
 text is retained independently in LICENSES/Apache-2.0.txt.
+The following historical Reactor and Reactive Streams credits are retained
+for reference. These artifacts are absent from the current shaded JVM build.
 Reactor Netty 1.3.7 and Reactor Core 3.8.7 are independently licensed under
 Apache-2.0. Reactive Streams 1.0.4 is independently licensed under MIT-0;
 its upstream license is retained at
@@ -65,3 +67,60 @@ LICENSES/third-party/netty-4.2.22.Final-quiche-LICENSE.txt and
 LICENSES/third-party/netty-4.2.22.Final-boringssl-LICENSE.txt.
 Gson and Error Prone Annotations use Apache-2.0.
 Other dependency requirements remain separate.
+
+The following additional attributions accompany the distributed code.
+The files are available under LICENSES/third-party/ in the distribution
+and META-INF/clever/LICENSES/third-party/ in the standalone JVM JAR.
+
+Joni 2.2.6 and JCodings 1.0.63 retain the JRuby Team's MIT terms in
+LICENSES/third-party/joni-2.2.6-LICENSE.txt and
+LICENSES/third-party/jcodings-1.0.63-LICENSE.txt.
+Animal Sniffer Annotations 1.27 retains the codehaus.org MIT terms in
+LICENSES/third-party/animal-sniffer-annotations-1.27-LICENSE.txt.
+The class notice credits Kohsuke Kawaguchi and codehaus.org (2008) in
+LICENSES/third-party/animal-sniffer-annotations-1.27-IgnoreJRERequirement.txt.
+Protocol Buffers Java and Java Util 3.25.9 retain Google's BSD terms in
+LICENSES/third-party/protobuf-java-3.25.9-LICENSE.txt.
+
+H2 2.4.240 (Copyright 2004-2025 H2 Group) offers MPL 2.0 or EPL 1.0 under
+LICENSES/third-party/h2-2.4.240-LICENSE.txt.
+For the LZF authors and the separate JDBC pool class terms see
+LICENSES/third-party/h2-2.4.240-CompressLZF.txt and
+LICENSES/third-party/h2-2.4.240-JdbcConnectionPool.txt.
+Logback Classic and Core 1.5.18 (QOS.ch, source notices through 2025)
+retain the upstream dual-license declaration
+in LICENSES/third-party/logback-1.5.18-LICENSE.txt.
+The complete EPL 1.0 text is also in the H2 file above. The LGPL 2.1
+text is in LICENSES/third-party/lgpl-2.1.txt.
+Corresponding upstream sources for the distributed Java classes are available at
+https://repo.maven.apache.org/maven2/com/h2database/h2/2.4.240/h2-2.4.240-sources.jar
+https://repo.maven.apache.org/maven2/ch/qos/logback/logback-core/1.5.18/logback-core-1.5.18-sources.jar
+https://repo.maven.apache.org/maven2/ch/qos/logback/logback-classic/1.5.18/logback-classic-1.5.18-sources.jar
+
+Generated JavaScript helpers in the console retain the following MIT
+credits separately from the application modules. The console license
+report also includes these texts.
+Vite 8.2.2 (VoidZero Inc. and Vite contributors)
+LICENSES/third-party/vite-8.2.2-LICENSE.txt
+Rolldown 1.2.13 (VoidZero Inc. & Contributors), Rollup contributors,
+esbuild (Evan Wallace) and the es-module-shims credit (Guy Bedford)
+for the module preload helper
+LICENSES/third-party/rolldown-1.2.13-LICENSE.txt
+LICENSES/third-party/rolldown-1.2.13-THIRD-PARTY-LICENSE.txt
+LICENSES/third-party/rolldown-1.2.13-es-module-shims-LICENSE.txt
+
+The console also contains code with the following upstream references.
+The names and versions below identify the packages containing this code.
+@rc-component/async-validator 6.0.0 uses URL and IP pattern code credited
+to Kevin Mårtensson, Diego Perini and Sindre Sorhus
+LICENSES/third-party/rc-async-validator-6.0.0-url-regex-LICENSE.txt
+LICENSES/third-party/rc-async-validator-6.0.0-ip-regex-LICENSE.txt
+Its email pattern also references the example at https://emailregex.com/
+and adapts the domain matching for Unicode.
+@rc-component/input 1.3.1 credits react-textarea-autosize (Andrey Popp)
+LICENSES/third-party/rc-input-1.3.1-react-textarea-autosize-LICENSE.txt
+@rc-component/util 1.14.1 references Material UI (Call-Em-All)
+LICENSES/third-party/rc-util-1.14.1-mui-LICENSE.txt
+@emotion/hash 0.8.0 credits Gary Court's JavaScript implementation
+as inspiration
+LICENSES/third-party/emotion-hash-0.8.0-murmurhash-js-LICENSE.txt

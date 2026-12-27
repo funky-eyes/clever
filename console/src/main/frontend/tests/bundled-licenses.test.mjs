@@ -1,9 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-import { retainBundledLicenseTexts } from '../vite.config.ts';
+import config, { retainBundledLicenseTexts, retainConsoleLicenses } from '../vite.config.ts';
+
+const source = name => readFileSync(
+  resolve(import.meta.dirname, '../../../../../LICENSES/third-party', name), 'utf8'
+).trim();
+const generatedNotices = [
+  'vite-8.2.2-LICENSE.txt',
+  'rolldown-1.2.13-LICENSE.txt',
+  'rolldown-1.2.13-THIRD-PARTY-LICENSE.txt',
+  'rolldown-1.2.13-es-module-shims-LICENSE.txt'
+];
 
 function fixture(t, packages) {
   const root = mkdtempSync(resolve(tmpdir(), 'clever-licenses-'));
@@ -95,4 +105,90 @@ test('a NOTICE alone cannot substitute for missing license text', t => {
   assert.throws(() => retainBundledLicenseTexts([
     { name: 'example', version: '1.0.0', text: '' }
   ], frontend), /Missing bundled dependency license text/);
+});
+
+test('the build hook credits the generated runtime and modulepreload polyfill exactly once', () => {
+  const hook = config.plugins.find(plugin => plugin.name === 'clever-bundled-license-texts');
+  const apply = entries => {
+    const report = { type: 'asset', source: JSON.stringify(entries) };
+    hook.generateBundle.handler({}, { 'assets/third-party-licenses.json': report });
+    return JSON.parse(report.source);
+  };
+  const original = {
+    name: 'react', version: '19.2.8', identifier: 'MIT',
+    text: readFileSync(resolve(import.meta.dirname, '../node_modules/react/LICENSE'), 'utf8').trim()
+  };
+  const actual = apply([original]);
+  assert.deepEqual(actual.map(({ name, version }) => [name, version]), [
+    ['react', '19.2.8'], ['vite', '8.2.2'], ['rolldown', '1.2.13']
+  ]);
+  assert.deepEqual(actual, [
+    original,
+    { name: 'vite', version: '8.2.2', identifier: 'MIT', text: source('vite-8.2.2-LICENSE.txt') },
+    {
+      name: 'rolldown', version: '1.2.13', identifier: 'MIT',
+      text: generatedNotices.slice(1).map(source).join('\n\n')
+    }
+  ]);
+  assert.deepEqual(apply(actual), actual);
+});
+
+test('runtime notices preserve earlier credits and reject ambiguous or unexpected entries', () => {
+  const reviewed = [];
+  retainConsoleLicenses(reviewed);
+  const [vite, rolldown] = reviewed;
+  const existing = {
+    ...rolldown,
+    text: readFileSync(resolve(import.meta.dirname, '../node_modules/rolldown/LICENSE'), 'utf8').trim()
+  };
+  const entries = [vite, existing];
+  retainConsoleLicenses(entries);
+  assert.deepEqual(entries, [vite, rolldown]);
+  for (const unexpected of [
+    [vite, vite],
+    [{ ...vite, version: '0.0.1' }],
+    [{ ...vite, identifier: 'ISC' }],
+    [{ ...vite, text: 'Another author' }]
+  ]) {
+    assert.throws(() => retainConsoleLicenses(unexpected), /Unexpected bundled runtime notice: vite/);
+  }
+});
+
+test('unreviewed generator versions, changed licenses and absent notice sources block the build', t => {
+  const { root, frontend } = fixture(t, {
+    'node_modules/vite': { name: 'vite', version: '8.2.2' },
+    'node_modules/rolldown': { name: 'rolldown', version: '1.2.13' }
+  });
+  const pkg = { name: 'vite', version: '8.2.2', license: 'MIT' };
+  const rolldown = { name: 'rolldown', version: '1.2.13', license: 'MIT' };
+  const lock = resolve(frontend, 'package-lock.json');
+  const manifest = resolve(frontend, 'node_modules/vite/package.json');
+  const writeLock = vite => writeFileSync(lock, JSON.stringify({
+    packages: { 'node_modules/vite': vite, 'node_modules/rolldown': rolldown }
+  }));
+  const verify = () => retainConsoleLicenses([], frontend);
+  const changed = /Review generated runtime notices for vite@8\.2\.2/;
+  const directory = resolve(root, 'LICENSES/third-party');
+  mkdirSync(directory, { recursive: true });
+  for (const file of generatedNotices) writeFileSync(resolve(directory, file), source(file));
+  writeFileSync(manifest, JSON.stringify(pkg));
+  writeFileSync(resolve(frontend, 'node_modules/rolldown/package.json'), JSON.stringify(rolldown));
+  writeLock(pkg);
+  verify();
+  for (const mismatch of [{ name: 'other' }, { version: '8.2.3' }, { license: 'ISC' }]) {
+    writeLock({ ...pkg, ...mismatch });
+    assert.throws(verify, changed);
+  }
+  writeLock(undefined);
+  assert.throws(verify, changed);
+  writeLock(pkg);
+  for (const mismatch of [{ name: 'other' }, { version: '8.2.3' }, { license: 'ISC' }]) {
+    writeFileSync(manifest, JSON.stringify({ ...pkg, ...mismatch }));
+    assert.throws(verify, changed);
+  }
+  writeFileSync(manifest, JSON.stringify(pkg));
+  rmSync(resolve(directory, 'vite-8.2.2-LICENSE.txt'));
+  assert.throws(verify, /vite-8\.2\.2-LICENSE\.txt/);
+  writeFileSync(resolve(directory, 'vite-8.2.2-LICENSE.txt'), ' \n ');
+  assert.throws(verify, /Empty runtime notice: vite/);
 });

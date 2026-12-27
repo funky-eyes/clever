@@ -1,1 +1,5 @@
 LICENSES/third-party/jackson-core-3.3.0-xjb-LICENSE.txt -text whitespace=cr-at-eol
+# Preserve byte-for-byte upstream whitespace in these pinned notices.
+LICENSES/third-party/logback-1.5.18-LICENSE.txt -text whitespace=-blank-at-eol,-blank-at-eof
+LICENSES/third-party/animal-sniffer-annotations-1.27-LICENSE.txt -text whitespace=-blank-at-eof
+LICENSES/third-party/jcodings-1.0.63-LICENSE.txt -text whitespace=-blank-at-eof
