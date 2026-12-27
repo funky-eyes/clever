@@ -257,6 +257,10 @@ public record LlmQuotaPolicy(String id, long version, Definition definition) {
             }
             if (limits != null && limits.perRequest() && targetOnly(match, group, conditions))
                 throw new IllegalArgumentException("Per-request quotas cannot depend on the selected target");
+            if (limits != null
+                    && limits.ccrTurn()
+                    && (match.providerId() != null || group.perTarget() || conditions.providerCondition()))
+                throw new IllegalArgumentException("CCR turn quotas cannot depend on providers or credentials");
             suspensions = List.copyOf(suspensions);
         }
 

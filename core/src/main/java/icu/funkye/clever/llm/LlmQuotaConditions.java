@@ -38,12 +38,14 @@ public final class LlmQuotaConditions {
     private final Group root;
     private final Set<Reference> references;
     private final boolean perTarget;
+    private final boolean providerCondition;
 
     private LlmQuotaConditions(ArrayNode source, Group root, Parser parser) {
         this.source = source.deepCopy();
         this.root = root;
         this.references = Set.copyOf(parser.references);
         this.perTarget = parser.perTarget;
+        this.providerCondition = parser.providerCondition;
     }
 
     static LlmQuotaConditions parse(JsonNode value) {
@@ -63,6 +65,10 @@ public final class LlmQuotaConditions {
 
     boolean perTarget() {
         return perTarget;
+    }
+
+    boolean providerCondition() {
+        return providerCondition;
     }
 
     boolean canVary(String caller, LlmRegistry.Model model) {
@@ -159,6 +165,7 @@ public final class LlmQuotaConditions {
     private static final class Parser {
         private int leaves;
         private boolean perTarget;
+        private boolean providerCondition;
         private final Set<Reference> references = new HashSet<>();
 
         List<Node> children(JsonNode nodes, int depth) {
@@ -214,7 +221,8 @@ public final class LlmQuotaConditions {
             }
             int colon = dimension.indexOf(':');
             String key = colon < 0 ? dimension : dimension.substring(0, colon);
-            perTarget |= key.equals("provider") || key.equals("model_tag") || key.equals("provider_key_tag");
+            providerCondition |= key.equals("provider") || key.equals("provider_key_tag");
+            perTarget |= providerCondition || key.equals("model_tag");
             return new Leaf(
                     key, dimension.substring(colon + 1), Set.copyOf(values), pattern, negate != operator.equals("~="));
         }

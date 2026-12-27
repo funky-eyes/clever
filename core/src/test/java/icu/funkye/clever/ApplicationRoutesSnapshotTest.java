@@ -2082,6 +2082,11 @@ class ApplicationRoutesSnapshotTest {
     }
 
     @Test
+    void mcpChecksGenerationBeforeRejectingDisabledOidcUserDuringKeyFetch() throws Exception {
+        verifyOidcSnapshotChange(true, false, null, FirstCaller.DISABLED_OIDC);
+    }
+
+    @Test
     void promptOidcGenerationChangeNeverFallsBackDuringVerification() throws Exception {
         verifyOidcSnapshotChangeDuringKeyFetch(true, true);
     }
@@ -2147,6 +2152,22 @@ class ApplicationRoutesSnapshotTest {
     void mcpRejectsGenerationChangeBetweenLocalAndExternalCredentialSelection() throws Exception {
         // The first lookup checks the external credential locally before OIDC takes its own snapshot.
         // Pause at that boundary without delaying the JWKS response or changing a production clock.
+        verifyCredentialSelection("SnapshotMcpRouter#usesLocalCredential", FirstCaller.ACTIVE_OIDC);
+    }
+
+    @Test
+    void mcpChecksGenerationBeforeRejectingExpiredSession() throws Exception {
+        // A local session does not need JWKS. Hold the rejection until another snapshot is serving.
+        verifyCredentialSelection("AuthService#authenticateSnapshotPrimary", FirstCaller.EXPIRED_SESSION);
+    }
+
+    private enum FirstCaller {
+        ACTIVE_OIDC,
+        DISABLED_OIDC,
+        EXPIRED_SESSION
+    }
+
+    private void verifyCredentialSelection(String boundary, FirstCaller caller) throws Exception {
         var beforeOidc = new Gate();
         var once = new AtomicReference<>(beforeOidc);
         var logger = (ch.qos.logback.classic.Logger)
@@ -2154,7 +2175,7 @@ class ApplicationRoutesSnapshotTest {
         var listener = new ch.qos.logback.core.UnsynchronizedAppenderBase<ch.qos.logback.classic.spi.ILoggingEvent>() {
             @Override
             protected void append(ch.qos.logback.classic.spi.ILoggingEvent event) {
-                if (event.getFormattedMessage().contains("SnapshotMcpRouter#usesLocalCredential")) {
+                if (event.getFormattedMessage().contains(boundary)) {
                     awaitHookGate(once);
                 }
             }
@@ -2162,7 +2183,7 @@ class ApplicationRoutesSnapshotTest {
         listener.start();
         logger.addAppender(listener);
         try {
-            verifyOidcSnapshotChange(true, false, beforeOidc);
+            verifyOidcSnapshotChange(true, false, beforeOidc, caller);
         } finally {
             beforeOidc.resume.countDown();
             logger.detachAppender(listener);
@@ -2171,10 +2192,11 @@ class ApplicationRoutesSnapshotTest {
     }
 
     private void verifyOidcSnapshotChangeDuringKeyFetch(boolean mcp, boolean promptOnly) throws Exception {
-        verifyOidcSnapshotChange(mcp, promptOnly, null);
+        verifyOidcSnapshotChange(mcp, promptOnly, null, FirstCaller.ACTIVE_OIDC);
     }
 
-    private void verifyOidcSnapshotChange(boolean mcp, boolean promptOnly, Gate beforeOidc) throws Exception {
+    private void verifyOidcSnapshotChange(boolean mcp, boolean promptOnly, Gate beforeOidc, FirstCaller caller)
+            throws Exception {
         String rawUrl =
                 "jdbc:h2:mem:oidc-routes-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1";
         var driver = new ProbeDriver(rawUrl);
@@ -2278,6 +2300,17 @@ class ApplicationRoutesSnapshotTest {
                     .findOrCreateOidcUser(issuer, "route-subject", "oidc-route", null, false, "OIDC Route", true);
             identity.identities()
                     .assignRole(user.id(), "platform_admin", icu.funkye.clever.auth.RoleCatalog.Scope.GLOBAL, null);
+            if (caller == FirstCaller.DISABLED_OIDC) {
+                // Both generations deny this subject. Only the unrelated Agent changes while JWKS is held.
+                var disabled = identity.identities()
+                        .findOrCreateOidcUser(
+                                issuer, "disabled-subject", "disabled-route", null, false, "Disabled Route", true);
+                try (var c = dataSource.getConnection();
+                        var update = c.prepareStatement("UPDATE clever_user SET enabled=FALSE WHERE id=?")) {
+                    update.setString(1, disabled.id());
+                    assertThat(update.executeUpdate()).isOne();
+                }
+            }
             core.a2aAgents()
                     .create(directSnapshotAgent(
                             "oidc-agent-id", "oidc-planner", a2aEndpoint, "oidc-upstream", true, 1L));
@@ -2410,9 +2443,20 @@ class ApplicationRoutesSnapshotTest {
                     assertThat(agentProbe.call()).isEqualTo(404);
                     String a2aPath = "/a2a/oidc-planner/jsonrpc";
                     String a2aRequest = "{\"jsonrpc\":\"2.0\",\"id\":\"jwks-probe\",\"method\":\"SendMessage\"}";
+                    String firstCaller =
+                            switch (caller) {
+                                case ACTIVE_OIDC -> token;
+                                case DISABLED_OIDC -> oidcRouteToken(keys, issuer, "disabled-subject");
+                                case EXPIRED_SESSION -> {
+                                    long now = Instant.now().getEpochSecond();
+                                    yield identity.jwt().issueSessionToken(user.id(), null, now - 7200, now - 3600);
+                                }
+                            };
                     var pending = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
                         try {
-                            return mcp ? post(netty, token, "tools/call") : netty.post(a2aPath, token, a2aRequest);
+                            return mcp
+                                    ? post(netty, firstCaller, "tools/call")
+                                    : netty.post(a2aPath, token, a2aRequest);
                         } catch (Exception failure) {
                             throw new java.util.concurrent.CompletionException(failure);
                         }
@@ -2446,7 +2490,8 @@ class ApplicationRoutesSnapshotTest {
                     }
                     var stale = pending.get(10, TimeUnit.SECONDS);
                     if (beforeOidc != null)
-                        assertThat(jwksGate.reached.getCount()).isZero();
+                        assertThat(jwksGate.reached.getCount())
+                                .isEqualTo(caller == FirstCaller.EXPIRED_SESSION ? 1L : 0L);
                     assertThat(stale.statusCode())
                             .as("Response after stale credential selection: %s", stale.body())
                             .isEqualTo(503);
@@ -2455,6 +2500,11 @@ class ApplicationRoutesSnapshotTest {
                     if (mcp) {
                         assertThat(JSON.readTree(stale.body()).path("detail").asText())
                                 .isEqualTo("Data-plane snapshot unavailable");
+                        if (caller != FirstCaller.ACTIVE_OIDC) {
+                            assertThat(post(netty, firstCaller, "tools/call").statusCode())
+                                    .isEqualTo(401);
+                            assertThat(upstreamCalls).hasValue(0);
+                        }
                         var fresh = post(netty, token, "tools/call");
                         assertThat(fresh.statusCode()).as(fresh.body()).isEqualTo(200);
                         assertThat(JSON.readTree(fresh.body())

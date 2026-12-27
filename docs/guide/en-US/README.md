@@ -388,6 +388,8 @@ For **Tokens per minute** or **Tokens per day**, **Token charge time** defaults 
 
 For a combined request limit, **Count requests by** defaults to **Each admitted attempt**. Select **Once across retries** only for policies independent of the target. The first admitted attempt counts once for retries and failovers of that call. Direct limits, target-specific rules, concurrency, tokens and spend continue to apply to each attempt. Panel calls, the judge and retrieval follow-ups count separately. Upgrade every replica before enabling this option.
 
+Select **Once per Headroom turn** (`ccr_turn`) to count an admitted request and its retrieval rounds once on the same target and account. Retries and failovers count separately. Use model tags here and put provider and account rules in separate policies. Every round still checks rights, direct limits, tokens, concurrency and spend.
+
 Choose **Capability → Responses API** on a supported alias and grant it to the caller token. Use `client.responses.create(model="respond", input="Hello")`. Send any prior messages and tool results in the next request. For an upstream that serves Chat Completions or Anthropic Messages, choose **Responses API via Chat adapter**. The caller still uses `/v1/responses`. For a native upstream that stores responses, choose **Stateful Responses API** and pass the returned ID as `previous_response_id` on the same alias to continue. [Responses API](../../llm-registry.md#responses-api)
 
 On a stateless Responses alias using the Chat bridge, a `function_call_output` may carry a JSON object when its matching call appears earlier in the same input. Use `tool_choice.type=allowed_tools` and `mode=auto` or `required` to expose only the listed, currently active functions or custom tools. Match type, name and namespace exactly. Native and stored calls keep their existing formats.
@@ -541,6 +543,8 @@ For buffered ensemble replies, **Show combined usage in buffered replies** adds 
 In the platform catalog, open **API key accounts** for an OpenAI-compatible or Anthropic provider to configure a secondary key, check cooldown and review reported usage. [Provider accounts](../../llm-registry.md#manage-a-secondary-provider-api-key)
 
 In the team’s **Model aliases** tab, open **Client setup** to copy commands for Claude Code or Codex. Use a Clever caller token granted to that alias. [CLI setup](../../llm-registry.md#connect-claude-code-or-codex)
+
+If Codex sends namespaced tools, select **Responses through Chat** (`responses_bridge`). Third-party native Responses aliases reject these declarations.
 
 Open **Explain routing** and paste the SDK response’s `x-clever-request-id` within 24 hours. A caller can view their own summary. In the authorized scope, operators with `llm.manage` can inspect the selected target and attempt timeline. [Request and attempt diagnostics](../../llm-registry.md#request-and-attempt-diagnostics) Caller explanations use a bounded view of the 8,192 most recently accessed entries per node. A first lookup for an older or another node’s request can return a null explanation while a background read runs; retry to retrieve it. During a database outage, only explanations already present on that node are available.
 

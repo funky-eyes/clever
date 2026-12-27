@@ -116,6 +116,16 @@ try {
     assert.equal(await combine.getAttribute('aria-checked'), 'true');
     await dialog.getByText('At completion', { exact: true }).waitFor();
     await dialog.getByText('Once across retries', { exact: true }).waitFor();
+    await select(field('Count requests by'), 'Once per Headroom turn');
+    const [turn] = await Promise.all([write('PUT', item), save.click()]);
+    assert.equal(turn.status(), 200);
+    const turnPolicy = await turn.json();
+    assert.equal(turnPolicy.version, result.version + 1);
+    assert.equal(turnPolicy.limits.request_accounting, 'ccr_turn');
+    assert.equal(turnPolicy.limits.token_accounting, 'completion');
+    await dialog.waitFor({ state: 'hidden' });
+    await policy.filter({ hasText: 'Once per Headroom turn' }).getByRole('button', { name: 'Edit', exact: true }).click();
+    await dialog.getByText('Once per Headroom turn', { exact: true }).waitFor();
     const requestLimits = limits.filter(([label]) => label.startsWith('Requests per '));
     for (const [label] of requestLimits) await field(label).clear();
     await field('Count requests by').waitFor({ state: 'hidden' });
@@ -131,7 +141,7 @@ try {
     const [requestsOnly] = await Promise.all([write('PUT', item), save.click()]);
     assert.equal(requestsOnly.status(), 200);
     const noTokens = await requestsOnly.json();
-    assert.equal(noTokens.version, result.version + 1);
+    assert.equal(noTokens.version, turnPolicy.version + 1);
     assert.equal(noTokens.limits.rph, 0);
     assert.ok(!Object.hasOwn(noTokens.limits, 'request_accounting'));
     for (const key of ['tpd', 'tpm', 'token_accounting']) assert.ok(!Object.hasOwn(noTokens.limits, key));

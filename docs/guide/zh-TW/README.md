@@ -388,6 +388,8 @@ Realtime 預設拒絕二進位訊息。僅在無需檢查內容時，才為受�
 
 在組合請求限額中，預設每次准入均計數。僅與目標無關的策略可選擇重試和切換只計一次。同一呼叫的首次准入計一次，其後的重試和切換可共用該次數。直接限額、目標相關規則、並行限制、Token 和費用仍逐次計算。評審成員、裁判和檢索續接分別計數。請先升級所有副本再啟用。
 
+選擇**每次 Headroom 檢索計一次**（`ccr_turn`）後，首次准入及在相同目標和帳號下的檢索續接共用一次請求額度。重試與切換各自計數。可依模型標籤比對，供應商和帳號規則須另設策略。每輪仍檢查權限、直接限額、Token、並行限制與費用。
+
 將別名的**模型能力**設為 **Responses API** 並授權給呼叫權杖。可呼叫 `client.responses.create(model="respond", input="你好")`。繼續對話時，在下一次請求中傳入歷史訊息與工具結果。 如果上游提供 Chat Completions 或 Anthropic Messages，請選擇透過對話配接器的 Responses API。呼叫端仍使用 `/v1/responses`。 若原生上游支援儲存 Responses，請選擇具狀態的 Responses API，並在同一別名的下一次請求中將傳回的 ID 作為 `previous_response_id`。 [Responses API](../../llm-registry.md#responses-api)
 
 無狀態 Responses 別名透過 Chat 橋接時，若同一輸入已有配對的呼叫，`function_call_output` 可攜帶 JSON 物件。使用 `tool_choice.type=allowed_tools` 和 `mode=auto` 或 `required`，只向上游提供清單中目前可用的函式或自訂工具。類型、名稱和命名空間須完全相符。原生呼叫與儲存續接沿用原有格式。
@@ -541,6 +543,8 @@ Messages、Responses、Gemini、文字補全及重新排序可在[通訊協定�
 在平台目錄的 OpenAI 相容或 Anthropic 供應商上開啟 API Key 帳戶，可設定備用金鑰、查看冷卻和供應商回報的用量。[供應商帳戶](../../llm-registry.md#manage-a-secondary-provider-api-key)
 
 在團隊的**模型別名**頁面開啟用戶端設定，複製 Claude Code 或 Codex 命令，並使用獲該別名授權的 Clever 呼叫權杖。[用戶端設定](../../llm-registry.md#connect-claude-code-or-codex)
+
+若 Codex 傳送含命名空間的工具，請選擇透過 Chat 轉換的 Responses 別名（`responses_bridge`）。第三方原生 Responses 別名會拒絕這類宣告。
 
 在 24 小時內將 SDK 回應的 `x-clever-request-id` 貼到路由解釋頁面。呼叫者可查閱自己的摘要，有相應範圍 `llm.manage` 權限的維運人員可查閱選取目標與嘗試時間軸。[請求和嘗試診斷](../../llm-registry.md#request-and-attempt-diagnostics) 呼叫者說明使用每節點最近 8,192 筆的有界記憶體檢視；跨節點或較早請求的首次查詢可能回傳空說明，背景讀取完成後可重試。資料庫中斷時只能讀取本節點已有的說明。
 

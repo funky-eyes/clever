@@ -382,7 +382,11 @@ In **LLM gateway → Team access → Model aliases**, open **Client setup** for 
 
 Claude Code uses an Anthropic Messages Chat alias with a native Anthropic primary. Its Messages and token-count calls preserve the stable version header, bounded beta list and `beta=true` query when present. The coding-tool flow supports custom tools, streamed tool results and native thinking blocks. Beta requests use native Anthropic targets, while stable Messages requests retain their existing Chat translation support.
 
-Codex uses the Responses protocol over HTTP SSE. The guided configuration supports function tools and stateless history replay on native Responses, Responses through Chat, and a stateful-capable alias receiving `store:false`. It selects the function-only request profile and sends the caller token to Clever's `/v1` base. Use compatible local tools and models. Provider-hosted tools, namespaced tool declarations and vendor reasoning controls are outside this profile.
+Codex uses the Responses protocol over HTTP SSE. The guided configuration supports function tools and stateless history replay on native Responses, Responses through Chat, and a stateful-capable alias receiving `store:false`. The command sends the caller token to Clever's `/v1` base. The installed client controls which tools it declares. Disabling apps and multi-agent features does not guarantee a function-only request.
+
+Codex CLI 0.180.0 declared the `message_user` and `goals` namespaces in the controlled goal-reader check. Use a **Responses through Chat** alias (`responses_bridge`) for that profile. A third-party native Responses endpoint rejects those declarations before dispatch. The [native Lite selection rules](llm-responses-contract.md) apply separately. Check your installed client version before enabling tools.
+
+To verify a local bridge with a disposable gateway, run `python3 scripts/smoke_llm_codex_cli.py --jar /path/to/clever-core.jar --capability responses_bridge`. The synthetic provider requests the declared goal reader twice. For namespaced clients the bridge sends `goals__get_goal` upstream. The check requires both local results and a final streamed answer in three provider calls. It does not exercise a live model or certify the native profiles.
 
 [Claude Code gateway protocol](https://code.claude.com/docs/en/llm-gateway-protocol) · [Codex client configuration](https://developers.openai.com/codex/config-reference/)
 
@@ -1463,6 +1467,23 @@ For example, two failed attempts at the primary and a successful fallback use on
 A policy using `request` must be independent of the target. Remove `match.provider_id`, grouping by `provider`, `provider_key` or `tag:*`, and conditions on `provider`, `model_tag:*` or `provider_key_tag:*`. This includes conditions inside OR and NOT expressions. Grouping by `caller_tag:*` and conditions on verified or managed caller tags are allowed. Keep a separate per-target policy when both limits are needed.
 
 Only a successfully admitted attempt counts for a particular policy revision and group. A retry in the same call can use its original request charge even across a window boundary. Policy edits keep compatible counters but cannot reuse an earlier revision's charge. Repeating a client request, including an identical client ID or idempotency key, starts a new call. Each ensemble panel, judge, semantic embedding, Headroom continuation and extra split embedding dispatch uses independent admission. Combined policies remain per replica in either accounting mode. Upgrade all readers and writers before enabling the option. Restore `attempt` before reverting to an older version.
+
+### Counting a Headroom retrieval turn
+
+Set `limits.request_accounting` to `ccr_turn` or choose **Once per Headroom turn**. With a daily request limit of one, the first admitted call and its retrieval rounds use one request in this policy. A new client request is then refused. Every ordinary retry and fallback starts a new count. A request without retrieval uses the normal per-attempt count.
+
+```json
+{
+  "name": "regional-analysis",
+  "group_by": "api_key",
+  "conditions": [{"dimension": "model_tag:tier", "operator": "==", "value": "gold"}],
+  "limits": {"rpd": 1, "request_accounting": "ccr_turn", "tpd": 24000, "concurrency": 2}
+}
+```
+
+Only the gateway's original turn can reuse its first admission, including across a request window boundary. The caller, team, membership, selected model, target, account, tags, group and policy revision must still match. An external request ID confers no credit. A changed authorization can stop a continuation. A failed relay cannot refund an admitted provider call. Each round still checks the direct limits, other matching policies, token and concurrency limits, and spend. It produces its own attempt record. This setting leaves response usage unchanged.
+
+The policy requires at least one request limit. Model tags are allowed. Keep `match.provider_id`, groups `provider`, `provider_key`, `tag:*`, and conditions `provider` or `provider_key_tag:*` in a separate per-attempt policy. This restriction extends to nested and negated conditions. Upgrade every reader and writer before enabling this option and restore `attempt` before reverting. Each replica keeps its own counters.
 
 ## Chat guardrails and exact response caching
 

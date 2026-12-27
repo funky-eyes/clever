@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
@@ -176,6 +177,7 @@ class LlmRequestQuotaHttpTest {
             long now = System.currentTimeMillis();
             List<String> logicalRequests;
             List<String> requests;
+            Map<String, Integer> turns = new LinkedHashMap<>();
             try (var prices = new LlmPriceSnapshot(durable);
                     var queue = new LlmUsageWriteQueue(metrics);
                     var usage = timedStore(database, durable, queue, prices, metrics, now);
@@ -198,7 +200,7 @@ class LlmRequestQuotaHttpTest {
                                 new icu.funkye.clever.audit.AuditTrailService(
                                         stores.require(icu.funkye.clever.audit.AuditTrailStore.class), identities))
                         .register(router, durable, quotas);
-                new OpenAiApi(access, adapter, 65536).register(router);
+                new OpenAiApi(access, adapter, 65536, cipher).register(router);
                 try (var server = new NettyHttp1TestServer(router)) {
                     var probe = new Probe(server, hits, primary, backup);
                     for (var pair : pairs) pair.check(server);
@@ -212,6 +214,18 @@ class LlmRequestQuotaHttpTest {
                             .issue(jwt, owner.id(), null, owner.version(), current, current + 3600)
                             .token();
                     logicalRequests = probe.requestAccounting(admin, team, logical, () -> snapshot.set(loader.load()));
+                    for (var scenario : Turn.values()) {
+                        String alias = id();
+                        scenario.verify(
+                                alias,
+                                server,
+                                registry,
+                                issuers,
+                                admin,
+                                durable.spend(),
+                                () -> snapshot.set(loader.load()));
+                        turns.put(alias, scenario.rounds);
+                    }
                 }
             }
             for (var pair : pairs) pair.verify(durable, team);
@@ -219,9 +233,106 @@ class LlmRequestQuotaHttpTest {
             reconcile(durable, team, grouped, requests, primary, backup);
             assertThat(durable.aggregate(team, null, limitedId).attempts()).isEqualTo(2);
             reconcile(durable, team, logical, logicalRequests, primary, backup);
+            for (var turn : turns.entrySet()) {
+                var summary = durable.aggregate(team, null, turn.getKey());
+                assertThat(summary.requests()).isOne();
+                assertThat(summary.attempts()).isEqualTo(turn.getValue().longValue());
+                assertThat(summary.pending()).isZero();
+                assertThat(summary.total()).isEqualByComparingTo(turn.getValue() == 2 ? "64" : "20");
+                assertThat(durable.spend().totals(team, null, turn.getKey(), null))
+                        .singleElement()
+                        .satisfies(value -> {
+                            assertThat(value.estimated())
+                                    .isEqualByComparingTo(turn.getValue() == 2 ? "0.000064" : "0.000020");
+                            assertThat(value.held()).isZero();
+                            assertThat(value.uncertain()).isZero();
+                        });
+            }
         } finally {
             release.countDown();
             upstream.stop(0);
+        }
+    }
+
+    /** One daily request for the three direct Headroom cases, with independent hard-limit controls. */
+    private enum Turn {
+        ALIAS(2),
+        TAG(2),
+        SHARED(2),
+        RETRY_ONLY(1),
+        DIRECT(1),
+        TARGET(1),
+        TOKENS(1);
+
+        final int rounds;
+
+        Turn(int rounds) {
+            this.rounds = rounds;
+        }
+
+        void verify(
+                String alias,
+                NettyHttp1TestServer server,
+                LlmRegistry registry,
+                TokenIssuer issuer,
+                String admin,
+                LlmSpendStore spend,
+                Refresh refresh)
+                throws Exception {
+            try (var remote = new LlmHeadroomContinuationHttpTest.MeteredChat(alias, false)) {
+                String team = issuer.team();
+                remote.register(registry, team);
+                spend.replacePricing(
+                        alias,
+                        "actual-model",
+                        0,
+                        new LlmSpendStore.Price(
+                                LlmSpendStore.Currency.USD, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE));
+                if (this == TAG)
+                    spend.replaceBudgetTags(
+                            new LlmBudgetTags.Key(team, "model/" + alias),
+                            new LlmBudgetTags.Assignment(0, Map.of("tier", "gold")));
+                String first = issuer.issue(this == DIRECT ? rpm(1) : null, alias);
+                if (this == TARGET) issuer.quotas().replace(team, LlmQuotaStore.Scope.TARGET, alias, 0, rpm(1));
+                String next = this == SHARED ? issuer.issue(null, alias) : first;
+                String path = "/teams/" + team + "/llm/quota-policies";
+                String account = this == RETRY_ONLY ? "request" : "ccr_turn";
+                String policy =
+                        """
+                        {"name":"%s","match":{"model_id":"%s"},"group_by":"%s",
+                         "conditions":[{"dimension":"%s","operator":"==","value":"%s"}],
+                         "limits":{"rpd":1,"request_accounting":"%s","tpd":%d,"concurrency":1}}
+                        """
+                                .formatted(
+                                        alias,
+                                        alias,
+                                        this == SHARED ? "model" : "api_key",
+                                        this == TAG ? "model_tag:tier" : this == SHARED ? "model" : "model_name",
+                                        this == TAG ? "gold" : alias,
+                                        account,
+                                        this == TOKENS ? 20 : 256);
+                var created = server.post(path, admin, policy);
+                assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+                var saved = JSON.readTree(created.body());
+                assertThat(saved.at("/limits/request_accounting").textValue()).isEqualTo(account);
+                assertThat(JSON.readTree(
+                                server.get(path + "/" + saved.path("id").textValue(), admin)
+                                        .body()))
+                        .isEqualTo(saved);
+                refresh.run();
+                var result = server.post(CHAT, first, remote.question());
+                assertThat(result.statusCode()).as("%s %s", this, result.body()).isEqualTo(rounds == 2 ? 200 : 429);
+                if (rounds == 2) {
+                    assertThat(JSON.readTree(result.body())
+                                    .at("/usage/total_tokens")
+                                    .asLong())
+                            .isEqualTo(64);
+                    remote.verifyCalls();
+                } else assertThat(result.body()).contains("quota_exceeded");
+                var refusal = server.post(CHAT, next, remote.question());
+                assertThat(refusal.statusCode()).as(refusal.body()).isEqualTo(429);
+                remote.verifyRounds(rounds);
+            }
         }
     }
 

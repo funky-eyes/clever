@@ -388,6 +388,8 @@ OpenAI 호환 공급자의 모델 별칭에서 **이미지 생성** 기능을 �
 
 복합 요청 한도의 **Count requests by** 기본값은 **Each admitted attempt**입니다. 대상에 따라 달라지지 않는 정책에서만 **Once across retries**를 선택하면 동일 호출의 재시도와 장애 조치를 최초 승인과 합쳐 한 번으로 계산합니다. 직접 한도, 대상별 규칙, 동시 실행, 토큰 및 비용은 매번 적용됩니다. 각 패널, 판정 및 검색 후속 호출은 별도로 계산합니다. 활성화하기 전에 모든 복제본을 업그레이드하세요.
 
+**Once per Headroom turn**(`ccr_turn`)을 선택하면 처음 승인된 요청과 동일한 대상 및 계정에서 수행하는 추가 검색을 한 번으로 계산합니다. 재시도와 대상 전환은 각각 계산합니다. 모델 태그로 필터링할 수 있습니다. 공급자와 계정 조건에는 별도 정책을 사용하세요. 각 단계에서 권한, 직접 한도, 토큰, 동시 실행 수와 비용을 확인합니다.
+
 지원되는 별칭의 기능을 **Responses API**로 설정하고 호출 토큰에 별칭을 부여합니다. `client.responses.create(model="respond", input="안녕하세요")`로 호출합니다. 대화를 이어갈 때 이전 메시지와 도구 결과를 다음 요청에 포함합니다. 업스트림이 Chat Completions 또는 Anthropic Messages를 지원하면 Chat 어댑터를 통한 Responses API를 선택합니다. 호출자는 그대로 `/v1/responses`를 사용합니다. 응답을 저장하는 네이티브 업스트림에는 상태 저장 Responses API를 선택합니다. 같은 별칭으로 다음 요청을 보낼 때 반환된 ID를 `previous_response_id`에 전달합니다. [Responses API](../../llm-registry.md#responses-api)
 
 상태를 저장하지 않는 Responses 별칭에서 Chat 브리지를 사용하면 같은 입력에 일치하는 호출이 먼저 나온 경우 `function_call_output`에 JSON 객체를 넣을 수 있습니다. `tool_choice.type=allowed_tools`와 `mode=auto` 또는 `required`를 지정하면 목록에 포함된 활성 함수와 사용자 지정 도구만 업스트림에 전달합니다. 유형, 이름, 네임스페이스가 정확히 일치해야 합니다. 네이티브 호출과 저장된 대화의 연속 요청은 기존 형식을 사용합니다.
@@ -541,6 +543,8 @@ Chat policy에서 의미 기반 모델 선택이나 제한된 패널과 평가 �
 플랫폼 카탈로그에서 OpenAI 호환 또는 Anthropic 공급자의 API 키 계정을 열어 예비 키를 설정하고 재시도 대기 시간과 공급자가 보고한 사용량을 확인합니다. [공급자 계정](../../llm-registry.md#manage-a-secondary-provider-api-key)
 
 팀 모델 별칭 화면에서 클라이언트 설정을 열어 Claude Code 또는 Codex 명령을 복사합니다. 해당 별칭이 허용된 Clever 호출자 토큰을 사용합니다. [CLI 설정](../../llm-registry.md#connect-claude-code-or-codex)
+
+Codex가 네임스페이스가 있는 도구를 보내면 Chat을 경유하는 Responses 별칭(`responses_bridge`)을 선택하세요. 타사 네이티브 Responses 별칭은 이 선언을 거부합니다.
 
 24시간 이내에 SDK 응답의 `x-clever-request-id`를 라우팅 설명 화면에 붙여 넣습니다. 호출자는 자신의 요약을 볼 수 있고 해당 범위의 `llm.manage` 권한을 가진 운영자는 선택된 대상과 시도 타임라인을 볼 수 있습니다. [요청 및 시도 진단](../../llm-registry.md#request-and-attempt-diagnostics) 호출자 설명은 노드별로 최근 접근한 최대 8,192개의 메모리 뷰를 사용합니다. 다른 노드나 이전 요청의 첫 조회는 백그라운드 읽기 중 빈 설명을 반환할 수 있으므로 다시 조회하세요. 데이터베이스 장애 중에는 해당 노드에 이미 있는 설명만 조회할 수 있습니다.
 

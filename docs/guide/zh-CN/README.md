@@ -388,6 +388,8 @@ Realtime 默认拒绝二进制消息。仅在无需内容检查时，才为受�
 
 在组合请求限额中，**请求计数方式**默认为**每次准入分别计数**。只有与目标无关的策略可选择**重试和切换只计一次**。同一调用的首次准入计一次，之后的重试和切换可共用该次数。直接限额、目标相关规则、并发、令牌和费用仍逐次计算。评审成员、裁判和检索续接分别计数。请先升级所有副本再启用。
 
+选择**每次 Headroom 检索计一次**（`ccr_turn`）后，首次准入和在相同目标、相同账号下的检索续接共用一次请求额度。重试和切换分别计数。可按模型标签匹配，供应商和账号规则须另设策略。每轮仍检查权限、直接限额、令牌、并发和费用。
+
 将别名的**模型能力**设为 **Responses API** 并授权给调用令牌。可调用 `client.responses.create(model="respond", input="你好")`。继续对话时，在下一次请求中传入历史消息和工具结果。 如果上游提供 Chat Completions 或 Anthropic Messages，请选择 **Responses API（通过对话适配器）**。调用方仍使用 `/v1/responses`。 如果原生上游支持保存 Responses，请选择 **有状态 Responses API**，并在同一别名的下一次请求中将返回的 ID 作为 `previous_response_id`。 [Responses API](../../llm-registry.md#responses-api)
 
 无状态 Responses 别名经 Chat 桥接时，若同一输入中已有配对调用，`function_call_output` 可携带 JSON 对象。用 `tool_choice.type=allowed_tools` 和 `mode=auto` 或 `required`，只向上游提供清单中当前可用的函数或自定义工具。类型、名称和命名空间须完全匹配。原生调用和存储续接沿用原有格式。
@@ -541,6 +543,8 @@ Messages、Responses、Gemini、文本补全和重排可在[协议绑定](../../
 在平台目录的 OpenAI 兼容或 Anthropic 提供方上打开 **API Key 账号**，可以配置备用密钥、查看冷却和供应商上报用量。[供应商账号](../../llm-registry.md#manage-a-secondary-provider-api-key)
 
 在团队的**模型别名**页打开**客户端配置**，复制 Claude Code 或 Codex 命令，并使用已获该别名授权的 Clever 调用令牌。[客户端接入](../../llm-registry.md#connect-claude-code-or-codex)
+
+如果 Codex 发送带命名空间的工具，请选择通过 Chat 转换的 Responses 别名（`responses_bridge`）。第三方原生 Responses 别名会拒绝这类声明。
 
 在 24 小时内将 SDK 响应里的 `x-clever-request-id` 粘贴到**路由解释**。调用者可查看自己的摘要，具备相应范围 `llm.manage` 权限的运维可查看选中目标及尝试时间线。[请求和尝试诊断](../../llm-registry.md#request-and-attempt-diagnostics) 调用方解释使用每节点最近 8,192 条的有界内存视图；跨节点或较早请求首次查询可能返回空解释，后台读取完成后可重试。数据库中断时仅能读取本节点已有的解释。
 

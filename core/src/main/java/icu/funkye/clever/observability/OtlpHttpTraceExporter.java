@@ -147,11 +147,7 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
                 }
                 if (!retryable(status) || attempt == MAX_ATTEMPTS) {
                     metrics.telemetryExportFailed();
-                    LOG.log(
-                            System.Logger.Level.WARNING,
-                            "OTLP trace export failed with HTTP {0}: {1}",
-                            status,
-                            boundedBody(response.body()));
+                    LOG.log(System.Logger.Level.WARNING, "OTLP trace export failed with HTTP {0}", status);
                     return;
                 }
                 sleepBeforeRetry(
@@ -361,18 +357,9 @@ public final class OtlpHttpTraceExporter implements TraceSpanExporter {
         return out.toByteArray();
     }
 
-    private static String boundedBody(byte[] body) {
-        if (body == null || body.length == 0) return "<empty>";
-        String value =
-                new String(body, StandardCharsets.UTF_8).replace('\n', ' ').replace('\r', ' ');
-        return value.length() <= 512 ? value : value.substring(0, 512);
-    }
-
     private static String safeMessage(Throwable failure) {
-        String message = failure.getMessage();
-        return message == null || message.isBlank()
-                ? failure.getClass().getSimpleName()
-                : (message.length() <= 512 ? message : message.substring(0, 512));
+        // Collector replies and transport messages may echo headers or span data.
+        return failure.getClass().getName();
     }
 
     @Override

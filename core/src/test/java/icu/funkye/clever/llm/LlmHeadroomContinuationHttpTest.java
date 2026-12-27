@@ -1940,6 +1940,11 @@ class LlmHeadroomContinuationHttpTest {
             mock.release.countDown();
         }
 
+        void verifyRounds(int count) {
+            assertThat(mock.sent).hasSize(count);
+            assertThat(mock.relays).hasSize(count);
+        }
+
         void verifyCalls() {
             assertThat(mock.compression).hasSize(1);
             assertThat(mock.sent).hasSize(2);

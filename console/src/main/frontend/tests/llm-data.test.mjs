@@ -234,6 +234,24 @@ test('request accounting applies only to non-target request dimensions and prese
   assert.ok(page.includes("name={['limits', 'request_accounting']}"));
 });
 
+test('CCR turns can group a model-tagged alias without accepting provider or account filters', () => {
+  const policy = { name: 'turn', group_by: 'model', enabled: true, match: {}, schedules: [],
+    conditions: [{ logic: 'or', negate: true, children: [
+      { dimension: 'model_tag:tier', operator: '~=', value: 'gold' }
+    ] }], limits: { rpd: 1, request_accounting: 'ccr_turn' } };
+  const raw = JSON.stringify({ items: [{ id: 'p', version: 1, ...policy }] });
+  const [row] = readConditionalQuotas(raw);
+  assert.equal(row.limits.request_accounting, 'ccr_turn');
+  assert.equal(JSON.parse(conditionalQuotaBody(row)).limits.request_accounting, 'ccr_turn');
+  for (const key of ['provider', 'provider_key', 'tag:tier'])
+    assert.throws(() => conditionalQuotaBody({ ...row, group_by: key }));
+  for (const key of ['provider', 'provider_key_tag:tier'])
+    assert.throws(() => readConditionalQuotas(raw.replace('model_tag:tier', key)));
+  assert.throws(() => conditionalQuotaBody({ ...row, match: { provider_id: 'p' } }));
+  assert.throws(() => conditionalQuotaBody({ ...row, limits: { tpd: '10', request_accounting: 'ccr_turn' } }));
+  assert.throws(() => readConditionalQuotas(raw.replace('ccr_turn', 'request')));
+});
+
 test('completion token charging is explicit and valid only for token limits', () => {
   const raw = '{"items":[{"id":"p","name":"after","version":2,"enabled":true,"match":{},"group_by":"team",'
     + '"schedules":[],"limits":{"tpm":1,"token_accounting":"completion"}}]}';

@@ -11,7 +11,14 @@ import java.util.Map;
 import static icu.funkye.clever.llm.LlmQuotaPolicy.Window;
 
 /** A single per-gateway policy can constrain several windows for each matching group. */
-public record LlmQuotaLimits(Map<Metric, Long> caps, boolean sliding, boolean chargeAtCompletion, boolean perRequest) {
+public record LlmQuotaLimits(
+        Map<Metric, Long> caps, boolean sliding, boolean chargeAtCompletion, RequestAccounting requestAccounting) {
+    public enum RequestAccounting {
+        ATTEMPT,
+        REQUEST,
+        CCR_TURN
+    }
+
     public enum Metric {
         RPS(Window.SECOND),
         RPM(Window.MINUTE),
@@ -59,6 +66,22 @@ public record LlmQuotaLimits(Map<Metric, Long> caps, boolean sliding, boolean ch
         this(caps, sliding, chargeAtCompletion, false);
     }
 
+    public LlmQuotaLimits(Map<Metric, Long> caps, boolean sliding, boolean chargeAtCompletion, boolean perRequest) {
+        this(caps, sliding, chargeAtCompletion, perRequest ? RequestAccounting.REQUEST : RequestAccounting.ATTEMPT);
+    }
+
+    public boolean perRequest() {
+        return requestAccounting == RequestAccounting.REQUEST;
+    }
+
+    boolean ccrTurn() {
+        return requestAccounting == RequestAccounting.CCR_TURN;
+    }
+
+    boolean sharesRequests() {
+        return requestAccounting != RequestAccounting.ATTEMPT;
+    }
+
     public LlmQuotaLimits {
         if (caps == null || caps.isEmpty()) throw new IllegalArgumentException("Expected at least one quota limit");
         var copy = new EnumMap<Metric, Long>(Metric.class);
@@ -69,7 +92,8 @@ public record LlmQuotaLimits(Map<Metric, Long> caps, boolean sliding, boolean ch
             copy.put(metric, limit);
         });
         if (chargeAtCompletion) requireTokens(copy);
-        if (perRequest) requireRequests(copy);
+        if (requestAccounting == null) throw new IllegalArgumentException("Expected request accounting mode");
+        if (requestAccounting != RequestAccounting.ATTEMPT) requireRequests(copy);
         caps = Collections.unmodifiableMap(copy);
     }
 
@@ -105,22 +129,24 @@ public record LlmQuotaLimits(Map<Metric, Long> caps, boolean sliding, boolean ch
             }
         }
         var requests = object.get("request_accounting");
-        boolean perRequest = false;
+        var mode = RequestAccounting.ATTEMPT;
         if (requests != null) {
             if (!requests.isTextual()) throw new IllegalArgumentException("Expected request accounting mode");
             switch (requests.textValue()) {
                 case "attempt" -> requireRequests(caps);
-                case "request" -> perRequest = true;
+                case "request" -> mode = RequestAccounting.REQUEST;
+                case "ccr_turn" -> mode = RequestAccounting.CCR_TURN;
                 default -> throw new IllegalArgumentException("Invalid request accounting mode");
             }
         }
-        return new LlmQuotaLimits(caps, LlmQuotaPolicy.sliding(object), completion, perRequest);
+        return new LlmQuotaLimits(caps, LlmQuotaPolicy.sliding(object), completion, mode);
     }
 
     void write(ObjectNode value) {
         caps.forEach((metric, amount) -> value.put(metric.key, amount.longValue()));
         if (sliding) value.put("window_type", "sliding");
         if (chargeAtCompletion) value.put("token_accounting", "completion");
-        if (perRequest) value.put("request_accounting", "request");
+        if (perRequest()) value.put("request_accounting", "request");
+        if (ccrTurn()) value.put("request_accounting", "ccr_turn");
     }
 }

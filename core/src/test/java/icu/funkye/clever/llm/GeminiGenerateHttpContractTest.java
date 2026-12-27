@@ -1,5 +1,6 @@
 package icu.funkye.clever.llm;
 
+import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -31,6 +32,7 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.InetSocketAddress;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -47,6 +49,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
+import static icu.funkye.clever.llm.StreamUsageAssertions.settled;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class GeminiGenerateHttpContractTest {
@@ -90,10 +93,59 @@ class GeminiGenerateHttpContractTest {
             {"usageMetadata":{"promptTokenCount":10,"toolUsePromptTokenCount":2,"cachedContentTokenCount":3,
               "candidatesTokenCount":6,"thoughtsTokenCount":4,"totalTokenCount":22},"modelVersion":"gemini-release"}
             """;
+    private static final String CHAT_PREFIX =
+            """
+            data: {"id":"fixture-stream","object":"chat.completion.chunk","created":1,"model":"native-chat","choices":[{"index":0,"delta":{"content":"held-"},"finish_reason":null}]}
+
+            """;
+    private static final String NATIVE_PREFIX =
+            """
+            data: {"candidates":[{"index":1,"content":{"role":"model","parts":[{"text":"held-"}]}}]}
+
+            """;
+
+    private enum Scenario {
+        DEFAULT,
+        ENFORCE,
+        MONITOR,
+        DISCONNECT
+    }
 
     @Test
     @Timeout(25)
     void exposesOnlyExplicitGeminiAliasesWithAccountedJsonAndSse() throws Exception {
+        exercise(Scenario.DEFAULT);
+    }
+
+    @Test
+    @Timeout(25)
+    void enforcesGeminiInputAndHoldsSplitNativeAndTranslatedCandidatesBeforeDelivery() throws Exception {
+        exercise(Scenario.ENFORCE);
+    }
+
+    @Test
+    @Timeout(25)
+    void monitorsGeminiInputAndSplitNativeAndTranslatedCandidatesWithoutChangingDelivery() throws Exception {
+        exercise(Scenario.MONITOR);
+    }
+
+    @Test
+    @Timeout(25)
+    void cancelsNativeAndTranslatedGeminiBeforeReportedUsageWithoutReplay() throws Exception {
+        exercise(Scenario.DISCONNECT);
+    }
+
+    private static void exercise(Scenario scenario) throws Exception {
+        var mode =
+                switch (scenario) {
+                    case ENFORCE -> LlmChatGuardrails.Mode.ENFORCE;
+                    case MONITOR -> LlmChatGuardrails.Mode.MONITOR;
+                    case DEFAULT, DISCONNECT -> null;
+                };
+        var chatClosed = new CountDownLatch(1);
+        var nativeClosed = new CountDownLatch(1);
+        var events = new CopyOnWriteArrayList<LlmChatGuardrails.Event>();
+        String chunks = mode == null ? STREAM : CHAT_PREFIX + STREAM;
         var config = new HikariConfig();
         config.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
         config.setUsername("sa");
@@ -111,7 +163,11 @@ class GeminiGenerateHttpContractTest {
                 providerBody.set(body);
                 boolean stream = body.path("stream").asBoolean(false);
                 exchange.getResponseHeaders().set("content-type", stream ? "text/event-stream" : "application/json");
-                byte[] bytes = (stream ? STREAM : COMPLETION).getBytes(StandardCharsets.UTF_8);
+                if (stream && scenario == Scenario.DISCONNECT) {
+                    streamUntilClosed(exchange, CHAT_PREFIX, chatClosed);
+                    return;
+                }
+                byte[] bytes = (stream ? chunks : COMPLETION).getBytes(StandardCharsets.UTF_8);
                 exchange.sendResponseHeaders(200, bytes.length);
                 exchange.getResponseBody().write(bytes);
             }
@@ -129,9 +185,14 @@ class GeminiGenerateHttpContractTest {
                 nativeKey.set(exchange.getRequestHeaders().getFirst("x-goog-api-key"));
                 boolean stream = exchange.getRequestURI().getPath().endsWith(":streamGenerateContent");
                 exchange.getResponseHeaders().set("content-type", stream ? "text/event-stream" : "application/json");
+                if (stream && scenario == Scenario.DISCONNECT) {
+                    streamUntilClosed(exchange, NATIVE_PREFIX, nativeClosed);
+                    return;
+                }
                 if (stream) {
                     exchange.sendResponseHeaders(200, 0);
                     var output = exchange.getResponseBody();
+                    if (mode != null) output.write(NATIVE_PREFIX.getBytes(StandardCharsets.UTF_8));
                     output.write(("data: " + compact(NATIVE_CANDIDATES) + "\n\n").getBytes(StandardCharsets.UTF_8));
                     output.flush();
                     try {
@@ -283,7 +344,7 @@ class GeminiGenerateHttpContractTest {
                                 LIMIT,
                                 null,
                                 TelemetryTracer.disabled(),
-                                new LlmChatGuardrails(),
+                                guardrails(mode, events),
                                 new LlmExactChatCache(null),
                                 null,
                                 SecurityAuditService.disabled(),
@@ -292,6 +353,29 @@ class GeminiGenerateHttpContractTest {
                                 false)
                         .register(router);
                 try (var gateway = new NettyHttp1TestServer(router)) {
+                    if (scenario == Scenario.DISCONNECT) {
+                        var translated =
+                                assertClientClosed(gateway, token, usage, team, "gemini-alias", PROMPT, chatClosed);
+                        assertThat(translated.usageState()).isEqualTo("estimated_incomplete");
+                        assertThat(translated.inputTokens()).isPositive();
+                        assertThat(translated.outputTokens()).isPositive();
+                        assertThat(translated.totalTokens())
+                                .isEqualTo(translated.inputTokens() + translated.outputTokens());
+                        var direct = assertClientClosed(
+                                gateway, token, usage, team, "studio-alias", NATIVE_INPUT, nativeClosed);
+                        assertThat(direct.usageState()).isEqualTo("incomplete");
+                        assertThat(direct.inputTokens()).isNull();
+                        assertThat(direct.outputTokens()).isNull();
+                        assertThat(direct.totalTokens()).isNull();
+                        assertThat(outbound).hasValue(1);
+                        assertThat(nativePaths).hasSize(1);
+                        return;
+                    }
+                    if (mode != null) {
+                        releaseUsage.countDown();
+                        assertBindings(gateway, token, usage, team, mode, events, outbound, nativePaths);
+                        return;
+                    }
                     String generate = "/v1beta/models/gemini-alias:generateContent";
                     var anonymous = gateway.post(generate, null, PROMPT);
                     assertThat(anonymous.statusCode()).isEqualTo(401);
@@ -514,6 +598,154 @@ class GeminiGenerateHttpContractTest {
         } finally {
             upstream.stop(0);
         }
+    }
+
+    private static void streamUntilClosed(HttpExchange exchange, String chunk, CountDownLatch closed)
+            throws IOException {
+        exchange.sendResponseHeaders(200, 0);
+        var output = exchange.getResponseBody();
+        byte[] bytes = chunk.getBytes(StandardCharsets.UTF_8);
+        // Keep sending valid candidate text below the size and time limits, without a finish or usage event.
+        try {
+            for (int i = 0; i < 60; i++) {
+                output.write(bytes);
+                output.flush();
+                Thread.sleep(50);
+            }
+        } catch (IOException cancelled) {
+            closed.countDown();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static LlmUsageStore.Attempt assertClientClosed(
+            NettyHttp1TestServer gateway,
+            String token,
+            JdbcLlmUsageStore usage,
+            String team,
+            String alias,
+            String prompt,
+            CountDownLatch closed)
+            throws Exception {
+        String path = "/v1beta/models/" + alias + ":streamGenerateContent?alt=sse";
+        var response = gateway.postStream(path, token, prompt, Map.of());
+        try (var reader = new BufferedReader(new InputStreamReader(response.body(), StandardCharsets.UTF_8))) {
+            assertThat(response.statusCode()).isEqualTo(200);
+            assertThat(reader.readLine())
+                    .startsWith("data: ")
+                    .contains("held-")
+                    .doesNotContain("finishReason", "usageMetadata");
+        }
+        assertThat(closed.await(4, TimeUnit.SECONDS))
+                .as("provider observed disconnect for %s", alias)
+                .isTrue();
+        var attempt = settled(
+                usage,
+                team,
+                response.headers().firstValue("x-clever-request-id").orElseThrow());
+        assertThat(attempt.alias()).isEqualTo(alias);
+        assertThat(attempt.streaming()).isTrue();
+        assertThat(attempt.outcome()).isEqualTo("CLIENT_CLOSED");
+        return attempt;
+    }
+
+    private static LlmChatGuardrails guardrails(LlmChatGuardrails.Mode mode, List<LlmChatGuardrails.Event> events) {
+        if (mode == null) return new LlmChatGuardrails();
+        var binding = LlmGuardrailBindings.parse(
+                """
+                {"definitions":[{"id":"screen","local":{"mode":"%s","rules":[
+                  {"direction":"input","action":"block","literal":"private-input"},
+                  {"direction":"output","action":"block","literal":"日本"},
+                  {"direction":"output","action":"block","literal":"held-你好"},
+                  {"direction":"output","action":"block","literal":"held-第二候補"}]}}],
+                 "bindings":[{"scope":"deployment","surface":"gemini","guardrail_id":"screen"}]}
+                """
+                        .formatted(mode == LlmChatGuardrails.Mode.ENFORCE ? "enforce" : "monitor"));
+        return new LlmChatGuardrails(null, events::add, binding);
+    }
+
+    private static void assertBindings(
+            NettyHttp1TestServer gateway,
+            String token,
+            JdbcLlmUsageStore usage,
+            String team,
+            LlmChatGuardrails.Mode mode,
+            List<LlmChatGuardrails.Event> events,
+            AtomicInteger outbound,
+            List<String> nativePaths)
+            throws Exception {
+        String chat = "/v1beta/models/gemini-alias:generateContent";
+        String direct = "/v1/models/studio-alias:generateContent";
+        String markedText = PROMPT.replace("hello", "private-input");
+        String markedArgument = NATIVE_INPUT.replace("d.txt", "private-input");
+        assertThat(gateway.post(chat, null, markedText).statusCode()).isEqualTo(401);
+        assertThat(gateway.post("/v1/models/ungranted-studio:generateContent", token, markedArgument)
+                        .statusCode())
+                .isEqualTo(403);
+        assertThat(events).isEmpty();
+        boolean enforce = mode == LlmChatGuardrails.Mode.ENFORCE;
+        if (enforce) {
+            for (var blocked :
+                    List.of(gateway.post(chat, token, markedText), gateway.post(direct, token, markedArgument))) {
+                assertFiltered(blocked);
+                assertThat(usage.diagnostics(team, receipt(blocked))).isEmpty();
+            }
+            assertThat(outbound).hasValue(0);
+            assertThat(nativePaths).isEmpty();
+        }
+        var generated = gateway.post(chat, token, enforce ? PROMPT : markedText);
+        var nativeResult = gateway.post(direct, token, enforce ? NATIVE_INPUT : markedArgument);
+        assertThat(nativeResult.statusCode()).isEqualTo(200);
+        assertThat(JSON.readTree(nativeResult.body()).get("candidates"))
+                .isEqualTo(JSON.readTree(NATIVE_CANDIDATES).get("candidates"));
+        var stream = gateway.post("/v1/models/gemini-alias:streamGenerateContent?alt=sse", token, PROMPT);
+        var nativeStream =
+                gateway.post("/v1beta/models/studio-alias:streamGenerateContent?alt=sse", token, NATIVE_INPUT);
+        if (enforce) {
+            assertFiltered(generated);
+            assertFiltered(stream);
+            assertFiltered(nativeStream);
+        } else {
+            assertThat(generated.statusCode()).isEqualTo(200);
+            assertThat(generated.body()).contains("你好, 日本");
+            for (var result : List.of(stream, nativeStream)) {
+                assertThat(result.statusCode()).isEqualTo(200);
+                assertThat(result.headers().firstValue("content-type").orElseThrow())
+                        .startsWith("text/event-stream");
+            }
+            assertThat(stream.body()).containsSubsequence("held-", "你好", "STOP", "\"totalTokenCount\":5");
+            assertThat(nativeStream.body()).containsSubsequence("held-", "第二候補", "\"totalTokenCount\":22");
+        }
+        assertThat(outbound).hasValue(2);
+        assertThat(nativePaths).hasSize(2);
+        for (var result : List.of(generated, stream)) {
+            assertThat(usage.diagnostics(team, receipt(result))).singleElement().satisfies(attempt -> {
+                assertThat(attempt.alias()).isEqualTo("gemini-alias");
+                assertThat(attempt.totalTokens()).isEqualTo(5);
+            });
+        }
+        assertUsage(usage, team, receipt(nativeResult));
+        assertUsage(usage, team, receipt(nativeStream));
+        var input =
+                new LlmChatGuardrails.Event(LlmChatGuardrails.Direction.INPUT, mode, LlmChatGuardrails.Outcome.BLOCK);
+        var output =
+                new LlmChatGuardrails.Event(LlmChatGuardrails.Direction.OUTPUT, mode, LlmChatGuardrails.Outcome.BLOCK);
+        assertThat(events).containsExactlyInAnyOrder(input, input, output, output, output);
+    }
+
+    private static void assertFiltered(HttpResponse<String> response) {
+        assertThat(response.statusCode()).isEqualTo(422);
+        assertThat(response.headers().firstValue("content-type").orElseThrow()).startsWith("application/json");
+        assertThat(JSON.readTree(response.body()).at("/error/status").stringValue(null))
+                .isEqualTo("INVALID_ARGUMENT");
+        assertThat(response.body())
+                .doesNotContain(
+                        "private-input", "held-", "你好", "日本", "第二候補", "Plan", "provider-secret", "google-provider-key");
+    }
+
+    private static String receipt(HttpResponse<String> response) {
+        return response.headers().firstValue("x-clever-request-id").orElseThrow();
     }
 
     private static String compact(String json) {
