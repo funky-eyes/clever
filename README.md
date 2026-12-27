@@ -18,7 +18,7 @@ Route, secure and observe your AI infrastructure from one place.
 
 </div>
 
-**Release:** [0.3.42 JVM](https://github.com/funky-eyes/clever/releases/tag/0.3.42) · Java 25 · Native Image is not included. `main` is 0.4.0-SNAPSHOT; its documentation may describe newer capabilities. [Release notes](https://github.com/funky-eyes/clever/blob/0.3.42/docs/releases/0.3.42.md).
+**Release:** [0.3.42 JVM](https://github.com/funky-eyes/clever/releases/tag/0.3.42) · Java 25 · Native Image is not included. This branch prepares the 0.4.0 JVM candidate. Features documented here may be newer than the published release. [Release notes](https://github.com/funky-eyes/clever/blob/0.3.42/docs/releases/0.3.42.md).
 
 ## What can you build?
 

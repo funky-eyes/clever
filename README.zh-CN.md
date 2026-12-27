@@ -18,7 +18,7 @@
 
 </div>
 
-**正式版：** [0.3.42 JVM](https://github.com/funky-eyes/clever/releases/tag/0.3.42) · Java 25 · 不含 Native Image。`main` 是 0.4.0-SNAPSHOT，文档可能描述较新的能力。[发布说明](https://github.com/funky-eyes/clever/blob/0.3.42/docs/releases/0.3.42.md)。
+**正式版：** [0.3.42 JVM](https://github.com/funky-eyes/clever/releases/tag/0.3.42) · Java 25 · 不含 Native Image。本分支用于验证 0.4.0 JVM 候选版本，文档可能包含已发布版本尚未提供的功能。[发布说明](https://github.com/funky-eyes/clever/blob/0.3.42/docs/releases/0.3.42.md)。
 
 ## 用 Clever 可以做什么？
 
