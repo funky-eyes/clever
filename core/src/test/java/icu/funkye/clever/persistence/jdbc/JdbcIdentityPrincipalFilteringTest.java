@@ -204,6 +204,40 @@ class JdbcIdentityPrincipalFilteringTest {
     }
 
     @Test
+    void narrowedAdministratorReadsOnlyGlobalGrantsEvenWhenItCreatedEveryTeam() throws Exception {
+        var f = fixture(false);
+        var admin = f.store.createUser("creator", null, null, "hash", true, List.of());
+        var teams = new LinkedHashSet<String>();
+        for (int i = 0; i < 64; i++) {
+            String team = "created-" + i;
+            teams.add(team);
+            addTeam(f, admin.id(), team);
+            f.store.assignRole(admin.id(), "team_admin", RoleCatalog.Scope.TEAM, team);
+        }
+        var full = f.store.resolveSessionPrincipal(admin.id(), null, false);
+        assertThat(full.permissions()).containsExactly("*");
+        assertThat(full.teams()).isNull();
+        assertThat(full.teamPermissions()).isEmpty();
+        try (var connection = f.ds.getConnection();
+                var query = connection.createStatement()) {
+            query.execute("SET QUERY_STATISTICS TRUE");
+            assertThat(f.store.resolveSessionPrincipal(admin.id(), Set.of(teams.getFirst()), true))
+                    .isEqualTo(full);
+            assertBoundedPrincipalReads(query, 1, 1);
+            assertThat(f.store.resolveSessionPrincipal(admin.id(), teams, true)).isEqualTo(full);
+            assertBoundedPrincipalReads(query, 2, 2);
+        }
+
+        // The owner itself must still be visible without a global role, and extra global grants survive.
+        deleteById(f.ds, "DELETE FROM clever_user_role WHERE user_id=? AND scope_type='GLOBAL'", admin.id());
+        assertThat(f.store.resolveSessionPrincipal(admin.id(), teams, true)).isEqualTo(full);
+        f.store.assignRole(admin.id(), "platform_viewer", RoleCatalog.Scope.GLOBAL, null);
+        var changed = f.store.resolveSessionPrincipal(admin.id(), teams, true);
+        assertThat(changed.permissions()).contains("*", "tools.read");
+        assertThat(changed).isEqualTo(f.store.resolveSessionPrincipal(admin.id(), null, false));
+    }
+
+    @Test
     void narrowedPrincipalRequiresAnEnabledOwnerEvenWithoutGrants() throws Exception {
         var f = fixture(false);
         var user = f.store.createUser("owner", null, null, "hash", false, List.of());

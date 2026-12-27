@@ -715,17 +715,25 @@ public final class JdbcIdentityStore implements IdentityStore {
 
         // Read the owner, memberships and grants at one statement snapshot. UNION ALL keeps the
         // result additive even for members of many teams. An enabled owner may have neither kind of row.
+        // Administrators have no effective team set. Gate both team inputs before expanding grants,
+        // leaving the independent global grants and the outer owner row intact.
         String placeholders = "?,".repeat(requested.size() - 1) + "?";
         String sql =
                 """
                 SELECT u.id,u.enabled,u.is_admin,a.team_id,a.scope_type,a.scope_id,a.permission
                 FROM clever_user u LEFT JOIN (
                     SELECT user_id,team_id,NULL AS scope_type,NULL AS scope_id,NULL AS permission
-                    FROM clever_team_member WHERE user_id=? AND team_id IN (%1$s)
+                    FROM clever_team_member
+                    WHERE user_id=(SELECT id FROM clever_user WHERE id=? AND is_admin=FALSE) AND team_id IN (%1$s)
                     UNION ALL
                     SELECT ur.user_id,NULL,ur.scope_type,ur.scope_id,rp.permission
                     FROM clever_user_role ur JOIN clever_role_permission rp ON rp.role_name=ur.role_name
-                    WHERE ur.user_id=? AND (ur.scope_type='GLOBAL' OR (ur.scope_type='TEAM' AND ur.scope_id IN (%1$s)))
+                    WHERE ur.user_id=(SELECT id FROM clever_user WHERE id=? AND is_admin=FALSE)
+                      AND ur.scope_type='TEAM' AND ur.scope_id IN (%1$s)
+                    UNION ALL
+                    SELECT ur.user_id,NULL,ur.scope_type,ur.scope_id,rp.permission
+                    FROM clever_user_role ur JOIN clever_role_permission rp ON rp.role_name=ur.role_name
+                    WHERE ur.user_id=? AND ur.scope_type='GLOBAL'
                 ) a ON a.user_id=u.id WHERE u.id=?
                 """
                         .formatted(placeholders);
@@ -735,6 +743,7 @@ public final class JdbcIdentityStore implements IdentityStore {
             for (String team : requested) ps.setString(parameter++, team);
             ps.setString(parameter++, userId);
             for (String team : requested) ps.setString(parameter++, team);
+            ps.setString(parameter++, userId);
             ps.setString(parameter, userId);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) throw new AuthenticationException("Authenticated user no longer exists");
