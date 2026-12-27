@@ -8,12 +8,17 @@ import icu.funkye.clever.llm.LlmSemanticChatCache.Settings;
 import icu.funkye.clever.llm.LlmSemanticChatCache.Vector;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.RequestAbortSignal;
+import icu.funkye.clever.upstream.ApacheLlmTransport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.io.IOException;
+import java.net.http.HttpTimeoutException;
+import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -109,6 +114,35 @@ class LlmSemanticChatCacheTest {
 
     private static final Route CHAT = route("team", "chat", 1, 2, Capability.CHAT);
     private static final Route EMBED = route("team", "embed", 3, 4, Capability.EMBEDDINGS);
+
+    @Test
+    void checksCancellationAndDeadlineBeforeDeliveringAPromotedHit() throws Exception {
+        var timeout = Duration.ofSeconds(5);
+        try (var transport = new ApacheLlmTransport(1, timeout);
+                var adapter = new OpenAiChatAdapter(transport, timeout, 65536, 65536)) {
+            var closed = new RequestAbortSignal() {
+                @Override
+                public boolean isAborted() {
+                    return true;
+                }
+
+                @Override
+                public CompletableFuture<Void> whenAborted() {
+                    return CompletableFuture.completedFuture(null);
+                }
+            };
+            OpenAiApi.requireCacheDelivery(adapter, RequestAbortSignal.NONE, adapter.deadline());
+            long expired = System.nanoTime();
+            assertThatThrownBy(() -> OpenAiApi.requireCacheDelivery(adapter, RequestAbortSignal.NONE, expired))
+                    .isInstanceOf(HttpTimeoutException.class);
+            assertThatThrownBy(() -> OpenAiApi.requireCacheDelivery(adapter, closed, adapter.deadline()))
+                    .isExactlyInstanceOf(IOException.class)
+                    .hasMessage("Request aborted");
+            assertThatThrownBy(() -> OpenAiApi.requireCacheDelivery(adapter, closed, expired))
+                    .isExactlyInstanceOf(IOException.class)
+                    .hasMessage("Request aborted");
+        }
+    }
 
     @Test
     void probeChecksHistoryConsentBeforeOfferingEmbeddingWork() throws InterruptedException {

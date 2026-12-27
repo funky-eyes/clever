@@ -954,8 +954,15 @@ public final class OpenAiApi {
                         && semanticProbe.current(caller, cacheRoutes, chatPolicy, body, semanticAttempt, abort)) {
                     if (cacheControl.write()) {
                         if (local != null) chatCache.promote(local.key(), cacheKey, local.hit());
-                        else if (!abort.isAborted() && deadline - System.nanoTime() > 0)
+                        else {
+                            requireCacheDelivery(adapter, abort, deadline);
                             chatCache.promoteShared(sharedMatch, cacheKey, shared);
+                            // Even a failed promotion can wait for JDBC. Check the caller and route
+                            // again before publishing a reply or observing a successful hit.
+                            requireCacheDelivery(adapter, abort, deadline);
+                            recheckChatCache(caller, chatRoute, chatPolicy, body, requestedTags, publisher, cacheKey);
+                            requireCacheDelivery(adapter, abort, deadline);
+                        }
                     }
                     var response = protocolOutput(protocolGuard, anthropic, projectGemini(gemini, hit));
                     LlmUsageObjectEvents.cacheHit(adapter.usageStore(), hit, response, true, abort);
@@ -2226,6 +2233,12 @@ public final class OpenAiApi {
             recheckChatCache(caller, route, policy, body, requestedTags, publisher, requestKey);
         if (abort.isAborted()) throw new IOException("Request aborted");
         return cacheHeaders.hit(inspected.response(), similarity);
+    }
+
+    static void requireCacheDelivery(OpenAiChatAdapter adapter, RequestAbortSignal abort, long deadline)
+            throws IOException {
+        if (abort.isAborted()) throw new IOException("Request aborted");
+        adapter.remaining(deadline);
     }
 
     /** Confirms that a cached reply may still be served for this caller, route and request. */

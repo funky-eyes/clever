@@ -15,7 +15,7 @@ import time
 
 from openai import APIError, OpenAI
 
-from smoke_llm_openai_sdk import api, expect_error, gateway
+from smoke_llm_openai_sdk import api, expect_error, gateway, wait_caller_revoked, wait_caller_snapshots, wait_model_update
 
 TOOL = {
     "type": "function", "name": "lookup", "strict": True,
@@ -155,6 +155,7 @@ def exercise(installations):
     prefix = "clever-responses-" + secrets.token_hex(5)
     settings = {
         "CLEVER_DB_DIALECT": "postgresql",
+        "CLEVER_LLM_ACCOUNTING_MODE": "database",
         "CLEVER_DB_URL": os.environ["CLEVER_TEST_POSTGRES_URL"],
         "CLEVER_DB_USER": os.environ["CLEVER_TEST_POSTGRES_USER"],
         "CLEVER_DB_PASSWORD": os.environ["CLEVER_TEST_POSTGRES_PASSWORD"],
@@ -206,6 +207,7 @@ def exercise(installations):
 
         issued = token(team, [primary, chat])
         access = issued["access_token"]
+        wait_caller_snapshots((first, second), access, ("public", "chat"))
 
         def sdk(replica, bearer=access):
             return stack.enter_context(OpenAI(base_url=replica + "/v1", api_key=bearer, max_retries=0))
@@ -217,8 +219,9 @@ def exercise(installations):
         expect_error(lambda: b.chat.completions.create(model="public", messages=[
             {"role": "user", "content": "hello"},
         ]), 403, "model_access_denied")
-        expect_error(lambda: sdk(second, token(other, [])["access_token"]).responses.create(**payload),
-                     403, "model_access_denied")
+        foreign = token(other, [])["access_token"]
+        wait_caller_snapshots((first, second), foreign)
+        expect_error(lambda: sdk(second, foreign).responses.create(**payload), 403, "model_access_denied")
         expect_error(lambda: sdk(second, "invalid").responses.create(**payload), 401, "invalid_api_key")
         for extra in ({"store": True}, {"previous_response_id": "resp_1"}, {"background": True},
                       {"conversation": "conv_1"}, {"input": [
@@ -291,6 +294,7 @@ def exercise(installations):
         manage("PUT", llm + f"models/{primary}/fallbacks", {
             "version": 0, "targets": [{"provider_id": providers[1], "provider_model": "fallback-private"}],
         })
+        wait_model_update(manage, (first, second), team, primary, "public")
         origin.mode = "fallback"
         with b.responses.create(**payload, stream=True) as stream:
             assert list(stream)[-1].response.model == "public"
@@ -331,11 +335,13 @@ def exercise(installations):
         assert len(origin.hits) == hits + 1
         origin.mode = "ok"
         manage("PUT", llm + f"quotas/models/{primary}", {"version": 0, "daily_tokens": 7})
+        wait_model_update(manage, (first, second), team, primary, "public")
         assert a.responses.create(**payload).usage.total_tokens == 7
         hits = len(origin.hits)
         expect_error(lambda: b.responses.create(**payload), 429, "quota_exceeded")
         assert len(origin.hits) == hits
         manage("DELETE", "/tokens/" + issued["token"]["id"], status=204)
+        wait_caller_revoked(second, access)
         expect_error(lambda: b.responses.create(**payload), 401, "invalid_api_key")
         assert len(origin.hits) == hits
         print("PASS dual-replica Responses SDK JSON/SSE, tool replay and arguments, cancellation, "

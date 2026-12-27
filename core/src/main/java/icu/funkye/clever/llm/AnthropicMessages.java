@@ -304,6 +304,7 @@ final class AnthropicMessages {
 
     static ObjectNode message(JsonNode node, String alias) {
         if (!(node instanceof ObjectNode message)
+                || message.hasNonNull("error")
                 || !textEquals(message.path("type"), "message")
                 || !textEquals(message.path("role"), "assistant")
                 || !OpenAiTools.id(message.path("id"))

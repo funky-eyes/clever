@@ -17,6 +17,68 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class AnthropicMessagesTest {
     @Test
+    void countRepliesRejectNonNullErrorsOfAnyJsonType() {
+        for (var field : List.of("input_tokens", "inputTokens")) {
+            var count = JSON.createObjectNode().put(field, 17);
+            count.putNull("error");
+            assertThat(AnthropicMessages.countResponse(bytes(count.toString()), field)
+                            .path("input_tokens")
+                            .longValue())
+                    .isEqualTo(17L);
+            for (var value : List.of("false", "0", "[]", "{}", "\"\"", "{\"message\":\"\"}", "{\"code\":0}")) {
+                count.set("error", JSON.readTree(value));
+                assertThatThrownBy(() -> AnthropicMessages.countResponse(bytes(count.toString()), field))
+                        .as(value)
+                        .isInstanceOf(OpenAiApi.Failure.class);
+            }
+        }
+    }
+
+    @Test
+    void aNativeMessageMustNotCarryANonNullProviderError() {
+        var clean = (ObjectNode) JSON.readTree(start()).path("message");
+        for (var source : List.of("false", "0", "\"private-provider-error\"", "{}", "[]")) {
+            var mixed = clean.deepCopy();
+            mixed.set("error", JSON.readTree(source));
+            assertThatThrownBy(() -> AnthropicMessages.message(mixed, "alias"))
+                    .isInstanceOf(OpenAiApi.Failure.class)
+                    .hasNoCause()
+                    .hasMessageNotContaining("private-provider-error");
+            assertThat(mixed.path("model").textValue()).isEqualTo("private-model");
+        }
+        var allowed = clean.deepCopy().putNull("error");
+        allowed.putArray("content")
+                .addObject()
+                .put("type", "tool_use")
+                .put("id", "toolu_1")
+                .put("name", "get")
+                .putObject("input")
+                .put("error", "field");
+        var message = AnthropicMessages.message(allowed, "alias");
+        assertThat(message.path("model").textValue()).isEqualTo("alias");
+        assertThat(message.path("error").isNull()).isTrue();
+        assertThat(message.at("/content/0/input/error").textValue()).isEqualTo("field");
+        assertThat(AnthropicMessages.message(clean, "alias").has("error")).isFalse();
+    }
+
+    @Test
+    void mixedMessageStartDoesNotCommitTheModelOrItsUsage() {
+        var events = new AnthropicMessageEvents("alias", Set.of(), null, false);
+        var event = JSON.readTree(start());
+        var message = (ObjectNode) event.path("message");
+        message.putObject("error").put("message", "private-provider-error");
+        assertThatThrownBy(() -> frame(events, event.toString()))
+                .isInstanceOf(OpenAiApi.Failure.class)
+                .hasMessageNotContaining("private-provider-error");
+        assertThat(events.counts()).isNull();
+        assertThat(events.terminal()).isNull();
+        message.putNull("error");
+        assertThat(frame(events, event.toString()))
+                .contains("\"model\":\"alias\"")
+                .doesNotContain("private-model");
+    }
+
+    @Test
     void tokenCountUsesItsOwnRequestAndResponseShapes() {
         String input =
                 """

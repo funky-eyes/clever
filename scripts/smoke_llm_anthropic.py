@@ -15,7 +15,7 @@ import time
 
 from openai import APIError, OpenAI
 
-from smoke_llm_openai_sdk import api, expect_error, gateway
+from smoke_llm_openai_sdk import api, expect_error, gateway, wait_caller_snapshots, wait_model_update
 
 TOOL = {"type": "function", "function": {"name": "lookup", "strict": True,
         "parameters": {"type": "object", "properties": {"city": {"type": "string"}},
@@ -205,6 +205,7 @@ class Provider(BaseHTTPRequestHandler):
 def exercise(installs, native_sdk=False):
     settings = {
         "CLEVER_DB_DIALECT": "postgresql",
+        "CLEVER_LLM_ACCOUNTING_MODE": "database",
         "CLEVER_DB_URL": os.environ["CLEVER_TEST_POSTGRES_URL"],
         "CLEVER_DB_USER": os.environ["CLEVER_TEST_POSTGRES_USER"],
         "CLEVER_DB_PASSWORD": os.environ["CLEVER_TEST_POSTGRES_PASSWORD"],
@@ -260,9 +261,10 @@ def exercise(installs, native_sdk=False):
                {"version": 0, "targets": [{"provider_id": primary, "provider_model": "unknown"}]}, 400)
         manage("PUT", root + f"providers/{primary}", {"version": 0, "adapter": "openai"}, 400)
 
-        def client(replica, team, grants):
+        def client(replica, team, grants, name="public"):
             issued = manage("POST", "/tokens", {"name": secrets.token_hex(8), "team_id": team,
                 "permissions": ["llm.invoke"], "allowed_model_ids": grants}, 201)
+            wait_caller_snapshots((first, second), issued["access_token"], (name,))
             return stack.enter_context(OpenAI(base_url=replica + "/v1", api_key=issued["access_token"], max_retries=0))
 
         a, b = client(first, team, [public]), client(second, other, [other_model])
@@ -331,6 +333,7 @@ def exercise(installs, native_sdk=False):
 
         manage("PUT", root + f"models/{public}/fallbacks",
                {"version": 0, "targets": [{"provider_id": backup, "provider_model": "backup-private"}]})
+        wait_model_update(manage, (first, second), team, public, "public")
         server.mode = "fallback"
         assert a.chat.completions.create(**args).choices[0].message.content == "fallback success"
         assert [hit[0] for hit in server.hits[-2:]] == ["/v1/messages", "/backup/v1/chat/completions"]
@@ -364,7 +367,7 @@ def exercise(installs, native_sdk=False):
             "name": "prompt-cache", "provider_id": primary, "provider_model": "claude-cache-fixture",
             "anthropic_prompt_cache": {"ttl": "1h", "max_breakpoints": 2},
         }, 201)["id"]
-        cache = client(second, team, [cache_alias])
+        cache = client(second, team, [cache_alias], "prompt-cache")
         request = dict(args, model="prompt-cache")
         marker = {"type": "ephemeral", "ttl": "1h"}
         result = cache.chat.completions.create(**request)
@@ -374,6 +377,7 @@ def exercise(installs, native_sdk=False):
         assert payload["messages"][-1]["content"][-1]["cache_control"] == marker
         manage("PUT", root + f"models/{cache_alias}/fallbacks",
                {"version": 0, "targets": [{"provider_id": backup, "provider_model": "backup-private"}]})
+        wait_model_update(manage, (first, second), team, cache_alias, "prompt-cache")
         server.mode = "fallback"
         assert cache.chat.completions.create(**request).choices[0].message.content == "fallback success"
         assert server.hits[-2][1]["system"][-1]["cache_control"] == marker
@@ -395,6 +399,7 @@ def native_clients(stack, server, manage, first, second, team, root, public, oth
         "permissions": ["llm.invoke"], "allowed_model_ids": [public]}, 201)
     token = native_token["access_token"]
     caller_id = native_token["token"]["id"]
+    wait_caller_snapshots((first, second), token, ("public",))
     native = stack.enter_context(Anthropic(base_url=first, api_key=token, max_retries=0))
     replica = stack.enter_context(Anthropic(base_url=second, api_key=token, max_retries=0))
     foreign = stack.enter_context(Anthropic(base_url=second, api_key=other_token, max_retries=0))
@@ -430,6 +435,7 @@ def native_clients(stack, server, manage, first, second, team, root, public, oth
     }, 201)["id"]
     issued = manage("POST", "/tokens", {"name": secrets.token_hex(8), "team_id": team,
         "permissions": ["llm.invoke"], "allowed_model_ids": [openai_only, embed]}, 201)
+    wait_caller_snapshots((first, second), issued["access_token"], ("openai-only", "embedding"))
     bridge = stack.enter_context(Anthropic(base_url=first, api_key=issued["access_token"], max_retries=0))
     before = len(server.hits)
     denied(lambda: bridge.messages.create(**dict(args, model="openai-only", top_k=8)), 403, "permission_error")
@@ -482,6 +488,7 @@ def native_clients(stack, server, manage, first, second, team, root, public, oth
         {"provider_id": backup, "provider_model": "backup-private"},
         {"provider_id": standby, "provider_model": "standby-private"},
     ]})
+    wait_model_update(manage, (first, second), team, public, "public")
     server.mode = "fallback"
     assert native.messages.create(**args).content[0].text == "fallback success"
     assert [hit[0] for hit in server.hits[-2:]] == ["/v1/messages", "/backup/v1/chat/completions"]
@@ -516,10 +523,12 @@ def native_clients(stack, server, manage, first, second, team, root, public, oth
     counted = manage("POST", "/tokens", {"name": secrets.token_hex(8), "team_id": team,
         "permissions": ["llm.invoke"], "allowed_model_ids": [public]}, 201)
     count_id = counted["token"]["id"]
+    wait_caller_snapshots((first, second), counted["access_token"], ("public",))
     count_client = stack.enter_context(Anthropic(
         base_url=second, api_key=counted["access_token"], max_retries=0,
     ))
     manage("PUT", root + f"quotas/callers/{count_id}", {"version": 0, "daily_tokens": 1})
+    wait_model_update(manage, (first, second), team, public, "public")
     server.mode = "ok"
     before = len(server.hits)
     denied(lambda: bridge.messages.count_tokens(**dict(count_args, model="openai-only")), 403, "permission_error")
