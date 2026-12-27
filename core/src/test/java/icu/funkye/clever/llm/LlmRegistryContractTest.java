@@ -401,13 +401,682 @@ public class LlmRegistryContractTest {
                 exerciseChatAudio(router, netty, replica, usage, upstream, sent, base, team, token);
                 exerciseNativeCloud(router, db, replica, base, team, token);
                 exerciseTaggedFallback(router, netty, usage, upstream, base, team, token, viewerToken);
+                exerciseRoundRobinFallback(router, netty, db, replica, upstream, base, team, token, viewerToken);
                 exerciseWildcardAliases(router, netty, replica, usage, upstream, base, team, token);
+                exerciseRetryTiming(router, netty, replica, usage, upstream, base, team, token, viewerToken);
             } finally {
                 upstream.stop(0);
             }
             assertThat(db.getHikariPoolMXBean().getActiveConnections()).isZero();
             assertThat(replicaDb.getHikariPoolMXBean().getActiveConnections()).isZero();
         }
+    }
+
+    private static void exerciseRetryTiming(
+            Router router,
+            NettyHttp1TestServer gateway,
+            LlmRegistry registry,
+            JdbcLlmUsageStore usage,
+            HttpServer upstream,
+            String base,
+            String team,
+            String owner,
+            String viewer)
+            throws Exception {
+        var primaryCalls = new AtomicInteger();
+        var backupCalls = new AtomicInteger();
+        var status = new AtomicInteger(429);
+        var header = new AtomicReference<>("180");
+        var key = new AtomicReference<>("before-rotation");
+        var rotate = new AtomicReference<Runnable>();
+        var timings = new java.util.concurrent.CopyOnWriteArrayList<Long>();
+        upstream.createContext("/retry-primary/v1/chat/completions", exchange -> {
+            try (exchange) {
+                primaryCalls.incrementAndGet();
+                timings.add(System.nanoTime());
+                if (!List.of("Bearer " + key.get())
+                        .equals(exchange.getRequestHeaders().get("Authorization"))) {
+                    exchange.sendResponseHeaders(401, -1);
+                    return;
+                }
+                var beforeReply = rotate.getAndSet(null);
+                if (beforeReply != null) beforeReply.run();
+                if (status.get() == 200) {
+                    taggedReply(exchange, "primary");
+                    return;
+                }
+                var hint = header.get();
+                if (hint != null) exchange.getResponseHeaders().set("Retry-After", hint);
+                exchange.sendResponseHeaders(status.get(), -1);
+            }
+        });
+        upstream.createContext("/retry-backup/v1/chat/completions", exchange -> {
+            try (exchange) {
+                backupCalls.incrementAndGet();
+                if (!List.of("Bearer backup-key")
+                        .equals(exchange.getRequestHeaders().get("Authorization"))) {
+                    exchange.sendResponseHeaders(401, -1);
+                    return;
+                }
+                taggedReply(exchange, "backup");
+            }
+        });
+        String root = "/teams/" + team + "/llm/";
+        String primary = retryProvider(router, root, owner, base, "retry-primary", key.get());
+        String backup = retryProvider(router, root, owner, base, "retry-backup", "backup-key");
+        String alias = "retry-timing";
+        String model = call(
+                        router,
+                        "POST",
+                        root + "models",
+                        owner,
+                        JSON.createObjectNode()
+                                .put("name", alias)
+                                .put("provider_id", primary)
+                                .put("provider_model", "a")
+                                .toString(),
+                        201)
+                .path("id")
+                .textValue();
+        String path = root + "models/" + model + "/fallbacks";
+        String invoke = "/v1/chat/completions";
+        String chat =
+                """
+                {"model":"retry-timing","messages":[{"role":"user","content":"hello"}]}
+                """;
+        String token = wildcardToken(router, owner, team, alias, model);
+        var policy = JSON.createObjectNode().put("version", 0).put("strategy", "failover");
+        policy.putArray("targets").addObject().put("provider_id", backup).put("provider_model", "b");
+        var retry = policy.putObject("retry_policy").put("max_fallbacks", 1).put("max_retry_after_ms", 5000);
+        retry.put("backoff", "linear");
+        call(router, "PUT", path, owner, policy.toString(), 400);
+        retry.remove("backoff");
+        call(router, "PUT", path, owner, policy.toString(), 200);
+        // The legacy policy honors its provider limit before any retry or fallback.
+        assertThat(gateway.post(invoke, token, chat).statusCode()).isEqualTo(429);
+        assertThat(primaryCalls).hasValue(1);
+        assertThat(backupCalls).hasValue(0);
+        policy.put("version", 1);
+        retry.put("backoff", "exponential");
+        call(router, "PUT", path, viewer, policy.toString(), 403);
+        call(router, "PUT", path, owner, policy.toString(), 200);
+        call(router, "PUT", path, owner, policy.toString(), 409);
+        assertThat(call(router, "GET", path, viewer, "", 200)
+                        .at("/retry_policy/backoff")
+                        .asText())
+                .isEqualTo("exponential");
+        assertThat(registry.fallbacks(team, model)
+                        .retryPolicy()
+                        .toJson()
+                        .path("backoff")
+                        .asText())
+                .isEqualTo("exponential");
+        var switched = gateway.post(invoke, token, chat);
+        assertThat(switched.statusCode()).isEqualTo(200);
+        assertThat(switched.body()).contains("backup");
+        assertThat(primaryCalls).hasValue(2);
+        assertThat(backupCalls).hasValue(1);
+        // The status whitelist and both provider and request deadlines still apply.
+        policy.put("version", 2);
+        retry.put("same_target_retries", 2).remove("backoff");
+        call(router, "PUT", path, owner, policy.toString(), 200);
+        assertThat(registry.fallbacks(team, model)
+                        .retryPolicy()
+                        .toJson()
+                        .path("backoff")
+                        .asText())
+                .isEqualTo("exponential");
+        status.set(422);
+        assertThat(gateway.post(invoke, token, chat).statusCode()).isEqualTo(502);
+        status.set(429);
+        assertThat(gateway.post(invoke, token, chat).statusCode()).isEqualTo(429);
+        header.set("5");
+        assertThat(gateway.post(invoke, token, chat).statusCode()).isEqualTo(429);
+        assertThat(primaryCalls).hasValue(5);
+        assertThat(backupCalls).hasValue(1);
+        timings.clear();
+        header.set(null);
+        var repeated = gateway.post(invoke, token, chat);
+        assertThat(repeated.body()).contains("backup");
+        assertThat(timings).hasSize(3);
+        assertThat(timings.get(1) - timings.get(0)).isGreaterThanOrEqualTo(250_000_000L);
+        assertThat(timings.get(2) - timings.get(1)).isGreaterThanOrEqualTo(500_000_000L);
+        assertThat(primaryCalls).hasValue(8);
+        assertThat(backupCalls).hasValue(2);
+        String id = repeated.headers().firstValue("x-clever-request-id").orElseThrow();
+        assertThat(usage.diagnostics(team, id))
+                .extracting(LlmUsageStore.Attempt::providerId)
+                .containsExactly(primary, primary, primary, backup);
+        policy.put("version", 3).put("primary_retries", 1);
+        call(router, "PUT", path, owner, policy.toString(), 200);
+        timings.clear();
+        header.set("1");
+        assertThat(gateway.post(invoke, token, chat).body()).contains("backup");
+        assertThat(timings).hasSize(2);
+        assertThat(timings.getLast() - timings.getFirst()).isGreaterThanOrEqualTo(1_000_000_000L);
+        assertThat(primaryCalls).hasValue(10);
+        assertThat(backupCalls).hasValue(3);
+        header.set(null);
+        var old = registry.provider(team, primary).orElseThrow();
+        rotate.set(() -> {
+            try {
+                registry.updateProvider(old, true, "after-rotation");
+                key.set("after-rotation");
+            } catch (java.sql.SQLException failure) {
+                throw new AssertionError(failure);
+            }
+        });
+        var stale = gateway.post(invoke, token, chat);
+        assertThat(key.get()).isEqualTo("after-rotation");
+        assertThat(stale.statusCode()).isEqualTo(403);
+        assertThat(stale.body()).doesNotContain("before-rotation", "after-rotation");
+        assertThat(primaryCalls).hasValue(11);
+        assertThat(backupCalls).hasValue(3);
+        status.set(200);
+        assertThat(gateway.post(invoke, token, chat).body()).contains("primary");
+        assertThat(primaryCalls).hasValue(12);
+        assertThat(backupCalls).hasValue(3);
+        policy.put("version", 4);
+        retry.put("backoff", "fixed");
+        call(router, "PUT", path, owner, policy.toString(), 200);
+        assertThat(call(router, "GET", path, owner, "", 200)
+                        .path("retry_policy")
+                        .has("backoff"))
+                .isFalse();
+        policy.put("version", 5).putNull("primary_retries").putArray("targets");
+        retry.put("backoff", "exponential");
+        call(router, "PUT", path, owner, policy.toString(), 200);
+        var files = JSON.createObjectNode().put("version", 6).put("capability", "files");
+        call(router, "PUT", root + "models/" + model, owner, files.toString(), 400);
+        policy.put("version", 6);
+        retry.put("backoff", "fixed");
+        call(router, "PUT", path, owner, policy.toString(), 200);
+        call(
+                router,
+                "PUT",
+                root + "models/" + model,
+                owner,
+                files.put("version", 7).toString(),
+                200);
+        policy.put("version", 8);
+        retry.put("backoff", "exponential");
+        call(router, "PUT", path, owner, policy.toString(), 400);
+        assertThat(registry.fallbacks(team, model).version()).isEqualTo(8);
+    }
+
+    private static String retryProvider(Router router, String root, String owner, String base, String name, String key)
+            throws Exception {
+        var value = JSON.createObjectNode()
+                .put("name", name)
+                .put("base_url", base.substring(0, base.length() - 3) + "/" + name + "/v1")
+                .put("secret", key);
+        return call(router, "POST", root + "providers", owner, value.toString(), 201)
+                .path("id")
+                .textValue();
+    }
+
+    private static void exerciseRoundRobinFallback(
+            Router router,
+            NettyHttp1TestServer netty,
+            HikariDataSource db,
+            LlmRegistry replica,
+            HttpServer upstream,
+            String base,
+            String team,
+            String owner,
+            String viewer)
+            throws Exception {
+        String root = "/teams/" + team + "/llm/";
+        var ids = new java.util.HashMap<String, String>();
+        var visits = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var unavailable = new AtomicReference<>(Set.of("b"));
+        var rejection = new AtomicInteger();
+        for (String name : List.of("a", "b", "c")) {
+            String prefix = "/weighted-" + name + "/v1";
+            upstream.createContext(prefix + "/chat/completions", exchange -> {
+                try (exchange) {
+                    var headers = exchange.getRequestHeaders();
+                    if (!List.of("Bearer key-" + name).equals(headers.get("Authorization"))
+                            || headers.containsKey("X-AISIX-Routing-Key")
+                            || headers.containsKey("Cookie")) {
+                        exchange.sendResponseHeaders(401, -1);
+                        return;
+                    }
+                    visits.add(name);
+                    if (rejection.get() != 0) {
+                        exchange.getResponseHeaders().set("Retry-After", "180");
+                        exchange.sendResponseHeaders(rejection.get(), -1);
+                        return;
+                    }
+                    if (unavailable.get().contains(name)) exchange.sendResponseHeaders(429, -1);
+                    else taggedReply(exchange, "from-" + name);
+                }
+            });
+            var provider = JSON.createObjectNode()
+                    .put("name", "weighted-" + name)
+                    .put("base_url", base.substring(0, base.length() - 3) + prefix)
+                    .put("secret", "key-" + name);
+            ids.put(
+                    name,
+                    call(router, "POST", root + "providers", owner, provider.toString(), 201)
+                            .path("id")
+                            .asText());
+        }
+        var alias = JSON.createObjectNode()
+                .put("name", "weighted-order")
+                .put("provider_id", ids.get("a"))
+                .put("provider_model", "a");
+        String modelId = call(router, "POST", root + "models", owner, alias.toString(), 201)
+                .path("id")
+                .asText();
+        String path = root + "models/" + modelId + "/fallbacks";
+        var policy = JSON.createObjectNode().put("version", 0).put("strategy", "round_robin");
+        var targets = policy.putArray("targets");
+        var b = targets.addObject()
+                .put("provider_id", ids.get("b"))
+                .put("provider_model", "b")
+                .put("weight", 3);
+        var c = targets.addObject().put("provider_id", ids.get("c")).put("provider_model", "c");
+        call(router, "PUT", path, owner, policy.toString(), 200);
+        String token = wildcardToken(router, owner, team, "weighted-order", modelId);
+        String chat =
+                """
+                {"model":"weighted-order","messages":[{"role":"user","content":"hello"}]}
+                """;
+        String invoke = "/v1/chat/completions";
+        assertThat(netty.post(invoke, token, chat).body()).contains("from-a");
+        assertThat(visits).containsExactly("b", "a");
+        visits.clear();
+        policy.put("version", 1).put("fallback_order", "cyclic");
+        call(router, "PUT", path, viewer, policy.toString(), 403);
+        call(
+                router,
+                "PUT",
+                path,
+                owner,
+                policy.deepCopy().put("strategy", "least_busy").toString(),
+                400);
+        call(
+                router,
+                "PUT",
+                path,
+                owner,
+                policy.deepCopy().put("fallback_order", true).toString(),
+                400);
+        call(router, "PUT", path, owner, policy.toString(), 200);
+        call(router, "PUT", path, owner, policy.toString(), 409);
+        assertThat(call(router, "GET", path, owner, "", 200)
+                        .path("fallback_order")
+                        .asText())
+                .isEqualTo("cyclic");
+        assertThat(netty.post(invoke, token, chat).body()).contains("from-c");
+        assertThat(visits).containsExactly("b", "c");
+        visits.clear();
+        unavailable.set(Set.of("b", "c"));
+        policy.put("version", 2).remove("fallback_order");
+        b.put("retries", 1);
+        call(router, "PUT", path, owner, policy.toString(), 200);
+        assertThat(netty.post(invoke, token, chat).body()).contains("from-a");
+        assertThat(visits).containsExactly("b", "b", "c", "a");
+        visits.clear();
+        policy.put("version", 3);
+        c.put("priority", -1);
+        b.put("retries", 0);
+        call(router, "PUT", path, owner, policy.toString(), 200);
+        assertThat(netty.post(invoke, token, chat).body()).contains("from-a");
+        assertThat(visits).containsExactly("b", "a");
+        visits.clear();
+        c.put("priority", 0);
+        policy.put("version", 4).putObject("retry_policy").put("max_fallbacks", 1);
+        call(router, "PUT", path, owner, policy.toString(), 200);
+        var limited = netty.post(invoke, token, chat);
+        assertThat(limited.statusCode()).isEqualTo(429);
+        assertThat(JSON.readTree(limited.body()).at("/error/code").asText()).isEqualTo("upstream_rate_limit");
+        assertThat(visits).containsExactly("b", "c");
+        visits.clear();
+        policy.put("version", 5).put("strategy", "consistent_hash");
+        var sources = policy.putArray("hash_on");
+        var key = sources.addObject().put("type", "header");
+        sources.addObject().put("type", "api_key");
+        for (String reserved :
+                List.of("Authorization", "CoOKie", "X-Vault-Tokens", "Proxy-Authorization", "X-Forwarded-For")) {
+            key.put("name", reserved);
+            call(router, "PUT", path, owner, policy.toString(), 400);
+        }
+        key.put("name", "X-AISIX-Routing-Key");
+        call(router, "PUT", path, owner, policy.toString(), 200);
+        assertThat(call(router, "GET", path, owner, "", 200).has("fallback_order"))
+                .isFalse();
+        var duplicate = netty.post(
+                invoke,
+                token,
+                chat,
+                Map.of("X-Aisix-Routing-Key", List.of("private-value"), "x-aisix-routing-key", List.of("other-value")));
+        assertThat(duplicate.statusCode()).isEqualTo(400);
+        assertThat(duplicate.body()).doesNotContain("private-value", "other-value");
+        assertThat(visits).isEmpty();
+        unavailable.set(Set.of());
+        var headers = Map.of("X-AISIX-Routing-Key", List.of("private-value"), "Cookie", List.of("sid=private-cookie"));
+        var first = netty.post(invoke, token, chat, headers);
+        assertThat(first.statusCode()).isEqualTo(200);
+        assertThat(first.body()).doesNotContain("private-value", "private-cookie");
+        var explained = new JdbcLlmUsageStore(db)
+                .explanation(
+                        team, first.headers().firstValue("x-clever-request-id").orElseThrow(), null, null);
+        assertThat(explained.strategy()).isEqualTo("consistent_hash");
+        assertThat(explained.toString()).doesNotContain("private-value", "private-cookie", token);
+        assertThat(netty.post(invoke, token, chat, headers).body()).isEqualTo(first.body());
+        assertThat(visits).hasSize(2).containsOnly(visits.getFirst());
+        assertThat(replica.fallbacks(team, modelId).routingOptions().hashOn())
+                .containsExactly(
+                        new LlmRoutingOptions.Source("header", "x-aisix-routing-key"),
+                        new LlmRoutingOptions.Source("api_key", null));
+        exerciseProbeOptions(router, db, replica, team, modelId, path, policy, owner, viewer);
+        exercisePassiveOptions(router, netty, db, replica, team, owner, viewer, ids.get("a"), visits, rejection);
+    }
+
+    private static void exercisePassiveOptions(
+            Router router,
+            NettyHttp1TestServer gateway,
+            HikariDataSource db,
+            LlmRegistry replica,
+            String team,
+            String owner,
+            String viewer,
+            String primary,
+            List<String> visits,
+            AtomicInteger rejection)
+            throws Exception {
+        String root = "/teams/" + team + "/llm/";
+        String alias = "passive-order";
+        String model = call(
+                        router,
+                        "POST",
+                        root + "models",
+                        owner,
+                        JSON.createObjectNode()
+                                .put("name", alias)
+                                .put("provider_id", primary)
+                                .put("provider_model", "a")
+                                .toString(),
+                        201)
+                .path("id")
+                .textValue();
+        String path = root + "models/" + model + "/fallbacks";
+        String invoke = "/v1/chat/completions";
+        String chat =
+                """
+                {"model":"passive-order","messages":[{"role":"user","content":"hello"}]}
+                """;
+        String token = wildcardToken(router, owner, team, alias, model);
+        var policy = JSON.createObjectNode().put("version", 0).put("strategy", "failover");
+        policy.putArray("targets");
+        policy.putObject("retry_policy").putArray("retryable_statuses");
+        var health = policy.putObject("health_policy")
+                .put("failure_threshold", 1)
+                .put("cooldown_ms", 750)
+                .put("trigger_on_transport", false)
+                .put("trigger_on_timeout", false)
+                .put("max_retry_after_ms", 120000);
+        var triggers = health.putArray("trigger_statuses").add(401).add(401);
+        call(router, "PUT", path, owner, policy.toString(), 400);
+        assertThat(storedPolicy(db, team, model)).isEqualTo(new StoredPolicy(null, null));
+        triggers.remove(1);
+        call(router, "PUT", path, viewer, policy.toString(), 403);
+        call(router, "PUT", path, owner, policy.toString(), 200);
+        call(router, "PUT", path, owner, policy.toString(), 409);
+        assertThat(call(router, "GET", path, viewer, "", 200).path("health_policy"))
+                .isEqualTo(health);
+        assertThat(replica.fallbacks(team, model).healthPolicy().toJson()).isEqualTo(health);
+        assertThat(storedPolicy(db, team, model).health()).doesNotContain("trigger_statuses", "max_retry_after_ms");
+        assertThat(storedPolicy(db, team, model).routing()).contains("cooldown_options");
+        var store = ((LlmCallerStore) replica).healthStore();
+        var target = replica.resolve(team, alias).health().target();
+        var old = store.acquire(target, 1000);
+        visits.clear();
+        rejection.set(429);
+        assertThat(gateway.post(invoke, token, chat).statusCode()).isEqualTo(429);
+        assertThat(replica.resolve(team, alias).health().phase()).isEqualTo(LlmHealthStore.Phase.HEALTHY);
+        rejection.set(401);
+        assertThat(gateway.post(invoke, token, chat).statusCode()).isEqualTo(502);
+        assertThat(visits).containsExactly("a", "a");
+        assertCooldown(db, model, 120000);
+        store.observe(old, LlmHealthStore.Outcome.SUCCESS);
+        assertThat(store.acquire(target, 1000)).isNull();
+        var blocked = gateway.post(invoke, token, chat);
+        assertThat(blocked.statusCode()).isEqualTo(503);
+        assertThat(blocked.headers().firstValueAsLong("retry-after").orElseThrow())
+                .isBetween(110L, 120L);
+        assertThat(blocked.headers().firstValue("cache-control")).contains("no-store");
+        assertThat(blocked.body()).contains("upstream_unavailable");
+        var unauthorizedCooldown = gateway.post(invoke, "malformed", chat);
+        assertThat(unauthorizedCooldown.statusCode()).isEqualTo(401);
+        assertThat(unauthorizedCooldown.headers().firstValue("retry-after")).isEmpty();
+        assertThat(unauthorizedCooldown.body()).doesNotContain("upstream_unavailable");
+        assertThat(visits).hasSize(2);
+        assertThat(call(router, "GET", path, viewer, "", 200)
+                        .at("/target_health/0/status")
+                        .textValue())
+                .isEqualTo("cooldown");
+        // A new model revision has its own state. A late result must not reapply the previous rule.
+        policy.put("version", 1);
+        triggers.add(429);
+        health.put("max_retry_after_ms", 600000);
+        call(router, "PUT", path, owner, policy.toString(), 200);
+        store.observe(old, LlmHealthStore.Outcome.FAILURE);
+        assertThat(replica.resolve(team, alias).health().phase()).isEqualTo(LlmHealthStore.Phase.HEALTHY);
+        rejection.set(429);
+        assertThat(gateway.post(invoke, token, chat).statusCode()).isEqualTo(429);
+        assertCooldown(db, model, 180000);
+        var blockedAgain = gateway.post(invoke, token, chat);
+        assertThat(blockedAgain.statusCode()).isEqualTo(503);
+        assertThat(blockedAgain.headers().firstValueAsLong("retry-after").orElseThrow())
+                .isBetween(170L, 180L);
+        assertThat(visits).hasSize(3);
+        rejection.set(0);
+        policy.put("version", 2);
+        policy.putObject("health_policy")
+                .putNull("trigger_statuses")
+                .put("trigger_on_timeout", true)
+                .put("trigger_on_transport", true)
+                .put("max_retry_after_ms", 0);
+        call(router, "PUT", path, owner, policy.toString(), 200);
+        assertThat(storedPolicy(db, team, model).routing()).isNull();
+        assertThat(replica.fallbacks(team, model).healthPolicy()).isEqualTo(new LlmHealthPolicy(1, 750));
+        assertThat(gateway.post(invoke, token, chat).body()).contains("from-a");
+        assertThat(visits).hasSize(4);
+        String modelPath = root + "models/" + model;
+        var files = JSON.createObjectNode().put("version", 4).put("capability", "files");
+        policy.put("version", 3).putObject("health_policy").put("trigger_on_timeout", false);
+        call(router, "PUT", path, owner, policy.toString(), 200);
+
+        call(router, "PUT", modelPath, owner, files.toString(), 400);
+        assertThat(replica.resolve(team, alias).capability()).isEqualTo(LlmRegistry.Capability.CHAT);
+        policy.put("version", 4).putObject("health_policy").put("trigger_on_timeout", true);
+        call(router, "PUT", path, owner, policy.toString(), 200);
+        call(router, "PUT", modelPath, owner, files.put("version", 5).toString(), 200);
+        assertThat(replica.resolve(team, alias).capability()).isEqualTo(LlmRegistry.Capability.FILES);
+        policy.put("version", 6).putObject("health_policy").put("max_retry_after_ms", 1000);
+        call(router, "PUT", path, owner, policy.toString(), 400);
+        assertThat(replica.fallbacks(team, model).version()).isEqualTo(6);
+        policy.putNull("health_policy");
+        call(router, "PUT", path, owner, policy.toString(), 200);
+        assertThat(replica.fallbacks(team, model).healthPolicy()).isNull();
+    }
+
+    private static void assertCooldown(HikariDataSource db, String model, long expected) throws Exception {
+        try (var connection = db.getConnection();
+                var query = connection.prepareStatement(
+                        "SELECT cooldown_until, CURRENT_TIMESTAMP(3) FROM clever_llm_target_health WHERE model_id=?")) {
+            query.setString(1, model);
+            try (var result = query.executeQuery()) {
+                assertThat(result.next()).isTrue();
+                long remaining = result.getLong(1) - result.getTimestamp(2).getTime();
+                assertThat(remaining).isBetween(expected - 10000, expected);
+                assertThat(result.next()).isFalse();
+            }
+        }
+    }
+
+    private record StoredPolicy(String health, String routing) {}
+
+    private static StoredPolicy storedPolicy(HikariDataSource db, String team, String modelId) throws Exception {
+        try (var connection = db.getConnection();
+                var query = connection.prepareStatement(
+                        "SELECT health_policy, routing_options FROM clever_llm_model WHERE team_id=? AND id=?")) {
+            query.setString(1, team);
+            query.setString(2, modelId);
+            try (var row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                return new StoredPolicy(row.getString(1), row.getString(2));
+            }
+        }
+    }
+
+    private static void exerciseProbeOptions(
+            Router router,
+            HikariDataSource db,
+            LlmRegistry replica,
+            String team,
+            String modelId,
+            String path,
+            tools.jackson.databind.node.ObjectNode policy,
+            String owner,
+            String viewer)
+            throws Exception {
+        var health = policy.put("version", 6)
+                .putObject("health_policy")
+                .put("failure_threshold", 10)
+                .put("cooldown_ms", 300000);
+        var check = health.putObject("background_check")
+                .put("interval_seconds", 3600)
+                .put("timeout_seconds", 10)
+                .put("max_tokens", 32)
+                .put("stale_after_seconds", 10800)
+                .put("prompt", "private-value");
+        check.putArray("ignore_statuses").add(408).add(503);
+        var invalid = call(router, "PUT", path, owner, policy.toString(), 400);
+        assertThat(invalid.toString()).doesNotContain("private-value");
+        assertThat(replica.fallbacks(team, modelId).healthPolicy()).isNull();
+        check.put("prompt", "ping");
+        health.putArray("trigger_statuses").add(401).add(503);
+        health.put("max_retry_after_ms", 300000);
+        call(router, "PUT", path, viewer, policy.toString(), 403);
+        call(router, "PUT", path, owner, policy.toString(), 200);
+        assertThat(call(router, "GET", path, owner, "", 200).path("health_policy"))
+                .isEqualTo(health);
+        assertThat(replica.fallbacks(team, modelId).healthPolicy().toJson()).isEqualTo(health);
+        assertThat(replica.fallbacks(team, modelId).routingOptions().hashOn()).hasSize(2);
+        assertThat(replica.fallbacks(team, modelId).routingOptions().targetRetries())
+                .hasSize(1);
+        String modelPath = path.substring(0, path.lastIndexOf('/'));
+        call(
+                router,
+                "PUT",
+                modelPath,
+                owner,
+                """
+                {"version":7,"capability":"embeddings"}
+                """,
+                400);
+        call(
+                router,
+                "PUT",
+                modelPath,
+                owner,
+                """
+                {"version":7,"provider_model":"probe-*"}
+                """,
+                400);
+        var primaryProvider = replica.resolve(team, "weighted-order");
+        var alternative = JSON.createObjectNode()
+                .put("adapter", "anthropic")
+                .put("name", "unprobeable")
+                .put("base_url", primaryProvider.baseUrl())
+                .put("secret", "fixture");
+        var providerId = call(router, "POST", "/teams/" + team + "/llm/providers", owner, alternative.toString(), 201)
+                .path("id")
+                .asText();
+        call(
+                router,
+                "PUT",
+                modelPath,
+                owner,
+                JSON.createObjectNode()
+                        .put("version", 7)
+                        .put("provider_id", providerId)
+                        .put("provider_model", "claude-sonnet-4")
+                        .toString(),
+                400);
+        assertThat(replica.fallbacks(team, modelId).version()).isEqualTo(7);
+        var primary = replica.resolve(team, "weighted-order").health().target();
+        assertThat(primary.policy().toJson()).isEqualTo(health);
+        var store = ((LlmCallerStore) replica).healthStore();
+        var permit = store.claimBackground(primary);
+        assertThat(permit).isNotNull();
+        assertThat(store.backgroundLeaseCurrent(permit)).isTrue();
+        store.observeBackground(permit, LlmHealthStore.BackgroundOutcome.FAILURE, 500);
+        assertThat(replica.resolve(team, "weighted-order").health().phase()).isEqualTo(LlmHealthStore.Phase.UNHEALTHY);
+        var observed = call(router, "GET", path, viewer, "", 200);
+        assertThat(observed.at("/health_policy/background_check/prompt").asText())
+                .isEqualTo("ping");
+        assertThat(observed.at("/target_health/0/last_check_status").intValue()).isEqualTo(500);
+        assertThat(observed.at("/target_health/0/last_check_at_ms").longValue()).isPositive();
+        assertThat(observed.toString()).doesNotContain("private-value", "key-a", "key-b", "key-c");
+        try (var connection = db.getConnection();
+                var query = connection.prepareStatement(
+                        "SELECT unhealthy_until - checked_at FROM clever_llm_background_health WHERE model_id=?")) {
+            query.setString(1, modelId);
+            try (var row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                assertThat(row.getLong(1)).isEqualTo(10_800_000L);
+            }
+        }
+        var saved = storedPolicy(db, team, modelId);
+        assertThat(saved.health()).hasSizeLessThanOrEqualTo(128).doesNotContain("max_tokens");
+        assertThat(JSON.readTree(saved.health())
+                        .at("/background_check/interval_seconds")
+                        .intValue())
+                .isEqualTo(3600);
+        assertThat(saved.routing()).contains("max_tokens").doesNotContain("private-value");
+        policy.put("version", 7)
+                .put("strategy", "round_robin")
+                .put("fallback_order", "cyclic")
+                .remove("hash_on");
+        policy.remove("health_policy");
+        call(router, "PUT", path, owner, policy.toString(), 200);
+        assertThat(replica.fallbacks(team, modelId).healthPolicy().toJson()).isEqualTo(health);
+        assertThat(replica.fallbacks(team, modelId).routingOptions().hashOn()).isEmpty();
+        assertThat(replica.resolve(team, "weighted-order").health().phase()).isEqualTo(LlmHealthStore.Phase.HEALTHY);
+        policy.put("version", 8).putObject("health_policy").putNull("background_check");
+        call(router, "PUT", path, owner, policy.toString(), 200);
+        assertThat(replica.fallbacks(team, modelId).healthPolicy().background()).isNull();
+        var passive = storedPolicy(db, team, modelId);
+        assertThat(passive.health()).doesNotContain("background_check");
+        assertThat(passive.routing()).contains("cooldown_options", "trigger_statuses", "max_retry_after_ms");
+        assertThat(passive.routing())
+                .contains("cyclic")
+                .doesNotContain("max_tokens", "ping", "ignore_statuses", "stale_after_seconds");
+        call(
+                router,
+                "PUT",
+                path,
+                owner,
+                """
+                    {"version":9,"strategy":"failover","targets":[],"health_policy":null}
+                    """,
+                200);
+        assertThat(storedPolicy(db, team, modelId)).isEqualTo(new StoredPolicy(null, null));
+        call(
+                router,
+                "PUT",
+                modelPath,
+                owner,
+                """
+                {"version":10,"capability":"embeddings"}
+                """,
+                200);
+        assertThat(replica.resolve(team, "weighted-order").capability()).isEqualTo(LlmRegistry.Capability.EMBEDDINGS);
     }
 
     private static void exerciseWildcardAliases(
@@ -466,6 +1135,15 @@ public class LlmRegistryContractTest {
         String wildcard = call(router, "POST", root + "models", owner, alias.toString(), 201)
                 .path("id")
                 .asText();
+        call(
+                router,
+                "PUT",
+                root + "models/" + wildcard + "/fallbacks",
+                owner,
+                """
+                {"version":0,"targets":[],"health_policy":{"background_check":{}}}
+                """,
+                400);
         String specific = call(
                         router,
                         "POST",
@@ -1114,6 +1792,15 @@ public class LlmRegistryContractTest {
         call(router, "PUT", item, session, change.toString(), 400);
         assertThat(replica.chatPolicy(team, modelId)).isEqualTo(LlmRegistry.ChatPolicy.DISABLED);
         change.remove("ensemble");
+        var affinity =
+                semantic.putObject("session_affinity").put("enabled", true).put("ttl_seconds", 59);
+        call(router, "PUT", item, session, change.toString(), 400);
+        assertThat(replica.chatPolicy(team, modelId)).isEqualTo(LlmRegistry.ChatPolicy.DISABLED);
+        affinity.put("ttl_seconds", 60);
+        example.putNull("threshold");
+        call(router, "PUT", item, session, change.toString(), 400);
+        assertThat(replica.chatPolicy(team, modelId)).isEqualTo(LlmRegistry.ChatPolicy.DISABLED);
+        example.put("threshold", 0.91);
         var routed = call(router, "PUT", item, session, change.toString(), 200);
         assertThat(routed.path("semantic_routing")).isEqualTo(semantic);
         assertThat(replica.chatPolicy(team, modelId).semanticRouting())
@@ -1134,6 +1821,14 @@ public class LlmRegistryContractTest {
         ensemble.put("judge_provider_id", judgeId).put("min_successful", 3);
         call(router, "PUT", item, session, legacy.toString(), 400);
         ensemble.put("min_successful", 2);
+        ensemble.put("stream_judge", 1);
+        call(router, "PUT", item, session, legacy.toString(), 400);
+        assertThat(replica.chatPolicy(team, modelId).version()).isEqualTo(2);
+        ensemble.put("stream_judge", true);
+        ensemble.putNull("aggregate_usage");
+        call(router, "PUT", item, session, legacy.toString(), 400);
+        assertThat(replica.chatPolicy(team, modelId).version()).isEqualTo(2);
+        ensemble.put("aggregate_usage", true);
         var combined = call(router, "PUT", item, session, legacy.toString(), 200);
         assertThat(combined.has("semantic_routing")).isFalse();
         assertThat(combined.path("ensemble")).isEqualTo(ensemble);
@@ -2135,6 +2830,15 @@ public class LlmRegistryContractTest {
         policy.set("retry_policy", retry.toJson());
         policy.set("health_policy", LlmHealthPolicy.DEFAULT.toJson());
         policy.putArray("targets").addObject().put("provider_id", backupId).put("provider_model", "backup-native");
+        call(
+                router,
+                "PUT",
+                models + "/" + catalogId + "/fallbacks",
+                admin,
+                """
+                {"version":0,"targets":[],"health_policy":{"background_check":{}}}
+                """,
+                400);
         call(router, "PUT", models + "/" + catalogId + "/fallbacks", admin, policy.toString(), 200);
 
         var invalidToken = JSON.createObjectNode().put("name", name).put("team_id", LlmRegistry.PLATFORM);

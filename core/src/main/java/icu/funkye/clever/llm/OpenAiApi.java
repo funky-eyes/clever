@@ -44,7 +44,7 @@ public final class OpenAiApi {
     private final boolean exactJsonObject;
     private final LlmSemanticProbe semanticProbe;
     private final LlmSemanticRouting semanticRouting;
-    private final LlmChatEnsemble ensemble = new LlmChatEnsemble();
+    private final LlmChatEnsemble ensemble;
     private final int maxRequestBytes;
     private final int maxUploadBytes;
     private final LlmResponsesAffinity affinity;
@@ -197,6 +197,7 @@ public final class OpenAiApi {
         this.headroom = adapter.headroom(callers.targetPolicy());
         this.semanticProbe = new LlmSemanticProbe(callers, adapter, telemetry);
         this.semanticRouting = new LlmSemanticRouting(semanticProbe);
+        this.ensemble = LlmChatEnsemble.withResponseLimit(adapter.maxResponseBytes());
         this.adapter = adapter;
         this.maxRequestBytes = maxRequestBytes;
         this.maxUploadBytes = maxUploadBytes;
@@ -449,7 +450,7 @@ public final class OpenAiApi {
                 switch (capability) {
                     case GEMINI_GENERATE -> gemini.routingBody();
                     case CHAT, CHAT_AUDIO_INPUT, CHAT_AUDIO_OUTPUT ->
-                        nativeInput == null ? OpenAiChatJson.request(request.body()) : nativeInput.body();
+                        nativeInput == null ? adapter.chatRequest(request.body(), capability) : nativeInput.body();
                     case EMBEDDINGS -> embeddings.body();
                     case DECISIONS -> decisions.body();
                     case RERANK -> rerank.body();
@@ -469,6 +470,7 @@ public final class OpenAiApi {
                 };
         var grants = callers.candidates(caller, alias);
         var routes = grants;
+        long healthObserved = System.nanoTime();
         trace.alias(routes.getFirst().alias());
         var aliasCapability = routes.getFirst().capability();
         if (aliasCapability != capability && (aliasCapability.dedicatedEndpoint() || capability.dedicatedEndpoint())) {
@@ -636,10 +638,25 @@ public final class OpenAiApi {
         boolean chat = plainChat || geminiBridge != null;
         var chatRoute = chat ? routes.getFirst() : null;
         var chatPolicy = chat ? generationPolicy : LlmRegistry.ChatPolicy.DISABLED;
+        var semanticSession = plainChat
+                ? LlmSemanticSessions.session(
+                        request, chatPolicy, chatRoute, caller.credentialId(), caller.cacheIdentity())
+                : null;
         var guardScope = (plainChat
                         ? guardrails.scope(caller, chatRoute, semanticProbe)
                         : LlmChatGuardrails.Scope.EMPTY)
                 .withModel(chatPolicy.externalGuardrails(), alias);
+        if (plainChat
+                && body.path("stream_options").has("continuous_usage_stats")
+                && (GoogleGemini.requiresChatPolicy(chatPolicy)
+                        || guardScope.active()
+                        || routes.stream()
+                                .anyMatch(route -> !"openai".equals(route.adapter())
+                                        || route.capability() != LlmRegistry.Capability.CHAT))) {
+            caller.current();
+            throw Failure.invalid(
+                    "stream_options", "Continuous usage requires only OpenAI Chat targets and no Chat policy actions.");
+        }
         if (plainChat && body.path("n").asInt(1) > 1) {
             if (GoogleGemini.requiresChatPolicy(chatPolicy) || guardScope.active())
                 throw Failure.invalid("n", "Multiple choices require a model without Chat policy actions.");
@@ -749,7 +766,9 @@ public final class OpenAiApi {
                 throw Failure.invalid("model", "No configured provider supports this request.");
             }
         }
-        if (chatPolicy.ensemble() != null) LlmChatEnsemble.validateRequest(body);
+        if (chatPolicy.ensemble() != null)
+            LlmChatEnsemble.validateRequest(
+                    body, plainChat && chatPolicy.ensemble().streamJudge());
         if (chatPolicy.guardrails() != null || chatPolicy.externalGuardrails() != null || guardScope.active())
             callers.recheck(caller, chatRoute);
         var abort = request.requestAborted();
@@ -824,7 +843,7 @@ public final class OpenAiApi {
         if (routes.isEmpty() && chatPolicy.semanticRouting() == null) {
             trace.strategy(cacheRoutes.getFirst().strategy().wireName());
             caller.current();
-            throw upstreamUnavailable();
+            return blockedTargets(cacheRoutes, healthObserved);
         }
         String requestId = LlmRequestExplanation.current().requestId();
         if (chatPolicy.ensemble() != null) {
@@ -858,12 +877,11 @@ public final class OpenAiApi {
                     },
                     (panelResponse, panelDeadline, panelAbort) -> inspectEnsembleOutput(
                             chatPolicy, panelResponse, panelDeadline, panelAbort, guardRevision, guardScope));
-            return protocolOutput(
-                    protocolGuard,
-                    anthropic,
-                    projectGemini(
-                            gemini,
-                            inspectEnsembleOutput(chatPolicy, response, deadline, abort, guardRevision, guardScope)));
+            // A streamed judge installs output inspection before handing its producer to the transport.
+            var inspected = response.streaming()
+                    ? response
+                    : inspectEnsembleOutput(chatPolicy, response, deadline, abort, guardRevision, guardScope);
+            return protocolOutput(protocolGuard, anthropic, projectGemini(gemini, inspected));
         }
         var routingDecision = chatPolicy.semanticRouting() == null
                 ? null
@@ -875,7 +893,8 @@ public final class OpenAiApi {
                         requestId,
                         abort,
                         deadline,
-                        guardRevision::run);
+                        guardRevision::run,
+                        semanticSession);
         if (routingDecision != null) {
             trace.strategy("semantic");
             for (var route : routes) {
@@ -1040,6 +1059,10 @@ public final class OpenAiApi {
         var policy = routes.getFirst().retryPolicy();
         int embeddingOrdinal =
                 semanticAttempt != null || routingDecision != null && routingDecision.lookupOffered() ? 1 : 0;
+        var requestQuota = LlmRequestQuota.forRequest(
+                caller.snapshot() == null ? null : caller.snapshot().quotas(),
+                routes.getFirst().teamId(),
+                requestId);
         int attempt = 1;
         int repeats = 0;
         int index = 0;
@@ -1575,6 +1598,7 @@ public final class OpenAiApi {
                                             route.adapter(),
                                             account == null ? null : account.id(),
                                             estimates,
+                                            requestQuota != null && dispatchKey == key ? requestQuota.issue(key) : null,
                                             () -> healthAttempt == null
                                                     ? callers.dispatchAccount(caller, route, account, requestDispatch)
                                                     : healthAttempt.execute(() -> callers.dispatchAccount(
@@ -1675,7 +1699,8 @@ public final class OpenAiApi {
                 }
                 boolean retry = pooledThrottle
                         ? policy.pauseWithoutProviderHint(adapter.remaining(deadline), request.requestAborted())
-                        : policy.pause(e, adapter.remaining(deadline), request.requestAborted());
+                        : policy.pause(
+                                e, sameTarget ? repeats + 1 : 0, adapter.remaining(deadline), request.requestAborted());
                 if (!retry) {
                     trace.skipRemaining(routes, index + 1, "retry_window_exhausted");
                     throw e;
@@ -1734,7 +1759,10 @@ public final class OpenAiApi {
                     return protocolOutput(protocolGuard, anthropic, response);
                 requireCurrentChatPolicy(caller, route, chatPolicy);
                 if (retrieved != null && cacheKey == null)
-                    return protocolOutput(protocolGuard, anthropic, projectGemini(gemini, response));
+                    return LlmSemanticRouting.Decision.delivered(
+                            routingDecision,
+                            protocolOutput(protocolGuard, anthropic, projectGemini(gemini, response)),
+                            abort);
                 var inspected = retrieved != null
                         ? new LlmChatGuardrails.Output(response, retrieved.reusable() && !compressionMatched)
                         : guardrails.inspectOutput(
@@ -1761,7 +1789,10 @@ public final class OpenAiApi {
                 if (cacheKey != null)
                     result = cacheHeaders.fresh(
                             result, cacheControl, cachedReply && cacheBackend == LlmRegistry.CacheBackend.SHARED);
-                return protocolOutput(protocolGuard, anthropic, projectGemini(gemini, result));
+                return LlmSemanticRouting.Decision.delivered(
+                        routingDecision,
+                        protocolOutput(protocolGuard, anthropic, projectGemini(gemini, result)),
+                        abort);
             } catch (Exception e) {
                 response.abortStream();
                 throw e;
@@ -2101,7 +2132,7 @@ public final class OpenAiApi {
             if (permit == null) throw upstreamUnavailable();
             health = new LlmHealthAttempt(store, permit, abort);
         }
-        var budget = route.timeouts().budget(deadline, false);
+        var budget = route.timeouts().budget(deadline, body.path("stream").asBoolean(false));
         long attemptDeadline = budget.attemptDeadline();
         LlmCallerAccess.Dispatch<GatewayResponse> send = (credential, model, wire, endpoint, secret) -> {
             var outbound =
@@ -2166,7 +2197,7 @@ public final class OpenAiApi {
                     "anthropic".equals(wire));
         };
         var healthAttempt = health;
-        return budget.call(() -> LlmUsageAttempt.withRoute(
+        return budget.call(() -> LlmUsageAttempt.withEnsembleRoute(
                 observation,
                 telemetry,
                 route.adapter(),
@@ -2343,6 +2374,20 @@ public final class OpenAiApi {
             if (value != null && value.isIntegralNumber() && value.canConvertToInt()) return value.intValue();
         }
         return 256;
+    }
+
+    /** No model dispatch. Never reuse provider headers or invent a wait for an unknown phase. */
+    private static GatewayResponse blockedTargets(List<LlmRegistry.Route> routes, long started) {
+        var failure = upstreamUnavailable();
+        var response = error(failure.status, failure.type, failure.code, failure.param, failure.getMessage());
+        long earliest = Long.MAX_VALUE;
+        for (var route : routes) earliest = Math.min(earliest, route.health().retryAfterMillis());
+        // A policy check may have taken longer than the originally observed cooldown.
+        long elapsed = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+        if (earliest <= elapsed) return response;
+        var headers = new java.util.HashMap<>(response.headers());
+        headers.put("retry-after", Long.toString(Math.ceilDiv(earliest - elapsed, 1_000L)));
+        return response.withHeaders(headers);
     }
 
     private static Failure upstreamUnavailable() {

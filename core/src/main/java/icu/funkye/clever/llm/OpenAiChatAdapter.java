@@ -45,6 +45,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
     private final LlmUsageStore usageStore;
     private final OpenAiStreams streams;
     private final boolean completeToolDeltas;
+    private final boolean meterDuration;
+    private final boolean continuousUsage;
     private final AzureOpenAi azure;
     private final BedrockLlm bedrock = new BedrockLlm();
     private final VertexLlm vertex = new VertexLlm();
@@ -102,6 +104,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             AzureOpenAi azure,
             Map<String, String> settings) {
         this.completeToolDeltas = completeToolDeltas(settings);
+        this.meterDuration = enabled(settings, "CLEVER_LLM_AUDIO_REPORTED_DURATION");
+        this.continuousUsage = enabled(settings, "CLEVER_LLM_CHAT_CONTINUOUS_USAGE_STATS");
         this.metrics = metrics;
         this.usageStore = usageStore;
         this.streams = new OpenAiStreams(http, timeout, maxResponseBytes, metrics);
@@ -110,6 +114,18 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         this.timeout = timeout;
         this.maxRequestBytes = maxRequestBytes;
         this.maxResponseBytes = maxResponseBytes;
+    }
+
+    private static boolean enabled(Map<String, String> settings, String key) {
+        return switch (settings.getOrDefault(key, "false")) {
+            case "true" -> true;
+            case "false" -> false;
+            default -> throw new IllegalArgumentException(key + " must be true or false");
+        };
+    }
+
+    ObjectNode chatRequest(byte[] body, LlmRegistry.Capability capability) {
+        return OpenAiChatJson.request(body, continuousUsage && capability == LlmRegistry.Capability.CHAT);
     }
 
     static boolean completeToolDeltas(Map<String, String> settings) {
@@ -607,15 +623,17 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         var request = input.upstream(provider.endpoint(model, input.operation().path()), model.providerModel());
         var attempt = prepareMedia(request, provider, model, abort, key, credential, input.stream(), deadline);
         var usage = attempt.usage();
-        if (input.stream()) return streams.openTranscription(attempt.request(), input, abort, usage, deadline);
+        if (input.stream())
+            return streams.openTranscription(attempt.request(), input, abort, usage, deadline, meterDuration);
         try {
             var upstream = boundedResponse(attempt.request(), abort, remaining(deadline), usage);
             checkStatus(upstream.statusCode(), upstream.headers(), upstream.body());
-            var result = input.response(upstream);
+            var result = input.response(upstream, meterDuration);
             if (result.response().body().length > maxResponseBytes) throw Failure.provider();
             if (usage != null) {
                 usage.content();
-                usage.finish(SUCCESS, result.counts(), null);
+                if (result.audioDurationMillis() != null) usage.finishAudio(SUCCESS, result.audioDurationMillis());
+                else usage.finish(SUCCESS, result.counts(), null);
             }
             return result.response();
         } catch (IOException | InterruptedException | RuntimeException e) {
@@ -1086,8 +1104,10 @@ public final class OpenAiChatAdapter implements AutoCloseable {
 
     record BackgroundResponse(int status, boolean valid) {}
 
-    BackgroundResponse backgroundProbe(LlmRegistry.Model model, URI base, String secret, Duration requestedBudget)
+    BackgroundResponse backgroundProbe(
+            LlmRegistry.Model model, URI base, String secret, LlmHealthPolicy.Background check)
             throws IOException, InterruptedException {
+        var requestedBudget = Duration.ofSeconds(check.timeoutSeconds());
         var budget = requestedBudget.compareTo(timeout) < 0 ? requestedBudget : timeout;
         long deadline = System.nanoTime() + budget.toNanos();
         var target = endpoint(base, "chat/completions");
@@ -1096,8 +1116,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         var body = OpenAiChatJson.JSON
                 .createObjectNode()
                 .put("model", model.name())
-                .put(tokenField, 8);
-        body.putArray("messages").addObject().put("role", "user").put("content", "Respond with OK.");
+                .put(tokenField, check.maxTokens());
+        body.putArray("messages").addObject().put("role", "user").put("content", check.prompt());
         var request = upstreamRequest(target, chatPayload(body, model, target, false, false), secret, false, deadline);
         var result =
                 http.send(request, remaining(deadline), Math.min(maxResponseBytes, 64 * 1024), RequestAbortSignal.NONE);
@@ -1588,8 +1608,11 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         // Preserve the caller's response preferences across attempts.
         var upstream =
                 anthropic ? AnthropicChat.request(body, model.providerModel(), target) : modelPayload(body, model);
-        if (requestUsage) upstream.putObject("stream_options").put("include_usage", true);
-        else upstream.remove("stream_options");
+        if (requestUsage) {
+            var options = upstream.putObject("stream_options").put("include_usage", true);
+            var progress = body.path("stream_options").get("continuous_usage_stats");
+            if (continuousUsage && progress != null) options.set("continuous_usage_stats", progress);
+        } else upstream.remove("stream_options");
         return payload(model.requestParameters()
                 .chat(anthropic ? AnthropicPromptCache.apply(upstream, model) : upstream, anthropic));
     }
@@ -1703,12 +1726,14 @@ public final class OpenAiChatAdapter implements AutoCloseable {
     }
 
     static void checkStatus(int status, java.net.http.HttpHeaders headers, byte[] body) throws HttpTimeoutException {
-        LlmHealthAttempt.status(status);
-        if (LlmRetryPolicy.providerRejection(status))
+        boolean rejected = LlmRetryPolicy.providerRejection(status);
+        long retryAfterMs = rejected || status >= 400 && LlmHealthAttempt.current() != null
+                ? LlmRetryPolicy.retryAfterMillis(headers, java.time.Instant.now())
+                : 0;
+        LlmHealthAttempt.status(status, retryAfterMs);
+        if (rejected)
             throw Failure.rejectedByProvider(
-                    status,
-                    LlmRetryPolicy.retryAfterMillis(headers, java.time.Instant.now()),
-                    LlmProviderThrottle.quotaExhausted(status, headers, body));
+                    status, retryAfterMs, LlmProviderThrottle.quotaExhausted(status, headers, body));
         if (status == 408 || status == 504) throw new HttpTimeoutException("Provider timed out");
         if (status != 200) throw Failure.provider();
     }

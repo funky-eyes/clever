@@ -29,7 +29,14 @@ final class LlmUsageJournal implements AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(LlmUsageJournal.class);
     private static final String PREFIX = "CLEVER_LLM_USAGE_JOURNAL_";
     private final LlmUsageJournalFiles files;
-    private final LlmUsageEventConsumer consumer;
+
+    @FunctionalInterface
+    interface Delivery {
+        void accept(LlmUsageEventCodec.Receipt receipt) throws SQLException;
+    }
+
+    private final Delivery consumer;
+    private final LlmEstimatedQuota estimates;
     private final LlmBillingHealth health;
     private final PlatformRuntimeMetrics metrics;
     private final int retryMillis;
@@ -43,10 +50,9 @@ final class LlmUsageJournal implements AutoCloseable {
     private volatile boolean closing;
 
     // Keep a bounded in-memory copy only if a disk failure prevented sealing the event.
-    private record Submission(String name, LlmUsageEvent.AttemptCompleted event, CompletableFuture<Boolean> sealed) {}
+    private record Submission(String name, LlmUsageEventCodec.Receipt event, CompletableFuture<Boolean> sealed) {}
 
-    private record Entry(String name, LlmUsageEvent.AttemptCompleted unsaved, int failures, long due)
-            implements Delayed {
+    private record Entry(String name, LlmUsageEventCodec.Receipt unsaved, int failures, long due) implements Delayed {
         @Override
         public long getDelay(TimeUnit unit) {
             return unit.convert(due - System.nanoTime(), TimeUnit.NANOSECONDS);
@@ -61,7 +67,7 @@ final class LlmUsageJournal implements AutoCloseable {
     static LlmUsageJournal open(
             Map<String, String> settings,
             String backend,
-            LlmUsageEventConsumer consumer,
+            Delivery consumer,
             LlmBillingHealth health,
             PlatformRuntimeMetrics metrics)
             throws IOException {
@@ -89,7 +95,14 @@ final class LlmUsageJournal implements AutoCloseable {
         var retry = LlmUsageWriteQueue.RetrySettings.from(settings);
         var files = new LlmUsageJournalFiles(Path.of(path), key, backend);
         try {
-            return new LlmUsageJournal(files, capacity, retry.intervalMillis(), consumer, health, metrics);
+            return new LlmUsageJournal(
+                    files,
+                    capacity,
+                    retry.intervalMillis(),
+                    consumer,
+                    health,
+                    metrics,
+                    LlmEstimatedQuota.from(settings));
         } catch (IOException | RuntimeException failure) {
             files.close();
             throw new IOException("Cannot recover usage journal");
@@ -100,12 +113,14 @@ final class LlmUsageJournal implements AutoCloseable {
             LlmUsageJournalFiles files,
             int capacity,
             int retryMillis,
-            LlmUsageEventConsumer consumer,
+            Delivery consumer,
             LlmBillingHealth health,
-            PlatformRuntimeMetrics metrics)
+            PlatformRuntimeMetrics metrics,
+            LlmEstimatedQuota estimates)
             throws IOException {
         this.files = files;
         this.consumer = consumer;
+        this.estimates = estimates;
         this.health = health;
         this.metrics = metrics;
         this.retryMillis = retryMillis;
@@ -132,7 +147,7 @@ final class LlmUsageJournal implements AutoCloseable {
                 return false;
             }
             // Every submission already owns a slot, including during retries and shutdown.
-            writes.add(new Submission(files.next(), event, sealed));
+            writes.add(new Submission(files.next(), LlmUsageEventCodec.Receipt.capture(event, estimates), sealed));
         }
         try {
             return sealed.get(10, TimeUnit.SECONDS);

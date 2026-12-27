@@ -48,6 +48,28 @@ class RuntimeSettingsTest {
     }
 
     @Test
+    void estimatedUsageExclusionDefaultsOffAndHonorsTheEffectiveSetting() throws Exception {
+        String key = "CLEVER_LLM_QUOTA_EXCLUDE_ESTIMATED_USAGE";
+        assertThat(RuntimeSettings.load(Map.of(), directory)).containsEntry(key, "false");
+        Files.writeString(directory.resolve("clever.properties"), "clever.llm.quota.exclude.estimated.usage=true\n");
+        assertThat(RuntimeSettings.load(Map.of(), directory)).containsEntry(key, "true");
+        assertThat(RuntimeSettings.load(Map.of(key, "false"), directory)).containsEntry(key, "false");
+    }
+
+    @Test
+    void estimatedUsageExclusionRejectsAmbiguousValuesForBothAccountingModes() {
+        String key = "CLEVER_LLM_QUOTA_EXCLUDE_ESTIMATED_USAGE";
+        for (String mode : new String[] {"local", "database"}) {
+            for (String invalid : new String[] {"", " ", "TRUE", "True", "true ", "1", "private-value"}) {
+                assertThatThrownBy(() -> RuntimeSettings.load(
+                                Map.of("CLEVER_LLM_ACCOUNTING_MODE", mode, key, invalid), directory))
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessage(key + " must be true or false");
+            }
+        }
+    }
+
+    @Test
     void accountingModeReservesJournalSettingsForLocalDelivery() throws Exception {
         String mode = "CLEVER_LLM_ACCOUNTING_MODE";
         String journal = "CLEVER_LLM_USAGE_JOURNAL_";

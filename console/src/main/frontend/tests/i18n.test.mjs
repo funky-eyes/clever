@@ -13,6 +13,11 @@ test('Chinese and English translate every UI message with no blanks', () => {
   }
 });
 
+test('audio rates cover Fun-ASR and metered uploads in both locales', () => {
+  assert.equal(translate('en-US', 'llmPriceAudioPerSecond'), 'Input audio per second (Fun-ASR and metered uploads)');
+  assert.equal(translate('zh-CN', 'llmPriceAudioPerSecond'), '输入音频每秒单价（Fun-ASR 与按时长计费的上传）');
+});
+
 test('language preference and browser language fallback', () => {
   assert.equal(resolveLocale('zh-CN', ['en-US']), 'zh-CN');
   assert.equal(resolveLocale('en-US', ['zh-CN']), 'en-US');

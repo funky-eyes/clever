@@ -167,7 +167,7 @@ final class OpenAiEmbeddings {
                 || values.size() > MAX_DIMENSIONS
                 || (dimensions != 0 && values.size() != dimensions)) return null;
         var vector = new double[values.size()];
-        double squares = 0;
+        double scale = 0;
         try {
             for (int i = 0; i < vector.length; i++) {
                 var node = values.get(i);
@@ -175,22 +175,32 @@ final class OpenAiEmbeddings {
                 float value = (float) node.doubleValue();
                 if (!Float.isFinite(value)) return null;
                 vector[i] = value;
-                squares += (double) value * value;
+                scale = Math.max(scale, Math.abs(value));
             }
         } catch (JsonNodeException failure) {
             return null;
         }
-        if (squares == 0) return null;
+        if (scale == 0) return null;
+        // Start with the same ratios for proportional inputs, even when their norms round differently.
+        double squares = 0;
+        for (int i = 0; i < vector.length; i++) {
+            vector[i] /= scale;
+            squares += vector[i] * vector[i];
+        }
         double norm = Math.sqrt(squares);
         for (int i = 0; i < vector.length; i++) vector[i] /= norm;
         return vector;
     }
 
     static double cosine(double[] a, double[] b) {
-        if (java.util.Arrays.equals(a, b)) return 1;
+        boolean identical = true;
         double sum = 0;
-        for (int i = 0; i < a.length; i++) sum += a[i] * b[i];
-        return Math.min(1, sum);
+        for (int i = 0; i < a.length; i++) {
+            identical &= a[i] == b[i];
+            sum += a[i] * b[i];
+        }
+        // Rounding a near match up to one must not satisfy an exact threshold.
+        return identical ? 1 : Math.min(Math.nextDown(1d), sum);
     }
 
     private static int floatDimensions(JsonNode vector) {

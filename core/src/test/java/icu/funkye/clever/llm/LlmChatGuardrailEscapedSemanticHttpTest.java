@@ -71,6 +71,24 @@ class LlmChatGuardrailEscapedSemanticHttpTest {
     private static final LocalJwtService JWT =
             new LocalJwtService(Optional.of("test-only-escaped-semantic-signing-key-123"));
 
+    @Test
+    @Timeout(30)
+    void exactDenyDoesNotBlockADifferentDirectionRoundedToOne() throws Exception {
+        try (var fixture = new Fixture("enforce", null, 0, null, 1)) {
+            var input = request();
+            var message =
+                    input.putArray("messages").addObject().put("role", "user").put("content", "near direction");
+            assertThat(message(fixture.post(input.toString()))).isEqualTo("answer");
+            assertThat(fixture.chatHits).hasValue(1);
+            message.put("content", "same direction");
+            assertThat(json(fixture.post(input.toString()), 422)
+                            .at("/error/code")
+                            .asText())
+                    .isEqualTo("guardrail_blocked");
+            assertThat(fixture.chatHits).hasValue(1);
+        }
+    }
+
     // 1. INPUT, buffered JSON history.
     @Test
     @Timeout(30)
@@ -561,12 +579,12 @@ class LlmChatGuardrailEscapedSemanticHttpTest {
                 .textValue();
     }
 
-    private static String config(String mode, String inputMessages, String embeddingId) {
+    private static String config(String mode, String inputMessages, String embeddingId, double threshold) {
         String window = inputMessages == null ? "" : ",\"input_messages\":\"" + inputMessages + "\"";
         return "{\"definitions\":[{\"id\":\"semantic\",\"semantic\":{"
                 + "\"embedding_model_id\":\"" + embeddingId + "\","
                 + "\"direction\":\"both\",\"mode\":\"" + mode + "\",\"timeout_ms\":1000,"
-                + "\"deny_examples\":[\"" + WORD + "\"],\"deny_threshold\":0.99" + window + "}}],"
+                + "\"deny_examples\":[\"" + WORD + "\"],\"deny_threshold\":" + threshold + window + "}}],"
                 + "\"bindings\":[{\"guardrail_id\":\"semantic\",\"scope\":\"deployment\"}]}";
     }
 
@@ -596,6 +614,16 @@ class LlmChatGuardrailEscapedSemanticHttpTest {
 
         /** {@code direction} is the direction of the external inspector, or null for the embedding guardrail. */
         private Fixture(String mode, String inputMessages, int cacheTtl, LlmChatGuardrails.Direction direction)
+                throws Exception {
+            this(mode, inputMessages, cacheTtl, direction, 0.99);
+        }
+
+        private Fixture(
+                String mode,
+                String inputMessages,
+                int cacheTtl,
+                LlmChatGuardrails.Direction direction,
+                double threshold)
                 throws Exception {
             boolean external = direction != null;
             upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -673,7 +701,7 @@ class LlmChatGuardrailEscapedSemanticHttpTest {
                     LlmGuardrailBindings.parse(
                             external
                                     ? "{\"definitions\":[],\"bindings\":[]}"
-                                    : config(mode, inputMessages, embedding.id())));
+                                    : config(mode, inputMessages, embedding.id(), threshold)));
             var router = new Router();
             new OpenAiApi(callers, adapter, 65536, 65536, null, TelemetryTracer.disabled(), guardrails)
                     .register(router);
@@ -734,7 +762,9 @@ class LlmChatGuardrailEscapedSemanticHttpTest {
                             .put("object", "embedding")
                             .put("index", index++)
                             .putArray("embedding");
-                    if (value.contains(WORD)) vector.add(1).add(0);
+                    if (value.equals("near direction")) vector.add(1).add(1e-10);
+                    else if (value.equals("same direction")) vector.add(2).add(-0d);
+                    else if (value.contains(WORD)) vector.add(1).add(0);
                     else vector.add(0).add(1);
                 }
                 response.putObject("usage").put("prompt_tokens", 2).put("total_tokens", 2);

@@ -59,6 +59,9 @@ class LlmBackgroundHealthHttpTest {
     @Timeout(30)
     void checksCurrentPrimaryOnceAcrossReplicasAndSkipsItOnTheDataPlane() throws Exception {
         var status = new AtomicInteger(503);
+        var customStatus = new AtomicInteger(503);
+        var stall = new AtomicReference<CountDownLatch>();
+        var customInput = new AtomicReference<tools.jackson.databind.JsonNode>();
         var probes = new AtomicInteger();
         var plainCalls = new AtomicInteger();
         var handledBy = new AtomicReference<String>();
@@ -76,7 +79,13 @@ class LlmBackgroundHealthHttpTest {
                 boolean probe = "Respond with OK."
                         .equals(input.path("messages").path(0).path("content").textValue());
                 int code = 200;
-                if (probe) {
+                var gate = stall.get();
+                if (gate != null && !gate.await(5, TimeUnit.SECONDS))
+                    throw new AssertionError("timeout fixture was not released");
+                if ("custom-native".equals(model)) {
+                    customInput.set(input);
+                    code = customStatus.get();
+                } else if (probe) {
                     if (input.path("max_tokens").asInt() != 8
                             || input.path("messages").size() != 1) {
                         exchange.sendResponseHeaders(422, -1);
@@ -135,6 +144,7 @@ class LlmBackgroundHealthHttpTest {
             var fallback = provider(writer, team, "fallback", url);
             var chat = model(writer, team, provider, "chat", "primary-native");
             var ignored = model(writer, team, provider, "ignored", "ignored-native");
+            var custom = model(writer, team, provider, "custom", "custom-native");
             model(writer, team, provider, "plain", "plain-native");
             var config = LlmHealthPolicy.parse(
                     JSON.readTree(
@@ -143,11 +153,25 @@ class LlmBackgroundHealthHttpTest {
                     """),
                     null);
             writePolicy(writer, chat, List.of(new LlmRegistry.Target(fallback.id(), "fallback-native")), config);
-            writePolicy(writer, ignored, List.of(), config);
+            var shortProbe = LlmHealthPolicy.parse(
+                    JSON.readTree(
+                            """
+                    {"background_check":{"timeout_seconds":1}}
+                    """),
+                    config);
+            writePolicy(writer, ignored, List.of(), shortProbe);
+            var customPolicy = LlmHealthPolicy.parse(
+                    JSON.readTree(
+                            """
+                {"background_check":{"prompt":"Respond with OK","max_tokens":2,"ignore_statuses":[503],"stale_after_seconds":77}}
+                """),
+                    shortProbe);
+            writePolicy(writer, custom, List.of(), customPolicy);
+            assertThat(reader.fallbacks(team, custom.id()).healthPolicy()).isEqualTo(customPolicy);
             long now = Instant.now().getEpochSecond();
             var token = new ApiTokenRecord(
                     id(), owner.id(), "caller", Set.of("llm.invoke"), Set.of(team), false, now, now + 600, null);
-            writer.issue(token, Set.of(chat.id()));
+            writer.issue(token, Set.of(chat.id(), custom.id()));
             var auth = new AuthService(
                     CleverConfig.fromSystem(),
                     JWT,
@@ -178,6 +202,55 @@ class LlmBackgroundHealthHttpTest {
                 assertThat(reader.targetHealth(team, "ignored", 1).getFirst().phase())
                         .isEqualTo(LlmHealthStore.Phase.HEALTHY);
                 assertThat(plainCalls.get()).isZero();
+                assertThat(customInput.get().at("/messages/0/content").asText()).isEqualTo("Respond with OK");
+                assertThat(customInput.get().path("max_tokens").intValue()).isEqualTo(2);
+                assertThat(customInput.get().path("messages").size()).isOne();
+                var observed = reader.targetHealth(team, "custom", 1).getFirst();
+                assertThat(observed.phase()).isEqualTo(LlmHealthStore.Phase.HEALTHY);
+                assertThat(observed.background().statusCode()).isEqualTo(503);
+                customStatus.set(429);
+                makeDue(writerDb, custom.id(), false);
+                b.tick();
+                assertThat(reader.targetHealth(team, "custom", 1).getFirst().phase())
+                        .isEqualTo(LlmHealthStore.Phase.UNHEALTHY);
+                var lastProbe = customInput.get();
+                var body = CHAT.replace("\"chat\"", "\"custom\"");
+                var blocked = gateway.post("/v1/chat/completions", JWT.issueApiToken(token), body);
+                assertThat(blocked.statusCode()).isEqualTo(503);
+                assertThat(blocked.headers().firstValueAsLong("retry-after").orElseThrow())
+                        .isBetween(50L, 60L);
+                assertThat(blocked.headers().firstValue("cache-control")).contains("no-store");
+                assertThat(blocked.body()).contains("upstream_unavailable").doesNotContain("custom-native");
+                assertThat(customInput.get()).isSameAs(lastProbe);
+                makeDue(writerDb, custom.id(), false);
+                var due = gateway.post("/v1/chat/completions", JWT.issueApiToken(token), body);
+                assertThat(due.statusCode()).isEqualTo(503);
+                assertThat(due.headers().firstValue("retry-after")).isEmpty();
+                assertThat(customInput.get()).isSameAs(lastProbe);
+                try (var c = readerDb.getConnection();
+                        var sql = c.prepareStatement(
+                                "SELECT unhealthy_until - checked_at FROM clever_llm_background_health WHERE model_id=?")) {
+                    sql.setString(1, custom.id());
+                    try (var row = sql.executeQuery()) {
+                        assertThat(row.next()).isTrue();
+                        assertThat(row.getLong(1)).isEqualTo(77_000);
+                    }
+                }
+                // Both probes time out. Only the legacy ignored status list contains 408.
+                makeDue(writerDb, custom.id(), true);
+                makeDue(writerDb, ignored.id(), false);
+                stall.set(new CountDownLatch(1));
+                try {
+                    a.tick();
+                } finally {
+                    stall.getAndSet(null).countDown();
+                }
+                var timedOut = reader.targetHealth(team, "custom", 1).getFirst();
+                assertThat(timedOut.background().statusCode()).isEqualTo(408);
+                assertThat(timedOut.phase()).isEqualTo(LlmHealthStore.Phase.UNHEALTHY);
+                var neutral = reader.targetHealth(team, "ignored", 1).getFirst();
+                assertThat(neutral.background().statusCode()).isEqualTo(408);
+                assertThat(neutral.phase()).isEqualTo(LlmHealthStore.Phase.HEALTHY);
                 assertThat(gateway.post("/v1/chat/completions", JWT.issueApiToken(token), CHAT)
                                 .statusCode())
                         .isEqualTo(200);

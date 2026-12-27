@@ -143,9 +143,10 @@ final class OpenAiStreams implements AutoCloseable {
             OpenAiAudioUpload.Request input,
             RequestAbortSignal abort,
             LlmUsageAttempt usage,
-            long deadline)
+            long deadline,
+            boolean meterDuration)
             throws IOException, InterruptedException {
-        var chunks = new OpenAiAudioUpload.Stream(input, responseLimit, usage);
+        var chunks = new OpenAiAudioUpload.Stream(input, responseLimit, usage, meterDuration);
         return dispatch(request, abort, deadline, new Attempt(chunks, null, usage));
     }
 
@@ -708,7 +709,9 @@ final class OpenAiStreams implements AutoCloseable {
                     byte[] pending = bridge != null ? bridge.pending() : messages.pending();
                     if (pending != null) return boundedFrame(pending);
                 }
-                if (anthropic != null && anthropic.donePending()) return OpenAiStreamChunks.DONE;
+                if (anthropic != null && anthropic.donePending()
+                        || chunks instanceof OpenAiStreamChunks chat && chat.donePending())
+                    return OpenAiStreamChunks.DONE;
                 if (batch == null || !batch.hasRemaining()) {
                     batch = null;
                     if (chunks instanceof BoundedChunks bounded) {
@@ -861,16 +864,22 @@ final class OpenAiStreams implements AutoCloseable {
                     var reported = responses.counts;
                     counts = reported == null && bridge != null ? bridge.counts() : reported;
                 }
-                if (usage != null && !beforeRetry) usage.finish(reason, counts, usageWrites);
+                if (usage != null && !beforeRetry) {
+                    Long millis = chunks instanceof OpenAiAudioUpload.Stream transcript
+                            ? transcript.audioDurationMillis()
+                            : null;
+                    if (LlmUsageStore.chargeableUpload(reason, millis)) usage.finishAudio(reason, millis, usageWrites);
+                    else usage.finish(reason, counts, usageWrites);
+                }
                 if (handedOff) {
                     var healthOutcome =
                             switch (reason) {
                                 case SUCCESS -> LlmHealthStore.Outcome.SUCCESS;
-                                case UPSTREAM_ERROR -> LlmHealthStore.Outcome.FAILURE;
+                                case UPSTREAM_ERROR -> health.transportFailure(false);
                                 case TIMEOUT ->
                                     writing != null && writing != Thread.currentThread()
                                             ? LlmHealthStore.Outcome.NEUTRAL
-                                            : LlmHealthStore.Outcome.FAILURE;
+                                            : health.transportFailure(true);
                                 default -> LlmHealthStore.Outcome.NEUTRAL;
                             };
                     usageWrites.execute(() -> health.finish(healthOutcome));

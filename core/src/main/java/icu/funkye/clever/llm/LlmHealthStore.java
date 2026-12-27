@@ -32,9 +32,30 @@ public interface LlmHealthStore {
         }
     }
 
-    record Candidate(Target target, Phase phase, BackgroundStatus background) {
+    /** Remaining time at observation. Zero means there is no reliable retry hint. */
+    record Candidate(Target target, Phase phase, BackgroundStatus background, long retryAfterMillis) {
         public Candidate(Target target, Phase phase) {
             this(target, phase, null);
+        }
+
+        public Candidate(Target target, Phase phase, BackgroundStatus background) {
+            this(target, phase, background, 0);
+        }
+
+        public static long retryAfter(
+                long now,
+                long cooldownUntil,
+                long recoveryUntil,
+                long unhealthyUntil,
+                long probeDue,
+                long probeLeaseUntil) {
+            long until = Math.max(cooldownUntil, recoveryUntil);
+            if (unhealthyUntil > now) {
+                // An overdue or in-flight probe can change the result at any moment.
+                if (probeDue <= now || probeLeaseUntil > now) return 0;
+                until = Math.max(until, Math.min(unhealthyUntil, probeDue));
+            }
+            return Math.max(0, until - now);
         }
     }
 
@@ -59,6 +80,11 @@ public interface LlmHealthStore {
     Permit acquire(Target target, long leaseMillis) throws SQLException;
 
     void observe(Permit permit, Outcome outcome) throws SQLException;
+
+    /** Older implementations retain fixed cooldowns when a provider supplies a hint. */
+    default void observe(Permit permit, Outcome outcome, long retryAfterMs) throws SQLException {
+        observe(permit, outcome);
+    }
 
     default BackgroundPermit claimBackground(Target target) throws SQLException {
         return null;

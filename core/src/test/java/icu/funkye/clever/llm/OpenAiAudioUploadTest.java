@@ -257,6 +257,109 @@ class OpenAiAudioUploadTest {
         assertThatThrownBy(() -> stream.end(false)).isInstanceOf(OpenAiApi.Failure.class);
     }
 
+    @Test
+    void onlyOneUnambiguousPositiveMillisecondReportCanSettleAnUpload() {
+        var json = parse(MODEL + FILE, TRANSCRIPTION);
+        var verbose = parse(MODEL + FILE + text("response_format", "verbose_json"), TRANSLATION);
+        var plain = parse(MODEL + FILE + text("response_format", "text"), TRANSCRIPTION);
+        assertThat(plain.response(response("text/plain", bytes("duration: 12.3")), true)
+                        .audioDurationMillis())
+                .isNull();
+        String typed = "{\"type\":\"duration\",\"seconds\":2.75}";
+        var twoSeconds = uploadJson("\"usage\":" + typed);
+        assertThat(json.response(twoSeconds).audioDurationMillis()).isNull();
+        assertThat(json.response(twoSeconds, false).audioDurationMillis()).isNull();
+        assertThat(json.response(twoSeconds, true).audioDurationMillis()).isEqualTo(2750L);
+        assertThat(json.response(uploadJson("\"duration\":2.75"), true).audioDurationMillis())
+                .isNull();
+        assertThat(verbose.response(uploadJson("\"duration\":2.7500"), true).audioDurationMillis())
+                .isEqualTo(2750L);
+        assertThat(verbose.response(uploadJson("\"duration\":1e-3"), true).audioDurationMillis())
+                .isEqualTo(1L);
+        assertThat(verbose.response(uploadJson("\"duration\":999999999.999"), true)
+                        .audioDurationMillis())
+                .isEqualTo(999_999_999_999L);
+        assertThat(json.response(uploadJson("\"usage\":" + typed + ",\"duration\":2.75000"), true)
+                        .audioDurationMillis())
+                .isEqualTo(2750L);
+        for (String invalid : List.of(
+                "\"duration\":2.75,\"usage\":null",
+                "\"duration\":2.75,\"usage\":{}",
+                "\"duration\":2.75,\"usage\":{\"seconds\":2.75}",
+                "\"usage\":{\"type\":\"duration\"}",
+                "\"usage\":{\"type\":\"duration\",\"milliseconds\":2750}",
+                "\"usage\":{\"type\":\"duration\",\"seconds\":2.75,\"request_id\":\"private\"}",
+                "\"usage\":{\"type\":\"duration\",\"seconds\":null}",
+                "\"usage\":{\"type\":\"duration\",\"seconds\":\"2.75\"}",
+                "\"usage\":{\"type\":\"duration\",\"seconds\":false}",
+                "\"usage\":{\"type\":\"duration\",\"seconds\":-1}",
+                "\"usage\":" + typed + ",\"duration\":2.75000000000000001",
+                "\"usage\":" + typed + ",\"duration\":2.76",
+                "\"usage\":" + typed.replace("2.75", "2.75000000000000001"),
+                "\"duration\":0",
+                "\"duration\":1000000000",
+                "\"duration\":9999999999999999999",
+                "\"duration\":1e-100",
+                "\"duration\":2.7501",
+                "\"duration\":0.0009")) {
+            assertThat(verbose.response(uploadJson(invalid), true).audioDurationMillis())
+                    .as(invalid)
+                    .isNull();
+        }
+        var tokens = verbose.response(
+                uploadJson(
+                        """
+                "duration":2.75,"usage":{"type":"tokens","input_tokens":7,"output_tokens":3,"total_tokens":10}
+                """),
+                true);
+        assertThat(tokens.audioDurationMillis()).isNull();
+        assertThat(tokens.counts()).isEqualTo(new LlmUsageStore.Counts(7, 3, null, 10));
+        for (String error : List.of("null", "false", "{\"message\":\"private\"}"))
+            assertThatThrownBy(() -> verbose.response(uploadJson("\"usage\":" + typed + ",\"error\":" + error), true))
+                    .isInstanceOf(OpenAiApi.Failure.class);
+    }
+
+    private static ApacheLlmTransport.Response uploadJson(String properties) {
+        return response("application/json", bytes("{\"text\":\"ok\"," + properties + "}"));
+    }
+
+    @Test
+    void aTranscriptStreamOnlyMetersAnExplicitReportOnAValidDoneEvent() {
+        var request = parse(MODEL + FILE + text("stream", "true"), TRANSCRIPTION);
+        String delta =
+                """
+                {"type":"transcript.text.delta","delta":"ok","usage":{"type":"duration","seconds":15}}
+                """;
+        String end =
+                """
+                {"type":"transcript.text.done","text":"ok","usage":{"type":"duration","seconds":2.375}}
+                """;
+        var disabled = new OpenAiAudioUpload.Stream(request, LIMIT, null);
+        disabled.project(bytes(end));
+        assertThat(disabled.audioDurationMillis()).isNull();
+        var valid = new OpenAiAudioUpload.Stream(request, LIMIT, null, true);
+        valid.project(bytes(delta));
+        assertThat(valid.audioDurationMillis()).isNull();
+        valid.project(bytes(end));
+        assertThat(valid.audioDurationMillis()).isEqualTo(2375L);
+        assertThat(valid.counts()).isNull();
+        assertThatThrownBy(() -> valid.project(bytes(end))).isInstanceOf(OpenAiApi.Failure.class);
+        for (String value : List.of(
+                end.replace("2.375", "2.37500000000000001"),
+                end.replace("\"usage\":", "\"duration\":15,\"usage\":"),
+                "{\"type\":\"transcript.text.done\",\"text\":\"ok\",\"duration\":2.375}")) {
+            var unknown = new OpenAiAudioUpload.Stream(request, LIMIT, null, true);
+            unknown.project(bytes(value));
+            assertThat(unknown.audioDurationMillis()).isNull();
+        }
+        for (String field : List.of("\"error\":null,", "\"logprobs\":false,")) {
+            var invalid = new OpenAiAudioUpload.Stream(request, LIMIT, null, true);
+            assertThatThrownBy(() -> invalid.project(bytes("{" + field + end.substring(1))))
+                    .isInstanceOf(OpenAiApi.Failure.class);
+            assertThat(invalid.audioDurationMillis()).isNull();
+        }
+    }
+
     private static OpenAiAudioUpload.Stream transcriptionStream(String format) {
         var request = parse(MODEL + FILE + text("stream", "true") + text("response_format", format), TRANSCRIPTION);
         return new OpenAiAudioUpload.Stream(request, LIMIT, null);

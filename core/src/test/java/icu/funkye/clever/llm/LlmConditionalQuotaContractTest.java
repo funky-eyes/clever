@@ -98,6 +98,8 @@ class LlmConditionalQuotaContractTest {
 
             verifyMemberSelectors(identities, team, outside, policies, replica);
 
+            verifyNestedPolicies(primary, policies, replica, identities, registry);
+
             var combined = new LlmQuotaPolicy.Group(List.of("provider", "caller", "model"));
             var dimensions = policies.createPolicy(team, definition(teamMatch, combined, DAY, 1));
             var aliceBucket = dimensions.definition().bucket(alice, model, Instant.EPOCH);
@@ -283,6 +285,81 @@ class LlmConditionalQuotaContractTest {
         }
     }
 
+    private static void verifyNestedPolicies(
+            DataSource primary,
+            JdbcLlmQuotaStore policies,
+            JdbcLlmQuotaStore replica,
+            JdbcIdentityStore identities,
+            JdbcLlmRegistry registry)
+            throws Exception {
+        var a = new JdbcLlmUsageStore(primary);
+        String team =
+                identities.createTeam("nested-" + id(), "", null, List.of()).id();
+        String outside =
+                identities.createTeam("nested-" + id(), "", null, List.of()).id();
+        var model = model(registry, team);
+        var other = model(registry, outside);
+        String alice = caller(primary, team);
+        String bob = caller(primary, team);
+        String unaffiliated = caller(primary, outside);
+        String conditional =
+                """
+            {"name":"nested","window":"day","window_type":"%s","max_requests":1,
+             "conditions":[{"dimension":"api_key","operator":"in","value":["%s","%s"]},
+                {"logic":"or","children":[{"dimension":"team","operator":"==","value":"%s"},
+                                        {"dimension":"model","operator":"==","value":"%s"}]}]}""";
+        for (var foreign : List.of(
+                conditional.formatted("fixed", alice, unaffiliated, team, model.id()),
+                conditional.formatted("fixed", alice, bob, outside, model.id()),
+                conditional.formatted("fixed", alice, bob, team, other.id()))) {
+            assertThatThrownBy(() -> policies.createPolicy(team, LlmQuotaPolicy.fromJson(foreign)))
+                    .isInstanceOf(NoSuchElementException.class);
+        }
+        var fixed = LlmQuotaPolicy.fromJson(conditional.formatted("fixed", alice, bob, team, model.id()));
+        var sliding = LlmQuotaPolicy.fromJson(conditional.formatted("sliding", alice, bob, team, model.id()));
+        var nested = policies.createPolicy(team, fixed);
+        assertThat(replica.policy(team, nested.id())).isEqualTo(nested);
+        assertThat(a.begin(key(), alice, model, false, 0)).isTrue();
+        assertThat(uses(primary, nested.id(), team)).isOne();
+        assertThatThrownBy(() -> replica.replacePolicy(team, nested.id(), 1, sliding))
+                .isInstanceOf(LlmRegistry.Conflict.class);
+        assertThat(uses(primary, nested.id(), team)).isOne();
+        var updatedMode = replica.replacePolicy(team, nested.id(), 0, sliding);
+        assertThat(policies.policy(team, nested.id())).isEqualTo(updatedMode);
+        assertThat(uses(primary, nested.id(), team)).isZero();
+        // The direct JDBC-only adapter has no per-instance store. It cannot silently apply a fixed counter.
+        assertThatThrownBy(() -> a.begin(key(), alice, model, false, 0)).isInstanceOf(java.sql.SQLException.class);
+        assertThat(uses(primary, nested.id(), team)).isZero();
+        var composite = LlmQuotaPolicy.fromJson(
+                """
+            {"name":"nested","limits":{"tpm":5,"concurrency":2,"window_type":"sliding"},
+             "conditions":[{"dimension":"api_key","operator":"==","value":"%s"}]}"""
+                        .formatted(alice));
+        var combined = replica.replacePolicy(team, nested.id(), 1, composite);
+        assertThat(policies.policy(team, nested.id())).isEqualTo(combined);
+        assertThatThrownBy(() -> a.begin(key(), alice, model, false, 0)).isInstanceOf(java.sql.SQLException.class);
+        assertThat(a.begin(key(), bob, model, false, 0)).isTrue();
+        assertThat(uses(primary, nested.id(), team)).isZero();
+        policies.replacePolicy(team, nested.id(), 2, fixed);
+        assertThat(a.begin(key(), alice, model, false, 0)).isTrue();
+        assertThat(uses(primary, nested.id(), team)).isOne();
+        replica.replacePolicy(team, nested.id(), 3, composite);
+        assertThat(uses(primary, nested.id(), team)).isZero();
+        policies.deletePolicy(team, nested.id(), 4);
+
+        var key = new LlmBudgetTags.Key(team, "team/" + team);
+        a.spend().replaceBudgetTags(key, new LlmBudgetTags.Assignment(0, Map.of("region", "verified")));
+        var byTag = LlmQuotaPolicy.fromJson(
+                """
+            {"name":"region","window":"day","max_requests":1,"group_by":"caller_tag:region",
+             "conditions":[{"dimension":"tag:region","operator":"==","value":"verified"}]}
+            """);
+        var saved = policies.createPolicy(team, byTag);
+        assertThat(a.begin(key(), alice, model, false, 0)).isTrue();
+        assertThatThrownBy(() -> a.begin(key(), bob, model, false, 0)).isInstanceOf(LlmQuotaStore.Exceeded.class);
+        policies.deletePolicy(team, saved.id(), 0);
+    }
+
     private static void verifyMemberSelectors(
             JdbcIdentityStore identities,
             String team,
@@ -293,6 +370,19 @@ class LlmConditionalQuotaContractTest {
         identities.ensureBuiltInRoles();
         var member = identities.createUser("member-" + id(), null, null, "hash", false, List.of());
         identities.addTeamMembers(team, List.of(new MemberSeed(member.id(), "developer")));
+        var memberCondition = LlmQuotaPolicy.fromJson(
+                """
+            {"name":"owner","conditions":[{"dimension":"member","operator":"==","value":"%s"}],
+             "window":"day","max_requests":1}
+            """
+                        .formatted(member.id()));
+        assertThatThrownBy(() -> policies.createPolicy(outside, memberCondition))
+                .isInstanceOf(NoSuchElementException.class);
+        assertThatThrownBy(() -> policies.createPolicy(LlmRegistry.PLATFORM, memberCondition))
+                .isInstanceOf(NoSuchElementException.class);
+        var memberPolicy = policies.createPolicy(team, memberCondition);
+        assertThat(replica.policy(team, memberPolicy.id())).isEqualTo(memberPolicy);
+        policies.deletePolicy(team, memberPolicy.id(), 0);
         var ownerRule = LlmQuotaPolicy.fromJson(
                 """
                 {"name":"owner","window":"day","max_requests":1,"match":{"member_id":"%s"}}
@@ -329,6 +419,14 @@ class LlmConditionalQuotaContractTest {
                 LlmQuotaPolicy.fromJson(
                         """
                 {"name":"owner","window":"day","max_requests":1,"match":{"member_id":"%s"}}
+                """
+                                .formatted(owner.id())));
+        // Even after a JDBC denial the same replica must still have this entire local allowance.
+        var combined = quotas.createPolicy(
+                team,
+                LlmQuotaPolicy.fromJson(
+                        """
+                {"name":"combined","limits":{"rpd":1,"tpd":1,"concurrency":1},"match":{"member_id":"%s"}}
                 """
                                 .formatted(owner.id())));
         var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
@@ -399,6 +497,7 @@ class LlmConditionalQuotaContractTest {
             assertThat(writer.aggregate(team, ownerToken, model.id()).total()).isEqualByComparingTo("4");
             assertThat(writer.aggregate(team, peerToken, model.id()).total()).isEqualByComparingTo("3");
             assertThat(uses(primary, member.id(), team)).isZero();
+            assertThat(uses(primary, combined.id(), team)).isZero();
             assertThat(queue.queued()).isZero();
         }
     }

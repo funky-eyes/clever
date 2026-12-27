@@ -76,6 +76,47 @@ class LlmSemanticRoutingTest {
     }
 
     @Test
+    void requiresExplicitBoundedSessionAffinitySettings() {
+        var base = settings("embed", DEFAULT).toJson();
+        assertThat(LlmSemanticRouting.Settings.parse(base).toJson()).isEqualTo(base);
+        var input = base.deepCopy();
+        var options = input.putObject("session_affinity");
+        assertThat(LlmSemanticRouting.Settings.parse(input).toJson().path("session_affinity"))
+                .isEqualTo(JSON.createObjectNode().put("enabled", false).put("ttl_seconds", 3600));
+        options.put("enabled", true);
+        var valid = LlmSemanticRouting.Settings.parse(input);
+        var defaults = valid.toJson().path("session_affinity");
+        assertThat(defaults.path("enabled").booleanValue()).isTrue();
+        assertThat(defaults.path("ttl_seconds").longValue()).isEqualTo(3600);
+        for (boolean enabled : List.of(false, true)) {
+            for (int seconds : List.of(60, 604800)) {
+                options.put("enabled", enabled).put("ttl_seconds", seconds);
+                assertThat(LlmSemanticRouting.Settings.parse(input).toJson()).isEqualTo(input);
+            }
+        }
+        for (String invalid : List.of(
+                "false",
+                "null",
+                "[]",
+                "{\"enabled\":null}",
+                "{\"enabled\":1}",
+                "{\"enabled\":\"true\"}",
+                "{\"extra\":1}",
+                "{\"ttl_seconds\":59}",
+                "{\"ttl_seconds\":604801}",
+                "{\"ttl_seconds\":9223372036854775808}",
+                "{\"ttl_seconds\":60.0}",
+                "{\"ttl_seconds\":null}",
+                "{\"ttl_seconds\":true}",
+                "{\"ttl_seconds\":\"60\"}")) {
+            input.set("session_affinity", JSON.readTree(invalid));
+            assertThatThrownBy(() -> LlmSemanticRouting.Settings.parse(input))
+                    .as(invalid)
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
     void usesOnlyTheLatestEligibleUserText() {
         var history = (ObjectNode)
                 JSON.readTree(

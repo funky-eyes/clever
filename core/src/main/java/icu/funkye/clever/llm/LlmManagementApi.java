@@ -1397,6 +1397,7 @@ public final class LlmManagementApi {
                 "strategy",
                 "primary_weight",
                 "primary_priority",
+                "fallback_order",
                 "hash_on",
                 "primary_retries",
                 "primary_tags",
@@ -1441,12 +1442,8 @@ public final class LlmManagementApi {
                 model.capability(), input.isEmpty(), strategy, primaryWeight, primaryPriority, retry, health);
         if (health != null && health.background() != null) {
             var primary = registry.provider(team(r), model.providerId()).orElseThrow(LlmRegistry.Conflict::new);
-            if (LlmRegistry.PLATFORM.equals(model.teamId())
-                    || model.capability() != LlmRegistry.Capability.CHAT
-                    || !"openai".equals(primary.adapter())
-                    || LlmWildcardAlias.wildcard(model.name())
-                    || model.providerModel().contains("*"))
-                throw new BadInput("Background health requires a concrete team OpenAI Chat model");
+            requireProbeTarget(
+                    model.teamId(), model.name(), model.capability(), primary.adapter(), model.providerModel());
         }
         var primaryTimeouts = targetTimeouts(b, "primary_", current.timeouts().primary());
         var primaryNetworks = modelNetworks(b.get("primary_allowed_cidrs"), current.primaryNetworks());
@@ -1529,8 +1526,7 @@ public final class LlmManagementApi {
         }
         LlmRoutingOptions options;
         try {
-            options = LlmRoutingOptions.parse(
-                    b, current.routingOptions(), strategy == LlmRegistry.RoutingStrategy.CONSISTENT_HASH);
+            options = LlmRoutingOptions.parse(b, current.routingOptions(), strategy);
         } catch (IllegalArgumentException invalid) {
             throw new BadInput(invalid.getMessage());
         }
@@ -1630,6 +1626,16 @@ public final class LlmManagementApi {
         }
     }
 
+    private static void requireProbeTarget(
+            String team, String name, LlmRegistry.Capability capability, String adapter, String upstream) {
+        if (LlmRegistry.PLATFORM.equals(team)
+                || capability != LlmRegistry.Capability.CHAT
+                || !"openai".equals(adapter)
+                || LlmWildcardAlias.wildcard(name)
+                || upstream.contains("*"))
+            throw new BadInput("Background health requires a concrete team OpenAI Chat model");
+    }
+
     private static void requirePrimaryOnlyRouting(
             LlmRegistry.Capability capability,
             boolean noFallbacks,
@@ -1638,6 +1644,10 @@ public final class LlmManagementApi {
             int primaryPriority,
             LlmRetryPolicy retry,
             LlmHealthPolicy health) {
+        if (!capability.usesInferenceTimeouts() && retry.backoff() != LlmRetryPolicy.Backoff.FIXED)
+            throw new BadInput("Exponential retry backoff requires an inference target");
+        if (!capability.usesInferenceTimeouts() && health != null && health.cooldownOptions() != null)
+            throw new BadInput("Custom cooldown triggers require an inference target");
         if ((capability == LlmRegistry.Capability.SEMANTIC_CLASSIFIER
                         || capability == LlmRegistry.Capability.REALTIME
                         || capability == LlmRegistry.Capability.FUN_ASR
@@ -1654,7 +1664,7 @@ public final class LlmManagementApi {
     private static void requireRoutingOptions(LlmRegistry.Capability capability, LlmRoutingOptions options) {
         if ((!capability.usesInferenceTimeouts() || capability == LlmRegistry.Capability.SEMANTIC_CLASSIFIER)
                 && !LlmRoutingOptions.DEFAULT.equals(options))
-            throw new BadInput("Unsupported hash sources or target retries for this model");
+            throw new BadInput("Unsupported fallback order, hash sources or target retries for this model");
     }
 
     private static void requireTagRouting(LlmRegistry.Capability capability, LlmRoutingTags policy) {
@@ -1920,12 +1930,16 @@ public final class LlmManagementApi {
             throw new BadInput("A passthrough match requires a passthrough model capability");
         if (match != null && match.bufferedUsage() != null && !upstream.startsWith("POST "))
             throw new BadInput("Buffered passthrough usage requires a POST operation");
-        if (!create && !old.providerId().equals(provider) && old.capability() == capability) {
+        if (!create
+                && (old.capability() == LlmRegistry.Capability.RESPONSES_AUTO
+                        || old.capability() != capability
+                        || !old.providerId().equals(provider)
+                        || !old.providerModel().equals(upstream))) {
             var routing = registry.fallbacks(team(r), old.id());
-            requireEffortMapping(routing.effortMappings().primary(), capability, selected.adapter());
-        }
-        if (!create && (old.capability() == LlmRegistry.Capability.RESPONSES_AUTO || old.capability() != capability)) {
-            var routing = registry.fallbacks(team(r), old.id());
+            if (routing.healthPolicy() != null && routing.healthPolicy().background() != null)
+                requireProbeTarget(team(r), name, capability, selected.adapter(), upstream);
+            if (old.capability() == capability && !old.providerId().equals(provider))
+                requireEffortMapping(routing.effortMappings().primary(), capability, selected.adapter());
             if (old.capability() != capability) {
                 if (!routing.effortMappings().equals(LlmEffortMapping.Policy.DEFAULT))
                     throw new BadInput("Clear the effort mappings before changing the model capability");
@@ -1943,7 +1957,7 @@ public final class LlmManagementApi {
                         routing.healthPolicy());
                 for (var target : routing.targets())
                     requireCompatible(team(r), target.providerId(), capability, target.providerModel());
-            } else {
+            } else if (old.capability() == LlmRegistry.Capability.RESPONSES_AUTO) {
                 requireResponsesSurface(routing.responsesSurfaces().primary(), capability, selected.adapter(), probe);
             }
         }

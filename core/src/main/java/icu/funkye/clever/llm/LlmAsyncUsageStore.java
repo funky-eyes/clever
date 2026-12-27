@@ -59,30 +59,41 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
             CleverConfig config,
             PlatformRuntimeMetrics metrics)
             throws IOException {
+        return fromSettings(durable, queue, prices, config, metrics, RuntimeSettings.getenv());
+    }
+
+    static LlmAsyncUsageStore fromSettings(
+            JdbcLlmUsageStore durable,
+            LlmUsageWriteQueue queue,
+            LlmPriceSnapshot prices,
+            CleverConfig config,
+            PlatformRuntimeMetrics metrics,
+            Map<String, String> settings)
+            throws IOException {
         // Validate budget settings at startup even when only local delivery needs the watchdog.
-        var health = LlmBillingHealth.fromSystem();
-        if ("database".equals(RuntimeSettings.getenv("CLEVER_LLM_ACCOUNTING_MODE")))
-            return database(durable, queue, metrics);
-        var local = new LlmLocalAccounting(durable, queue, prices, null, health);
+        var health = LlmBillingHealth.configured(settings);
+        var estimates = LlmEstimatedQuota.from(settings);
+        if ("database".equals(settings.get("CLEVER_LLM_ACCOUNTING_MODE")))
+            return database(durable, queue, metrics, estimates);
+        var local = new LlmLocalAccounting(durable, queue, prices, null, health, estimates);
         var journal = LlmUsageJournal.open(
-                RuntimeSettings.getenv(),
-                config.databaseDialect() + "\0" + config.databaseUrl(),
-                event -> local.replay((LlmUsageEvent.AttemptCompleted) event),
-                health,
-                metrics);
+                settings, config.databaseDialect() + "\0" + config.databaseUrl(), local::replay, health, metrics);
         return new LlmAsyncUsageStore(durable, queue, local, journal);
     }
 
     static LlmAsyncUsageStore database(JdbcLlmUsageStore durable, LlmUsageWriteQueue queue, LlmPriceSnapshot prices) {
-        return database(durable, queue, PlatformRuntimeMetrics.disabled());
+        return database(durable, queue, PlatformRuntimeMetrics.disabled(), LlmEstimatedQuota.CHARGE);
     }
 
     private static LlmAsyncUsageStore database(
-            JdbcLlmUsageStore durable, LlmUsageWriteQueue queue, PlatformRuntimeMetrics metrics) {
+            JdbcLlmUsageStore durable,
+            LlmUsageWriteQueue queue,
+            PlatformRuntimeMetrics metrics,
+            LlmEstimatedQuota estimates) {
         return new LlmAsyncUsageStore(
                 durable,
                 queue,
-                new LlmDatabaseAccounting(durable, metrics, queue),
+                new LlmDatabaseAccounting(durable, metrics, queue, estimates),
                 null,
                 queue.publisher(new LlmJdbcUsageEventConsumer(durable)));
     }
@@ -172,10 +183,26 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
             boolean countOnly,
             LlmRoutingSignal.Attempt route,
             String account) {
+        return beginRoutedAdmission(
+                key, credential, model, streaming, start, leaseMillis, countOnly, route, account, null);
+    }
+
+    Admission beginRoutedAdmission(
+            Key key,
+            String credential,
+            LlmRegistry.Model model,
+            boolean streaming,
+            long start,
+            long leaseMillis,
+            boolean countOnly,
+            LlmRoutingSignal.Attempt route,
+            String account,
+            LlmRequestQuota.Ticket ticket) {
+        var claim = ticket == null ? null : ticket.claim(key);
         var attempt = new LlmAccountingAttempt(
                 key, credential, model, streaming, start, leaseMillis, countOnly, route, account);
         if (started.putIfAbsent(key, attempt) != null) return Admission.DUPLICATE;
-        return admit(attempt, route);
+        return admit(attempt, route, claim);
     }
 
     boolean budgetExcluded(
@@ -188,12 +215,12 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
                 snapshot, credential, LlmBudgetTags.resolve(snapshot.tags(), credential, model), pricing, now);
     }
 
-    private Admission admit(LlmAccountingAttempt attempt, LlmRoutingSignal.Attempt route) {
+    private Admission admit(LlmAccountingAttempt attempt, LlmRoutingSignal.Attempt route, LlmRequestQuota.Claim claim) {
         boolean tracked = false;
         boolean reserved = false;
         boolean active = false;
         try {
-            var admission = accounting.reserveRates(attempt, route, quotaClock);
+            var admission = accounting.reserveRates(attempt, route, quotaClock, claim);
             if (!admission.admitted()) return admission;
             if (journal == null) {
                 // A database admission can commit a durable hold. Secure its tracking slot before JDBC.
@@ -219,6 +246,7 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
                 attempt.untracked();
                 accounting.dropped(attempt.countOnly);
             }
+            if (claim != null) claim.confirm();
             return admission;
         } finally {
             if (!active) {

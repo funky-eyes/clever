@@ -58,6 +58,15 @@ public final class LlmBudgetNotifier implements AutoCloseable {
             LlmSpendStore store, ApacheLlmTransport http, UpstreamTargetPolicy targets) {
         String endpoint = RuntimeSettings.getenv(URL_KEY);
         String bearer = RuntimeSettings.getenv(BEARER_KEY);
+        return configured(store, http, targets, endpoint, bearer);
+    }
+
+    static LlmBudgetNotifier configured(
+            LlmSpendStore store,
+            ApacheLlmTransport http,
+            UpstreamTargetPolicy targets,
+            String endpoint,
+            String bearer) {
         if (endpoint == null || endpoint.isBlank()) {
             if (bearer != null && !bearer.isBlank())
                 throw new IllegalArgumentException("Budget webhook credentials require a destination");

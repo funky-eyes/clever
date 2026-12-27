@@ -14,7 +14,15 @@ final class LlmDatabaseAccounting extends LlmAccountingStrategy {
     private final LlmUsageWriteQueue queue;
 
     LlmDatabaseAccounting(JdbcLlmUsageStore durable, PlatformRuntimeMetrics metrics, LlmUsageWriteQueue queue) {
-        super(new LlmLocalQuotaAdmission(true));
+        this(durable, metrics, queue, LlmEstimatedQuota.CHARGE);
+    }
+
+    LlmDatabaseAccounting(
+            JdbcLlmUsageStore durable,
+            PlatformRuntimeMetrics metrics,
+            LlmUsageWriteQueue queue,
+            LlmEstimatedQuota estimates) {
+        super(new LlmLocalQuotaAdmission(true, estimates));
         this.durable = durable;
         this.metrics = metrics;
         this.queue = queue;
@@ -100,6 +108,6 @@ final class LlmDatabaseAccounting extends LlmAccountingStrategy {
             throws SQLException {
         return audio
                 ? durable.finishAudio(key, outcome, audioMillis, duration, first, refundable)
-                : durable.finish(key, outcome, counts, duration, first, refundable);
+                : durable.finish(key, outcome, counts, duration, first, refundable, quotas.estimates);
     }
 }

@@ -1113,6 +1113,20 @@ class LlmUsageContractTest {
             new JdbcSchemaMigrator(db, dialect).migrate();
             if (dialect != StandardDatabaseDialect.H2) verifyAuthenticationRecovery(db, replica, url, user, password);
             verifyAsyncUsageAcrossPools(db, replica);
+            if (dialect != StandardDatabaseDialect.H2) {
+                LlmStreamUsageHttpTest.verifyExternal(db);
+                LlmUploadBillingTest.verify(db);
+                for (String mode : List.of("local", "database")) {
+                    for (String exclusion : List.of("false", "true"))
+                        LlmEstimatedQuotaTest.exercise(
+                                db,
+                                Map.of(
+                                        "CLEVER_LLM_ACCOUNTING_MODE",
+                                        mode,
+                                        "CLEVER_LLM_QUOTA_EXCLUDE_ESTIMATED_USAGE",
+                                        exclusion));
+                }
+            }
             String requestId = UUID.randomUUID().toString();
             var team = new JdbcIdentityStore(db)
                     .createTeam("usage-" + requestId, "", null, List.of())

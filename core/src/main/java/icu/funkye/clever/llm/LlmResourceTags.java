@@ -33,19 +33,25 @@ public final class LlmResourceTags {
         if (tags.isEmpty()) return Map.of();
         var result = new TreeMap<String, String>();
         tags.forEach((key, value) -> {
-            if (key == null || !KEY.matcher(key).matches())
-                throw new IllegalArgumentException("Invalid resource tag key");
-            if (value == null
-                    || value.isEmpty()
-                    || value.codePointCount(0, value.length()) > MAX_VALUE_LENGTH
-                    || whitespace(value.codePointAt(0))
-                    || whitespace(value.codePointBefore(value.length()))
-                    || value.codePoints()
-                            .anyMatch(cp -> Character.isISOControl(cp) || Character.getType(cp) == Character.SURROGATE))
-                throw new IllegalArgumentException("Invalid resource tag value");
+            if (!validKey(key)) throw new IllegalArgumentException("Invalid resource tag key");
+            if (!validValue(value)) throw new IllegalArgumentException("Invalid resource tag value");
             result.put(key, value);
         });
         return Collections.unmodifiableMap(result);
+    }
+
+    public static boolean validKey(String key) {
+        return key != null && KEY.matcher(key).matches();
+    }
+
+    public static boolean validValue(String value) {
+        return value != null
+                && !value.isEmpty()
+                && value.codePointCount(0, value.length()) <= MAX_VALUE_LENGTH
+                && !whitespace(value.codePointAt(0))
+                && !whitespace(value.codePointBefore(value.length()))
+                && value.codePoints()
+                        .noneMatch(cp -> Character.isISOControl(cp) || Character.getType(cp) == Character.SURROGATE);
     }
 
     private static boolean whitespace(int cp) {

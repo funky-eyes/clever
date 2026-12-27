@@ -3,7 +3,12 @@ import { Alert, Button, Form, Input, InputNumber, Modal, Select, Space, Switch, 
 import { ApiHttpError } from '../api-error';
 import type { MessageKey } from '../i18n';
 import { supportsModelCapability, type LlmApi, type Model, type Provider } from '../llm-data';
-import { hashSourcesForSave, routingControls, savedTargetRetries, validHashSources, validTargetRetries, type HashSource } from '../llm-routing-options';
+import {
+  canProbe, cooldownFields, cooldownForSave, cooldownStatuses, fallbackOrderForSave, hashSourcesForSave,
+  probeFields, probeForSave, probePrompts, routingControls, savedTargetRetries, validCooldown, validHashSources,
+  validBackoff, validProbe, validProbeObservation, validTargetRetries,
+  type BackgroundCheck, type Backoff, type CooldownRules, type FallbackOrder, type HashSource, type ProbeObservation,
+} from '../llm-routing-options';
 import { upstreamModelHelp } from '../llm-provider-help';
 
 const strategies = ['failover', 'round_robin', 'consistent_hash', 'least_cost', 'least_latency', 'least_busy'] as const;
@@ -33,13 +38,16 @@ type Target = {
   mid_conversation_system?: InstructionPolicy;
 };
 type RetryPolicy = {
+  backoff?: Backoff;
   max_fallbacks: number;
   same_target_retries: number;
   delay_ms: number;
   retryable_statuses: number[];
   max_retry_after_ms: number;
 };
-type HealthPolicy = { failure_threshold: number; cooldown_ms: number };
+type HealthPolicy = CooldownRules & { failure_threshold: number; cooldown_ms: number; background_check?: BackgroundCheck };
+const cooldownOptions = cooldownStatuses.map(status => ({ value: status, label: String(status) }));
+const probeStatusOptions = Array.from({ length: 300 }, (_, i) => ({ label: String(i + 300), value: i + 300 }));
 const DEFAULT_HEALTH: HealthPolicy = { failure_threshold: 3, cooldown_ms: 30000 };
 const healthLabels = {
   healthy: 'llmHealthHealthy',
@@ -48,9 +56,10 @@ const healthLabels = {
   recovering: 'llmHealthRecovering',
   unhealthy: 'llmHealthUnhealthy',
 } as const;
-type TargetHealth = { provider_id: string; status: keyof typeof healthLabels };
+type TargetHealth = ProbeObservation & { provider_id: string; status: keyof typeof healthLabels };
 type RoutingFields = {
   strategy: Strategy;
+  fallback_order?: FallbackOrder;
   primary_weight?: number;
   primary_priority?: number;
   hash_on?: HashSource[];
@@ -63,6 +72,8 @@ type RoutingFields = {
   targets: Target[];
   retry_policy: RetryPolicy;
   health_enabled: boolean;
+  custom_triggers: boolean;
+  background_enabled?: boolean;
   health_policy: HealthPolicy;
 };
 
@@ -71,8 +82,10 @@ function validHealth(policy: HealthPolicy | undefined, targets: TargetHealth[] |
   return !!policy && Number.isInteger(policy.failure_threshold)
     && policy.failure_threshold >= 1 && policy.failure_threshold <= 10
     && Number.isInteger(policy.cooldown_ms) && policy.cooldown_ms >= 250 && policy.cooldown_ms <= 300000
+    && validCooldown(policy) && validProbe(policy.background_check)
     && Array.isArray(targets) && targets.length <= 3
-    && targets.every(target => typeof target?.provider_id === 'string' && Object.hasOwn(healthLabels, target.status));
+    && targets.every(target => typeof target?.provider_id === 'string' && Object.hasOwn(healthLabels, target.status)
+      && validProbeObservation(target));
 }
 const RETRY_STATUSES = [409, 425, 429, 500, 503, 529];
 const DEFAULT_RETRY: RetryPolicy = {
@@ -85,7 +98,7 @@ function validRetry(policy: RetryPolicy | undefined) {
   const { max_fallbacks, same_target_retries, delay_ms, retryable_statuses, max_retry_after_ms } = policy;
   const bounded = (value: number, max: number) => Number.isInteger(value) && value >= 0 && value <= max;
   return bounded(max_fallbacks, 2) && bounded(same_target_retries, 2)
-    && bounded(delay_ms, 5000) && bounded(max_retry_after_ms, 5000)
+    && bounded(delay_ms, 5000) && bounded(max_retry_after_ms, 5000) && validBackoff(policy.backoff)
     && Array.isArray(retryable_statuses) && retryable_statuses.every(status => RETRY_STATUSES.includes(status))
     && new Set(retryable_statuses).size === retryable_statuses.length;
 }
@@ -121,6 +134,10 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
     { value: 'api_key', label: t('llmHashKey') }, { value: 'client_ip', label: t('llmHashIp') },
   ];
   const healthEnabled = Form.useWatch('health_enabled', form);
+  const customTriggers = Form.useWatch('custom_triggers', form);
+  const backgroundEnabled = Form.useWatch('background_enabled', form);
+  const probeInterval = Form.useWatch(['health_policy', 'background_check', 'interval_seconds'], form);
+  const showProbes = canProbe(model, providers.find(provider => provider.id === model.provider_id)?.adapter);
   const targets = Form.useWatch('targets', form);
   const savedTargets = useRef<readonly Target[]>([]);
   const [targetHealth, setTargetHealth] = useState<TargetHealth[]>([]);
@@ -152,6 +169,8 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
           !Array.isArray(policy.targets) ||
           policy.targets.length > 2 ||
           (policy.strategy !== undefined && !strategies.includes(policy.strategy)) ||
+          (policy.fallback_order !== undefined && (policy.strategy !== 'round_robin' ||
+            !['registered', 'cyclic'].includes(policy.fallback_order))) ||
           (policy.primary_weight !== undefined && !validWeight(policy.primary_weight)) ||
           (policy.primary_priority !== undefined && !validPriority(policy.primary_priority)) ||
           (policy.primary_tags !== undefined && !validTags(policy.primary_tags)) ||
@@ -176,6 +195,7 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
         setTargetHealth(policy.target_health ?? []);
         form.setFieldsValue({
           strategy: policy.strategy ?? 'failover',
+          fallback_order: policy.fallback_order ?? 'registered',
           primary_weight: policy.primary_weight ?? 1,
           primary_priority: policy.primary_priority ?? 0,
           hash_on: policy.hash_on ?? [],
@@ -191,9 +211,15 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
             responses_surface: target.responses_surface ?? 'auto',
             mid_conversation_system: target.mid_conversation_system ?? 'legacy',
           })),
-          retry_policy: policy.retry_policy ?? DEFAULT_RETRY,
+          retry_policy: { backoff: 'fixed', ...(policy.retry_policy ?? DEFAULT_RETRY) },
           health_enabled: policy.health_policy !== undefined,
-          health_policy: policy.health_policy ?? DEFAULT_HEALTH,
+          custom_triggers: policy.health_policy?.trigger_statuses !== undefined,
+          background_enabled: policy.health_policy?.background_check !== undefined,
+          health_policy: {
+            ...(policy.health_policy ?? DEFAULT_HEALTH),
+            ...cooldownFields(policy.health_policy),
+            background_check: probeFields(policy.health_policy?.background_check),
+          },
         });
       })
       .catch((e) => {
@@ -207,7 +233,7 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
     if (!c || c.signal.aborted || saving || !manage || version === undefined) return;
     setSaving(true);
     try {
-      const { health_enabled, health_policy, ...routing } = values;
+      const { health_enabled, health_policy, background_enabled, custom_triggers, ...routing } = values;
       if (showTimeouts) {
         routing.primary_retries = showRoutingOptions ? routing.primary_retries ?? null : undefined;
         routing.primary_timeout_ms ??= 0;
@@ -218,9 +244,16 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
         })) ?? [];
       }
       const hashOn = routing.strategy === 'consistent_hash' ? hashSourcesForSave(routing.hash_on) : null;
+      if (hashOn && !validHashSources(hashOn)) throw Error(t('llmInvalidHashSources'));
       await api(path, { method: 'PUT', signal: c.signal, body: JSON.stringify({
         ...routing, version, hash_on: showRoutingOptions ? hashOn : undefined,
-        targets: routing.targets ?? [], health_policy: health_enabled ? health_policy : null,
+        fallback_order: showRoutingOptions ? fallbackOrderForSave(routing.strategy, routing.fallback_order) : undefined,
+        targets: routing.targets ?? [],
+        health_policy: health_enabled ? {
+          ...health_policy,
+          ...(showRoutingOptions ? cooldownForSave(custom_triggers, health_policy) : {}),
+          background_check: showProbes ? probeForSave(background_enabled, health_policy.background_check) : undefined,
+        } : null,
       }) });
       if (!c.signal.aborted) {
         close();
@@ -261,6 +294,13 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
             { value: 'least_busy', label: t('llmRouteLeastBusy') },
           ]} />
         </Form.Item>
+        {showRoutingOptions && strategy === 'round_robin' &&
+          <Form.Item name="fallback_order" label={t('llmFallbackOrder')} extra={t('llmFallbackOrderHelp')}>
+            <Select options={[
+              { value: 'registered', label: t('llmRegisteredOrder') },
+              { value: 'cyclic', label: t('llmCyclicOrder') },
+            ]} />
+          </Form.Item>}
         {showRoutingOptions && strategy === 'consistent_hash' && <>
           <Typography.Paragraph>{t('llmAffinityHeader')}</Typography.Paragraph>
           <Form.List name="hash_on">
@@ -327,6 +367,13 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
         {showRoutingOptions && <Form.Item name="primary_retries" label={t('llmPrimaryRetries')} extra={t('llmRetryInherit')}>
           <InputNumber min={0} max={5} precision={0} />
         </Form.Item>}
+        {showRoutingOptions && <Form.Item name={['retry_policy', 'backoff']} label={t('llmRetryBackoff')}
+          extra={t('llmRetryBackoffHint')} rules={[{ required: true }]}>
+          <Select options={[
+            { value: 'fixed', label: t('llmRetryFixed') },
+            { value: 'exponential', label: t('llmRetryExponential') },
+          ]} />
+        </Form.Item>}
         <Form.Item name={['retry_policy', 'delay_ms']} label={t('llmRetryDelay')} rules={[{ required: true }]}>
           <InputNumber min={0} max={5000} precision={0} />
         </Form.Item>
@@ -350,10 +397,73 @@ export function LlmFallbacks({ api, t, path, model, providers, manage, close, re
             rules={[{ required: true }]}>
             <InputNumber min={250} max={300000} precision={0} />
           </Form.Item>
+          {showRoutingOptions && <>
+            <Form.Item name="custom_triggers" label={t('llmHealthCustomStatuses')} valuePropName="checked"
+              extra={t('llmHealthCustomHelp')}>
+              <Switch />
+            </Form.Item>
+            {customTriggers && <Form.Item name={['health_policy', 'trigger_statuses']} label={t('llmHealthStatuses')}
+              extra={t('llmHealthStatusesHelp')}>
+              <Select mode="multiple" maxCount={16} options={cooldownOptions} />
+            </Form.Item>}
+            <Space wrap align="start">
+              <Form.Item name={['health_policy', 'trigger_on_timeout']} label={t('llmHealthTimeout')} valuePropName="checked">
+                <Switch />
+              </Form.Item>
+              <Form.Item name={['health_policy', 'trigger_on_transport']} label={t('llmHealthTransport')} valuePropName="checked">
+                <Switch />
+              </Form.Item>
+            </Space>
+            <Form.Item name={['health_policy', 'max_retry_after_ms']} label={t('llmHealthHintLimit')}
+              extra={t('llmHealthHintHelp')} rules={[{ required: true }, {
+                validator: (_, value) => validCooldown({ max_retry_after_ms: value })
+                  ? Promise.resolve() : Promise.reject(new Error(t('llmHealthHintHelp'))),
+              }]}>
+              <InputNumber min={0} max={600000} precision={0} />
+            </Form.Item>
+          </>}
+          {showProbes && <Form.Item name="background_enabled" label={t('llmProbeEnable')} valuePropName="checked"
+            extra={t('llmProbeHelp')}>
+            <Switch />
+          </Form.Item>}
+          {showProbes && backgroundEnabled && <>
+            <Form.Item name={['health_policy', 'background_check', 'prompt']} label={t('llmProbePrompt')}
+              rules={[{ required: true }]}>
+              <Select options={probePrompts.map(value => ({ value, label: value }))} />
+            </Form.Item>
+            <Space wrap align="start">
+              <Form.Item name={['health_policy', 'background_check', 'max_tokens']} label={t('llmProbeTokenLimit')}
+                rules={[{ required: true }]}>
+                <InputNumber min={1} max={32} precision={0} />
+              </Form.Item>
+              <Form.Item name={['health_policy', 'background_check', 'interval_seconds']} label={t('llmProbeInterval')}
+                rules={[{ required: true }]}>
+                <InputNumber min={5} max={3600} precision={0} />
+              </Form.Item>
+              <Form.Item name={['health_policy', 'background_check', 'timeout_seconds']} label={t('llmProbeTimeout')}
+                dependencies={[['health_policy', 'background_check', 'interval_seconds']]}
+                rules={[{ type: 'integer', required: true, min: 1, max: Math.min(10, probeInterval ?? 10) }]}>
+                <InputNumber min={1} max={Math.min(10, probeInterval ?? 10)} precision={0} />
+              </Form.Item>
+            </Space>
+            <Form.Item name={['health_policy', 'background_check', 'ignore_statuses']} label={t('llmProbeIgnore')}
+              extra={t('llmProbeIgnoreHelp')}>
+              <Select mode="multiple" maxCount={16} options={probeStatusOptions} />
+            </Form.Item>
+            <Form.Item name={['health_policy', 'background_check', 'stale_after_seconds']} label={t('llmProbeExpiry')}
+              extra={t('llmProbeExpiryHelp')}>
+              <InputNumber min={1} max={10800} precision={0} />
+            </Form.Item>
+          </>}
           {targetHealth.length > 0 && <Space wrap aria-label={t('llmTargetHealth')}>
-            {targetHealth.map(({ provider_id, status }) => <Tag key={provider_id}>
-              {providers.find(provider => provider.id === provider_id)?.name ?? provider_id} · {t(healthLabels[status])}
-            </Tag>)}
+            {targetHealth.map(({ provider_id, status, last_check_at_ms, last_check_status }) =>
+              <Space key={provider_id} orientation="vertical" size="small">
+                <Tag>{providers.find(provider => provider.id === provider_id)?.name ?? provider_id} · {t(healthLabels[status])}</Tag>
+                {last_check_at_ms !== undefined && <Typography.Text type="secondary">
+                  {t('llmProbeLast')} · {new Date(last_check_at_ms).toLocaleString()}
+                  {last_check_status !== undefined && <> · {last_check_status}</>}
+                </Typography.Text>}
+              </Space>)}
           </Space>}
         </>}
         <Form.List name="targets">

@@ -52,11 +52,16 @@ final class JdbcLlmHealthStore implements LlmHealthStore {
 
     @Override
     public void observe(Permit permit, Outcome outcome) throws SQLException {
+        observe(permit, outcome, 0);
+    }
+
+    @Override
+    public void observe(Permit permit, Outcome outcome, long retryAfterMs) throws SQLException {
         if (outcome == Outcome.NEUTRAL && permit.recoveryId() == null) return;
         try (var c = db.getConnection()) {
             c.setAutoCommit(false);
             try {
-                update(c, permit, outcome);
+                update(c, permit, outcome, retryAfterMs);
                 c.commit();
             } catch (SQLException | RuntimeException e) {
                 c.rollback();
@@ -81,7 +86,7 @@ final class JdbcLlmHealthStore implements LlmHealthStore {
         background.finish(permit, outcome, status);
     }
 
-    private static void update(Connection c, Permit permit, Outcome outcome) throws SQLException {
+    private static void update(Connection c, Permit permit, Outcome outcome, long retryAfterMs) throws SQLException {
         var target = permit.target();
         // Never let an old observation replace state for a changed endpoint, secret or model.
         if (!current(c, target)) return;
@@ -93,7 +98,7 @@ final class JdbcLlmHealthStore implements LlmHealthStore {
         if (permit.recoveryId() == null && state.cooldownUntil() != 0) return;
         long now = reading == null ? databaseTime(c) : reading.now();
         if (permit.recoveryId() != null && state.recoveryUntil() <= now) return;
-        var next = state.record(target, outcome, now);
+        var next = state.record(target, outcome, now, retryAfterMs);
         if (state.equals(next)) return;
         try (var prune =
                 c.prepareStatement("DELETE FROM clever_llm_target_health WHERE model_id=? AND model_version<>?")) {
@@ -205,7 +210,7 @@ final class JdbcLlmHealthStore implements LlmHealthStore {
             return Phase.from(now, cooldownUntil, recoveryUntil);
         }
 
-        State record(Target target, Outcome outcome, long now) {
+        State record(Target target, Outcome outcome, long now, long retryAfterMs) {
             return switch (outcome) {
                 case SUCCESS -> empty(target, generation);
                 case NEUTRAL -> new State(modelVersion, providerVersion, generation, failures, cooldownUntil, null, 0);
@@ -216,7 +221,7 @@ final class JdbcLlmHealthStore implements LlmHealthStore {
                                 providerVersion,
                                 generation + 1,
                                 0,
-                                now + target.policy().cooldownMs(),
+                                now + target.policy().cooldownMillis(retryAfterMs),
                                 null,
                                 0);
                     yield new State(modelVersion, providerVersion, generation, failures + 1, 0, null, 0);

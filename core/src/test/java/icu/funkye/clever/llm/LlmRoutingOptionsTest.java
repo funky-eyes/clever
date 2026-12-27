@@ -8,6 +8,7 @@ import java.net.InetAddress;
 import java.util.List;
 import java.util.Map;
 
+import static icu.funkye.clever.llm.LlmRegistry.RoutingStrategy.*;
 import static icu.funkye.clever.llm.LlmRoutingOptions.DEFAULT;
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 import static org.assertj.core.api.Assertions.*;
@@ -19,7 +20,7 @@ class LlmRoutingOptionsTest {
        """;
 
     private static LlmRoutingOptions policy(String sources) {
-        return LlmRoutingOptions.parse(JSON.readTree("{\"hash_on\":" + sources + "}"), DEFAULT, true);
+        return LlmRoutingOptions.parse(JSON.readTree("{\"hash_on\":" + sources + "}"), DEFAULT, CONSISTENT_HASH);
     }
 
     private static GatewayRequest request(Map<String, List<String>> headers) {
@@ -127,8 +128,8 @@ class LlmRoutingOptionsTest {
             assertThatIllegalArgumentException().isThrownBy(() -> policy(invalid));
         }
         assertThatIllegalArgumentException()
-                .isThrownBy(
-                        () -> LlmRoutingOptions.parse(JSON.readTree("{\"hash_on\":" + SOURCES + "}"), DEFAULT, false));
+                .isThrownBy(() ->
+                        LlmRoutingOptions.parse(JSON.readTree("{\"hash_on\":" + SOURCES + "}"), DEFAULT, FAILOVER));
         for (var value : List.of("[]", "{}", "{\"targets\":{\"p\":null}}", "{\"targets\":{\"a\":1,\"b\":1,\"c\":1}}"))
             assertThatIllegalArgumentException().isThrownBy(() -> LlmRoutingOptions.fromStorage(value));
         for (var invalid : List.of("-1", "6", "1.5", "true", "2147483648", "\"1\"")) {
@@ -137,6 +138,39 @@ class LlmRoutingOptionsTest {
             assertThatIllegalArgumentException()
                     .isThrownBy(() ->
                             LlmRoutingOptions.fromStorage("{\"targets\":{},\"primary_retries\":" + invalid + "}"));
+        }
+    }
+
+    @Test
+    void cyclicFallbackOrderIsOptInAndRetainedInStorage() {
+        var saved = LlmRoutingOptions.fromStorage(
+                """
+            {"fallback_order":"cyclic","targets":{"b":1}}
+            """);
+        assertThat(JSON.readTree(saved.toStorage()).path("fallback_order").asText())
+                .isEqualTo("cyclic");
+        assertThat(saved.retain(List.of(new LlmRegistry.Target("b", "model-b"))))
+                .isEqualTo(saved);
+        assertThat(LlmRoutingOptions.fromStorage(saved.toStorage())).isEqualTo(saved);
+        for (var reset : List.of("null", "\"registered\"")) {
+            assertThat(LlmRoutingOptions.parse(JSON.readTree("{\"fallback_order\":" + reset + "}"), saved, ROUND_ROBIN))
+                    .isEqualTo(DEFAULT);
+        }
+        assertThatIllegalArgumentException()
+                .isThrownBy(
+                        () -> LlmRoutingOptions.fromStorage(
+                                """
+              {"targets":{},"hash_on":[{"type":"api_key"}],"fallback_order":"cyclic"}
+              """));
+        for (var previous : List.of("{}", "{\"fallback_order\":\"registered\"}", "{\"fallback_order\":null}")) {
+            var json = (tools.jackson.databind.node.ObjectNode) JSON.readTree(previous);
+            json.putObject("targets");
+            assertThat(LlmRoutingOptions.fromStorage(json.toString())).isEqualTo(DEFAULT);
+        }
+        for (var invalid : List.of("true", "1", "\"CYCLIC\"", "[]", "{}")) {
+            assertThatIllegalArgumentException()
+                    .isThrownBy(
+                            () -> LlmRoutingOptions.fromStorage("{\"targets\":{},\"fallback_order\":" + invalid + "}"));
         }
     }
 
@@ -157,7 +191,7 @@ class LlmRoutingOptionsTest {
             {"targets":[{"provider_id":"b"},{"provider_id":"a"}]}
             """),
                         settings,
-                        true))
+                        CONSISTENT_HASH))
                 .isEqualTo(settings);
         var removed = LlmRoutingOptions.parse(
                 JSON.readTree(
@@ -165,7 +199,7 @@ class LlmRoutingOptionsTest {
             {"primary_retries":null,"targets":[{"provider_id":"b","retries":null},{"provider_id":"c"}]}
             """),
                 settings,
-                false);
+                FAILOVER);
         assertThat(removed).isEqualTo(DEFAULT);
         var first = route(0, "x");
         var backup = route(1, "a");

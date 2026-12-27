@@ -11,6 +11,29 @@ import java.util.*;
 import static org.assertj.core.api.Assertions.*;
 
 class LlmUsageEventCodecTest {
+    private static void verifyFormats(LlmUsageEvent.AttemptCompleted event, int version) throws IOException {
+        var charged = LlmUsageEventCodec.Receipt.capture(event, LlmEstimatedQuota.CHARGE);
+        var legacy = LlmUsageEventCodec.encode(charged);
+        assertThat(legacy[3]).isEqualTo((byte) version);
+        assertThat(LlmUsageEventCodec.decode(legacy)).isEqualTo(charged);
+        var next = LlmUsageEventCodec.Receipt.capture(event, LlmEstimatedQuota.EXCLUDE);
+        var encoded = LlmUsageEventCodec.encode(next);
+        assertThat(encoded).hasSameSizeAs(legacy);
+        if (event.counts() == null || !event.counts().estimated()) {
+            assertThat(encoded).containsExactly(legacy);
+            legacy[3] += 2;
+            assertThatThrownBy(() -> LlmUsageEventCodec.decode(legacy)).isInstanceOf(IOException.class);
+        } else {
+            assertThat(encoded[3]).isEqualTo((byte) (version + 2));
+            assertThat(next.estimates()).isEqualTo(LlmEstimatedQuota.EXCLUDE);
+        }
+        assertThat(LlmUsageEventCodec.decode(encoded)).isEqualTo(next);
+        for (int invalid : List.of(0, 5)) {
+            encoded[3] = (byte) invalid;
+            assertThatThrownBy(() -> LlmUsageEventCodec.decode(encoded)).isInstanceOf(IOException.class);
+        }
+    }
+
     static LlmUsageEvent.AttemptCompleted sample(boolean full) {
         var model = new LlmRegistry.Model(
                 "alias",
@@ -70,8 +93,7 @@ class LlmUsageEventCodecTest {
         var attempt = new LlmAccountingAttempt(
                 event.key(), event.credentialId(), tagged, false, 100, 5000, false, event.route(), event.accountId());
         var completed = attempt.event(event.outcome(), event.counts(), null, 1, null, false, false);
-        var bytes = LlmUsageEventCodec.encode(completed);
-        assertThat(LlmUsageEventCodec.decode(bytes)).isEqualTo(completed);
+        verifyFormats(completed, 2);
         tags.put("overflow", "extra");
         assertThatThrownBy(() -> new LlmBudgetTags(tags, Map.of(), Map.of()))
                 .isInstanceOf(IllegalArgumentException.class);
@@ -81,8 +103,9 @@ class LlmUsageEventCodecTest {
     void replayContainsTheOriginalAccountingInputs() throws Exception {
         for (boolean full : List.of(true, false)) {
             var value = sample(full);
-            var bytes = LlmUsageEventCodec.encode(value);
-            assertThat(LlmUsageEventCodec.decode(bytes)).isEqualTo(value);
+            verifyFormats(value, 1);
+            var bytes = LlmUsageEventCodec.encode(new LlmUsageEventCodec.Receipt(value, LlmEstimatedQuota.CHARGE));
+            assertThat(LlmUsageEventCodec.decode(bytes).event()).isEqualTo(value);
             assertThatThrownBy(() -> LlmUsageEventCodec.decode(Arrays.copyOf(bytes, bytes.length + 1)))
                     .isInstanceOf(IOException.class);
             assertThatThrownBy(() -> LlmUsageEventCodec.decode(Arrays.copyOf(bytes, bytes.length - 1)))
@@ -123,8 +146,7 @@ class LlmUsageEventCodecTest {
                     1L,
                     false,
                     false);
-            assertThat(LlmUsageEventCodec.decode(LlmUsageEventCodec.encode(event)))
-                    .isEqualTo(event);
+            verifyFormats(event, 1);
         }
         assertThatThrownBy(() -> LlmUsageEventCodec.decode(new byte[256 * 1024]))
                 .isInstanceOf(IOException.class);

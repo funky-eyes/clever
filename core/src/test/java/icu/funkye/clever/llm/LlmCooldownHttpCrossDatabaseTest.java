@@ -29,6 +29,8 @@ class LlmCooldownHttpCrossDatabaseTest {
         for (boolean database : new boolean[] {false, true}) {
             ApacheRemoteMediaClientTest.verifyAccountRefresh(config, database);
             LlmSpendRoutingHttpTest.verify(config, database);
+            LlmRequestQuotaHttpTest.verify(config, database);
+            LlmOidcTagBudgetTest.verify(config, database);
         }
     }
 }

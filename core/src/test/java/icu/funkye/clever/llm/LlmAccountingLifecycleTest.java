@@ -65,7 +65,16 @@ class LlmAccountingLifecycleTest {
         var limit = new JdbcLlmQuotaSnapshot.Key(MODEL.teamId(), LlmQuotaStore.Scope.CALLER, caller);
         var window = new JdbcLlmQuotaSnapshot.Window(
                 1, new LlmQuotaStore.Limits(1L, null, null, null), 0, 0, 0, BigDecimal.ZERO, BigDecimal.ZERO);
-        var quotas = new JdbcLlmQuotaSnapshot(Map.of(limit, window), Map.of(), Map.of());
+        // Budget and journal failures must refund all three local dimensions along with the direct RPM slot.
+        var combined = new LlmQuotaPolicy(
+                "combined",
+                0,
+                LlmQuotaPolicy.fromJson(
+                        """
+                {"name":"peer","match":{"caller_id":"peer"},"limits":{"rpd":1,"tpd":1,"concurrency":1}}
+                """));
+        var quotas =
+                new JdbcLlmQuotaSnapshot(Map.of(limit, window), Map.of(MODEL.teamId(), List.of(combined)), Map.of());
         var usd = LlmSpendStore.Currency.USD;
         var pricing = new LlmSpendStore.Pricing(
                 1, new LlmSpendStore.Price(usd, BigDecimal.ONE, null, BigDecimal.ONE, BigDecimal.ONE));
@@ -177,6 +186,76 @@ class LlmAccountingLifecycleTest {
                                 .admitted())
                         .isTrue();
                 assertThat(store.finish(FIRST, SUCCESS, ONE, 10, null)).isTrue();
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"local,60000", "database,60000", "local,86400000", "database,86400000"})
+    void partialStreamChargesTheCompletionWindowWithoutMovingTheLedgerAttempt(String mode, long boundary)
+            throws Exception {
+        var clock = new AtomicLong(boundary - 1);
+        var events = new ConcurrentLinkedQueue<LlmUsageEvent>();
+        var policy = new LlmQuotaPolicy(
+                "finish",
+                1,
+                LlmQuotaPolicy.fromJson(
+                        """
+            {"name":"finish","limits":{"tpm":1,"tpd":1,"token_accounting":"completion","concurrency":1}}
+            """));
+        var quotas = new JdbcLlmQuotaSnapshot(Map.of(), Map.of(MODEL.teamId(), List.of(policy)), Map.of());
+        var route = new LlmRoutingSignal.Attempt(LlmRoutingSignal.Kind.CHAT, 1, 60000, null, false, null, true)
+                .withQuotas(quotas);
+        try (var db = new HikariDataSource(config());
+                var queue = new LlmUsageWriteQueue(METRICS)) {
+            new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
+            var usage = new JdbcLlmUsageStore(db);
+            var prices = new LlmPriceSnapshot(usage);
+            boolean database = mode.equals("database");
+            LlmAccountingStrategy accounting = database
+                    ? new LlmDatabaseAccounting(usage, METRICS, queue)
+                    : new LlmLocalAccounting(usage, queue, prices, events::add, LlmBillingHealth.fromSystem());
+            try (prices;
+                    var store = new LlmAsyncUsageStore(usage, queue, accounting, null, events::add, 8, () -> {
+                        assertThat(Thread.holdsLock(accounting.quotas)).isTrue();
+                        return clock.get();
+                    })) {
+                assertThat(store.beginRoutedAdmission(FIRST, "caller", MODEL, true, 0, 60000, false, route, null)
+                                .admitted())
+                        .isTrue();
+                // The JDBC route timestamp comes from the database clock. Read it before moving the local quota clock.
+                long admitted = boundary - 1;
+                if (database) {
+                    var pending = usage.diagnostics(MODEL.teamId(), FIRST.requestId());
+                    assertThat(pending).hasSize(1);
+                    assertThat(pending.getFirst().outcome()).isEqualTo("pending");
+                    admitted = pending.getFirst().startedMillis();
+                    assertThat(admitted).isPositive();
+                }
+                clock.set(boundary);
+                assertThat(store.finish(FIRST, PlatformRuntimeMetrics.LlmStreamOutcome.CLIENT_CLOSED, ONE, 10, 1L))
+                        .isTrue();
+                assertThatThrownBy(() -> store.beginRoutedAdmission(
+                                SECOND, "caller", MODEL, true, boundary, 60000, false, route, null))
+                        .isInstanceOfSatisfying(LlmQuotaStore.Exceeded.class, denied -> assertThat(denied.retryAfter())
+                                .isEqualTo((86_400_000 - boundary % 86_400_000) / 1000));
+                if (database) {
+                    var rows = usage.diagnostics(MODEL.teamId(), FIRST.requestId());
+                    assertThat(rows).hasSize(1);
+                    var row = rows.getFirst();
+                    assertThat(row.startedMillis()).isEqualTo(admitted);
+                    assertThat(row.usageState()).isEqualTo("incomplete");
+                    assertThat(row.totalTokens()).isOne();
+                    assertThat(usage.aggregate(MODEL.teamId(), null, MODEL.id()).attempts())
+                            .isOne();
+                } else {
+                    assertThat(events).hasSize(1);
+                    var event = (LlmUsageEvent.AttemptCompleted) events.element();
+                    assertThat(event.startedMillis()).isEqualTo(boundary - 1);
+                    assertThat(event.outcome()).isEqualTo(PlatformRuntimeMetrics.LlmStreamOutcome.CLIENT_CLOSED);
+                    assertThat(event.counts()).isEqualTo(ONE);
+                    assertThat(event.rates()).isEmpty();
+                }
             }
         }
     }

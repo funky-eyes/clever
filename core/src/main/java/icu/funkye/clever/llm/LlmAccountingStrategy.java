@@ -16,16 +16,20 @@ abstract class LlmAccountingStrategy {
     }
 
     final LlmUsageStore.Admission reserveRates(
-            LlmAccountingAttempt attempt, LlmRoutingSignal.Attempt route, LongSupplier clock) {
+            LlmAccountingAttempt attempt,
+            LlmRoutingSignal.Attempt route,
+            LongSupplier clock,
+            LlmRequestQuota.Claim claim) {
         var snapshot = route == null ? null : route.quotas();
         var local = LlmUsageStore.Admission.ADMITTED;
         if (snapshot != null) {
-            var reservation = quotas.begin(snapshot, attempt, metered(attempt), clock);
+            var reservation = quotas.begin(snapshot, attempt, metered(attempt), clock, claim);
             local = reservation.admission();
             if (!local.admitted()) return local;
             attempt.quotaScopes = reservation.scopes();
             attempt.rates = reservation.rates();
-            attempt.quotaTracked = !attempt.quotaScopes.isEmpty() || !attempt.rates.isEmpty();
+            // Sliding and combined limits need completion and cancellation even without a deferred SQL counter.
+            attempt.quotaTracked = reservation.tracked();
         }
         return local;
     }

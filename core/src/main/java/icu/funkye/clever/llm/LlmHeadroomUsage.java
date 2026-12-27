@@ -3,6 +3,8 @@ package icu.funkye.clever.llm;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.List;
+
 import static icu.funkye.clever.llm.LlmHeadroomTranscript.Wire;
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 import static icu.funkye.clever.llm.OpenAiChatJson.whole;
@@ -28,31 +30,58 @@ final class LlmHeadroomUsage {
         }
         if (!complete) return;
         try {
-            if (wire == Wire.MESSAGES) {
-                // Messages reports both cache counters outside input_tokens.
-                for (String key : new String[] {
-                    "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"
-                }) {
-                    if (usage.hasNonNull(key)) sum(totals, key, usage.path(key).longValue());
-                }
-                addDurations(usage);
-                return;
-            }
-            String input = wire == Wire.CHAT ? "prompt_tokens" : "input_tokens";
-            String output = wire == Wire.CHAT ? "completion_tokens" : "output_tokens";
-            long prompt = usage.path(input).longValue();
-            long generated = usage.path(output).longValue();
-            long total = usage.path("total_tokens").longValue();
-            var reasoning = usage.path(output + "_details").path("reasoning_tokens");
-            sum(totals, input, prompt);
-            sum(totals, output, OpenAiChatJson.meteredOutput(prompt, generated, total, reasoning));
-            sum(totals, "total_tokens", total);
-            detail(usage, input + "_details", "cached_tokens");
-            detail(usage, input + "_details", "cache_write_tokens");
-            detail(usage, output + "_details", "reasoning_tokens");
+            addCounts(usage);
         } catch (ArithmeticException overflow) {
             throw LlmHeadroom.error();
         }
+    }
+
+    /** Complete, provider-reported Chat totals only. A projection must never change settlement. */
+    static ObjectNode chatTotal(List<JsonNode> panel, JsonNode judge) {
+        var sum = new LlmHeadroomUsage(Wire.CHAT);
+        try {
+            for (var member : panel) if (!sum.addChat(member)) return null;
+            return sum.addChat(judge) ? sum.totals : null;
+        } catch (ArithmeticException overflow) {
+            return null;
+        }
+    }
+
+    private boolean addChat(JsonNode report) {
+        if (!report.isObject()) return false;
+        var normalized = JSON.createObjectNode();
+        OpenAiChatJson.copyUsage(report, normalized);
+        var usage = normalized.path("usage");
+        var counts = OpenAiChatJson.reported(usage);
+        // Do not combine unexplained excess with another member's reasoning tokens.
+        if (counts.total() - counts.input() != counts.output()) return false;
+        addCounts(usage);
+        return true;
+    }
+
+    private void addCounts(JsonNode usage) {
+        if (wire == Wire.MESSAGES) {
+            // Messages reports both cache counters outside input_tokens.
+            for (String key : new String[] {
+                "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"
+            }) {
+                if (usage.hasNonNull(key)) sum(totals, key, usage.path(key).longValue());
+            }
+            addDurations(usage);
+            return;
+        }
+        String input = wire == Wire.CHAT ? "prompt_tokens" : "input_tokens";
+        String output = wire == Wire.CHAT ? "completion_tokens" : "output_tokens";
+        long prompt = usage.path(input).longValue();
+        long generated = usage.path(output).longValue();
+        long total = usage.path("total_tokens").longValue();
+        var reasoning = usage.path(output + "_details").path("reasoning_tokens");
+        sum(totals, input, prompt);
+        sum(totals, output, OpenAiChatJson.meteredOutput(prompt, generated, total, reasoning));
+        sum(totals, "total_tokens", total);
+        detail(usage, input + "_details", "cached_tokens");
+        detail(usage, input + "_details", "cache_write_tokens");
+        detail(usage, output + "_details", "reasoning_tokens");
     }
 
     void apply(ObjectNode response) {

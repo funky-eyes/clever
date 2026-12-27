@@ -27,6 +27,133 @@ try {
       .first()
       .click();
   }
+  async function verifyConditionalQuota() {
+    const name = 'Acceptance window';
+    const policy = page.getByRole('row').filter({ hasText: name });
+    const field = (label) => dialog.getByLabel(label, { exact: true });
+    // The underlying tab also has a Save quotas action. Match the visible text inside this dialog.
+    const save = dialog.getByRole('button').filter({ hasText: /^Save quotas$/ });
+    const collection = '/teams/' + input.team + '/llm/quota-policies';
+    const write = (method, path) => page.waitForResponse((r) =>
+      r.request().method() === method && new URL(r.url()).pathname.endsWith(path));
+    await button('Add policy').click();
+    await field('Name').fill(name);
+    await field('Maximum requests').fill('20');
+    await select(field('Window type'), 'Sliding');
+    await dialog.getByRole('button', { name: 'Add group', exact: true }).click();
+    await select(field('Group logic'), 'Any (OR)');
+    await select(field('Operator'), '~*');
+    await field('Value').fill('^chat$');
+    const groups = field('Count separately by');
+    await groups.fill('caller_tag:region');
+    await groups.press('Enter');
+    await groups.press('Escape');
+    const [response] = await Promise.all([write('POST', collection), save.click()]);
+    assert.equal(response.status(), 201);
+    const body = await response.json();
+    assert.equal(body.window_type, 'sliding');
+    assert.equal(body.max_requests, 20);
+    assert.deepEqual(body.group_by, ['team', 'caller_tag:region']);
+    assert.deepEqual(body.conditions, [
+      { logic: 'or', children: [{ dimension: 'model_name', operator: '~*', value: '^chat$' }] },
+    ]);
+    const item = collection + '/' + body.id;
+    await dialog.waitFor({ state: 'hidden' });
+    await policy.getByRole('button', { name: 'Edit', exact: true }).click();
+    await dialog.getByText('Sliding', { exact: true }).waitFor();
+    await dialog.getByText('Any (OR)', { exact: true }).waitFor();
+    assert.equal(await field('Value').inputValue(), '^chat$');
+    await field('Maximum requests').fill('21');
+    const [update] = await Promise.all([write('PUT', item), save.click()]);
+    assert.equal(update.status(), 200);
+    const revision = await update.json();
+    assert.equal(revision.max_requests, 21);
+    assert.deepEqual(revision.conditions, body.conditions);
+    assert.deepEqual(revision.group_by, body.group_by);
+    assert.equal(revision.window_type, 'sliding');
+    assert.equal(revision.version, body.version + 1);
+    await dialog.waitFor({ state: 'hidden' });
+    await policy.filter({ hasText: '21' }).getByRole('button', { name: 'Edit', exact: true }).click();
+    const combine = dialog.getByRole('switch', { name: 'Combine multiple limits', exact: true });
+    await combine.click();
+    await field('Requests per second').waitFor();
+    await save.click();
+    await dialog.getByText('Check the match conditions, grouping dimensions, limits and suspension periods.').waitFor();
+    const limits = [
+      ['Requests per second', '1'],
+      ['Requests per minute', '20'],
+      ['Requests per hour', '0'],
+      ['Requests per day', '500'],
+      ['Tokens per minute', '700'],
+      ['Tokens per day', '9007199254740993'],
+      ['Concurrent attempts', '3'],
+    ];
+    for (const [label, value] of limits) await field(label).fill(value);
+    await dialog.getByText('Each admitted attempt', { exact: true }).waitFor();
+    await select(field('Count requests by'), 'Once across retries');
+    await dialog.getByText(/Direct limits still apply to each attempt/).waitFor();
+    await dialog.getByText('At admission', { exact: true }).waitFor();
+    await select(field('Token charge time'), 'At completion');
+    await dialog.getByText(/Missing usage counts as zero/).waitFor();
+    await select(field('Window type'), 'Sliding');
+    const [combined] = await Promise.all([write('PUT', item), save.click()]);
+    assert.equal(combined.status(), 200);
+    const raw = await combined.text();
+    assert.match(raw, /"tpd":9007199254740993\b/);
+    const result = JSON.parse(raw);
+    assert.equal(result.version, revision.version + 1);
+    assert.ok(!Object.hasOwn(result, 'window') && !Object.hasOwn(result, 'max_requests'));
+    assert.deepEqual(result.conditions, body.conditions);
+    assert.deepEqual(result.group_by, body.group_by);
+    assert.equal(result.limits.window_type, 'sliding');
+    assert.equal(result.limits.token_accounting, 'completion');
+    assert.equal(result.limits.request_accounting, 'request');
+    assert.equal(result.limits.rph, 0);
+    assert.equal(result.limits.concurrency, 3);
+    await dialog.waitFor({ state: 'hidden' });
+    await policy.filter({ hasText: 'Requests per hour' }).getByRole('button', { name: 'Edit', exact: true }).click();
+    await field('Requests per second').waitFor();
+    assert.equal(await combine.getAttribute('aria-checked'), 'true');
+    await dialog.getByText('At completion', { exact: true }).waitFor();
+    await dialog.getByText('Once across retries', { exact: true }).waitFor();
+    const requestLimits = limits.filter(([label]) => label.startsWith('Requests per '));
+    for (const [label] of requestLimits) await field(label).clear();
+    await field('Count requests by').waitFor({ state: 'hidden' });
+    await field('Token charge time').waitFor();
+    for (const [label, value] of requestLimits) await field(label).fill(value);
+    await field('Count requests by').waitFor();
+    await select(field('Count requests by'), 'Each admitted attempt');
+    for (const [label, value] of limits) assert.equal(await field(label).inputValue(), value);
+    await field('Tokens per minute').clear();
+    await field('Token charge time').waitFor();
+    await field('Tokens per day').clear();
+    await field('Token charge time').waitFor({ state: 'hidden' });
+    const [requestsOnly] = await Promise.all([write('PUT', item), save.click()]);
+    assert.equal(requestsOnly.status(), 200);
+    const noTokens = await requestsOnly.json();
+    assert.equal(noTokens.version, result.version + 1);
+    assert.equal(noTokens.limits.rph, 0);
+    assert.ok(!Object.hasOwn(noTokens.limits, 'request_accounting'));
+    for (const key of ['tpd', 'tpm', 'token_accounting']) assert.ok(!Object.hasOwn(noTokens.limits, key));
+    await dialog.waitFor({ state: 'hidden' });
+    await policy.filter({ hasText: 'Requests per hour' }).getByRole('button', { name: 'Edit', exact: true }).click();
+    await field('Requests per second').waitFor();
+    assert.equal(await field('Tokens per day').inputValue(), '');
+    await combine.click();
+    await field('Maximum requests').fill('23');
+    const [restored] = await Promise.all([write('PUT', item), save.click()]);
+    assert.equal(restored.status(), 200);
+    const single = await restored.json();
+    assert.equal(single.version, noTokens.version + 1);
+    assert.equal(single.max_requests, 23);
+    assert.ok(!Object.hasOwn(single, 'limits'));
+    assert.deepEqual(single.conditions, body.conditions);
+    await dialog.waitFor({ state: 'hidden' });
+    await policy.filter({ hasText: '23' }).getByRole('button', { name: 'Delete', exact: true }).click();
+    const [deleted] = await Promise.all([write('DELETE', item), button('OK').click()]);
+    assert.equal(deleted.status(), 204);
+    await policy.waitFor({ state: 'hidden' });
+  }
   await page.getByLabel('Username / email').fill(input.username);
   await page.getByLabel('Password', { exact: true }).fill(input.password);
   await button('Sign in').click();
@@ -188,6 +315,7 @@ try {
     await dialog.getByLabel('Provider API base URL').fill(input.provider);
     await dialog.getByLabel('New provider key').fill(input.oldKey);
     await ok();
+    await dialog.waitFor({ state: 'hidden' });
     let row = page.getByRole('row').filter({ hasText: 'Primary' });
     await row.getByText('Configured', { exact: true }).waitFor();
     await row.getByRole('button', { name: 'Edit' }).click();
@@ -201,6 +329,7 @@ try {
     await select(dialog.getByLabel('Provider', { exact: true }), 'Primary');
     await dialog.getByLabel('Provider model ID').fill('vendor-native');
     await ok();
+    await dialog.waitFor({ state: 'hidden' });
     const modelRow = page.getByRole('row').filter({ hasText: 'vendor-native' });
     await modelRow.getByRole('button', { name: 'Routing policy' }).click();
     await dialog.getByRole('button', { name: 'Add fallback target' }).click();
@@ -224,6 +353,8 @@ try {
     await maxFallbacks.fill('1');
     await retries.fill('2');
     await delay.fill('125');
+    const backoff = dialog.getByLabel('Same-target wait', { exact: true });
+    await select(backoff, 'Exponential with jitter');
     await maxRetryAfter.fill('1500');
     await select(dialog.getByLabel('Retryable upstream statuses'), '503');
     await dialog.getByText('Retry policy', { exact: true }).click();
@@ -234,6 +365,21 @@ try {
     await healthSwitch.click();
     await threshold.fill('2');
     await cooldown.fill('1200');
+    const customTriggers = dialog.getByRole('switch', { name: 'Choose cooldown status codes', exact: true });
+    const countTimeouts = dialog.getByRole('switch', { name: 'Count provider timeouts', exact: true });
+    const countTransport = dialog.getByRole('switch', { name: 'Count transport failures', exact: true });
+    const cooldownHint = dialog.getByRole('spinbutton', { name: /Cooldown Retry-After limit/ });
+    assert.equal(await customTriggers.getAttribute('aria-checked'), 'false');
+    assert.equal(await countTimeouts.getAttribute('aria-checked'), 'true');
+    assert.equal(await countTransport.getAttribute('aria-checked'), 'true');
+    assert.equal(await cooldownHint.inputValue(), '0');
+    await customTriggers.click();
+    const codes = dialog.getByLabel('Cooldown HTTP statuses', { exact: true });
+    await select(codes, '401');
+    await codes.press('Escape');
+    await countTimeouts.click();
+    await countTransport.click();
+    await cooldownHint.fill('120000');
     const savedTargets = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().endsWith('/fallbacks'));
     await ok();
     assert.equal((await savedTargets).status(), 200);
@@ -261,13 +407,29 @@ try {
     assert.equal(await maxFallbacks.inputValue(), '1');
     assert.equal(await retries.inputValue(), '2');
     assert.equal(await delay.inputValue(), '125');
+    await dialog.getByText('Exponential with jitter', { exact: true }).waitFor();
     assert.equal(await maxRetryAfter.inputValue(), '1500');
     await dialog.getByText('503', { exact: true }).waitFor();
     assert.equal(await healthSwitch.getAttribute('aria-checked'), 'true');
     assert.equal(await threshold.inputValue(), '2');
     assert.equal(await cooldown.inputValue(), '1200');
     await dialog.getByText('Standby · Healthy', { exact: true }).waitFor();
-    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    assert.equal(await customTriggers.getAttribute('aria-checked'), 'true');
+    assert.equal(await countTimeouts.getAttribute('aria-checked'), 'false');
+    assert.equal(await countTransport.getAttribute('aria-checked'), 'false');
+    assert.equal(await cooldownHint.inputValue(), '120000');
+    await dialog.getByText('401', { exact: true }).waitFor();
+    await customTriggers.click();
+    await countTimeouts.click();
+    await countTransport.click();
+    await cooldownHint.fill('0');
+    await select(backoff, 'Fixed delay');
+    const resetPolicy = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().endsWith('/fallbacks'));
+    await ok();
+    const reset = await resetPolicy;
+    assert.equal(reset.status(), 200);
+    assert.deepEqual(reset.request().postDataJSON().health_policy.trigger_statuses, null);
+    assert.equal(reset.request().postDataJSON().retry_policy.backoff, 'fixed');
     await dialog.waitFor({ state: 'hidden' });
     await tab('Spend & budgets');
     await page.getByRole('switch', { name: 'Enable daily budget', exact: true }).click();
@@ -291,6 +453,7 @@ try {
     assert.equal((await priceWrite).status(), 200);
 
     await tab('Quotas');
+    await verifyConditionalQuota();
     await select(page.getByRole('combobox', { name: 'Model alias' }), 'chat');
     await page.getByLabel('Tokens per UTC day').fill('10');
     const saved = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().includes('/llm/quotas/'));
@@ -311,6 +474,92 @@ try {
     assert.ok(![token, input.oldKey, input.newKey].some((v) => stored.includes(v)));
     await button('Dismiss').click();
     process.stdout.write(JSON.stringify({ token }));
+  } else if (input.phase === 'chat-routing') {
+    await tab('Model aliases');
+    await button('Add model alias').click();
+    await dialog.getByLabel('Name', { exact: true }).fill('semantic-vector');
+    await select(dialog.getByLabel('Capability', { exact: true }), 'Embeddings');
+    await select(dialog.getByLabel('Provider', { exact: true }), 'Primary');
+    await dialog.getByLabel('Provider model ID').fill('routing-embedding');
+    const created = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/llm/models'));
+    await ok();
+    assert.equal((await created).status(), 201);
+    await dialog.waitFor({ state: 'hidden' });
+    await page.getByRole('row').filter({ hasText: 'semantic-vector' }).waitFor();
+    const modelRow = page.getByRole('row').filter({ hasText: 'vendor-native' });
+    async function openPolicy() {
+      await modelRow.getByRole('button', { name: 'Chat policy', exact: true }).click();
+      await dialog.getByLabel('Chat routing mode').waitFor();
+    }
+    async function savePolicy() {
+      const saved = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().endsWith('/chat-policy'));
+      await dialog.getByRole('button', { name: 'Save Chat policy', exact: true }).click();
+      const response = await saved;
+      assert.equal(response.status(), 200);
+      await dialog.waitFor({ state: 'hidden' });
+      return response.json();
+    }
+    await openPolicy();
+    await select(dialog.getByLabel('Chat routing mode'), 'Semantic routing');
+    const active = dialog.getByRole('switch', { name: 'Keep the selected provider for this session' });
+    const ttl = dialog.getByRole('spinbutton', { name: /Session idle timeout/ });
+    assert.equal(await active.getAttribute('aria-checked'), 'false');
+    await active.click();
+    assert.equal(await ttl.inputValue(), '3600');
+    await ttl.fill('120');
+    await select(dialog.getByLabel('Embedding model alias'), 'semantic-vector');
+    await dialog.getByRole('button', { name: 'Add routing example' }).click();
+    await dialog.getByLabel('Example prompt').fill('Explain the purpose of a test fixture');
+    const override = dialog.getByRole('spinbutton', { name: /Example similarity threshold/ });
+    assert.equal(await override.inputValue(), '');
+    await override.fill('0.91');
+    await select(dialog.getByLabel('Provider', { exact: true }), 'Standby');
+    const configured = await savePolicy();
+    assert.deepEqual(configured.semantic_routing.session_affinity, { enabled: true, ttl_seconds: 120 });
+    assert.equal(configured.semantic_routing.examples[0].threshold, 0.91);
+    await openPolicy();
+    assert.equal(await active.getAttribute('aria-checked'), 'true');
+    assert.equal(await ttl.inputValue(), '120');
+    assert.equal(await override.inputValue(), '0.91');
+    await override.fill('');
+    await active.click();
+    const disabled = await savePolicy();
+    assert.equal(disabled.semantic_routing.examples[0].threshold, undefined);
+    assert.equal(disabled.semantic_routing.session_affinity?.enabled ?? false, false);
+    await openPolicy();
+    await select(dialog.getByLabel('Chat routing mode'), 'Ensemble');
+    const streamJudge = dialog.getByRole('switch', { name: 'Allow streamed judge replies' });
+    assert.equal(await streamJudge.getAttribute('aria-checked'), 'false');
+    await streamJudge.click();
+    const aggregate = dialog.getByRole('switch', { name: 'Show combined usage in buffered replies' });
+    assert.equal(await aggregate.getAttribute('aria-checked'), 'false');
+    await aggregate.click();
+    await select(dialog.getByLabel('Panel providers'), 'Primary');
+    await dialog.getByLabel('Panel providers').press('Escape');
+    // The multi-select menu also lists Standby until its closing animation finishes.
+    await page.locator('.ant-select-dropdown:visible').first().waitFor({ state: 'hidden' });
+    await select(dialog.getByLabel('Judge provider'), 'Standby');
+    const ensemble = await savePolicy();
+    assert.equal(ensemble.semantic_routing, undefined);
+    assert.equal(ensemble.ensemble.stream_judge, true);
+    assert.equal(ensemble.ensemble.aggregate_usage, true);
+    assert.equal(ensemble.ensemble.panel_provider_ids.length, 1);
+    assert.equal(ensemble.ensemble.min_successful, 1);
+    await openPolicy();
+    assert.equal(await streamJudge.getAttribute('aria-checked'), 'true');
+    assert.equal(await aggregate.getAttribute('aria-checked'), 'true');
+    await streamJudge.click();
+    const buffered = await savePolicy();
+    assert.equal(buffered.ensemble.stream_judge ?? false, false);
+    assert.equal(buffered.ensemble.aggregate_usage, true);
+    await openPolicy();
+    await aggregate.click();
+    assert.equal((await savePolicy()).ensemble.aggregate_usage ?? false, false);
+    await openPolicy();
+    await select(dialog.getByLabel('Chat routing mode'), 'Standard routing');
+    const standard = await savePolicy();
+    assert.equal(standard.semantic_routing, undefined);
+    assert.equal(standard.ensemble, undefined);
   } else if (input.phase === 'verify') {
     await tab('Usage');
     await page.getByText('Upstream attempts', { exact: true }).waitFor();

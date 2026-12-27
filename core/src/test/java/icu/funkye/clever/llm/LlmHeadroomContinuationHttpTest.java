@@ -484,6 +484,7 @@ class LlmHeadroomContinuationHttpTest {
     void slowRelayConsumesGlobalTimeButDoesNotUseTheNextTargetAttemptBudget() throws Exception {
         try (var mock = new Mock(Surface.CHAT, Outcome.SLOW_RELAY);
                 var gateway = new Gateway(mock, true, false)) {
+            assertThat(gateway.phase()).isEqualTo(LlmHealthStore.Phase.HEALTHY);
             long started = System.nanoTime();
             var answer = gateway.server.post(Surface.CHAT.path, gateway.bearer, Surface.CHAT.request());
             assertThat(answer.statusCode()).as(answer.body()).isEqualTo(200);
@@ -491,10 +492,57 @@ class LlmHeadroomContinuationHttpTest {
             assertThat(Duration.ofNanos(System.nanoTime() - started)).isGreaterThan(Duration.ofMillis(2000));
             assertThat(mock.sent).hasSize(2);
             assertThat(mock.relays).hasSize(2);
+            assertThat(gateway.phase()).isEqualTo(LlmHealthStore.Phase.HEALTHY);
             assertThat(gateway.usage
                             .aggregate(gateway.team, null, gateway.model.id())
                             .attempts())
                     .isEqualTo(2);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = Outcome.class,
+            names = {"SLOW_CONTINUATION_HEADERS", "SLOW_INITIAL_BODY"})
+    @Timeout(20)
+    void observesProviderTimeoutsSeparatelyFromSidecarFailures(Outcome outcome) throws Exception {
+        verifyProviderTimeout(StandardDatabaseDialect.H2, outcome);
+    }
+
+    private static void verifyProviderTimeout(StandardDatabaseDialect dialect, Outcome outcome) throws Exception {
+        boolean continuation = outcome == Outcome.SLOW_CONTINUATION_HEADERS;
+        try (var mock = new Mock(Surface.CHAT, outcome, dialect);
+                var gateway = new Gateway(mock, true, false)) {
+            assertThat(gateway.phase()).isEqualTo(LlmHealthStore.Phase.HEALTHY);
+            long started = System.nanoTime();
+            var answer = gateway.server.post(Surface.CHAT.path, gateway.bearer, Surface.CHAT.request());
+            assertThat(mock.stalled.getCount()).isZero();
+            assertThat(mock.finished.getCount()).isOne();
+            // Both failures should stop at the 2 s target timeout inside the 8 s request deadline.
+            assertThat(Duration.ofNanos(System.nanoTime() - started))
+                    .isBetween(Duration.ofSeconds(1), Duration.ofSeconds(6));
+            assertThat(answer.statusCode()).as(answer.body()).isEqualTo(504);
+            assertThat(JSON.readTree(answer.body()).at("/error/code").textValue())
+                    .isEqualTo("upstream_timeout");
+            assertThat(answer.body()).doesNotContain(RETRIEVE, HASH, EXCERPT, PROVIDER, SIDECAR, "unfinished provider");
+            assertThat(mock.compression).hasSize(1);
+            assertThat(mock.sent).hasSize(continuation ? 2 : 1);
+            assertThat(mock.relays).hasSize(continuation ? 1 : 0);
+            assertThat(gateway.phase()).isEqualTo(LlmHealthStore.Phase.COOLDOWN);
+            var id = answer.headers().firstValue("x-clever-request-id").orElseThrow();
+            var rows = gateway.usage.diagnostics(gateway.team, id);
+            assertThat(rows).hasSize(mock.sent.size());
+            assertThat(rows).extracting(LlmUsageStore.Attempt::providerId).containsOnly(gateway.providerId);
+            if (continuation) {
+                assertThat(rows.getFirst().outcome()).isEqualTo("SUCCESS");
+                assertThat(rows.getFirst().totalTokens()).isEqualTo(20L);
+            }
+            assertThat(rows.getLast().outcome()).isEqualTo("TIMEOUT");
+            assertThat(rows.getLast().totalTokens()).isNull();
+            var totals = gateway.usage.aggregate(gateway.team, null, gateway.model.id());
+            assertThat(totals.requests()).isOne();
+            assertThat(totals.pending()).isZero();
+            assertThat(totals.reported()).isEqualTo(continuation ? 1L : 0L);
         }
     }
 
@@ -754,6 +802,8 @@ class LlmHeadroomContinuationHttpTest {
         verifyStateful(StandardDatabaseDialect.POSTGRESQL);
         verifyAggregate(Surface.RESPONSES, StandardDatabaseDialect.POSTGRESQL);
         verifyEstimateHold(StandardDatabaseDialect.POSTGRESQL);
+        verifyProviderTimeout(StandardDatabaseDialect.POSTGRESQL, Outcome.SLOW_CONTINUATION_HEADERS);
+        verifyProviderTimeout(StandardDatabaseDialect.POSTGRESQL, Outcome.SLOW_INITIAL_BODY);
     }
 
     @Test
@@ -762,6 +812,8 @@ class LlmHeadroomContinuationHttpTest {
         verifyStateful(StandardDatabaseDialect.MYSQL);
         verifyAggregate(Surface.RESPONSES, StandardDatabaseDialect.MYSQL);
         verifyEstimateHold(StandardDatabaseDialect.MYSQL);
+        verifyProviderTimeout(StandardDatabaseDialect.MYSQL, Outcome.SLOW_CONTINUATION_HEADERS);
+        verifyProviderTimeout(StandardDatabaseDialect.MYSQL, Outcome.SLOW_INITIAL_BODY);
     }
 
     @Test
@@ -1498,6 +1550,8 @@ class LlmHeadroomContinuationHttpTest {
         ESTIMATE_PARTIAL_FIRST,
         ESTIMATE_PARTIAL_LAST,
         SLOW_RELAY,
+        SLOW_CONTINUATION_HEADERS,
+        SLOW_INITIAL_BODY,
         AFFINITY,
         NO_BRIDGE_RETRIEVAL,
         TOTALS,
@@ -1645,7 +1699,9 @@ class LlmHeadroomContinuationHttpTest {
                 accounts.replaceSecondary(providerId, 0, 0, true, true, SECONDARY);
                 model = registry.models(team, "", 1).getFirst();
             } else model = registeredModel;
-            if (mock.outcome == Outcome.SLOW_RELAY)
+            if (mock.outcome == Outcome.SLOW_RELAY
+                    || mock.outcome == Outcome.SLOW_CONTINUATION_HEADERS
+                    || mock.outcome == Outcome.SLOW_INITIAL_BODY)
                 registry.replaceFallbacks(
                         team,
                         model.id(),
@@ -1655,7 +1711,7 @@ class LlmHeadroomContinuationHttpTest {
                                 LlmRegistry.RoutingStrategy.FAILOVER,
                                 1,
                                 LlmRetryPolicy.DEFAULT,
-                                null,
+                                new LlmHealthPolicy(1, 60_000),
                                 0,
                                 LlmRoutingTags.EMPTY,
                                 new LlmTargetTimeouts.Policy(new LlmTargetTimeouts(2000, 0), Map.of())));
@@ -1751,6 +1807,13 @@ class LlmHeadroomContinuationHttpTest {
             server = new NettyHttp1TestServer(router);
         }
 
+        LlmHealthStore.Phase phase() throws Exception {
+            var route = registry.resolve(team, model.name());
+            assertThat(route.health()).isNotNull();
+            assertThat(route.providerId()).isEqualTo(providerId);
+            return route.health().phase();
+        }
+
         @Override
         public void close() throws Exception {
             try (database;
@@ -1815,6 +1878,82 @@ class LlmHeadroomContinuationHttpTest {
         }
     }
 
+    /** Real two-call Chat sidecar shared with the concurrent estimate and quota projection tests. */
+    static final class MeteredChat implements AutoCloseable {
+        private final Mock mock;
+        private final String alias;
+
+        MeteredChat(String alias, boolean partial) throws IOException {
+            this.alias = alias;
+            mock = new Mock(Surface.CHAT, partial ? Outcome.ESTIMATE_PARTIAL_LAST : Outcome.DERIVE_TOTAL);
+            mock.holdFinalRelay = partial;
+        }
+
+        void register(LlmRegistry registry, String team) throws Exception {
+            registry.createProvider(
+                    new LlmRegistry.Provider(alias, team, alias, mock.origin() + "/v1", "openai", true, true, 0),
+                    PROVIDER);
+            registry.createModel(new LlmRegistry.Model(alias, team, alias, alias, "actual-model", true, 0));
+            registry.replaceChatPolicy(
+                    team, alias, new LlmRegistry.ChatPolicy(0, null, 0, null, null, null, null, null, policy()));
+        }
+
+        private LlmHeadroom.Policy policy() {
+            var config = LlmHeadroom.Config.parse(JSON.createObjectNode()
+                    .put("api_base", mock.sidecar + "/headroom")
+                    .put("ccr_retrieval", true)
+                    .put("aggregate_usage", true)
+                    .put("estimate_missing_usage", true));
+            return new LlmHeadroom.Policy(config, SIDECAR);
+        }
+
+        LlmHeadroom.Policy sidecarOnly() {
+            // Ask for another round only if the independent provider emitted the retrieval tool.
+            mock.enableCache();
+            return policy();
+        }
+
+        void verifySidecarOnly() {
+            assertThat(mock.compression).hasSize(2);
+            assertThat(mock.relays).hasSize(2);
+            assertThat(mock.sent).isEmpty();
+            assertThat(mock.sidecarCredentials).hasSize(4).containsOnly("Bearer " + SIDECAR);
+        }
+
+        String question() {
+            return question("latest question");
+        }
+
+        String question(String latest) {
+            var body = (ObjectNode) JSON.readTree(Surface.CHAT.request());
+            ((ObjectNode) body.at("/messages/2")).put("content", latest);
+            return body.put("model", alias).toString();
+        }
+
+        void awaitFinalRelay() throws InterruptedException {
+            assertThat(mock.stalled.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(mock.relays).hasSize(2);
+            assertThat(mock.relays.getLast().hasNonNull("usage")).isFalse();
+        }
+
+        void release() {
+            mock.release.countDown();
+        }
+
+        void verifyCalls() {
+            assertThat(mock.compression).hasSize(1);
+            assertThat(mock.sent).hasSize(2);
+            assertThat(mock.relays).hasSize(2);
+            assertThat(mock.providerCredentials).hasSize(2).containsOnly(PROVIDER);
+            assertThat(mock.sidecarCredentials).hasSize(3).containsOnly("Bearer " + SIDECAR);
+        }
+
+        @Override
+        public void close() {
+            mock.close();
+        }
+    }
+
     private static final class Mock implements AutoCloseable {
         private final HttpServer server;
         private final Surface surface;
@@ -1837,6 +1976,7 @@ class LlmHeadroomContinuationHttpTest {
 
         private volatile boolean holdCompression;
         private volatile boolean holdRelay;
+        private volatile boolean holdFinalRelay;
         private volatile ObjectNode invalidUsage;
         private final CountDownLatch stalled = new CountDownLatch(1);
         private final CountDownLatch finished = new CountDownLatch(1);
@@ -1949,7 +2089,7 @@ class LlmHeadroomContinuationHttpTest {
             try (exchange) {
                 var request = read(exchange);
                 relays.add(request);
-                if (holdRelay) hold();
+                if (holdRelay || (holdFinalRelay && relays.size() == 2)) hold();
                 affinity.add(
                         exchange.getRequestHeaders().getFirst(AFFINITY) == null
                                 ? ""
@@ -2133,6 +2273,22 @@ class LlmHeadroomContinuationHttpTest {
                 }
                 int round = sent.size() - 1;
                 if (outcome == Outcome.AFFINITY) round %= 2;
+                if (outcome == Outcome.SLOW_CONTINUATION_HEADERS && round == 1
+                        || outcome == Outcome.SLOW_INITIAL_BODY && round == 0) {
+                    if (outcome == Outcome.SLOW_INITIAL_BODY) {
+                        exchange.getResponseHeaders().set("Content-Type", "application/json");
+                        exchange.sendResponseHeaders(200, 0);
+                        exchange.getResponseBody()
+                                .write("{\"id\":\"unfinished provider".getBytes(StandardCharsets.UTF_8));
+                        exchange.getResponseBody().flush();
+                    }
+                    try {
+                        hold();
+                    } finally {
+                        finished.countDown();
+                    }
+                    return;
+                }
                 if (outcome == Outcome.INITIAL_THROTTLE && round == 0
                         || outcome == Outcome.ACCOUNT_THROTTLED && round == 1) {
                     exchange.getResponseHeaders().set("Retry-After", "45");

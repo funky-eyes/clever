@@ -76,6 +76,7 @@ class LlmTargetTimeoutHttpTest {
                     if (!stream) write(exchange, "{\"id\":");
                     else if ("first".equals(mode) || "hard".equals(mode)) write(exchange, ": waiting\n\n");
                     else write(exchange, frame("primary", false));
+                    if ("broken".equals(mode)) return;
                     if ("periodic".equals(mode)) {
                         for (int i = 0; i < 4; i++) {
                             Thread.sleep(180);
@@ -183,8 +184,45 @@ class LlmTargetTimeoutHttpTest {
                         assertThat(hard.statusCode()).isEqualTo(504);
                         assertThat(backupCalls).hasValue(2);
                         assertThat(primaryCalls).hasValue(5);
+
+                        registry.replaceFallbacks(
+                                team,
+                                model.id(),
+                                policy(
+                                        2,
+                                        fallback,
+                                        backup,
+                                        350,
+                                        525,
+                                        LlmHealthPolicy.parse(
+                                                JSON.readTree(
+                                                        """
+                                {"failure_threshold":1,"trigger_on_timeout":false}
+                                """),
+                                                null)));
+                        var ignored = gateway.post(CHAT, key, prompt("buffered", false));
+                        assertAttempts(usage, team, ignored, primary, backup);
+                        var stalled = gateway.post(CHAT, key, prompt("idle", true));
+                        assertThat(stalled.body()).contains("upstream_timeout").doesNotContain("[DONE]");
+                        assertThat(gateway.post(CHAT, key, prompt("periodic", true))
+                                        .body())
+                                .contains("primary", "[DONE]");
+                        assertThat(primaryCalls).hasValue(8);
+                        assertThat(backupCalls).hasValue(3);
+                        assertThat(registry.resolve(team, model.name()).health().phase())
+                                .isEqualTo(LlmHealthStore.Phase.HEALTHY);
+                        var broken = gateway.post(CHAT, key, prompt("broken", true));
+                        assertThat(broken.statusCode()).isEqualTo(200);
+                        assertThat(broken.body())
+                                .contains("primary", "upstream_error")
+                                .doesNotContain("[DONE]", "backup");
+                        assertThat(primaryCalls).hasValue(9);
+                        assertThat(backupCalls).hasValue(3);
                     }
                 }
+                // Adapter close drains the asynchronous stream health writes.
+                assertThat(registry.resolve(team, model.name()).health().phase())
+                        .isEqualTo(LlmHealthStore.Phase.COOLDOWN);
             } finally {
                 release.countDown();
                 fixture.stop(0);
@@ -194,13 +232,23 @@ class LlmTargetTimeoutHttpTest {
 
     private static LlmRegistry.Fallbacks policy(
             long version, List<LlmRegistry.Target> targets, String backup, int timeout, int streamTimeout) {
+        return policy(version, targets, backup, timeout, streamTimeout, null);
+    }
+
+    private static LlmRegistry.Fallbacks policy(
+            long version,
+            List<LlmRegistry.Target> targets,
+            String backup,
+            int timeout,
+            int streamTimeout,
+            LlmHealthPolicy health) {
         return new LlmRegistry.Fallbacks(
                 version,
                 targets,
                 LlmRegistry.RoutingStrategy.FAILOVER,
                 1,
                 LlmRetryPolicy.DEFAULT,
-                null,
+                health,
                 0,
                 LlmRoutingTags.EMPTY,
                 new LlmTargetTimeouts.Policy(

@@ -16,8 +16,9 @@ import java.util.regex.Pattern;
 
 import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 
-/** Alias-level hash inputs and independent retry limits keyed by the registered provider, never by selection order. */
-public record LlmRoutingOptions(List<Source> hashOn, Integer primaryRetries, Map<String, Integer> targetRetries) {
+/** Alias routing order, hash inputs and retry limits keyed by the registered provider. */
+public record LlmRoutingOptions(
+        List<Source> hashOn, Integer primaryRetries, Map<String, Integer> targetRetries, boolean cyclic) {
     public static final LlmRoutingOptions DEFAULT = new LlmRoutingOptions(List.of(), null, Map.of());
     private static final int MAX_SOURCES = 8;
     private static final int MAX_KEY_CHARS = 512;
@@ -33,10 +34,15 @@ public record LlmRoutingOptions(List<Source> hashOn, Integer primaryRetries, Map
             "x-forwarded-for",
             "forwarded");
 
+    public LlmRoutingOptions(List<Source> hashOn, Integer primaryRetries, Map<String, Integer> targetRetries) {
+        this(hashOn, primaryRetries, targetRetries, false);
+    }
+
     public LlmRoutingOptions {
         hashOn = List.copyOf(hashOn);
         targetRetries = Map.copyOf(targetRetries);
-        if (hashOn.size() > MAX_SOURCES
+        if (cyclic && !hashOn.isEmpty()
+                || hashOn.size() > MAX_SOURCES
                 || new LinkedHashSet<>(hashOn).size() != hashOn.size()
                 || targetRetries.size() > LlmRegistry.MAX_FALLBACKS) throw invalid();
         if (primaryRetries != null) checkLimit(primaryRetries);
@@ -61,7 +67,11 @@ public record LlmRoutingOptions(List<Source> hashOn, Integer primaryRetries, Map
         }
     }
 
-    static LlmRoutingOptions parse(JsonNode body, LlmRoutingOptions previous, boolean consistentHash) {
+    static LlmRoutingOptions parse(JsonNode body, LlmRoutingOptions previous, LlmRegistry.RoutingStrategy strategy) {
+        boolean consistentHash = strategy == LlmRegistry.RoutingStrategy.CONSISTENT_HASH;
+        boolean roundRobin = strategy == LlmRegistry.RoutingStrategy.ROUND_ROBIN;
+        boolean cyclic = cyclic(body.get("fallback_order"), roundRobin && previous.cyclic);
+        if (cyclic && !roundRobin) throw new IllegalArgumentException("Cyclic fallback requires round_robin");
         var sources = sources(body.get("hash_on"), consistentHash ? previous.hashOn : List.of());
         if (!consistentHash && !sources.isEmpty()) throw invalid();
         var overrides = new LinkedHashMap<String, Integer>();
@@ -70,7 +80,15 @@ public record LlmRoutingOptions(List<Source> hashOn, Integer primaryRetries, Map
             var count = limit(target.get("retries"), previous.targetRetries.get(id));
             if (count != null) overrides.put(id, count);
         }
-        return new LlmRoutingOptions(sources, limit(body.get("primary_retries"), previous.primaryRetries), overrides);
+        return new LlmRoutingOptions(
+                sources, limit(body.get("primary_retries"), previous.primaryRetries), overrides, cyclic);
+    }
+
+    private static boolean cyclic(JsonNode value, boolean fallback) {
+        if (value == null) return fallback;
+        if (value.isNull() || "registered".equals(value.stringValue(null))) return false;
+        if ("cyclic".equals(value.stringValue(null))) return true;
+        throw new IllegalArgumentException("Expected registered or cyclic fallback_order");
     }
 
     LlmRoutingOptions retain(List<LlmRegistry.Target> selected) {
@@ -79,7 +97,7 @@ public record LlmRoutingOptions(List<Source> hashOn, Integer primaryRetries, Map
             var count = targetRetries.get(target.providerId());
             if (count != null) retained.put(target.providerId(), count);
         }
-        return new LlmRoutingOptions(hashOn, primaryRetries, retained);
+        return new LlmRoutingOptions(hashOn, primaryRetries, retained, cyclic);
     }
 
     private static Integer limit(JsonNode node, Integer fallback) {
@@ -113,6 +131,7 @@ public record LlmRoutingOptions(List<Source> hashOn, Integer primaryRetries, Map
     }
 
     void write(ObjectNode json) {
+        if (cyclic) json.put("fallback_order", "cyclic");
         if (primaryRetries != null) json.put("primary_retries", primaryRetries);
         if (!hashOn.isEmpty()) {
             var array = json.putArray("hash_on");
@@ -124,9 +143,19 @@ public record LlmRoutingOptions(List<Source> hashOn, Integer primaryRetries, Map
     }
 
     public String toStorage() {
-        if (equals(DEFAULT)) return null;
+        return toStorage(null);
+    }
+
+    /** Health overrides share the routing revision and are removed when the check is disabled. */
+    public String toStorage(LlmHealthPolicy health) {
+        var background = health == null ? null : health.backgroundOptions();
+        boolean customized = background != null && !background.isEmpty();
+        var cooldown = health == null ? null : health.cooldownOptions();
+        if (equals(DEFAULT) && !customized && cooldown == null) return null;
         var json = JSON.createObjectNode();
         write(json);
+        if (customized) json.set("background_options", background);
+        if (cooldown != null) json.set("cooldown_options", cooldown);
         var overrides = json.putObject("targets");
         targetRetries.forEach((id, count) -> overrides.put(id, count));
         return json.toString();
@@ -142,7 +171,10 @@ public record LlmRoutingOptions(List<Source> hashOn, Integer primaryRetries, Map
             overrides.put(entry.getKey(), limit(entry.getValue(), null));
         }
         return new LlmRoutingOptions(
-                sources(json.get("hash_on"), List.of()), limit(json.get("primary_retries"), null), overrides);
+                sources(json.get("hash_on"), List.of()),
+                limit(json.get("primary_retries"), null),
+                overrides,
+                cyclic(json.get("fallback_order"), false));
     }
 
     int retries(LlmRegistry.Route route) {

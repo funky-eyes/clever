@@ -53,10 +53,26 @@ public final class LlmLocalHealthStore implements LlmHealthStore {
     private Phase observedPhase(Target target) {
         var state = states.get(target);
         if (state == null) return Phase.HEALTHY;
-        long time = now.getAsLong();
+        return phase(state, now.getAsLong());
+    }
+
+    private static Phase phase(State state, long time) {
         return state.unhealthyUntil > time
                 ? Phase.UNHEALTHY
                 : Phase.from(time, state.cooldownUntil, state.recoveryUntil);
+    }
+
+    /** Read the phase and duration together. Never inherit database timers in snapshot mode. */
+    synchronized Candidate candidate(Candidate route) {
+        var target = route.target();
+        if (allowed != null && !allowed.contains(target))
+            return new Candidate(target, Phase.UNHEALTHY, route.background());
+        var state = states.get(target);
+        if (state == null) return new Candidate(target, Phase.HEALTHY, route.background());
+        long time = now.getAsLong();
+        long remaining = Candidate.retryAfter(
+                time, state.cooldownUntil, state.recoveryUntil, state.unhealthyUntil, state.probeDue, state.probeUntil);
+        return new Candidate(target, phase(state, time), route.background(), remaining);
     }
 
     public synchronized BackgroundStatus background(Target target) {
@@ -79,7 +95,12 @@ public final class LlmLocalHealthStore implements LlmHealthStore {
     }
 
     @Override
-    public synchronized void observe(Permit permit, Outcome outcome) {
+    public void observe(Permit permit, Outcome outcome) {
+        observe(permit, outcome, 0);
+    }
+
+    @Override
+    public synchronized void observe(Permit permit, Outcome outcome, long retryAfterMs) {
         Objects.requireNonNull(permit);
         Objects.requireNonNull(outcome);
         var state = states.get(permit.target());
@@ -105,7 +126,7 @@ public final class LlmLocalHealthStore implements LlmHealthStore {
                         || ++state.failures >= permit.target().policy().failureThreshold()) {
                     state.generation = ++sequence;
                     state.failures = 0;
-                    state.cooldownUntil = add(time, permit.target().policy().cooldownMs());
+                    state.cooldownUntil = add(time, permit.target().policy().cooldownMillis(retryAfterMs));
                     state.recoveryId = null;
                     state.recoveryUntil = 0;
                 }
@@ -149,9 +170,8 @@ public final class LlmLocalHealthStore implements LlmHealthStore {
             state.background = new BackgroundStatus(status, System.currentTimeMillis());
             boolean unhealthy = outcome == BackgroundOutcome.FAILURE
                     || outcome == BackgroundOutcome.IGNORED && state.unhealthyUntil > time;
-            state.unhealthyUntil = unhealthy
-                    ? add(time, 3_000L * permit.target().policy().background().intervalSeconds())
-                    : 0;
+            state.unhealthyUntil =
+                    unhealthy ? add(time, permit.target().policy().background().staleAfterMillis()) : 0;
         }
         state.probeId = null;
         state.probeUntil = 0;

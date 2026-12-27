@@ -15,12 +15,10 @@ final class LlmQuotaManagementApi {
     private static final JsonMapper JSON =
             JsonMapper.builderWithJackson2Defaults().build();
     private static final String RESOURCE = "llm_quota_policy";
-    private static final String[] FIELDS = {
-        "name", "enabled", "match", "group_by", "window", "max_requests", "schedules"
-    };
-    private static final String[] UPDATE_FIELDS = {
-        "version", "name", "enabled", "match", "group_by", "window", "max_requests", "schedules"
-    };
+    private static final String[] FIELDS = LlmQuotaPolicy.DEFINITION_FIELDS.toArray(String[]::new);
+    private static final String[] UPDATE_FIELDS = java.util.stream.Stream.concat(
+                    java.util.stream.Stream.of("version"), LlmQuotaPolicy.DEFINITION_FIELDS.stream())
+            .toArray(String[]::new);
     private final LlmQuotaStore quotas;
 
     LlmQuotaManagementApi(LlmQuotaStore quotas) {

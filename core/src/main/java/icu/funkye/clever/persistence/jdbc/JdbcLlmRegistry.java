@@ -151,13 +151,13 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             + HEALTH_COLUMNS + PRIMARY_DEPLOYMENT + ROUTE_CAPABILITY + "," + PRIMARY_PRIORITY_TIER
             + " AS priority_tier" + ROUTE_TAGS + ATTEMPT_TIMEOUTS + MODEL_NETWORKS + PRIMARY_TARGET_NETWORKS
             + RESPONSES_SURFACES + EFFORT_MAPPINGS + ",b.unhealthy_until,b.checked_at,b.status_code"
-            + INSTRUCTION_POLICIES + ROUTING_OPTIONS
+            + INSTRUCTION_POLICIES + ROUTING_OPTIONS + ",b.due_at,b.lease_until"
             + PRIMARY + ROUTE_HEALTH + BACKGROUND_HEALTH + BY_ALIAS;
     private static final String ROUTE_BACKUP = ROUTE_COLUMNS + "f.priority AS priority," + ROUTING_STRATEGY
             + ",f.target_weight," + RETRY_POLICY
             + HEALTH_COLUMNS + ",f.provider_model" + ROUTE_CAPABILITY + ",f.priority_tier" + ROUTE_TAGS
             + ATTEMPT_TIMEOUTS + MODEL_NETWORKS + BACKUP_TARGET_NETWORKS + RESPONSES_SURFACES + EFFORT_MAPPINGS
-            + ",NULL,NULL,NULL" + INSTRUCTION_POLICIES + ROUTING_OPTIONS + BACKUP
+            + ",NULL,NULL,NULL" + INSTRUCTION_POLICIES + ROUTING_OPTIONS + ",NULL,NULL" + BACKUP
             + ROUTE_HEALTH + BY_ALIAS;
     private static final String ROUTE_ORDER = " ORDER BY priority_tier DESC,priority";
     private static final String ROUTES = ROUTE_PRIMARY + " UNION ALL " + ROUTE_BACKUP + ROUTE_ORDER;
@@ -860,18 +860,24 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
 
     private List<Route> loadRoutes(String tokenId, String team, String alias) throws SQLException {
         try (var c = db.getConnection()) {
-            return loadRoutes(c, tokenId, team, alias);
+            return loadRoutes(c, tokenId, team, alias, true);
         }
     }
 
     /** Reads route and grant data within the caller's existing transaction. */
     static List<Route> loadRoutes(Connection c, String tokenId, String team, String alias) throws SQLException {
-        var exact = loadRegisteredRoutes(c, tokenId, team, alias, alias, null);
+        // Snapshots compare full routes for policy changes. Keep direct JDBC countdowns out.
+        return loadRoutes(c, tokenId, team, alias, false);
+    }
+
+    private static List<Route> loadRoutes(Connection c, String tokenId, String team, String alias, boolean direct)
+            throws SQLException {
+        var exact = loadRegisteredRoutes(c, tokenId, team, alias, alias, null, direct);
         if (!exact.isEmpty() || !LlmWildcardAlias.concrete(alias)) return exact;
         String registration = registrationFor(c, team, alias);
         if (registration == null || registration.equals(alias)) return List.of();
         return loadRegisteredRoutes(
-                c, tokenId, team, alias, registration, LlmWildcardAlias.capture(registration, alias));
+                c, tokenId, team, alias, registration, LlmWildcardAlias.capture(registration, alias), direct);
     }
 
     private static String registrationFor(Connection c, String team, String alias) throws SQLException {
@@ -892,7 +898,13 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
     }
 
     private static List<Route> loadRegisteredRoutes(
-            Connection c, String tokenId, String team, String alias, String registration, String capture)
+            Connection c,
+            String tokenId,
+            String team,
+            String alias,
+            String registration,
+            String capture,
+            boolean direct)
             throws SQLException {
         try (var ps = c.prepareStatement(tokenId == null ? ROUTES : GRANTED_ROUTES)) {
             int i = 1;
@@ -920,6 +932,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                                     || deployment.isBlank()
                                     || !LlmRegistry.supportsModel(adapter, capability, deployment)) continue;
                         }
+                        var storedOptions = rows.getString(32);
                         result.add(new Route(
                                 team,
                                 alias,
@@ -933,7 +946,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                                 RoutingStrategy.fromWireName(rows.getString(10)),
                                 rows.getInt(11),
                                 retryPolicy(rows.getString(12)),
-                                readHealth(rows),
+                                readHealth(rows, storedOptions, direct),
                                 deployment,
                                 capability,
                                 rows.getInt(20),
@@ -945,7 +958,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                                 responsesSurfaces(rows.getString(26)).select(rows.getInt(9), rows.getString(3)),
                                 effortMappings(rows.getString(27)).select(rows.getInt(9), rows.getString(3)),
                                 instructionPolicies(rows.getString(31)).select(rows.getInt(9), rows.getString(3)),
-                                routingOptions(rows.getString(32))));
+                                routingOptions(storedOptions)));
                     }
                 }
                 return result;
@@ -959,23 +972,31 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
         return JdbcLlmRoutingSignals.read(db, routes, kind, streaming);
     }
 
-    private static LlmHealthStore.Candidate readHealth(ResultSet row) throws SQLException {
-        var policy = healthPolicy(row.getString(13));
+    private static LlmHealthStore.Candidate readHealth(ResultSet row, String storedOptions, boolean direct)
+            throws SQLException {
+        var policy = healthPolicy(row.getString(13), storedOptions);
         if (policy == null) return null;
         var target =
                 new LlmHealthStore.Target(row.getString(14), row.getLong(2), row.getString(3), row.getLong(4), policy);
         long now = row.getTimestamp(17).getTime();
-        var phase = LlmHealthStore.Phase.from(now, row.getLong(15), row.getLong(16));
+        long cooldown = row.getLong(15), recovery = row.getLong(16);
+        var phase = LlmHealthStore.Phase.from(now, cooldown, recovery);
+        long unhealthy = 0;
         LlmHealthStore.BackgroundStatus background = null;
         if (policy.background() != null) {
-            if (phase != LlmHealthStore.Phase.COOLDOWN && row.getLong(28) > now) phase = LlmHealthStore.Phase.UNHEALTHY;
+            unhealthy = row.getLong(28);
+            if (phase != LlmHealthStore.Phase.COOLDOWN && unhealthy > now) phase = LlmHealthStore.Phase.UNHEALTHY;
             long checked = row.getLong(29);
             if (!row.wasNull()) {
                 int status = row.getInt(30);
                 background = new LlmHealthStore.BackgroundStatus(row.wasNull() ? null : status, checked);
             }
         }
-        return new LlmHealthStore.Candidate(target, phase, background);
+        long remaining = direct
+                ? LlmHealthStore.Candidate.retryAfter(
+                        now, cooldown, recovery, unhealthy, row.getLong(33), row.getLong(34))
+                : 0;
+        return new LlmHealthStore.Candidate(target, phase, background, remaining);
     }
 
     @Override
@@ -1368,7 +1389,8 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             var strategy = RoutingStrategy.fromWireName(r.getString(5));
             int primaryWeight = r.getInt(6);
             var retry = retryPolicy(r.getString(7));
-            var health = healthPolicy(r.getString(8));
+            var storedOptions = r.getString(18);
+            var health = healthPolicy(r.getString(8), storedOptions);
             int primaryPriorityTier = r.getInt(9);
             var routingTags = routingTags(r.getString(11));
             var timeouts = attemptTimeouts(r.getString(12));
@@ -1376,7 +1398,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
             var surfaces = responsesSurfaces(r.getString(15));
             var efforts = effortMappings(r.getString(16));
             var instructions = instructionPolicies(r.getString(17));
-            var options = routingOptions(r.getString(18));
+            var options = routingOptions(storedOptions);
             var targets = new java.util.ArrayList<Target>(MAX_FALLBACKS);
             do {
                 if (r.getString(2) != null)
@@ -1461,9 +1483,9 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
         }
     }
 
-    private static LlmHealthPolicy healthPolicy(String value) throws SQLException {
+    private static LlmHealthPolicy healthPolicy(String value, String routingOptions) throws SQLException {
         try {
-            return LlmHealthPolicy.fromStorage(value);
+            return LlmHealthPolicy.fromStorage(value, routingOptions);
         } catch (RuntimeException e) {
             throw new SQLException("Invalid persisted LLM health policy", e);
         }
@@ -1528,7 +1550,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                                 : policy.retryPolicy().toJson().toString(),
                         policy.healthPolicy() == null
                                 ? null
-                                : policy.healthPolicy().toJson().toString(),
+                                : policy.healthPolicy().toStorage(),
                         policy.primaryPriorityTier(),
                         policy.routingTags().toStorage(),
                         policy.timeouts().toStorage(),
@@ -1536,7 +1558,7 @@ public final class JdbcLlmRegistry implements LlmRegistry, LlmCallerStore {
                         policy.primaryNetworks().storageValue(),
                         policy.effortMappings().toStorage(),
                         policy.instructionPolicies().toStorage(),
-                        policy.routingOptions().toStorage(),
+                        policy.routingOptions().toStorage(policy.healthPolicy()),
                         team,
                         modelId)) {
                     s.executeUpdate();

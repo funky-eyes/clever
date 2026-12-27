@@ -251,7 +251,7 @@ class LlmSnapshotCallerTest {
                             "provider", team, "provider", "http://127.0.0.1:1234/v1", "openai", true, true, 0),
                     "secret");
             registry.createModel(new LlmRegistry.Model("model", team, "chat", "provider", "upstream", true, 0));
-            var policy = new LlmHealthPolicy(2, 3000, new LlmHealthPolicy.Background(60, 4));
+            var policy = new LlmHealthPolicy(2, 30000, new LlmHealthPolicy.Background(60, 4));
             registry.replaceFallbacks(
                     team,
                     "model",
@@ -276,6 +276,48 @@ class LlmSnapshotCallerTest {
             assertThat(refreshed.sameData(original)).isFalse();
             assertThat(refreshed.routes().changedHealthTargets(original.routes()))
                     .contains(target);
+
+            // A decreasing hint on the direct JDBC path must never keep invalidating verified snapshots.
+            var callers = stores.require(LlmCallerStore.class);
+            long now = Instant.now().getEpochSecond();
+            callers.issue(
+                    new ApiTokenRecord(
+                            "caller",
+                            owner.id(),
+                            "caller",
+                            Set.of("llm.invoke"),
+                            Set.of(team),
+                            false,
+                            now,
+                            now + 3600,
+                            null),
+                    Set.of("model"));
+            var current = callers.candidates("caller", team, "chat")
+                    .getFirst()
+                    .health()
+                    .target();
+            var health = callers.healthStore();
+            for (int attempt = 0; attempt < 2; attempt++)
+                health.observe(health.acquire(current, 10000), LlmHealthStore.Outcome.FAILURE);
+            var cooled = loader.load();
+            assertThat(callers.candidates("caller", team, "chat")
+                            .getFirst()
+                            .health()
+                            .retryAfterMillis())
+                    .isPositive();
+            assertThat(cooled.routes()
+                            .resolve("caller", team, "chat")
+                            .getFirst()
+                            .health()
+                            .retryAfterMillis())
+                    .isZero();
+            assertThat(cooled.routes()
+                            .resolve("caller", team, "chat")
+                            .getFirst()
+                            .health()
+                            .phase())
+                    .isEqualTo(LlmHealthStore.Phase.COOLDOWN);
+            assertThat(loader.load().sameData(cooled)).isTrue();
         }
     }
 

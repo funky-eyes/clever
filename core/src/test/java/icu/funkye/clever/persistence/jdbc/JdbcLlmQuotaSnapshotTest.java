@@ -113,6 +113,36 @@ class JdbcLlmQuotaSnapshotTest {
             try (var connection = db.getConnection()) {
                 assertThat(original.sameConfiguration(JdbcLlmQuotaSnapshot.load(connection)))
                         .isFalse();
+                var fixed = JdbcLlmQuotaSnapshot.load(connection, 61_000);
+                var revised = store.replacePolicy(
+                        team,
+                        rule.id(),
+                        rule.version(),
+                        LlmQuotaPolicy.fromJson(
+                                """
+                        {"name":"combined","limits":{"rpm":2,"tpm":4,"concurrency":1}}
+                        """));
+                connection.setAutoCommit(false);
+                JdbcLlmQuotaPolicies.reserveDeferred(
+                        connection,
+                        new JdbcLlmQuotaSnapshot.DeferredRate(
+                                rule.id(), rule.version(), team, LlmQuotaPolicy.Window.MINUTE, 1),
+                        61_000);
+                var current = JdbcLlmQuotaSnapshot.load(connection, 61_000);
+                assertThat(current.policies().get(team)).containsExactly(revised);
+                assertThat(current.counters()).isEmpty();
+                assertThat(fixed.sameConfiguration(current)).isFalse();
+                // Even an orphaned counter from the previous format must never seed a local composite window.
+                try (var insert = connection.prepareStatement(
+                        "INSERT INTO clever_llm_rate_counter(policy_id,bucket_id,window_slot,requests_used) VALUES(?,?,1,2)")) {
+                    insert.setString(1, rule.id());
+                    insert.setString(2, team);
+                    assertThat(insert.executeUpdate()).isOne();
+                }
+                var orphaned = JdbcLlmQuotaSnapshot.load(connection, 61_000);
+                assertThat(orphaned.counters()).isEmpty();
+                assertThat(current.sameConfiguration(orphaned)).isTrue();
+                connection.rollback();
             }
         }
     }

@@ -380,6 +380,14 @@ Realtime 預設拒絕二進位訊息。僅在無需檢查內容時，才為受�
 
 在[條件配額](../../llm-registry.md#conditional-request-quotas)中最多組合 8 個維度。例如選取 `member`、`model` 與 `tag:region`，每個閘道會依成員、模型和區域的組合分別計數。缺少任一維度時會略過該策略。需要涵蓋所有請求時，請另設團隊規則。
 
+依已驗證的呼叫端標籤分組時，輸入 `caller_tag:region`。原有的 `tag:region` 仍優先使用帳號標籤，缺少時使用供應商標籤。在附加條件中，可用全部符合、任一符合及反向判斷組合最多 3 層、16 個條件。缺少維度時，單一條件即使反向判斷也不符合。分鐘、小時和天可選用滑動視窗，跨越固定邊界持續計數。各閘道在記憶體中獨立計數，重新啟動後滑動計數歸零。預設仍為固定視窗。
+
+開啟「Combine multiple limits」即可一併設定請求次數、權杖用量與並行數。未使用的項目留空，填 0 會拒絕適用的請求。例如，將每分鐘請求數設為 20、並行數設為 3，表示每分鐘最多接受 20 次，同時最多執行 3 次。兩種計費模式下，各閘道都在記憶體中獨立計數，重新啟動後歸零。
+
+設定每分鐘或每日的權杖上限後，「Token charge time」預設為「At admission」。閘道先預留 1 個權杖，收到用量後再調整起始時段的計數。選擇「At completion」會將上游回報或估算的用量計入完成時段，缺少用量時計為零。並行請求可能超限。這項設定不影響直接配額和實際費用。
+
+在組合請求限額中，預設每次准入均計數。僅與目標無關的策略可選擇重試和切換只計一次。同一呼叫的首次准入計一次，其後的重試和切換可共用該次數。直接限額、目標相關規則、並行限制、Token 和費用仍逐次計算。評審成員、裁判和檢索續接分別計數。請先升級所有副本再啟用。
+
 將別名的**模型能力**設為 **Responses API** 並授權給呼叫權杖。可呼叫 `client.responses.create(model="respond", input="你好")`。繼續對話時，在下一次請求中傳入歷史訊息與工具結果。 如果上游提供 Chat Completions 或 Anthropic Messages，請選擇透過對話配接器的 Responses API。呼叫端仍使用 `/v1/responses`。 若原生上游支援儲存 Responses，請選擇具狀態的 Responses API，並在同一別名的下一次請求中將傳回的 ID 作為 `previous_response_id`。 [Responses API](../../llm-registry.md#responses-api)
 
 無狀態 Responses 別名透過 Chat 橋接時，若同一輸入已有配對的呼叫，`function_call_output` 可攜帶 JSON 物件。使用 `tool_choice.type=allowed_tools` 和 `mode=auto` 或 `required`，只向上游提供清單中目前可用的函式或自訂工具。類型、名稱和命名空間須完全相符。原生呼叫與儲存續接沿用原有格式。
@@ -400,9 +408,19 @@ Azure 原生無狀態 Responses 固定使用 `/openai/v1/responses`，`model` �
 
 Anthropic SDK 可將 Clever 呼叫權杖用作 API Key，使用已授權的 Chat 別名呼叫 `/v1/messages`。上游可為 Anthropic 或支援所用欄位的 OpenAI 相容 Chat 服務，SSE 以 `message_stop` 結束。`/v1/messages/count_tokens` 支援原生 Anthropic 或具備計數能力的 Vertex AI 或 Bedrock Runtime Claude 目標。計數請求受頻率和並行限制，估算值不計入推論用量。 [Anthropic 用戶端用法](../../llm-registry.md#anthropic-messages-clients)
 
-呼叫方與模型都必須有配額。RPM/TPM 以 UTC 自然分鐘計算，每日配額於 UTC 午夜重設。每次放行先預扣一個 token，依原始時段結算一次，已放行的要求可能超額。供應商未回報用量時，符合條件的 Chat 文字或工具呼叫可使用估算值結算。用量頁會另外顯示估算值，用量未知時保留一個單位。快取輸入已計入輸入總數，未知用量與零分開顯示。完成、用戶端斷線或逾時時釋放並行名額。副本當機後，租約於上游要求逾時再加一秒時到期。
+呼叫方、模型與供應商的配額都須通過檢查。RPM/TPM 以 UTC 自然分鐘計算，每日配額於 UTC 午夜重設。以 Token 計量的要求每次放行時先預扣一個 Token，依原始時段結算一次，已放行的要求可能超額。供應商未回報用量時，符合條件的 Chat 文字或工具呼叫預設使用估算值結算。用量頁會另外顯示估算值。快取輸入已計入輸入總數，未知用量與零分開顯示。完成、用戶端斷線或逾時時釋放並行名額。副本當機後，租約於上游要求逾時再加一秒時到期。
+
+兩種記帳模式預設都會將估算值計入 Token 配額。設定 `CLEVER_LLM_QUOTA_EXCLUDE_ESTIMATED_USAGE=true` 後，估算用量會釋放每分鐘與每日預扣的 Token。只要輸入或輸出有一項採用估算，該次呼叫的全部 Token 都可豁免。同一請求中的其他呼叫單獨結算。僅在所有呼叫方皆可信時啟用。若用戶端在供應商回報用量前中斷串流，已收到內容的估算用量也會豁免。條件式 Token 限額也遵循此設定。啟用後，按准入計數會退回估算呼叫的預留值，按完成計數則不增加用量。完全沒有用量時，前者與直接限額仍保留一個 Token，後者計零。請求次數、並行限制、供應商完整回報的用量、預算預留與估算用量紀錄均維持原有處理方式。啟用前請[升級所有日誌讀取端](../../llm-replica-contract.md#estimated-token-quota-policy)，重播時沿用每筆紀錄寫入時的決定。
 
 在模型別名的路由策略中，最多加入兩個同團隊的其他供應商，填寫各自的上游模型 ID，再依優先順序儲存。閘道先嘗試較高優先級的目標，再依所選策略在同一級內選擇。優先級相同時，順序容錯移轉會先呼叫主要供應商。可在配額中設定供應商共用上限，在用量中依供應商查看實際嘗試次數。串流輸出開始後若中斷，本次請求即結束。可選擇順序容錯移轉、加權輪詢或工作階段黏性。權重範圍為 1–100，預設依 `X-Clever-Session-ID` 維持工作階段黏性。 在同一面板可設定最多切換目標數、每個目標的重試次數、重試間隔、可重試的上游狀態碼及 Retry-After 上限。 在同一面板啟用目標健康檢查後，可設定連續失敗閾值和冷卻時間並查看各目標狀態。冷卻後由正常推論請求驗證恢復。 路由策略也支援最低成本、最低延遲和最低負載。最低成本使用同幣別的目前價格，啟用正式環境 LLM 快照時，最低延遲、最低負載和健康冷卻使用目前閘道程序的本機狀態，重新啟動後重設；副本之間不共用復原租約。未啟用快照時繼續使用資料庫共用訊號與冷卻狀態。
+
+加權輪詢的**回退順序**預設為註冊順序。選擇**循環**後，閘道從首選目標的下一項繼續，在同一優先級內循環。團隊的 OpenAI Chat 主要目標使用明確的模型時，可以啟用背景探測。探測可能產生額外的供應商費用。在執行探測的閘道設定 `CLEVER_LLM_BACKGROUND_HEALTH_ENABLED=true`，再選擇公開提示範本，設定輸出上限、間隔、逾時、忽略的 HTTP 狀態碼與選用的到期時間。到期時間留空時採用三個探測間隔。探測逾時按 408 處理，預設忽略 408 和 429，清空清單則不忽略任何狀態碼。請勿在選路標頭和 Cookie 中放入憑證。
+
+未使用語意路由時，若首次推論前所有可選目標都因健康狀態被略過，閘道會回傳 HTTP 503 和 `upstream_unavailable`，並在可計算時附上 `Retry-After`。該值以秒為單位，僅供安排重試。探測或復原嘗試仍可能失敗。無法判斷等待時間時會省略此欄位。
+
+所有副本升級後，可在同一目標重試等待中選用指數退避並加入隨機延遲。推論重試從 250 毫秒開始逐次加倍，最多 2 秒。接受的供應商 `Retry-After` 可取代此基準。設定的重試間隔為下限，另加 0–250 毫秒隨機延遲，合計最多 5 秒。切換目標或帳戶僅使用設定的間隔。請求總時限和重試次數上限不變。選擇固定間隔即可還原預設值。
+
+所有副本升級後，在模型別名的路由原則開啟[目標健康檢查](../../llm-registry.md#target-health-and-cooldown)。預設計入 HTTP 408、429 和所有 5xx。自訂清單最多選 16 個狀態碼，留空則不依狀態碼冷卻。逾時和傳輸故障可分別關閉。冷卻的 `Retry-After` 上限為 0 時沿用固定時間，設為 250–600,000 毫秒可採用供應商的正值提示，超過上限時取上限。冷卻規則不會增加重試次數。
 
 在路由策略中依優先順序加入標頭、Cookie、呼叫端金鑰 ID 與用戶端 IP。閘道採用第一個非空值，自訂來源會略過回應快取。主備目標的重試次數留空時沿用模型預設值，也可分別填入 0–5 次，0 代表不重試該目標。首次呼叫、重試、切換帳號和容錯移轉合計最多 9 次。語意查詢和 Headroom CCR 後續呼叫另計。
 
@@ -440,9 +458,13 @@ Anthropic SDK 可將 Clever 呼叫權杖用作 API Key，使用已授權的 Chat
 
 為 DashScope Fun-ASR 模型設定每秒音訊單價。Clever 依供應商回報的時長結算每個 WebSocket 任務，包含中斷前已回報的部分用量。[模型計價](../../llm-registry.md#spend-estimates-and-team-budgets)
 
+上傳音訊的轉錄及翻譯請求預設維持原先的預留金額。請先升級所有副本、確認供應商可信並設定每秒單價，再設定 `CLEVER_LLM_AUDIO_REPORTED_DURATION=true`。成功且有明確時長的請求依秒數結算。計費時不採用上傳檔案標頭中的時長。[上傳計費規則](../../llm-audio-upload.md#charging-for-uploaded-audio)
+
 在 `/v1/chat/completions` 中以 `tools` 宣告函式，從回傳的 `tool_calls` 取得呼叫。應用程式驗證參數後執行，並使用包含 `tool_call_id` 的 `tool` 訊息提交結果。[函式呼叫格式](../../llm-registry.md#function-tools) 頂層 `functions: null`、`function_call: null` 與 assistant 歷史中的 `function_call: null` 會視為未提供。只有 OpenAI 相容目標、專用 Anthropic 轉接器、Vertex Claude、具備現代函式呼叫能力的 Vertex AI Gemini 2.0 和 2.5 模型，以及 Bedrock Converse Chat 支援部分舊版 `functions` 和 `function_call` 格式。專用 Anthropic 轉接器、Vertex Gemini 路徑和 Bedrock Converse Chat 僅支援單一 choice。Bedrock Converse Chat 每次回應只接受一次函式呼叫，拒絕 `strict: true`，舊版欄位與現代函式呼叫欄位不可混用，緩衝回應和二進位串流都會對應為舊版 Chat 結果和 SSE。Vertex Claude 要求明確宣告 `functions`，只支援單一 choice，每次回應最多傳回一次函式呼叫。它會拒絕遠端圖片和 `strict: true`。一般 Claude 對話和現代工具呼叫請使用 Messages 介面。Vertex Gemini 3.x 等其他轉換轉接器不支援舊版格式。
 
 若相容於 OpenAI 的 Chat 上游在串流中回傳完整的工具呼叫但省略 `index`，可在每個副本啟動時設定 `CLEVER_LLM_CHAT_COMPLETE_TOOL_DELTAS=true`。此選項預設關閉。每個呼叫須有獨立 ID，參數須為完整的 JSON 物件，同一個候選項目中不得混用有索引和無索引的呼叫。[串流工具呼叫規則](../../llm-registry.md#function-tools)
+
+若 OpenAI 相容服務支援過程用量，可在所有複本設定 `CLEVER_LLM_CHAT_CONTINUOUS_USAGE_STATS=true` 並重新啟動。預設關閉。啟用後，單一選項 Chat 串流可轉送布林參數 `stream_options.continuous_usage_stats`。呼叫端設定 `include_usage=true` 後只會收到一次最終用量彙總。[限制與計費](../../llm-stream-usage.md#optional-upstream-progress-counts)
 
 需要 JSON 輸出時，在 `/v1/chat/completions` 中選擇支援 `response_format` 的 OpenAI 相容模型，使用 `json_object` 啟用 JSON 模式，或用 `json_schema` 指定輸出結構。SSE 使用相同參數。[結構化輸出](../../llm-registry.md#structured-output) Vertex Gemini 也支援這兩種格式，部分 Bedrock Converse 模型支援 `json_schema`。請先確認目標模型，並在應用程式中驗證完整的 JSON 輸出。
 
@@ -459,6 +481,8 @@ Anthropic SDK 可將 Clever 呼叫權杖用作 API Key，使用已授權的 Chat
 在**支出與預算**中為團隊、呼叫端或供應商選擇 UTC 日預算，或依 IANA 時區計算的曆季預算。呼叫端與供應商預算支援警告或封鎖，臨界值通知可在主控台查看，也可傳送到維運設定的 webhook。 [按範圍設定支出預算](../../llm-registry.md#caller-and-provider-spend-budgets)
 
 選擇每位團隊成員的獨立預算，同一成員的權杖共用其額度。支出顯示所有成員的合計。請透過[預算標籤 API](../../llm-registry.md#budget-tag-assignments) 設定呼叫端和模型標籤，再於主控台新增條件。 如果 Chat 別名的每個目標都在任何上游嘗試之前被各自的目標預算拒絕，回應會回報設定順序中第一個目標的規則。
+
+如需讓推論服務的 OIDC 簽發者提供[已驗證的費用標籤](../../llm-registry.md#apply-verified-cost-tags)，請在所有副本的 `CLEVER_LLM_OIDC_ISSUERS` 中為該簽發者設定 `tag_claims` 並重新啟動。有效宣告僅在本次請求中覆寫同名的呼叫端或團隊標籤。宣告缺少或無效時保留原值。計費用量會以明文記錄生效值，請僅對應由簽發者管理的非敏感標籤。
 
 對於 Chat 別名，若供應商或指定憑證的預算用盡，閘道會略過該目標，不計入回退次數。團隊或呼叫端的預算用盡會阻擋整個請求。所有目標都超出預算時，Clever 會傳回 HTTP 429 `budget_exceeded`。
 
@@ -505,6 +529,14 @@ Chat 輸出護欄會分別檢查每個回傳工具呼叫的參數，包括跨串
 Messages、Responses、Gemini、文字補全及重新排序可在[通訊協定繫結](../../llm-registry.md#external-review-for-text-protocols)中選用 `external` 定義。設為 `action=block` 並檢查所有輸入訊息。監控模式也會向所選服務傳送文字。部署時注入密鑰，變更後重新啟動每個複本。強制模式須等完整輸出檢查結束才傳送串流內容。
 
 在聊天策略中設定語意選模，或讓有限數量的模型共同回答，再由評審模型生成最終回覆。 [語意路由](../../llm-registry.md#semantic-model-routing) · [多模型評審](../../llm-registry.md#multi-model-ensemble-and-judge)
+
+在**聊天策略 → 語意路由**開啟同一工作階段沿用已選供應商的選項，同一呼叫端即可重用成功配對的結果。每次 Chat 請求只傳一個 `X-Clever-Session-ID` 或 `X-Aisix-Session-ID`。預設閒置 3,600 秒後失效，各閘道實例獨立維護，重新啟動後清空。命中時略過向量或分類呼叫，仍需通過授權並依實際 Chat 呼叫計費。
+
+如需個別設定，請為該範例輸入 0 到 1 之間的相似度門檻。留空時沿用原則的門檻。符合資格且得分最高的範例決定路由。
+
+在**聊天策略 → 多模型集成**中允許裁判串流回覆後，單則純文字使用者訊息可以設定 `stream: true`。評審組的回覆僅在內部傳遞。設定 `stream_options.include_usage` 後，若每個成功回覆均有用量報告，閘道會在 `[DONE]` 前傳回一次總用量。核對帳單時請逐筆查看呼叫紀錄。
+
+非串流回覆預設只顯示裁判用量。開啟顯示非串流合計用量後，閘道會加上成功的評審組回覆用量。無法驗證總數時，回覆省略 `usage`。這項設定不影響串流回覆或個別呼叫的計費。
 
 在平台目錄的 OpenAI 相容或 Anthropic 供應商上開啟 API Key 帳戶，可設定備用金鑰、查看冷卻和供應商回報的用量。[供應商帳戶](../../llm-registry.md#manage-a-secondary-provider-api-key)
 

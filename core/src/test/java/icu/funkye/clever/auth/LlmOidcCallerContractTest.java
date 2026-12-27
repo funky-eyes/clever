@@ -872,7 +872,7 @@ class LlmOidcCallerContractTest {
         return token(key, kid, issuer, audience, subject, expires, JSON.createObjectNode());
     }
 
-    private static String token(
+    static String token(
             KeyPair key,
             String kid,
             String issuer,
@@ -898,7 +898,7 @@ class LlmOidcCallerContractTest {
         return signingInput + "." + B64.encodeToString(signature.sign());
     }
 
-    private static byte[] jwks(KeyPair key, String kid) throws Exception {
+    static byte[] jwks(KeyPair key, String kid) throws Exception {
         var rsa = (RSAPublicKey) key.getPublic();
         var document = JSON.createObjectNode();
         document.putArray("keys")
@@ -915,7 +915,7 @@ class LlmOidcCallerContractTest {
         return number[0] == 0 ? Arrays.copyOfRange(number, 1, number.length) : number;
     }
 
-    private static void send(HttpExchange exchange, byte[] bytes) throws IOException {
+    static void send(HttpExchange exchange, byte[] bytes) throws IOException {
         try (exchange) {
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, bytes.length);

@@ -54,6 +54,10 @@ class LlmUsageJournalTest {
     }
 
     private static LlmUsageEvent.AttemptCompleted event() {
+        return event(false);
+    }
+
+    private static LlmUsageEvent.AttemptCompleted event(boolean estimated) {
         return new LlmUsageEvent.AttemptCompleted(
                 new LlmUsageStore.Key(UUID.randomUUID().toString(), 1),
                 "caller-reference",
@@ -68,7 +72,7 @@ class LlmUsageJournalTest {
                 List.of(),
                 List.of(),
                 SUCCESS,
-                new LlmUsageStore.Counts(3, 2, null, 5),
+                new LlmUsageStore.Counts(3, 2, null, 5, null, estimated),
                 null,
                 41L,
                 null,
@@ -79,7 +83,11 @@ class LlmUsageJournalTest {
     private static LlmUsageJournal open(Map<String, String> settings, String backend, LlmUsageEventConsumer receiver)
             throws IOException {
         return LlmUsageJournal.open(
-                settings, backend, receiver, LlmBillingHealth.fromSystem(), new PlatformRuntimeMetrics());
+                settings,
+                backend,
+                receipt -> receiver.accept(receipt.event()),
+                LlmBillingHealth.fromSystem(),
+                new PlatformRuntimeMetrics());
     }
 
     private Path pending() throws IOException {
@@ -88,6 +96,31 @@ class LlmUsageJournalTest {
                     .findFirst()
                     .orElseThrow();
         }
+    }
+
+    @Test
+    void encryptedReceiptDistinguishesAnExcludedEstimateFromLegacyUsage() throws Exception {
+        var config = new HashMap<>(settings());
+        config.put("CLEVER_LLM_QUOTA_EXCLUDE_ESTIMATED_USAGE", "true");
+        var delayed = new CountDownLatch(1);
+        try (var journal = open(config, "db", ignored -> {
+            delayed.countDown();
+            throw new SQLException("temporarily offline");
+        })) {
+            assertThat(journal.reserve()).isTrue();
+            assertThat(journal.publish(event(true))).isTrue();
+            assertThat(delayed.await(4, TimeUnit.SECONDS)).isTrue();
+        }
+        var path = pending();
+        byte[] sealed = Files.readAllBytes(path);
+        try (var files = new LlmUsageJournalFiles(directory(), new byte[32], "db")) {
+            var receipt = files.read(path.getFileName().toString());
+            var header =
+                    java.nio.ByteBuffer.wrap(LlmUsageEventCodec.encode(receipt)).getInt();
+            // A reader that understands only V1/V2 must decline the entry instead of charging it.
+            assertThat(header).isEqualTo(0x434c5503);
+        }
+        assertThat(Files.readAllBytes(path)).containsExactly(sealed);
     }
 
     @Test
@@ -660,16 +693,20 @@ class LlmUsageJournalTest {
     void retriesAfterRenameOrDirectorySyncVerifyTheOriginalAttempt() throws Exception {
         // Simulate a failed directory force, then an interrupted rename. Both retries must retain the original data.
         try (var files = new LlmUsageJournalFiles(directory(), new byte[32], "db")) {
-            var first = event();
+            var first = new LlmUsageEventCodec.Receipt(event(true), LlmEstimatedQuota.CHARGE);
+            var conflict = new LlmUsageEventCodec.Receipt(first.event(), LlmEstimatedQuota.EXCLUDE);
             String name = files.next();
             files.stage(name, first);
             var file = directory().resolve(name);
             byte[] original = Files.readAllBytes(file);
-            assertThatThrownBy(() -> files.stage(name, event())).isInstanceOf(IOException.class);
+            assertThatThrownBy(
+                            () -> files.stage(name, new LlmUsageEventCodec.Receipt(event(), LlmEstimatedQuota.CHARGE)))
+                    .isInstanceOf(IOException.class);
+            assertThatThrownBy(() -> files.stage(name, conflict)).isInstanceOf(IOException.class);
             files.stage(name, first);
             assertThat(Files.readAllBytes(file)).containsExactly(original);
             var tempFile = Files.move(file, directory().resolve(name + ".tmp"));
-            assertThatThrownBy(() -> files.stage(name, event())).isInstanceOf(IOException.class);
+            assertThatThrownBy(() -> files.stage(name, conflict)).isInstanceOf(IOException.class);
             assertThat(tempFile).exists();
             files.stage(name, first);
             files.syncDirectory();
@@ -718,7 +755,7 @@ class LlmUsageJournalTest {
                 settings(),
                 "db",
                 e -> {
-                    receipt.set(e);
+                    receipt.set(e.event());
                     delivered.countDown();
                     waitFor(release);
                 },

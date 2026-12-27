@@ -128,14 +128,7 @@ public final class LlmSemanticChatCache {
         }
 
         private double similarity(Vector other) {
-            double dot = 0;
-            boolean identical = true;
-            for (int i = 0; i < coordinates.length; i++) {
-                identical &= coordinates[i] == other.coordinates[i];
-                dot += coordinates[i] * other.coordinates[i];
-            }
-            // Rounding a near match up to one must not satisfy an exact threshold.
-            return identical ? 1 : Math.min(Math.nextDown(1d), dot);
+            return OpenAiEmbeddings.cosine(coordinates, other.coordinates);
         }
     }
 
@@ -296,40 +289,9 @@ public final class LlmSemanticChatCache {
         var data = body.path("data");
         if (!data.isArray() || data.size() != 1) return null;
         var item = data.get(0);
-        var index = item.path("index");
-        var values = item.path("embedding");
-        if (!textEquals(item.path("object"), "embedding")
-                || !index.isIntegralNumber()
-                || !index.canConvertToInt()
-                || index.intValue() != 0
-                || !values.isArray()
-                || values.isEmpty()
-                || values.size() > MAX_DIMENSIONS) return null;
-        var coordinates = new double[values.size()];
-        double scale = 0;
-        for (int i = 0; i < coordinates.length; i++) {
-            JsonNode coordinate = values.get(i);
-            if (!coordinate.isNumber()) return null;
-            float value;
-            try {
-                value = (float) coordinate.doubleValue();
-            } catch (JsonNodeException failure) {
-                return null;
-            }
-            if (!Float.isFinite(value)) return null;
-            coordinates[i] = value;
-            scale = Math.max(scale, Math.abs(value));
-        }
-        if (scale == 0) return null;
-        // Start with the same ratios for proportional inputs, even when their norms round differently.
-        double squares = 0;
-        for (int i = 0; i < coordinates.length; i++) {
-            coordinates[i] /= scale;
-            squares += coordinates[i] * coordinates[i];
-        }
-        double norm = Math.sqrt(squares);
-        for (int i = 0; i < coordinates.length; i++) coordinates[i] /= norm;
-        return new Vector(coordinates);
+        if (item.path("embedding").size() > MAX_DIMENSIONS) return null;
+        var coordinates = OpenAiEmbeddings.normalizedVector(item, 0, 0);
+        return coordinates == null ? null : new Vector(coordinates);
     }
 
     record Match(LlmExactChatCache.Key key, double similarity) {}

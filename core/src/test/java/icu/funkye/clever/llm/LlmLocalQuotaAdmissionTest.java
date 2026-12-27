@@ -13,6 +13,91 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class LlmLocalQuotaAdmissionTest {
     @Test
+    void excludingAnEstimateCannotRefundAConditionalRequestLimit() {
+        var quota = new LlmLocalQuotaAdmission(false, LlmEstimatedQuota.EXCLUDE);
+        var model = new LlmRegistry.Model("model", "team", "chat", "provider", "upstream", true, 0);
+        var snapshot = grouped(1, "\"caller\"", 1);
+        var first = new LlmUsageStore.Key("first", 1);
+        var next = new LlmUsageStore.Key("next", 1);
+        assertThat(quota.begin(snapshot, first, "alice", model, 100, 60000, true)
+                        .rates())
+                .hasSize(1);
+        quota.finish(first, new LlmUsageStore.Counts(20, 9, null, 29, null, true));
+        assertThatThrownBy(() -> quota.begin(snapshot, next, "alice", model, 101, 60000, true))
+                .isInstanceOf(LlmQuotaStore.Exceeded.class);
+        assertThat(quota.begin(snapshot, next, "bob", model, 102, 60000, true)
+                        .admission()
+                        .admitted())
+                .isTrue();
+        quota.cancel(next);
+        assertThat(quota.begin(snapshot, next, "alice", model, 60_000, 60000, true)
+                        .admission()
+                        .admitted())
+                .isTrue();
+    }
+
+    @Test
+    void excludingEstimatesOnlyReleasesTokenWindowsOnceAndPreservesRequests() {
+        var quota = new LlmLocalQuotaAdmission(false, LlmEstimatedQuota.EXCLUDE);
+        var model = new LlmRegistry.Model("model", "team", "chat", "provider", "upstream", true, 0);
+        var caller = new JdbcLlmQuotaSnapshot.Key("team", LlmQuotaStore.Scope.CALLER, "alice");
+        var limits = new LlmQuotaStore.Limits(3L, 1L, 1L, null);
+        var window = new JdbcLlmQuotaSnapshot.Window(1, limits, 0, 0, 0, BigDecimal.ZERO, BigDecimal.ZERO);
+        var snapshot = new JdbcLlmQuotaSnapshot(Map.of(caller, window), Map.of(), Map.of());
+        var a = new LlmUsageStore.Key("a", 1);
+        var b = new LlmUsageStore.Key("b", 1);
+        var c = new LlmUsageStore.Key("c", 1);
+        quota.begin(snapshot, a, "alice", model, 10, 60000, true);
+        quota.finish(a, new LlmUsageStore.Counts(0, 0, null, 0, null, true));
+        // A duplicate release would erase the next attempt's one-token reservation.
+        quota.finish(a, new LlmUsageStore.Counts(1, 0, null, 1, null, true));
+        assertThat(quota.begin(snapshot, b, "alice", model, 11, 60000, true)
+                        .admission()
+                        .requests()
+                        .remaining())
+                .isOne();
+        quota.finish(b, null);
+        assertThatThrownBy(() -> quota.begin(snapshot, c, "alice", model, 12, 60000, true))
+                .isInstanceOfSatisfying(
+                        LlmQuotaStore.Exceeded.class,
+                        failure -> assertThat(failure.refusal().dimension()).isEqualTo(LlmQuotaStore.Dimension.TPM));
+        // A request-only operation can consume the last RPM without touching the full token window.
+        assertThat(quota.begin(snapshot, c, "alice", model, 13, 60000, false)
+                        .admission()
+                        .requests()
+                        .remaining())
+                .isZero();
+        quota.finish(c, null);
+        assertThatThrownBy(() -> quota.begin(snapshot, a, "alice", model, 14, 60000, false))
+                .isInstanceOfSatisfying(
+                        LlmQuotaStore.Exceeded.class,
+                        failure -> assertThat(failure.refusal().dimension()).isEqualTo(LlmQuotaStore.Dimension.RPM));
+    }
+
+    @Test
+    void aLateExcludedEstimateCannotCreditTheCurrentMinuteOrDay() {
+        for (long boundary : List.of(60_000L, 86_400_000L)) {
+            var quota = new LlmLocalQuotaAdmission(false, LlmEstimatedQuota.EXCLUDE);
+            var model = new LlmRegistry.Model("model", "team", "chat", "provider", "upstream", true, 0);
+            var caller = new JdbcLlmQuotaSnapshot.Key("team", LlmQuotaStore.Scope.CALLER, "alice");
+            boolean minute = boundary == 60_000L;
+            var limits = new LlmQuotaStore.Limits(null, null, minute ? 1L : null, minute ? null : 1L);
+            var window = new JdbcLlmQuotaSnapshot.Window(1, limits, 0, 0, 0, BigDecimal.ZERO, BigDecimal.ZERO);
+            var snapshot = new JdbcLlmQuotaSnapshot(Map.of(caller, window), Map.of(), Map.of());
+            var old = new LlmUsageStore.Key("old", 1);
+            var current = new LlmUsageStore.Key("current", 1);
+            quota.begin(snapshot, old, "alice", model, boundary - 1, 60000, true);
+            quota.begin(snapshot, current, "alice", model, boundary, 60000, true);
+            quota.finish(old, new LlmUsageStore.Counts(7, 2, null, 9, null, true));
+            quota.finish(current, new LlmUsageStore.Counts(1, 0, null, 1));
+            assertThatThrownBy(() -> quota.begin(snapshot, old, "alice", model, boundary + 1, 60000, true))
+                    .isInstanceOfSatisfying(LlmQuotaStore.Exceeded.class, failure -> assertThat(
+                                    failure.refusal().dimension())
+                            .isEqualTo(minute ? LlmQuotaStore.Dimension.TPM : LlmQuotaStore.Dimension.DAILY_TOKENS));
+        }
+    }
+
+    @Test
     void aDelayedRequestCannotReopenAnEarlierWindowOrEraseCurrentCharges() {
         verifyBoundary(60_000, new LlmQuotaStore.Limits(1L, null, null, null), LlmQuotaStore.Dimension.RPM);
         verifyBoundary(60_000, new LlmQuotaStore.Limits(null, null, 5L, null), LlmQuotaStore.Dimension.TPM);

@@ -162,6 +162,129 @@ test('conditional quota policy reads and sends exact 64-bit limits and versions'
   assert.throws(() => readConditionalQuotas(raw.replace('"mon"', '1')));
 });
 
+test('combined quotas preserve each exact number and reject mixed shapes', () => {
+  const payload = '{"items":[{"id":"p","name":"policy","enabled":true,"version":9223372036854775807,"match":{},'
+    + '"group_by":"team","schedules":[],"limits":{"rps":0,"rpm":9007199254740993,"rph":3,"rpd":4,"tpm":5,'
+    + '"tpd":9223372036854775807,"concurrency":4294967295,"window_type":"sliding"}}]}';
+  const [row] = readConditionalQuotas(payload);
+  assert.equal(row.limits.rpm, '9007199254740993');
+  assert.equal(row.limits.tpd, '9223372036854775807');
+  assert.equal(row.limits.rps, '0');
+  const saved = conditionalQuotaBody(row, row.version);
+  assert.match(saved, /"version":9223372036854775807/);
+  assert.match(saved, /"rpm":9007199254740993/);
+  assert.match(saved, /"tpd":9223372036854775807/);
+  assert.deepEqual(JSON.parse(saved).limits, JSON.parse(payload).items[0].limits);
+  assert.ok(!saved.includes('"window"') && !saved.includes('"max_requests"'));
+  for (const value of ['"1"', 'null', 'true', '0.5', '-1', '9223372036854775808']) {
+    assert.throws(() => readConditionalQuotas(payload.replace('"rpm":9007199254740993', '"rpm":' + value)));
+  }
+  const simple = { ...row, limits: { tpm: '3', rps: '' } };
+  assert.deepEqual(JSON.parse(conditionalQuotaBody(simple)).limits,{tpm:3});
+  assert.deepEqual(JSON.parse(conditionalQuotaBody({ ...simple, action: 'reject' })).limits, { tpm: 3 });
+  for (const limits of [null, [], {}, { rpm: '1.2' }, { concurrency: '4294967296' }, { rps: '-1' },
+    { window_type: 'fixed' }, { tps: '1' }, { rph: '9223372036854775808' }, { rpm: '1', window_type: 'rolling' }]) {
+    assert.throws(() => conditionalQuotaBody({ ...row, limits }));
+    assert.throws(() => readConditionalQuotas(JSON.stringify({items:[{...row,limits}]})));
+  }
+  for (const extra of [{ window: 'hour' }, {max_requests:'10'}, {window_type:'fixed'}, {action:'queue'}]) {
+    assert.throws(() => readConditionalQuotas(JSON.stringify({items:[{...row,...extra}]})));
+    assert.throws(() => conditionalQuotaBody({ ...row, ...extra }));
+  }
+  const page = readFileSync(new URL('../src/pages/LlmConditionalQuotas.tsx', import.meta.url), 'utf8');
+  assert.match(page, /llmQuotaCombined/);
+  assert.match(page, /llmQuotaRps/);
+});
+
+test('request accounting applies only to non-target request dimensions and preserves exact values', () => {
+  const raw = '{"items":[{"id":"x","version":0,"name":"policy","enabled":true,"group_by":["caller_tag:region","model"],"match":{},'
+    + '"schedules":[],"conditions":[{"dimension":"tag:region","operator":"==","value":"east"}],'
+    + '"limits":{"rpd":9007199254740993,"request_accounting":"request","tpm":2,"token_accounting":"completion"}}]}';
+  const [row] = readConditionalQuotas(raw);
+  assert.equal(row.limits.request_accounting, 'request');
+  assert.equal(row.limits.rpd, '9007199254740993');
+  const sent = conditionalQuotaBody(row);
+  assert.match(sent, /"rpd":9007199254740993\b/);
+  assert.match(sent, /"request_accounting":"request"/);
+  assert.match(sent, /"token_accounting":"completion"/);
+  for (const key of ['rps', 'rpm', 'rph', 'rpd']) {
+    const incremental = { ...row, limits: { [key]: '0', request_accounting: 'attempt' } };
+    assert.equal(conditionalQuotaBody(incremental).includes('request_accounting'), false);
+    assert.equal(JSON.parse(conditionalQuotaBody({ ...row, limits: { [key]: '0', request_accounting: 'request' } })).limits[key], 0);
+  }
+  for (const mode of [false, null, [], {}, 1, 'Request', 'request ', 'aggregate']) {
+    assert.throws(() => readConditionalQuotas(raw.replace('"request"', JSON.stringify(mode))));
+    assert.throws(() => conditionalQuotaBody({ ...row, limits: { rpm: '3', request_accounting: mode } }));
+  }
+  for (const only of ['tpm', 'tpd', 'concurrency']) {
+    assert.throws(() => conditionalQuotaBody({ ...row, limits: { [only]: '1', request_accounting: 'request' } }));
+  }
+  for (const invalid of [
+    { match: { provider_id: 'target' } },
+    ...['tag:region', 'provider', 'provider_key'].map((value) => ({ group_by: [value] })),
+    ...['provider', 'model_tag:region', 'provider_key_tag:region'].map((dimension) => ({
+      conditions: [{ logic: 'or', children: [...row.conditions, { dimension, operator: '==', value: 'target', negate: true }] }],
+    })),
+  ]) {
+    assert.throws(() => conditionalQuotaBody({ ...row, ...invalid }));
+    assert.doesNotThrow(() => conditionalQuotaBody({ ...row, ...invalid, limits: { rpm: '3' } }));
+  }
+  assert.throws(() => readConditionalQuotas(raw.replace('caller_tag:region', 'provider')));
+  const page = readFileSync(new URL('../src/pages/LlmConditionalQuotas.tsx', import.meta.url), 'utf8');
+  assert.ok(page.includes("name={['limits', 'request_accounting']}"));
+});
+
+test('completion token charging is explicit and valid only for token limits', () => {
+  const raw = '{"items":[{"id":"p","name":"after","version":2,"enabled":true,"match":{},"group_by":"team",'
+    + '"schedules":[],"limits":{"tpm":1,"token_accounting":"completion"}}]}';
+  const [row] = readConditionalQuotas(raw);
+  assert.equal(row.limits.token_accounting, 'completion');
+  assert.deepEqual(JSON.parse(conditionalQuotaBody(row)).limits, { tpm: 1, token_accounting: 'completion' });
+  const pre = { ...row, limits: { tpd: '3', token_accounting: 'admission' } };
+  assert.deepEqual(JSON.parse(conditionalQuotaBody(pre)).limits, { tpd: 3 });
+  for (const mode of [false, null, 42, 'unknown', '', 'Completion']) {
+    assert.throws(() => readConditionalQuotas(raw.replace('"completion"', JSON.stringify(mode))));
+    assert.throws(() => conditionalQuotaBody({ ...row, limits: { tpm: '3', token_accounting: mode } }));
+  }
+  assert.throws(() => readConditionalQuotas(raw.replace('tpm','rpm')));
+  assert.throws(() => conditionalQuotaBody({ ...row, limits: { rpm: '3', token_accounting: 'completion' } }));
+  const page = readFileSync(new URL('../src/pages/LlmConditionalQuotas.tsx', import.meta.url), 'utf8');
+  assert.match(page, /llmQuotaTokenAccounting/);
+});
+
+test('editing preserves nested quota conditions, window type and caller tag groups', () => {
+  const conditions = [{ logic: 'or', negate: true, children: [
+    { dimension: 'member', operator: 'in', value: ['m1', 'm2'] },
+    { dimension: 'model_name', operator: '~*', value: '^chat' },
+  ] }];
+  const current = { id: 'p', version: 3, enabled: true, name: 'window', match: {}, schedules: [],
+    window: 'hour', window_type: 'sliding', max_requests: 3, group_by: 'caller_tag:region', conditions };
+  const read = (change) => readConditionalQuotas(JSON.stringify({ items: [{ ...current, ...change }] }))[0];
+  const row = read({});
+  assert.deepEqual(row.group_by, ['caller_tag:region']);
+  const saved = JSON.parse(conditionalQuotaBody({ ...row, name: 'edit' }, row.version));
+  assert.deepEqual(saved.conditions, conditions);
+  assert.equal(saved.window_type, 'sliding');
+  assert.equal(saved.group_by, current.group_by);
+  assert.equal(read({ conditions: [{ dimension: 'team', operator: '==', value: '@platform' }] })
+    .conditions[0].value, '@platform');
+  for (const bad of [{ window: 'second' }, { window_type: 'other' }, { window_type: null },
+    { conditions: null }, { conditions: Array(9).fill(conditions[0]) },
+    { conditions: [{ logic: 'and', children: [] }] },
+    { conditions: [{ ...conditions[0], negate: 1 }] },
+    { conditions: [{ dimension: 'member', operator: '~~', value: '.' }] },
+    { conditions: [{ dimension: 'header:caller', operator: '==', value: 'foo' }] },
+    { conditions: [{ dimension: 'model', operator: 'in', value: [2] }] },
+    { conditions: [{ dimension: 'member', operator: 'in', value: ['good', 'bad\0id'] }] },
+    { conditions: [{ dimension: 'caller', operator: '~=', value: 'a'.repeat(65) }] },
+    { conditions: [{ dimension: 'provider', operator: '==', value: 'a'.repeat(37) }] },
+    { conditions: [{ dimension: 'model', operator: '==', value: ['m'] }] },
+    { conditions: [{ dimension: 'model', operator: '==', value: 'm', extra: true }] }]) {
+    assert.throws(() => read(bad));
+    assert.throws(() => conditionalQuotaBody({ ...row, ...bad }, row.version));
+  }
+});
+
 test('conditional quota member filter survives edits independently of grouping and other selectors', () => {
   const member = 'User_' + 'a'.repeat(31);
   const policy = { id: 'p', version: 1, name: 'member', enabled: true, group_by: 'team',
@@ -181,6 +304,16 @@ test('conditional quota member filter survives edits independently of grouping a
     assert.throws(() => read(invalid));
     assert.throws(() => save(invalid));
   }
+});
+
+test('quota editor offers both window modes and nested condition controls', () => {
+  const page = readFileSync(new URL('../src/pages/LlmConditionalQuotas.tsx', import.meta.url), 'utf8');
+  assert.match(page, /name="window_type"/);
+  assert.match(page, /name="conditions"/);
+  assert.ok(page.includes("t('llmQuotaAddCondition')"));
+  assert.ok(page.includes("t('llmQuotaAddGroup')"));
+  assert.ok(page.includes("t('llmQuotaNegate')"));
+  assert.ok(page.includes("t('llmQuotaSliding')"));
 });
 
 test('only team policy forms expose the member selector with its own help and table label', () => {

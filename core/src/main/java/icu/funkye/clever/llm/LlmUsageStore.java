@@ -110,6 +110,11 @@ public interface LlmUsageStore {
         return finish(key, outcome, counts, durationNanos, firstContentNanos);
     }
 
+    /** Only a successful upload with an exact positive duration can release its provisional hold. */
+    static boolean chargeableUpload(LlmStreamOutcome outcome, Long millis) {
+        return outcome == LlmStreamOutcome.SUCCESS && millis != null && millis > 0 && millis <= 999_999_999_999L;
+    }
+
     /** Duration-priced inference usage is reported in milliseconds independently of token counts. */
     default boolean finishAudio(
             Key key,

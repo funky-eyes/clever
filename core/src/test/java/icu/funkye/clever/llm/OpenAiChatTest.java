@@ -74,6 +74,37 @@ class OpenAiChatTest {
                 .isInstanceOf(OpenAiApi.Failure.class);
     }
 
+    @Test
+    void forcesAnExplicitGatewayOptInForContinuousUsageAndRejectsInvalidOperatorValues() throws Exception {
+        String key = "CLEVER_LLM_CHAT_CONTINUOUS_USAGE_STATS";
+        var request =
+                """
+                {"model":"plain","stream":true,"messages":[{"role":"user","content":"hello"}],
+                 "stream_options":{"continuous_usage_stats":true,"include_usage":true}}
+                """;
+        badRequest(request);
+        try (var transport = new icu.funkye.clever.upstream.ApacheLlmTransport(1, java.time.Duration.ofSeconds(3))) {
+            for (String invalid : List.of("", "1", " enabled ", "TRUE", "private-value")) {
+                assertThatThrownBy(() -> {
+                            try (var adapter = new OpenAiChatAdapter(
+                                    transport,
+                                    java.time.Duration.ofSeconds(3),
+                                    8192,
+                                    8192,
+                                    icu.funkye.clever.observability.PlatformRuntimeMetrics.disabled(),
+                                    null,
+                                    new AzureOpenAi(transport),
+                                    java.util.Map.of(key, invalid))) {
+                                assertThat(adapter.usageStore()).isNull();
+                            }
+                        })
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessage(key + " must be true or false")
+                        .hasNoCause();
+            }
+        }
+    }
+
     private static void badRequest(String text) {
         assertThatThrownBy(() -> OpenAiChatJson.request(bytes(text))).isInstanceOf(OpenAiApi.Failure.class);
     }

@@ -1,5 +1,6 @@
 package icu.funkye.clever.llm;
 
+import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
 import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmBudgetSnapshot;
 
@@ -158,19 +159,31 @@ final class LlmLocalBudgetAdmission {
         finish(request, counts, audioMillis, refundable, false);
     }
 
-    synchronized void finish(
+    void finish(
             LlmUsageStore.Key request,
             LlmUsageStore.Counts counts,
             Long audioMillis,
             boolean refundable,
             boolean queued) {
+        finish(request, counts, audioMillis, refundable, queued, LlmStreamOutcome.SUCCESS);
+    }
+
+    synchronized void finish(
+            LlmUsageStore.Key request,
+            LlmUsageStore.Counts counts,
+            Long audioMillis,
+            boolean refundable,
+            boolean queued,
+            LlmStreamOutcome outcome) {
         var reservation = active.remove(request);
         if (reservation == null) return;
         var price = reservation.price();
         BigDecimal actual =
                 switch (reservation.kind()) {
                     case FUN_ASR -> price.estimateAudio(audioMillis);
-                    case IMAGE_GENERATION, IMAGE_EDITING, TRANSCRIPTION, TRANSLATION -> null;
+                    case TRANSCRIPTION, TRANSLATION ->
+                        LlmUsageStore.chargeableUpload(outcome, audioMillis) ? price.estimateAudio(audioMillis) : null;
+                    case IMAGE_GENERATION, IMAGE_EDITING -> null;
                     default ->
                         counts == null
                                         || counts.estimated()

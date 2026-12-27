@@ -262,6 +262,8 @@ clever.port=6011
 # clever.notification.outbox.status.interval.ms=
 
 # === OpenID Connect ===
+# Optional per-issuer tag_claims maps up to 32 cost tag keys to verified claims.
+# Values can appear in plaintext accounting records. Use only non-sensitive issuer-managed labels.
 # Optional JSON issuer/audience, caller bindings and claim mappings for LLM inference. Environment: CLEVER_LLM_OIDC_ISSUERS.
 # clever.llm.oidc.issuers=
 # Optional dedicated Base64 key (32 random bytes) for team-scoped usage attribution. Omit to disable.
@@ -464,6 +466,14 @@ clever.snapshot.outage.max.age.ms=3600000
 # LLM accounting at startup: local (default) or database. Environment: CLEVER_LLM_ACCOUNTING_MODE.
 # Database mode shares token quotas and budgets through one writable primary. RPM and concurrency stay local.
 # clever.llm.accounting.mode=local
+# Exclude estimated tokens from TPM and daily quotas only. Default false. Environment CLEVER_LLM_QUOTA_EXCLUDE_ESTIMATED_USAGE.
+# Upgrade all local journal readers before enabling. Keep the same setting on all replicas.
+# Enable only for trusted callers. Estimates on interrupted streams are also exempt.
+# clever.llm.quota.exclude.estimated.usage=false
+# Price successful audio uploads using the provider's reported seconds. Default false.
+# Upgrade all serving replicas and local receipt readers before enabling. Configure audio_per_second per model.
+# Environment CLEVER_LLM_AUDIO_REPORTED_DURATION. This switch does not affect WebSocket tasks.
+# clever.llm.audio.reported.duration=false
 # Maximum queued, delayed, and in-flight LLM usage writes (positive integer). Default: 10000. New writes are discarded when full. Environment: CLEVER_LLM_USAGE_WRITE_QUEUE_CAPACITY.
 # clever.llm.usage.write.queue.capacity=
 # Number of retries after the initial LLM usage write fails (0 disables retries). Default: 3. Environment: CLEVER_LLM_USAGE_WRITE_MAX_RETRIES.
@@ -503,6 +513,10 @@ clever.snapshot.outage.max.age.ms=3600000
 # Infer missing indices only for complete OpenAI-compatible Chat SSE tool calls. Off by default.
 # Environment: CLEVER_LLM_CHAT_COMPLETE_TOOL_DELTAS.
 # clever.llm.chat.complete.tool.deltas=
+
+# Allow an explicit continuous_usage_stats boolean on eligible single-choice Chat streams. Default false.
+# Environment: CLEVER_LLM_CHAT_CONTINUOUS_USAGE_STATS.
+# clever.llm.chat.continuous.usage.stats=
 
 # Enable background health probes for opted-in Chat aliases. Default: false. Environment: CLEVER_LLM_BACKGROUND_HEALTH_ENABLED.
 # clever.llm.background.health.enabled=

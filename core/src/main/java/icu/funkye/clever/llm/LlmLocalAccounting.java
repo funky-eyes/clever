@@ -20,7 +20,17 @@ final class LlmLocalAccounting extends LlmAccountingStrategy {
             LlmPriceSnapshot prices,
             LlmUsageEventPublisher supplied,
             LlmBillingHealth health) {
-        super(new LlmLocalQuotaAdmission());
+        this(durable, queue, prices, supplied, health, LlmEstimatedQuota.CHARGE);
+    }
+
+    LlmLocalAccounting(
+            JdbcLlmUsageStore durable,
+            LlmUsageWriteQueue queue,
+            LlmPriceSnapshot prices,
+            LlmUsageEventPublisher supplied,
+            LlmBillingHealth health,
+            LlmEstimatedQuota estimates) {
+        super(new LlmLocalQuotaAdmission(false, estimates));
         this.prices = prices;
         this.health = health;
         this.queue = queue;
@@ -94,7 +104,8 @@ final class LlmLocalAccounting extends LlmAccountingStrategy {
             boolean refundable,
             boolean audio,
             LlmUsageJournal journal) {
-        if (attempt.budgetChecked) budgets.finish(attempt.key, counts, audioMillis, refundable, !attempt.countOnly);
+        if (attempt.budgetChecked)
+            budgets.finish(attempt.key, counts, audioMillis, refundable, !attempt.countOnly, outcome);
         var event = attempt.event(outcome, counts, audioMillis, duration, first, refundable, audio);
         if (journal != null) return journal.publish(event);
         if (!publisher.publish(event) && !attempt.countOnly) {
@@ -106,11 +117,11 @@ final class LlmLocalAccounting extends LlmAccountingStrategy {
 
     private void deliver(LlmUsageEvent event) throws SQLException {
         if (!(event instanceof LlmUsageEvent.AttemptCompleted attempt) || attempt.countOnly()) {
-            jdbc.accept(event);
+            jdbc.accept(event, quotas.estimates);
             return;
         }
         try {
-            replay(attempt);
+            write(attempt, quotas.estimates);
             if (attempt.pricing() != null
                     && attempt.pricing().price() != null
                     && (attempt.route() == null || attempt.route().kind() != LlmRoutingSignal.Kind.PASSTHROUGH))
@@ -121,9 +132,13 @@ final class LlmLocalAccounting extends LlmAccountingStrategy {
         }
     }
 
-    void replay(LlmUsageEvent.AttemptCompleted event) throws SQLException {
+    void replay(LlmUsageEventCodec.Receipt receipt) throws SQLException {
+        write(receipt.event(), receipt.estimates());
+    }
+
+    private void write(LlmUsageEvent.AttemptCompleted event, LlmEstimatedQuota estimates) throws SQLException {
         budgets.writing(event.key());
-        jdbc.accept(event);
+        jdbc.accept(event, estimates);
     }
 
     @Override
@@ -148,7 +163,7 @@ final class LlmLocalAccounting extends LlmAccountingStrategy {
             boolean refundable,
             boolean audio) {
         quotas.finish(key, counts);
-        budgets.finish(key, counts, audioMillis, refundable, false);
+        budgets.finish(key, counts, audioMillis, refundable, false, outcome);
         return true;
     }
 }

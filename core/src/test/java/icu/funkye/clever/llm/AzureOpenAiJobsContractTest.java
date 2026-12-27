@@ -1,7 +1,9 @@
 package icu.funkye.clever.llm;
 
 import com.sun.net.httpserver.HttpExchange;
+import icu.funkye.clever.persistence.jdbc.JdbcLlmJobStore;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -105,6 +107,93 @@ class AzureOpenAiJobsContractTest {
                     json(fixture.gateway.post("/v1/batches", caller, body.replace("restricted", "ordinary")), 200);
             assertThat(accepted.path("input_file_id").asText()).isEqualTo(fileId);
             assertThat(fixture.observed).hasSize(2);
+        }
+    }
+
+    @Test
+    @Timeout(25)
+    void readingOutputUsageNeverBackfillsAnUnreportedBatchOrRepeatsItsSummary() throws Exception {
+        String output =
+                """
+                {"custom_id":"request-1","response":{"status_code":200,"body":{"model":"%s","usage":{"prompt_tokens":9,"completion_tokens":3}}}}
+                """
+                        .formatted(DEPLOYMENT);
+        try (var fixture = new AzureOpenAiMediaContractTest.Fixture();
+                var inference = new LlmCloudUsageCapture(fixture.transport, fixture.usage);
+                var summaries = new LlmCloudUsageCapture(fixture.transport, fixture.usage, false, true)) {
+            fixture.onResource.set((exchange, path, body) -> {
+                if (path.endsWith("/batches/" + NATIVE_BATCH)) {
+                    batchReply(exchange, true, true, false);
+                } else if (path.endsWith("/files/" + NATIVE_BATCH_OUTPUT)) {
+                    fileMetadata(exchange, 200, NATIVE_BATCH_OUTPUT, "output.jsonl", "batch_output", output);
+                } else if (path.endsWith("/files/" + NATIVE_BATCH_OUTPUT + "/content")) {
+                    reply(exchange, 200, "application/jsonl", bytes(output));
+                } else return azureReply(exchange, path, body, true);
+                return true;
+            });
+            var provider = fixture.provider("v1", ENTRA);
+            String files = fixture.alias(provider, LlmRegistry.Capability.FILES);
+            String batch = fixture.alias(provider, LlmRegistry.Capability.BATCH);
+            String creator = fixture.caller(files, batch);
+            String teammate = fixture.caller(files, batch);
+            String filesOnly = fixture.caller(files);
+            String input = upload(fixture, creator, "v1", true, "batch", "batch.jsonl", BATCH_CONTENT);
+            String body =
+                    """
+                    {"input_file_id":"%s","endpoint":"%s","completion_window":"24h"}
+                    """
+                            .formatted(input, CHAT);
+            var created = json(fixture.gateway.post("/v1/batches", creator, body), 200);
+            fixture.resourceWire("GET", "files/" + NATIVE_BATCH_INPUT + "/content", "v1", true);
+            fixture.resourceWire("POST", "batches", "v1", true);
+            String id = created.path("id").asText();
+            var jobs = new JdbcLlmJobStore(fixture.db);
+            var initial = jobs.findBound(fixture.team, "batch", id).orElseThrow();
+            assertThat(initial.callerId()).isNotBlank();
+            assertThat(initial.snapshot().terminal()).isFalse();
+
+            // A teammate first observes completion. Only the metadata is needed to bind the artifact.
+            var completed = json(fixture.gateway.get("/v1/batches/" + id, teammate), 200);
+            assertThat(completed.path("status").asText()).isEqualTo("completed");
+            assertThat(completed.has("usage")).isFalse();
+            fixture.resourceWire("GET", "batches/" + NATIVE_BATCH, "v1", true);
+            fixture.resourceWire("GET", "files/" + NATIVE_BATCH_OUTPUT, "v1", true);
+            assertThat(fixture.observed).isEmpty();
+            String path = "/v1/files/" + completed.path("output_file_id").asText() + "/content";
+            json(fixture.gateway.get(path, filesOnly), 404);
+            assertThat(fixture.observed).isEmpty();
+
+            for (String caller : List.of(teammate, creator)) {
+                var content = fixture.gateway.get(path, caller);
+                assertThat(content.statusCode()).isEqualTo(200);
+                assertThat(content.body()).isEqualTo(output);
+                fixture.resourceWire("GET", "files/" + NATIVE_BATCH_OUTPUT + "/content", "v1", true);
+                assertThat(json(fixture.gateway.get("/v1/batches/" + id, caller), 200))
+                        .isEqualTo(completed);
+                assertThat(fixture.observed).isEmpty();
+            }
+            var stored = jobs.findBound(fixture.team, "batch", id).orElseThrow();
+            assertThat(stored.callerId()).isEqualTo(initial.callerId());
+            assertThat(stored.snapshot().terminal()).isTrue();
+            assertThat(stored.snapshot().inputTokens()).isNull();
+            assertThat(stored.snapshot().outputTokens()).isNull();
+            assertThat(stored.snapshot().json()).doesNotContain("request-1", "prompt_tokens", "completion_tokens");
+            for (String alias : List.of(files, batch)) {
+                assertThat(fixture.usage
+                                .aggregate(fixture.team, null, fixture.modelIds.get(alias))
+                                .attempts())
+                        .isZero();
+            }
+            assertThat(inference.finish(0)).isEmpty();
+            assertThat(summaries.finish(1)).singleElement().satisfies(event -> {
+                assertThat(event.propertyNames())
+                        .containsExactlyInAnyOrder(
+                                "schema_version", "occurred_at", "event_type", "job_kind", "job_status");
+                assertThat(event.path("event_type").asText()).isEqualTo("job_terminal");
+                assertThat(event.path("job_kind").asText()).isEqualTo("batch");
+                assertThat(event.path("job_status").asText()).isEqualTo("completed");
+                assertThat(event.toString()).doesNotContain(fixture.team, initial.callerId(), id, "request-1");
+            });
         }
     }
 
@@ -374,7 +463,7 @@ class AzureOpenAiJobsContractTest {
         } else if (path.endsWith("/files/" + NATIVE_BATCH_OUTPUT)) {
             fileMetadata(exchange, 200, NATIVE_BATCH_OUTPUT, "output.jsonl", "batch_output", OUTPUT_CONTENT);
         } else if (path.endsWith("/batches") || path.endsWith("/batches/" + NATIVE_BATCH)) {
-            batchReply(exchange, "GET".equals(exchange.getRequestMethod()), v1);
+            batchReply(exchange, "GET".equals(exchange.getRequestMethod()), v1, true);
         } else if (path.contains("/fine_tuning/jobs")) {
             fineTuningReply(exchange, path, v1);
         } else {
@@ -398,7 +487,8 @@ class AzureOpenAiJobsContractTest {
         reply(exchange, status, "application/json", bytes(result.toString()));
     }
 
-    private static void batchReply(HttpExchange exchange, boolean completed, boolean v1) throws IOException {
+    private static void batchReply(HttpExchange exchange, boolean completed, boolean v1, boolean reportUsage)
+            throws IOException {
         var result = OpenAiChatJson.JSON
                 .createObjectNode()
                 .put("object", "batch")
@@ -410,10 +500,11 @@ class AzureOpenAiJobsContractTest {
                 .put("status", completed ? "completed" : "validating");
         if (completed) {
             result.put("output_file_id", NATIVE_BATCH_OUTPUT);
-            result.putObject("usage")
-                    .put("input_tokens", 5)
-                    .put("output_tokens", 4)
-                    .put("total_tokens", 9);
+            if (reportUsage)
+                result.putObject("usage")
+                        .put("input_tokens", 5)
+                        .put("output_tokens", 4)
+                        .put("total_tokens", 9);
         }
         reply(exchange, 200, "application/json", bytes(result.toString()));
     }

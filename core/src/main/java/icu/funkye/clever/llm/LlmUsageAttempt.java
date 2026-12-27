@@ -24,7 +24,37 @@ final class LlmUsageAttempt {
             TelemetryTracer telemetry,
             String adapter,
             String accountId,
-            LlmHeadroomEstimates headroom) {}
+            LlmHeadroomEstimates headroom,
+            LlmRequestQuota.Ticket ticket,
+            boolean ensemble) {
+        LlmUsageStore.Admission admit(
+                LlmUsageStore store,
+                LlmUsageStore.Key key,
+                String credential,
+                LlmRegistry.Model model,
+                boolean stream,
+                long started,
+                long leaseMillis,
+                boolean countOnly)
+                throws SQLException {
+            if (ticket != null && store instanceof LlmAsyncUsageStore async)
+                return async.beginRoutedAdmission(
+                        key,
+                        credential,
+                        model,
+                        stream,
+                        started,
+                        leaseMillis,
+                        countOnly,
+                        observation,
+                        accountId,
+                        ticket);
+            // Only the asynchronous store performs the per-gateway admission handshake.
+            if (ticket != null) ticket.discard();
+            return store.beginRoutedAdmission(
+                    key, credential, model, stream, started, leaseMillis, countOnly, observation, accountId);
+        }
+    }
 
     private final LlmUsageStore store;
     private final LlmUsageStore.Key key;
@@ -74,8 +104,40 @@ final class LlmUsageAttempt {
             LlmHeadroomEstimates headroom,
             java.util.concurrent.Callable<T> dispatch)
             throws Exception {
-        if (headroom != null) headroom.beginAttempt();
-        return ROUTE.call(new RoutedAttempt(attempt, telemetry, adapter, accountId, headroom), dispatch);
+        return withRoute(attempt, telemetry, adapter, accountId, headroom, null, dispatch);
+    }
+
+    static <T> T withRoute(
+            LlmRoutingSignal.Attempt attempt,
+            TelemetryTracer telemetry,
+            String adapter,
+            String accountId,
+            LlmHeadroomEstimates headroom,
+            LlmRequestQuota.Ticket ticket,
+            java.util.concurrent.Callable<T> dispatch)
+            throws Exception {
+        try {
+            if (headroom != null) headroom.beginAttempt();
+            return ROUTE.call(
+                    new RoutedAttempt(attempt, telemetry, adapter, accountId, headroom, ticket, false), dispatch);
+        } finally {
+            // Dispatch may have stopped before it had a chance to begin accounting.
+            if (ticket != null) ticket.discard();
+        }
+    }
+
+    static <T> T withEnsembleRoute(
+            LlmRoutingSignal.Attempt attempt,
+            TelemetryTracer telemetry,
+            String adapter,
+            java.util.concurrent.Callable<T> dispatch)
+            throws Exception {
+        return ROUTE.call(new RoutedAttempt(attempt, telemetry, adapter, null, null, null, true), dispatch);
+    }
+
+    static boolean ensemble() {
+        var route = ROUTE.current();
+        return route != null && route.ensemble();
     }
 
     // Even an ordinary nested dispatch owns its own route. Do not inherit a parent turn's estimate.
@@ -130,16 +192,7 @@ final class LlmUsageAttempt {
             long started = System.currentTimeMillis();
             boolean admitted;
             if (route != null) {
-                var result = store.beginRoutedAdmission(
-                        key,
-                        credential,
-                        model,
-                        stream,
-                        started,
-                        leaseMillis,
-                        countOnly,
-                        route.observation(),
-                        route.accountId());
+                var result = route.admit(store, key, credential, model, stream, started, leaseMillis, countOnly);
                 admitted = result.admitted();
                 if (admitted) LlmRateLimitHeaders.admitted(result.requests());
             } else {
@@ -243,11 +296,22 @@ final class LlmUsageAttempt {
     }
 
     void finishAudio(LlmStreamOutcome outcome, Long audioDurationMillis) {
+        finishAudio(outcome, audioDurationMillis, null);
+    }
+
+    void finishAudio(LlmStreamOutcome outcome, Long audioDurationMillis, Executor executor) {
         long duration = System.nanoTime() - started;
         Long first = firstContent;
+        boolean refundable = !dispatched;
         finishSpan(outcome, null, first);
+        if (executor == null) persistAudio(outcome, audioDurationMillis, duration, first, refundable);
+        else executor.execute(() -> persistAudio(outcome, audioDurationMillis, duration, first, refundable));
+    }
+
+    private void persistAudio(
+            LlmStreamOutcome outcome, Long audioDurationMillis, long duration, Long first, boolean refundable) {
         try {
-            if (store.finishAudio(key, outcome, audioDurationMillis, duration, first, !dispatched))
+            if (store.finishAudio(key, outcome, audioDurationMillis, duration, first, refundable))
                 metrics.llmAttemptFinished(outcome, duration, first);
         } catch (SQLException e) {
             metrics.llmUsageWriteFailed();

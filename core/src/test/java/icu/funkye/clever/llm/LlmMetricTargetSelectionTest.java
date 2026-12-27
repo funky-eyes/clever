@@ -53,6 +53,30 @@ class LlmMetricTargetSelectionTest {
     }
 
     @Test
+    void cyclicOrderRotatesOnlyWithinTheSelectedTierAndKeepsWeightedPicks() {
+        var options =
+                LlmRoutingOptions.fromStorage("""
+            {"fallback_order":"cyclic","targets":{}}
+            """);
+        var a = route("a", 0, ROUND_ROBIN, 1, 0, options);
+        var b = route("b", 1, ROUND_ROBIN, 3, 0, options);
+        var c = route("c", 2, ROUND_ROBIN, 1, 0, options);
+        var pool = List.of(a, b, c);
+        for (var expected : List.of(List.of(b, c, a), pool, List.of(b, c, a), List.of(c, a, b), List.of(b, c, a))) {
+            assertThat(selection.order(pool, "caller", List.of(), Map.of(), 1, 1))
+                    .containsExactlyElementsOf(expected);
+        }
+        var lower = route("c", 2, ROUND_ROBIN, 100, -1, options);
+        assertThat(selection.order(List.of(a, b, lower), "caller", List.of(), Map.of(), 1, 1))
+                .containsExactly(b, a, lower);
+        var registered =
+                List.of(route("a", 0, ROUND_ROBIN, 1), route("b", 1, ROUND_ROBIN, 3), route("c", 2, ROUND_ROBIN, 1));
+        assertThat(selection.order(registered, "caller", List.of(), Map.of(), 1, 1))
+                .extracting(LlmRegistry.Route::providerId)
+                .containsExactly("b", "a", "c");
+    }
+
+    @Test
     void higherTiersComeFirstWithEveryStrategyAndUnpricedTargetsAreStillExcluded() {
         var signals = Map.of(
                 "earlier", new LlmRoutingSignal(quote(USD, 1, 1).price(), 1.0, 0),
@@ -82,6 +106,16 @@ class LlmMetricTargetSelectionTest {
 
     private static LlmRegistry.Route route(
             String id, int priority, LlmRegistry.RoutingStrategy strategy, int weight, int priorityTier) {
+        return route(id, priority, strategy, weight, priorityTier, LlmRoutingOptions.DEFAULT);
+    }
+
+    private static LlmRegistry.Route route(
+            String id,
+            int priority,
+            LlmRegistry.RoutingStrategy strategy,
+            int weight,
+            int priorityTier,
+            LlmRoutingOptions options) {
         return new LlmRegistry.Route(
                 "team",
                 "alias",
@@ -98,7 +132,15 @@ class LlmMetricTargetSelectionTest {
                 null,
                 null,
                 LlmRegistry.Capability.CHAT,
-                priorityTier);
+                priorityTier,
+                LlmRoutingTags.EMPTY,
+                "alias",
+                LlmTargetTimeouts.DEFAULT,
+                LlmModelNetworks.NONE,
+                LlmResponsesSurface.AUTO,
+                LlmEffortMapping.DEFAULT,
+                LlmInstructionPolicy.LEGACY,
+                options);
     }
 
     private static LlmRoutingSignal quote(LlmSpendStore.Currency currency, int input, int output) {

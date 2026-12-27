@@ -1,11 +1,13 @@
 package icu.funkye.clever.persistence.jdbc;
 
 import icu.funkye.clever.llm.LlmBudgetTags;
+import icu.funkye.clever.llm.LlmEstimatedQuota;
 import icu.funkye.clever.llm.LlmQuotaPolicy;
 import icu.funkye.clever.llm.LlmQuotaStore;
 import icu.funkye.clever.llm.LlmRegistry;
 import icu.funkye.clever.llm.LlmRoutingSignal;
 import icu.funkye.clever.llm.LlmSpendStore;
+import icu.funkye.clever.llm.LlmUsageEvent;
 import icu.funkye.clever.llm.LlmUsageObjectEvents;
 import icu.funkye.clever.llm.LlmUsageStore;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
@@ -458,6 +460,48 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                 java.util.List.of());
     }
 
+    /** A completed local event can already tell us that no durable token reservation is required.
+     * The request and its price still belong in the ledger. A retry must apply the same decision
+     * even when the gateway was ahead of the database clock and the window has advanced.
+     */
+    public void recordCompleted(LlmUsageEvent.AttemptCompleted event, LlmEstimatedQuota estimates) throws SQLException {
+        Objects.requireNonNull(estimates);
+        boolean excluded = estimates.excludes(event.counts());
+        recordDeferred(
+                event.key(),
+                event.credentialId(),
+                event.model(),
+                event.streaming(),
+                event.startedMillis(),
+                event.leaseMillis(),
+                event.countOnly(),
+                event.route(),
+                event.accountId(),
+                event.pricing(),
+                event.quotaScopes(),
+                event.rates(),
+                excluded);
+        if (event.audio()) {
+            finishAudio(
+                    event.key(),
+                    event.outcome(),
+                    event.audioMillis(),
+                    event.duration(),
+                    event.first(),
+                    event.refundable());
+        } else {
+            finish(
+                    event.key(),
+                    event.outcome(),
+                    event.counts(),
+                    null,
+                    event.duration(),
+                    event.first(),
+                    event.refundable(),
+                    excluded ? 0 : estimates.delta(event.counts()));
+        }
+    }
+
     public void recordDeferred(
             Key key,
             String credential,
@@ -472,6 +516,37 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             java.util.List<LlmQuotaStore.Scope> quotaScopes,
             java.util.List<JdbcLlmQuotaSnapshot.DeferredRate> rates)
             throws SQLException {
+        recordDeferred(
+                key,
+                credential,
+                model,
+                streaming,
+                started,
+                leaseMillis,
+                countOnly,
+                attempt,
+                accountId,
+                pricing,
+                quotaScopes,
+                rates,
+                false);
+    }
+
+    private void recordDeferred(
+            Key key,
+            String credential,
+            LlmRegistry.Model model,
+            boolean streaming,
+            long started,
+            long leaseMillis,
+            boolean countOnly,
+            LlmRoutingSignal.Attempt attempt,
+            String accountId,
+            LlmSpendStore.Pricing pricing,
+            java.util.List<LlmQuotaStore.Scope> quotaScopes,
+            java.util.List<JdbcLlmQuotaSnapshot.DeferredRate> rates,
+            boolean excluded)
+            throws SQLException {
         try (var c = db.getConnection()) {
             if (!LlmRegistry.PLATFORM.equals(model.teamId())) ensureDeferredScope(c, model.teamId());
             c.setAutoCommit(false);
@@ -481,7 +556,8 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                     return;
                 }
                 long now = quotaScopes.isEmpty() && rates.isEmpty() ? 0 : JdbcLlmQuotaStore.now(c);
-                boolean metered = !countOnly && (attempt == null || attempt.kind() != LlmRoutingSignal.Kind.FUN_ASR);
+                boolean metered =
+                        !excluded && !countOnly && (attempt == null || attempt.kind() != LlmRoutingSignal.Kind.FUN_ASR);
                 Long callerLease = null, modelLease = null, targetLease = null;
                 for (var scope : LlmQuotaStore.Scope.values()) {
                     if (!quotaScopes.contains(scope)) continue;
@@ -667,14 +743,27 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
     public boolean finish(
             Key key, LlmStreamOutcome outcome, Counts counts, long duration, Long first, boolean refundable)
             throws SQLException {
-        return finish(key, outcome, counts, null, duration, first, refundable);
+        return finish(key, outcome, counts, duration, first, refundable, LlmEstimatedQuota.CHARGE);
+    }
+
+    /** Reconcile the original reservation under the decision captured for this attempt. */
+    public boolean finish(
+            Key key,
+            LlmStreamOutcome outcome,
+            Counts counts,
+            long duration,
+            Long first,
+            boolean refundable,
+            LlmEstimatedQuota estimates)
+            throws SQLException {
+        return finish(key, outcome, counts, null, duration, first, refundable, estimates.delta(counts));
     }
 
     @Override
     public boolean finishAudio(
             Key key, LlmStreamOutcome outcome, Long audioDurationMillis, long duration, Long first, boolean refundable)
             throws SQLException {
-        return finish(key, outcome, null, audioDurationMillis, duration, first, refundable);
+        return finish(key, outcome, null, audioDurationMillis, duration, first, refundable, 0);
     }
 
     private boolean finish(
@@ -684,9 +773,10 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             Long audioDurationMillis,
             long duration,
             Long first,
-            boolean refundable)
+            boolean refundable,
+            long tokenDelta)
             throws SQLException {
-        boolean updated = settle(key, outcome, counts, audioDurationMillis, duration, first, refundable);
+        boolean updated = settle(key, outcome, counts, audioDurationMillis, duration, first, refundable, tokenDelta);
         if (updated) {
             var observer = settledUsageObserver;
             if (observer != null) notifySettled(observer, key);
@@ -712,16 +802,25 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             Long audioDurationMillis,
             long duration,
             Long first,
-            boolean refundable)
+            boolean refundable,
+            long tokenDelta)
             throws SQLException {
         try (var c = db.getConnection()) {
-            if (complete(c, FINISH_UNMETERED, key, outcome, counts, audioDurationMillis, duration, first)) return true;
+            // Replayed receipts can bypass the wire parser. Fun-ASR retains even a partial duration,
+            // so consult the persisted operation before discarding an interrupted or invalid report.
+            boolean checkUpload =
+                    audioDurationMillis != null && !LlmUsageStore.chargeableUpload(outcome, audioDurationMillis);
+            if (!checkUpload
+                    && complete(c, FINISH_UNMETERED, key, outcome, counts, audioDurationMillis, duration, first))
+                return true;
             JdbcLlmQuotaStore.transaction(c);
             try {
-                if (!settlePending(c, key, counts)) {
+                var pending = settlePending(c, key, tokenDelta, checkUpload);
+                if (pending == Pending.MISSING) {
                     c.rollback();
                     return false;
                 }
+                if (pending == Pending.DISCARD_UPLOAD_DURATION) audioDurationMillis = null;
                 // An approximation can reconcile token quotas. Financial holds require provider usage.
                 JdbcLlmSpendStore.settle(c, key, estimated(counts) ? null : counts, audioDurationMillis, refundable);
                 boolean updated = complete(c, FINISH, key, outcome, counts, audioDurationMillis, duration, first);
@@ -850,23 +949,35 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
         }
     }
 
-    private static boolean settlePending(Connection c, Key key, Counts counts) throws SQLException {
+    private enum Pending {
+        MISSING,
+        ACCEPTED,
+        DISCARD_UPLOAD_DURATION
+    }
+
+    private static Pending settlePending(Connection c, Key key, long delta, boolean checkUpload) throws SQLException {
         try (var s = c.prepareStatement(
-                "SELECT team_id,caller_id,model_id,started_ms,caller_lease_ms,model_lease_ms,provider_id,provider_lease_ms FROM clever_llm_usage"
-                        + PENDING + " FOR UPDATE")) {
+                "SELECT team_id,caller_id,model_id,started_ms,caller_lease_ms,model_lease_ms,provider_id,provider_lease_ms"
+                        + (checkUpload ? ",route_kind" : "") + " FROM clever_llm_usage" + PENDING + " FOR UPDATE")) {
             s.setString(1, key.requestId());
             s.setInt(2, key.attempt());
             try (var r = s.executeQuery()) {
-                if (!r.next()) return false;
-                if (counts == null || counts.total() == 1) return true;
+                if (!r.next()) return Pending.MISSING;
+                var pending = Pending.ACCEPTED;
+                if (checkUpload) {
+                    String kind = r.getString(9);
+                    if ("TRANSCRIPTION".equals(kind) || "TRANSLATION".equals(kind))
+                        pending = Pending.DISCARD_UPLOAD_DURATION;
+                }
+                if (delta == 0) return pending;
                 String team = r.getString(1);
-                long started = r.getLong(4), delta = counts.total() - 1;
+                long started = r.getLong(4);
                 if (r.getObject(5) != null)
                     JdbcLlmQuotaStore.reconcile(c, team, CALLER, r.getString(2), started, delta);
                 if (r.getObject(6) != null) JdbcLlmQuotaStore.reconcile(c, team, MODEL, r.getString(3), started, delta);
                 if (r.getObject(8) != null)
                     JdbcLlmQuotaStore.reconcile(c, team, TARGET, r.getString(7), started, delta);
-                return true;
+                return pending;
             }
         }
     }

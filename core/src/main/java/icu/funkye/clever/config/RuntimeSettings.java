@@ -102,6 +102,10 @@ public final class RuntimeSettings {
         values.putIfAbsent("CLEVER_PORT", "6011");
         defaultIfBlank(values, "CLEVER_HTTP3_PORT", values.get("CLEVER_PORT"));
         values.putIfAbsent("CLEVER_AUTH_REQUIRED", "true");
+        String estimateKey = "CLEVER_LLM_QUOTA_EXCLUDE_ESTIMATED_USAGE";
+        values.putIfAbsent(estimateKey, "false");
+        if (!"true".equals(values.get(estimateKey)) && !"false".equals(values.get(estimateKey)))
+            throw new IllegalArgumentException(estimateKey + " must be true or false");
         String modeKey = "CLEVER_LLM_ACCOUNTING_MODE";
         values.putIfAbsent(modeKey, "local");
         String mode = values.get(modeKey);
