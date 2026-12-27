@@ -666,6 +666,12 @@ public final class JdbcIdentityStore implements IdentityStore {
             String userId, CredentialType credentialType, Set<String> narrowedTeams, boolean narrowingRequested)
             throws Exception {
         try (Connection connection = dataSource.getConnection()) {
+            if (narrowingRequested
+                    && narrowedTeams != null
+                    && !narrowedTeams.isEmpty()
+                    && narrowedTeams.size() <= MAX_FILTERED_PRINCIPAL_TEAMS) {
+                return resolveNarrowedPrincipal(connection, userId, credentialType, narrowedTeams);
+            }
             UserRecord user = findById(connection, userId)
                     .orElseThrow(() -> new AuthenticationException("Authenticated user no longer exists"));
             if (!user.enabled()) throw new AuthenticationException("Authenticated user is disabled");
@@ -693,23 +699,74 @@ public final class JdbcIdentityStore implements IdentityStore {
                     for (String team : effectiveTeams) ps.setString(parameter++, team);
                 }
                 try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        String scope = rs.getString("scope_type");
-                        String scopeId = rs.getString("scope_id");
-                        String permission = rs.getString("permission");
-                        // SQL collation may be case-insensitive; exact Java checks prevent scope expansion.
-                        if (RoleCatalog.Scope.GLOBAL.name().equals(scope)) globalPermissions.add(permission);
-                        else if (RoleCatalog.Scope.TEAM.name().equals(scope)
-                                && effectiveTeams != null
-                                && effectiveTeams.contains(scopeId))
-                            scoped.computeIfAbsent(scopeId, ignored -> new LinkedHashSet<>())
-                                    .add(permission);
-                    }
+                    while (rs.next()) collectGrant(rs, effectiveTeams, globalPermissions, scoped);
                 }
             }
             return PrincipalResolution.assemble(
                     user.id(), credentialType, user.admin(), effectiveTeams, globalPermissions, scoped);
         }
+    }
+
+    private static Principal resolveNarrowedPrincipal(
+            Connection connection, String userId, CredentialType credentialType, Set<String> requested)
+            throws SQLException, AuthenticationException {
+        if (userId == null || userId.isBlank())
+            throw new AuthenticationException("Authenticated user no longer exists");
+
+        // Read the owner, memberships and grants at one statement snapshot. UNION ALL keeps the
+        // result additive even for members of many teams. An enabled owner may have neither kind of row.
+        String placeholders = "?,".repeat(requested.size() - 1) + "?";
+        String sql =
+                """
+                SELECT u.id,u.enabled,u.is_admin,a.team_id,a.scope_type,a.scope_id,a.permission
+                FROM clever_user u LEFT JOIN (
+                    SELECT user_id,team_id,NULL AS scope_type,NULL AS scope_id,NULL AS permission
+                    FROM clever_team_member WHERE user_id=? AND team_id IN (%1$s)
+                    UNION ALL
+                    SELECT ur.user_id,NULL,ur.scope_type,ur.scope_id,rp.permission
+                    FROM clever_user_role ur JOIN clever_role_permission rp ON rp.role_name=ur.role_name
+                    WHERE ur.user_id=? AND (ur.scope_type='GLOBAL' OR (ur.scope_type='TEAM' AND ur.scope_id IN (%1$s)))
+                ) a ON a.user_id=u.id WHERE u.id=?
+                """
+                        .formatted(placeholders);
+        try (PreparedStatement ps = connection.prepareStatement(sql)) {
+            int parameter = 1;
+            ps.setString(parameter++, userId);
+            for (String team : requested) ps.setString(parameter++, team);
+            ps.setString(parameter++, userId);
+            for (String team : requested) ps.setString(parameter++, team);
+            ps.setString(parameter, userId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) throw new AuthenticationException("Authenticated user no longer exists");
+                if (!rs.getBoolean("enabled")) throw new AuthenticationException("Authenticated user is disabled");
+                String id = rs.getString("id");
+                boolean admin = rs.getBoolean("is_admin");
+                Set<String> memberships = new HashSet<>();
+                Set<String> globalPermissions = new LinkedHashSet<>();
+                Map<String, LinkedHashSet<String>> scoped = new LinkedHashMap<>();
+                do {
+                    String team = rs.getString("team_id");
+                    if (team != null) memberships.add(team);
+                    else collectGrant(rs, requested, globalPermissions, scoped);
+                } while (rs.next());
+                // Grants are candidates only. Re-intersect with exact current memberships before assembly.
+                var effectiveTeams = PrincipalResolution.effectiveTeams(admin, memberships, requested, true);
+                return PrincipalResolution.assemble(
+                        id, credentialType, admin, effectiveTeams, globalPermissions, scoped);
+            }
+        }
+    }
+
+    private static void collectGrant(
+            ResultSet rs, Set<String> teams, Set<String> globalPermissions, Map<String, LinkedHashSet<String>> scoped)
+            throws SQLException {
+        String scope = rs.getString("scope_type");
+        String scopeId = rs.getString("scope_id");
+        String permission = rs.getString("permission");
+        // SQL collation may be case-insensitive; exact Java checks prevent scope expansion.
+        if (RoleCatalog.Scope.GLOBAL.name().equals(scope)) globalPermissions.add(permission);
+        else if (RoleCatalog.Scope.TEAM.name().equals(scope) && teams != null && teams.contains(scopeId))
+            scoped.computeIfAbsent(scopeId, ignored -> new LinkedHashSet<>()).add(permission);
     }
 
     private static String addSeed(Connection connection, String teamId, MemberSeed seed) throws Exception {

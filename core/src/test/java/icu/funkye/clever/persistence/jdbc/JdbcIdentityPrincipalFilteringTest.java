@@ -19,8 +19,10 @@ import org.junit.jupiter.api.Test;
 
 import javax.sql.DataSource;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -136,6 +138,94 @@ class JdbcIdentityPrincipalFilteringTest {
         assertThat(principal.teams()).hasSize(65);
         assertThat(principal.teamPermissions()).containsOnlyKeys("team-64");
         assertThat(principal.hasPermission("tools.create", "team-64")).isTrue();
+    }
+
+    @Test
+    void narrowedPrincipalReadsFreshMembershipAndGrantsInOneBoundedStatement() throws Exception {
+        var f = fixture(false);
+        var user = f.store.createUser("one-read", null, null, "hash", false, List.of());
+        var requested = Set.of("one", "two", "three", "four");
+        for (var team : requested) {
+            addTeam(f, user.id(), team);
+            f.store.assignRole(user.id(), "developer", RoleCatalog.Scope.TEAM, team);
+        }
+        addTeam(f, user.id(), "excluded");
+        f.store.assignRole(user.id(), "team_admin", RoleCatalog.Scope.TEAM, "excluded");
+        var full = f.store.resolveSessionPrincipal(user.id(), null, false);
+        assertThat(f.store.resolveSessionPrincipal(user.id(), requested, false)).isEqualTo(full);
+        assertThat(f.store.resolveSessionPrincipal(user.id(), null, true)).isEqualTo(full);
+        try (var connection = f.ds.getConnection();
+                var query = connection.createStatement()) {
+            query.execute("SET QUERY_STATISTICS TRUE");
+            var scoped = f.store.resolveSessionPrincipal(user.id(), requested, true);
+            assertThat(scoped.teams()).isEqualTo(requested);
+            assertThat(scoped.permissions()).isEqualTo(full.permissions());
+            assertThat(scoped.teamPermissions().keySet()).isEqualTo(requested);
+            assertThat(scoped.hasPermission("teams.delete", "excluded")).isFalse();
+            int permissions = scoped.permissions().size();
+            for (var team : requested) {
+                assertThat(scoped.teamPermissions().get(team))
+                        .isEqualTo(full.teamPermissions().get(team));
+                permissions += scoped.teamPermissions().get(team).size();
+            }
+            int rowLimit = 1 + requested.size() + permissions;
+            assertBoundedPrincipalReads(query, 1, rowLimit);
+            var single = f.store.resolveSessionPrincipal(user.id(), Set.of("one"), true);
+            assertThat(single.teamPermissions()).containsOnlyKeys("one");
+            rowLimit += 2
+                    + single.permissions().size()
+                    + single.teamPermissions().get("one").size();
+            assertBoundedPrincipalReads(query, 2, rowLimit);
+        }
+        assertThat(f.store.removeTeamMember("one", user.id())).isTrue();
+        insertRole(f, user.id(), "developer", "TEAM", "one");
+        var changed = f.store.resolveSessionPrincipal(user.id(), requested, true);
+        assertThat(changed.teams()).doesNotContain("one");
+        assertThat(changed.teamPermissions()).doesNotContainKey("one");
+        assertThat(changed.hasPermission("tools.create", "two")).isTrue();
+    }
+
+    private static void assertBoundedPrincipalReads(Statement query, int checks, long rowLimit) throws SQLException {
+        // The database belongs to this fixture. Exclude the observer query from cumulative counts.
+        try (var rows = query.executeQuery(
+                """
+                SELECT SUM(EXECUTION_COUNT),SUM(CUMULATIVE_ROW_COUNT) FROM INFORMATION_SCHEMA.QUERY_STATISTICS
+                WHERE UPPER(SQL_STATEMENT) LIKE '%CLEVER_%'
+                  AND UPPER(SQL_STATEMENT) NOT LIKE '%QUERY_STATISTICS%'
+                """)) {
+            assertThat(rows.next()).isTrue();
+            assertThat(rows.getLong(1))
+                    .as("statements for narrowed principal checks")
+                    .isEqualTo(checks);
+            assertThat(rows.getLong(2))
+                    .as("memberships and grants must not multiply")
+                    .isBetween((long) checks, rowLimit);
+        }
+    }
+
+    @Test
+    void narrowedPrincipalRequiresAnEnabledOwnerEvenWithoutGrants() throws Exception {
+        var f = fixture(false);
+        var user = f.store.createUser("owner", null, null, "hash", false, List.of());
+        var scope = Set.of("no-membership");
+        deleteById(f.ds, "DELETE FROM clever_user_role WHERE user_id=?", user.id());
+        var principal = f.store.resolveSessionPrincipal(user.id(), scope, true);
+        assertThat(principal.permissions()).isEmpty();
+        assertThat(principal.teamPermissions()).isEmpty();
+        assertThat(principal.teams()).isEmpty();
+        try (var connection = f.ds.getConnection();
+                var update = connection.prepareStatement("UPDATE clever_user SET enabled=FALSE WHERE id=?")) {
+            update.setString(1, user.id());
+            assertThat(update.executeUpdate()).isOne();
+        }
+        assertThatThrownBy(() -> f.store.resolveSessionPrincipal(user.id(), scope, true))
+                .isInstanceOf(AuthenticationException.class)
+                .hasMessage("Authenticated user is disabled");
+        for (String missing : new String[] {"absent", "", " ", null}) {
+            assertThatThrownBy(() -> f.store.resolveSessionPrincipal(missing, scope, true))
+                    .isInstanceOf(AuthenticationException.class)
+                    .hasMessage("Authenticated user no longer exists");
+        }
     }
 
     @Test
@@ -263,6 +353,10 @@ class JdbcIdentityPrincipalFilteringTest {
             var narrowed = identities.resolveSessionPrincipal(userId, Set.of(teamA), true);
             assertThat(narrowed.teamPermissions()).containsOnlyKeys(teamA);
             assertThat(narrowed.permissions()).contains("tools.read");
+            assertThat(identities.resolveSessionPrincipal(userId, Set.of(teamA, teamB), true))
+                    .isEqualTo(all);
+            assertThat(identities.resolveSessionPrincipal(userId, Set.of(teamA, "missing-" + suffix), true))
+                    .isEqualTo(narrowed);
             var noTeam = identities.resolveSessionPrincipal(userId, Set.of("missing-" + suffix), true);
             assertThat(noTeam.teamPermissions()).isEmpty();
             assertThat(noTeam.permissions()).isEqualTo(all.permissions());
@@ -270,6 +364,8 @@ class JdbcIdentityPrincipalFilteringTest {
             assertThat(admin.teams()).isNull();
             assertThat(admin.teamPermissions()).isEmpty();
             assertThat(admin.permissions()).contains("*");
+            assertThat(identities.resolveSessionPrincipal(adminId, Set.of(teamA), true))
+                    .isEqualTo(admin);
             assertThat(identities.resolveOidcPrincipal(userId).teamPermissions())
                     .isEqualTo(all.teamPermissions());
 
@@ -293,6 +389,8 @@ class JdbcIdentityPrincipalFilteringTest {
             var withBadRoles = identities.resolveSessionPrincipal(userId, Set.of(teamA), true);
             assertThat(withBadRoles.permissions()).isEqualTo(narrowed.permissions());
             assertThat(withBadRoles.teamPermissions()).isEqualTo(narrowed.teamPermissions());
+            assertThat(identities.resolveSessionPrincipal(userId, Set.of(teamA.toUpperCase(Locale.ROOT)), true))
+                    .isEqualTo(noTeam);
             deleteById(ds, "DELETE FROM clever_user_role WHERE id=?", badTeamRole);
             deleteById(ds, "DELETE FROM clever_user_role WHERE id=?", badGlobalRole);
 
@@ -304,11 +402,16 @@ class JdbcIdentityPrincipalFilteringTest {
             }
             var atLimit = identities.resolveSessionPrincipal(userId, null, false);
             assertThat(atLimit.teams()).hasSize(64);
-            String finalTeam =
-                    atLimit.teams().stream().reduce((first, second) -> second).orElseThrow();
+            // Principal.teams() need not preserve insertion order. Exercise the final SQL bind explicitly.
+            var requestedTeams = new LinkedHashSet<>(createdTeams);
+            assertThat(requestedTeams).hasSize(64).isEqualTo(atLimit.teams());
+            String finalTeam = requestedTeams.getLast();
+            assertThat(finalTeam).isEqualTo("extra-" + suffix + "-61");
             identities.assignRole(userId, "team_admin", RoleCatalog.Scope.TEAM, finalTeam);
             var withFinalRole = identities.resolveSessionPrincipal(userId, null, false);
             assertThat(withFinalRole.teamPermissions().get(finalTeam)).contains("teams.delete");
+            assertThat(identities.resolveSessionPrincipal(userId, requestedTeams, true))
+                    .isEqualTo(withFinalRole);
             String overflowTeam = "overflow-" + suffix;
             addTeam(f, userId, overflowTeam);
             createdTeams.add(overflowTeam);
@@ -316,6 +419,10 @@ class JdbcIdentityPrincipalFilteringTest {
             assertThat(overLimit.teams()).hasSize(65);
             assertThat(overLimit.teamPermissions()).containsOnlyKeys(teamA, teamB, finalTeam);
             assertThat(overLimit.teamPermissions().get(finalTeam)).contains("teams.delete");
+            requestedTeams.add(overflowTeam);
+            assertThat(requestedTeams).hasSize(65).isEqualTo(overLimit.teams());
+            assertThat(identities.resolveSessionPrincipal(userId, requestedTeams, true))
+                    .isEqualTo(overLimit);
             try (var c = ds.getConnection();
                     var ps = c.prepareStatement(
                             "DELETE FROM clever_user_role WHERE user_id=? AND role_name=? AND scope_id=?")) {
