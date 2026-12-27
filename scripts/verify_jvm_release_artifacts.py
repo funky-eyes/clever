@@ -32,9 +32,37 @@ THIRD_PARTY_LEGAL_ENTRIES = (
     "LICENSES/third-party/netty-4.2.22.Final-NOTICE.txt",
     "LICENSES/third-party/netty-4.2.22.Final-quiche-LICENSE.txt",
     "LICENSES/third-party/netty-4.2.22.Final-boringssl-LICENSE.txt",
+    "LICENSES/third-party/joni-2.2.6-LICENSE.txt",
+    "LICENSES/third-party/jcodings-1.0.63-LICENSE.txt",
+    "LICENSES/third-party/animal-sniffer-annotations-1.27-LICENSE.txt",
+    "LICENSES/third-party/protobuf-java-3.25.9-LICENSE.txt",
+    "LICENSES/third-party/h2-2.4.240-LICENSE.txt",
+    "LICENSES/third-party/logback-1.5.18-LICENSE.txt",
+    "LICENSES/third-party/lgpl-2.1.txt",
+    "LICENSES/third-party/rolldown-1.2.13-LICENSE.txt",
+    "LICENSES/third-party/rolldown-1.2.13-THIRD-PARTY-LICENSE.txt",
+    "LICENSES/third-party/vite-8.2.2-LICENSE.txt",
+    "LICENSES/third-party/rolldown-1.2.13-es-module-shims-LICENSE.txt",
+    "LICENSES/third-party/animal-sniffer-annotations-1.27-IgnoreJRERequirement.txt",
+    "LICENSES/third-party/h2-2.4.240-CompressLZF.txt",
+    "LICENSES/third-party/h2-2.4.240-JdbcConnectionPool.txt",
+    "LICENSES/third-party/rc-async-validator-6.0.0-url-regex-LICENSE.txt",
+    "LICENSES/third-party/rc-async-validator-6.0.0-ip-regex-LICENSE.txt",
+    "LICENSES/third-party/rc-input-1.3.1-react-textarea-autosize-LICENSE.txt",
+    "LICENSES/third-party/rc-util-1.14.1-mui-LICENSE.txt",
+    "LICENSES/third-party/emotion-hash-0.8.0-murmurhash-js-LICENSE.txt",
 )
 MAX_PROJECT_LEGAL_BYTES = 2 * 1024 * 1024
 FRONTEND_LICENSE_REPORT = "static/assets/third-party-licenses.json"
+FRONTEND_RUNTIME_LICENSES = {
+    ("vite", "8.2.2"): ("vite-8.2.2-LICENSE.txt",),
+    ("rolldown", "1.2.13"): (
+        "rolldown-1.2.13-LICENSE.txt",
+        "rolldown-1.2.13-THIRD-PARTY-LICENSE.txt",
+        "rolldown-1.2.13-es-module-shims-LICENSE.txt",
+    ),
+}
+
 FRONTEND_LICENSE_FALLBACKS = {
     ("@ant-design/icons-svg", "4.6.0"): "ant-design-icons-svg-4.6.0-LICENSE.txt",
     ("is-mobile", "5.0.0"): "is-mobile-5.0.0-LICENSE.txt",
@@ -86,16 +114,22 @@ def verify_embedded_frontend_licenses(jar: zipfile.ZipFile, root: Path) -> int:
         seen.add(key)
         if key not in locked or entry["identifier"] != locked[key].get("license"):
             raise EvidenceError("Frontend license disagrees with npm lockfile: " + "@".join(key))
-        fallback = FRONTEND_LICENSE_FALLBACKS.get(key)
-        if fallback:
-            source = root / "LICENSES/third-party" / fallback
-            if (source.is_symlink() or not source.is_file()
-                    or source.stat().st_size > MAX_PROJECT_LEGAL_BYTES):
-                raise EvidenceError("Missing or unsafe frontend license source: " + fallback)
-            if entry["text"] != source.read_text(encoding="utf-8").strip():
-                raise EvidenceError("Frontend license differs from pinned upstream text: " + fallback)
+        sources = FRONTEND_RUNTIME_LICENSES.get(key, ())
+        if key in FRONTEND_LICENSE_FALLBACKS:
+            sources = (FRONTEND_LICENSE_FALLBACKS[key],)
+        if sources:
+            texts = []
+            for filename in sources:
+                source = root / "LICENSES/third-party" / filename
+                if (source.is_symlink() or not source.is_file()
+                        or source.stat().st_size > MAX_PROJECT_LEGAL_BYTES):
+                    raise EvidenceError("Missing or unsafe frontend license source: " + filename)
+                texts.append(source.read_text(encoding="utf-8").strip())
+            if not all(texts) or entry["text"] != "\n\n".join(texts):
+                raise EvidenceError("Frontend license differs from pinned upstream text: " + "@".join(key))
     required = {(name, packages["node_modules/" + name]["version"])
                 for name in ("antd", "react", "react-dom")}
+    required.update(FRONTEND_RUNTIME_LICENSES)
     if not required.issubset(seen):
         raise EvidenceError("Frontend license report omits a required console dependency")
     return len(entries)

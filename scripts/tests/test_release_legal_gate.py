@@ -276,6 +276,69 @@ class MITBinaryAttributionGuardTest(unittest.TestCase):
                       (root / "pom.xml").read_text())
 
 
+class BundledRuntimeAttributionTest(unittest.TestCase):
+    def test_runtime_notices_survive_shading_and_are_checked(self):
+        from xml.etree import ElementTree
+        from verify_jvm_release_artifacts import THIRD_PARTY_LEGAL_ENTRIES
+
+        root = Path(__file__).resolve().parents[2]
+        pom = ElementTree.parse(root / "core/pom.xml")
+        includes = [(node.findtext("{*}resource"), node.findtext("{*}file"))
+                    for node in pom.findall(".//{*}transformer")
+                    if node.get("implementation") ==
+                    "org.apache.maven.plugins.shade.resource.IncludeResourceTransformer"]
+        notice = (root / "NOTICE").read_text(encoding="utf-8")
+        # Source URLs and extraction boundaries are recorded in docs/GA_RELEASE_LEGAL_GATE.md.
+        originals = {
+            "joni-2.2.6-LICENSE.txt":
+                "cd6c90a4a6f514d1e797f090839d0fc553b61ff032037ec1cd94ab437ba68159",
+            "jcodings-1.0.63-LICENSE.txt":
+                "5d3d477f7450dc6abb60ede67707f3365836cb4caf914f63d0c2baa3a5e7764e",
+            "animal-sniffer-annotations-1.27-LICENSE.txt":
+                "0d17e86dbd1f3504cfa311e67827e1569ad27bbfff29cc405194e4a2549e9df8",
+            "protobuf-java-3.25.9-LICENSE.txt":
+                "6e5e117324afd944dcf67f36cf329843bc1a92229a8cd9bb573d7a83130fea7d",
+            "h2-2.4.240-LICENSE.txt":
+                "827b84bb8f84dbd60d1a8955cefab142d65cc17d267e32996db400138a1e0fcf",
+            "logback-1.5.18-LICENSE.txt":
+                "39a40e634ad63b550cc3e9e20d5a8dd740bed89f22650150b55fc298b9be736e",
+            "lgpl-2.1.txt":
+                "5749785c8bdefafcb5d798270ed0a967036fe2ca63dcedade1627565dfef81d2",
+            "rolldown-1.2.13-LICENSE.txt":
+                "23ecfff35a5a2e80d92142f75228912c3b1abc4b5a8337a821ff4397e2f9f734",
+            "rolldown-1.2.13-THIRD-PARTY-LICENSE.txt":
+                "a877291d800ed43692f3f9ae09d8e01cc6f7293ad39d43896059c188ffbb8b7c",
+            "vite-8.2.2-LICENSE.txt":
+                "692057af3d664cbb79ac38293eb50aa3c4987f8182e2a440136e59e08f1b4a54",
+            "rolldown-1.2.13-es-module-shims-LICENSE.txt":
+                "13dc18f97f767475f7ad48fdd12a2e45be30fb309c604730f406f625cf7d8f7f",
+            "animal-sniffer-annotations-1.27-IgnoreJRERequirement.txt":
+                "406e252a6601b0a9d873d32d413b02fe2fa953d790e42a65dcde6ead022f82e5",
+            "h2-2.4.240-CompressLZF.txt":
+                "6778943157b9452f3940184357e293228522a207345f150c0497a0e61367e591",
+            "h2-2.4.240-JdbcConnectionPool.txt":
+                "4ceef5443126315580b1e0217b2f12f3ecf94c3a6b8f1f44dcc22efd43263258",
+            "rc-async-validator-6.0.0-url-regex-LICENSE.txt":
+                "b66429f3556ed500da908cf21c2e7f648ac1e0ec52274f0f49453ed3ee8f4369",
+            "rc-async-validator-6.0.0-ip-regex-LICENSE.txt":
+                "48da2f39e100d4085767e94966b43f4fa95ff6a0698fba57ed460914e35f94a0",
+            "rc-input-1.3.1-react-textarea-autosize-LICENSE.txt":
+                "2c2a938456c54cab1c4ecd38ea08230c063d9f1a478fc30ec5b172682f9fb1b1",
+            "rc-util-1.14.1-mui-LICENSE.txt":
+                "f776953f07d3086635fd33953bcde47ba66fedaeb9a7cbc6ece2d4cb03cc56f8",
+            "emotion-hash-0.8.0-murmurhash-js-LICENSE.txt":
+                "00309875dc165cf120f89b6d04ff97b9958bbc7b9db1a26457a602dcf4e35937",
+        }
+        for filename, expected in originals.items():
+            with self.subTest(filename=filename):
+                name = "LICENSES/third-party/" + filename
+                source = "${project.basedir}/../" + name
+                self.assertEqual(includes.count(("META-INF/clever/" + name, source)), 1)
+                self.assertEqual(THIRD_PARTY_LEGAL_ENTRIES.count(name), 1)
+                self.assertEqual(hashlib.sha256((root / name).read_bytes()).hexdigest(), expected)
+                self.assertIn(name, notice)
+
+
 class GrpcNettyUpstreamNoticeRetentionTest(unittest.TestCase):
     """Keep exact upstream Apache attributions independent of Shade's survivor."""
 
