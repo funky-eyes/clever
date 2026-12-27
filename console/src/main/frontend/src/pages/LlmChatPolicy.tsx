@@ -3,8 +3,8 @@ import { Alert, Button, Card, Form, Input, InputNumber, Modal, Select, Skeleton,
 import { ApiHttpError } from '../api-error';
 import type { MessageKey } from '../i18n';
 import {
-  changeInspector, credentialModes, inspectionServices, inspectorFields, inspectorPayload, inputWindows,
-  lakeraProject, storedProject, storedService, validEntities, validInspector,
+  azureCategories, binding, canRewrite, changeInspector, isScreening, credentialModes, inspectionServices, inspectorFields, inspectorPayload, inputWindows,
+  lakeraProject, moderationCategory, moderationModel, sameModerationTarget, storedLakeraBase, storedProject, storedService, validEntities, validInspector,
   type InspectionService, type InspectorFields, type InspectorView,
 } from '../llm-external-guardrails';
 import type { LlmApi, Model, Provider } from '../llm-data';
@@ -15,6 +15,7 @@ const MAX_LITERAL_LENGTH = 256;
 const MAX_TTL_SECONDS = 604800;
 const modes = { monitor: 'llmGuardrailMonitor', enforce: 'llmGuardrailEnforce' } as const;
 const directions = { input: 'llmGuardrailInput', output: 'llmGuardrailOutput', both: 'llmGuardrailBoth' } as const;
+const categoryLabels = { Hate: 'llmScreenHate', SelfHarm: 'llmScreenSelfHarm', Violence: 'llmScreenViolence', Sexual: 'llmScreenSexual' } as const;
 const actions = { block: 'llmGuardrailBlock', redact: 'llmGuardrailRedact' } as const;
 const defaultRule: GuardrailRuleField = { direction: 'input', action: 'block', matcher: 'literal', pattern: '', case_sensitive: true };
 
@@ -188,9 +189,14 @@ export function LlmChatPolicy({
   const externalBackend = Form.useWatch(['external', 'backend'], { form, preserve: true });
   const externalDirection = Form.useWatch(['external', 'direction'], { form, preserve: true });
   const project = Form.useWatch(['external', 'project_id'], { form, preserve: true });
+  const lakeraBase = Form.useWatch(['external', 'lakera_base_url'], { form, preserve: true });
   const lakeraEnabled = externalBackend === 'lakera';
-  const moderationEnabled = externalBackend === 'openai_moderation' || lakeraEnabled;
-  const lakeraOutputOnly = lakeraEnabled && externalDirection === 'output';
+  const screening = isScreening(externalBackend);
+  const selectedCategories = Form.useWatch(['external', 'categories'], { form, preserve: true });
+  const selection = Form.useWatch('external', { form, preserve: true });
+  const moderationEnabled = externalBackend === 'openai_moderation' || lakeraEnabled || screening;
+  const extendedModeration = externalBackend === 'openai_moderation' && !!selection?.extended_moderation;
+  const outputOnly = (lakeraEnabled || screening || extendedModeration) && externalDirection === 'output';
   const credentialMode = Form.useWatch('inspectorCredentialMode', form);
   const headroomEnabled = Form.useWatch('headroomEnabled', form);
   const retrieval = Form.useWatch(['headroom', 'ccr_retrieval'], form);
@@ -210,7 +216,11 @@ export function LlmChatPolicy({
   const [storedInspector, setStoredInspector] = useState<InspectorView>();
   const previousService = storedService(storedInspector);
   const sameService = previousService !== undefined && previousService === externalBackend
-    && (!lakeraEnabled || (project ?? '') === storedProject(storedInspector));
+    && (externalBackend !== 'openai_moderation' || (!!selection && sameModerationTarget(selection, storedInspector)))
+    && (!lakeraEnabled || ((project ?? '') === storedProject(storedInspector)
+      && (lakeraBase ?? '') === storedLakeraBase(storedInspector)))
+    && (!screening || (!!storedInspector && !!selection
+      && binding(externalBackend, selection) === binding(externalBackend, inspectorFields(storedInspector))));
   const [headroomBaseWithCredential, setHeadroomBaseWithCredential] = useState<string>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -261,7 +271,8 @@ export function LlmChatPolicy({
         cache_ttl_seconds: value.cache_ttl_seconds,
         externalEnabled: !!external,
         external: inspectorFields(external),
-        inspectorCredentialMode: 'keep',
+        inspectorCredentialMode: external && 'backend' in external && external.backend === 'presidio_pipeline'
+          && !external.has_credential ? 'clear' : 'keep',
         inspectorCredential: undefined,
         headroomEnabled: !!headroom,
         headroom: headroomFields(headroom),
@@ -404,6 +415,26 @@ export function LlmChatPolicy({
       layout="vertical"
       hidden={version === undefined}
       disabled={busy || version === undefined}
+      onValuesChange={(changed, values) => {
+        const edit = changed.external;
+        if (!edit) return;
+        const fields = values.external;
+        if (fields.backend === 'openai_moderation' && ('extended_moderation' in edit || 'moderation_endpoint' in edit)) {
+          const keep = sameModerationTarget(fields, storedInspector);
+          if ('extended_moderation' in edit) {
+            form.setFieldsValue({ external: { direction: 'input', output_fail_open: false, fail_open: false } });
+          }
+          form.setFieldsValue({ inspectorCredential: undefined, inspectorCredentialMode: keep ? 'keep' : 'replace' });
+          return;
+        }
+        const pipelineChanged = edit.presidio && ('analyzer_url' in edit.presidio || 'anonymizer_url' in edit.presidio);
+        if (!pipelineChanged && !['region', 'endpoint', 'guardrail_id', 'guardrail_version'].some(key => Object.hasOwn(edit, key))) return;
+        if (!isScreening(fields.backend)) return;
+        const keep = previousService === fields.backend && storedInspector
+          && binding(fields.backend, inspectorFields(storedInspector)) === binding(fields.backend, fields);
+        form.setFieldsValue({ inspectorCredential: undefined,
+          inspectorCredentialMode: keep ? 'keep' : fields.backend === 'presidio_pipeline' ? 'clear' : 'replace' });
+      }}
       onFinish={(values) => void save(values)}
     >
       <Form.Item
@@ -481,15 +512,161 @@ export function LlmChatPolicy({
             form.setFieldsValue(changeInspector(backend, storedInspector));
           }} />
         </Form.Item>
-        {lakeraEnabled && <Form.Item name={['external', 'project_id']} label={t('llmLakeraProject')}
-          extra={t('llmLakeraProjectHelp')} rules={[{ pattern: lakeraProject, message: t('llmLakeraProjectInvalid') }]}>
-          <Input autoComplete="off" onChange={(event) => {
-            const keep = previousService === 'lakera' && event.target.value === storedProject(storedInspector);
+        {externalBackend === 'openai_moderation' &&
+          <Form.Item name={['external', 'extended_moderation']} label={t('llmModerationExtended')}
+            extra={t('llmModerationExtendedHelp')} valuePropName="checked"><Switch /></Form.Item>}
+        {extendedModeration && <>
+          <Form.Item name={['external', 'moderation_endpoint']} label={t('llmModerationEndpoint')}
+            extra={t('llmModerationEndpointHelp')} rules={[{ required: true, whitespace: true }]}>
+            <Input maxLength={2048} autoComplete="off" />
+          </Form.Item>
+          <Form.Item name={['external', 'moderation_model']} label={t('llmModerationModel')}
+            rules={[{ required: true, pattern: moderationModel }]}>
+            <Input maxLength={128} autoComplete="off" />
+          </Form.Item>
+          <Alert type="warning" showIcon title={t('llmModerationScoresHelp')} />
+          <Form.List name={['external', 'moderation_thresholds']}>
+            {(rows, {add,remove}) => <>
+              {rows.map(({key,name}) => <Space key={key} align="start" wrap>
+                <Form.Item name={[name, 'category']} label={t('llmModerationCategory')}
+                  rules={[{ required: true, pattern: moderationCategory }]}>
+                  <Input maxLength={64} autoComplete="off" placeholder="violence" />
+                </Form.Item>
+                <Form.Item name={[name, 'score']} label={t('llmModerationScore')}
+                  rules={[{ required: true, type: 'number', min: 0, max: 1 }]}>
+                  <InputNumber min={0} max={1} step={0.01} />
+                </Form.Item>
+                <Button danger onClick={() => remove(name)}>{t('llmDelete')}</Button>
+              </Space>)}
+              <Button disabled={rows.length >= 32} onClick={() => add({ category: '', score: 0.5 })}>
+                {t('llmModerationAddCategory')}
+              </Button>
+            </>}
+          </Form.List>
+        </>}
+        {lakeraEnabled && <Form.Item name={['external', 'mask_pii']} label={t('llmLakeraMask')}
+          valuePropName="checked" extra={t('llmLakeraMaskHelp')}><Switch /></Form.Item>}
+        {lakeraEnabled && <Form.Item name={['external', 'lakera_base_url']} label={t('llmLakeraBase')}
+          extra={t('llmLakeraBaseHelp')}>
+          <Input autoComplete="off" placeholder="https://api.lakera.ai" onChange={(event) => {
+            const keep = previousService === 'lakera' && event.target.value === storedLakeraBase(storedInspector)
+              && (project ?? '') === storedProject(storedInspector);
             form.setFieldsValue({ inspectorCredential: undefined, inspectorCredentialMode: keep ? 'keep' : 'replace' });
           }} />
         </Form.Item>}
-        {(!moderationEnabled || lakeraEnabled) && <Form.Item name={['external', 'direction']}
-          label={t('llmGuardrailDirection')} extra={lakeraEnabled ? t('llmLakeraOutputHelp') : undefined}
+        {lakeraEnabled && <Form.Item name={['external', 'project_id']} label={t('llmLakeraProject')}
+          extra={t('llmLakeraProjectHelp')} rules={[{ pattern: lakeraProject, message: t('llmLakeraProjectInvalid') }]}>
+          <Input autoComplete="off" onChange={(event) => {
+            const keep = previousService === 'lakera' && event.target.value === storedProject(storedInspector)
+              && (lakeraBase ?? '') === storedLakeraBase(storedInspector);
+            form.setFieldsValue({ inspectorCredential: undefined, inspectorCredentialMode: keep ? 'keep' : 'replace' });
+          }} />
+        </Form.Item>}
+        {screening && <>
+          {externalBackend === 'presidio_pipeline' && <>
+            <Form.Item name={['external','presidio','analyzer_url']} label={t('llmPipelineAnalyzer')}
+              extra={t('llmPipelineHelp')} rules={[{ required: true, whitespace: true }]}>
+              <Input maxLength={2048} autoComplete="off" placeholder="https://checks.example.org/analyzer" />
+            </Form.Item>
+            <Form.Item name={['external','presidio','anonymizer_url']} label={t('llmPipelineAnonymizer')}
+              rules={[{ required: true, whitespace: true }]}>
+              <Input maxLength={2048} autoComplete="off" placeholder="https://checks.example.org/anonymizer" />
+            </Form.Item>
+            <Space align="start" wrap>
+              <Form.Item name={['external','presidio','language']} label={t('llmPresidioLanguage')}
+                rules={[{ required: true, pattern: /^[a-z]{2}$/, message: t('llmPresidioLanguageInvalid') }]}>
+                <Input maxLength={2} />
+              </Form.Item>
+              <Form.Item name={['external','presidio','score_threshold']} label={t('llmPipelineScore')}
+                normalize={value => value ?? undefined} rules={[{ type: 'number', min: 0, max: 1 }]}>
+                <InputNumber min={0} max={1} step={0.01} />
+              </Form.Item>
+              <Form.Item name={['external','presidio','operator']} label={t('llmPipelineOperator')} rules={[{ required: true }]}>
+                <Select options={options({ replace: 'llmPipelineReplace', mask: 'llmPipelineMask',
+                  redact: 'llmPipelineRedact', hash: 'llmPipelineHash' })} />
+              </Form.Item>
+              <Form.Item name={['external','presidio','default_action']} label={t('llmPipelineDefault')} rules={[{ required: true }]}>
+                <Select options={options({ mask: 'llmGuardrailRedact', block: 'llmGuardrailBlock' })} />
+              </Form.Item>
+            </Space>
+            <Form.List name={['external','presidio','entities']}>
+              {(rows, { add, remove }) => <>
+                {rows.map(({ key, name }) => <Space key={key} align="start" wrap>
+                  <Form.Item name={[name,'type']} label={t('llmPresidioEntities')}
+                    rules={[{ required: true, pattern: /^[A-Z][A-Z0-9_]{0,63}$/ }]}>
+                    <Input maxLength={64} autoComplete="off" placeholder="EMAIL_ADDRESS" />
+                  </Form.Item>
+                  <Form.Item name={[name,'action']} label={t('llmGuardrailAction')}>
+                    <Select allowClear placeholder={t('llmPipelineDefault')}
+                      options={options({ mask: 'llmGuardrailRedact', block: 'llmGuardrailBlock' })} />
+                  </Form.Item>
+                  <Button danger onClick={() => remove(name)}>{t('llmDelete')}</Button>
+                </Space>)}
+                <Button disabled={rows.length >= 32} onClick={() => add({ type: '' })}>{t('llmPipelineAdd')}</Button>
+              </>}
+            </Form.List>
+          </>}
+          {(externalBackend === 'custom' || externalBackend.startsWith('azure_')) &&
+            <Form.Item name={['external', 'endpoint']} label={t('llmScreenEndpoint')}
+              extra={externalBackend === 'custom' ? t('llmScreenCustomHelp') : undefined} rules={[{ required: true, whitespace: true }]}>
+              <Input maxLength={2048} autoComplete="off" placeholder={externalBackend === 'custom'
+                ? 'https://checks.example.org/v1/review' : 'https://my-resource.cognitiveservices.azure.com'} />
+            </Form.Item>}
+          {externalBackend === 'custom' &&
+            <Form.Item name={['external', 'include_model']} label={t('llmScreenModel')} valuePropName="checked">
+              <Switch />
+            </Form.Item>}
+          {(externalBackend === 'bedrock' || externalBackend.startsWith('aliyun_')) &&
+            <Form.Item name={['external', 'region']} label={t('llmScreenRegion')} extra={t('llmScreenSecrets')} rules={[{ required: true }]}>
+              <Input autoComplete="off" placeholder={externalBackend === 'bedrock' ? 'us-east-1' : 'cn-shanghai'} />
+            </Form.Item>}
+          {externalBackend === 'bedrock' && <>
+            <Form.Item name={['external', 'guardrail_id']} label={t('llmScreenGuardId')} rules={[{ required: true }]}>
+              <Input maxLength={64} autoComplete="off" />
+            </Form.Item>
+            <Form.Item name={['external', 'guardrail_version']} label={t('llmScreenGuardVersion')} rules={[{ required: true }]}>
+              <Input maxLength={8} autoComplete="off" placeholder="1" />
+            </Form.Item>
+          </>}
+          {externalBackend === 'aliyun_ai_guardrail' &&
+            <Form.Item name={['external', 'service_level']} label={t('llmScreenTier')} rules={[{ required: true }]}>
+              <Select options={options({ basic: 'llmScreenBasic', pro: 'llmScreenPro' })} />
+            </Form.Item>}
+          {externalBackend === 'aliyun_text_moderation' &&
+            <Form.Item name={['external', 'risk_level_threshold']} label={t('llmScreenRisk')} rules={[{ required: true }]}>
+              <Select options={options({ low: 'llmScreenLow', medium: 'llmScreenMedium', high: 'llmScreenHigh' })} />
+            </Form.Item>}
+          {externalBackend === 'azure_content_safety_text_moderation' && <>
+            <Form.Item name={['external', 'text_source']} label={t('llmScreenSource')} rules={[{ required: true }]}>
+              <Select options={options({ concatenate_user_content: 'llmScreenUsers', concatenate_all_content: 'llmScreenAll' })} />
+            </Form.Item>
+            <Form.Item name={['external', 'categories']} label={t('llmScreenCategories')} rules={[{ required: true }]}>
+              <Select mode="multiple" options={options(categoryLabels)} />
+            </Form.Item>
+            <Form.Item name={['external', 'output_type']} label={t('llmScreenScale')} rules={[{ required: true }]}>
+              <Select options={options({ FourSeverityLevels: 'llmScreenLevels4', EightSeverityLevels: 'llmScreenLevels8' })} />
+            </Form.Item>
+            <Form.Item name={['external', 'severity_threshold']} label={t('llmScreenThreshold')} rules={[{ required: true }]}>
+              <InputNumber min={0} max={7} precision={0} />
+            </Form.Item>
+            <Space wrap>{azureCategories.filter(name => selectedCategories?.includes(name)).map(name =>
+              <Form.Item key={name} name={['external', 'severity_threshold_by_category', name]}
+                label={t(categoryLabels[name]) + ' · ' + t('llmScreenOverride')}>
+                <InputNumber min={0} max={7} precision={0} />
+              </Form.Item>)}</Space>
+            <Form.Item name={['external', 'blocklist_names']} label={t('llmScreenBlocklists')}>
+              <Select mode="tags" maxCount={32} tokenSeparators={[',']} open={false} />
+            </Form.Item>
+            <Form.Item name={['external', 'halt_on_blocklist_hit']} label={t('llmScreenHalt')} valuePropName="checked">
+              <Switch />
+            </Form.Item>
+          </>}
+          {canRewrite(externalBackend) && <Form.Item name={['external', 'action']} label={t('llmGuardrailAction')} rules={[{ required: true }]}>
+            <Select options={options(actions)} />
+          </Form.Item>}
+        </>}
+        {(!moderationEnabled || lakeraEnabled || screening || extendedModeration) && <Form.Item name={['external', 'direction']}
+          label={t('llmGuardrailDirection')} extra={lakeraEnabled ? t('llmLakeraOutputHelp') : (screening || extendedModeration) ? t('llmScreenDirections') : undefined}
           rules={[{ required: true }]}>
           <Select options={options(directions)} />
         </Form.Item>}
@@ -512,10 +689,10 @@ export function LlmChatPolicy({
             <Select mode="tags" placeholder="EMAIL_ADDRESS" tokenSeparators={[',']} maxCount={32} open={false} />
           </Form.Item>
         </>}
-        {!lakeraOutputOnly && <Form.Item name={['external', 'input_messages']}
-          label={t(lakeraEnabled ? 'llmLakeraInputWindow'
+        {!outputOnly && <Form.Item name={['external', 'input_messages']}
+          label={t(screening || extendedModeration ? 'llmScreenWindow' : lakeraEnabled ? 'llmLakeraInputWindow'
             : moderationEnabled ? 'llmModerationInputWindow' : 'llmPresidioInputWindow')}
-          extra={t(lakeraEnabled ? 'llmLakeraInputWindowHelp'
+          extra={t(screening || extendedModeration ? 'llmScreenWindowHelp' : lakeraEnabled ? 'llmLakeraInputWindowHelp'
             : moderationEnabled ? 'llmModerationInputWindowHelp' : 'llmPresidioInputWindowHelp')}
           rules={[{ required: true }]}>
           <Select options={options(inputWindows)} />
@@ -523,23 +700,23 @@ export function LlmChatPolicy({
         <Form.Item name={['external', 'mode']} label={t('llmGuardrailMode')} rules={[{ required: true }]}>
           <Select options={options(modes)} />
         </Form.Item>
-        {moderationEnabled && !lakeraOutputOnly && <Form.Item name={['external', 'fail_open']} label={t(lakeraEnabled ? 'llmLakeraFailOpen' : 'llmModerationFailOpen')}
+        {moderationEnabled && !outputOnly && <Form.Item name={['external', 'fail_open']} label={t(screening || extendedModeration ? 'llmScreenFailOpen' : lakeraEnabled ? 'llmLakeraFailOpen' : 'llmModerationFailOpen')}
           extra={t('llmModerationFailOpenHelp')} valuePropName="checked">
           <Switch />
         </Form.Item>}
-        {lakeraEnabled && externalDirection !== 'input' && <Form.Item name={['external', 'output_fail_open']}
-          label={t('llmLakeraOutputFailOpen')} extra={t('llmLakeraOutputFailOpenHelp')} valuePropName="checked">
+        {(lakeraEnabled || screening || extendedModeration) && externalDirection !== 'input' && <Form.Item name={['external', 'output_fail_open']}
+          label={t(screening || extendedModeration ? 'llmScreenFailOpenOut' : 'llmLakeraOutputFailOpen')} extra={t('llmLakeraOutputFailOpenHelp')} valuePropName="checked">
           <Switch />
         </Form.Item>}
         <Form.Item name={['external', 'timeout_ms']} label={t('llmPresidioTimeout')}
-          rules={[{ required: true, type: 'integer', min: 50, max: 2000 }]}>
-          <InputNumber min={50} max={2000} precision={0} />
+          rules={[{ required: true, type: 'integer', min: 50, max: screening || extendedModeration ? 5000 : 2000 }]}>
+          <InputNumber min={50} max={screening || extendedModeration ? 5000 : 2000} precision={0} />
         </Form.Item>
         <Form.Item name="inspectorCredentialMode" label={t('llmPresidioCredential')}
           extra={sameService ? t('llmStored') : t('llmEmpty')} rules={[{ required: true }]}>
           <Select options={options(credentialModes).filter(({ value }) => {
             if (value === 'keep') return sameService || (!previousService && !moderationEnabled);
-            return value !== 'clear' || !moderationEnabled;
+            return value !== 'clear' || !moderationEnabled || externalBackend === 'presidio_pipeline';
           })} />
         </Form.Item>
         {credentialMode === 'replace' &&

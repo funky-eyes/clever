@@ -35,6 +35,37 @@ class LlmCallerAccessContractTest {
     private static final UpstreamTargetPolicy POLICY = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
 
     @Test
+    void reviewChecksAllAuthorizedRegistrationsButIgnoresLiveHealth() {
+        var primary = new LlmRegistry.Route(
+                "team", "chat", "model", 1, "primary", 2, "https://primary.example.org", 0, "openai");
+        var target = new LlmHealthStore.Target("model", 1, "backup", 3, new LlmHealthPolicy(3, 30_000));
+        var backup = new LlmRegistry.Route(
+                        "team", "chat", "model", 1, "backup", 3, "https://backup.example.org", 1, "openai")
+                .withHealth(new LlmHealthStore.Candidate(target, LlmHealthStore.Phase.HEALTHY));
+        var grants = List.of(primary, backup);
+        OpenAiApi.requireReviewRoutes(
+                grants,
+                List.of(
+                        primary,
+                        backup.withHealth(new LlmHealthStore.Candidate(
+                                target, LlmHealthStore.Phase.COOLDOWN, new LlmHealthStore.BackgroundStatus(503, 45)))));
+        var rotated = new LlmRegistry.Route(
+                        "team", "chat", "model", 1, "backup", 4, "https://backup.example.org", 1, "openai")
+                .withHealth(backup.health());
+        var reconfigured = backup.withHealth(new LlmHealthStore.Candidate(
+                new LlmHealthStore.Target("model", 1, "backup", 3, new LlmHealthPolicy(4, 30_000)),
+                LlmHealthStore.Phase.HEALTHY));
+        for (var altered : List.of(
+                List.of(primary),
+                List.of(primary, rotated),
+                List.of(backup, primary),
+                List.of(primary, reconfigured))) {
+            assertThatThrownBy(() -> OpenAiApi.requireReviewRoutes(grants, altered))
+                    .isInstanceOf(LlmCallerAccess.Denied.class);
+        }
+    }
+
+    @Test
     void h2() throws Exception {
         exercise(StandardDatabaseDialect.H2, "jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE", "sa", "");
     }

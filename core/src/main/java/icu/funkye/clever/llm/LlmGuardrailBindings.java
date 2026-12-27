@@ -3,6 +3,7 @@ package icu.funkye.clever.llm;
 import icu.funkye.clever.config.RuntimeSettings;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -21,7 +22,10 @@ public final class LlmGuardrailBindings {
     private static final int MAX_BINDINGS = 128;
     private static final int MAX_LOCAL_RULES = 64;
     private static final int MAX_SEMANTIC = 4;
-    private static final Set<String> DEFINITION_FIELDS = Set.of("id", "local", "semantic", "exclude");
+    private static final int MAX_EXTERNAL = 4;
+    private static final Set<String> DEFINITION_FIELDS = Set.of("id", "local", "semantic", "external", "exclude");
+    private static final Set<Surface> EXTERNAL_SURFACES =
+            Set.of(Surface.MESSAGES, Surface.RESPONSES, Surface.GEMINI, Surface.COMPLETIONS, Surface.RERANK);
     private static final Set<String> BINDING_FIELDS =
             Set.of("guardrail_id", "scope", "scope_id", "priority", "surface");
     static final LlmGuardrailBindings EMPTY = new LlmGuardrailBindings(List.of());
@@ -116,7 +120,39 @@ public final class LlmGuardrailBindings {
             String id,
             LlmChatGuardrails.Policy local,
             LlmSemanticGuardrail.Settings semantic,
-            List<Selector> exclude) {}
+            External external,
+            List<Selector> exclude) {
+        Definition(
+                String id,
+                LlmChatGuardrails.Policy local,
+                LlmSemanticGuardrail.Settings semantic,
+                List<Selector> exclude) {
+            this(id, local, semantic, null, exclude);
+        }
+    }
+
+    record External(LlmExternalChatInspector.Config config, String credential) {
+        static External parse(JsonNode raw) {
+            if (!(raw instanceof ObjectNode object)) throw invalid();
+            var fields = object.deepCopy();
+            var token = fields.remove("credential");
+            var config = LlmExternalChatInspector.Config.parse(fields);
+            if (config.action() != LlmChatGuardrails.Action.BLOCK
+                    || config.inputMessages() != LlmChatGuardrails.InputMessages.ALL) throw invalid();
+            if (token == null) {
+                if (config.requiresCredential()) throw invalid();
+                return new External(config, null);
+            }
+            if (!token.isTextual()) throw invalid();
+            LlmScreeningClient.validateCredential(config.service(), token.textValue());
+            return new External(config, token.textValue());
+        }
+
+        @Override
+        public String toString() {
+            return "External[redacted]";
+        }
+    }
 
     private record Binding(Definition definition, Selector selector, int priority, Surface surface) {}
 
@@ -166,6 +202,10 @@ public final class LlmGuardrailBindings {
     }
 
     private static void validateSurface(Definition definition, Surface surface) {
+        if (definition.external() != null) {
+            if (!EXTERNAL_SURFACES.contains(surface)) throw invalid();
+            return;
+        }
         if (surface == Surface.CHAT) return;
         if (definition.semantic() != null) {
             if (surface == Surface.MCP
@@ -186,17 +226,22 @@ public final class LlmGuardrailBindings {
         var definitions = new HashMap<String, Definition>();
         int localRules = 0;
         int semanticRules = 0;
+        int externalRules = 0;
         for (var row : raw) {
             if (!row.isObject()
                     || !DEFINITION_FIELDS.containsAll(row.propertyNames())
-                    || row.has("local") == row.has("semantic")) throw invalid();
+                    || (row.has("local") ? 1 : 0) + (row.has("semantic") ? 1 : 0) + (row.has("external") ? 1 : 0) != 1)
+                throw invalid();
             String id = id(row.path("id"));
             var local = row.has("local") ? LlmChatGuardrails.Policy.parse(row.path("local")) : null;
             var semantic = row.has("semantic") ? LlmSemanticGuardrail.Settings.parse(row.path("semantic")) : null;
+            var external = row.has("external") ? External.parse(row.path("external")) : null;
+            if (external != null && ++externalRules > MAX_EXTERNAL) throw invalid();
             if (local != null) localRules += local.rules().size();
             if (semantic != null) semanticRules++;
             if (localRules > MAX_LOCAL_RULES || semanticRules > MAX_SEMANTIC) throw invalid();
-            if (definitions.putIfAbsent(id, new Definition(id, local, semantic, exclusions(row.path("exclude"))))
+            if (definitions.putIfAbsent(
+                            id, new Definition(id, local, semantic, external, exclusions(row.path("exclude"))))
                     != null) throw invalid();
         }
         return definitions;

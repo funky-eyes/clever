@@ -14,6 +14,92 @@ class LlmGuardrailBindingsTest {
             """;
 
     @Test
+    void bindingForTextProtocolsAcceptsOnlyBoundedWholeContentBlocking() {
+        var config = LlmScreeningServiceTest.policy("custom")
+                .put("include_model", true)
+                .put("credential", "private-key");
+        String template =
+                """
+                {"definitions":[{"id":"inspect","external":%s}],
+                 "bindings":[{"guardrail_id":"inspect","scope":"deployment","surface":"messages"}]}
+                """;
+        String valid = template.formatted(config);
+        var rules = LlmGuardrailBindings.parse(valid);
+        assertThat(rules.resolve(
+                        LlmGuardrailBindings.Surface.MESSAGES,
+                        LlmGuardrailBindings.Context.model("model", "team", "caller", List.of())))
+                .hasSize(1)
+                .allSatisfy(rule -> assertThat(rule.toString()).doesNotContain("private-key"));
+        for (String surface : List.of("chat", "realtime", "fun_asr", "passthrough", "mcp")) {
+            assertThatThrownBy(() -> LlmGuardrailBindings.parse(valid.replace("\"messages\"", "\"" + surface + "\"")))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        for (var invalid : List.of(
+                config.deepCopy().putNull("credential"),
+                config.deepCopy().put("credential", "x\ny"),
+                config.deepCopy().put("action", "redact"),
+                config.deepCopy().put("input_messages", "latest_turn"),
+                config.deepCopy().put("include_model", 3),
+                config.deepCopy().put("credential", true))) {
+            assertThatThrownBy(() -> LlmGuardrailBindings.parse(template.formatted(invalid)))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasNoCause()
+                    .hasMessageNotContaining("private-key");
+        }
+    }
+
+    @Test
+    void externalDefinitionsAreBoundedAndKeepTheirCredentialsOutOfDiagnostics() {
+        String template =
+                """
+                {"definitions":[{"id":"inspect","external":%s}],
+                 "bindings":[{"guardrail_id":"inspect","scope":"deployment","surface":"responses"}]}
+                """;
+        var custom = LlmScreeningServiceTest.policy("custom");
+        for (String invalid : List.of(
+                "null",
+                "false",
+                "[]",
+                custom.toString(),
+                custom.deepCopy().put("credential", "").toString(),
+                LlmScreeningServiceTest.policy("bedrock")
+                        .put("credential", "not-a-service-key\n")
+                        .toString())) {
+            assertThatThrownBy(() -> LlmGuardrailBindings.parse(template.formatted(invalid)))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasNoCause()
+                    .hasMessageNotContaining("service-key");
+        }
+        String presidio =
+                """
+                {"endpoint":"https://scan.example.org/analyze","mode":"enforce","language":"en",
+                 "direction":"output","action":"block","timeout_ms":400,"entities":["EMAIL_ADDRESS"]}
+                """;
+        var rules = LlmGuardrailBindings.parse(template.formatted(presidio));
+        var definitions = rules.resolve(
+                LlmGuardrailBindings.Surface.RESPONSES,
+                LlmGuardrailBindings.Context.model("model", "team", "caller", List.of()));
+        assertThat(definitions.getFirst().external().credential()).isNull();
+        var scope = new LlmChatGuardrails.Scope(definitions, null, null);
+        assertThat(scope.applies(LlmChatGuardrails.Direction.INPUT)).isFalse();
+        assertThat(scope.enforcesOutput()).isTrue();
+        assertThat(scope.toString()).doesNotContain("scan.example.org");
+        var set = OpenAiChatJson.JSON.createObjectNode();
+        set.putArray("bindings");
+        var rows = set.putArray("definitions");
+        for (int i = 0; i < 4; i++) {
+            rows.addObject()
+                    .put("id", "guard-" + i)
+                    .set("external", custom.deepCopy().put("credential", "key-" + i));
+        }
+        LlmGuardrailBindings.parse(set.toString());
+        rows.addObject().put("id", "extra").set("external", custom.deepCopy().put("credential", "private-key"));
+        assertThatThrownBy(() -> LlmGuardrailBindings.parse(set.toString()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageNotContaining("private-key");
+    }
+
+    @Test
     void matchesAuthoritativeSelectorsWithPriorityStableTiesAndExclusions() {
         var binding = LlmGuardrailBindings.parse(
                 """
@@ -68,6 +154,28 @@ class LlmGuardrailBindingsTest {
         }
         assertThat(LlmGuardrailBindings.parse(null).resolve("m", "t", "c", List.of()))
                 .isEmpty();
+    }
+
+    @Test
+    void onlyOneGuardrailEngineCanBeSelectedAndSemanticRulesKeepTheirDirection() {
+        for (String definition : List.of(
+                "{\"id\":\"rule\"}",
+                "{\"id\":\"rule\",\"semantic\":{},\"external\":{}}",
+                "{\"id\":\"rule\",\"local\":{},\"external\":{}}")) {
+            assertThatThrownBy(
+                            () -> LlmGuardrailBindings.parse("{\"definitions\":[" + definition + "],\"bindings\":[]}"))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        var settings = LlmSemanticGuardrail.Settings.parse(
+                OpenAiChatJson.JSON.readTree(
+                        """
+                {"embedding_model_id":"embed","mode":"monitor","direction":"output","deny_examples":["blocked"]}
+                """));
+        var definition = new LlmGuardrailBindings.Definition("rule", null, settings, List.of());
+        var scope = new LlmChatGuardrails.Scope(List.of(definition), null, null);
+        assertThat(scope.applies(LlmChatGuardrails.Direction.INPUT)).isFalse();
+        assertThat(scope.applies(LlmChatGuardrails.Direction.OUTPUT)).isTrue();
+        assertThat(scope.enforcesOutput()).isFalse();
     }
 
     @Test

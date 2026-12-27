@@ -1278,9 +1278,12 @@ public final class LlmManagementApi {
             if (current.inspectorCredential() != null && credential == null)
                 throw new BadInput(
                         "A stored guardrail credential cannot be reused for a different endpoint or project");
-            if (config.backend() == LlmExternalChatInspector.Backend.PRESIDIO) {
+            if (config.usesOperatorEndpoint()) {
                 try {
                     targets.validate(config.endpoint());
+                    if (config.service() instanceof LlmScreeningService.Presidio pipeline) {
+                        targets.validate(pipeline.anonymizerEndpoint());
+                    }
                 } catch (RuntimeException invalid) {
                     throw new BadInput("Invalid or disallowed external guardrail endpoint");
                 }

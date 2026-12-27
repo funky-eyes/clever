@@ -300,7 +300,7 @@ public final class LlmChatGuardrails {
                         LlmCallerAccess.singleTeam(caller.teams()),
                         caller.credentialId(),
                         route.routingTags().primary()));
-        return definitions.isEmpty() ? Scope.EMPTY : new Scope(definitions, caller, probe);
+        return definitions.isEmpty() ? Scope.EMPTY : new Scope(definitions, caller, probe, route.alias());
     }
 
     Scope passthroughScope(LlmCallerAccess.Caller caller, LlmRegistry.Route route) {
@@ -319,7 +319,23 @@ public final class LlmChatGuardrails {
     }
 
     record Scope(
-            List<LlmGuardrailBindings.Definition> definitions, LlmCallerAccess.Caller caller, LlmSemanticProbe probe) {
+            List<LlmGuardrailBindings.Definition> definitions,
+            LlmCallerAccess.Caller caller,
+            LlmSemanticProbe probe,
+            String requestedModel) {
+        Scope(
+                List<LlmGuardrailBindings.Definition> definitions,
+                LlmCallerAccess.Caller caller,
+                LlmSemanticProbe probe) {
+            this(definitions, caller, probe, null);
+        }
+
+        Scope withModel(LlmExternalChatInspector.Config config, String alias) {
+            return config != null && config.service() instanceof LlmScreeningService.Custom hook && hook.includeModel()
+                    ? new Scope(definitions, caller, probe, alias)
+                    : this;
+        }
+
         static final Scope EMPTY = new Scope(List.of(), null, null);
 
         boolean active() {
@@ -338,8 +354,11 @@ public final class LlmChatGuardrails {
                                             .local()
                                             .forDirection(direction)
                                             .isEmpty()
-                            : definition.semantic().mode() == mode
-                                    && definition.semantic().applies(direction));
+                            : definition.external() != null
+                                    ? definition.external().config().mode() == mode
+                                            && definition.external().config().applies(direction)
+                                    : definition.semantic().mode() == mode
+                                            && definition.semantic().applies(direction));
         }
 
         boolean applies(Direction direction) {
@@ -630,17 +649,9 @@ public final class LlmChatGuardrails {
             RequestAbortSignal abort,
             LlmExternalChatInspector.BeforeDispatch check,
             Scope scope) {
-        boolean localMatch;
-        if (scope.active()) {
-            localMatch = inspectLocalInput(Mode.MONITOR, scope.localPolicies(policy, Mode.MONITOR), body);
-            localMatch |= inspectLocalInput(Mode.ENFORCE, scope.localPolicies(policy, Mode.ENFORCE), body);
-            var sem = new SemanticInspection(scope, scope.semanticPolicies(Direction.INPUT), deadline, abort, check);
-            localMatch |= inspectSemantic(Direction.INPUT, sem, settings -> inputTexts(body, settings.inputMessages()));
-        } else {
-            localMatch = inspectInput(policy, body);
-        }
+        boolean localMatch = inspectInputPolicies(policy, body, deadline, abort, check, scope);
         if (config == null || !config.applies(Direction.INPUT)) return localMatch;
-        var external = new ExternalInspection(config, credential, deadline, abort, check);
+        var external = new ExternalInspection(config, credential, deadline, abort, check, scope.requestedModel());
         try {
             var fields = new ArrayList<InspectedField>();
             var messages = messages(body);
@@ -649,6 +660,10 @@ public final class LlmChatGuardrails {
             for (int i = first; i < messages.size(); i++) {
                 if (!(messages.get(i) instanceof ObjectNode message)) throw new InspectionException();
                 if (latest && instruction(message)) continue;
+                if (config.service() instanceof LlmScreeningService.Azure azure
+                        && azure.moderation() != null
+                        && azure.moderation().textSource().equals("concatenate_user_content")
+                        && !OpenAiChatJson.textEquals(message.path("role"), "user")) continue;
                 addField(fields, messageContent(message), false, false);
                 addField(fields, Fragments.single(message, "reasoning_content"), false, false);
                 // Only the arguments are decoded, and only in the text handed to the inspector. A structured
@@ -659,10 +674,30 @@ public final class LlmChatGuardrails {
                 });
             }
             var match = inspectExternal(Direction.INPUT, external, fields);
+            if (match == Match.REWRITTEN) inspectInputPolicies(policy, body, deadline, abort, check, scope);
             return localMatch || match != Match.NONE;
         } catch (InspectionException e) {
             return inspectionError(Direction.INPUT, config.mode());
         }
+    }
+
+    private boolean inspectInputPolicies(
+            Policy policy,
+            ObjectNode body,
+            long deadline,
+            RequestAbortSignal abort,
+            LlmExternalChatInspector.BeforeDispatch check,
+            Scope scope) {
+        boolean localMatch;
+        if (scope.active()) {
+            localMatch = inspectLocalInput(Mode.MONITOR, scope.localPolicies(policy, Mode.MONITOR), body);
+            localMatch |= inspectLocalInput(Mode.ENFORCE, scope.localPolicies(policy, Mode.ENFORCE), body);
+            var sem = new SemanticInspection(scope, scope.semanticPolicies(Direction.INPUT), deadline, abort, check);
+            localMatch |= inspectSemantic(Direction.INPUT, sem, settings -> inputTexts(body, settings.inputMessages()));
+        } else {
+            localMatch = inspectInput(policy, body);
+        }
+        return localMatch;
     }
 
     static List<String> inputTexts(ObjectNode body, InputMessages window) {
@@ -767,7 +802,7 @@ public final class LlmChatGuardrails {
             Scope scope) {
         var external = config == null || !config.applies(Direction.OUTPUT)
                 ? null
-                : new ExternalInspection(config, credential, deadline, abort, check);
+                : new ExternalInspection(config, credential, deadline, abort, check, scope.requestedModel());
         if (response.status() != 200) return new Output(response, false);
         if (policy == null && external == null && !scope.active()) return new Output(response, !response.streaming());
         var sem = new SemanticInspection(scope, scope.semanticPolicies(Direction.OUTPUT), deadline, abort, check);
@@ -821,7 +856,9 @@ public final class LlmChatGuardrails {
                 fields = outputFields(message, structuredOutput);
             boolean semanticMatch = inspectSemanticOutput(semantic, fields);
             var remote = inspectExternal(Direction.OUTPUT, external, fields);
-            if (localMatch != Match.REDACTED && remote != Match.REDACTED) {
+            if (remote == Match.REWRITTEN)
+                recheckOutput(local, semantic, () -> outputFields(message, structuredOutput));
+            if (localMatch != Match.REDACTED && !remote.edited()) {
                 return new Output(response, !semanticMatch && localMatch == Match.NONE && remote == Match.NONE);
             }
             var headers = new HashMap<>(response.headers());
@@ -832,6 +869,15 @@ public final class LlmChatGuardrails {
             inspectionError(Direction.OUTPUT, effectiveMode);
             return new Output(response, false);
         }
+    }
+
+    // A rewrite is new content. Check it with the same rules and deadline without
+    // sending it back to the external service, which could rewrite it again.
+    private void recheckOutput(
+            OutputRules rules, SemanticInspection semantic, java.util.function.Supplier<List<InspectedField>> rebuilt) {
+        var fields = rebuilt.get();
+        if (inspectLocalOutput(rules, fields) == Match.REDACTED) fields = rebuilt.get();
+        inspectSemanticOutput(semantic, fields);
     }
 
     private record OutputRules(List<Rule> monitor, List<Rule> enforce) {}
@@ -928,6 +974,22 @@ public final class LlmChatGuardrails {
                 direction,
                 new SemanticInspection(scope, scope.semanticPolicies(direction), deadline, abort, check),
                 settings -> text.stream().filter(field -> !field.isBlank()).toList());
+        for (var definition : scope.definitions()) {
+            var binding = definition.external();
+            if (binding == null || !binding.config().applies(direction)) continue;
+            var config = binding.config();
+            var external = new ExternalInspection(
+                    config, binding.credential(), deadline, abort, check, scope.requestedModel());
+            try {
+                var review = externalSpans(direction, external, text);
+                // Protocol payloads can carry structured content. A finding is never rewritten here.
+                if (review.blocked() || review.spans().stream().anyMatch(span -> !span.isEmpty())) {
+                    externalBlock(direction, config);
+                }
+            } catch (LlmExternalChatInspector.Unavailable e) {
+                externalFailure(direction, config, e);
+            }
+        }
     }
 
     void protocolInspectionError(Scope scope, Direction direction) {
@@ -945,7 +1007,7 @@ public final class LlmChatGuardrails {
     private Match inspectExternal(Direction direction, ExternalInspection external, List<InspectedField> fields) {
         if (external == null || fields.isEmpty()) return Match.NONE;
         var config = external.config();
-        List<BitSet> spans;
+        LlmScreeningResult review;
         var texts = new ArrayList<String>(fields.size());
         try {
             int remaining = LlmExternalChatInspector.MAX_TEXT_UNITS;
@@ -956,14 +1018,13 @@ public final class LlmChatGuardrails {
                 remaining -= length;
                 texts.add(field.text());
             }
-            spans = externalSpans(direction, external, texts);
+            review = externalSpans(direction, external, texts);
         } catch (LlmExternalChatInspector.Unavailable e) {
-            boolean failOpen = direction == Direction.OUTPUT ? config.outputFailOpen() : config.failOpen();
-            if (failOpen && e.failOpenAllowed()) emit(direction, config.mode(), Outcome.ERROR);
-            else inspectionError(direction, config.mode());
+            externalFailure(direction, config, e);
             return Match.OBSERVED;
         }
-        boolean blocked = false;
+        var spans = review.spans();
+        boolean blocked = review.blocked();
         boolean redacted = false;
         for (int i = 0; i < spans.size(); i++) {
             if (spans.get(i).isEmpty()) continue;
@@ -975,27 +1036,44 @@ public final class LlmChatGuardrails {
             redacted = true;
         }
         if (blocked) {
-            emit(direction, config.mode(), Outcome.BLOCK);
-            if (config.mode() == Mode.ENFORCE) throw blocked();
+            externalBlock(direction, config);
             return Match.OBSERVED;
         }
         if (!redacted) return Match.NONE;
         emit(direction, config.mode(), Outcome.REDACT);
         if (config.mode() == Mode.MONITOR) return Match.OBSERVED;
-        for (int i = 0; i < spans.size(); i++) fields.get(i).fragments().mask(texts.get(i), spans.get(i));
-        return Match.REDACTED;
+        for (int i = 0; i < spans.size(); i++) {
+            if (spans.get(i).isEmpty()) continue;
+            var fragments = fields.get(i).fragments();
+            if (review.replacements().isEmpty()) fragments.mask(texts.get(i), spans.get(i));
+            else fragments.replace(review.replacements().get(i));
+        }
+        return review.replacements().isEmpty() ? Match.REDACTED : Match.REWRITTEN;
     }
 
-    private List<BitSet> externalSpans(Direction direction, ExternalInspection external, List<String> texts) {
+    private void externalBlock(Direction direction, LlmExternalChatInspector.Config config) {
+        emit(direction, config.mode(), Outcome.BLOCK);
+        if (config.mode() == Mode.ENFORCE) throw blocked();
+    }
+
+    private void externalFailure(
+            Direction direction, LlmExternalChatInspector.Config config, LlmExternalChatInspector.Unavailable e) {
+        boolean failOpen = direction == Direction.OUTPUT ? config.outputFailOpen() : config.failOpen();
+        if (failOpen && e.failOpenAllowed()) emit(direction, config.mode(), Outcome.ERROR);
+        else inspectionError(direction, config.mode());
+    }
+
+    private LlmScreeningResult externalSpans(Direction direction, ExternalInspection external, List<String> texts) {
         if (inspector == null) throw new LlmExternalChatInspector.Unavailable();
-        return inspector.inspect(
+        return inspector.review(
                 direction,
                 external.config(),
                 external.credential(),
                 texts,
                 external.deadline(),
                 external.abort(),
-                external.check());
+                external.check(),
+                external.requestedModel());
     }
 
     private static List<InspectedField> outputFields(ObjectNode owner, boolean structuredOutput) {
@@ -1123,7 +1201,12 @@ public final class LlmChatGuardrails {
             }
             inspectSemanticOutput(semantic, fields);
             var remote = inspectExternal(Direction.OUTPUT, external, fields);
-            var frames = local == Match.REDACTED || remote == Match.REDACTED
+            if (remote == Match.REWRITTEN)
+                recheckOutput(rules, semantic, () -> {
+                    held.rebuildFields();
+                    return held.fields(structuredOutput);
+                });
+            var frames = local == Match.REDACTED || remote.edited()
                     ? held.encode()
                     : held.frames.stream().map(Frame::bytes).toList();
             return new GuardedStreamOutput(frames, GuardedStreamOutcome.COMPLETED);
@@ -1351,11 +1434,14 @@ public final class LlmChatGuardrails {
                 .toList());
         if (external == null) return;
         try {
-            if (externalSpans(Direction.OUTPUT, external, inspected).stream().anyMatch(mask -> !mask.isEmpty())) {
+            var review = externalSpans(Direction.OUTPUT, external, inspected);
+            if (review.spans().stream().anyMatch(mask -> !mask.isEmpty())) {
                 emit(
                         Direction.OUTPUT,
                         Mode.MONITOR,
-                        external.config().action() == Action.BLOCK ? Outcome.BLOCK : Outcome.REDACT);
+                        review.blocked() || external.config().action() == Action.BLOCK
+                                ? Outcome.BLOCK
+                                : Outcome.REDACT);
             }
         } catch (LlmExternalChatInspector.Unavailable e) {
             inspectionError(Direction.OUTPUT, Mode.MONITOR);
@@ -1365,7 +1451,12 @@ public final class LlmChatGuardrails {
     private enum Match {
         NONE,
         OBSERVED,
-        REDACTED
+        REDACTED,
+        REWRITTEN;
+
+        boolean edited() {
+            return this == REDACTED || this == REWRITTEN;
+        }
     }
 
     /**
@@ -1386,7 +1477,8 @@ public final class LlmChatGuardrails {
             String credential,
             long deadline,
             RequestAbortSignal abort,
-            LlmExternalChatInspector.BeforeDispatch check) {}
+            LlmExternalChatInspector.BeforeDispatch check,
+            String requestedModel) {}
 
     private static final class MonitoredText {
         private final Map<String, StringBuilder> fields = new HashMap<>();
@@ -1715,6 +1807,11 @@ public final class LlmChatGuardrails {
             int begin = text.length();
             text.append(value);
             slots.add(new Slot(owner, field, begin, text.length()));
+        }
+
+        void replace(String value) {
+            // Reassemble the text in the first slot and erase every later chunk of the original.
+            for (var slot : slots) slot.owner().put(slot.field(), slot.begin() == 0 ? value : "");
         }
 
         void mask(String original, BitSet masks) {

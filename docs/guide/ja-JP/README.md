@@ -476,13 +476,23 @@ WebSocket のテキストを検査するには、`CLEVER_LLM_CHAT_GUARDRAIL_BIND
 
 同じ画面で Presidio Analyzer を接続し、認可された Embeddings エイリアスでセマンティックキャッシュを有効にできます。会話履歴の対象化は既定で無効です。有効にすると、system と developer の指示を含む対象履歴が Embeddings プロバイダーに送信されます。有効化前に全レプリカを更新し、旧バージョンへのロールバック前に無効化してください。 [外部検査](../../llm-registry.md#external-content-safety-with-presidio) · [セマンティックキャッシュ](../../llm-registry.md#semantic-chat-response-caching)
 
+別の匿名化サービスを使用するには、**Presidio Analyzer and Anonymizer** を選び、両方の HTTPS ベース URL を入力します。認証情報を共有できるのは同一オリジンのときだけです。**Redact** でエンティティ別の処理を指定できます。強制モードで **Block** を選ぶとすべての検出を拒否します。リストが空なら全認識器を使用します。検出されたテキストが両方のサービスに渡る場合があるため、有効化の前に両方の宛先を確認してください。[連携設定](../../llm-registry.md#presidio-pipeline)
+
 Chat ポリシーで `semantic_cache.include_user_role` を有効にすると、単一のユーザーメッセージをベクトル化するときに、先頭にロール、末尾に改行が付きます。既定では無効で、会話履歴は個別に設定します。全レプリカの更新後に有効にし、類似度のしきい値を再調整してください。旧バージョンに戻す前に無効にしてください。
 
 すべてのレプリカを更新してから **External guardrails** を有効にし、**OpenAI Moderation** を選択します。専用の OpenAI キーを入力し、タイムアウトを 50～2,000 ミリ秒に設定します。サービスを切り替えるとキーは引き継がれません。保存前に `external_guardrails.input_messages` を確認してください。監視モードでも、選択範囲の入力テキストが `https://api.openai.com/v1/moderations` に送信され、`omni-moderation-latest` で検査されます。既定の `all` は全メッセージを対象とし、`latest_turn` は回答済みの履歴と system/developer 指示を除外します。
 
 **Monitor** は検出結果を記録して処理を続けます。**Enforce** は検出された入力を推論前にブロックします（HTTP 422）。リモート検査に失敗すると、Enforce は既定で HTTP 503 を返します。この場合に処理を続けてもよいときだけ `fail_open` を有効にします。[OpenAI Moderation の設定](../../llm-registry.md#openai-moderation-for-input-text)
 
-すべてのレプリカを更新してから **Lakera Guard** を選び、専用の API キーを入力します。入力、出力、または両方を選択できます。監視モードでも、選択した入力は `user`、出力（キャッシュされた応答やツール引数を含む）は `assistant` として `api.lakera.ai` に送信されます。ブロックするには Lakera で対象のロールに対して、Clever で対象のポリシーに対して Enforce を有効にします。実行モードでは検査が終わるまでストリーム出力を保留し、監視モードではすぐに転送します。障害時の通過許可は入出力別で、既定では両方とも無効です。 任意の `project_id` は入力と出力の両方に適用されます。空欄の場合は既定のポリシーを使います。プロジェクトを変更する場合や既定に戻す場合は API キーを再入力してください。 [制限と障害時の設定](../../llm-registry.md#lakera-guard-for-input-text)
+出力も検査するには **Configure Moderation service and output checks** を有効にし、HTTPS のベース URL、モデル、送信対象を確認します。モードや宛先を変えた場合はキーを再入力してください。選択したテキストは改行で連結されます。監視モードでもキャッシュの回答やツールの引数が出力として送られる場合があります。`category_thresholds` が空でなければ、指定したカテゴリのスコアだけを比較し、しきい値以上で検出します。出力検査の失敗時に続行するかは `output_fail_open` で個別に設定します。既定では無効です。
+
+すべてのレプリカを更新してから **Lakera Guard** を選び、専用の API キーを入力します。入力、出力、または両方を選択できます。監視モードでも、選択した入力は `user`、出力（キャッシュされた応答やツール引数を含む）は `assistant` として 設定したサービス（既定値は `api.lakera.ai`） に送信されます。ブロックするには Lakera で対象のロールに対して、Clever で対象のポリシーに対して Enforce を有効にします。実行モードでは検査が終わるまでストリーム出力を保留し、監視モードではすぐに転送します。障害時の通過許可は入出力別で、既定では両方とも無効です。 任意の `project_id` は入力と出力の両方に適用されます。空欄の場合は既定のポリシーを使います。プロジェクトを変更する場合や既定に戻す場合は API キーを再入力してください。 [制限と障害時の設定](../../llm-registry.md#lakera-guard-for-input-text) `lakera_base_url` には信頼できる HTTPS サービスだけを指定します。Clever は `/v2/guard` を付加し、キーと選択したテキストを送信します。独自の URL を変更または削除する場合はキーを再入力してください。
+
+**チャットポリシー**では Bedrock Guardrails、Azure Prompt Shield、Azure テキストモデレーション、2 種類の Aliyun サービス、または信頼できるカスタム HTTPS サービスを選べます。専用の認証情報を設定し、入力、出力、または両方を選択します。監視モードでもテキストはサービスに送信されます。強制モードではストリームを一時保持し、キャッシュ済みの応答も再検査します。Lakera では位置を特定できた個人情報のマスキングを有効にできます。すべてのレプリカを更新してから設定してください。[認証情報、上限と障害時の動作](../../llm-registry.md#external-chat-screening-services)
+
+カスタムサービスがモデル別にルールを選択する場合のみ `include_model` を有効にします。入力、出力、キャッシュの検査時に `model` に公開エイリアスが入ります。プロバイダーのデプロイ名や呼び出し元の認証情報は付加されません。
+
+Messages、Responses、Gemini、テキスト補完、再ランキングには[プロトコルのバインド](../../llm-registry.md#external-review-for-text-protocols)で `external` 定義を指定できます。`action=block` に設定し、すべての入力メッセージを検査します。監視モードでも選択したサービスにテキストを送ります。デプロイ時に鍵を注入し、変更後は全レプリカを再起動してください。強制モードでは出力全体の検査が終わってからストリームを送信します。
 
 Chat policy で意味に基づくモデルの選択、または範囲を限定したパネルと評価モデルを設定できます。 [セマンティックルーティング](../../llm-registry.md#semantic-model-routing) · [アンサンブル](../../llm-registry.md#multi-model-ensemble-and-judge)
 

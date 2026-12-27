@@ -1340,7 +1340,7 @@ For an input or both-direction literal rule, set `join_messages: true` or turn o
 
 Set `CLEVER_LLM_CHAT_GUARDRAIL_BINDINGS` to a JSON object in the environment or use `clever.llm.chat.guardrail.bindings` in `clever.properties`. This is operator-owned startup configuration. Deploy the same value to every serving replica and restart them to update it. A missing setting leaves the feature disabled. Malformed configuration prevents LLM startup without logging the rule text or examples. Upgrade the fleet before persisting new rule fields in the Chat policy API.
 
-Each definition has a unique `id` and exactly one `local` policy or `semantic` policy. Bind the same definition to multiple selectors. The supported selectors are `deployment` (no `scope_id`), `model` (addressed model registration ID), `model_tag` (tag configured in the alias's primary routing tags), `team` (authenticated caller's team ID) and `caller` (registered caller ID, including verified OIDC bindings). A request header cannot supply a guardrail selector. Optional per-definition `exclude` entries use the same selectors except `deployment` and apply across all bindings of that definition.
+Each definition has a unique `id` and exactly one policy selected by `local`, `semantic` or [protocol-only `external`](#external-review-for-text-protocols). Bind the same definition to multiple selectors. The supported selectors are `deployment` (no `scope_id`), `model` (addressed model registration ID), `model_tag` (tag configured in the alias's primary routing tags), `team` (authenticated caller's team ID) and `caller` (registered caller ID, including verified OIDC bindings). A request header cannot supply a guardrail selector. Optional per-definition `exclude` entries use the same selectors except `deployment` and apply across all bindings of that definition.
 
 Higher integer `priority` is considered first, with zero as the default. Equal priorities prefer caller, team, model or model tag, then deployment, with declaration order breaking remaining ties. A definition is evaluated once even when multiple bindings match. The alias's versioned local policy is also applied. Local enforcing rules in the selected policies evaluate against the same text before redaction so a blocking rule still takes precedence. Monitor matches leave traffic unchanged.
 
@@ -1382,7 +1382,7 @@ A semantic definition compares each nonblank inspected field with up to eight co
 
 The examples and inspected text, after local redaction, are sent in one batch per definition and stage to an authorized OpenAI-compatible Embeddings alias in the caller's team or platform scope. This uses the caller's existing grants, quota and usage accounting. A semantic stage screens at most 16 text fields totaling 16,384 UTF-16 code units. Each definition has a 50–1,000 ms timeout, with a one-second aggregate deadline per stage inside the Chat request deadline. Enforcing input failures return HTTP 503 and output failures return HTTP 502 unless that stage explicitly enables fail-open. An enforcing SSE policy still uses the bounded full-output buffer. Monitor failures and fail-open decisions preserve content and make the result ineligible for cache admission. Input screening runs before both cache lookups and generation dispatch. Output screening runs before delivery and cache admission, including for cached replies.
 
-The catalog limits configuration to 32 definitions, 128 bindings, 64 local rules and four semantic definitions across the deployment.
+The catalog limits configuration to 32 definitions, 128 bindings, 64 local rules, four semantic definitions and four external definitions across the deployment.
 
 ### Protocol and route guardrail bindings
 
@@ -1417,6 +1417,34 @@ Protocol checks preserve the wire payload. A matching enforcing `redact` rule bl
 Passthrough checks strict UTF-8 JSON or plain text bodies. For SSE it recognizes Chat Completions, text completions, Messages, Responses and Gemini. Enforcement holds the stream and joins deltas for each logical text field before deciding. It returns HTTP 422 on a match or HTTP 502 when it cannot complete output inspection, before the client receives provider content. Uninspectable passthrough input returns HTTP 503 in enforce mode. Monitor mode forwards content and records matches or inspection errors. Limits are 1 MiB of wire bytes, 4,096 SSE events and 64 Ki UTF-16 units of projected text per phase. MCP reports an enforcing match as JSON-RPC `-32003` and an inspection error as `-32603`, with a phase and non-retryable guardrail code.
 
 These bindings cover the documented text stages. Passthrough headers and queries, binary media, MCP methods other than `tools/call`, and asynchronous task and resource reads have separate contracts. Responses continuation checks the supplied request payload and delivered result. Referenced provider-side history is outside the projection. See the [OSS comparison](GUARDRAIL_OSS_COMPARISON.md).
+
+### External review for text protocols
+
+An operator can bind an `external` definition to one or more of `messages`, `responses`, `gemini`, `completions` and `rerank`. Include the surface explicitly. Each definition uses the [external screening service settings](#external-chat-screening-services) with `action=block` and all input messages. An alias's Chat policy remains separate. Do not enable both routes to a service unless it should receive both reviews.
+
+Inject the complete setting through secret-managed deployment configuration on every replica. A credential in this startup JSON is separate from the encrypted alias credential. Keep it out of shared examples, diagnostics and version control. Remove the binding or rotate its service credential in the deployment configuration and restart every replica to apply the change.
+
+```json
+{
+  "definitions": [{
+    "id": "screen-messages",
+    "external": {
+      "backend": "custom",
+      "endpoint": "https://screen.example.org/v1/review",
+      "direction": "both",
+      "mode": "enforce",
+      "action": "block",
+      "timeout_ms": 1000,
+      "fail_open": false,
+      "output_fail_open": false,
+      "credential": "REPLACE_ME"
+    }
+  }],
+  "bindings": [{"guardrail_id": "screen-messages", "scope": "deployment", "surface": "messages"}]
+}
+```
+
+The inspector receives the selected text, including relevant tool text, even in monitor mode. Local and semantic checks run first. Allow up to 16 nonempty fields totalling 16,384 UTF-16 units per inspection. Enforcing output review buffers the stream and checks the joined text before releasing any content. A block or requested rewrite with changed text stops delivery. Invalid service responses and timeouts use the configured failure policy for the direction. The optional custom `include_model` flag shares the addressed alias. See the [wire contract](llm-aisix-custom-guardrail.md#operator-service-contract).
 
 ### Exact Chat response cache
 
@@ -1459,6 +1487,37 @@ By default a cache entry is reusable only by the same caller (`cache_scope: "cal
 
 Omitting `cache_scope` on `PUT` preserves the current setting and an explicit `caller` restores per-caller isolation. Any other value returns HTTP 400. Team entries stay partitioned by route revision and Chat policy, and current grants, authorization and guardrails are rechecked before reuse. Team scope can share a sensitive reply with teammates on different prompts, so enable it only for trusted teammates.
 
+### Presidio pipeline
+
+After upgrading every replica, select **Presidio Analyzer and Anonymizer** in Chat policy to opt into `presidio_pipeline`. Keep the existing analyzer-only policy if the gateway should mask text locally. Example of an `external_guardrails` value for a Chat policy update with the current version, `guardrails` and `cache_ttl_seconds` supplied separately.
+
+```json
+{
+  "backend": "presidio_pipeline",
+  "mode": "enforce",
+  "direction": "both",
+  "action": "redact",
+  "timeout_ms": 2000,
+  "fail_open": false,
+  "output_fail_open": false,
+  "presidio": {
+    "analyzer_url": "https://review.example.org/analyzer",
+    "anonymizer_url": "https://review.example.org/anonymizer",
+    "language": "en",
+    "operator": "replace",
+    "default_action": "mask",
+    "score_threshold": 0.75,
+    "entities": [{"type": "PERSON"}, {"type": "EMAIL_ADDRESS", "action": "block"}]
+  }
+}
+```
+
+The gateway sends each selected nonblank field to the first base URL plus `/analyze`. An empty or omitted list permits all recognizers. Otherwise supply up to 32 distinct uppercase names. The optional score threshold is sent to the analyzer. The gateway handles every reported match. It checks the entity, score and Unicode code point offsets before masking. A blocking entity stops inspection before anonymization. The top-level `block` action takes precedence over entity rules. In monitor mode inspection records outcomes and leaves the text unchanged.
+
+For `redact`, only matching fields and the normalized findings go to the second base URL plus `/anonymize`. Both destinations must be trusted to receive the original matching text. Use `replace` (default), `mask` (asterisks covering at least the longest match), `hash` (SHA-256) or `redact` (removal). The default entity action is `mask` and the default language is `en`. Unchanged, empty or oversized replacement text, or text still containing any complete original match, is blocked in enforce mode. This conservative check can also reject a coincidental match. Rewritten content is subject to local checks and cannot supply a reusable raw response. Stream fragments are joined for inspection before delivery.
+
+The optional write-only `credential` is a shared bearer. Both HTTPS base URLs must have the same host and effective port to use it. If either destination changes, explicitly clear the stored credential with JSON null or provide a replacement. Each phase shares one 50–5000 ms deadline across its calls, without retries. Each inspection is limited to 16 fields, 16,384 UTF-16 units in total, 128 findings per field and 64 KiB per service reply. A remote failure after a finding cannot bypass enforcement through `fail_open` or `output_fail_open`. Cancellation and authorization failures never grant permission. Controlled tests use synthetic analyzer and anonymizer responses. Verify the service versions and operator configuration in your environment before enabling this integration.
+
 ### External content safety with Presidio
 
 Open **Chat policy → External guardrails** and select the direction, mode and action for a Microsoft Presidio Analyzer service. Set the full HTTP(S) URL ending in `/analyze`, the Analyzer language, 1–32 entity names and a timeout from 50 to 2,000 milliseconds. The endpoint uses Clever's upstream target policy on configuration and dispatch. Configure TLS for off-host traffic and allow the specific host if it resolves to a private network. [Microsoft Presidio Analyzer](https://microsoft.github.io/presidio/analyzer/)
@@ -1490,11 +1549,11 @@ An empty result allows the text. Valid spans trigger the configured block or red
 
 ### OpenAI Moderation for input text
 
-Choose **OpenAI Moderation** under **Chat policy → External guardrails**. The gateway sends bounded, selected input text to the fixed HTTPS `/v1/moderations` endpoint at `api.openai.com` with `omni-moderation-latest`. Configure a separate OpenAI API credential. The gateway encrypts it in storage and omits it from responses. The inspector uses each result's `flagged` boolean. In enforce mode, flagged input returns HTTP 422 with `guardrail_blocked` before inference. Monitor mode records the finding and allows the request. [OpenAI Moderation](https://developers.openai.com/api/docs/guides/moderation) · [AISIX implementation](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-guardrails/src/openai_moderation.rs)
+For the original input-only configuration, choose **OpenAI Moderation** under **Chat policy → External guardrails**. The gateway sends bounded, selected input text to the fixed HTTPS `/v1/moderations` endpoint at `api.openai.com` with `omni-moderation-latest`. Configure a separate OpenAI API credential. The gateway encrypts it in storage and omits it from responses. The inspector uses each result's `flagged` boolean. In enforce mode, flagged input returns HTTP 422 with `guardrail_blocked` before inference. Monitor mode records the finding and allows the request. [OpenAI Moderation](https://developers.openai.com/api/docs/guides/moderation) · [AISIX implementation](https://github.com/api7/aisix/blob/11bf123f094da132ba17c600839583dfdffa925d/crates/aisix-guardrails/src/openai_moderation.rs)
 
-By default, all projected input text goes to this external service. Set `external_guardrails.input_messages` to `latest_turn` to exclude older history and system or developer instructions. Those excluded fields receive no moderation from this check. Enabling this backend replaces the Presidio inspector for this alias. It does not inspect output, images or audio.
+By default, all projected input text goes to this external service. Set `external_guardrails.input_messages` to `latest_turn` to exclude older history and system or developer instructions. Those excluded fields receive no moderation from this check. Enabling this backend replaces the Presidio inspector for this alias. In this configuration it checks only input text.
 
-Set the timeout between 50 and 2,000 milliseconds. Enforce mode defaults to HTTP 503 when inspection fails. Setting `fail_open` to true allows an authorized request to continue if the remote call fails. Authorization or policy invalidation still stops dispatch, and invalid or oversized local input remains subject to enforce mode. OpenAI Moderation evaluates input text and uses the provider flag without configurable category thresholds.
+Set the timeout between 50 and 2,000 milliseconds. Enforce mode defaults to HTTP 503 when inspection fails. Setting `fail_open` to true allows an authorized request to continue if the remote call fails. Authorization or policy invalidation still stops dispatch, and invalid or oversized local input remains subject to enforce mode. This configuration uses the provider flag. For a configurable service and output checks, see below.
 
 ```json
 {
@@ -1515,22 +1574,52 @@ Set the timeout between 50 and 2,000 milliseconds. Enforce mode defaults to HTTP
 
 Omit `credential` in an update to keep the current OpenAI Moderation credential. Provide a new key to switch from another inspection service. Set `external_guardrails` to `null` to disable inspection and remove its credential.
 
+#### Configure a Moderation service and output checks
+
+After upgrading every replica, select **Configure Moderation service and output checks** or add a `moderation` object under `external_guardrails`. This changes the payload even with the default endpoint and model. Enter a separate credential when switching modes or changing the destination. Confirm the operator, data retention policy and approved content before enabling an external service.
+
+```json
+{
+  "backend": "openai_moderation",
+  "direction": "both",
+  "mode": "enforce",
+  "action": "block",
+  "input_messages": "latest_turn",
+  "timeout_ms": 1500,
+  "fail_open": false,
+  "output_fail_open": false,
+  "moderation": {
+    "endpoint": "https://api.openai.com/v1",
+    "model": "omni-moderation-latest",
+    "category_thresholds": {"violence": 0.65}
+  }
+}
+```
+
+Supply `credential` separately in this same object on first save. The example threshold illustrates the wire format. Calibrate any cutoff on representative data. The endpoint is an HTTPS base URL without credentials, query or fragment. Clever appends `/moderations`, checks custom destinations when saving and validates the target before each call. Keep the defaults by omitting `endpoint` and `model`. The timeout range in this mode is 50–5,000 ms.
+
+- Choose `input`, `output` or `both` on Chat. For each enabled direction the inspector joins selected fields with newlines into a single input string. Output can include cached answers and tool arguments. Monitor also sends this content. No images or audio are sent by this text inspector.
+- With no thresholds, the single result's boolean `flagged` determines the verdict. With one to 32 thresholds, only the listed scores count. A score greater than or equal to its threshold in [0, 1] blocks in enforce mode. A positive finding takes precedence over other missing scores. An incomplete result without a positive finding counts as service failure.
+- `fail_open` governs input and `output_fail_open` governs output. Both default to false. A finding returns HTTP 422 for buffered Chat. A service failure returns 503 on input or 502 on output. A blocked or unavailable enforced stream ends with an error instead of the withheld content and a successful `[DONE]`. Monitor records the verdict and can deliver streamed content before inspection completes.
+
 <a id="lakera-guard-for-input-text"></a>
 
 ### Lakera Guard for Chat input and output
 
-Upgrade every serving replica before choosing **Lakera Guard** under **Chat policy → External guardrails**. This replaces the previous external inspector on that alias. Enter a separate Lakera API key. Clever encrypts it in storage and returns only `has_credential`. To keep the key, keep the same Lakera project when updating this model. Switching to Lakera or changing projects requires an explicit replacement key. To remove the key and policy before downgrading, set `external_guardrails` to `null` on the current version.
+Upgrade every serving replica before choosing **Lakera Guard** under **Chat policy → External guardrails**. This replaces the previous external inspector on that alias. Enter a separate Lakera API key. Clever encrypts it in storage and returns only `has_credential`. To keep the key, keep the same Lakera project and HTTPS base when updating this model. Switching to Lakera, changing the project or moving to a different base requires an explicit replacement key. To remove the key and policy before downgrading, set `external_guardrails` to `null` on the current version.
+
+By default Clever posts to `https://api.lakera.ai/v2/guard`. To select a trusted alternative, set **Lakera HTTPS base URL** (`lakera_base_url`) to an allowed HTTPS origin, optionally with a path prefix. For example, `https://review.example.org/team` sends requests to `https://review.example.org/team/v2/guard`. The service receives the key and selected text. Do not supply credentials, query, fragment, encoded path segments or the final `/v2/guard` suffix. A single trailing slash is removed. Omit the field to restore the default. An empty string or JSON null in the API is invalid. Returning from a different base requires a new key. The 50–2,000 ms inspection timeout still applies.
 
 The optional **Lakera project ID** selects the [policy used for screening](https://docs.lakera.ai/docs/quickstart) for both directions. Leave it blank in the console to use the default policy. Clever accepts `project-` followed by 1–120 ASCII letters, digits, underscores or hyphens. This is a Clever input limit. IDs are case-sensitive and visible in management responses. Never enter a key in this field. Only use a project you are authorized to access. Saving the policy does not test access with Lakera.
 
 | Chat policy update | Result |
 | --- | --- |
 | Omit `external_guardrails` | Keep the existing inspector, project and key. |
-| Supply a Lakera object with the same `project_id` | Omit `credential` to retain the key, or send a replacement. |
+| Supply a Lakera object with the same `project_id` and base URL | Omit `credential` to retain the key, or send a replacement. |
 | Change `project_id`, including a case change | Send the key for the new project in `credential`. Changing the project in the console clears any unsaved key. |
 | Supply a Lakera object without `project_id` | Use the default policy. Returning from an explicit project requires a replacement key. An empty string or JSON null is invalid. |
 
-Choose which Chat text may leave the gateway. Each enabled direction sends one message per nonempty inspection to [Lakera Guard](https://docs.lakera.ai/api-reference/lakera-api/guard/screen-content) at `https://api.lakera.ai/v2/guard`, even in monitor mode. The two checks use separate calls. The action must be `block`.
+Choose which Chat text may leave the gateway. Each enabled direction sends one request per nonempty inspection to [Lakera Guard](https://docs.lakera.ai/api-reference/lakera-api/guard/screen-content) at the selected destination, even in monitor mode. The two checks use separate calls. Use `action=block` to check the joined message.
 
 | `direction` | Text sent and timing | Optional failure settings |
 | --- | --- | --- |
@@ -1538,7 +1627,9 @@ Choose which Chat text may leave the gateway. Each enabled direction sends one m
 | `output` | Reply text as `assistant`, including reasoning, refusal and tool argument text when present. Cached replies are checked again. Omit `input_messages` and `fail_open`. | `output_fail_open` |
 | `both` | An input check followed by a separate output check. | `fail_open` for input and `output_fail_open` for output |
 
-Clever joins projected fields with newlines. The input window defaults to `all`. Selecting `latest_turn` skips answered history and system/developer instructions on input only. A check accepts up to 16 fields and 16,384 UTF-16 units including separators. Each check has a 50–2,000 ms timeout within the request deadline and a 64 KiB verdict limit. The endpoint is fixed. PII masking is unavailable.
+For blocking, Clever joins projected fields with newlines. The input window defaults to `all`. Selecting `latest_turn` skips answered history and system/developer instructions on input only. A check accepts up to 16 fields and 16,384 UTF-16 units including separators. Each check has a 50–2,000 ms timeout within the request deadline and a 64 KiB verdict limit. The endpoint is fixed.
+
+To mask personal information, choose **Mask identified personal data** or send both `action=redact` and `mask_pii=true`. Omit `mask_pii` for a blocking policy. Masking sends each selected field as a separate message in one request and requests a detector breakdown and offsets. This changes the field boundaries seen by Lakera. A flag can be masked only if every detected type is `pii/*` and each type has valid, non-overlapping Unicode code point ranges. At most 128 findings and 128 detector entries are accepted. A mask replaces the range with a marker such as `[MASKED EMAIL]`. Mixed findings, ambiguous offsets or matches in a structured or tool field block delivery in enforce mode.
 
 **Check the selected [Lakera policy for each enabled role](https://docs.lakera.ai/docs/policies/saas-policies).** Lakera [Detect mode](https://docs.lakera.ai/docs/quickstart) returns `flagged=false` even for detections. Set both services to enforce to block a true boolean `flagged`. For JSON replies this returns HTTP 422. A failed remote check, including a malformed verdict, blocks by default with HTTP 503 for input or 502 for output. Enable a failure switch only if authorized traffic in that direction may continue after a service failure. Neither switch overrides a positive verdict, a local size limit, or failed authorization or policy checks. A bypassed output cannot populate the cache.
 
@@ -1564,6 +1655,51 @@ For a new policy, send this body to `PUT /teams/{team}/llm/models/{model}/chat-p
   }
 }
 ```
+
+### External Chat screening services
+
+Choose one inspection service per Chat alias under **Chat policy → External guardrails**. Upgrade every serving replica before enabling a new backend. Before downgrading, remove the new settings while the upgraded version can still load them. No schema change is needed. A model provider and an inspector use separate credentials.
+
+Use the current policy version when writing `external_guardrails`. Preserve the other fields you need. Omit the entire object to leave the inspector unchanged, set it to `null` to disable it and clear the credential, or omit `credential` within the same binding to retain the encrypted key. A change of backend, endpoint, region, Bedrock guardrail ID or version, or Lakera project requires a replacement key. The API exposes `has_credential` on reads.
+
+| `backend` | Required destination and authentication | Policy and call behavior |
+|---|---|---|
+| `azure_content_safety` | Set `endpoint` to `https://<resource>.cognitiveservices.azure.com` and use a separate subscription key. | Prompt Shield checks the joined text as a user prompt with an empty documents array. Any detected attack blocks. |
+| `azure_content_safety_text_moderation` | Use the same resource URL form and a key issued for the resource. | Text Moderation checks user messages by default. Set `text_source` to `concatenate_all_content` to include every selected role. Output checks include the assistant text. |
+| `bedrock` | Set `region`, `guardrail_id` and `guardrail_version` (a positive numeric string or `DRAFT`). Supply a Bedrock bearer key or a serialized key object. | Sends one ApplyGuardrail request with the direction and one text block per segment. With `action=redact`, only fully attributed anonymization with aligned output can replace text. All other interventions block. |
+| `aliyun_text_moderation` | Set `region` such as `cn-shanghai` and supply a serialized key object. | TextModerationPlus selects the query or response service. `risk_level_threshold` accepts `low`, `medium` or `high` and defaults to `high`. At or above threshold the verdict blocks. |
+| `aliyun_ai_guardrail` | Set `region` and supply a serialized key object. | MultiModalGuard defaults to `service_level=pro`, with `basic` also available. A mask blocks unless redaction is enabled and a single segment in one chunk has a consistent sensitive-data replacement. |
+| `custom` | Set a canonical absolute HTTPS `endpoint` and a separate bearer credential for an operator-run screening service. Set `include_model` to true only if the service needs the requested model alias. | The [content hook contract](llm-aisix-custom-guardrail.md#operator-service-contract) defines allow, block and per-segment rewrite. A trusted service may see and replace sensitive text. |
+
+Enter a serialized key object as text in the credential box, for example `{"access_key_id":"EXAMPLE12345","secret_access_key":"REPLACE_ME"}`. In JSON API requests, encode this as a string. Bedrock signing also accepts a `session_token` field. Rotate temporary keys before expiry. No inspector discovers ambient cloud credentials. Keep credentials out of URLs, examples, shell history and logs.
+
+For Azure Text Moderation choose one or more of `Hate`, `Sexual`, `SelfHarm`, `Violence`. The default is all four. Set `output_type` to `FourSeverityLevels` (default) or `EightSeverityLevels`. Severity thresholds are integers from 0 through 7. The default is 2. A match at or above the effective threshold blocks. `severity_threshold_by_category` may only override selected categories. Any `blocklistsMatch` entry blocks. Supply up to 32 distinct `blocklist_names` and optionally enable `halt_on_blocklist_hit` to request early termination at the service.
+
+For example, the following value of `external_guardrails` checks user input and assistant output, including cached output.
+
+```json
+{
+  "backend": "azure_content_safety_text_moderation",
+  "endpoint": "https://example.cognitiveservices.azure.com",
+  "direction": "both",
+  "mode": "enforce",
+  "action": "block",
+  "timeout_ms": 1500,
+  "categories": ["Hate", "Violence"],
+  "severity_threshold": 4,
+  "severity_threshold_by_category": {"Hate": 2},
+  "fail_open": false,
+  "output_fail_open": false,
+  "credential": "REPLACE_ME"
+}
+```
+
+**Processing order and limits**
+
+- Set `direction` to `input`, `output` or `both`. `input_messages` defaults to `all`. `latest_turn` skips answered turns and system/developer instructions on input. Omit input options for output-only checks and output options for input-only checks. Monitor mode still sends text to the selected service. An enforcing input check runs before cache lookup and model dispatch. An enforcing output check runs before delivery, including cache hits. Tool arguments, reasoning and other selected text may leave the gateway. Inspect the [provider comparison](llm-aisix-external-guardrails.md) before enabling a service.
+- Each new service uses a single 50–5,000 ms budget per direction within the request deadline. The gateway limits inspection to 16 simultaneous operations per inspector, 16 fields, 16,384 UTF-16 units of selected text, and 64 KiB per HTTP reply. Calls do not retry. Long Azure messages use 10,000-code-point chunks with a 256-point overlap. Aliyun uses 2,000 and 128 respectively. One request can therefore incur several billed calls. Overlap cannot guarantee detection across every boundary.
+- In enforce mode a block returns HTTP 422 before streaming. Authorized service failures default to HTTP 503 on input or 502 on output. Enable `fail_open` or `output_fail_open` only if bypass on a remote failure is acceptable in that direction. Local limits, disallowed destinations and authorization failures remain enforced. A positive block remains a block. Enforced streams hold at most 1 MiB and 4,096 frames. Rejection returns a terminal error event without the withheld answer. Monitor mode delivers progressively and cannot retract delivered text.
+- Choose `action=block` unless the service and text field support safe replacements. In enforce mode an unsafe rewrite blocks. Replacements are checked again against local and semantic policies, with the remaining deadline. The gateway never submits a replacement recursively to the same hook. Rewritten replies are excluded from caching.
 
 ### Semantic Chat response caching
 

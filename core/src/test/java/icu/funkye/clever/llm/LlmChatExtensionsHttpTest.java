@@ -348,6 +348,18 @@ class LlmChatExtensionsHttpTest {
         exerciseModeration(LlmExternalChatInspector.Backend.LAKERA);
     }
 
+    @Test
+    @Timeout(30)
+    void presidioPipelineSeparatesCredentialScopeAndDeliveryFromPolicyManagement() throws Exception {
+        exerciseModeration(LlmExternalChatInspector.Backend.PRESIDIO_PIPELINE);
+    }
+
+    @Test
+    @Timeout(30)
+    void customScreeningRevisesAndRechecksCachedAndStreamedContent() throws Exception {
+        exerciseModeration(LlmExternalChatInspector.Backend.CUSTOM);
+    }
+
     private static void exerciseModeration(LlmExternalChatInspector.Backend backend) throws Exception {
         var config = new HikariConfig();
         config.setJdbcUrl("jdbc:h2:mem:" + id() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
@@ -390,7 +402,8 @@ class LlmChatExtensionsHttpTest {
                         transport,
                         targets,
                         URI.create(fixture.endpoint() + "/moderations"),
-                        URI.create(fixture.origin() + "/v2/guard"));
+                        URI.create(fixture.origin() + "/v2/guard"),
+                        URI.create(fixture.origin()));
                 var router = new Router();
                 new OpenAiApi(
                                 new LlmCallerAccess(auth, registry, targets),
@@ -407,6 +420,20 @@ class LlmChatExtensionsHttpTest {
                 try (var gateway = new NettyHttp1TestServer(router)) {
                     String path = "/teams/" + team + "/llm/models/" + model.id() + "/chat-policy";
                     URI policy = gateway.get(path, manager).uri();
+                    if (backend == LlmExternalChatInspector.Backend.PRESIDIO_PIPELINE) {
+                        verifyPresidioPipeline(gateway, fixture, admin, policy, manager, caller);
+                        assertEncrypted(db, model.id(), "pipeline-rotated-key");
+                        assertThat(registry.chatPolicy(team, model.id()).inspectorCredential())
+                                .isEqualTo("pipeline-rotated-key");
+                        return;
+                    }
+                    if (backend == LlmExternalChatInspector.Backend.CUSTOM) {
+                        verifyScreening(gateway, fixture, admin, policy, manager, caller);
+                        assertEncrypted(db, model.id(), "rotated-screening-key");
+                        assertThat(registry.chatPolicy(team, model.id()).inspectorCredential())
+                                .isEqualTo("rotated-screening-key");
+                        return;
+                    }
                     if (backend == LlmExternalChatInspector.Backend.LAKERA) {
                         verifyLakera(gateway, fixture, admin, policy, manager, caller);
                         assertEncrypted(db, model.id(), "scoped-lakera-key");
@@ -626,9 +653,300 @@ class LlmChatExtensionsHttpTest {
                     assertThat(json(reset).path("cache_scope").asText()).isEqualTo("caller");
                     assertThat(registry.chatPolicy(team, model.id()).cacheScope())
                             .isEqualTo(LlmRegistry.CacheScope.CALLER);
+                    long version = registry.chatPolicy(team, model.id()).version();
+                    verifyOptInModeration(gateway, fixture, admin, policy, manager, caller, version);
+                    assertEncrypted(db, model.id(), "moderation-compat-key");
+                    assertThat(registry.chatPolicy(team, model.id()).version()).isEqualTo(version + 1);
                 }
             }
         }
+    }
+
+    private static void verifyOptInModeration(
+            NettyHttp1TestServer gateway,
+            Provider fixture,
+            HttpClient admin,
+            URI policy,
+            String manager,
+            String caller,
+            long revision)
+            throws Exception {
+        var seen = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var response = new AtomicReference<>("allow");
+        var models = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        fixture.http.createContext("/moderation-compat/moderations", exchange -> {
+            try (exchange) {
+                fixture.inspectorAuth.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                var req = Provider.read(exchange);
+                String text = req.path("input").asText();
+                seen.add(text);
+                models.add(req.path("model").asText());
+                boolean output = text.startsWith("answer-") || "split-marker".equals(text);
+                var reply = JSON.createObjectNode();
+                if (!output || !"unavailable".equals(response.get())) {
+                    boolean block = output ? "deny".equals(response.get()) : "stop".equals(text);
+                    reply.putArray("results")
+                            .addObject()
+                            .put("flagged", false)
+                            .putObject("category_scores")
+                            .put("violence", block ? 0.50 : 0.49);
+                }
+                Provider.send(exchange, reply);
+            }
+        });
+        int previous = fixture.chatCalls.get();
+        var body = JSON.createObjectNode()
+                .put("version", revision)
+                .putNull("guardrails")
+                .put("cache_ttl_seconds", 60);
+        var external = LlmScreeningServiceTest.openAiOptions();
+        body.set("external_guardrails", external);
+        var settings = external.withObjectProperty("moderation");
+        settings.put("endpoint", "https://127.0.0.1/moderation-compat")
+                .put("model", "safety-v2")
+                .putObject("category_thresholds")
+                .put("violence", 0.5);
+        assertThat(putPolicy(admin, policy, manager, body).statusCode()).isEqualTo(400);
+        external.put("credential", "moderation-compat-key");
+        settings.put("endpoint", "https://127.0.0.2/moderation-compat");
+        assertThat(putPolicy(admin, policy, manager, body).statusCode()).isEqualTo(400);
+        settings.put("endpoint", "https://127.0.0.1/moderation-compat");
+        var saved = putPolicy(admin, policy, manager, body);
+        assertThat(saved.statusCode()).isEqualTo(200);
+        assertThat(saved.body()).doesNotContain("moderation-compat-key");
+        assertThat(json(saved)
+                        .at("/external_guardrails/moderation/category_thresholds/violence")
+                        .asDouble())
+                .isEqualTo(0.5);
+        external.remove("credential");
+        body.put("version", revision + 1);
+        settings.put("endpoint", "https://127.0.0.1/another");
+        assertThat(putPolicy(admin, policy, manager, body).statusCode()).isEqualTo(400);
+        assertThat(gateway.post(CHAT, null, prompt("test")).statusCode()).isEqualTo(401);
+        assertThat(seen).isEmpty();
+        assertThat(gateway.post(CHAT, caller, prompt("stop")).statusCode()).isEqualTo(422);
+        assertThat(fixture.chatCalls).hasValue(previous);
+        assertThat(fixture.inspectorAuth.get()).isEqualTo("Bearer moderation-compat-key");
+        var warm = prompt("allow");
+        String expected = "answer-" + (previous + 1);
+        assertThat(answer(gateway.post(CHAT, caller, warm))).isEqualTo(expected);
+        assertThat(gateway.post(CHAT, caller, warm).headers().firstValue("x-clever-cache"))
+                .contains("hit");
+        response.set("deny");
+        var denied = gateway.post(CHAT, caller, warm);
+        assertThat(denied.statusCode()).isEqualTo(422);
+        assertThat(denied.body()).contains("guardrail_blocked").doesNotContain(expected, "moderation-compat-key");
+        assertThat(seen).containsExactly("stop", "allow", expected, "allow", expected, "allow", expected);
+        assertThat(fixture.chatCalls).hasValue(previous + 1);
+        response.set("unavailable");
+        var unavailable = gateway.post(CHAT, caller, prompt("fresh"));
+        assertThat(unavailable.statusCode()).isEqualTo(502);
+        assertThat(unavailable.body()).contains("guardrail_unavailable").doesNotContain("answer-");
+        var stream = ((ObjectNode) JSON.readTree(prompt("stream")))
+                .put("stream", true)
+                .toString();
+        assertThat(gateway.post(CHAT, caller, stream).body())
+                .contains("guardrail_unavailable")
+                .doesNotContain("split-", "marker", "[DONE]");
+        response.set("deny");
+        assertThat(gateway.post(CHAT, caller, stream).body())
+                .contains("guardrail_blocked")
+                .doesNotContain("split-", "marker", "[DONE]");
+        assertThat(seen.getLast()).isEqualTo("split-marker");
+        assertThat(models).containsOnly("safety-v2");
+    }
+
+    private static void verifyPresidioPipeline(
+            NettyHttp1TestServer gateway, Provider fixture, HttpClient admin, URI policy, String manager, String caller)
+            throws Exception {
+        var calls = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        fixture.http.createContext("/first/analyze", exchange -> {
+            try (exchange) {
+                fixture.inspectorAuth.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                String text = Provider.read(exchange).path("text").asText();
+                calls.add("analyze " + text);
+                var hits = JSON.createArrayNode();
+                if (text.equals("Ada") || text.equals("deny")) {
+                    hits.addObject()
+                            .put("entity_type", text.equals("Ada") ? "PERSON" : "EMAIL_ADDRESS")
+                            .put("start", 0)
+                            .put("end", 3)
+                            .put("score", 0.95)
+                            .put("recognizer_metadata", "internal");
+                }
+                Provider.send(exchange, hits);
+            }
+        });
+        fixture.http.createContext("/second/anonymize", exchange -> {
+            try (exchange) {
+                var request = Provider.read(exchange);
+                calls.add("mask " + request.path("text").asText());
+                fixture.inspectorAuth.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                if (request.at("/analyzer_results/0").has("recognizer_metadata")) throw new AssertionError();
+                Provider.send(exchange, JSON.createObjectNode().put("text", "<PERSON>"));
+            }
+        });
+        var body =
+                JSON.createObjectNode().put("version", 0).putNull("guardrails").put("cache_ttl_seconds", 60);
+        var external = PresidioPipelineTest.policy().put("credential", "pipeline-private-key");
+        body.set("external_guardrails", external);
+        var options = (ObjectNode) external.get("presidio");
+        options.put("analyzer_url", "https://127.0.0.1/first");
+        options.put("anonymizer_url", "https://127.0.0.2/second");
+        var blocked = external.remove("credential");
+        assertThat(putPolicy(admin, policy, manager, body).statusCode()).isEqualTo(400);
+        external.set("credential", blocked);
+        options.put("anonymizer_url", "https://127.0.0.1/second");
+        assertThat(putPolicy(admin, policy, caller, body).statusCode()).isIn(401, 403);
+        var saved = putPolicy(admin, policy, manager, body);
+        assertThat(saved.statusCode()).isEqualTo(200);
+        assertThat(saved.body()).contains("presidio_pipeline", "anonymizer_url").doesNotContain("pipeline-private-key");
+        external.remove("credential");
+        body.put("version", 1);
+        options.put("anonymizer_url", "https://127.0.0.1/other");
+        assertThat(putPolicy(admin, policy, manager, body).statusCode()).isEqualTo(400);
+        assertThat(gateway.post(CHAT, null, prompt("Ada")).statusCode()).isEqualTo(401);
+        assertThat(calls).isEmpty();
+        assertThat(gateway.post(CHAT, caller, prompt("deny")).statusCode()).isEqualTo(422);
+        assertThat(fixture.chatCalls).hasValue(0);
+        assertThat(calls).containsExactly("analyze deny");
+        assertThat(answer(gateway.post(CHAT, caller, prompt("Ada")))).isEqualTo("answer-1");
+        assertThat(fixture.delivered.get()).isEqualTo("<PERSON>");
+        assertThat(calls).containsExactly("analyze deny", "analyze Ada", "mask Ada", "analyze answer-1");
+        assertThat(fixture.inspectorAuth.get()).isEqualTo("Bearer pipeline-private-key");
+        options.put("anonymizer_url", "https://127.0.0.1/second");
+        external.putNull("credential");
+        assertThat(putPolicy(admin, policy, manager, body).statusCode()).isEqualTo(200);
+        assertThat(gateway.post(CHAT, caller, prompt("deny")).statusCode()).isEqualTo(422);
+        assertThat(fixture.inspectorAuth.get()).isNull();
+        external.put("credential", "pipeline-rotated-key");
+        assertThat(putPolicy(admin, policy, manager, body).statusCode()).isEqualTo(409);
+        body.put("version", 2);
+        assertThat(putPolicy(admin, policy, manager, body).statusCode()).isEqualTo(200);
+        assertThat(gateway.post(CHAT, caller, prompt("deny")).statusCode()).isEqualTo(422);
+        assertThat(fixture.inspectorAuth.get()).isEqualTo("Bearer pipeline-rotated-key");
+    }
+
+    private static void verifyScreening(
+            NettyHttp1TestServer gateway, Provider fixture, HttpClient admin, URI policy, String manager, String caller)
+            throws Exception {
+        var decisions = new AtomicReference<>("allow");
+        var inputs = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var outputs = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var aliases = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        fixture.http.createContext("/v1/review", exchange -> {
+            try (exchange) {
+                fixture.inspectorAuth.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                var req = Provider.read(exchange);
+                aliases.add(req.path("model").asText(""));
+                var value = req.at("/segments/0").asText();
+                boolean in = "input".equals(req.path("direction").asText());
+                (in ? inputs : outputs).add(value);
+                var before = fixture.moderationBeforeReply.getAndSet(null);
+                if (before != null) before.run();
+                var reply = JSON.createObjectNode();
+                String action = in
+                        ? ("refuse".equals(value) ? "block" : "rewrite-me".equals(value) ? "rewrite" : "allow")
+                        : decisions.get();
+                if ("inject".equals(action)) {
+                    reply.put("decision", "rewrite").putArray("segments").add("forbidden");
+                    Provider.send(exchange, reply);
+                    return;
+                }
+                reply.put("decision", action);
+                if ("rewrite".equals(action)) reply.putArray("segments").add("safe");
+                Provider.send(exchange, reply);
+            }
+        });
+        var body = JSON.createObjectNode().put("version", 0).put("cache_ttl_seconds", 60);
+        body.set(
+                "guardrails",
+                JSON.readTree(
+                        """
+                   {"mode":"enforce","rules":[{"direction":"output","action":"block","literal":"forbidden"}]}
+                   """));
+        var external =
+                LlmScreeningServiceTest.policy("custom").put("fail_open", false).put("action", "redact");
+        body.set("external_guardrails", external);
+        external.put("endpoint", "https://127.0.0.1/v1/review");
+        assertThat(putPolicy(admin, policy, manager, body).statusCode()).isEqualTo(400);
+        external.put("credential", "screening-private-key");
+        assertThat(putPolicy(admin, policy, caller, body).statusCode()).isIn(401, 403);
+        var saved = putPolicy(admin, policy, manager, body);
+        assertThat(saved.statusCode()).isEqualTo(200);
+        assertThat(saved.body()).doesNotContain("screening-private-key");
+        external.remove("credential");
+        body.put("version", 1);
+        external.put("endpoint", "https://127.0.0.1/v1/alternate");
+        assertThat(putPolicy(admin, policy, manager, body).statusCode()).isEqualTo(400);
+        external.put("endpoint", "https://127.0.0.1/v1/review");
+        assertThat(gateway.post(CHAT, null, prompt("x")).statusCode()).isEqualTo(401);
+        assertThat(inputs).isEmpty();
+        assertThat(gateway.post(CHAT, caller, prompt("refuse")).statusCode()).isEqualTo(422);
+        assertThat(fixture.chatCalls).hasValue(0);
+        assertThat(fixture.inspectorAuth.get()).isEqualTo("Bearer screening-private-key");
+        var warm = prompt("warm");
+        assertThat(answer(gateway.post(CHAT, caller, warm))).isEqualTo("answer-1");
+        assertThat(gateway.post(CHAT, caller, warm).headers().firstValue("x-clever-cache"))
+                .contains("hit");
+        decisions.set("block");
+        var denied = gateway.post(CHAT, caller, warm);
+        assertThat(denied.statusCode()).isEqualTo(422);
+        assertThat(denied.body()).doesNotContain("answer-1", "screening-private-key");
+        assertThat(inputs).containsExactly("refuse", "warm", "warm", "warm");
+        assertThat(outputs).containsExactly("answer-1", "answer-1", "answer-1");
+        assertThat(fixture.chatCalls).hasValue(1);
+        decisions.set("rewrite");
+        var rewritten = gateway.post(CHAT, caller, prompt("rewrite-me"));
+        assertThat(answer(rewritten)).isEqualTo("safe");
+        assertThat(fixture.delivered.get()).isEqualTo("safe");
+        assertThat(rewritten.body()).doesNotContain("answer-2", "rewrite-me");
+        var stream = ((ObjectNode) JSON.readTree(prompt("stream")))
+                .put("stream", true)
+                .toString();
+        assertThat(gateway.post(CHAT, caller, stream).body())
+                .contains("safe", "[DONE]")
+                .doesNotContain("split-", "marker");
+        assertThat(outputs.getLast()).isEqualTo("split-marker");
+        decisions.set("inject");
+        var rejected = gateway.post(CHAT, caller, warm);
+        assertThat(rejected.statusCode()).isEqualTo(422);
+        assertThat(rejected.body()).contains("guardrail_blocked").doesNotContain("forbidden", "answer-1");
+        assertThat(gateway.post(CHAT, caller, stream).body())
+                .contains("guardrail_blocked")
+                .doesNotContain("forbidden", "split-", "marker", "[DONE]");
+        decisions.set("invalid");
+        assertThat(gateway.post(CHAT, caller, stream).body())
+                .contains("guardrail_unavailable")
+                .doesNotContain("split-", "marker", "[DONE]");
+        decisions.set("block");
+        assertThat(gateway.post(CHAT, caller, stream).body())
+                .contains("guardrail_blocked")
+                .doesNotContain("split-", "marker", "[DONE]");
+        decisions.set("allow");
+        var revision = new AtomicInteger();
+        external.put("credential", "rotated-screening-key").put("include_model", true);
+        fixture.moderationBeforeReply.set(() -> {
+            try {
+                revision.set(putPolicy(admin, policy, manager, body).statusCode());
+            } catch (Exception failed) {
+                throw new IllegalStateException(failed);
+            }
+        });
+        int before = fixture.chatCalls.get();
+        var stale = gateway.post(CHAT, caller, prompt("rotating"));
+        assertThat(revision).hasValue(200);
+        assertThat(stale.body()).contains("chat_policy_changed").doesNotContain("rotated-screening-key");
+        assertThat(fixture.chatCalls).hasValue(before);
+        assertThat(gateway.post(CHAT, caller, prompt("rotating")).statusCode()).isEqualTo(200);
+        assertThat(fixture.inspectorAuth.get()).isEqualTo("Bearer rotated-screening-key");
+        assertThat(aliases.subList(0, aliases.size() - 2)).containsOnly("");
+        assertThat(aliases.subList(aliases.size() - 2, aliases.size())).containsExactly("chat", "chat");
+        aliases.clear();
+        assertThat(gateway.post(CHAT, caller, prompt("rotating")).headers().firstValue("x-clever-cache"))
+                .contains("hit");
+        assertThat(gateway.post(CHAT, caller, stream).body()).contains("[DONE]");
+        assertThat(aliases).containsExactly("chat", "chat", "chat", "chat");
     }
 
     private static void assertEncrypted(HikariDataSource db, String id, String secret) throws java.sql.SQLException {
@@ -656,7 +974,10 @@ class LlmChatExtensionsHttpTest {
             try {
                 var noProject = original.deepCopy();
                 noProject.remove("project_id");
-                for (var mismatch : List.of(original.deepCopy().put("project_id", "project-west_42"), noProject)) {
+                for (var mismatch : List.of(
+                        original.deepCopy().put("project_id", "project-west_42"),
+                        noProject,
+                        original.deepCopy().put("lakera_base_url", "https://127.0.0.1/moved"))) {
                     update.setString(1, mismatch.toString());
                     assertThat(update.executeUpdate()).isOne();
                     org.assertj.core.api.Assertions.assertThatThrownBy(() -> registry.chatPolicy(team, model))
@@ -909,6 +1230,32 @@ class LlmChatExtensionsHttpTest {
         body.put("version", 12);
         external.put("credential", "scoped-lakera-key").put("project_id", "project-West_42");
         assertThat(putPolicy(admin, policy, manager, body).statusCode()).isEqualTo(200);
+        body.put("version", 13);
+        external.remove("credential");
+        external.put("lakera_base_url", "https://127.0.0.1/private");
+        assertThat(putPolicy(admin, policy, manager, body).statusCode()).isEqualTo(400);
+        external.put("credential", "scoped-lakera-key").put("lakera_base_url", "https://127.0.0.2/private");
+        assertThat(putPolicy(admin, policy, manager, body).statusCode()).isEqualTo(400);
+        external.put("lakera_base_url", "https://127.0.0.1/private");
+        fixture.http.createContext("/private/v2/guard", exchange -> {
+            try (exchange) {
+                fixture.inspectorAuth.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                var input = Provider.read(exchange);
+                assertThat(input.path("project_id").asText()).isEqualTo("project-West_42");
+                Provider.send(exchange, JSON.createObjectNode().put("flagged", true));
+            }
+        });
+        var custom = putPolicy(admin, policy, manager, body);
+        assertThat(custom.statusCode()).isEqualTo(200);
+        assertThat(custom.body()).contains("https://127.0.0.1/private").doesNotContain("scoped-lakera-key");
+        int sent = fixture.chatCalls.get();
+        assertThat(gateway.post(CHAT, caller, dual).statusCode()).isEqualTo(422);
+        assertThat(fixture.chatCalls).hasValue(sent);
+        assertThat(fixture.inspectorAuth.get()).isEqualTo("Bearer scoped-lakera-key");
+        external.remove("credential");
+        external.remove("lakera_base_url");
+        body.put("version", 14);
+        assertThat(putPolicy(admin, policy, manager, body).statusCode()).isEqualTo(400);
     }
 
     private static HttpResponse<String> putPolicy(HttpClient client, URI uri, String bearer, ObjectNode body)
@@ -1213,19 +1560,84 @@ class LlmChatExtensionsHttpTest {
         sharedCache(StandardDatabaseDialect.H2, config);
     }
 
+    // Keep each backend independently time-bounded and visible in the Storage Matrix report.
     @Test
     @Timeout(45)
     void postgres() throws Exception {
-        sharedCache(StandardDatabaseDialect.POSTGRESQL, "POSTGRES");
+        sharedCache(StandardDatabaseDialect.POSTGRESQL, storageConfig("POSTGRES"));
     }
 
     @Test
     @Timeout(45)
     void mysql() throws Exception {
-        sharedCache(StandardDatabaseDialect.MYSQL, "MYSQL");
+        sharedCache(StandardDatabaseDialect.MYSQL, storageConfig("MYSQL"));
     }
 
-    private void sharedCache(StandardDatabaseDialect dialect, String name) throws Exception {
+    @Test
+    @Timeout(30)
+    void postgresOpenAi() throws Exception {
+        exerciseModeration(
+                LlmExternalChatInspector.Backend.OPENAI_MODERATION,
+                StandardDatabaseDialect.POSTGRESQL,
+                storageConfig("POSTGRES"));
+    }
+
+    @Test
+    @Timeout(30)
+    void mysqlOpenAi() throws Exception {
+        exerciseModeration(
+                LlmExternalChatInspector.Backend.OPENAI_MODERATION,
+                StandardDatabaseDialect.MYSQL,
+                storageConfig("MYSQL"));
+    }
+
+    @Test
+    @Timeout(30)
+    void postgresLakera() throws Exception {
+        exerciseModeration(
+                LlmExternalChatInspector.Backend.LAKERA, StandardDatabaseDialect.POSTGRESQL, storageConfig("POSTGRES"));
+    }
+
+    @Test
+    @Timeout(30)
+    void mysqlLakera() throws Exception {
+        exerciseModeration(
+                LlmExternalChatInspector.Backend.LAKERA, StandardDatabaseDialect.MYSQL, storageConfig("MYSQL"));
+    }
+
+    @Test
+    @Timeout(30)
+    void postgresPresidio() throws Exception {
+        exerciseModeration(
+                LlmExternalChatInspector.Backend.PRESIDIO_PIPELINE,
+                StandardDatabaseDialect.POSTGRESQL,
+                storageConfig("POSTGRES"));
+    }
+
+    @Test
+    @Timeout(30)
+    void mysqlPresidio() throws Exception {
+        exerciseModeration(
+                LlmExternalChatInspector.Backend.PRESIDIO_PIPELINE,
+                StandardDatabaseDialect.MYSQL,
+                storageConfig("MYSQL"));
+    }
+
+    @Test
+    @Timeout(30)
+    void postgresCustom() throws Exception {
+        exerciseModeration(
+                LlmExternalChatInspector.Backend.CUSTOM, StandardDatabaseDialect.POSTGRESQL, storageConfig("POSTGRES"));
+    }
+
+    @Test
+    @Timeout(30)
+    void mysqlCustom() throws Exception {
+        exerciseModeration(
+                LlmExternalChatInspector.Backend.CUSTOM, StandardDatabaseDialect.MYSQL, storageConfig("MYSQL"));
+    }
+
+    private static HikariConfig storageConfig(String name) {
         String prefix = "CLEVER_TEST_" + name + "_";
         String url = System.getenv(prefix + "URL");
         assumeTrue(url != null && !url.isBlank(), name + " test database not configured");
@@ -1234,8 +1646,7 @@ class LlmChatExtensionsHttpTest {
         config.setUsername(System.getenv(prefix + "USER"));
         config.setPassword(System.getenv(prefix + "PASSWORD"));
         config.setMaximumPoolSize(4);
-        sharedCache(dialect, config);
-        exerciseModeration(LlmExternalChatInspector.Backend.LAKERA, dialect, config);
+        return config;
     }
 
     private void sharedCache(StandardDatabaseDialect dialect, HikariConfig config) throws Exception {
@@ -2423,6 +2834,7 @@ class LlmChatExtensionsHttpTest {
     private static final class Provider implements AutoCloseable {
         private final AtomicReference<Runnable> pendingHook = new AtomicReference<>();
         private final AtomicInteger chatCalls = new AtomicInteger();
+        private final AtomicReference<String> delivered = new AtomicReference<>();
         private final AtomicInteger embeddingCalls = new AtomicInteger();
         private final AtomicReference<String> embeddingInput = new AtomicReference<>();
         private final AtomicInteger inspectionCount = new AtomicInteger();
@@ -2462,6 +2874,7 @@ class LlmChatExtensionsHttpTest {
             try (exchange) {
                 var received = read(exchange);
                 String text = received.path("messages").get(0).path("content").stringValue(null);
+                delivered.set(text);
                 if ("slow embedding".equals(text)) {
                     probeWasPendingWhenChatRan.set(probeEntered.getCount() == 0 && releaseProbe.getCount() == 1);
                     releaseProbe.countDown();

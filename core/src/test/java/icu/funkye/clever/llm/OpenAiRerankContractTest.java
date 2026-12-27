@@ -94,7 +94,8 @@ class OpenAiRerankContractTest {
         });
         upstream.start();
         try (var db = new HikariDataSource(config);
-                var transport = new ApacheLlmTransport(4, TIMEOUT)) {
+                var transport = new ApacheLlmTransport(4, TIMEOUT);
+                var review = new LlmScreeningWireTest.Fixture()) {
             new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
             var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
             var registry = new JdbcLlmRegistry(db, cipher);
@@ -119,7 +120,15 @@ class OpenAiRerankContractTest {
                     .token();
             try (var adapter =
                     new OpenAiChatAdapter(transport, TIMEOUT, LIMIT, LIMIT, new PlatformRuntimeMetrics(), usage)) {
-                new OpenAiApi(new LlmCallerAccess(auth, registry, policy), adapter, LIMIT).register(router);
+                new OpenAiApi(
+                                new LlmCallerAccess(auth, registry, policy),
+                                adapter,
+                                LIMIT,
+                                LIMIT,
+                                cipher,
+                                icu.funkye.clever.observability.TelemetryTracer.disabled(),
+                                review.engine)
+                        .register(router);
                 try (var gateway = new NettyHttp1TestServer(router)) {
                     String base = "http://127.0.0.1:" + upstream.getAddress().getPort();
                     var primary = provider(registry, team, "primary", base + "/v1");
@@ -291,6 +300,18 @@ class OpenAiRerankContractTest {
                     assertThat(observed).isEmpty();
                     assertInputGuardrails(
                             router, gateway, usage, modelPath, session, team, modelId, tokenId, token, observed);
+                    assertRerankReviewPolicyChange(
+                            review,
+                            registry,
+                            gateway,
+                            usage,
+                            modelPath + "/" + modelId + "/chat-policy",
+                            session,
+                            team,
+                            modelId,
+                            tokenId,
+                            token,
+                            observed);
                     assertRoutingSignals(
                             registry,
                             usage,
@@ -929,6 +950,72 @@ class OpenAiRerankContractTest {
         assertThat(sent.path("query").stringValue(null)).isEqualTo("[REDACTED]");
         assertThat(sent.at("/documents/0").stringValue(null)).isEqualTo("[REDACTED]");
         assertThat(observed).isEmpty();
+    }
+
+    private static void assertRerankReviewPolicyChange(
+            LlmScreeningWireTest.Fixture review,
+            LlmRegistry registry,
+            NettyHttp1TestServer gateway,
+            LlmUsageStore usage,
+            String path,
+            String session,
+            String team,
+            String modelId,
+            String tokenId,
+            String token,
+            ConcurrentLinkedQueue<Wire> observed)
+            throws Exception {
+        var command = OpenAiChatJson.JSON
+                .createObjectNode()
+                .put("version", 1)
+                .put("cache_ttl_seconds", 0)
+                .putNull("guardrails");
+        var external = LlmScreeningServiceTest.policy("custom")
+                .put("endpoint", "https://127.0.0.1/v1/review")
+                .put("credential", "review-only-key")
+                .put("include_model", true);
+        command.set("external_guardrails", external);
+        json(gateway.put(path, session, command.toString()), 400);
+        assertThat(review.sent).isEmpty();
+        external.put("direction", "input");
+        json(gateway.put(path, session, command.toString()), 400);
+        assertThat(review.sent).isEmpty();
+        external.remove("output_fail_open");
+        var saved = json(gateway.put(path, session, command.toString()), 200);
+        assertThat(saved.path("version").longValue()).isEqualTo(2);
+        assertThat(saved.toString()).doesNotContain("review-only-key");
+        long before = usage.aggregate(team, tokenId, modelId).attempts();
+        review.reply = request -> "{\"decision\":\"block\"}";
+        json(gateway.post(PATH, null, REQUEST), 401);
+        assertThat(review.sent).isEmpty();
+        var blocked = json(gateway.post(PATH, token, REQUEST), 422);
+        assertThat(blocked.toString()).doesNotContain("review-only-key", "向量检索", "keyword search");
+        assertThat(review.sent).hasSize(1);
+        assertThat(review.sent.getFirst().json().path("model").textValue()).isEqualTo("rank");
+        assertThat(review.sent.getFirst().json().path("segments").toString())
+                .isEqualTo("[\"向量检索\",\"keyword search\",\"vector index\"]");
+        assertThat(review.sent.getFirst().auth()).isEqualTo("Bearer review-only-key");
+        assertThat(review.sent.getFirst().body()).doesNotContain(token, session, "private-model", "primary");
+        assertThat(observed).isEmpty();
+        review.reply = request -> {
+            try {
+                registry.replaceChatPolicy(
+                        registry.model(team, modelId).orElseThrow(), new LlmRegistry.ChatPolicy(2, null, 0));
+            } catch (java.sql.SQLException failure) {
+                throw new AssertionError(failure);
+            }
+            return "{\"decision\":\"allow\"}";
+        };
+        var stale = json(gateway.post(PATH, token, REQUEST), 409);
+        assertThat(stale.at("/error/code").textValue()).isEqualTo("chat_policy_changed");
+        assertThat(review.sent).hasSize(2);
+        assertThat(observed).isEmpty();
+        assertThat(usage.aggregate(team, tokenId, modelId).attempts()).isEqualTo(before);
+        json(gateway.post(PATH, token, REQUEST), 200);
+        assertWire(observed.remove(), "/v1/rerank", "primary", "private-model", 1);
+        assertThat(observed).isEmpty();
+        assertThat(review.sent).hasSize(2);
+        assertThat(usage.aggregate(team, tokenId, modelId).attempts()).isEqualTo(before + 1);
     }
 
     private static void assertRoutingSignals(

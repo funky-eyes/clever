@@ -695,7 +695,8 @@ public interface LlmRegistry {
                 throw new IllegalArgumentException("Headroom requires direct Chat routing.");
             if (externalGuardrails != null && externalGuardrails.requiresCredential() && inspectorCredential == null)
                 throw new IllegalArgumentException("OpenAI Moderation requires a credential");
-            LlmExternalChatInspector.validateCredential(inspectorCredential);
+            if (inspectorCredential != null)
+                LlmScreeningClient.validateCredential(externalGuardrails.service(), inspectorCredential);
         }
 
         @Override
