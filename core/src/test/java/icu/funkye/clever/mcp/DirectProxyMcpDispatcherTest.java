@@ -2,9 +2,17 @@ package icu.funkye.clever.mcp;
 
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.Principal;
+import icu.funkye.clever.governance.GatewayGovernanceService;
 import icu.funkye.clever.mcpapps.McpAppsPolicy;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.TelemetryTracer;
+import icu.funkye.clever.persistence.JdbcSchemaMigrator;
+import icu.funkye.clever.persistence.StandardDatabaseDialect;
+import icu.funkye.clever.persistence.jdbc.JdbcCompositeSnapshotLoader;
+import icu.funkye.clever.persistence.jdbc.JdbcGatewayGovernanceStore;
+import icu.funkye.clever.persistence.jdbc.JdbcGovernanceSnapshotLoader;
+import icu.funkye.clever.persistence.jdbc.JdbcRegistryStore;
+import icu.funkye.clever.persistence.jdbc.JdbcToolDiscoverySnapshotData;
 import icu.funkye.clever.plugins.PluginPipeline;
 import icu.funkye.clever.registry.GatewayMode;
 import icu.funkye.clever.registry.GatewayPreviewMetadata;
@@ -12,6 +20,7 @@ import icu.funkye.clever.registry.GatewayRecord;
 import icu.funkye.clever.registry.RegistryStore;
 import icu.funkye.clever.registry.Visibility;
 import icu.funkye.clever.routing.GatewayRequest;
+import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.servers.ServerRecord;
 import icu.funkye.clever.tasks.TaskBinding;
 import icu.funkye.clever.tasks.TaskStore;
@@ -20,6 +29,7 @@ import icu.funkye.clever.upstream.GatewayOAuthTokenProvider;
 import icu.funkye.clever.upstream.McpUpstreamClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import icu.funkye.clever.upstream.UpstreamTestAccess;
+import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -32,10 +42,12 @@ import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -390,6 +402,61 @@ class DirectProxyMcpDispatcherTest {
     }
 
     @Test
+    void snapshotChangeAfterSelectionStopsDiscoveryBeforeDispatch() throws Exception {
+        var sends = new AtomicInteger();
+        var ds = new JdbcDataSource();
+        ds.setURL("jdbc:h2:mem:direct-snapshot-" + UUID.randomUUID());
+        try (var keepAlive = ds.getConnection();
+                var backend = new Backend((message, exchange) -> {
+                    sends.incrementAndGet();
+                    var response = JSON.createObjectNode().put("resultType", "complete");
+                    response.put("ttlMs", 0).put("cacheScope", "private");
+                    response.putArray("tools")
+                            .addObject()
+                            .put("name", "echo")
+                            .putObject("inputSchema")
+                            .put("type", "object");
+                    return response;
+                })) {
+            new JdbcSchemaMigrator(ds, StandardDatabaseDialect.H2).migrate();
+            var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+            var store = new JdbcRegistryStore(ds, cipher);
+            var gateway = store.createGateway(gateway(backend.url()));
+            var loader = new JdbcCompositeSnapshotLoader(
+                    ds,
+                    cipher,
+                    new JdbcToolDiscoverySnapshotData.Capabilities(false, false, false),
+                    false,
+                    null,
+                    new JdbcGovernanceSnapshotLoader.Capabilities(true));
+            var selected = request(Map.of(HEADER, List.of(gateway.id())));
+            var view = new McpSnapshotAccess.View(loader.load(), selected.principal());
+            var current = new AtomicReference<>(view);
+            var next = new AtomicReference<>(view);
+            McpSnapshotAccess access = ignored -> current.getAndSet(next.get());
+            var client = upstream(new GatewayGovernanceService(new JdbcGatewayGovernanceStore(ds)));
+            var dispatcher =
+                    new DirectProxyMcpDispatcher(store, client, new McpAppsPolicy(false), true, null, null, access);
+
+            var tools = dispatcher.listTools(selected, false, view);
+            assertThat(tools.path(0).path("name").asText()).isEqualTo("echo");
+            assertThat(sends.getAndSet(0)).isOne();
+
+            // Return the selected generation to resolve(), then publish the deletion before the outbound check.
+            assertThat(store.deleteGateway(gateway.id())).isTrue();
+            next.set(new McpSnapshotAccess.View(loader.load(), selected.principal()));
+            assertThatThrownBy(() -> dispatcher.listTools(selected, false, view))
+                    .isInstanceOfSatisfying(McpServiceException.class, error -> {
+                        assertThat(error.code()).isEqualTo(-32003);
+                        assertThat(error).hasMessage("Direct-proxy Gateway changed during invocation");
+                    });
+            assertThat(current.get().snapshot().catalog().getGateway(gateway.id()))
+                    .isEmpty();
+            assertThat(sends).hasValue(0);
+        }
+    }
+
+    @Test
     void concurrentGatewayDisableAfterDiscoveryPreventsToolDispatch() throws Exception {
         AtomicInteger listCalls = new AtomicInteger();
         AtomicInteger toolCalls = new AtomicInteger();
@@ -714,6 +781,10 @@ class DirectProxyMcpDispatcherTest {
     }
 
     private static McpUpstreamClient upstream() {
+        return upstream(null);
+    }
+
+    private static McpUpstreamClient upstream(GatewayGovernanceService governance) {
         HttpClient http = HttpClient.newHttpClient();
         UpstreamTargetPolicy policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
         GatewayOAuthTokenProvider oauth = UpstreamTestAccess.oauthTokenProvider(
@@ -725,7 +796,8 @@ class DirectProxyMcpDispatcherTest {
                 policy,
                 oauth,
                 PlatformRuntimeMetrics.disabled(),
-                TelemetryTracer.disabled());
+                TelemetryTracer.disabled(),
+                governance);
     }
 
     /** Persists Tasks across Dispatcher instances through the same TaskStore contract as JDBC. */

@@ -463,7 +463,89 @@ class OpenAiStreamTest {
                         7, exact));
     }
 
+    @Test
+    void closedSinkAtHandoffSettlesAcceptedContentWithoutWritingOrReplaying() throws Exception {
+        var calls = new AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                calls.incrementAndGet();
+                exchange.getRequestBody().readAllBytes();
+                var events = bytes("data: " + DELTA + "\n\ndata: " + FINISH.replace("你好", "") + "\n\ndata: " + USAGE
+                        + "\n\ndata: [DONE]\n\n");
+                exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
+                exchange.sendResponseHeaders(200, events.length);
+                exchange.getResponseBody().write(events);
+            }
+        });
+        server.start();
+        var report = new ConcurrentHashMap<Integer, Settlement>();
+        var finishes = new AtomicInteger();
+        var metrics = new PlatformRuntimeMetrics();
+        var timeout = Duration.ofSeconds(5);
+        try (var client = new ApacheLlmTransport(1, timeout);
+                var adapter =
+                        new OpenAiChatAdapter(client, timeout, 4096, 4096, metrics, usageStore(report, finishes))) {
+            var model = new LlmRegistry.Model("id", "team", "public", "provider", "gpt-4o", true, 0);
+            var base = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
+            var body = OpenAiChatJson.request(
+                    bytes(
+                            """
+                    {"model":"public","stream":true,"messages":[{"role":"user","content":"Hello"}]}
+                    """));
+            for (boolean open : List.of(false, true)) {
+                var key = new LlmUsageStore.Key("handoff", open ? 2 : 1);
+                var response =
+                        adapter.complete(body.deepCopy(), model, base, "key", RequestAbortSignal.NONE, key, "caller");
+                assertThat(response.status()).isEqualTo(200);
+                // The first delta is validated before handoff. The transport may close before the
+                // producer starts, even if the abort notification has not yet reached the adapter.
+                var output = new java.io.ByteArrayOutputStream();
+                response.stream().produce(new GatewayStreamSink() {
+                    public boolean isOpen() {
+                        return open;
+                    }
+
+                    public void write(byte[] frame) {
+                        if (!open) fail("wrote to a closed client");
+                        output.writeBytes(frame);
+                    }
+                });
+                if (open) {
+                    assertThat(output.toString(StandardCharsets.UTF_8))
+                            .contains("你好", "[DONE]")
+                            .doesNotContain("total_tokens");
+                } else {
+                    assertThat(output.size()).isZero();
+                    assertThat(metrics.prometheus())
+                            .contains("clever_llm_streams_total{outcome=\"client_closed\"} 1\n");
+                }
+                response.abortStream();
+                response.abortStream();
+            }
+        } finally {
+            server.stop(0);
+        }
+        assertThat(calls).hasValue(2);
+        assertThat(finishes).hasValue(2);
+        var accepted = new LlmUsageStore.Counts(12, 2, null, 14, null, true);
+        var reported = new LlmUsageStore.Counts(2, 4, null, 6);
+        assertThat(report)
+                .containsExactlyInAnyOrderEntriesOf(java.util.Map.of(
+                        1, new Settlement(LlmStreamOutcome.CLIENT_CLOSED, accepted),
+                        2, new Settlement(LlmStreamOutcome.SUCCESS, reported)));
+        assertThat(metrics.prometheus())
+                .contains(
+                        "clever_llm_streams_total{outcome=\"client_closed\"} 1\n",
+                        "clever_llm_streams_total{outcome=\"success\"} 1\n",
+                        "clever_llm_stream_reported_tokens_total 6\n");
+    }
+
     private static LlmUsageStore usageStore(ConcurrentHashMap<Integer, Settlement> report) {
+        return usageStore(report, new AtomicInteger());
+    }
+
+    private static LlmUsageStore usageStore(ConcurrentHashMap<Integer, Settlement> report, AtomicInteger finishes) {
         return new LlmUsageStore() {
             @Override
             public boolean begin(Key key, String credential, LlmRegistry.Model model, boolean streaming, long start) {
@@ -472,6 +554,7 @@ class OpenAiStreamTest {
 
             @Override
             public boolean finish(Key key, LlmStreamOutcome outcome, Counts counts, long duration, Long firstContent) {
+                finishes.incrementAndGet();
                 return report.putIfAbsent(key.attempt(), new Settlement(outcome, counts)) == null;
             }
 
