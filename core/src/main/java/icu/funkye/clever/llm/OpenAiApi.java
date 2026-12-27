@@ -32,7 +32,6 @@ public final class OpenAiApi {
     private static final Map<String, String> JSON_HEADERS = Map.of(
             "content-type", "application/json; charset=utf-8", "cache-control", "no-store", "pragma", "no-cache");
     private static final String REQUEST_ID_HEADER = "x-clever-request-id";
-    private static final ScopedValue<String> REQUEST_ID = ScopedValue.newInstance();
     private final LlmCallerAccess callers;
     private final OpenAiChatAdapter adapter;
     private final LlmTargetSelection targetSelection = new LlmTargetSelection();
@@ -229,15 +228,15 @@ public final class OpenAiApi {
             LlmJobStore videoStore) {
         LlmUrlRewrites.configure(router, RuntimeSettings.getenv(LlmUrlRewrites.SETTING));
         var nativeOperation = adapter.passthrough(callers, maxUploadBytes, telemetry, guardrails);
-        var passthrough = correlated(
-                guarded(request -> nativeOperation.invoke(request, new LlmUsageStore.Key(REQUEST_ID.get(), 1))));
+        var passthrough = correlated(guarded(request -> nativeOperation.invoke(
+                request, new LlmUsageStore.Key(LlmRequestExplanation.current().requestId(), 1))));
         router.get("/v1/passthrough/{alias}", passthrough);
         router.post("/v1/passthrough/{alias}", passthrough);
         router.put("/v1/passthrough/{alias}", passthrough);
         router.patch("/v1/passthrough/{alias}", passthrough);
         router.delete("/v1/passthrough/{alias}", passthrough);
-        router.fallback(correlated(guarded(
-                request -> nativeOperation.invokeMounted(request, new LlmUsageStore.Key(REQUEST_ID.get(), 1)))));
+        router.fallback(correlated(guarded(request -> nativeOperation.invokeMounted(
+                request, new LlmUsageStore.Key(LlmRequestExplanation.current().requestId(), 1)))));
         router.get("/v1/realtime", guarded(request -> {
             throw new Failure(
                     426,
@@ -252,7 +251,7 @@ public final class OpenAiApi {
             for (var capability : java.util.List.of(LlmRegistry.Capability.BATCH, LlmRegistry.Capability.FINE_TUNING)) {
                 var jobs = adapter.jobs(callers, fileStore, jobStore, capability);
                 String path = "/v1/" + jobs.path();
-                router.post(path, correlated(guarded(jobs::create)));
+                router.post(path, correlated(guarded(request -> jobs.create(request, guardrails))));
                 router.get(path, correlated(guarded(jobs::list)));
                 router.get(path + "/{id}", correlated(guarded(jobs::get)));
                 router.post(path + "/{id}/cancel", correlated(guarded(jobs::cancel)));
@@ -308,7 +307,10 @@ public final class OpenAiApi {
     void registerVideo(Router router, OpenAiVideoJobs video) {
         router.post(
                 "/v1/videos",
-                correlated(guarded(request -> video.create(request, new LlmUsageStore.Key(REQUEST_ID.get(), 1)))));
+                correlated(guarded(request -> video.create(
+                        request,
+                        new LlmUsageStore.Key(LlmRequestExplanation.current().requestId(), 1),
+                        guardrails))));
         router.get("/v1/videos/{id}", correlated(guarded(video::get)));
         router.get("/v1/videos/{id}/content", correlated(guarded(video::content)));
     }
@@ -321,8 +323,7 @@ public final class OpenAiApi {
         return request -> {
             String requestId = UUID.randomUUID().toString();
             var trace = new LlmRequestExplanation(requestId, adapter.usageStore());
-            var context = LlmRequestExplanation.bind(ScopedValue.where(REQUEST_ID, requestId), trace);
-            GatewayResponse response = context.call(() -> handler.handle(request));
+            GatewayResponse response = trace.call(() -> handler.handle(request));
             if (response == null) return null;
             trace.save(response);
             var headers = new HashMap<>(response.headers());
@@ -590,7 +591,7 @@ public final class OpenAiApi {
                 || responses != null && !responses.media().any();
         var generationPolicy =
                 headroomSurface ? callers.chatPolicy(caller, generationRoute) : LlmRegistry.ChatPolicy.DISABLED;
-        var surface = protocolSurface(anthropic, gemini, responses, completions, rerank);
+        var surface = protocolSurface(capability, anthropic, gemini, responses, completions, rerank);
         var protocolScope = surface == null
                 ? LlmChatGuardrails.Scope.EMPTY
                 : guardrails.modelScope(surface, caller, generationRoute, semanticProbe);
@@ -752,7 +753,11 @@ public final class OpenAiApi {
         if (chatPolicy.guardrails() != null || chatPolicy.externalGuardrails() != null || guardScope.active())
             callers.recheck(caller, chatRoute);
         var abort = request.requestAborted();
-        if (protocolGuard != null) protocolGuard.input(gemini == null ? initial : gemini.nativeBody());
+        if (protocolGuard != null) {
+            if (audio != null) protocolGuard.audioInput(audio);
+            else if (imageEdit != null) protocolGuard.input(imageEdit.output().body());
+            else protocolGuard.input(gemini == null ? initial : gemini.nativeBody());
+        }
         LlmExternalChatInspector.BeforeDispatch guardRevision = () -> recheckChatPolicy(caller, chatRoute, chatPolicy);
         var rerankPolicy =
                 rerank == null ? LlmRegistry.ChatPolicy.DISABLED : callers.chatPolicy(caller, generationRoute);
@@ -821,7 +826,7 @@ public final class OpenAiApi {
             caller.current();
             throw upstreamUnavailable();
         }
-        String requestId = REQUEST_ID.get();
+        String requestId = LlmRequestExplanation.current().requestId();
         if (chatPolicy.ensemble() != null) {
             trace.strategy("ensemble");
             var response = ensemble.run(
@@ -1774,6 +1779,7 @@ public final class OpenAiApi {
     }
 
     private static LlmGuardrailBindings.Surface protocolSurface(
+            LlmRegistry.Capability capability,
             AnthropicAction anthropic,
             GeminiGenerateContent.Request gemini,
             OpenAiResponses.Request responses,
@@ -1784,7 +1790,15 @@ public final class OpenAiApi {
         if (responses != null) return LlmGuardrailBindings.Surface.RESPONSES;
         if (completions != null) return LlmGuardrailBindings.Surface.COMPLETIONS;
         if (rerank != null) return LlmGuardrailBindings.Surface.RERANK;
-        return null;
+        return switch (capability) {
+            case EMBEDDINGS -> LlmGuardrailBindings.Surface.EMBEDDINGS;
+            case SPEECH -> LlmGuardrailBindings.Surface.SPEECH;
+            case IMAGE_GENERATION -> LlmGuardrailBindings.Surface.IMAGE_GENERATION;
+            case IMAGE_EDITING -> LlmGuardrailBindings.Surface.IMAGE_EDITING;
+            case AUDIO_TRANSCRIPTION -> LlmGuardrailBindings.Surface.AUDIO_TRANSCRIPTION;
+            case AUDIO_TRANSLATION -> LlmGuardrailBindings.Surface.AUDIO_TRANSLATION;
+            default -> null;
+        };
     }
 
     private static GatewayResponse protocolOutput(
@@ -2467,8 +2481,9 @@ public final class OpenAiApi {
     }
 
     private void recordSecurity(Outcome outcome) {
-        String correlation = REQUEST_ID.isBound() ? REQUEST_ID.get() : null;
-        String subject = REQUEST_ID.isBound() ? LlmRequestExplanation.current().auditSubject() : null;
+        var trace = LlmRequestExplanation.currentOrNull();
+        String correlation = trace == null ? null : trace.requestId();
+        String subject = trace == null ? null : trace.auditSubject();
         securityAudit.record(Operation.LLM, outcome, subject, correlation);
     }
 

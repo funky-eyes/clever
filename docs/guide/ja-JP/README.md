@@ -354,6 +354,8 @@ OpenAI 互換プロバイダーにファイル用のエイリアスを作成し�
 
 智譜の `PROCESSING` は送信時から `in_progress` として表示されます。既定ではゲートウェイが MP4 を中継し、署名付き URL を公開しません。クライアントに URL の閲覧を許可する場合のみ、信頼済みの HTTPS オリジンを `CLEVER_LLM_VIDEO_REDIRECT_ORIGINS` に追加してください。302 に従う前にゲートウェイの認証情報を除去し、クライアント側でダウンロードサイズを制限します。[ダウンロードポリシー](../../CONFIGURATION.md#video-asset-delivery)
 
+動画のプロンプトを検査するには、`CLEVER_LLM_CHAT_GUARDRAIL_BINDINGS` でローカル入力ルールを `"surface":"video"` に関連付けます。強制モードではブロックまたはマスクのルールに一致すると、送信やクォータ消費の前に 422 を返します。監視モードでは原文を保持します。ポーリング、ダウンロード、生成されたメディアは検査対象外です。[動画プロンプトのルール](../../llm-registry.md#video-prompt-rules)
+
 認可された Realtime エイリアスでテキストと音声の WebSocket セッションを開始できます。管理されたパススルーでは、プロバイダーの固定 HTTP メソッドとパスを呼び出し元に許可できます。[Realtime WebSocket](../../llm-registry.md#realtime-websocket) · [管理されたパススルー](../../llm-registry.md#governed-passthrough)
 
 Realtime は既定でバイナリメッセージを拒否します。内容の検査が不要な場合に限り、信頼できるモデルとプロバイダーのバージョンを指定して[双方向のバイナリ転送を有効にします](../../llm-realtime-traffic.md#realtime-binary-messages)。
@@ -470,9 +472,13 @@ Chat の出力ガードレールは、ストリームの断片を含め、返さ
 
 WebSocket のテキストを検査するには、`CLEVER_LLM_CHAT_GUARDRAIL_BINDINGS` に `realtime` と `fun_asr` を個別に設定します。Chat の設定だけではどちらの経路も検査されません。[WebSocket テキストルール](../../llm-realtime-traffic.md#what-the-websocket-guardrails-inspect)は再構成したメッセージを 1 件ずつ検査します。音声は対象外です。
 
+`speech`、`image_generation`、`image_editing`、`embeddings`、`batches`、`fine_tuning` にローカル入力ルールを設定すると、転送前にテキストやジョブ作成時の引数を検査できます。`audio_transcription` と `audio_translation` は任意のプロンプトと返された文字起こしや翻訳を検査できます。出力の検査を強制すると、文字起こしのストリームは完了して検査に合格するまで保留されます。アップロードしたバイナリと生成したメディアは対象外です。
+
 ローカル入力ルールは全メッセージ（既定）または最新ターンのみを検査できます。各ルールはルールセットの設定を継承するか、個別に上書きできます。Presidio の入力範囲は `external_guardrails.input_messages` で個別に設定でき、既定値は `all` です。`latest_turn` を選ぶと、その検査では回答済みの履歴と system/developer 指示が対象外になります。Presidio に送信される入力テキストは選択した範囲に限られます。出力検査は引き続き回答全体を対象とします。ルールごとの設定や Presidio の入力範囲を変更する前に、すべてのレプリカを更新してください。
 
 ルールには大文字・小文字を区別しないキーワードと実行量に上限のある正規表現を設定できます。運用者はデプロイ、モデル、チーム、呼び出し元の各スコープでポリシーを再利用し、Chat Completions に意味ベースの許可・拒否検査を設定できます。 [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)
+
+すべてのレプリカを更新してから、**Chat policy** で[ローカルの機密情報ルール](../../llm-registry.md#local-sensitive-data-rules)を追加します。ルールごとに照合方法を 1 つ選びます。`pii` で 9 種類の組み込み検出器から選ぶか、独自の正規表現に `capture_group: 1` を指定して最初のグループだけをマスクします。`monitor` でテスト用データの誤検出と見逃しを確認してから `enforce` に切り替えます。ダウングレード前にこのルールを削除してください。
 
 同じ画面で Presidio Analyzer を接続し、認可された Embeddings エイリアスでセマンティックキャッシュを有効にできます。会話履歴の対象化は既定で無効です。有効にすると、system と developer の指示を含む対象履歴が Embeddings プロバイダーに送信されます。有効化前に全レプリカを更新し、旧バージョンへのロールバック前に無効化してください。 [外部検査](../../llm-registry.md#external-content-safety-with-presidio) · [セマンティックキャッシュ](../../llm-registry.md#semantic-chat-response-caching)
 

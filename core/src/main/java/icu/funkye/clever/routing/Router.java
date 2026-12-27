@@ -19,7 +19,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 public final class Router {
-    private static final ScopedValue<McpHttpSelection> MCP_HTTP_SELECTION = ScopedValue.newInstance();
+    private static final RequestBinding<McpHttpSelection> MCP_HTTP_SELECTION = new RequestBinding<>();
 
     public enum McpMessageKind {
         EXTENSION,
@@ -251,7 +251,7 @@ public final class Router {
         if (selection == null) return action.call();
         McpHttpSnapshot selected = selection.snapshot();
         try {
-            return ScopedValue.where(MCP_HTTP_SELECTION, selection).call(() -> {
+            return MCP_HTTP_SELECTION.call(selection, () -> {
                 if (selected != null) selected.requireCurrent();
                 GatewayResponse response = action.call();
                 try {
@@ -274,7 +274,12 @@ public final class Router {
     }
 
     public static boolean hasSelectedMcpHttpSnapshot() {
-        return MCP_HTTP_SELECTION.isBound() && MCP_HTTP_SELECTION.get().snapshot() != null;
+        return selectedMcpHttpSnapshot() != null;
+    }
+
+    private static McpHttpSnapshot selectedMcpHttpSnapshot() {
+        var selection = MCP_HTTP_SELECTION.current();
+        return selection == null ? null : selection.snapshot();
     }
 
     /** Return a stable challenge after a snapshot-authenticated local fetch is rejected. */
@@ -290,22 +295,23 @@ public final class Router {
     }
 
     public static McpMessageKind mcpMessageKind() {
-        return MCP_HTTP_SELECTION.isBound() ? MCP_HTTP_SELECTION.get().classification() : null;
+        var selection = MCP_HTTP_SELECTION.current();
+        return selection == null ? null : selection.classification();
     }
 
     /** Once handling begins, a later policy change may have followed a side effect. */
     public static void markLlmHandlerStarted() {
-        if (MCP_HTTP_SELECTION.isBound() && MCP_HTTP_SELECTION.get().classification() == McpMessageKind.LLM)
-            MCP_HTTP_SELECTION.get().actionStarted().set(true);
+        var selection = MCP_HTTP_SELECTION.current();
+        if (selection != null && selection.classification() == McpMessageKind.LLM)
+            selection.actionStarted().set(true);
     }
 
     /** Called only after the MCP parser has validated the complete request and its required ID. */
     public static void markDirectToolCallStarted(tools.jackson.databind.JsonNode id) {
-        if (MCP_HTTP_SELECTION.isBound()
-                && MCP_HTTP_SELECTION.get().classification() == McpMessageKind.DIRECT_TOOL_CALL
-                && id != null) {
-            MCP_HTTP_SELECTION.get().mcpRequestId().set(id.toString());
-            MCP_HTTP_SELECTION.get().actionStarted().set(true);
+        var selection = MCP_HTTP_SELECTION.current();
+        if (selection != null && selection.classification() == McpMessageKind.DIRECT_TOOL_CALL && id != null) {
+            selection.mcpRequestId().set(id.toString());
+            selection.actionStarted().set(true);
         }
     }
 
@@ -339,7 +345,7 @@ public final class Router {
             if (selection == null || selection.snapshot() == null) return action.call();
             var selected = selection.snapshot();
             var bound = selection;
-            return ScopedValue.where(MCP_HTTP_SELECTION, bound).call(() -> {
+            return MCP_HTTP_SELECTION.call(bound, () -> {
                 selected.requireCurrent();
                 T result = action.call();
                 try {
@@ -358,9 +364,8 @@ public final class Router {
 
     /** The caller captures this lease so pre-dispatch checks work on transport threads too. */
     public static McpHttpSnapshot selectedLlmHttpSnapshot() {
-        if (!MCP_HTTP_SELECTION.isBound() || MCP_HTTP_SELECTION.get().classification() != McpMessageKind.LLM)
-            return null;
-        return MCP_HTTP_SELECTION.get().snapshot();
+        var selection = MCP_HTTP_SELECTION.current();
+        return selection != null && selection.classification() == McpMessageKind.LLM ? selection.snapshot() : null;
     }
 
     public static boolean isLlmHttpEndpoint(GatewayRequest request) {
@@ -420,8 +425,8 @@ public final class Router {
     }
 
     public static void requireMcpHttpSnapshot(Object generation) {
-        if (!hasSelectedMcpHttpSnapshot()) return;
-        var selected = MCP_HTTP_SELECTION.get().snapshot();
+        var selected = selectedMcpHttpSnapshot();
+        if (selected == null) return;
         selected.requireCurrent();
         if (selected.generation() != generation) throw new SnapshotUnavailableException();
     }
@@ -431,8 +436,8 @@ public final class Router {
     }
 
     public GatewayRequest beforeHttp(GatewayRequest request) {
-        if (hasSelectedMcpHttpSnapshot()) {
-            var selected = MCP_HTTP_SELECTION.get().snapshot();
+        var selected = selectedMcpHttpSnapshot();
+        if (selected != null) {
             selected.requireCurrent();
             if (selected.enabledRejectedHooks() == null) return request;
             var transformed = httpPlugins.beforeHttp(request, selected.enabledRejectedHooks());
@@ -453,9 +458,9 @@ public final class Router {
 
     public GatewayResponse afterHttp(GatewayRequest request, GatewayResponse response) {
         GatewayResponse transformed;
+        var selected = selectedMcpHttpSnapshot();
         try {
-            if (hasSelectedMcpHttpSnapshot()) {
-                var selected = MCP_HTTP_SELECTION.get().snapshot();
+            if (selected != null) {
                 selected.requireCurrent();
                 transformed = selected.enabledRejectedHooks() == null
                         ? response
@@ -466,7 +471,7 @@ public final class Router {
                         : httpPlugins.afterHttp(request, response);
             }
         } catch (SnapshotUnavailableException unavailable) {
-            if (hasSelectedMcpHttpSnapshot()) {
+            if (selected != null) {
                 if (mcpMessageKind() == McpMessageKind.LLM) response.abortStream();
                 throw unavailable;
             }

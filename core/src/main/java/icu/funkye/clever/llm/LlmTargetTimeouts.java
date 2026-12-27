@@ -1,5 +1,6 @@
 package icu.funkye.clever.llm;
 
+import icu.funkye.clever.routing.RequestBinding;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -14,7 +15,7 @@ import static icu.funkye.clever.llm.OpenAiChatJson.JSON;
 /** Optional provider-attempt limits, always bounded by the inference request deadline. */
 public record LlmTargetTimeouts(int timeoutMs, int streamTimeoutMs) {
     private static final int MAX_MILLIS = 6_000_000;
-    private static final ScopedValue<Budget> ATTEMPT = ScopedValue.newInstance();
+    private static final RequestBinding<Budget> ATTEMPT = new RequestBinding<>();
     static final LlmTargetTimeouts DEFAULT = new LlmTargetTimeouts(0, 0);
 
     public LlmTargetTimeouts {
@@ -50,11 +51,9 @@ public record LlmTargetTimeouts(int timeoutMs, int streamTimeoutMs) {
     }
 
     record Budget(long requestDeadline, long attemptDeadline, long streamNanos) {
-        <T> T call(ScopedValue.CallableOp<T, Exception> send) throws Exception {
+        <T> T call(java.util.concurrent.Callable<T> send) throws Exception {
             try {
-                return streamNanos != 0 || attemptDeadline != requestDeadline
-                        ? ScopedValue.where(ATTEMPT, this).call(send)
-                        : send.call();
+                return streamNanos != 0 || attemptDeadline != requestDeadline ? ATTEMPT.call(this, send) : send.call();
             } catch (HttpTimeoutException timeout) {
                 throw classify(timeout);
             }
@@ -72,12 +71,12 @@ public record LlmTargetTimeouts(int timeoutMs, int streamTimeoutMs) {
     }
 
     static long currentDeadline(long fallback) {
-        var budget = ATTEMPT.isBound() ? ATTEMPT.get() : null;
+        var budget = ATTEMPT.current();
         return budget == null ? fallback : budget.attemptDeadline();
     }
 
     static Budget currentStream() {
-        var budget = ATTEMPT.isBound() ? ATTEMPT.get() : null;
+        var budget = ATTEMPT.current();
         return budget == null || budget.streamNanos() == 0 ? null : budget;
     }
 

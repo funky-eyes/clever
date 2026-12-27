@@ -354,6 +354,8 @@ OpenAI 호환 공급자에 파일 별칭을 만들고 호출자에게 권한을 
 
 Zhipu의 `PROCESSING`은 제출 시점부터 `in_progress`로 표시됩니다. 기본적으로 게이트웨이가 MP4를 중계하고 서명된 URL을 공개하지 않습니다. 클라이언트가 서명된 URL을 볼 권한이 있는 경우에만 신뢰하는 HTTPS 출처를 `CLEVER_LLM_VIDEO_REDIRECT_ORIGINS`에 추가하세요. 302 리디렉션을 따르기 전에 게이트웨이 인증 정보를 제거하고 클라이언트에서 다운로드 크기를 제한하세요. [다운로드 정책](../../CONFIGURATION.md#video-asset-delivery)
 
+동영상 프롬프트를 검사하려면 `CLEVER_LLM_CHAT_GUARDRAIL_BINDINGS`에서 로컬 입력 규칙을 `"surface":"video"`에 연결하세요. 강제 모드에서 차단 또는 마스킹 규칙과 일치하면 제출하거나 할당량을 사용하기 전에 422를 반환합니다. 모니터링 모드에서는 원문을 유지합니다. 폴링, 다운로드 및 생성된 미디어는 검사 대상에서 제외됩니다. [동영상 프롬프트 규칙](../../llm-registry.md#video-prompt-rules)
+
 권한이 부여된 Realtime 별칭으로 텍스트 및 오디오 WebSocket 세션을 시작합니다. 관리형 패스스루에서 공급자의 고정 HTTP 메서드와 경로를 호출자에게 허용할 수 있습니다. [Realtime WebSocket](../../llm-registry.md#realtime-websocket) · [관리형 패스스루](../../llm-registry.md#governed-passthrough)
 
 Realtime은 기본적으로 바이너리 메시지를 거부합니다. 콘텐츠 검사가 필요 없는 경우에만 신뢰하는 모델 및 공급자 버전에 대해 [양방향 바이너리 전달을 활성화하세요](../../llm-realtime-traffic.md#realtime-binary-messages).
@@ -470,9 +472,13 @@ Chat 출력 가드레일은 스트리밍 조각을 포함하여 반환된 각 �
 
 WebSocket 텍스트를 검사하려면 `CLEVER_LLM_CHAT_GUARDRAIL_BINDINGS`에 `realtime`과 `fun_asr`를 각각 설정하세요. Chat 설정만으로는 두 경로를 검사하지 않습니다. [WebSocket 텍스트 규칙](../../llm-realtime-traffic.md#what-the-websocket-guardrails-inspect)은 재조립된 메시지를 하나씩 검사하며 오디오는 검사하지 않습니다.
 
+`speech`, `image_generation`, `image_editing`, `embeddings`, `batches`, `fine_tuning`에 로컬 입력 규칙을 연결하면 전송 전에 텍스트나 작업 생성 매개변수를 검사합니다. `audio_transcription`과 `audio_translation`에서는 선택적 프롬프트와 응답의 전사 또는 번역 텍스트를 검사할 수 있습니다. 출력 검사를 강제하면 전사 스트림이 끝나고 검사를 통과할 때까지 응답을 보류합니다. 업로드한 바이너리 파일과 생성된 미디어는 검사하지 않습니다.
+
 로컬 입력 규칙은 전체 메시지(기본값) 또는 최신 턴만 검사할 수 있습니다. 각 규칙은 규칙 집합의 설정을 상속하거나 개별적으로 변경할 수 있습니다. Presidio의 입력 범위는 `external_guardrails.input_messages`로 별도 설정하며 기본값은 `all`입니다. `latest_turn`을 선택하면 해당 검사에서 이미 답변한 기록과 system/developer 지시를 제외합니다. Presidio에는 선택한 범위의 입력 텍스트만 전송합니다. 출력 검사는 계속 전체 답변에 적용합니다. 규칙별 설정 또는 Presidio 입력 범위를 변경하기 전에 모든 서비스 복제본을 업그레이드하세요.
 
 규칙은 대소문자를 무시하는 키워드와 실행량이 제한된 정규식을 지원합니다. 운영자는 배포, 모델, 팀, 호출자 범위에서 정책을 재사용하고 Chat Completions에 의미 기반 허용 및 차단 검사를 설정할 수 있습니다. [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)
+
+모든 서비스 복제본을 업데이트한 후 **Chat policy** 에서 [로컬 민감 정보 규칙](../../llm-registry.md#local-sensitive-data-rules)을 추가하세요. 규칙마다 일치 방식을 하나만 선택합니다. `pii` 로 기본 제공 탐지기 9개 중 하나를 선택하거나 사용자 지정 정규식에 `capture_group: 1` 을 설정하여 첫 번째 그룹만 가릴 수 있습니다. `monitor` 에서 가상 데이터로 오탐과 누락을 확인한 후 `enforce` 로 전환하세요. 버전을 내리기 전에 이 규칙을 삭제하세요.
 
 같은 편집기에서 Presidio Analyzer를 연결하고 권한이 있는 Embeddings 별칭으로 시맨틱 캐시를 활성화할 수 있습니다. 대화 기록 포함은 기본적으로 꺼져 있으며 켜면 system 및 developer 지시를 포함한 대상 기록이 임베딩 공급자에게 전송됩니다. 활성화 전에 모든 복제본을 업그레이드하고 이전 버전으로 되돌리기 전에 옵션을 끄세요. [외부 검사](../../llm-registry.md#external-content-safety-with-presidio) · [시맨틱 캐시](../../llm-registry.md#semantic-chat-response-caching)
 

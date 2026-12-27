@@ -354,6 +354,8 @@ Foundry Cohere 的 `azure-cohere` 适配器每次最多接收 96 条文本，用
 
 智谱的 `PROCESSING` 从提交起即显示为 `in_progress`。默认由网关代理 MP4，签名网址不会返回给客户端。仅在客户端获准查看签名网址时，才将受信任的 HTTPS 来源加入 `CLEVER_LLM_VIDEO_REDIRECT_ORIGINS`。跟随 302 跳转前应移除网关凭证，并由客户端限制下载大小。[下载策略](../../CONFIGURATION.md#video-asset-delivery)
 
+如需审查视频提示词，请在 `CLEVER_LLM_CHAT_GUARDRAIL_BINDINGS` 中将本地输入规则绑定到 `"surface":"video"`。强制模式命中拦截或脱敏规则时会在提交和占用配额前返回 422。监测模式保留原文。轮询、下载和生成的媒体均不在检查范围内。[视频提示词规则](../../llm-registry.md#video-prompt-rules)
+
 使用已授权的 Realtime 别名建立文本和音频 WebSocket 会话。受控透传可将供应商的固定 HTTP 方法和路径授权给调用方。[Realtime WebSocket](../../llm-registry.md#realtime-websocket) · [受控透传](../../llm-registry.md#governed-passthrough)
 
 Realtime 默认拒绝二进制消息。仅在无需内容检查时，才为受信任的模型和供应商版本[开启双向二进制透传](../../llm-realtime-traffic.md#realtime-binary-messages)。
@@ -470,9 +472,13 @@ Chat 输出护栏会分别检查每个返回工具调用的参数，包括跨流
 
 如需检查 WebSocket 文本，请在 `CLEVER_LLM_CHAT_GUARDRAIL_BINDINGS` 中分别绑定 `realtime` 和 `fun_asr`。仅配置 Chat 不会检查这两条路由。[WebSocket 文本规则](../../llm-realtime-traffic.md#what-the-websocket-guardrails-inspect)逐条检查重组后的完整消息，不检查音频。
 
+对 `speech`、`image_generation`、`image_editing`、`embeddings`、`batches` 和 `fine_tuning`，可绑定本地输入规则，在转发前检查文本或任务创建参数。`audio_transcription` 和 `audio_translation` 支持检查可选提示词及返回的转写或翻译文本。启用强制输出审查时，网关会等转写流结束并通过检查后再发送。检查范围不含上传的二进制文件和生成的媒体。
+
 本地输入规则可检查全部消息（默认）或仅检查最新一轮。每条规则可继承规则集的设置或单独覆盖。Presidio 可通过 `external_guardrails.input_messages` 单独设置输入范围，默认也是 `all`。选择 `latest_turn` 后，对应的检查会跳过已回答的历史消息和 system/developer 指令。Presidio 只接收所选范围内的输入文本。输出检查仍覆盖完整回答。启用逐规则覆盖或更改 Presidio 输入范围前，请先升级所有服务副本。
 
 规则支持忽略大小写的关键词和有界正则。运维可在部署、模型、团队及调用方范围复用策略，并为 Chat Completions 配置基于语义示例的允许和拒绝检查。 [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)
+
+升级所有服务副本后，在**聊天策略**中选择[本地敏感信息规则](../../llm-registry.md#local-sensitive-data-rules)。每条规则只能选一种匹配方式。可用 `pii` 选择九种内置检测器之一，也可为自定义正则表达式设置 `capture_group: 1`，只遮盖第一个捕获组。先用模拟样本在 `monitor` 模式下检查误报和漏报，确认后再启用 `enforce`。回退版本前请移除这些规则。
 
 同一编辑器也可以连接 Presidio Analyzer，并通过获授权的向量嵌入别名启用语义缓存。包含对话历史默认关闭；开启后，符合条件的历史文本（包括 system 和 developer 指令）会发送给向量供应商。开启前须升级所有副本，回退旧版本前须关闭该选项。 [外部检查](../../llm-registry.md#external-content-safety-with-presidio) · [语义缓存](../../llm-registry.md#semantic-chat-response-caching)
 

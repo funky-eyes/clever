@@ -2,6 +2,7 @@ package icu.funkye.clever.llm;
 
 import com.sun.net.httpserver.HttpServer;
 import icu.funkye.clever.auth.*;
+import icu.funkye.clever.llm.LlmDatabaseOutageHttpTest.FileDatabaseProcess;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.persistence.JdbcStorageBackend;
 import icu.funkye.clever.persistence.jdbc.JdbcLlmCompositeSnapshotLoader;
@@ -13,7 +14,6 @@ import icu.funkye.clever.server.NettyHttp1TestServer;
 import icu.funkye.clever.snapshot.BoundedSnapshot;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
-import org.h2.tools.Server;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -31,9 +31,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 class LlmJobDatabaseOutageHttpTest {
     @Test
     void batchCreationQueuesWhileDatabaseIsDownAndRecovers(@TempDir Path directory) throws Exception {
-        Server database = Server.createTcpServer("-tcpPort", "0", "-baseDir", directory.toString(), "-ifNotExists")
-                .start();
-        int port = database.getPort();
+        try (var database = new FileDatabaseProcess(directory)) {
+            database.start();
+            verifyBatchRecovery(database);
+        }
+    }
+
+    private void verifyBatchRecovery(FileDatabaseProcess database) throws Exception {
+        int port = database.port;
         String url = "jdbc:h2:tcp://127.0.0.1:" + port + "/jobs;MODE=MySQL;DATABASE_TO_LOWER=TRUE";
         var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
         var jwt = new LocalJwtService(Optional.of("test-only-job-tcp-outage-signing-key"));
@@ -166,7 +171,9 @@ class LlmJobDatabaseOutageHttpTest {
                 new OpenAiApi(access, adapter, 65536).register(router, files, jobs, targets, null);
                 try (var gateway = new NettyHttp1TestServer(router)) {
                     String bearer = jwt.issueApiToken(token);
+                    database.checkpoint(url);
                     database.stop();
+                    assertThat(database.isRunning()).isFalse();
                     long stopped = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
                     while ((snapshot.refreshFailures() == 0 || resources.refreshFailures() == 0)
                             && System.nanoTime() < stopped) Thread.sleep(25);
@@ -186,13 +193,7 @@ class LlmJobDatabaseOutageHttpTest {
                     var blocked = gateway.post("/v1/batches", bearer, request);
                     assertThat(blocked.statusCode()).as(blocked.body()).isEqualTo(503);
                     assertThat(mutations).hasValue(1);
-                    database = Server.createTcpServer(
-                                    "-tcpPort",
-                                    Integer.toString(port),
-                                    "-baseDir",
-                                    directory.toString(),
-                                    "-ifNotExists")
-                            .start();
+                    database.start();
                     long recovery = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
                     while (System.nanoTime() < recovery) {
                         try {
@@ -211,12 +212,11 @@ class LlmJobDatabaseOutageHttpTest {
                     }
                     assertThat(listing.statusCode()).as(listing.body()).isEqualTo(200);
                     assertThat(listing.body()).contains(id);
+                    assertThat(mutations).hasValue(1);
                 }
             }
         } finally {
-            database.stop();
             server.stop(0);
-            assertThat(database.isRunning(false)).isFalse();
         }
     }
 }

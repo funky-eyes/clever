@@ -3,6 +3,7 @@ package icu.funkye.clever.audit;
 import icu.funkye.clever.config.RuntimeSettings;
 import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.routing.RequestBinding;
 
 import java.util.Locale;
 import java.util.Objects;
@@ -10,7 +11,7 @@ import java.util.UUID;
 
 /** Records terminal security outcomes with bounded authenticated identifiers and credential-free metadata. */
 public final class SecurityAuditService {
-    private static final ScopedValue<DecisionContext> DECISION = ScopedValue.newInstance();
+    private static final RequestBinding<DecisionContext> DECISION = new RequestBinding<>();
 
     private static final SecurityAuditService DISABLED = new SecurityAuditService(null, false, false);
 
@@ -77,9 +78,9 @@ public final class SecurityAuditService {
     public GatewayHandler decisions(Operation operation, GatewayHandler handler) {
         if (!enabled) return handler;
         return request -> {
-            if (DECISION.isBound()) return handler.handle(request);
+            if (DECISION.current() != null) return handler.handle(request);
             var context = new DecisionContext(operation);
-            var response = ScopedValue.where(DECISION, context).call(() -> handler.handle(request));
+            var response = DECISION.call(context, () -> handler.handle(request));
             // A later snapshot or dependency failure can supersede the policy decision.
             if (context.outcome != null && response != null && response.status() < 500 && response.status() != 401) {
                 record(context.operation, context.outcome, null, null, false);
@@ -90,8 +91,8 @@ public final class SecurityAuditService {
 
     /** Called at a verified terminal local decision, never for a generic status or plugin error. */
     public static void localDecision(Outcome outcome) {
-        if (!DECISION.isBound()) return;
-        var context = DECISION.get();
+        var context = DECISION.current();
+        if (context == null) return;
         if (context.outcome == null) context.outcome = outcome;
     }
 

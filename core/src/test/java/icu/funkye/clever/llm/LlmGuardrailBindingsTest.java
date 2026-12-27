@@ -131,6 +131,44 @@ class LlmGuardrailBindingsTest {
     }
 
     @Test
+    void exclusionWinsOverAllPositiveBindingsAndAFlatTagRequiresTheExactPair() {
+        var config =
+                """
+                {"definitions":[
+                  {"id":"region","local":%s,"exclude":[
+                    {"scope":"caller","scope_id":"skip"},
+                    {"scope":"model","scope_id":"archived"},
+                    {"scope":"model_tag","scope_id":"tier=internal"}]},
+                  {"id":"always","local":%s},
+                  {"id":"peer","local":%s}],
+                 "bindings":[
+                  {"guardrail_id":"region","scope":"deployment","priority":-20},
+                  {"guardrail_id":"always","scope":"team","scope_id":"t","priority":2},
+                  {"guardrail_id":"region","scope":"model_tag","scope_id":"region=eu","priority":5},
+                  {"guardrail_id":"peer","scope":"team","scope_id":"t","priority":2},
+                  {"guardrail_id":"region","scope":"caller","scope_id":"skip","priority":999}]}
+                """
+                        .formatted(LOCAL, LOCAL, LOCAL);
+        var binding = LlmGuardrailBindings.parse(config);
+        for (var caller : List.of("skip", "other")) {
+            var enabled = binding.resolve("model", "t", caller, List.of("region=eu"));
+            assertThat(enabled)
+                    .extracting(LlmGuardrailBindings.Definition::id)
+                    .containsExactlyElementsOf(
+                            caller.equals("skip") ? List.of("always", "peer") : List.of("region", "always", "peer"));
+            assertThat(binding.resolve("archived", "t", caller, List.of("region=eu")))
+                    .extracting(LlmGuardrailBindings.Definition::id)
+                    .containsExactly("always", "peer");
+            assertThat(binding.resolve("model", "t", caller, List.of("region=eu", "tier=internal")))
+                    .extracting(LlmGuardrailBindings.Definition::id)
+                    .containsExactly("always", "peer");
+        }
+        assertThat(binding.resolve("model", "t", "other", List.of("region=EU", "tier=Internal")))
+                .extracting(LlmGuardrailBindings.Definition::id)
+                .containsExactly("always", "peer", "region");
+    }
+
+    @Test
     void rejectsAmbiguousOrUnsupportedStartupConfigurationWithoutEchoingValues() {
         for (String value : List.of(
                 "",
@@ -240,6 +278,43 @@ class LlmGuardrailBindingsTest {
     }
 
     @Test
+    void mediaRulesRejectUnsupportedDirectionsAndSemanticBackends() {
+        for (String surface : List.of(
+                "speech",
+                "image_generation",
+                "image_editing",
+                "embeddings",
+                "batches",
+                "fine_tuning",
+                "audio_transcription",
+                "audio_translation")) {
+            String selector = "\"scope\":\"deployment\",\"surface\":\"" + surface + "\"";
+            var settings = catalog(LOCAL, selector);
+            assertThat(LlmGuardrailBindings.parse(settings)).isNotNull();
+            var semantic = settings.replace("\"local\"", "\"semantic\"")
+                    .replace(
+                            "\"rules\":[{\"direction\":\"input\",\"action\":\"block\",\"literal\":\"test word\"}]",
+                            "\"direction\":\"input\",\"embedding_model_id\":\"embed\",\"deny_examples\":[\"secret\"]");
+            var permitted = LlmGuardrailBindings.parse(
+                    semantic.replace(selector, "\"scope\":\"deployment\",\"surface\":\"messages\""));
+            assertThat(permitted.resolve(
+                            LlmGuardrailBindings.Surface.MESSAGES,
+                            LlmGuardrailBindings.Context.model("m", "team", "caller", List.of())))
+                    .hasSize(1)
+                    .allSatisfy(rule -> assertThat(rule.semantic()).isNotNull());
+            assertThatThrownBy(() -> LlmGuardrailBindings.parse(semantic)).isInstanceOf(IllegalArgumentException.class);
+            for (String direction : List.of("both", "output")) {
+                String output = settings.replace("\"input\"", "\"" + direction + "\"");
+                if (surface.startsWith("audio_"))
+                    assertThat(LlmGuardrailBindings.parse(output)).isNotNull();
+                else
+                    assertThatThrownBy(() -> LlmGuardrailBindings.parse(output))
+                            .isInstanceOf(IllegalArgumentException.class);
+            }
+        }
+    }
+
+    @Test
     void websocketBindingsRejectChatHistorySettingsAndNeverOfferFramesToEmbeddingBackends() {
         for (String surface : List.of("realtime", "fun_asr")) {
             String selector = "\"scope\":\"deployment\",\"surface\":\"" + surface + "\"";
@@ -260,6 +335,52 @@ class LlmGuardrailBindingsTest {
                         .hasMessage("Invalid CLEVER_LLM_CHAT_GUARDRAIL_BINDINGS configuration.")
                         .hasNoCause();
             }
+        }
+    }
+
+    @Test
+    void videoAcceptsOnlyExplicitLocalPromptPoliciesAndResolvesRegistrationSelectors() {
+        String selector = "\"scope\":\"deployment\",\"surface\":\"video\"";
+        var catalog = LlmGuardrailBindings.parse(
+                """
+                {"definitions":[
+                   {"id":"chat","local":%s},
+                   {"id":"approved","local":%s,"exclude":[{"scope":"caller","scope_id":"exempt"}]},
+                   {"id":"specific","local":%s}],
+                 "bindings":[
+                   {"guardrail_id":"chat","scope":"deployment"},
+                   {"guardrail_id":"approved","surface":"video","scope":"model_tag","scope_id":"approved"},
+                   {"guardrail_id":"specific","surface":"video","scope":"model","scope_id":"registered-id","priority":1}]}
+                """
+                        .formatted(LOCAL, LOCAL, LOCAL));
+        var surface = LlmGuardrailBindings.Surface.VIDEO;
+        var context = LlmGuardrailBindings.Context.model("registered-id", "team", "caller", List.of("approved"));
+        assertThat(catalog.resolve(surface, context))
+                .extracting(LlmGuardrailBindings.Definition::id)
+                .containsExactly("specific", "approved");
+        assertThat(catalog.resolve(
+                        surface, LlmGuardrailBindings.Context.model("wrong", "team", "exempt", List.of("approved"))))
+                .isEmpty();
+        assertThat(catalog.resolve(LlmGuardrailBindings.Surface.CHAT, context))
+                .extracting(LlmGuardrailBindings.Definition::id)
+                .containsExactly("chat");
+        for (String unsupported : List.of(
+                catalog(LOCAL.replace("\"input\"", "\"output\""), selector),
+                catalog(LOCAL.replace("\"input\"", "\"both\""), selector),
+                catalog(LOCAL.replace("\"rules\"", "\"input_messages\":\"latest_turn\",\"rules\""), selector),
+                catalog(LOCAL.replace("\"literal\"", "\"input_messages\":\"latest_turn\",\"literal\""), selector),
+                catalog(LOCAL.replace("\"literal\"", "\"join_messages\":true,\"literal\""), selector),
+                catalog(LOCAL, selector.replace("deployment", "mcp_server") + ",\"scope_id\":\"x\""),
+                """
+                {"definitions":[{"id":"rule","semantic":{"embedding_model_id":"embed","mode":"enforce",
+                  "direction":"input","deny_examples":["private"]}}],
+                 "bindings":[{"guardrail_id":"rule",%s}]}
+                """
+                        .formatted(selector))) {
+            assertThatThrownBy(() -> LlmGuardrailBindings.parse(unsupported))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("Invalid CLEVER_LLM_CHAT_GUARDRAIL_BINDINGS configuration.")
+                    .hasNoCause();
         }
     }
 

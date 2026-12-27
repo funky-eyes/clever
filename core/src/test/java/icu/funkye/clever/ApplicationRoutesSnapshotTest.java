@@ -2143,7 +2143,38 @@ class ApplicationRoutesSnapshotTest {
         verifyOidcSnapshotChangeDuringKeyFetch(mcp, false);
     }
 
+    @Test
+    void mcpRejectsGenerationChangeBetweenLocalAndExternalCredentialSelection() throws Exception {
+        // The first lookup checks the external credential locally before OIDC takes its own snapshot.
+        // Pause at that boundary without delaying the JWKS response or changing a production clock.
+        var beforeOidc = new Gate();
+        var once = new AtomicReference<>(beforeOidc);
+        var logger = (ch.qos.logback.classic.Logger)
+                org.slf4j.LoggerFactory.getLogger("icu.funkye.clever.caught-exceptions");
+        var listener = new ch.qos.logback.core.UnsynchronizedAppenderBase<ch.qos.logback.classic.spi.ILoggingEvent>() {
+            @Override
+            protected void append(ch.qos.logback.classic.spi.ILoggingEvent event) {
+                if (event.getFormattedMessage().contains("SnapshotMcpRouter#usesLocalCredential")) {
+                    awaitHookGate(once);
+                }
+            }
+        };
+        listener.start();
+        logger.addAppender(listener);
+        try {
+            verifyOidcSnapshotChange(true, false, beforeOidc);
+        } finally {
+            beforeOidc.resume.countDown();
+            logger.detachAppender(listener);
+            listener.stop();
+        }
+    }
+
     private void verifyOidcSnapshotChangeDuringKeyFetch(boolean mcp, boolean promptOnly) throws Exception {
+        verifyOidcSnapshotChange(mcp, promptOnly, null);
+    }
+
+    private void verifyOidcSnapshotChange(boolean mcp, boolean promptOnly, Gate beforeOidc) throws Exception {
         String rawUrl =
                 "jdbc:h2:mem:oidc-routes-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1";
         var driver = new ProbeDriver(rawUrl);
@@ -2165,6 +2196,8 @@ class ApplicationRoutesSnapshotTest {
         var upstreamCalls = new AtomicInteger();
         var a2aUpstreamCalls = new AtomicInteger();
         var jwksGate = new Gate();
+        var pause = beforeOidc == null ? jwksGate : beforeOidc;
+        if (beforeOidc != null) jwksGate.resume.countDown();
         HttpServer jwksServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         jwksServer.createContext("/jwks", exchange -> {
             try {
@@ -2385,8 +2418,10 @@ class ApplicationRoutesSnapshotTest {
                         }
                     });
                     try {
-                        assertThat(jwksGate.reached.await(5, TimeUnit.SECONDS)).isTrue();
-                        // Publish a new generation while verification is acquiring the signing key.
+                        assertThat(pause.reached.await(5, TimeUnit.SECONDS)).isTrue();
+                        if (beforeOidc != null)
+                            assertThat(jwksGate.reached.getCount()).isOne();
+                        // Publish a new generation while the request is selecting its credential or fetching the key.
                         // Keep both requested targets unchanged so only the generation changes.
                         core.a2aAgents()
                                 .create(directSnapshotAgent(
@@ -2407,11 +2442,13 @@ class ApplicationRoutesSnapshotTest {
                                 .as("new Agent visible to the A2A route")
                                 .isEqualTo(415);
                     } finally {
-                        jwksGate.resume.countDown();
+                        pause.resume.countDown();
                     }
                     var stale = pending.get(10, TimeUnit.SECONDS);
+                    if (beforeOidc != null)
+                        assertThat(jwksGate.reached.getCount()).isZero();
                     assertThat(stale.statusCode())
-                            .as("Response after stale JWKS verification: %s", stale.body())
+                            .as("Response after stale credential selection: %s", stale.body())
                             .isEqualTo(503);
                     assertThat(a2aUpstreamCalls).hasValue(0);
                     assertThat(upstreamCalls).hasValue(0);

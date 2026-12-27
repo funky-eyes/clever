@@ -75,7 +75,7 @@ final class OpenAiJobs {
         return new OpenAiJobExchange(callers, http, azure, request, timeout, maxResponse);
     }
 
-    GatewayResponse create(GatewayRequest request) throws Exception {
+    GatewayResponse create(GatewayRequest request, LlmChatGuardrails guardrails) throws Exception {
         var ex = exchange(request);
         noQuery(request);
         var parsed = readObject(request);
@@ -89,6 +89,15 @@ final class OpenAiJobs {
                 ? (headers.isEmpty() ? null : headers.getFirst())
                 : body.path("model").stringValue(null);
         var target = ex.select(alias, capability);
+        var surface = batch() ? LlmGuardrailBindings.Surface.BATCHES : LlmGuardrailBindings.Surface.FINE_TUNING;
+        new LlmProtocolGuardrails(
+                        guardrails,
+                        guardrails.modelScope(surface, ex.caller, target, null),
+                        surface,
+                        ex.deadline,
+                        request.requestAborted(),
+                        () -> callers.recheck(ex.caller, target))
+                .input(body);
         ObjectNode outgoing = body.deepCopy();
         if (AzureOpenAi.ADAPTER.equals(target.adapter())) {
             boolean versionOne = "v1".equals(AzureOpenAi.version(URI.create(target.baseUrl())));

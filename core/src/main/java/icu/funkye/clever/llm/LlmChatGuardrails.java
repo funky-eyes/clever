@@ -86,6 +86,57 @@ public final class LlmChatGuardrails {
 
     public record Event(Direction direction, Mode mode, Outcome outcome) {}
 
+    /** Built-in local matchers. Only their stable wire names enter stored policies. */
+    public enum Pii {
+        EMAIL("\\b[\\w.+%-]+@[\\w.-]+\\.[a-zA-Z]{2,}\\b"),
+        CHINA_MOBILE("\\b1[3-9][0-9]{9}\\b"),
+        CHINA_ID_CARD("\\b[0-9]{17}[0-9Xx]\\b"),
+        BANK_CARD(
+                "\\b(?:[0-9]{13,19}|(?:2[2-7]|[3-689][0-9])[0-9]{2}(?:(?:[ -][0-9]{4}){3}(?:[ -][0-9]{3})?|[ -][0-9]{6}[ -][0-9]{4,5}))\\b"),
+        US_SSN("\\b[0-9]{3}-[0-9]{2}-[0-9]{4}\\b"),
+        IP_ADDRESS(
+                "\\b(?:(?:2[0-4][0-9]|25[0-5]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(?:2[0-4][0-9]|25[0-5]|1[0-9]{2}|[1-9]?[0-9])\\b"),
+        API_KEY(
+                "\\b(?:sk-[\\w-]{20,}|AKIA[A-Z0-9]{16}|gh[oprsu]_[a-zA-Z0-9]{36}|github_pat_\\w{22,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[\\w-]{35})\\b"),
+        JWT("\\beyJ[\\w-]{8,}\\.[\\w-]{8,}\\.[\\w-]{8,}\\b"),
+        PRIVATE_KEY("(?s)-----BEGIN [ A-Z]*PRIVATE KEY-----.*?-----END [ A-Z]*PRIVATE KEY-----");
+
+        private static final int[] ID_WEIGHTS = {7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2};
+        private final Pattern pattern;
+
+        Pii(String expression) {
+            this.pattern = Pattern.compile(expression);
+        }
+
+        private boolean accepts(String text, int start, int end) {
+            if (this == CHINA_ID_CARD) {
+                int sum = 0;
+                for (int i = 0; i < ID_WEIGHTS.length; i++) sum += ID_WEIGHTS[i] * (text.charAt(start + i) - '0');
+                return "10X98765432".charAt(sum % 11) == Character.toUpperCase(text.charAt(end - 1));
+            }
+            if (this != BANK_CARD) return true;
+            // A valid grouped 16-digit card followed by a separate three-digit number must still be masked.
+            return luhn(text, start, end) || (end - start == 23 && luhn(text, start, end - 4));
+        }
+
+        private static boolean luhn(String text, int start, int end) {
+            int sum = 0;
+            boolean twice = false;
+            for (int i = end - 1; i >= start; i--) {
+                char c = text.charAt(i);
+                if (c < '0') continue; // Matching permits only spaces and hyphens between groups.
+                int value = c - '0';
+                if (twice) {
+                    value *= 2;
+                    if (value > 9) value -= 9;
+                }
+                sum += value;
+                twice = !twice;
+            }
+            return sum % 10 == 0;
+        }
+    }
+
     public record Rule(
             Direction direction,
             Action action,
@@ -93,7 +144,20 @@ public final class LlmChatGuardrails {
             InputMessages inputMessages,
             boolean caseSensitive,
             Pattern regex,
-            boolean joinMessages) {
+            boolean joinMessages,
+            Pii pii,
+            boolean firstCapture) {
+        public Rule(
+                Direction direction,
+                Action action,
+                String literal,
+                InputMessages inputMessages,
+                boolean caseSensitive,
+                Pattern regex,
+                boolean joinMessages) {
+            this(direction, action, literal, inputMessages, caseSensitive, regex, joinMessages, null, false);
+        }
+
         public Rule(
                 Direction direction,
                 Action action,
@@ -115,6 +179,12 @@ public final class LlmChatGuardrails {
         public Rule {
             Objects.requireNonNull(direction);
             Objects.requireNonNull(action);
+            if (pii != null) {
+                if (regex != null && regex != pii.pattern) throw invalidPolicy();
+                regex = pii.pattern;
+            }
+            if (firstCapture
+                    && (pii != null || regex == null || regex.matcher("").groupCount() == 0)) throw invalidPolicy();
             if (joinMessages && (regex != null || direction == Direction.OUTPUT)) throw invalidPolicy();
             if (regex == null) {
                 validatePatternText(literal);
@@ -134,24 +204,37 @@ public final class LlmChatGuardrails {
                                     "input_messages",
                                     "case_sensitive",
                                     "regex",
+                                    "pii",
+                                    "capture_group",
                                     "join_messages")
                             .containsAll(rule.propertyNames())
                     || !rule.has("direction")
                     || !rule.has("action")
-                    || rule.has("literal") == rule.has("regex")) throw invalidPolicy();
+                    || (rule.has("literal") ? 1 : 0) + (rule.has("regex") ? 1 : 0) + (rule.has("pii") ? 1 : 0) != 1)
+                throw invalidPolicy();
             var direction = readEnum(rule.get("direction"), Direction.values());
             var action = readEnum(rule.get("action"), Action.values());
             var window =
                     rule.has("input_messages") ? readEnum(rule.get("input_messages"), InputMessages.values()) : null;
-            if (rule.has("regex")) {
+            var capture = rule.get("capture_group");
+            if (capture != null
+                    && (!rule.has("regex")
+                            || !capture.isIntegralNumber()
+                            || !capture.canConvertToInt()
+                            || capture.intValue() != 1)) throw invalidPolicy();
+            if (!rule.has("literal")) {
                 if (rule.has("case_sensitive") || rule.has("join_messages")) throw invalidPolicy();
+                Pii detector = rule.has("pii") ? readEnum(rule.get("pii"), Pii.values()) : null;
                 return new Rule(
                         direction,
                         action,
                         null,
                         window,
                         true,
-                        compileRegex(rule.path("regex").stringValue()));
+                        detector == null ? compileRegex(rule.path("regex").stringValue()) : null,
+                        false,
+                        detector,
+                        capture != null);
             }
             var sensitivity = rule.path("case_sensitive");
             var join = rule.path("join_messages");
@@ -176,8 +259,11 @@ public final class LlmChatGuardrails {
                 item.put("literal", literal);
                 if (!caseSensitive) item.put("case_sensitive", false);
                 if (joinMessages) item.put("join_messages", true);
+            } else if (pii != null) {
+                item.put("pii", wire(pii));
             } else {
                 item.put("regex", regex.pattern());
+                if (firstCapture) item.put("capture_group", 1);
             }
             if (inputMessages != null) item.put("input_messages", wire(inputMessages));
             return item;
@@ -1682,7 +1768,7 @@ public final class LlmChatGuardrails {
                 var target = block ? null : masks;
                 boolean match;
                 if (rule.regex() != null) {
-                    match = regexMatches(rule.regex(), content, target);
+                    match = regexMatches(rule, content, target);
                     if (blocked) return null;
                 } else if (!rule.caseSensitive()) {
                     match = foldedMatches(content, rule.literal(), target);
@@ -1701,22 +1787,35 @@ public final class LlmChatGuardrails {
             return masks;
         }
 
-        private boolean regexMatches(Pattern pattern, String content, BitSet masks) {
+        private boolean regexMatches(Rule rule, String content, BitSet masks) {
+            var pattern = rule.regex();
             var matcher = pattern.matcher(content);
+            int group = rule.firstCapture() ? 1 : 0;
             int next = 0;
             boolean found = false;
             while (next <= content.length()) {
                 regexBudget.spend(pattern, content.length() - next);
                 if (!matcher.find(next)) return found;
+                int start = matcher.start(group);
+                int end = matcher.end(group);
+                next = matcher.end();
+                if (start < 0) {
+                    // An alternative did not participate. Advance by a full code point on zero-width matches.
+                    if (matcher.start() == next) {
+                        if (next == content.length()) return found;
+                        next += Character.charCount(content.codePointAt(next));
+                    }
+                    continue;
+                }
+                if (rule.pii() != null && !rule.pii().accepts(content, start, end)) continue;
                 if (masks == null) return true;
-                if (matcher.start() == matcher.end()) {
+                if (start == end) {
                     // An enforcing redaction cannot safely mask a zero-width match.
                     blocked = true;
                     return true;
                 }
-                masks.set(matcher.start(), matcher.end());
+                masks.set(start, end);
                 found = true;
-                next = matcher.end();
             }
             return found;
         }

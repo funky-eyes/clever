@@ -2,6 +2,7 @@ package icu.funkye.clever.llm;
 
 import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.routing.RequestBinding;
 import org.slf4j.LoggerFactory;
 
 import java.net.http.HttpTimeoutException;
@@ -14,7 +15,7 @@ import java.util.function.Predicate;
 final class LlmRequestExplanation {
     private static final org.slf4j.Logger LOG = LoggerFactory.getLogger(LlmRequestExplanation.class);
     private static final int MAX_SKIPS = 12;
-    private static final ScopedValue<LlmRequestExplanation> CURRENT = ScopedValue.newInstance();
+    private static final RequestBinding<LlmRequestExplanation> CURRENT = new RequestBinding<>();
 
     private final String requestId;
     private final LlmUsageStore store;
@@ -32,26 +33,37 @@ final class LlmRequestExplanation {
         this.store = store;
     }
 
-    static ScopedValue.Carrier bind(ScopedValue.Carrier carrier, LlmRequestExplanation explanation) {
-        return carrier.where(CURRENT, explanation);
+    String requestId() {
+        return requestId;
+    }
+
+    <T> T call(java.util.concurrent.Callable<T> action) throws Exception {
+        return CURRENT.call(this, action);
+    }
+
+    static LlmRequestExplanation currentOrNull() {
+        return CURRENT.current();
     }
 
     static LlmRequestExplanation current() {
-        return CURRENT.get();
+        var value = currentOrNull();
+        if (value == null) throw new java.util.NoSuchElementException();
+        return value;
     }
 
     static LlmRequestExplanation observeGuardedStream() {
-        if (!CURRENT.isBound()) return null;
-        var explanation = current();
+        var explanation = currentOrNull();
+        if (explanation == null) return null;
         explanation.guardedStream = true;
         return explanation;
     }
 
     static void authenticated(LlmCallerAccess.Caller caller) {
-        if (!CURRENT.isBound()) return;
+        var explanation = currentOrNull();
+        if (explanation == null) return;
         // Local token owners are verified against the identity store. OIDC uses its
         // configured internal caller ID, without copying the external JWT subject.
-        current().auditSubject =
+        explanation.auditSubject =
                 caller.localTokenOwner() == null ? "llm-caller:" + caller.credentialId() : caller.localTokenOwner();
     }
 
@@ -85,7 +97,8 @@ final class LlmRequestExplanation {
     }
 
     static void failure(String code) {
-        if (CURRENT.isBound()) current().reason = code;
+        var explanation = currentOrNull();
+        if (explanation != null) explanation.reason = code;
     }
 
     static String throttleReason(OpenAiApi.Failure failure) {

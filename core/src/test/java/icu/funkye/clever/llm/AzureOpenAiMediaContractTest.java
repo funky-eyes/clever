@@ -107,6 +107,150 @@ class AzureOpenAiMediaContractTest {
     }
 
     @Test
+    void textInputPoliciesExcludeGeneratedAssetsAndTheUploadItself() throws Exception {
+        var bindings = LlmGuardrailBindings.parse(
+                """
+                {"definitions":[{"id":"input","local":{"mode":"enforce","rules":[
+                  {"direction":"input","action":"block","literal":"private"}]}}],
+                 "bindings":[
+                  {"guardrail_id":"input","scope":"deployment","surface":"speech"},
+                  {"guardrail_id":"input","scope":"deployment","surface":"image_generation"},
+                  {"guardrail_id":"input","scope":"deployment","surface":"image_editing"},
+                  {"guardrail_id":"input","scope":"deployment","surface":"embeddings"}]}
+                """);
+        try (var f = new Fixture(new LlmChatGuardrails(null, bindings))) {
+            var provider = f.provider("v1", "fixture-key");
+            var speech = f.alias(provider, LlmRegistry.Capability.SPEECH);
+            var edit = f.alias(provider, LlmRegistry.Capability.IMAGE_EDITING);
+            var generation = f.alias(provider, LlmRegistry.Capability.IMAGE_GENERATION);
+            var embedding = f.alias(provider, LlmRegistry.Capability.EMBEDDINGS);
+            var caller = f.caller(speech, edit, generation, embedding);
+            var image = file(
+                    "image", "private.png", "image/png", Base64.getDecoder().decode(PNG));
+            for (var prompt : List.of("private", "allowed")) {
+                int status = prompt.equals("private") ? 422 : 200;
+                var output = f.gateway.postBytes(
+                        "/v1/audio/speech",
+                        caller,
+                        "application/json",
+                        bytes("{\"model\":\"" + speech + "\",\"input\":\"" + prompt + "\",\"voice\":\"alloy\"}"));
+                assertThat(output.statusCode()).isEqualTo(status);
+                if (status == 200) assertThat(output.body()).isEqualTo(AUDIO);
+                var generated = json(
+                        f.gateway.post(
+                                "/v1/images/generations",
+                                caller,
+                                "{\"model\":\"" + generation + "\",\"prompt\":\"" + prompt + "\"}"),
+                        status);
+                if (status == 200)
+                    assertThat(generated.at("/data/0/b64_json").asText()).isEqualTo(PNG);
+                var edited = f.gateway.postBytes(
+                        "/v1/images/edits",
+                        caller,
+                        MULTIPART,
+                        form(image, text("model", edit), text("prompt", prompt)));
+                assertThat(edited.statusCode()).isEqualTo(status);
+                if (status == 422) {
+                    json(
+                            f.gateway.post(
+                                    "/v1/embeddings",
+                                    caller,
+                                    "{\"model\":\"" + embedding + "\",\"input\":[\"ordinary\",\"private\"]}"),
+                            422);
+                    assertThat(f.observed).isEmpty();
+                } else {
+                    assertThat(f.observed).hasSize(3);
+                }
+            }
+        }
+    }
+
+    @Test
+    void screensThePromptAndTranscriptButNeverTheUploadedAudio() throws Exception {
+        var bindings = LlmGuardrailBindings.parse(
+                """
+                {"definitions":[{"id":"filter","local":{"mode":"enforce","rules":[
+                  {"direction":"both","action":"block","literal":"private"},
+                  {"direction":"input","action":"block","literal":"RIFF"}]}}],
+                 "bindings":[
+                  {"guardrail_id":"filter","scope":"deployment","surface":"audio_transcription"},
+                  {"guardrail_id":"filter","scope":"deployment","surface":"audio_translation"}]}
+                """);
+        try (var fixture = new Fixture(new LlmChatGuardrails(null, bindings))) {
+            var provider = fixture.provider("v1", "fixture-key");
+            var audio = file("file", "input.wav", "audio/wav", WAV);
+            for (var capability :
+                    List.of(LlmRegistry.Capability.AUDIO_TRANSCRIPTION, LlmRegistry.Capability.AUDIO_TRANSLATION)) {
+                boolean transcription = capability == LlmRegistry.Capability.AUDIO_TRANSCRIPTION;
+                var path = transcription ? "/v1/audio/transcriptions" : "/v1/audio/translations";
+                var alias = fixture.alias(provider, capability);
+                var caller = fixture.caller(alias);
+                var blocked = fixture.gateway.postBytes(
+                        path, caller, MULTIPART, form(text("model", alias), audio, text("prompt", "private input")));
+                assertThat(blocked.statusCode()).isEqualTo(422);
+                assertThat(OpenAiChatJson.object(blocked.body())
+                                .at("/error/code")
+                                .asText())
+                        .isEqualTo("guardrail_blocked");
+                assertThat(fixture.observed).isEmpty();
+                var allowed = fixture.gateway.postBytes(
+                        path, caller, MULTIPART, form(text("model", alias), audio, text("prompt", "public")));
+                assertThat(allowed.statusCode()).isEqualTo(200);
+                assertThat(fixture.observed.remove().body())
+                        .isEqualTo(form(text("model", DEPLOYMENT), audio, text("prompt", "public")));
+                for (String format : List.of("text", "json")) {
+                    fixture.onResource.set((exchange, resource, body) -> {
+                        boolean json = "json".equals(format);
+                        reply(
+                                exchange,
+                                json ? "application/json" : "text/plain",
+                                bytes(json ? "{\"text\":\"private answer\"}" : "private answer"));
+                        return true;
+                    });
+                    var denied = fixture.gateway.postBytes(
+                            path,
+                            caller,
+                            MULTIPART,
+                            form(text("model", alias), audio, text("response_format", format)));
+                    assertThat(denied.statusCode()).isEqualTo(422);
+                    assertThat(OpenAiChatJson.object(denied.body())
+                                    .at("/error/code")
+                                    .asText())
+                            .isEqualTo("guardrail_blocked");
+                    assertThat(new String(denied.body(), StandardCharsets.UTF_8))
+                            .doesNotContain("private answer");
+                }
+                if (transcription) {
+                    fixture.onResource.set((exchange, resource, body) -> {
+                        reply(
+                                exchange,
+                                "text/event-stream",
+                                bytes(
+                                        """
+                                data: {"type":"transcript.text.delta","delta":"pri"}
+
+                                data: {"type":"transcript.text.delta","delta":"vate"}
+
+                                data: {"type":"transcript.text.done","text":"different"}
+
+                                """));
+                        return true;
+                    });
+                    var stream = fixture.gateway.postBytes(
+                            path, caller, MULTIPART, form(text("model", alias), audio, text("stream", "true")));
+                    assertThat(stream.statusCode()).isEqualTo(422);
+                    assertThat(new String(stream.body(), StandardCharsets.UTF_8))
+                            .contains("guardrail_blocked")
+                            .doesNotContain("transcript.text", "different");
+                }
+                fixture.onResource.set(null);
+                assertThat(fixture.observed).hasSize(transcription ? 3 : 2);
+                fixture.observed.clear();
+            }
+        }
+    }
+
+    @Test
     void streamsTranscriptionBeforeUpstreamCompletesOnCompatibleAndAzureTargets() throws Exception {
         try (var fixture = new Fixture()) {
             var compatible = new LlmRegistry.Provider(
@@ -636,6 +780,10 @@ class AzureOpenAiMediaContractTest {
         final String session;
 
         Fixture() throws Exception {
+            this(new LlmChatGuardrails());
+        }
+
+        Fixture(LlmChatGuardrails rules) throws Exception {
             upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             upstream.createContext("/", this::handle);
             upstream.start();
@@ -671,7 +819,14 @@ class AzureOpenAiMediaContractTest {
             var router = new Router();
             new LlmManagementApi(auth, registry, targets, audit).register(router, usage);
             new TokenApi(auth, tokens, jwt, audit, registry).register(router);
-            new OpenAiApi(new LlmCallerAccess(auth, registry, targets), adapter, LIMIT)
+            new OpenAiApi(
+                            new LlmCallerAccess(auth, registry, targets),
+                            adapter,
+                            LIMIT,
+                            LIMIT,
+                            null,
+                            icu.funkye.clever.observability.TelemetryTracer.disabled(),
+                            rules)
                     .register(router, new JdbcLlmFileStore(db), new JdbcLlmJobStore(db, usage.objectEvents()));
             gateway = new NettyHttp1TestServer(router);
             long now = Instant.now().getEpochSecond();

@@ -41,8 +41,28 @@ public final class LlmGuardrailBindings {
         GEMINI,
         COMPLETIONS,
         RERANK,
+        SPEECH,
+        IMAGE_GENERATION,
+        IMAGE_EDITING,
+        EMBEDDINGS,
+        AUDIO_TRANSCRIPTION,
+        AUDIO_TRANSLATION,
+        BATCHES,
+        FINE_TUNING,
         REALTIME,
-        FUN_ASR;
+        FUN_ASR,
+        VIDEO;
+
+        boolean inputOnly() {
+            return switch (this) {
+                case SPEECH, IMAGE_GENERATION, IMAGE_EDITING, EMBEDDINGS, BATCHES, FINE_TUNING, VIDEO -> true;
+                default -> false;
+            };
+        }
+
+        boolean transcript() {
+            return this == AUDIO_TRANSCRIPTION || this == AUDIO_TRANSLATION;
+        }
 
         private static Surface parse(JsonNode raw, Surface fallback) {
             if (raw.isMissingNode()) return fallback;
@@ -212,11 +232,14 @@ public final class LlmGuardrailBindings {
                     || surface == Surface.PASSTHROUGH
                     || surface == Surface.REALTIME
                     || surface == Surface.FUN_ASR
+                    || surface.inputOnly()
+                    || surface.transcript()
                     || definition.semantic().inputMessages() != LlmChatGuardrails.InputMessages.ALL) throw invalid();
         } else if (definition.local().inputMessages() != LlmChatGuardrails.InputMessages.ALL
                 || definition.local().rules().stream()
                         .anyMatch(rule -> rule.inputMessages() == LlmChatGuardrails.InputMessages.LATEST_TURN
-                                || rule.joinMessages())) {
+                                || rule.joinMessages()
+                                || surface.inputOnly() && rule.direction() != LlmChatGuardrails.Direction.INPUT)) {
             throw invalid();
         }
     }

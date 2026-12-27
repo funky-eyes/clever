@@ -27,6 +27,185 @@ class LlmChatGuardrailsTest {
     private final ArrayList<LlmChatGuardrails.Event> events = new ArrayList<>();
     private final LlmChatGuardrails guardrails = new LlmChatGuardrails(events::add);
 
+    private static LlmChatGuardrails.Policy detector(String kind, String action) {
+        var node = OpenAiChatJson.JSON.createObjectNode().put("mode", "enforce");
+        node.putArray("rules")
+                .addObject()
+                .put("direction", "both")
+                .put("action", action)
+                .put("pii", kind);
+        return LlmChatGuardrails.Policy.parse(node);
+    }
+
+    @Test
+    void validatesLocalDetectorsAndRoundTripsOnlyTheRequestedNames() {
+        // Synthetic data only. No real identity, account, service credential or private key is used.
+        var samples = Map.of(
+                "email", "qa+no-reply@example.invalid",
+                "china_mobile", "13900000000",
+                "china_id_card", "000000000000000001",
+                "bank_card", "4111 1111 1111 1111",
+                "us_ssn", "000-00-0000",
+                "ip_address", "192.0.2.47",
+                "api_key", "sk-" + "a".repeat(24),
+                "jwt", "eyJ" + "a".repeat(9) + ".bbbbbbbb.cccccccc",
+                "private_key", "-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----");
+        samples.forEach((kind, value) -> {
+            var policy = detector(kind, "redact");
+            var json = policy.toJson();
+            assertThat(json.at("/rules/0/pii").asText()).isEqualTo(kind);
+            assertThat(json.at("/rules/0").has("regex")).isFalse();
+            var loaded = LlmChatGuardrails.Policy.parse(json);
+            assertThat(loaded.toJson()).isEqualTo(json);
+            var body = chat("日" + value + " and " + value + "本");
+            assertThat(guardrails.inspectInput(loaded, body)).as(kind).isTrue();
+            assertThat(body.at("/messages/0/content").asText()).as(kind).isEqualTo("日[REDACTED] and [REDACTED]本");
+            assertThatThrownBy(() -> guardrails.inspectInput(detector(kind, "block"), chat(value)))
+                    .isInstanceOfSatisfying(
+                            OpenAiApi.Failure.class, e -> assertThat(e.status).isEqualTo(422));
+        });
+    }
+
+    @Test
+    void checksumDetectorsSkipInvalidNumbersWithoutMissingLaterCandidates() {
+        var id = detector("china_id_card", "redact");
+        var bad = "000000000000000002";
+        var input = chat(bad + " 000000000000000001");
+        assertThat(guardrails.inspectInput(id, input)).isTrue();
+        assertThat(input.at("/messages/0/content").asText()).isEqualTo(bad + " [REDACTED]");
+        var card = detector("bank_card", "redact");
+        for (String valid :
+                List.of("4111111111111111", "4111-1111-1111-1111", "3782 822463 10005", "4111 1111 1111 1111 123")) {
+            var body = chat("2026 " + valid);
+            assertThat(guardrails.inspectInput(card, body)).isTrue();
+            assertThat(body.at("/messages/0/content").asText()).isEqualTo("2026 [REDACTED]");
+        }
+        for (var invalid : List.of(
+                "4111111111111112",
+                "4111-1111-1111-1112",
+                "4111 1111 1111 1112 123",
+                "4111111111111111123",
+                "a4111111111111111")) {
+            assertThat(guardrails.inspectInput(card, chat(invalid))).isFalse();
+        }
+        assertThat(guardrails.inspectInput(detector("china_mobile", "block"), chat("id13900000000z")))
+                .isFalse();
+        assertThat(guardrails.inspectInput(detector("ip_address", "block"), chat("256.0.2.1")))
+                .isFalse();
+    }
+
+    @Test
+    void explicitFirstCapturePreservesContextAndSkipsBranchesWithoutTheGroup() {
+        var node = OpenAiChatJson.JSON.createObjectNode().put("mode", "enforce");
+        var rule = node.putArray("rules")
+                .addObject()
+                .put("direction", "input")
+                .put("action", "redact")
+                .put("regex", "skip|ref=([a-z]+);")
+                .put("capture_group", 1);
+        var policy = LlmChatGuardrails.Policy.parse(node);
+        assertThat(policy.toJson()).isEqualTo(node);
+        var input = chat("skip ref=one; ref=two;");
+        assertThat(guardrails.inspectInput(policy, input)).isTrue();
+        assertThat(input.at("/messages/0/content").asText()).isEqualTo("skip ref=[REDACTED]; ref=[REDACTED];");
+        rule.put("action", "block");
+        var block = LlmChatGuardrails.Policy.parse(node);
+        assertThat(guardrails.inspectInput(block, chat("skip"))).isFalse();
+        assertThatThrownBy(() -> guardrails.inspectInput(block, chat("skip ref=deny;")))
+                .isInstanceOf(OpenAiApi.Failure.class);
+        rule.put("action", "redact").put("regex", "ref=([a-z]*);");
+        assertThatThrownBy(() -> guardrails.inspectInput(LlmChatGuardrails.Policy.parse(node), chat("ref=;")))
+                .isInstanceOf(OpenAiApi.Failure.class);
+        rule.remove("capture_group");
+        assertThat(LlmChatGuardrails.Policy.parse(node).toJson()).isEqualTo(node);
+        var legacy = chat("ref=one;");
+        assertThat(guardrails.inspectInput(LlmChatGuardrails.Policy.parse(node), legacy))
+                .isTrue();
+        assertThat(legacy.at("/messages/0/content").asText()).isEqualTo("[REDACTED]");
+    }
+
+    @Test
+    void absentCapturesAtBothEndsAdvanceByCodePointAndTerminate() {
+        var node = OpenAiChatJson.JSON.createObjectNode().put("mode", "enforce");
+        node.putArray("rules")
+                .addObject()
+                .put("direction", "input")
+                .put("action", "redact")
+                .put("regex", "^|ref=([a-z]+);|$")
+                .put("capture_group", 1);
+        var policy = LlmChatGuardrails.Policy.parse(node);
+        var input = chat("🌐ref=ok;");
+        assertThat(guardrails.inspectInput(policy, input)).isTrue();
+        assertThat(input.at("/messages/0/content").asText()).isEqualTo("🌐ref=[REDACTED];");
+        assertThat(guardrails.inspectInput(policy, chat("🌐"))).isFalse();
+    }
+
+    @Test
+    void reconstructedDetectorsKeepTheirOwnPatternAndCannotSelectCaptures() {
+        var original = detector("email", "redact").rules().getFirst();
+        assertThat(new LlmChatGuardrails.Rule(
+                        BOTH, REDACT, null, null, true, original.regex(), false, original.pii(), false))
+                .isEqualTo(original);
+        var other = detector("jwt", "redact").rules().getFirst();
+        assertThatThrownBy(() -> new LlmChatGuardrails.Rule(
+                        INPUT, REDACT, null, null, true, other.regex(), false, original.pii(), false))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() ->
+                        new LlmChatGuardrails.Rule(INPUT, REDACT, null, null, true, null, false, original.pii(), true))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new LlmChatGuardrails.Rule(INPUT, REDACT, "x", null, true, null, false, null, true))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void detectorRulesRejectAmbiguousMatchersAndInvalidCaptures() {
+        for (var suffix : List.of(
+                "\"pii\":false",
+                "\"pii\":null",
+                "\"pii\":\"unknown\"",
+                "\"pii\":\"EMAIL\"",
+                "\"pii\":\"email\",\"case_sensitive\":false",
+                "\"pii\":\"email\",\"join_messages\":false",
+                "\"pii\":\"email\",\"regex\":\"x\"",
+                "\"pii\":\"email\",\"literal\":\"x\"",
+                "\"pii\":\"bank_card\",\"capture_group\":1",
+                "\"literal\":\"x\",\"capture_group\":1",
+                "\"regex\":\"x\",\"capture_group\":1",
+                "\"regex\":\"(x)\",\"capture_group\":2",
+                "\"regex\":\"(x)\",\"capture_group\":0",
+                "\"regex\":\"(x)\",\"capture_group\":\"1\"",
+                "\"regex\":\"(x)\",\"capture_group\":1.25",
+                "\"regex\":\"(x)\",\"capture_group\":4294967297")) {
+            var node = OpenAiChatJson.JSON.readTree(
+                    "{\"mode\":\"enforce\",\"rules\":[{\"direction\":\"input\",\"action\":\"block\"," + suffix + "}]}");
+            assertThatThrownBy(() -> LlmChatGuardrails.Policy.parse(node)).isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    void localDetectorCatchesSplitOutputAndRefusesStructuredRewrites() throws Exception {
+        var policy = detector("email", "redact");
+        var upstream = stream(sink -> {
+            sink.write(chunk("content", "Hi test@", false));
+            sink.write(chunk("content", "example.invalid!", false));
+            sink.write(chunk("content", "", true));
+            sink.write(OpenAiStreamChunks.DONE);
+        });
+        var sink = new Sink();
+        guardrails.inspectOutput(policy, upstream).response().stream().produce(sink);
+        assertThat(String.join("", sink.frames))
+                .contains("Hi [REDACTED]", "!", "[DONE]")
+                .doesNotContain("test@", "example.invalid");
+        var history = toolHistory("lookup", "{\"id\":\"qa\\u0040example.invalid\"}");
+        assertThatThrownBy(() -> guardrails.inspectInput(policy, history)).isInstanceOf(OpenAiApi.Failure.class);
+        var observed = new Sink();
+        var monitoring = policy.toJson().put("mode", "monitor");
+        guardrails.inspectOutput(LlmChatGuardrails.Policy.parse(monitoring), upstream).response().stream()
+                .produce(observed);
+        assertThat(String.join("", observed.frames)).contains("test@", "example.invalid", "[DONE]");
+        assertThat(events).contains(event(OUTPUT, MONITOR, LlmChatGuardrails.Outcome.REDACT));
+    }
+
     @Test
     void blocksSensitiveToolArgumentsInInputHistory() {
         var body = OpenAiChatJson.request(

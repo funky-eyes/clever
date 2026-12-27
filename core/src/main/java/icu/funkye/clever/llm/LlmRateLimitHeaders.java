@@ -1,13 +1,14 @@
 package icu.funkye.clever.llm;
 
 import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.routing.RequestBinding;
 
 import java.util.LinkedHashMap;
 import java.util.Locale;
 
 /** Serializes the locally enforced limit without identifying its configured policy or subjects. */
 final class LlmRateLimitHeaders {
-    private static final ScopedValue<Capture> ATTEMPT = ScopedValue.newInstance();
+    private static final RequestBinding<Capture> ATTEMPT = new RequestBinding<>();
 
     private static final class Capture {
         LlmQuotaStore.RequestWindow requests;
@@ -15,11 +16,11 @@ final class LlmRateLimitHeaders {
 
     private LlmRateLimitHeaders() {}
 
-    static GatewayResponse capture(boolean enabled, ScopedValue.CallableOp<GatewayResponse, Exception> dispatch)
+    static GatewayResponse capture(boolean enabled, java.util.concurrent.Callable<GatewayResponse> dispatch)
             throws Exception {
         if (!enabled) return dispatch.call();
         var capture = new Capture();
-        var response = ScopedValue.where(ATTEMPT, capture).call(dispatch);
+        var response = ATTEMPT.call(capture, dispatch);
         var window = capture.requests;
         if (window == null || response.status() >= 400) return response;
         var headers = new LinkedHashMap<>(response.headers());
@@ -30,7 +31,8 @@ final class LlmRateLimitHeaders {
     }
 
     static void admitted(LlmQuotaStore.RequestWindow requests) {
-        if (ATTEMPT.isBound()) ATTEMPT.get().requests = requests;
+        var capture = ATTEMPT.current();
+        if (capture != null) capture.requests = requests;
     }
 
     static GatewayResponse rejected(GatewayResponse response, LlmQuotaStore.Exceeded quota) {

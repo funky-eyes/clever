@@ -222,8 +222,26 @@ public final class LlmProtocolGuardrails {
         }
     }
 
+    void audioInput(OpenAiAudioUpload.Request audio) {
+        inspect(INPUT, () -> {
+            var form = audio.form();
+            for (var part : form.parts()) {
+                if ("prompt".equals(part.name())) return List.of(form.text(part, 16_384));
+            }
+            return List.of();
+        });
+    }
+
     void input(JsonNode body) {
         inspect(INPUT, () -> payload(body, true));
+    }
+
+    void videoInput(String prompt) {
+        inspect(INPUT, () -> {
+            var fields = new Text();
+            fields.add(prompt);
+            return fields.values;
+        });
     }
 
     void passthroughInput(byte[] bytes, String mediaType) {
@@ -311,6 +329,10 @@ public final class LlmProtocolGuardrails {
         if (bytes.length > MAX_BYTES) throw new Uninspectable();
         if (bytes.length == 0 && surface == LlmGuardrailBindings.Surface.PASSTHROUGH) return List.of();
         if (JsonContentType.matches(type)) return payload(json(bytes), false);
+        if (surface.transcript()
+                && (JsonContentType.matches(type, "text/plain")
+                        || JsonContentType.matches(type, "application/x-subrip")
+                        || JsonContentType.matches(type, "text/vtt"))) return List.of(utf8(bytes));
         if (surface == LlmGuardrailBindings.Surface.PASSTHROUGH && JsonContentType.matches(type, "text/plain"))
             return List.of(utf8(bytes));
         throw new Uninspectable();
@@ -357,6 +379,17 @@ public final class LlmProtocolGuardrails {
                 } else {
                     text.json(required(body, "choices"), true, false);
                 }
+            }
+            case SPEECH -> {
+                text.value(required(body, "input"));
+                text.value(body.path("instructions"));
+            }
+            case IMAGE_GENERATION, IMAGE_EDITING -> text.value(required(body, "prompt"));
+            case EMBEDDINGS -> text.json(required(body, "input"), false, false);
+            case BATCHES, FINE_TUNING -> text.json(body, false, true);
+            case AUDIO_TRANSCRIPTION, AUDIO_TRANSLATION -> {
+                if (!body.path("text").isString()) throw new Uninspectable();
+                text.json(body, true, false);
             }
             case RERANK -> {
                 if (input) {
@@ -448,6 +481,10 @@ public final class LlmProtocolGuardrails {
 
         void add(byte[] data) {
             if (Arrays.equals(data, DONE)) {
+                if ("transcript".equals(protocol) && terminal) {
+                    protocol = "transcript-ended";
+                    return;
+                }
                 if (terminal || !"choices".equals(protocol)) throw new Uninspectable();
                 terminal = true;
                 return;
@@ -466,6 +503,7 @@ public final class LlmProtocolGuardrails {
                         case RESPONSES -> "responses";
                         case GEMINI -> "gemini";
                         case COMPLETIONS -> "choices";
+                        case AUDIO_TRANSCRIPTION -> "transcript";
                         case PASSTHROUGH -> {
                             if (type.startsWith("message_") || type.startsWith("content_block_")) yield "messages";
                             if (type.startsWith("response.")) yield "responses";
@@ -483,6 +521,19 @@ public final class LlmProtocolGuardrails {
                 case "responses" -> responsesEvent(type, node);
                 case "gemini" -> geminiEvent(node);
                 case "choices" -> choicesEvent(node);
+                case "transcript" -> transcriptEvent(type, node);
+                default -> throw new Uninspectable();
+            }
+        }
+
+        private void transcriptEvent(String type, JsonNode node) {
+            switch (type) {
+                case "transcript.text.delta" -> append("delta", required(node, "delta"));
+                case "transcript.text.segment" -> append("segments", required(node, "text"));
+                case "transcript.text.done" -> {
+                    append("final", required(node, "text"));
+                    terminal = true;
+                }
                 default -> throw new Uninspectable();
             }
         }
