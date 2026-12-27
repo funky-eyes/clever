@@ -127,22 +127,65 @@ class OpenAiVideoHttpTest {
             var jobStore = new JdbcLlmJobStore(db);
             var policy = new UpstreamTargetPolicy(Set.of("127.0.0.1"), false);
             var router = new Router();
-            new OpenAiApi(new LlmCallerAccess(auth, registry, policy), adapter, LIMIT, LIMIT, null, tracer)
+            var events = new java.util.concurrent.CopyOnWriteArrayList<LlmChatGuardrails.Event>();
+            new OpenAiApi(
+                            new LlmCallerAccess(auth, registry, policy),
+                            adapter,
+                            LIMIT,
+                            LIMIT,
+                            null,
+                            tracer,
+                            videoPolicy(model.id(), events))
                     .register(router, null, jobStore, policy);
             try (var gateway = new NettyHttp1TestServer(router)) {
                 error(gateway.post(VIDEOS, null, REQUEST), 401, null);
                 error(gateway.post(VIDEOS + "?unexpected=1", submitter, REQUEST), 400, null);
                 error(gateway.post(VIDEOS, submitter, REQUEST.replace("\"video\"", "\"chat\"")), 400, null);
                 error(gateway.post(VIDEOS, restricted, REQUEST), 403, null);
+                String blocked = REQUEST.replace("一朵花绽放", "a sensitive sc\\u0065ne");
+                error(gateway.post(VIDEOS, restricted, blocked), 403, "model_access_denied");
+                error(gateway.post(VIDEOS, submitter, blocked.replace("1280x720", "invalid")), 400, null);
+                assertThat(events).isEmpty();
+                var denied = gateway.post(VIDEOS, submitter, blocked);
+                error(denied, 422, "guardrail_blocked");
+                assertThat(denied.body()).doesNotContain("sensitive", "private-screen", SECRET, "video-provider");
+                var multipart = "--part\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nvideo\r\n"
+                        + "--part\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\nhide-this\r\n--part--\r\n";
+                var unmaskable = gateway.postBytes(
+                        VIDEOS,
+                        submitter,
+                        "multipart/form-data; boundary=part",
+                        multipart.getBytes(StandardCharsets.UTF_8),
+                        HttpResponse.BodyHandlers.ofString());
+                error(unmaskable, 422, "guardrail_blocked");
+                assertThat(unmaskable.body()).doesNotContain("hide-this", "private-screen", SECRET);
+                assertThat(events)
+                        .containsExactly(
+                                guardEvent(LlmChatGuardrails.Mode.ENFORCE), guardEvent(LlmChatGuardrails.Mode.ENFORCE));
+                assertThat(new JdbcLlmUsageStore(db)
+                                .aggregate(owner, null, model.id())
+                                .attempts())
+                        .isZero();
+                try (var connection = db.getConnection();
+                        var query =
+                                connection.prepareStatement("SELECT count(*) FROM clever_llm_job WHERE kind='video'");
+                        var rows = query.executeQuery()) {
+                    assertThat(rows.next()).isTrue();
+                    assertThat(rows.getLong(1)).isZero();
+                }
                 assertThat(provider.calls).hasValue(0);
 
                 var created = gateway.post(
                         VIDEOS, submitter, REQUEST, Map.of("x-caller-private", List.of("not-provider-credential")));
                 String publicId = body(created, 200).path("id").stringValue(null);
+                assertThat(body(created, 200).path("model").stringValue(null)).isEqualTo("video");
+                assertThat(events).hasSize(3).endsWith(guardEvent(LlmChatGuardrails.Mode.MONITOR));
                 assertThat(OpenAiVideoWire.publicId(publicId)).isTrue();
                 assertThat(created.body()).doesNotContain(NATIVE_ID, SECRET, "一朵花绽放");
                 assertThat(recorded.get().attributes())
                         .containsEntry("gen_ai.provider.name", "zhipuai")
+                        .containsEntry("clever.llm.model.alias", "video")
+                        .containsEntry("gen_ai.request.model", MODEL)
                         .containsEntry("gen_ai.operation.name", "video")
                         .containsEntry("clever.llm.outcome", "success");
                 assertThat(body(created, 200).path("status").stringValue(null)).isEqualTo("in_progress");
@@ -170,6 +213,7 @@ class OpenAiVideoHttpTest {
 
                 assertThat(body(gateway.get(path, peer), 200).path("status").stringValue(null))
                         .isEqualTo("in_progress");
+                assertThat(events).hasSize(3);
                 provider.taskStatus.set("SUCCESS");
                 provider.error.set("private-poll");
                 int polls = provider.calls.get();
@@ -245,6 +289,7 @@ class OpenAiVideoHttpTest {
                         new LlmQuotaStore.Limits(1L, null, null, null));
                 provider.nextId.set("next-provider-id");
                 provider.taskStatus.set("PROCESSING");
+                awaitQuotaWindow();
                 var next = body(gateway.post(VIDEOS, submitter, REQUEST), 200);
                 String nextPath = VIDEOS + "/" + next.path("id").stringValue(null);
                 int submitted = provider.calls.get();
@@ -310,8 +355,10 @@ class OpenAiVideoHttpTest {
     @CsvSource({
         "alibaba, default",
         "volcengine, default",
+        "runwayml, default",
         "alibaba, redirect",
         "volcengine, redirect",
+        "runwayml, redirect",
         "alibaba, different-port",
         "volcengine, missing-trust"
     })
@@ -385,24 +432,55 @@ class OpenAiVideoHttpTest {
                 var downloads = new Router();
                 try (var adapter = new OpenAiChatAdapter(transport, TIMEOUT, LIMIT, LIMIT, METRICS, usage)) {
                     var router = new Router();
-                    var api = new OpenAiApi(callers, adapter, LIMIT, LIMIT, null, TelemetryTracer.disabled());
+                    var events = new java.util.concurrent.CopyOnWriteArrayList<LlmChatGuardrails.Event>();
+                    var api = new OpenAiApi(
+                            callers,
+                            adapter,
+                            LIMIT,
+                            LIMIT,
+                            null,
+                            TelemetryTracer.disabled(),
+                            videoPolicy(model.id(), events));
                     api.register(router, null, jobStore, policy);
                     api.registerVideo(downloads, video);
                     try (var gateway = new NettyHttp1TestServer(router);
                             var proxy = new NettyHttp1TestServer(downloads)) {
                         error(gateway.post(VIDEOS, caller, REQUEST.replace("1280x720", "123x456")), 400, null);
+                        String blockedPrompt = REQUEST.replace("一朵花绽放", "sensitive scene");
+                        error(gateway.post(VIDEOS, restricted, blockedPrompt), 403, "model_access_denied");
+                        assertThat(events).isEmpty();
+                        error(gateway.post(VIDEOS, caller, blockedPrompt), 422, "guardrail_blocked");
+                        assertThat(events).containsExactly(guardEvent(LlmChatGuardrails.Mode.ENFORCE));
+                        assertThat(usage.aggregate(team, null, model.id()).attempts())
+                                .isZero();
                         assertThat(provider.calls).hasValue(0);
+                        awaitQuotaWindow();
                         var createdResponse =
                                 gateway.post(VIDEOS, caller, REQUEST, Map.of("x-caller-private", List.of("private")));
                         var created = body(createdResponse, 200);
+                        assertThat(created.path("model").stringValue(null)).isEqualTo("video");
+                        assertThat(events).hasSize(2).endsWith(guardEvent(LlmChatGuardrails.Mode.MONITOR));
                         assertThat(created.path("status").stringValue(null)).isEqualTo("queued");
                         assertThat(createdResponse.body()).doesNotContain(NATIVE_ID, SECRET, "一朵花绽放");
                         assertThat(provider.submissions).hasValue(1);
                         assertThat(provider.submission.get()).isEqualTo(provider.expected());
                         error(gateway.post(VIDEOS, caller, REQUEST), 429, "quota_exceeded");
+                        int checks = events.size();
                         String path = VIDEOS + "/" + created.path("id").stringValue(null);
                         error(gateway.get(path, foreignCaller), 404, "video_not_found");
                         assertThat(provider.calls).hasValue(1);
+                        if (RunwayVideoWire.ADAPTER.equals(wire)) {
+                            provider.runwayState.set("THROTTLED");
+                            assertThat(body(gateway.get(path, caller), 200)
+                                            .path("status")
+                                            .stringValue(null))
+                                    .isEqualTo("queued");
+                            provider.runwayState.set("unknown-private-state");
+                            var unknown = gateway.get(path, caller);
+                            error(unknown, 502, "upstream_error");
+                            assertThat(unknown.body()).doesNotContain("unknown-private-state", NATIVE_ID, SECRET);
+                            provider.runwayState.set("RUNNING");
+                        }
                         assertThat(body(gateway.get(path, caller), 200)
                                         .path("status")
                                         .stringValue(null))
@@ -419,6 +497,8 @@ class OpenAiVideoHttpTest {
                         error(gateway.get(path, caller), 502, null);
                         provider.pollId.set(NATIVE_ID);
                         var complete = gateway.get(path, caller);
+                        assertThat(body(complete, 200).path("model").stringValue(null))
+                                .isEqualTo("video");
                         assertThat(body(complete, 200).path("status").stringValue(null))
                                 .isEqualTo("completed");
                         assertThat(complete.body()).doesNotContain("signed-fixture", "/result.mp4", NATIVE_ID);
@@ -427,6 +507,9 @@ class OpenAiVideoHttpTest {
                         error(proxy.get(path + "/content", restricted), 403, "model_access_denied");
                         error(proxy.get(path + "/content?redirect=true", caller), 400, null);
                         assertThat(provider.calls).hasValue(completedCalls);
+                        assertThat(events).hasSize(checks);
+                        assertThat(usage.aggregate(team, null, model.id()).attempts())
+                                .isOne();
                         assertThat(usage.diagnostics(
                                         team,
                                         createdResponse
@@ -494,6 +577,9 @@ class OpenAiVideoHttpTest {
                             error(proxy.get(path + "/content", caller), 409, "video_provider_changed");
                             assertThat(provider.calls).hasValue(rotatedCalls);
                             assertThat(asset.calls).hasValue(0);
+                            assertThat(events).hasSize(checks);
+                            assertThat(usage.aggregate(team, null, model.id()).attempts())
+                                    .isOne();
                             return;
                         }
                         assertThat(content.statusCode()).isEqualTo(200);
@@ -512,6 +598,9 @@ class OpenAiVideoHttpTest {
                         assertThat(asset.calls).hasValue(2);
                         registry.updateProvider(target, true, "rotated-secret");
                         error(gateway.get(path, caller), 409, "video_provider_changed");
+                        assertThat(events).hasSize(checks);
+                        assertThat(usage.aggregate(team, null, model.id()).attempts())
+                                .isOne();
                     }
                 }
             }
@@ -614,6 +703,39 @@ class OpenAiVideoHttpTest {
                 .isInstanceOf(OpenAiApi.Failure.class);
     }
 
+    private static void awaitQuotaWindow() throws InterruptedException {
+        // Embedded H2 uses this JVM's wall clock. Both submissions must land in the same RPM bucket.
+        long remaining = 60_000 - Math.floorMod(System.currentTimeMillis(), 60_000L);
+        if (remaining <= TIMEOUT.toMillis()) Thread.sleep(remaining + 1);
+    }
+
+    private static LlmChatGuardrails.Event guardEvent(LlmChatGuardrails.Mode mode) {
+        return new LlmChatGuardrails.Event(LlmChatGuardrails.Direction.INPUT, mode, LlmChatGuardrails.Outcome.BLOCK);
+    }
+
+    private static LlmChatGuardrails videoPolicy(String registration, List<LlmChatGuardrails.Event> events) {
+        var bindings = LlmGuardrailBindings.parse(
+                """
+                {"definitions":[
+                   {"id":"private-screen","local":{"mode":"enforce","rules":[
+                       {"direction":"input","action":"block","literal":"sensitive scene"},
+                       {"direction":"input","action":"redact","literal":"hide-this"},
+                       {"direction":"input","action":"block","literal":"video"},
+                       {"direction":"input","action":"block","literal":"1280x720"}]}},
+                   {"id":"watch","local":{"mode":"monitor","rules":[
+                       {"direction":"input","action":"block","literal":"一朵花"}]}},
+                   {"id":"other","local":{"mode":"enforce","rules":[
+                       {"direction":"input","action":"block","literal":"一朵花"}]}}],
+                 "bindings":[
+                   {"guardrail_id":"private-screen","surface":"video","scope":"model","scope_id":"%s"},
+                   {"guardrail_id":"watch","surface":"video","scope":"deployment"},
+                   {"guardrail_id":"other","surface":"video","scope":"model","scope_id":"video"},
+                   {"guardrail_id":"other","scope":"deployment"}]}
+                """
+                        .formatted(registration));
+        return new LlmChatGuardrails(null, events::add, bindings);
+    }
+
     private static void replaceSecret(HikariDataSource db, String provider, String secret) throws Exception {
         try (var connection = db.getConnection();
                 var update = connection.prepareStatement("UPDATE clever_llm_provider SET secret_enc=? WHERE id=?")) {
@@ -682,6 +804,8 @@ class OpenAiVideoHttpTest {
 
     static final class NativeProvider implements AutoCloseable {
         private final boolean wan;
+        private final boolean runway;
+        private final AtomicReference<String> runwayState = new AtomicReference<>("RUNNING");
         private final HttpServer server;
         final AtomicInteger calls = new AtomicInteger();
         private final AtomicInteger submissions = new AtomicInteger();
@@ -694,6 +818,7 @@ class OpenAiVideoHttpTest {
 
         NativeProvider(String wire, String assetUrl) throws IOException {
             wan = WanVideoWire.ADAPTER.equals(wire);
+            runway = RunwayVideoWire.ADAPTER.equals(wire);
             resultUrl = new AtomicReference<>(assetUrl);
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             server.createContext("/", this::handle);
@@ -704,16 +829,19 @@ class OpenAiVideoHttpTest {
             try (exchange) {
                 calls.incrementAndGet();
                 String path = exchange.getRequestURI().getPath();
-                boolean post = path.equals(
-                                wan
-                                        ? "/api/v1/services/aigc/video-generation/video-synthesis"
-                                        : "/api/v3/contents/generations/tasks")
-                        && "POST".equals(exchange.getRequestMethod());
-                boolean poll = path.equals((wan ? "/api/v1/tasks/" : "/api/v3/contents/generations/tasks/") + NATIVE_ID)
-                        && "GET".equals(exchange.getRequestMethod());
+                String submitPath = wan
+                        ? "/api/v1/services/aigc/video-generation/video-synthesis"
+                        : runway ? "/v1/text_to_video" : "/api/v3/contents/generations/tasks";
+                String pollPrefix =
+                        wan ? "/api/v1/tasks/" : runway ? "/v1/tasks/" : "/api/v3/contents/generations/tasks/";
+                boolean post = path.equals(submitPath) && "POST".equals(exchange.getRequestMethod());
+                boolean poll = path.equals(pollPrefix + NATIVE_ID) && "GET".equals(exchange.getRequestMethod());
                 var headers = exchange.getRequestHeaders();
                 if (!List.of("Bearer " + SECRET).equals(headers.get("Authorization"))
                         || headers.containsKey("X-Caller-Private")
+                        || (runway
+                                ? !List.of("2024-11-06").equals(headers.get("X-Runway-Version"))
+                                : headers.containsKey("X-Runway-Version"))
                         || (wan && post
                                 ? !List.of("enable").equals(headers.get("X-DashScope-Async"))
                                 : headers.containsKey("X-DashScope-Async"))) {
@@ -734,6 +862,12 @@ class OpenAiVideoHttpTest {
                             .put("task_id", post ? NATIVE_ID : pollId.get())
                             .put("task_status", post ? "PENDING" : completed.get() ? "SUCCEEDED" : "RUNNING");
                     if (!post && completed.get()) output.put("video_url", resultUrl.get());
+                } else if (runway) {
+                    response.put("id", post ? NATIVE_ID : pollId.get());
+                    if (!post) {
+                        response.put("status", completed.get() ? "SUCCEEDED" : runwayState.get());
+                        if (completed.get()) response.putArray("output").add(resultUrl.get());
+                    }
                 } else {
                     response.put("id", post ? NATIVE_ID : pollId.get());
                     if (!post) {
@@ -754,14 +888,20 @@ class OpenAiVideoHttpTest {
         }
 
         String base() {
-            return "http://127.0.0.1:" + server.getAddress().getPort() + (wan ? "/compatible-mode/v1/" : "/api/v3/");
+            return "http://127.0.0.1:" + server.getAddress().getPort()
+                    + (wan ? "/compatible-mode/v1/" : runway ? "/v1/" : "/api/v3/");
         }
 
         String model() {
-            return wan ? "wan2.6-t2v" : "doubao-seedance-2-0-260128";
+            return wan ? "wan2.6-t2v" : runway ? "gen4.5" : "doubao-seedance-2-0-260128";
         }
 
         private JsonNode expected() {
+            if (runway)
+                return JSON.readTree(
+                        """
+                    {"model":"gen4.5","promptText":"一朵花绽放","duration":5,"ratio":"1280:720"}
+                    """);
             return JSON.readTree(
                     wan
                             ? """

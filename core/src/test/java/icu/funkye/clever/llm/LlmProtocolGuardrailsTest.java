@@ -22,6 +22,42 @@ class LlmProtocolGuardrailsTest {
     private static final Map<String, String> SSE = Map.of("content-type", "text/event-stream");
 
     @Test
+    void checksOnlyDecodedVideoTextAndTreatsEnforcedMasksAsRejections() {
+        var rules = policy(
+                """
+                [{"direction":"input","action":"redact","literal":"private 屏幕","case_sensitive":false}]
+                """);
+        var definition = new LlmGuardrailBindings.Definition("g", rules, null, List.of());
+        var events = new ArrayList<LlmChatGuardrails.Event>();
+        var guard = new LlmProtocolGuardrails(
+                new LlmChatGuardrails(events::add),
+                new LlmChatGuardrails.Scope(List.of(definition), null, null),
+                LlmGuardrailBindings.Surface.VIDEO,
+                Long.MAX_VALUE,
+                RequestAbortSignal.NONE,
+                () -> {
+                    throw new AssertionError("A video rule cannot initiate an external inspection");
+                });
+        guard.videoInput("A public 屏幕");
+        guard.videoInput("a".repeat(65536));
+        assertThat(events).isEmpty();
+        assertThatThrownBy(() -> guard.videoInput("A PRIVATE 屏幕"))
+                .isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> {
+                    assertThat(failure.status).isEqualTo(422);
+                    assertThat(failure.code).isEqualTo("guardrail_blocked");
+                    assertThat(failure.getMessage()).doesNotContain("PRIVATE", "屏幕");
+                });
+        assertThatThrownBy(() -> guard.videoInput("a".repeat(65537)))
+                .isInstanceOfSatisfying(OpenAiApi.Failure.class, failure -> {
+                    assertThat(failure.status).isEqualTo(503);
+                    assertThat(failure.code).isEqualTo("guardrail_unavailable");
+                });
+        assertThat(events)
+                .extracting(LlmChatGuardrails.Event::outcome)
+                .containsExactly(LlmChatGuardrails.Outcome.BLOCK, LlmChatGuardrails.Outcome.ERROR);
+    }
+
+    @Test
     void joinsSelectedChatMessagesAndMasksOnlyOriginalSlots() {
         var rules = policy(
                 """
@@ -107,6 +143,81 @@ class LlmProtocolGuardrailsTest {
                  "bindings":[{"guardrail_id":"g","scope":"mcp_server","scope_id":"gateway"}]}
                 """))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void inspectsTranscriptionEventsTextAndSubtitlesWithStrictCompletion() throws Exception {
+        var transcription = LlmGuardrailBindings.Surface.AUDIO_TRANSCRIPTION;
+        var guard = protocol(transcription, "enforce", "private", () -> {});
+        for (String media : List.of("text/plain", "application/x-subrip", "text/vtt")) {
+            var denied =
+                    new GatewayResponse(200, Map.of("content-type", media), "private".getBytes(StandardCharsets.UTF_8));
+            assertThatThrownBy(() -> guard.output(denied))
+                    .isInstanceOfSatisfying(OpenAiApi.Failure.class, error -> assertThat(error.code)
+                            .isEqualTo("guardrail_blocked"));
+            var invalid = new GatewayResponse(200, Map.of("content-type", media), new byte[] {(byte) 0xc3});
+            assertThatThrownBy(() -> guard.output(invalid))
+                    .isInstanceOfSatisfying(OpenAiApi.Failure.class, error -> assertThat(error.code)
+                            .isEqualTo("guardrail_unavailable"));
+            assertThat(protocol(transcription, "monitor", "private", () -> {}).output(invalid))
+                    .isSameAs(invalid);
+        }
+        var delta = "data: {\"type\":\"transcript.text.delta\",\"delta\":\"pri\"}\n\n";
+        var segment = "data: {\"type\":\"transcript.text.segment\",\"text\":\"one\"}\n\n";
+        var done = "data: {\"type\":\"transcript.text.done\",\"text\":\"complete\"}\n\n";
+        var end = "data: [DONE]\n\n";
+        var clean = delta + segment + done + end;
+        assertThat(guard.output(stream(clean)).body()).isEqualTo(clean.getBytes(StandardCharsets.UTF_8));
+        for (var denied : List.of(
+                delta + delta.replace("pri", "vate") + done,
+                segment.replace("one", "private") + done,
+                done.replace("complete", "private"),
+                segment.replace("one", "pri") + segment.replace("one", "vate") + done)) {
+            assertThatThrownBy(() -> guard.output(stream(denied)))
+                    .isInstanceOfSatisfying(OpenAiApi.Failure.class, error -> assertThat(error.code)
+                            .isEqualTo("guardrail_blocked"));
+        }
+        for (var bad : List.of(
+                delta,
+                delta + end,
+                done + delta,
+                done + end + end,
+                done.replace("text.done", "unknown"),
+                done.replace("\"complete\"", "1"))) {
+            assertThatThrownBy(() -> guard.output(stream(bad)))
+                    .isInstanceOfSatisfying(OpenAiApi.Failure.class, error -> assertThat(error.code)
+                            .isEqualTo("guardrail_unavailable"));
+        }
+    }
+
+    @Test
+    void translatedAudioRequiresInspectableTextAndPreservesMonitorBytes() throws Exception {
+        var translated = LlmGuardrailBindings.Surface.AUDIO_TRANSLATION;
+        var authorized = new java.util.concurrent.atomic.AtomicInteger();
+        var enforce = protocol(translated, "enforce", "secret", authorized::incrementAndGet);
+        var monitor = protocol(translated, "monitor", "secret", () -> {});
+        var json = Map.of("content-type", "application/json");
+        var clean = new GatewayResponse(200, json, "{\"text\":\"東京\"}".getBytes(StandardCharsets.UTF_8));
+        assertThat(enforce.output(clean)).isSameAs(clean);
+        var text = new GatewayResponse(
+                200, Map.of("content-type", "text/plain"), "translated".getBytes(StandardCharsets.UTF_8));
+        assertThat(enforce.output(text)).isSameAs(text);
+        var blocked = new GatewayResponse(
+                200, json, "{\"text\":\"ok\",\"segments\":[{\"text\":\"secret\"}]}".getBytes(StandardCharsets.UTF_8));
+        assertThatThrownBy(() -> enforce.output(blocked))
+                .isInstanceOfSatisfying(
+                        OpenAiApi.Failure.class, error -> assertThat(error.code).isEqualTo("guardrail_blocked"));
+        assertThat(monitor.output(blocked)).isSameAs(blocked);
+        for (var invalid : List.of(
+                new GatewayResponse(200, json, "{\"text\":null}".getBytes(StandardCharsets.UTF_8)),
+                new GatewayResponse(200, Map.of("content-type", "application/octet-stream"), new byte[] {1, 2, 3}),
+                new GatewayResponse(200, json, "{}".getBytes(StandardCharsets.UTF_8)))) {
+            assertThatThrownBy(() -> enforce.output(invalid))
+                    .isInstanceOfSatisfying(OpenAiApi.Failure.class, error -> assertThat(error.code)
+                            .isEqualTo("guardrail_unavailable"));
+            assertThat(monitor.output(invalid)).isSameAs(invalid);
+        }
+        assertThat(authorized).hasValue(2);
     }
 
     @Test

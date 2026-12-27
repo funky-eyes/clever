@@ -354,6 +354,8 @@ Use a granted Video generation alias on Zhipu AI to submit a text prompt, poll t
 
 Zhipu `PROCESSING` appears as `in_progress` from submission onward. By default Clever proxies the MP4 and keeps signed URLs private. Enable `CLEVER_LLM_VIDEO_REDIRECT_ORIGINS` only for trusted HTTPS origins and clients allowed to see signed URLs. Strip gateway credentials before following a 302 and enforce download limits in the client. [Download policy](../../CONFIGURATION.md#video-asset-delivery)
 
+To check video prompts, bind a local input rule to `"surface":"video"` in `CLEVER_LLM_CHAT_GUARDRAIL_BINDINGS`. Enforced block and redact matches return 422 before submission and quota use. Monitor mode leaves the prompt intact. Polls, downloads and generated media are outside this check. [Video prompt rules](../../llm-registry.md#video-prompt-rules)
+
 Use a granted Realtime alias for text and audio WebSocket sessions. Use governed passthrough to grant a specific provider HTTP method and path. [Realtime WebSocket](../../llm-registry.md#realtime-websocket) · [Governed passthrough](../../llm-registry.md#governed-passthrough)
 
 Realtime rejects binary messages by default. Only [enable binary forwarding](../../llm-realtime-traffic.md#realtime-binary-messages) for trusted model and provider versions where content inspection is unnecessary.
@@ -470,9 +472,13 @@ Operators can attach guardrails to MCP Gateways, Virtual Servers, passthrough ro
 
 To check text on WebSockets, add separate `realtime` and `fun_asr` bindings to `CLEVER_LLM_CHAT_GUARDRAIL_BINDINGS`. Chat settings alone leave both routes unchecked. [WebSocket text rules](../../llm-realtime-traffic.md#what-the-websocket-guardrails-inspect) apply to one reassembled message at a time and do not inspect audio.
 
+Use local input rules on `speech`, `image_generation`, `image_editing`, `embeddings`, `batches` and `fine_tuning` to inspect text or job creation parameters before dispatch. `audio_transcription` and `audio_translation` support local rules on the optional prompt and the returned transcript. Enforcing output checks hold the supported transcript stream until completion. Binary files and generated media stay outside these checks.
+
 Local input rules can inspect all messages (default) or only the latest turn. Each rule can inherit that choice or override it individually. Presidio has a separate `external_guardrails.input_messages` setting that also defaults to `all`. With `latest_turn`, the selected check skips earlier answered history and system/developer instructions. Presidio receives only the selected input text. Output inspection still covers the full answer. Upgrade every serving replica before enabling per-rule overrides or changing the Presidio window.
 
 Rules support case-insensitive keywords and bounded regular expressions. Operators can reuse policies across deployment, model, team and caller scopes and configure semantic allow/deny screening for Chat Completions. [Chat guardrail bindings](../../llm-registry.md#reusable-chat-guardrail-bindings)
+
+After upgrading every serving replica, open **Chat policy** and add a [local sensitive data rule](../../llm-registry.md#local-sensitive-data-rules). Choose one matcher per rule. Select one of nine built-in detectors with `pii`, or set `capture_group: 1` on a custom regex to mask only its first group. Test synthetic examples in `monitor` for false positives and missed matches before switching to `enforce`. Remove these rules before downgrading.
 
 The same editor can connect a Presidio Analyzer and enable semantic reuse through an authorized Embeddings alias. Including conversation history is off by default; enabling it sends eligible history, including system and developer instructions, to the embedding provider. Upgrade all replicas before enabling it and disable it before rolling back. [External inspection](../../llm-registry.md#external-content-safety-with-presidio) · [Semantic caching](../../llm-registry.md#semantic-chat-response-caching)
 

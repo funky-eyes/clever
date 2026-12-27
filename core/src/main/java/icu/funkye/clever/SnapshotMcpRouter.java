@@ -10,6 +10,7 @@ import icu.funkye.clever.registry.GatewayDirectProxySelector;
 import icu.funkye.clever.routing.GatewayHandler;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.routing.GatewayResponse;
+import icu.funkye.clever.routing.RequestBinding;
 import icu.funkye.clever.snapshot.BoundedSnapshot.SnapshotUnavailableException;
 
 import java.nio.charset.StandardCharsets;
@@ -22,8 +23,8 @@ import java.util.function.Predicate;
 
 /** Routes supported MCP methods to snapshots; unsupported modes retain their established handler. */
 final class SnapshotMcpRouter implements GatewayHandler {
-    private static final ScopedValue<McpSnapshotAccess.View> PROMPT_VIEW = ScopedValue.newInstance();
-    private static final ScopedValue<Exception> PROMPT_FAILURE = ScopedValue.newInstance();
+    private static final RequestBinding<McpSnapshotAccess.View> PROMPT_VIEW = new RequestBinding<>();
+    private static final RequestBinding<Exception> PROMPT_FAILURE = new RequestBinding<>();
     private static final Set<String> REQUEST_HEADERS = Set.of(
             "tools/list",
             "tools/call",
@@ -271,13 +272,15 @@ final class SnapshotMcpRouter implements GatewayHandler {
         return new McpSnapshotAccess() {
             @Override
             public View current(GatewayRequest request) throws Exception {
-                if (PROMPT_FAILURE.isBound()) throw PROMPT_FAILURE.get();
+                var failure = PROMPT_FAILURE.current();
+                if (failure != null) throw failure;
                 return bound(delegate.current(request));
             }
 
             @Override
             public View current(GatewayRequest request, View previous) throws Exception {
-                if (PROMPT_FAILURE.isBound()) throw PROMPT_FAILURE.get();
+                var failure = PROMPT_FAILURE.current();
+                if (failure != null) throw failure;
                 return bound(delegate.current(request, previous));
             }
         };
@@ -285,8 +288,8 @@ final class SnapshotMcpRouter implements GatewayHandler {
 
     private static McpSnapshotAccess.View bound(McpSnapshotAccess.View current) {
         icu.funkye.clever.routing.Router.requireMcpHttpSnapshot(current.snapshot());
-        if (!PROMPT_VIEW.isBound()) return current;
-        var selected = PROMPT_VIEW.get();
+        var selected = PROMPT_VIEW.current();
+        if (selected == null) return current;
         if (selected.snapshot() != current.snapshot() || !selected.principal().equals(current.principal()))
             throw new SnapshotUnavailableException();
         return selected;
@@ -321,28 +324,27 @@ final class SnapshotMcpRouter implements GatewayHandler {
             try {
                 eligible = !oidcConfigured || usesLocalCredential(request) || oidcSafe.test(request);
             } catch (AuthenticationRejected rejected) {
-                return ScopedValue.where(PROMPT_FAILURE, rejected.failure).call(() -> cached.handle(request));
+                return PROMPT_FAILURE.call(rejected.failure, () -> cached.handle(request));
             } catch (icu.funkye.clever.routing.Router.McpHttpAuthenticationRejected invalid) {
                 return icu.funkye.clever.routing.Router.mcpAuthenticationRejected();
             } catch (SnapshotUnavailableException unavailable) {
-                return ScopedValue.where(PROMPT_FAILURE, unavailable).call(() -> cached.handle(request));
+                return PROMPT_FAILURE.call(unavailable, () -> cached.handle(request));
             }
             if (!eligible) return legacyOrUnavailable(request);
             McpSnapshotAccess.View selected;
             try {
                 selected = promptAccess.current(request);
             } catch (Exception unavailableOrUnauthenticated) {
-                return ScopedValue.where(PROMPT_FAILURE, unavailableOrUnauthenticated)
-                        .call(() -> cached.handle(request));
+                return PROMPT_FAILURE.call(unavailableOrUnauthenticated, () -> cached.handle(request));
             }
             if (!notificationSafe.test(selected)) return legacyOrUnavailable(request);
-            return ScopedValue.where(PROMPT_VIEW, selected).call(() -> cached.handle(request));
+            return PROMPT_VIEW.call(selected, () -> cached.handle(request));
         }
         boolean snapshot;
         try {
             snapshot = useSnapshot(request);
         } catch (AuthenticationRejected rejected) {
-            return ScopedValue.where(PROMPT_FAILURE, rejected.failure).call(() -> cached.handle(request));
+            return PROMPT_FAILURE.call(rejected.failure, () -> cached.handle(request));
         } catch (icu.funkye.clever.routing.Router.McpHttpAuthenticationRejected invalid) {
             return icu.funkye.clever.routing.Router.mcpAuthenticationRejected();
         } catch (SnapshotUnavailableException unavailable) {
@@ -361,14 +363,13 @@ final class SnapshotMcpRouter implements GatewayHandler {
             } catch (Exception unavailableOrUnauthenticated) {
                 // Preserve the initial failure: a second successful load could select
                 // an incompatible generation without the routing proof.
-                return ScopedValue.where(PROMPT_FAILURE, unavailableOrUnauthenticated)
-                        .call(() -> cached.handle(request));
+                return PROMPT_FAILURE.call(unavailableOrUnauthenticated, () -> cached.handle(request));
             }
             boolean eligible = exactFetchSafe != null
                     ? exactFetchSafe.test(selected, request)
                     : ("prompts/get".equals(method) ? promptSafe : resourceSafe).test(selected);
             if (!eligible) return legacyOrUnavailable(request);
-            return ScopedValue.where(PROMPT_VIEW, selected).call(() -> cached.handle(request));
+            return PROMPT_VIEW.call(selected, () -> cached.handle(request));
         }
         boolean safe;
         try {

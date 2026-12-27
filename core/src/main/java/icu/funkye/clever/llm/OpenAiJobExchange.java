@@ -20,7 +20,7 @@ final class OpenAiJobExchange {
     final String team;
     private final GatewayRequest request;
     private final int maxResponse;
-    private final long deadline;
+    final long deadline;
 
     OpenAiJobExchange(
             LlmCallerAccess access,

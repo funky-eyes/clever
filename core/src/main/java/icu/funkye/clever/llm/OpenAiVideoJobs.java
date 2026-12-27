@@ -109,7 +109,8 @@ final class OpenAiVideoJobs {
         assetByteLimit = setting("CLEVER_LLM_VIDEO_MAX_DOWNLOAD_BYTES", 32 * 1024 * 1024, 256 * 1024 * 1024);
     }
 
-    GatewayResponse create(GatewayRequest request, LlmUsageStore.Key key) throws Exception {
+    GatewayResponse create(GatewayRequest request, LlmUsageStore.Key key, LlmChatGuardrails guardrails)
+            throws Exception {
         long deadline = System.nanoTime() + timeout.toNanos();
         var caller = callers.verify(request);
         String team = LlmCallerAccess.team(caller.current());
@@ -124,6 +125,16 @@ final class OpenAiVideoJobs {
                     case SeedanceVideoWire.ADAPTER -> SeedanceVideoWire.normalize(input, route.providerModel());
                     default -> OpenAiVideoWire.zhipu(input);
                 };
+        // The provider-bound prompt is already decoded for both JSON and multipart submissions.
+        var surface = LlmGuardrailBindings.Surface.VIDEO;
+        new LlmProtocolGuardrails(
+                        guardrails,
+                        guardrails.modelScope(surface, caller, route, null),
+                        surface,
+                        deadline,
+                        request.requestAborted(),
+                        () -> callers.recheck(caller, route))
+                .videoInput(submit.prompt());
         var observation = new LlmRoutingSignal.Attempt(
                         LlmRoutingSignal.Kind.VIDEO,
                         route.providerVersion(),

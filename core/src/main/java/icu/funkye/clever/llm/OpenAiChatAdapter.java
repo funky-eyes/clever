@@ -5,6 +5,7 @@ import icu.funkye.clever.observability.TelemetryTracer;
 import icu.funkye.clever.routing.GatewayResponse;
 import icu.funkye.clever.routing.JsonContentType;
 import icu.funkye.clever.routing.RequestAbortSignal;
+import icu.funkye.clever.routing.RequestBinding;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
 import icu.funkye.clever.upstream.ApacheRemoteMediaClient;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
@@ -21,7 +22,7 @@ import static icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOu
 
 /** One managed OpenAI-compatible upstream attempt. Caller headers and provider error bodies stay on their own side. */
 public final class OpenAiChatAdapter implements AutoCloseable {
-    private static final ScopedValue<MediaUsage> MEDIA_USAGE = ScopedValue.newInstance();
+    private static final RequestBinding<MediaUsage> MEDIA_USAGE = new RequestBinding<>();
 
     /** The account changed after admission but before dispatch. The usage key is already consumed. */
     static final class AccountUnavailableAfterAdmission extends Exception {}
@@ -133,7 +134,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
             var hydrated = OpenAiResponsesMedia.hydrate(input, downloads, maxRequestBytes, deadline, abort, recheck);
             recheck.run();
             if (abort.isAborted()) throw new IOException("Request aborted");
-            return ScopedValue.where(MEDIA_USAGE, media).call(() -> {
+            return MEDIA_USAGE.call(media, () -> {
                 if (!bridge)
                     return respond(
                             hydrated,
@@ -232,7 +233,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
                 input.stream(),
                 deadline,
                 anthropic);
-        if (MEDIA_USAGE.isBound()) MEDIA_USAGE.get().recheck.run();
+        var mediaUsage = MEDIA_USAGE.current();
+        if (mediaUsage != null) mediaUsage.recheck.run();
         var usage = begin(key, credential, model, input.stream());
         verifyBeforeSend(beforeSend, usage, abort);
         return completeResponsesFromChat(input, chat, model, request, abort, deadline, anthropic, false, usage);
@@ -344,7 +346,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         } else {
             request = upstreamRequest(
                     endpoint(provider.base(), "responses"), body, provider.secret(), input.stream(), deadline);
-            if (MEDIA_USAGE.isBound()) MEDIA_USAGE.get().recheck.run();
+            var mediaUsage = MEDIA_USAGE.current();
+            if (mediaUsage != null) mediaUsage.recheck.run();
             usage = begin(key, credential, model, input.stream());
         }
         verifyBeforeSend(beforeSend, usage, abort);
@@ -1253,8 +1256,8 @@ public final class OpenAiChatAdapter implements AutoCloseable {
 
     private LlmUsageAttempt begin(
             LlmUsageStore.Key key, String credential, LlmRegistry.Model model, boolean streaming) {
-        if (MEDIA_USAGE.isBound()) {
-            var media = MEDIA_USAGE.get();
+        var media = MEDIA_USAGE.current();
+        if (media != null) {
             if (media.claimed || !media.key.equals(key))
                 throw new IllegalStateException("Invalid remote media admission");
             media.claimed = true;
@@ -1481,7 +1484,7 @@ public final class OpenAiChatAdapter implements AutoCloseable {
         ApacheLlmTransport.Request request;
         try {
             var authorization = azure.authorize(base, secret, remaining(deadline), abort);
-            if (authorization.exchanged() || MEDIA_USAGE.isBound()) afterExchange.run();
+            if (authorization.exchanged() || MEDIA_USAGE.current() != null) afterExchange.run();
             remaining(deadline);
             if (abort.isAborted()) throw new IOException("Request aborted");
             var headers = new java.util.HashMap<>(authorization.headers());

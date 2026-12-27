@@ -1,5 +1,6 @@
 package icu.funkye.clever.llm;
 
+import icu.funkye.clever.routing.RequestBinding;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -16,14 +17,14 @@ public enum LlmInstructionPolicy {
     PRESERVE("preserve"),
     AS_USER("as_user");
 
-    private static final ScopedValue<LlmInstructionPolicy> CURRENT = ScopedValue.newInstance();
+    private static final RequestBinding<LlmInstructionPolicy> CURRENT = new RequestBinding<>();
 
     static LlmInstructionPolicy current() {
-        return CURRENT.isBound() ? CURRENT.get() : LEGACY;
+        return java.util.Objects.requireNonNullElse(CURRENT.current(), LEGACY);
     }
 
     <T> T call(java.util.concurrent.Callable<T> action) throws Exception {
-        return ScopedValue.where(CURRENT, this).call(action::call);
+        return CURRENT.call(this, action);
     }
 
     private final String wire;

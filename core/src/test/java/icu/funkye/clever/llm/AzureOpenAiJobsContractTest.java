@@ -46,6 +46,69 @@ class AzureOpenAiJobsContractTest {
     }
 
     @Test
+    void fineTuningMetadataCanBeDeniedWithoutCallingTheFileOrJobProvider() throws Exception {
+        var rules = LlmGuardrailBindings.parse(
+                """
+                {"definitions":[{"id":"check","local":{"mode":"enforce","rules":[
+                  {"direction":"input","action":"block","literal":"restricted"}]}}],
+                 "bindings":[{"guardrail_id":"check","scope":"deployment","surface":"fine_tuning"}]}
+                """);
+        try (var fixture = new AzureOpenAiMediaContractTest.Fixture(new LlmChatGuardrails(null, rules))) {
+            fixture.onResource.set((exchange, path, body) -> azureReply(exchange, path, body, true));
+            var provider = fixture.provider("v1", ENTRA);
+            var files = fixture.alias(provider, LlmRegistry.Capability.FILES);
+            var tuning = fixture.alias(provider, LlmRegistry.Capability.FINE_TUNING);
+            var caller = fixture.caller(files, tuning);
+            var training = upload(fixture, caller, "v1", true, "fine-tune", "training.jsonl", TRAINING_CONTENT);
+            var request =
+                    """
+                    {"model":"%s","training_file":"%s","metadata":{"pipeline":"restricted"},"method":{"type":"supervised"}}
+                    """
+                            .formatted(tuning, training);
+            assertThat(json(fixture.gateway.post("/v1/fine_tuning/jobs", caller, request), 422)
+                            .at("/error/code")
+                            .asText())
+                    .isEqualTo("guardrail_blocked");
+            assertThat(fixture.observed).isEmpty();
+            json(fixture.gateway.post("/v1/fine_tuning/jobs", caller, request.replace("restricted", "local")), 200);
+            assertThat(fixture.observed).hasSize(2);
+        }
+    }
+
+    @Test
+    void attachmentInspectsBatchCreationBeforeReadingTheFileAndLeavesFileBytesAlone() throws Exception {
+        var bindings = LlmGuardrailBindings.parse(
+                """
+                {"definitions":[{"id":"screen","local":{"mode":"enforce","rules":[
+                  {"direction":"input","action":"block","literal":"restricted"},
+                  {"direction":"input","action":"block","literal":"你好"}]}}],
+                 "bindings":[{"guardrail_id":"screen","scope":"deployment","surface":"batches"}]}
+                """);
+        try (var fixture = new AzureOpenAiMediaContractTest.Fixture(new LlmChatGuardrails(null, bindings))) {
+            fixture.onResource.set((exchange, path, body) -> azureReply(exchange, path, body, true));
+            var provider = fixture.provider("v1", ENTRA);
+            var files = fixture.alias(provider, LlmRegistry.Capability.FILES);
+            var batch = fixture.alias(provider, LlmRegistry.Capability.BATCH);
+            var caller = fixture.caller(files, batch);
+            var fileId = upload(fixture, caller, "v1", true, "batch", "batch.jsonl", BATCH_CONTENT);
+            var body =
+                    """
+                    {"input_file_id":"%s","endpoint":"%s","completion_window":"24h","metadata":{"note":"restricted"}}
+                    """
+                            .formatted(fileId, CHAT);
+            assertThat(fixture.observed).isEmpty();
+            var blocked = json(fixture.gateway.post("/v1/batches", caller, body), 422);
+            assertThat(blocked.at("/error/code").asText()).isEqualTo("guardrail_blocked");
+            assertThat(blocked.toString()).doesNotContain("restricted");
+            assertThat(fixture.observed).isEmpty();
+            var accepted =
+                    json(fixture.gateway.post("/v1/batches", caller, body.replace("restricted", "ordinary")), 200);
+            assertThat(accepted.path("input_file_id").asText()).isEqualTo(fileId);
+            assertThat(fixture.observed).hasSize(2);
+        }
+    }
+
+    @Test
     void runsOwnedBatchAndFineTuningJobsOnDatedAndV1AzureResources() throws Exception {
         try (var fixture = new AzureOpenAiMediaContractTest.Fixture();
                 var exports = new LlmCloudUsageCapture(fixture.transport, fixture.usage);

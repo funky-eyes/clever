@@ -269,6 +269,52 @@ class LlmChatPolicyHttpTest {
                     } finally {
                         release.countDown();
                     }
+                    var path = "/teams/" + team + "/llm/models/" + model.id() + "/chat-policy";
+                    var configJson = OpenAiChatJson.JSON.readTree(
+                            """
+                        {"version":3,"guardrails":{"mode":"enforce","rules":[
+                           {"direction":"input","action":"redact","pii":"email"},
+                           {"direction":"input","action":"block","pii":"bank_card"},
+                           {"direction":"output","action":"redact","regex":"output-(marker)","capture_group":1}]},
+                         "cache_ttl_seconds":60}
+                        """);
+                    var before = hits.get();
+                    assertThat(gateway.put(path, first, configJson.toString()).statusCode())
+                            .isIn(401, 403);
+                    assertThat(gateway.put(path, operator, configJson.toString().replace("bank_card", "unknown"))
+                                    .statusCode())
+                            .isEqualTo(400);
+                    assertThat(registry.chatPolicy(team, model.id()).version()).isEqualTo(3);
+                    var stored = json(gateway.put(path, operator, configJson.toString()), 200);
+                    assertThat(stored.at("/guardrails/rules")).isEqualTo(configJson.at("/guardrails/rules"));
+                    assertThat(json(gateway.get(path, operator), 200).at("/guardrails/rules"))
+                            .isEqualTo(configJson.at("/guardrails/rules"));
+                    assertThat(gateway.put(path, operator, configJson.toString())
+                                    .statusCode())
+                            .isEqualTo(409);
+                    var card = prompt("4111 1111 1111 1111");
+                    assertThat(gateway.post(CHAT, null, card).statusCode()).isEqualTo(401);
+                    assertThat(gateway.post(CHAT, first, card).statusCode()).isEqualTo(422);
+                    assertThat(hits).hasValue(before);
+                    for (int count = 1; count <= 2; count++) {
+                        var allowed = gateway.post(CHAT, first, prompt("test@example.invalid"));
+                        assertThat(message(allowed)).isEqualTo("answer");
+                        assertThat(received.get().at("/messages/0/content").asText())
+                                .isEqualTo("[REDACTED]");
+                        assertThat(hits).hasValue(before + count);
+                    }
+                    assertThat(message(gateway.post(CHAT, first, prompt("needs-mask"))))
+                            .isEqualTo("output-[REDACTED]");
+                    var scoped = gateway.post(CHAT, first, streamRequest);
+                    assertThat(scoped.statusCode()).isEqualTo(200);
+                    assertThat(scoped.body())
+                            .contains("output-", "[REDACTED]", "[DONE]")
+                            .doesNotContain("marker");
+                    assertThat(hits).hasValue(before + 4);
+                    assertThat(message(gateway.post(CHAT, foreign, prompt("test@example.invalid"))))
+                            .isEqualTo("answer");
+                    assertThat(received.get().at("/messages/0/content").asText())
+                            .isEqualTo("test@example.invalid");
                 }
             }
         } finally {
@@ -585,6 +631,27 @@ class LlmChatPolicyHttpTest {
                             .isEqualTo("answer");
                     assertThat(events)
                             .contains(new LlmChatGuardrails.Event(INPUT, MONITOR, LlmChatGuardrails.Outcome.BLOCK));
+                }
+                String overlaps =
+                        """
+                        {"definitions":[{"id":"global","local":{"mode":"enforce","rules":[
+                          {"direction":"input","action":"block","literal":"scoped-text"}]},
+                          "exclude":[{"scope":"caller","scope_id":"%s"}]}],
+                         "bindings":[
+                          {"guardrail_id":"global","scope":"deployment"},
+                          {"guardrail_id":"global","scope":"model","scope_id":"%s","priority":10},
+                          {"guardrail_id":"global","scope":"caller","scope_id":"%s","priority":20}]}
+                        """
+                                .formatted(caller.jti(), chat.id(), caller.jti());
+                try (var gateway = boundGateway(callers, adapter, overlaps, events, TelemetryTracer.disabled())) {
+                    int before = chatHits.get();
+                    assertThat(message(gateway.post(CHAT, bearer, prompt("scoped-text"))))
+                            .isEqualTo("answer");
+                    assertThat(json(gateway.post(CHAT, JWT.issueApiToken(noEmbedding), prompt("scoped-text")), 422)
+                                    .at("/error/code")
+                                    .asText())
+                            .isEqualTo("guardrail_blocked");
+                    assertThat(chatHits).hasValue(before + 1);
                 }
             }
         } finally {

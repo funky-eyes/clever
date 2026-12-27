@@ -528,9 +528,14 @@ class LlmDatabaseOutageHttpTest {
 
     @Test
     void warmChatSurvivesDatabaseStopAndFlushesAfterRestart(@TempDir Path directory) throws Exception {
-        Server database = Server.createTcpServer("-tcpPort", "0", "-baseDir", directory.toString(), "-ifNotExists")
-                .start();
-        int port = database.getPort();
+        try (var database = new FileDatabaseProcess(directory)) {
+            database.start();
+            verifyWarmChatRecovery(database);
+        }
+    }
+
+    private void verifyWarmChatRecovery(FileDatabaseProcess database) throws Exception {
+        int port = database.port;
         String url = "jdbc:h2:tcp://127.0.0.1:" + port + "/outage;MODE=MySQL;DATABASE_TO_LOWER=TRUE";
         var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
         var jwt = new LocalJwtService(Optional.of("test-only-h2-tcp-outage-signing-key"));
@@ -636,7 +641,9 @@ class LlmDatabaseOutageHttpTest {
                             && durable.aggregate(team, token.jti(), "model").attempts() < 1) Thread.sleep(25);
                     assertThat(durable.aggregate(team, token.jti(), "model").attempts())
                             .isOne();
+                    database.checkpoint(url);
                     database.stop();
+                    assertThat(database.isRunning()).isFalse();
                     long failureDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
                     while (System.nanoTime() < failureDeadline && snapshot.refreshFailures() == 0) Thread.sleep(25);
                     assertThat(snapshot.refreshFailures()).isPositive();
@@ -661,13 +668,7 @@ class LlmDatabaseOutageHttpTest {
                     assertThat(explanation.body()).contains("completed");
                     assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - explanationStarted))
                             .isLessThan(2000);
-                    database = Server.createTcpServer(
-                                    "-tcpPort",
-                                    Integer.toString(port),
-                                    "-baseDir",
-                                    directory.toString(),
-                                    "-ifNotExists")
-                            .start();
+                    database.start();
                     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
                     while (System.nanoTime() < deadline) {
                         try {
@@ -692,9 +693,7 @@ class LlmDatabaseOutageHttpTest {
                 }
             }
         } finally {
-            database.stop();
             upstream.stop(0);
-            assertThat(database.isRunning(false)).isFalse();
         }
     }
 
@@ -1089,10 +1088,10 @@ class LlmDatabaseOutageHttpTest {
     }
 
     /** A separate H2 process makes each outage a real database crash and file reopen. */
-    private static final class FileDatabaseProcess implements AutoCloseable {
+    static final class FileDatabaseProcess implements AutoCloseable {
         private final Path directory;
         private final Path output;
-        private final int port;
+        final int port;
         private Process process;
 
         FileDatabaseProcess(Path directory) throws IOException {

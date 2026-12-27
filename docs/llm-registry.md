@@ -1328,13 +1328,38 @@ These optional boolean settings default to `false`. Enable them only after all s
 
 ### Local Chat guardrails
 
-The policy covers `POST /v1/chat/completions` regardless of the supported upstream Chat adapter. Input checks inspect message text, typed text parts joined in message order, and assistant reasoning text. Output checks inspect the normalized assistant content, refusal, and reasoning text in Chat JSON or SSE. A policy accepts 1–32 rules, each with an `input`, `output`, or `both` direction and a `block` or `redact` action. Set exactly one nonblank `literal` or `regex`, up to 256 UTF-16 code units. Keywords are case-sensitive by default. Set `case_sensitive: false` for Unicode simple case folding. Regex uses RE2/J search semantics on each inspected field. Use `(?i)` for case-insensitive regex. Backreferences, lookarounds, large repetition expansion and oversized compiled programs are rejected on save. Regex evaluation has a work budget. Exhaustion is an inspection error. An enforcing regex redaction that finds a zero-width match blocks delivery. The policy does not inspect tool definitions or argument strings, image/audio payloads or URLs, or schema metadata. Native Anthropic Messages, Responses, and other inference endpoints have separate protocol boundaries outside this policy.
+The policy covers `POST /v1/chat/completions` regardless of the supported upstream Chat adapter. Input checks inspect message text, typed text parts joined in message order, and assistant reasoning text. Output checks inspect the normalized assistant content, refusal, and reasoning text in Chat JSON or SSE. A policy accepts 1–32 rules, each with an `input`, `output`, or `both` direction and a `block` or `redact` action. Choose one of `literal`, `regex` or `pii` per rule. Literal and regex text must be nonblank and at most 256 UTF-16 code units. Keywords are case-sensitive by default. Set `case_sensitive: false` for Unicode simple case folding. Regex uses RE2/J search semantics on each inspected field. Use `(?i)` for case-insensitive regex. Backreferences, lookarounds, large repetition expansion and oversized compiled programs are rejected on save. Regex evaluation has a work budget. Exhaustion is an inspection error. An enforcing regex redaction that finds a zero-width match blocks delivery. For tool calls, see the [inspection boundaries](llm-aisix-chat-tool-inspection.md). The text rules skip image and audio bytes, URLs in media parts and schema metadata. Native Anthropic Messages, Responses, and other inference endpoints have separate protocol boundaries outside this policy.
 
 - `monitor` preserves the original content and SSE timing. Gateway logs record the direction, mode, and decision without including the prompt, output, or literal. An inspection error is recorded and the original traffic continues.
 - `enforce` checks input before cache lookup or provider dispatch. A block takes precedence over redaction and returns HTTP 422 with `guardrail_blocked` for JSON. Redaction replaces the matching text with `[REDACTED]` before forwarding input or delivering output. A redaction match in structured assistant content blocks delivery to preserve the requested JSON format. A buffered inspection error returns `guardrail_unavailable` with HTTP 503 on input or 502 on output.
 - SSE enforcement holds up to 1 MiB and 4,096 normalized frames before releasing content. It matches text split across deltas in the same field. A blocked, incomplete, malformed, or oversized stream terminates with an SSE error and without `[DONE]`. Full-stream checking delays delivery of the first content frame. In-flight streams use the policy selected at dispatch. Regex monitoring inspects bounded assembled text at the end of a stream while content frames continue to flow.
 
-For an input or both-direction literal rule, set `join_messages: true` or turn on **Match across messages**. In addition to checking individual fields, Clever joins the nonempty visible message text in the rule's effective input window with one newline between messages. A literal that crosses a message boundary must include that newline. The rule uses its existing case-sensitivity setting. Joined matches can block or redact. Redaction applies to the matched text inside each affected message and preserves the messages and their roles. Reasoning remains a separate field. Each joined window can contain up to 1,048,576 UTF-16 code units, including separators. An oversized window follows the policy's inspection-error behavior. Existing rules keep field-by-field matching, and regex rules and output-only rules cannot use this option.
+### Local sensitive data rules
+
+Upgrade every serving replica before saving these rules. Remove them before downgrading. The **Chat policy** editor and API support the same selectors. Try a rule in `monitor` with synthetic examples first. Set the policy to `enforce` to block or mask actual matches. A local rule does not send text to a separate inspection service. Any other enabled services retain their own data flows.
+
+```json
+{
+  "mode": "enforce",
+  "rules": [
+    {"direction": "both", "action": "redact", "pii": "email"},
+    {"direction": "input", "action": "redact", "regex": "ref=([a-z]+);", "capture_group": 1}
+  ]
+}
+```
+
+The second rule changes `ref=example;` to `ref=[REDACTED];`. By default a custom regex selects the whole match. Only the integer `1` selects the first capturing group. Alternatives in which that group does not participate are skipped. A participating empty capture fails closed on enforcing redaction. Only literal rules accept `case_sensitive` and `join_messages`.
+
+| `pii` selector | Text considered for matching |
+| --- | --- |
+| `email`, `china_mobile`, `us_ssn`, `ip_address` | Common ASCII email addresses, 11-digit mainland China mobile numbers, hyphenated US Social Security numbers and dotted-decimal IPv4 addresses |
+| `china_id_card` | 18 characters with a valid check digit, including a final X or x |
+| `bank_card` | 13–19 contiguous digits or selected space- or hyphen-separated groups, with a Luhn check. For a valid 4–4–4–4 number followed by a separated three-digit suffix, masking includes the suffix. |
+| `api_key`, `jwt`, `private_key` | Selected token prefixes and lengths, three-part JWT-like strings and PEM private key blocks |
+
+These are pattern checks using RE2/J and ASCII word boundaries where applicable. They can miss other formats and match synthetic values. Check digits cannot establish that a document or account exists. Use sample traffic to assess false positives and missed matches. Separate rules apply to each field and each inspection window. No detector reads binary audio or images.
+
+For an input or both-direction literal rule, set `join_messages: true` or turn on **Match across messages**. In addition to checking individual fields, Clever joins the nonempty visible message text in the rule's effective input window with one newline between messages. A literal that crosses a message boundary must include that newline. The rule uses its existing case-sensitivity setting. Joined matches can block or redact. Redaction applies to the matched text inside each affected message and preserves the messages and their roles. Reasoning remains a separate field. Each joined window can contain up to 1,048,576 UTF-16 code units, including separators. An oversized window follows the policy's inspection-error behavior. Existing rules keep field-by-field matching, and only literal rules with an input direction can use this option.
 
 ### Reusable Chat guardrail bindings
 
@@ -1387,6 +1412,18 @@ The catalog limits configuration to 32 definitions, 128 bindings, 64 local rules
 ### Protocol and route guardrail bindings
 
 Bindings with the existing model, tag, team, caller and deployment selectors apply to Chat Completions by default. Add a `surface` to apply that binding to another protocol. Use `messages` for Anthropic Messages, `responses` for OpenAI Responses, `gemini` for Gemini generate and stream actions, `completions` for legacy text completions, and `rerank` for the normalized rerank endpoint. Set a separate binding for each surface where the definition should apply. On these surfaces Clever checks projected text after request validation and authorization, before generation dispatch, and checks the projected successful response before delivery. Messages token counting has only an input check. Messages and Responses with these bindings bypass Headroom for the guarded request. A Gemini request with a protocol binding bypasses the Chat cache on the Gemini-to-Chat bridge. A protected legacy completion with numeric token IDs is unavailable for input inspection. Monitor rules allow the request to continue.
+
+Media and job bindings use local rules. Bind each surface separately. Roll out support on every replica before enabling these bindings and remove them before a downgrade.
+
+| Surface | Input | Output |
+| --- | --- | --- |
+| `speech` | Speech text and instructions | None |
+| `image_generation`, `image_editing` | Prompt | None |
+| `embeddings` | Text inputs. No token decoding | None |
+| `batches`, `fine_tuning` | Validated job creation JSON, including metadata, before any provider file lookup | None |
+| `audio_transcription`, `audio_translation` | Optional prompt only | Projected JSON transcript, plain text, SRT and VTT. Streaming transcription checks joined deltas, joined segments and the final transcript separately |
+
+Set every rule on an input-only surface to `direction=input`. Enforcement buffers a bounded transcription stream until completion. An inspection failure in monitor mode leaves the response unchanged. No rule here reads file contents, filenames, image bytes, synthesized sound or embedding vectors. Job status, listing and cancellation remain separate operations.
 
 For [WebSocket text inspection](llm-realtime-traffic.md#what-the-websocket-guardrails-inspect), bind `realtime` or `fun_asr` explicitly. Both accept local rules. Each check covers one complete reassembled message. Realtime checks the serialized text, including escaped views. Fun-ASR checks decoded commands and transcript text per task. Audio is outside the inspection boundary. Deploy the new version on every serving replica before adding either surface and remove those bindings before downgrading.
 
@@ -1853,6 +1890,27 @@ The gateway records the original team, creator, alias and provider version. A ca
 Only for clients authorized to see signed URLs, set `CLEVER_LLM_VIDEO_REDIRECT_ORIGINS` to a comma-separated subset of trusted HTTPS origins. For matching assets, the content route checks the current caller, job and provider again, then returns HTTP 302 with a non-cacheable Location and `Referrer-Policy: no-referrer`. A client must keep the URL private, strip credentials, verify TLS and enforce its own download limits. Revoking a gateway grant cannot recall an issued URL. See [video origin configuration](CONFIGURATION.md#video-asset-delivery).
 
 Video creation consumes request and concurrency quota, and the usage ledger records the submitted attempt. The provider bills per video generation. Use the provider invoice to reconcile video charges. A lost submission acknowledgement may leave a billable job at the provider. Check the provider before resubmitting.
+
+### Video prompt rules
+
+To inspect the decoded `prompt` in a JSON or multipart `POST /v1/videos`, deploy a [reusable binding](#reusable-chat-guardrail-bindings) with an explicit `video` surface. Video submissions have no rules by default. A Chat binding alone leaves them unchanged. Apply the same startup settings to every replica. The example uses a model registration ID in `scope_id`. Replace it with the ID of the granted video alias. The other available selectors are `deployment`, `team`, `caller` and `model_tag`.
+
+```json
+{
+  "definitions": [
+    {"id":"prompt-check","local":{"mode":"enforce","rules":[
+      {"direction":"input","action":"block","literal":"private storyboard"}
+    ]}}
+  ],
+  "bindings": [
+    {"guardrail_id":"prompt-check","surface":"video","scope":"model","scope_id":"video-model-id"}
+  ]
+}
+```
+
+Clever checks the prompt after authorization and provider-specific input validation, before quota admission, usage recording or upstream submission. In `enforce` mode, a matching `block` or `redact` rule rejects the whole request with HTTP 422 and `guardrail_blocked`. In `monitor` mode, a match records an event and passes the original prompt through. Use local input rules only. Startup rejects semantic rules, output rules, message joining and latest-turn selection on this surface.
+
+The check excludes request metadata, media bytes, status polls and downloads. This scope follows the [AISIX video submission check](https://github.com/api7/aisix/blob/3061a56f4bd1bdd81d026d8065b777a2e18deec3/crates/aisix-proxy/src/videos.rs#L1855-L1938). It does not establish compatibility with other AISIX inspection engines.
 
 ## Realtime WebSocket
 

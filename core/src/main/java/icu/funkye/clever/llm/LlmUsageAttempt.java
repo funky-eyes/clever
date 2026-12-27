@@ -3,6 +3,7 @@ package icu.funkye.clever.llm;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics;
 import icu.funkye.clever.observability.PlatformRuntimeMetrics.LlmStreamOutcome;
 import icu.funkye.clever.observability.TelemetryTracer;
+import icu.funkye.clever.routing.RequestBinding;
 import tools.jackson.databind.JsonNode;
 
 import java.sql.SQLException;
@@ -15,7 +16,7 @@ import java.util.regex.Pattern;
 /** Only the gateway key and numeric measurements survive transport completion. */
 final class LlmUsageAttempt {
     private static final System.Logger LOG = System.getLogger(LlmUsageAttempt.class.getName());
-    private static final ScopedValue<RoutedAttempt> ROUTE = ScopedValue.newInstance();
+    private static final RequestBinding<RoutedAttempt> ROUTE = new RequestBinding<>();
     private static final Pattern TRACE_MODEL = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.:/-]{0,254}");
 
     private record RoutedAttempt(
@@ -50,7 +51,7 @@ final class LlmUsageAttempt {
             LlmRoutingSignal.Attempt attempt,
             TelemetryTracer telemetry,
             String adapter,
-            ScopedValue.CallableOp<T, Exception> dispatch)
+            java.util.concurrent.Callable<T> dispatch)
             throws Exception {
         return withRoute(attempt, telemetry, adapter, null, dispatch);
     }
@@ -60,7 +61,7 @@ final class LlmUsageAttempt {
             TelemetryTracer telemetry,
             String adapter,
             String accountId,
-            ScopedValue.CallableOp<T, Exception> dispatch)
+            java.util.concurrent.Callable<T> dispatch)
             throws Exception {
         return withRoute(attempt, telemetry, adapter, accountId, null, dispatch);
     }
@@ -71,16 +72,16 @@ final class LlmUsageAttempt {
             String adapter,
             String accountId,
             LlmHeadroomEstimates headroom,
-            ScopedValue.CallableOp<T, Exception> dispatch)
+            java.util.concurrent.Callable<T> dispatch)
             throws Exception {
         if (headroom != null) headroom.beginAttempt();
-        return ScopedValue.where(ROUTE, new RoutedAttempt(attempt, telemetry, adapter, accountId, headroom))
-                .call(dispatch);
+        return ROUTE.call(new RoutedAttempt(attempt, telemetry, adapter, accountId, headroom), dispatch);
     }
 
     // Even an ordinary nested dispatch owns its own route. Do not inherit a parent turn's estimate.
     static LlmHeadroomEstimates headroomEstimates() {
-        return ROUTE.isBound() ? ROUTE.get().headroom() : null;
+        var route = ROUTE.current();
+        return route == null ? null : route.headroom();
     }
 
     static LlmUsageAttempt begin(
@@ -124,7 +125,7 @@ final class LlmUsageAttempt {
             long leaseMillis,
             PlatformRuntimeMetrics metrics,
             boolean countOnly) {
-        var route = ROUTE.isBound() ? ROUTE.get() : null;
+        var route = ROUTE.current();
         try {
             long started = System.currentTimeMillis();
             boolean admitted;
