@@ -27,6 +27,28 @@ try {
       .first()
       .click();
   }
+  async function selectRouting(control, label, multiple = false) {
+    // Make room for the menu before opening it. Scrolling a portaled option can move its trigger.
+    await control.scrollIntoViewIfNeeded();
+    await control.evaluate(el => el.scrollIntoView({ block: 'start', inline: 'nearest', behavior: 'instant' }));
+    await control.click();
+    // A closing popup can still be visible when the same routing control reopens.
+    const expanded = control.and(page.locator('[aria-expanded="true"][aria-controls]'));
+    const list = await expanded.getAttribute('aria-controls');
+    const id = await control.getAttribute('id');
+    const popup = page.locator('.ant-select-dropdown').filter({ has: page.locator(`[id="${list}"]`) });
+    // Filter the virtual status list to one physical row before clicking.
+    if (multiple) await control.fill(label);
+    const options = popup.locator(multiple ? '.ant-select-item-option:only-child' : '.ant-select-item-option');
+    await options.filter({ has: page.getByText(label, { exact: true }) }).click();
+    const host = dialog.locator('.ant-select').filter({ has: page.locator(`input[id="${id}"]`) });
+    const selected = multiple ? host.locator('.ant-select-selection-item').filter({ hasText: label }) : host;
+    await selected.waitFor();
+    if (multiple) await control.press('Escape');
+    await popup.waitFor({ state: 'hidden' });
+    await control.and(page.locator('[aria-expanded="false"]')).waitFor();
+    assert.equal((await selected.innerText()).trim(), label);
+  }
   async function verifyConditionalQuota() {
     const name = 'Acceptance window';
     const policy = page.getByRole('row').filter({ hasText: name });
@@ -346,11 +368,12 @@ try {
     await select(dialog.getByLabel('Provider', { exact: true }), 'Standby');
     await dialog.getByLabel('Provider model ID').fill('standby-native');
     const routingStrategy = dialog.getByLabel('Routing strategy', { exact: true });
-    await select(routingStrategy, 'Lowest cost');
+    await selectRouting(routingStrategy, 'Lowest cost');
     await dialog.getByText('Uses current model prices in a common currency.', { exact: true }).waitFor();
-    await select(routingStrategy, 'Lowest latency');
+    await selectRouting(routingStrategy, 'Lowest latency');
     await dialog.getByText('Uses recent successful calls for this team and model alias.', { exact: true }).waitFor();
-    await select(routingStrategy, 'Lowest load');
+    await selectRouting(routingStrategy, 'Lowest load');
+    await dialog.getByText('Uses in-flight attempts from all replicas, adjusted by target weight.', { exact: true }).waitFor();
     await dialog.getByRole('spinbutton', { name: /Primary target weight/ }).fill('2');
     const maxFallbacks = dialog.getByRole('spinbutton', { name: /Maximum fallback targets/ });
     const retries = dialog.getByRole('spinbutton', { name: /Retries per target/ });
@@ -366,7 +389,7 @@ try {
     const backoff = dialog.getByLabel('Same-target wait', { exact: true });
     await select(backoff, 'Exponential with jitter');
     await maxRetryAfter.fill('1500');
-    await select(dialog.getByLabel('Retryable upstream statuses'), '503');
+    await selectRouting(dialog.getByLabel('Retryable upstream statuses'), '503', true);
     await dialog.getByText('Retry policy', { exact: true }).click();
     const healthSwitch = dialog.getByRole('switch', { name: 'Enable target health checks' });
     const threshold = dialog.getByRole('spinbutton', { name: /Consecutive failures/ });
@@ -385,14 +408,17 @@ try {
     assert.equal(await cooldownHint.inputValue(), '0');
     await customTriggers.click();
     const codes = dialog.getByLabel('Cooldown HTTP statuses', { exact: true });
-    await select(codes, '401');
-    await codes.press('Escape');
+    await selectRouting(codes, '401', true);
     await countTimeouts.click();
     await countTransport.click();
     await cooldownHint.fill('120000');
     const savedTargets = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().endsWith('/fallbacks'));
     await ok();
-    assert.equal((await savedTargets).status(), 200);
+    const savedRouting = await savedTargets;
+    assert.equal(savedRouting.status(), 200);
+    const routing = savedRouting.request().postDataJSON();
+    assert.equal(routing.strategy, 'least_busy');
+    assert.deepEqual(routing.health_policy.trigger_statuses, [401]);
     await dialog.waitFor({ state: 'hidden' });
     await page.reload();
     await page.getByRole('menuitem', { name: 'LLM gateway', exact: true }).click();
