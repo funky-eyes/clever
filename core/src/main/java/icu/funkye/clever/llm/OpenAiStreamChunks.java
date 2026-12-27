@@ -224,8 +224,7 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
         var calls = delta.path("tool_calls");
         if (!OpenAiTools.absent(calls)) {
             if (state.toolCalls == null) state.toolCalls = new OpenAiTools.Stream(tools);
-            state.toolCalls.accept(calls);
-            target.set("tool_calls", calls);
+            target.set("tool_calls", state.toolCalls.accept(calls));
         }
         var finish = choice.get("finish_reason");
         if (finish == null || finish.isNull()) {
@@ -234,6 +233,8 @@ final class OpenAiStreamChunks implements OpenAiStreams.CompletionChunks {
         }
         if (!finish.isTextual() || !OpenAiChatJson.FINISH.contains(finish.textValue()))
             throw OpenAiApi.Failure.provider();
+        if ("stop".equals(finish.textValue()) && state.toolCalls != null && state.toolCalls.inferredIndices())
+            finish = OpenAiChatJson.JSON.getNodeFactory().stringNode("tool_calls");
         if ("tool_calls".equals(finish.textValue()) && (state.toolCalls == null || !state.toolCalls.complete())
                 || "stop".equals(finish.textValue()) && (state.toolCalls != null || state.legacy != null))
             throw OpenAiApi.Failure.provider();

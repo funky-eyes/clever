@@ -1,5 +1,7 @@
 # LLM accounting strategies
 
+The [controlled measurements](llm-accounting-measurements.md) compare warm admissions, rebuild costs, shared quotas and the earlier strategy revisions.
+
 The gateway selects an accounting strategy at startup. `LlmAsyncUsageStore` keeps the shared request lifecycle, local routing observations and explanation publishing. `LlmLocalAccounting` reserves against the local budget and publishes usage for asynchronous delivery. `LlmDatabaseAccounting` reserves and settles against the configured JDBC primary. The `LlmAccountingStrategy` contract keeps these responsibilities together so a future backend can define its own reservation and settlement behavior.
 
 Each attempt claims its request ID and attempt number before admission. Local quota checks run before capacity checks, so an exhausted limit retains its 429 response even under capacity pressure. If a later admission step fails, only that attempt's local reservations are cancelled. Database admission does not hold a connection during upstream inference. A pending local rate reservation cannot expire while its database admission is unresolved.

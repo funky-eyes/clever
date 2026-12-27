@@ -21,7 +21,7 @@ from h2.connection import H2Connection
 from h2.events import DataReceived, ResponseReceived, StreamEnded
 from h2.settings import SettingCodes
 
-from smoke_llm_openai_sdk import Provider, gateway, setup
+from smoke_llm_openai_sdk import Provider, gateway, setup, wait_caller_snapshots
 
 
 class StreamProvider(Provider):
@@ -174,6 +174,7 @@ def exercise(jar):
             with gateway(jar, root, settings) as (base, admin, _):
                 port = urlsplit(base).port
                 token = setup(base, admin, f"http://127.0.0.1:{provider.server_port}/v1", "fixture")["access_token"]
+                wait_caller_snapshots((base,), token, ("chat",))
                 for mode in ("ok", "abort"):
                     provider.cancelled.clear()
                     h2_chat(port, token, provider, mode)

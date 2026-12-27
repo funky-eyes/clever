@@ -11,7 +11,7 @@ from urllib.request import Request, urlopen
 
 from openai import OpenAI
 
-from smoke_llm_openai_sdk import Provider, ThreadingHTTPServer, api, expect_error, gateway
+from smoke_llm_openai_sdk import Provider, ThreadingHTTPServer, api, expect_error, gateway, wait_caller_snapshots
 
 
 MARKER = "fixture-reasoning-a76e"
@@ -116,6 +116,7 @@ def verify(upstream, base, admin):
         "name": "reasoning-client", "team_id": team, "permissions": ["llm.invoke"],
         "allowed_model_ids": [primary, routed, native, reason_only],
     }, 201)["access_token"]
+    wait_caller_snapshots((base,), token, ("plain", "routed", "native-only", "reason-only"))
 
     user = {"role": "user", "content": "Read the city name."}
     with OpenAI(base_url=base + "/v1", api_key=token, max_retries=0) as client:

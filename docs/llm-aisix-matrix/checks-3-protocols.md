@@ -400,6 +400,14 @@ Clever additionally mounts the fine-tuning job events collection with job-scoped
 
 **Result file ownership and outage** · Unverified · P1 · [#450](https://github.com/funky-eyes/clever/issues/450) · [#446](https://github.com/funky-eyes/clever/issues/446)
 
+**[Later evidence](evidence.md)**
+
+- [PR 548 · JdbcLlmJobStore.java](https://github.com/funky-eyes/clever/blob/a33fa9dcaf76f191d038fdacd1f1eb0d5e121a32/core/src/main/java/icu/funkye/clever/persistence/jdbc/JdbcLlmJobStore.java) Optional terminal summaries follow the successful initial insert or terminal update. The committed winner publishes the first terminal transition. This boundary does not establish remote receipt, batch output ownership or per-line attribution.
+- [PR 550 · LlmLocalJobStoreTest.java](https://github.com/funky-eyes/clever/blob/97d6919e28684161086a2a23c66cfd02f99650a9/core/src/test/java/icu/funkye/clever/llm/LlmLocalJobStoreTest.java) Run the terminal update during the simulated outage and keep the reservation unavailable until recovery. Observe application state and retry behavior separately from the H2 server lifecycle.
+- [PR 550 · LlmLocalJobStoreTest.java](https://github.com/funky-eyes/clever/blob/e0e7fab8e7f28267e945fbda768fa364eac9374f/core/src/test/java/icu/funkye/clever/llm/LlmLocalJobStoreTest.java) The worker must reach an actual failed terminal update while the database is unavailable. This isolated store case and the HTTP outage fixture use different failure modes. Neither proves recovery under arbitrary outages.
+
+**Pinned comparison**
+
 Compare output-file binding creation, terminal records seen by a teammate, loss of a grant, database unavailability, cancellation races and repeat reads. Keep the creating identity distinct from the polling identity.
 
 **0.4.0 review · Controlled comparison.** Run the specified comparison with identical inputs and record both observed outcomes before changing the release assessment.
@@ -511,6 +519,16 @@ Compare task start, continue and finish events, binary audio transport, transcri
 
 **URL rewrites before typed dispatch** · Difference · P1 · [#450](https://github.com/funky-eyes/clever/issues/450) · [#449](https://github.com/funky-eyes/clever/issues/449)
 
+**[Later evidence](evidence.md)**
+
+- [PR 549 · LlmUrlRewrites.java](https://github.com/funky-eyes/clever/blob/efb2d265efc6d69bc3ca4c89996b6e82d63a8079/core/src/main/java/icu/funkye/clever/llm/LlmUrlRewrites.java) A startup option now maps canonical paths on selected transport hosts to ten allowlisted typed operations or a registered mount. The first matching rule wins. Compare host specificity, anchor syntax and reserved path precedence before translating an AISIX route.
+- [PR 549 · LlmUrlRewritesTest.java](https://github.com/funky-eyes/clever/blob/efb2d265efc6d69bc3ca4c89996b6e82d63a8079/core/src/test/java/icu/funkye/clever/llm/LlmUrlRewritesTest.java) Controlled tests require the effective path before snapshot and plugin selection, registered targets with compatible methods, bounded mount expansions and preservation of the original transport identity. Deployment proxy behavior still requires verification.
+- [PR 549 · LlmPassthroughHttpTest.java](https://github.com/funky-eyes/clever/blob/efb2d265efc6d69bc3ca4c89996b6e82d63a8079/core/src/test/java/icu/funkye/clever/llm/LlmPassthroughHttpTest.java) The controlled HTTP fixture checks mounted path capture, inherited grants and method handling. A host rewrite cannot turn a client-provided URL into an upstream or create a new grant. Verify the intended passthrough precedence and revoked permissions on every replica.
+- [PR 549 · LlmUrlRewrites.java](https://github.com/funky-eyes/clever/blob/4e431c9ba59579dc2909721efdd7c322e862158d/core/src/main/java/icu/funkye/clever/llm/LlmUrlRewrites.java) Keep the original request method, query, body and transport identity. Canonical aliases cannot replace registered routes, WebSockets, management or arbitrary external destinations. Restricted mounts keep their own grant and query policies. Distinguish this from AISIX host precedence.
+- [PR 549 · LlmUrlRewritesTest.java](https://github.com/funky-eyes/clever/blob/4e431c9ba59579dc2909721efdd7c322e862158d/core/src/test/java/icu/funkye/clever/llm/LlmUrlRewritesTest.java) Check ordered matching, one-label wildcards, registered route precedence and failed startup for invalid rules. Before deployment, verify the reverse proxy preserves the intended authority and all replicas use the same configuration.
+
+**Pinned comparison**
+
 AISIX can rewrite a URL before host and typed routing. Clever's LLM registration has no equivalent pre-routing rewrite stage. Resolve rewritten paths and precedence explicitly when converting a route.
 
 **0.4.0 review · Close gap.** List required rewrite rules and test precedence before switching. A simple mount cannot represent all pre-routing rewrites.
@@ -523,6 +541,16 @@ AISIX can rewrite a URL before host and typed routing. Clever's LLM registration
 
 **Host priority over typed paths** · Difference · P1 · [#450](https://github.com/funky-eyes/clever/issues/450) · [#449](https://github.com/funky-eyes/clever/issues/449)
 
+**[Later evidence](evidence.md)**
+
+- [PR 549 · LlmUrlRewrites.java](https://github.com/funky-eyes/clever/blob/efb2d265efc6d69bc3ca4c89996b6e82d63a8079/core/src/main/java/icu/funkye/clever/llm/LlmUrlRewrites.java) A startup option now maps canonical paths on selected transport hosts to ten allowlisted typed operations or a registered mount. The first matching rule wins. Compare host specificity, anchor syntax and reserved path precedence before translating an AISIX route.
+- [PR 549 · LlmUrlRewritesTest.java](https://github.com/funky-eyes/clever/blob/efb2d265efc6d69bc3ca4c89996b6e82d63a8079/core/src/test/java/icu/funkye/clever/llm/LlmUrlRewritesTest.java) Controlled tests require the effective path before snapshot and plugin selection, registered targets with compatible methods, bounded mount expansions and preservation of the original transport identity. Deployment proxy behavior still requires verification.
+- [PR 549 · LlmPassthroughHttpTest.java](https://github.com/funky-eyes/clever/blob/efb2d265efc6d69bc3ca4c89996b6e82d63a8079/core/src/test/java/icu/funkye/clever/llm/LlmPassthroughHttpTest.java) The controlled HTTP fixture checks mounted path capture, inherited grants and method handling. A host rewrite cannot turn a client-provided URL into an upstream or create a new grant. Verify the intended passthrough precedence and revoked permissions on every replica.
+- [PR 549 · LlmUrlRewrites.java](https://github.com/funky-eyes/clever/blob/4e431c9ba59579dc2909721efdd7c322e862158d/core/src/main/java/icu/funkye/clever/llm/LlmUrlRewrites.java) Keep the original request method, query, body and transport identity. Canonical aliases cannot replace registered routes, WebSockets, management or arbitrary external destinations. Restricted mounts keep their own grant and query policies. Distinguish this from AISIX host precedence.
+- [PR 549 · LlmUrlRewritesTest.java](https://github.com/funky-eyes/clever/blob/4e431c9ba59579dc2909721efdd7c322e862158d/core/src/test/java/icu/funkye/clever/llm/LlmUrlRewritesTest.java) Check ordered matching, one-label wildcards, registered route precedence and failed startup for invalid rules. Before deployment, verify the reverse proxy preserves the intended authority and all replicas use the same configuration.
+
+**Pinned comparison**
+
 A matching AISIX passthrough host can override typed routes, including selected Gemini paths. Clever gives built-in and reserved paths precedence and considers mounted aliases at fallback.
 
 **0.4.0 review · Retain design.** Keep one caller credential and reserved route precedence. Translate method, mount, identity and grants explicitly.
@@ -534,6 +562,14 @@ A matching AISIX passthrough host can override typed routes, including selected 
 ### W08
 
 **Fixed method and alias** · Difference · P1 · [#450](https://github.com/funky-eyes/clever/issues/450)
+
+**[Later evidence](evidence.md)**
+
+- [PR 549 · LlmUrlRewrites.java](https://github.com/funky-eyes/clever/blob/efb2d265efc6d69bc3ca4c89996b6e82d63a8079/core/src/main/java/icu/funkye/clever/llm/LlmUrlRewrites.java) A startup option now maps canonical paths on selected transport hosts to ten allowlisted typed operations or a registered mount. The first matching rule wins. Compare host specificity, anchor syntax and reserved path precedence before translating an AISIX route.
+- [PR 549 · LlmPassthroughHttpTest.java](https://github.com/funky-eyes/clever/blob/efb2d265efc6d69bc3ca4c89996b6e82d63a8079/core/src/test/java/icu/funkye/clever/llm/LlmPassthroughHttpTest.java) The controlled HTTP fixture checks mounted path capture, inherited grants and method handling. A host rewrite cannot turn a client-provided URL into an upstream or create a new grant. Verify the intended passthrough precedence and revoked permissions on every replica.
+- [PR 549 · LlmUrlRewrites.java](https://github.com/funky-eyes/clever/blob/4e431c9ba59579dc2909721efdd7c322e862158d/core/src/main/java/icu/funkye/clever/llm/LlmUrlRewrites.java) Keep the original request method, query, body and transport identity. Canonical aliases cannot replace registered routes, WebSockets, management or arbitrary external destinations. Restricted mounts keep their own grant and query policies. Distinguish this from AISIX host precedence.
+
+**Pinned comparison**
 
 Clever exposes a fixed passthrough alias for one registered HTTP operation and supports GET, POST, PUT, PATCH or DELETE. The pinned AISIX router uses passthrough route matching. Translate the host, path prefix and method together.
 

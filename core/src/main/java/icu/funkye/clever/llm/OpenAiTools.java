@@ -159,7 +159,7 @@ final class OpenAiTools {
         return argumentsStrictJson(arguments.textValue());
     }
 
-    /** Legacy arguments must be a bounded, complete, strict JSON object with no lone surrogate at any depth. */
+    /** Whole arguments must be one bounded, strict JSON object with no lone surrogate at any depth. */
     static boolean argumentsStrictJson(String arguments) {
         if (arguments.length() > MAX_LEGACY_ARGUMENTS) return false;
         return OpenAiChatJson.losslessArguments(arguments);
@@ -185,11 +185,19 @@ final class OpenAiTools {
         return new Selection(names, 1, true);
     }
 
-    record Selection(Set<String> names, int maxCalls, boolean legacy) {
+    record Selection(Set<String> names, int maxCalls, boolean legacy, boolean completeDeltas) {
         static final Selection NONE = new Selection(Set.of(), 0, false);
+
+        Selection(Set<String> names, int maxCalls, boolean legacy) {
+            this(names, maxCalls, legacy, false);
+        }
 
         Selection(Set<String> names, int maxCalls) {
             this(names, maxCalls, false);
+        }
+
+        Selection withCompleteDeltas() {
+            return legacy || maxCalls == 0 ? this : new Selection(names, maxCalls, false, true);
         }
     }
 
@@ -275,13 +283,17 @@ final class OpenAiTools {
         private final BitSet arguments = new BitSet();
         private final BitSet frame = new BitSet();
         private int started;
+        private boolean inferredIndices;
 
         Stream(Selection selection) {
             this.selection = selection;
         }
 
-        void accept(JsonNode calls) {
+        JsonNode accept(JsonNode calls) {
             if (!array(calls) || calls.size() > selection.maxCalls()) throw Failure.provider();
+            boolean omitted = !calls.get(0).has("index");
+            if (started != 0 && omitted != inferredIndices) throw Failure.provider();
+            if (omitted) return wholeCalls(calls);
             frame.clear();
             for (var call : calls) {
                 var index = call.path("index");
@@ -311,6 +323,31 @@ final class OpenAiTools {
                 if (fragment.isTextual()) arguments.set(position);
                 else if (!absent(fragment) || !first) throw Failure.provider();
             }
+            return calls;
+        }
+
+        // Some OpenAI-compatible streams omit indices for independent, fully formed calls. Never
+        // guess which earlier call an unindexed fragment belongs to, or mix the modes in a choice.
+        private JsonNode wholeCalls(JsonNode calls) {
+            if (!selection.completeDeltas()
+                    || started + calls.size() > selection.maxCalls()
+                    || !OpenAiTools.calls(calls, selection)) throw Failure.provider();
+            inferredIndices = true;
+            var projected = OpenAiChatJson.JSON.createArrayNode();
+            for (var call : calls) {
+                var id = call.get("id").textValue();
+                if (!OpenAiChatJson.wellFormedUnicode(id)
+                        || !ids.add(id)
+                        || !argumentsStrictJson(
+                                call.get("function").get("arguments").textValue())) throw Failure.provider();
+                projected.addObject().setAll((ObjectNode) call).put("index", started);
+                arguments.set(started++);
+            }
+            return projected;
+        }
+
+        boolean inferredIndices() {
+            return inferredIndices;
         }
 
         boolean complete() {

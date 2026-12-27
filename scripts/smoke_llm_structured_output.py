@@ -11,7 +11,7 @@ import threading
 from openai import OpenAI
 from pydantic import BaseModel
 
-from smoke_llm_openai_sdk import Provider, ThreadingHTTPServer, api, expect_error, gateway
+from smoke_llm_openai_sdk import Provider, ThreadingHTTPServer, api, expect_error, gateway, wait_caller_snapshots
 
 
 class CityAnswer(BaseModel):
@@ -103,6 +103,7 @@ def verify(upstream, base, admin):
         "name": "structured-client", "team_id": team, "permissions": ["llm.invoke"],
         "allowed_model_ids": [alias["id"] for alias in aliases],
     }, 201)["access_token"]
+    wait_caller_snapshots((base,), token, ("plain", "routed", "native-first", "limited-only", "native-only"))
 
     schema = {
         "type": "json_schema",

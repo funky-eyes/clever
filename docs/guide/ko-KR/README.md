@@ -382,6 +382,8 @@ OpenAI 호환 공급자의 모델 별칭에서 **이미지 생성** 기능을 �
 
 지원되는 별칭의 기능을 **Responses API**로 설정하고 호출 토큰에 별칭을 부여합니다. `client.responses.create(model="respond", input="안녕하세요")`로 호출합니다. 대화를 이어갈 때 이전 메시지와 도구 결과를 다음 요청에 포함합니다. 업스트림이 Chat Completions 또는 Anthropic Messages를 지원하면 Chat 어댑터를 통한 Responses API를 선택합니다. 호출자는 그대로 `/v1/responses`를 사용합니다. 응답을 저장하는 네이티브 업스트림에는 상태 저장 Responses API를 선택합니다. 같은 별칭으로 다음 요청을 보낼 때 반환된 ID를 `previous_response_id`에 전달합니다. [Responses API](../../llm-registry.md#responses-api)
 
+상태를 저장하지 않는 Responses 별칭에서 Chat 브리지를 사용하면 같은 입력에 일치하는 호출이 먼저 나온 경우 `function_call_output`에 JSON 객체를 넣을 수 있습니다. `tool_choice.type=allowed_tools`와 `mode=auto` 또는 `required`를 지정하면 목록에 포함된 활성 함수와 사용자 지정 도구만 업스트림에 전달합니다. 유형, 이름, 네임스페이스가 정확히 일치해야 합니다. 네이티브 호출과 저장된 대화의 연속 요청은 기존 형식을 사용합니다.
+
 Responses는 호환되는 Chat 대상으로 인라인 WAV 또는 MP3 오디오를, 호환되는 OpenAI 대상으로 인라인 PDF를 받습니다. [인라인 오디오 및 PDF](../../llm-registry.md#inline-audio-and-pdfs)
 
 레거시 엔드포인트를 지원하는 OpenAI 호환 공급자의 별칭 기능을 **Text Completions**로 지정하고 호출 토큰에 부여합니다. `client.completions.create(model="text", prompt="한 문장을 써 주세요.")`로 JSON을 받고, `stream=True`를 추가하면 SSE를 사용할 수 있습니다. [레거시 텍스트 완성](../../llm-registry.md#legacy-text-completions)
@@ -439,6 +441,8 @@ Responses 모델 별칭의 **Headroom policy** 에서 신뢰할 수 있는 압�
 DashScope Fun-ASR 모델은 오디오 초당 요금을 설정합니다. Clever는 연결이 끊어지기 전에 보고된 사용량을 포함해 공급자가 보고한 오디오 길이로 WebSocket 작업마다 비용을 정산합니다. [모델 요금](../../llm-registry.md#spend-estimates-and-team-budgets)
 
 `/v1/chat/completions`에서 `tools`로 함수를 정의하고 응답의 `tool_calls`를 읽습니다. 애플리케이션에서 인수를 검증한 후 실행하고, `tool_call_id`를 포함하는 `tool` 메시지로 결과를 보냅니다. [함수 호출 형식](../../llm-registry.md#function-tools) 최상위 `functions: null` / `function_call: null`과 assistant 기록의 `function_call: null`은 생략된 것으로 처리합니다. 이 이전 형식은 OpenAI 호환 대상, 전용 Anthropic 어댑터, Vertex Claude, 최신 함수 호출을 지원하는 Vertex AI Gemini 2.0 및 2.5 모델, 그리고 Bedrock Converse Chat에서 동작합니다. 전용 Anthropic 어댑터, Vertex Gemini 경로와 Bedrock Converse Chat은 단일 choice만 지원합니다. Bedrock Converse Chat은 응답마다 함수 호출을 한 번만 허용하고 `strict: true`를 거부하며, 이전 필드와 최신 함수 호출 필드를 함께 사용할 수 없고, 버퍼링된 응답과 바이너리 스트림 모두 이전 Chat 결과와 SSE로 매핑됩니다. Vertex Claude는 `functions`를 명시해야 하며 선택지는 하나, 응답당 함수 호출은 최대 한 번만 허용합니다. 원격 이미지와 `strict: true`는 거부합니다. 일반 Claude 대화와 최신 도구 호출에는 Messages API를 사용하세요. Vertex Gemini 3.x 및 기타 변환 어댑터에서는 동작하지 않습니다.
+
+OpenAI 호환 Chat 서버가 스트림에서 `index` 없이 완전한 도구 호출을 반환하는 경우 각 복제본을 시작할 때 `CLEVER_LLM_CHAT_COMPLETE_TOOL_DELTAS=true`를 설정하세요. 기본값은 비활성화입니다. 각 호출에는 고유 ID와 완전한 JSON 객체 형식의 인수가 필요합니다. 같은 응답 후보에 인덱스가 있는 호출과 없는 호출을 혼합할 수 없습니다. [스트리밍 도구 호출 규칙](../../llm-registry.md#function-tools)
 
 JSON 출력이 필요하면 `/v1/chat/completions`에서 `response_format`을 지원하는 OpenAI 호환 모델을 선택합니다. JSON 모드는 `json_object`로, 구조화된 출력은 `json_schema`로 요청합니다. SSE에도 같은 옵션을 사용합니다. [구조화된 출력](../../llm-registry.md#structured-output) Vertex Gemini도 두 형식을 모두 지원합니다. 일부 Bedrock Converse 모델에서는 `json_schema`를 사용할 수 있습니다. 대상 모델을 확인하고 애플리케이션에서 완성된 JSON을 검증하세요.
 

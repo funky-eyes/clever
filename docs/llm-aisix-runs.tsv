@@ -1,0 +1,296 @@
+AISIX fixture	Git blob	SHA-256	Relation	Related checks	Issues	Passed	Failed	Skipped
+tests/e2e/src/cases/aliyun-sls-exporter-e2e.test.ts	aefa432068809a54676de6e449b516e1ee5a01dc	1fae2354f2311caaad00ecd37cf9f7ee520fcd9bd89334e89e1ed983abf2306a	Direct	T08	446	1	0	0
+tests/e2e/src/cases/anthropic-cache-tpm-commit-e2e.test.ts	795d7f44e058670966d772bee759ce5967fcad9d	1bd984969a906b82900cec27b945279f21ea26d90f9f14dac2eb3caa6ad51a38	Related	B25 T01 H19	446 450	3	0	0
+tests/e2e/src/cases/anthropic-content-blocks-cross-provider-e2e.test.ts	30f275f410f98d1556b822bf917d0715f18fe822	bc62a6670bacd63acd64e7f7a5a3652a54ed63b7a1473969f7cc529001bddf25	Direct	H18	450	3	0	0
+tests/e2e/src/cases/anthropic-count-tokens-e2e.test.ts	cd4e0496ea76b6336a4495dddf9e4ba8932e6625	fdc737cad9ba9990f6734c29071dd3e72c61e74314a926ecd488936483644011	Direct	P01 H21 E09	450	2	0	0
+tests/e2e/src/cases/anthropic-effort-output-config-e2e.test.ts	b153d47b40c85034a5d838fa4b4fda1fbb156bc6	81e0ff378e05c87213ff6bfaae8fa0e8ab0f9022e2ba5913f44cf787f098a702	Related	H09 H10 H18 H20	450	10	0	0
+tests/e2e/src/cases/anthropic-stream-tool-calls-e2e.test.ts	8f472337ca9246f59b6c5907302fc6c92019c792	be8d73e1b4a60c6d66a5aea805ab5ce60759560e9fdc98e2a2b30e3f1bce79e3	Direct	H08	450	7	0	0
+tests/e2e/src/cases/anthropic-streaming-usage-e2e.test.ts	1c07206afb2183099a3f35f5de35197a806c5e80	193ed7f9ccb58218bb33cfe1e0bb3b703a997df5713ab900963c801dc044e5a8	Related	H14 H19 T01	446 450	1	0	0
+tests/e2e/src/cases/anthropic-structured-output-e2e.test.ts	de76c22126f0c9f962712f4d789ff5bcd900b267	b0a19f63b073eb0afea5709e28c0b44bf7652e938c212ee54da8c04b3aaa2abc	Related	H09 H10 H18 H20	450	4	0	0
+tests/e2e/src/cases/anthropic-tools-cross-provider-e2e.test.ts	b2af61c929f01569fbb60483f014043b1d69530e	8bfb97507f3bf886ebbf19e98f4545f16e0d59c449b8c25ba10adb2d23c8cef4	Direct	H18	450	2	0	0
+tests/e2e/src/cases/anthropic-upstream-e2e.test.ts	cd06b4949c60c6e7186d03f6821cfa85e5847658	ea50c759083363f2df0d57aa76552e415e8903d6fc934528ed6520c5b06fd7eb	Direct	B23 B25 E08	450	6	0	0
+tests/e2e/src/cases/api-base-path-prefix-e2e.test.ts	be9beed2d9f06f0a6ef600dc5baa34827d479f39	eeebb766c59799eebcc34ef3874318b32cf2eb685a96b0aa9fe58d4389e1cfc1	Direct	B03	450	10	0	0
+tests/e2e/src/cases/api-base-tolerance-e2e.test.ts	001c65f57fa37efb7a901ec768e69e847f9a69dc	9d0be0c4b58b3333dfb161304b1a77f10970bb7569ab0a29b2275b0290dc7331	Direct	B03	450	2	0	0
+tests/e2e/src/cases/apikey-lifecycle-e2e.test.ts	4d1123422f939821d2c8b884a7bc924290e9ee4b	7c916dadcb4749ca8622f446c49b23836ad749430feb59126d82085881b3ac7f	Direct	B13	449	8	0	0
+tests/e2e/src/cases/array-content-answer-e2e.test.ts	4e82a2cc6a95559cc27e1ecc96c41fc4102aaae3	0605d5a5478ea92237dd3c6beaf2862686e8d0a51ebf49fa2407dd45db987c80	Related	H03 H14 B28	446 450	12	0	0
+tests/e2e/src/cases/audio-chat-style-usage-e2e.test.ts	3d94d410618d9137ada75306314e8ea9d0c2316e	90570e7f0b102ef7778a70578503ead8c5ca96024b638fdc3c3d36ac27a2b719	Direct	H12	450	3	0	0
+tests/e2e/src/cases/audio-duration-cost-basis-e2e.test.ts	c35610d1210070c540f9418f95419d5107724fd7	34c536e81c821d31b4e21d400ac76aca23bb51e1c63c26d680f32c7dbcdcd6bc	Direct	M02 A12	429 446 450	1	0	0
+tests/e2e/src/cases/audio-images-usage-e2e.test.ts	63bbe6f9ac6e7f841b6a8537e0301d5dd73bf439	4a81e60a493e5df2db656f086d218bf364375e2b4a12975bc354a71cee28570b	Direct	M03 E15 E16	446 450	2	0	0
+tests/e2e/src/cases/audio-stream-relay-e2e.test.ts	bdc2f4a06f9c0f1ff4a32bb3ef2375c0b6e4f27b	66ac47a37fc7ede4ec19e687028add0a9ad74192e9ecad7e0552479defe60795	Direct	M01 E14	450	3	0	0
+tests/e2e/src/cases/audio-streaming-duration-e2e.test.ts	b3ed45c88bea3cf38b4d3ff04ec77f85f6b26dcf	71562e8aa31cf5e3de3470b9b6e7e6b3a3ea243ff0a193c4fc4e36393c2632f3	Direct	M02	446 450	3	0	0
+tests/e2e/src/cases/audio-streaming-usage-e2e.test.ts	2f516ed7908054784308087e9561a80b76e07999	ec5df19d0e6ef29c4f2b2dea4689290e65559a43c2cf60ee60657188a33ac049	Direct	M01	450	1	0	0
+tests/e2e/src/cases/audio-timeout-e2e.test.ts	8a5d37b7f2c236ad714fb2d1dcf91c667f8143cf	49a993ab65358a4bbaf3441d63ee0886ab7d9336dcf0f08482225ae5c147f035	Direct	M02 M03	446 450	1	0	0
+tests/e2e/src/cases/azure-openai-api-base-e2e.test.ts	4d8dab816fc99e2e70faef33cb8cb990d9e34b86	857e9dadf81d722c4ec43ed4b4ca5e2e6c7839430d2b11df231947efc29c6ae5	Direct	B15	450	33	0	0
+tests/e2e/src/cases/azure-openai-dotted-deployment-e2e.test.ts	b8d1326ce9e986a35fcf445baf5aeee63dbde52f	ddf29193d996f5b94b662b49f619f3b2eb1e1c260e992cfc54c43d3f13b04a7e	Direct	B14	450	14	0	0
+tests/e2e/src/cases/azure-openai-endpoints-e2e.test.ts	04afc0381bd558291823ff58fd03c3f86598caf6	d11cdc651e001bb5228e6f93373bc1d0f97e0c4d15c7d365a5be7fd59dc9459a	Direct	B15 M05	450	25	0	0
+tests/e2e/src/cases/azure-openai-realtime-jobs-e2e.test.ts	0d557e3026f87fdca109b15f63db2d278a339d17	3f9863f4da9d634e589824558ab845d73da0b03ccc25fefbcadc9ae802a3b558	Direct	B15 J04 W04	445 450	9	0	0
+tests/e2e/src/cases/batch-files-finetuning-e2e.test.ts	b13bb39328cdff1d032ad1b1d9ceb91171a44032	6cd38b1bffd2426440b690df45d3ab33df36304e5692e803254a7cf93fee65c7	Direct	F11 J04 J05 J06 E22 E26 E27 E29 E30 E31 E33 E34	450	5	0	0
+tests/e2e/src/cases/bedrock-anonymize-mask-e2e.test.ts	b14b4da21f34269421e2d41ce02ff7521b7774fc	724389ff5b72dc980f9f2f1348d50c3b29dc03cef80c38c03c3f0f4380be65e3	Direct	X01	467	6	0	0
+tests/e2e/src/cases/bedrock-auth-modes-e2e.test.ts	592baabcba7766fb01f5a54fa3c1db33936a54ae	d2f445144b46d53ba65edd054c3b893f0567869b6d0ad0ade19c1146f10b92b3	Direct	B17	450	11	0	0
+tests/e2e/src/cases/bedrock-converse-and-chat-completions-e2e.test.ts	7ab0df1a061aa94129ef35251a2b0431e948aa9e	f4de9e0514e7cbc19838d8d3b8dea935a67d308e86e86cc7e61d1f82ec9345da	Direct	B18	450	28	0	0
+tests/e2e/src/cases/bedrock-converse-stable-body-e2e.test.ts	eaf1e8c207afa973a7003f206713a2aeffada7d8	75802f95a623a47d37c24e88acea12ce2d3f9727146be743c806652052fbdc16	Direct	B18	450	9	0	0
+tests/e2e/src/cases/bedrock-converse-stream-reasoning-e2e.test.ts	671fecf24f2ea0ead8391628c5790c30ce65b2ed	2529cc936b7d45b0944442af6dc251f33dd50957593137c8910e5b869f27656c	Direct	B19	450	4	0	0
+tests/e2e/src/cases/bedrock-converse-unnamed-tool-result-e2e.test.ts	b92281413b1e974caefc65b73ee879152aa225a0	9d0bad19f7ad260fe816c70c4d9babf8c4564aa7c0aa979d3c33de96337a1452	Direct	B19	450	3	0	0
+tests/e2e/src/cases/bedrock-credential-isolation-e2e.test.ts	e249c2e802a8e787d2977b65292e1499bd374e96	139683c5c33d12381228ebd8a98ffa0440d79f9970402776297f829ad42b2b58	Direct	B17	450	3	0	0
+tests/e2e/src/cases/bedrock-env-proxy-e2e.test.ts	c33564babca2e44b5f4c452b2931540ae0891c57	18f4d56b72f5a55a0445d7e2d0b3c2b2da42f3ac2b55a2ba1238af48d4262c2a	Related	B03 B04 B17 W04	445 450	5	0	0
+tests/e2e/src/cases/bedrock-forward-header-precedence-e2e.test.ts	64e151a53469b8d5678ee48ee55af3fe6c1276f4	337e9cad4b1c8ad1a0caf53c63d471f2bbdfcb08381d2f46c346cc8836c1681e	Direct	B06	450	1	0	0
+tests/e2e/src/cases/bedrock-guardrail-failure-tag-e2e.test.ts	3473773cf24a9917f2b440b94d2a03cc2b8de000	3072da14bb30c3b10e3584b93c5155e142440677c01f656bb712e10abf5ac08a	Direct	X01	467	5	0	0
+tests/e2e/src/cases/body-edges-e2e.test.ts	88ece2ab1709f9efdab77402750e1605136ceeb1	9bd391389384c1e1affdd1f1465811399ef8e7817f58cd7ce5cdc7819c531c59	Related	H17 E03 E13	450	6	0	0
+tests/e2e/src/cases/budget-conditional-e2e.test.ts	b64ac75ea267aafcb4185d37ec90933c235d3fe5	357ffd6cab11a6be8ff8ca0a1d9dd7af334c0e5be2e665e7b62382a688ac5746	Direct	A05 A06 A07	429 449	8	0	0
+tests/e2e/src/cases/budget-documents-e2e.test.ts	d41172b4af8c50d1b58b8461a62cc324e9da911e	4f2f77f84f204e48701270b744b3570c1b3b330aa157844954867dd62a975bb5	Direct	A02 A08	429 446	13	0	0
+tests/e2e/src/cases/budget-quarterly-e2e.test.ts	8a678e86d1b9e305163a2f63714716ab65c47697	0fefd2f2d253dd18a8f829a7549d7cbc83a7f0dff8df26255db85bfff2c8c0b4	Direct	A03 A04	429 449	4	0	0
+tests/e2e/src/cases/budget-strict-mode-e2e.test.ts	4ab6a8489bc2aab9a76f367690b614b7baa6da6e	b6689b8946ed5d962781c993380eec47f2205c4b4e247aa0ef4426a2b427aee0	Direct	A02 A10	429 446	2	0	0
+tests/e2e/src/cases/budget-timezone-e2e.test.ts	3bf012afc7a64e851a41aecaa645c91edefcbf42	c4e51c04000bf6067dc48c553466f2eee0af59dccfdb0cbee5948d940427681e	Direct	A03	429	3	0	0
+tests/e2e/src/cases/byo-anthropic-adapter-e2e.test.ts	3c29378b8df30d23b9b5a8864c6a1e1b40232353	02eb5c509f001e72e161d056e8dbd97127756fd205f4b7cbcd926379abf22f89	Related	H09 H10 H18 H20	450	5	0	0
+tests/e2e/src/cases/cache-creation-ttl-usage-event-e2e.test.ts	65b62406077b68e9ac7f0b2c76e84e06417c45e5	333659ac627c98aea69c9b4b7e249dc17f29fa3e7bbe7e6ff4a43eaef138289b	Related	B25 T01 H19	446 450	20	0	0
+tests/e2e/src/cases/cache-edges-model-and-disabled-e2e.test.ts	cafef9694e9c8f914734a94901decdf51e732c9f	71f4d7eac2cc9cf7863df607bc817f534bccba9ff7eedd1d9052e4aea8b4848a	Direct	K01	447	2	0	0
+tests/e2e/src/cases/cache-env-namespace-e2e.test.ts	8195629829802f1b3399aad0fe5a5df98b6ed720	3c38ff9c5809e6c5e3c819a601aae39678708a11122c41b07811003265d7b22f	Direct	C01 K01	447	1	0	0
+tests/e2e/src/cases/cache-hit-attribution-1571-e2e.test.ts	6ecd948a66af3c8f5f24d533afb6d2fbee21cf7e	296bcfbd2ce67c8ce091b3576f8b49f319ba555629f0d8c02ea758a3458a4ee2	Direct	T04 K06	446 447	7	0	0
+tests/e2e/src/cases/cache-hit-latency-floor-e2e.test.ts	46aeffbe05d76e6fe082c4b9996dfc68b9abfa3f	a78c79d0d6df66db65c1a875bb3d49c6b4b5b4846bca2cbe954bd2a1095068d4	Direct	K06	446 447	1	0	0
+tests/e2e/src/cases/cache-hit-output-guardrail-e2e.test.ts	6809e076e86672c493d69bb592c0fe0d8c212adb	54a3e3e5a6be2bb752b8fbbba006b6f94571e034dbe75a779730864b3c3b5135	Direct	C09	445 447	1	0	0
+tests/e2e/src/cases/cache-hit-reported-usage-e2e.test.ts	bf781a3311498cbd46fd720fb837de2d7d9d1225	4d2f818c084fcfcc23896e90106243a922988d87f193a005c48047eb9a782986	Direct	K06	446 447	0	0	7
+tests/e2e/src/cases/cache-policy-backend-e2e.test.ts	ebc78eafd96c3ebb5522c6f11b8e165e58cc6e62	d843cf9981f6c545c104f0dd6f54276551f8ace0e037647dba7081cad3d31b11	Direct	K05	447	2	0	0
+tests/e2e/src/cases/cache-policy-e2e.test.ts	7b926169ed7a1cedc07fde660f588b20d1fbd341	fb0b3fdfa8bd6b2306847be161ccb71b103c6bf09d8b96be0e69ffc141635071	Direct	C04	447	1	0	0
+tests/e2e/src/cases/cache-redis-outage-e2e.test.ts	f332b30e9c2e35bebd2816f032e9263a0eb6acf9	24f895d81b85a7647d06c62e46ddd0a6542d1c00351891a45ba863f669faec2c	Direct	C03 K05	447	0	0	6
+tests/e2e/src/cases/cache-scenarios-e2e.test.ts	e5c77cbb65bc94e8bffaa8cb34845aa097576312	ad20d5d98a6ee7eb0afd1566b2b60658eccb407e1ff72729271d35110043fc5f	Direct	C05 K03	447	1	0	0
+tests/e2e/src/cases/cache-semantic-e2e.test.ts	480a6caeac58ad549e399bbd808d3a343d4f03bf	ded56cb71ebb5d01e7e87aea45fbedd0b9c9257f1f82e7765587ccd6435a756b	Direct	C06 K04	447	11	0	0
+tests/e2e/src/cases/cache-semantic-redis-e2e.test.ts	2f2e13376684866819d3163fa317e67ee4149a73	f64b318b266ba4f94f9c452d78e3525ff8987c5a8297896cb59aad926ec230ce	Direct	K04	447	1	0	2
+tests/e2e/src/cases/cache-streaming-not-cached-e2e.test.ts	3589af9250895ab2486cfa71eaf9522707cc4530	e21fbe3c4d1c770456b5c46709fd82a3c1c114cb589ba107279ce044ad8c21e2	Direct	K02	447	1	0	0
+tests/e2e/src/cases/cache-ttl-eviction-e2e.test.ts	ca979a5ec58883d2da2d59a4a166846ff827aefe	2fc63f5be2363136ec6e14fdd266672634e82e13e93469d4efbf514c7d89fa55	Direct	C02 C08 K03	447	1	0	0
+tests/e2e/src/cases/caller-shape-refusal-message-e2e.test.ts	89ae535b95b534e9b38d136ee1d33661517bd6d1	9695d4ee52e76d9fcf5a2a8e26e6d5183e32b5b6bf0a9e5219280dfb7dca3ccb	Related	H03 H14 B28	446 450	7	0	0
+tests/e2e/src/cases/chat-anthropic-stream-input-tokens-e2e.test.ts	86ef9cab259144eb57c13f8a4af0be733d4a3cc0	c9b3b37eb925e55bc35db6fcaf641af488162bb9f012db1a27beed8cc82c7f8c	Related	H14 H19 T01	446 450	1	0	0
+tests/e2e/src/cases/chat-bridge-include-usage-abort-e2e.test.ts	11c8ccfacc203d227f7a213fb02cadf57084ac01	e2ea521cf9506236af9b06b5cb413e320662236dc673f45b9c52fc5d1adadffa	Direct	H14	446 450	6	0	0
+tests/e2e/src/cases/chat-bridge-include-usage-e2e.test.ts	d51ef20a0b1f345b7ff4b09072dc181773326440	59d06909c1cb6f4b592f04505812dd2a961d32aec3c6c87e78c8c087940c02ea	Direct	H14	446 450	10	0	0
+tests/e2e/src/cases/chat-claude-stream-early-stop-usage-e2e.test.ts	3843e10c00412eba24bb585451daf46aad0860c6	e9f14b3175e4e33d3ee9ed6b19e9e5b350f0ca53671773dfd17a1483e8c0a756	Related	H14 H19 T01	446 450	9	0	0
+tests/e2e/src/cases/chat-completions-surface-e2e.test.ts	7b2bc76e0417b7d87b9ded24b4bdfd92cacc838a	56cfbc2b2b2151a34fa23fa62e8492626d10d79bf48a3f86b143a7e111aa66ed	Direct	E03	450	35	0	0
+tests/e2e/src/cases/chat-developer-role-native-providers-e2e.test.ts	40725a14cdabe83e1282066f2c24c7984f47ccec	cf527416e2f880a77a1ee515fc091c325f67850a6b67569423bfef2e925c20af	Direct	H04	450	40	0	0
+tests/e2e/src/cases/chat-media-parts-native-providers-e2e.test.ts	8937ed92019b399756657196b3336c1168c80416	a3da9eb863d2bc9120ec3a95da0e177fc450bf46367ea5c201bda0f41eed351e	Direct	H11 F08 F09 F10	450	32	0	0
+tests/e2e/src/cases/chat-stream-audio-e2e.test.ts	10ee2ba824448b394dc61dcbef90555aa35012c1	d3092c24287e83bcf59f0cecf2110899bddf35b5b12541e1a99ba25379ac4640	Direct	H13	450	1	0	0
+tests/e2e/src/cases/chat-stream-forced-include-usage-2028-e2e.test.ts	6ed777f68e3cc90a2a7b4642a34be3b189012c67	951dfa8ef0adcd5068184b17111a18f8f5f2b480dd5875dc01c44587f6830592	Direct	H14	446 450	8	0	0
+tests/e2e/src/cases/chat-usage-audio-tokens-e2e.test.ts	b2691a68dccc355c3b6b2d6f49284686c0532063	2a8b6fb0f547136edcd5d5ff9c846cd439e4fcab81f6662317787980e97ad06a	Direct	H12 H13	450	6	0	0
+tests/e2e/src/cases/chat-usage-details-as-reported-e2e.test.ts	e62f2c4eca76b37a5c436572da90076087ebde22	769ca12f6f711a68976808e6c02deadd6f9b2b42069c9623984345d5d03bdf6f	Related	H03 H14 B28	446 450	4	0	0
+tests/e2e/src/cases/claude-platform-native-messages-e2e.test.ts	87363b3dce49eaacbe81eee33a1c99fb4081033b	134226526fe9f7603a7ec6c18e47f1ac65f20036fe805077ece6d12e89f49af9	Direct	B24	450	16	0	0
+tests/e2e/src/cases/claude-platform-prompt-caching-e2e.test.ts	3e2a6774c2427627d439db43d9736e1539e48d88	247a84aeef1b9dd347a35a12874131c37ea4ac27364a311c160d0a37cc980fab	Related	B25 T01 H19	446 450	10	0	0
+tests/e2e/src/cases/claude-thinking-continuity-e2e.test.ts	866402a9fae138dfdbc2189ffddaec21dcba95de	4d5991ec24dc1dd5ec4d77f3d6eaa21c4cf70d06701b759a3c79cd5aeb5731a2	Related	H09 H10 H18 H20	450	5	0	0
+tests/e2e/src/cases/client-cancel-usage-1571-e2e.test.ts	b6981852747b43fd54706a507a0555b13e931cc1	1a1701703e69501d9e06b895455252549efda392eaf598c4a879494ceba454b7	Direct	H15	450	4	0	0
+tests/e2e/src/cases/client-facing-usage-protocol-matrix-e2e.test.ts	ead5fab95959cb9d4fd337d3dc78f0bcfa71ac9a	41bc22b9a6dd2547f1ccf5f1d8705f95be8db4d0813f4267cdf21f1262d4aada	Related	B12 T02 L01	446 449	5	0	0
+tests/e2e/src/cases/cohere-provider-routes-e2e.test.ts	7b2bb4a92cbfda4dabc162f2e0f3903c7809480d	8f26bf9d9daf998cd15cab62ba588591502a1d8152baab68bc045fc4f250b964	Direct	P06 P07 B16 B27 V07	446 450	26	0	0
+tests/e2e/src/cases/cohere-upstream-urls-e2e.test.ts	3cc72d3ab4e18404798fb3057ef0153a3b987c8b	195da347dbd0775bbaefc631f1dc6297982201e086f3eebbff942f7a42bd98f8	Direct	V06	450	9	0	0
+tests/e2e/src/cases/completions-legacy-e2e.test.ts	6c2a67bcbfc813e51e0fbe0277605f1a7341614f	f32b49abc74e2a9f5d37591f5e688b167cc63eef64b6ced91b2b923d4897796e	Direct	H16 E04	450	3	0	0
+tests/e2e/src/cases/completions-output-guardrail-e2e.test.ts	b9c7134678b0d340bf5d827fdc18e295ca45c82c	df9191354572372b1b2d6130c680584793bb19e48aeec869f708832046ffad89	Direct	G11	445	1	0	0
+tests/e2e/src/cases/config-last-known-good-e2e.test.ts	afa695228bd3f35ab3c34be47ef54cd43fafc031	274d808b0fd801da10b2dccc1c32ed4cb377a1356f4896b4fb5e8e3ebe9a0470	Direct	Q07 L11	448 449	1	0	0
+tests/e2e/src/cases/consistent-hash-routing-e2e.test.ts	1cef0d01f006ffec2ce171867103ea8dde4918a2	1bedfca6cf6fdbe2ed2b658d0f090f7b7724ef462519dc4fdf64097d153811b2	Direct	R07 D03	449	6	0	0
+tests/e2e/src/cases/cooldown-contract-e2e.test.ts	cf931279b6e801d08ae1c313aaef85243c953f58	01a67f022b7e685b0bdfd7829c13fd8851ee890f39750cd9c9b1abed96683705	Direct	D07	449	7	0	0
+tests/e2e/src/cases/cooldown-opt-in-e2e.test.ts	fb7af07ab6b37215ab886e91299ce387a8ff269b	a72d080614b788b3bc84e878f5a3a93a37405d31047dd28563df34e2496cbf9e	Direct	D07	449	3	0	0
+tests/e2e/src/cases/count-tokens-usage-event-e2e.test.ts	34953df0eb64e5a393b055c3b61685d5fec79a65	71ab0dedc79b331ebdf689200316a61fd42cec5bc281af95a5a5bc9b9345cec1	Related	T01 P01	446 450	2	0	0
+tests/e2e/src/cases/cross-provider-matrix-e2e.test.ts	ac9ad8b9fe08bc537afd4e2cff6987c67a184d3c	a0a62f2e001457a50b5e8c22d454f6ce60aafc7d7cc0ac6d71ad5f7a2b153700	Direct	B01 L11	448 450	4	0	0
+tests/e2e/src/cases/datadog-exporter-e2e.test.ts	40a39db1f708c8a3d718d8376b8fb3994f94f0fc	5a36639aa9113d8a1f09c2d7d38cf030c53085cbed7bb235496ac2a616040f2d	Direct	T07	446	2	0	0
+tests/e2e/src/cases/debug-headers-opt-in-e2e.test.ts	63b01148887466783362421c65c8a7c594566bf0	600577e438650e89b7f032deed8ba8641a93330212b89be59e7aa89723c3ec54	Related	B03 B06 W06 W10	449 450	6	0	0
+tests/e2e/src/cases/decisions-e2e.test.ts	a76e7f2243f1c15acd924e90c9475ee8bbd402d8	5bebffddc53754f384ab6e37acc6b5aa34506b8b405a03d1c2b995f7f4593fb8	Direct	P05 V08 E11 E12	450	15	0	0
+tests/e2e/src/cases/deepseek-reasoning-content-e2e.test.ts	67b4553626b6994f490b0b807ae03a53bef483ca	5a0debb855c61509131b0360c3e6ec02cda29275a8afd67599b24c1e05e9cac9	Direct	H10	450	1	0	0
+tests/e2e/src/cases/default-upstream-base-e2e.test.ts	8e255cd9c28c496e0451b0ed1542039b1652d4bd	3064ede3f21fd55221590249df25da34a9de367c7f15e04c9abf726cd5f59911	Direct	B03	450	5	0	0
+tests/e2e/src/cases/embedding-failure-log-redaction-e2e.test.ts	faff35a0febf4e6124c9f1000f6998cf8d6f78c8	d06cc1d53db72ab03b0132ca4b300aaed9697d3aa011837ab2641bfe442584ad	Direct	V02	450	4	0	0
+tests/e2e/src/cases/embeddings-e2e.test.ts	fd4fe74819a6b1d2c7c8650be7c620c15ba64879	cf68fbdb7329f7a970295145ed103782202275e8285c63e37d0141dc845b76ac	Direct	V01 V02 E05	450	2	0	0
+tests/e2e/src/cases/embeddings-missing-prompt-tokens-e2e.test.ts	9cd2febc7c83a7933eea3ea5ef5736a131ca8cf7	b020703aa9076d83f0942f69d84ffa6b3fa243681ef70bd2feaf7f9df4f330b6	Direct	V02	450	1	0	0
+tests/e2e/src/cases/embeddings-native-providers-e2e.test.ts	ddcd1f997c9fcc155392212e047c0e865ff8ef93	6d4790a4ec127e106f4cab4c366a6f4314b24cf7479c433a67590d95f85b19a5	Direct	V04 V05	450	2	0	0
+tests/e2e/src/cases/ensemble-cancel-usage-e2e.test.ts	02662aac560e1f37c89ff165f393b3535e6818ae	9ed9211f244690fcd27f889afcf066605e9dda193af5d8b2fcc25db494f231da	Direct	D14	446 449	2	0	0
+tests/e2e/src/cases/ensemble-failed-subcall-usage-e2e.test.ts	b6bd89c67117bf35276a5559136e13ad7dfd44bd	4c9bbde7873852b6215e04e3c728cb5f92c909b0fa49be3b12823763d6fd90a8	Direct	D12 D14	446 449	6	0	0
+tests/e2e/src/cases/ensemble-prometheus-metrics-e2e.test.ts	eb02ff53bc4ce5754a09f38b168c46ba45a7cc52	9889823947ec420fec412cc513853517cb22b2c5094aa79f39b8804e9e549e2a	Related	L02 L03 T12	446	7	0	0
+tests/e2e/src/cases/ensemble-stream-multi-usage-frame-617-e2e.test.ts	31ee91280a6987ad34987848d4ef3e7f223f3659	16645ca0434daee2aed8f949d2fa677c5192d401d6c4a889051c10824a04e420	Direct	D13	446 449	1	0	0
+tests/e2e/src/cases/ensemble-stream-options-panel-e2e.test.ts	8270a68197e13d716faafc339e176d1520df2c8a	ebfaa1823ae0f1da59362af1465c6794fb761e3aaeb2a45ce354a9fc222b40fc	Direct	D13	446 449	1	0	0
+tests/e2e/src/cases/ensemble-usage-estimation-796-e2e.test.ts	4fab697e2eb96b152b33df42dd46c4eb4e9b032f	0097346b6a2ad512600a53c1616016e2d9cfe7d77c3f9ae94ce057df6b7d0801	Direct	D14	446 449	2	0	0
+tests/e2e/src/cases/error-envelope-normalization-e2e.test.ts	a77f56e2ea150268f27cd69cf94d7edd34151aaf	1d3c977e932da217840c483843d40ea8e0c9305d7d35ea3b5cd4f8885bea474d	Related	B28 B29 T01	446 449 450	3	0	0
+tests/e2e/src/cases/estimate-pool-size-e2e.test.ts	6f8b06f36e88d4c139751a4f64e9f0d0a767135a	7a2e05fbec9f640dac0e10acf35d251d836f808c5a4b96607e6eb46471cbe5bd	Related	T01 P01	446 450	1	0	0
+tests/e2e/src/cases/export-ratelimit-conditions-e2e.test.ts	c2dfcabb7ec5ff8b802621920782e695425b0520	31a9463bba474232b822e0275742125e7ea46ad88c4d52de7b6d8d3d41619ab6	Direct	R01	449	1	0	0
+tests/e2e/src/cases/fallback-on-statuses-e2e.test.ts	41495f4bfcdbe0c935838cf4c9ba0691c1f08b75	9db851c6c0f644bc1ad798979d5e060424ac86a901123f586b1c940536b3d9f5	Direct	R09 D08	449	3	0	0
+tests/e2e/src/cases/files-guardrail-scope-e2e.test.ts	965afdae689745217ddc76c3a0cc8b916c1d47e7	a79b1627a624a7d80a8dd31f48e1e3597462504007d6bf9112e9d1330a1d22ec	Direct	J03 G12	445 450	6	0	0
+tests/e2e/src/cases/forward-client-headers-e2e.test.ts	0429e1c054c02eeb6b0bc846b00e2e051e545bde	8bbb6131e408f0dd188dbece4c6a7b1e4f175796dba38269afc847b22bed5e32	Related	B03 B06 W06 W10	449 450	28	0	0
+tests/e2e/src/cases/fun-asr-e2e.test.ts	e24a2e08e9f9256d23231c4a2f33d75d2eb03ff7	474da53b53949033029ed62d2f8b06d5773138e7c51370175250f93b43885971	Direct	C13 W05 A12 E21	429 445 446	20	1	0
+tests/e2e/src/cases/gateway-error-message-usage-e2e.test.ts	2534c5c5a672db959e2c522a46611230cc57ce4d	abb4551198d0334613e61bb1af9d18a9e832181d0b97d65872980602ae132154	Related	B28 B29 T01	446 449 450	13	0	0
+tests/e2e/src/cases/gemini-chat-close-e2e.test.ts	57454bddf5e1c32d4e70d46e7073897d7c76e797	10fa890e9b6967a59282821df92f2cff63871e8e1ad8a2efc6745170e10bde26	Direct	H24	450	13	0	0
+tests/e2e/src/cases/gemini-chat-e2e.test.ts	b03134fd0076272cea1946dc8423efebe197be98	14e3e1112676b0b1252b3845519f17688ffdb4c6e602db22e899c7951de14d11	Related	H22 H23 B26	450	2	0	0
+tests/e2e/src/cases/gemini-content-e2e.test.ts	dc03ebe8e04fef1053a24b70274fa906f210c7ea	8d6a2f2ae28f39e9f0ed42a4c5c4f18595d91894ac722d856f7eba1e70f93674	Direct	B26 H22 H24 W12 E02 E35	450	16	0	0
+tests/e2e/src/cases/gemini-ingress-thought-signature-origin-e2e.test.ts	d69461c433f81a115eaf227fd842e9dab4f1dc10	3e9973929154947b8896c0ff79a3333304a155a11ddf6d51240e2c454c2f27e9	Direct	H23	450	11	0	0
+tests/e2e/src/cases/gemini-native-e2e.test.ts	53fc39c57113aaab0c736dad387c00780d9304f9	1e9645caf756a779b0ac59c80348829da57a401d9b3f995683d8745f56653bc7	Direct	B26 H22 H24	450	25	0	0
+tests/e2e/src/cases/gemini-openai-compat-embeddings-e2e.test.ts	287ba2e528bdba856caecc2ceb07c0001c648d59	0700bd51b804a6d1865766c5d29ca46a1994716460431281aebf33a6d8036eda	Direct	V03	450	2	0	0
+tests/e2e/src/cases/gemini-openai-compat-parallel-tool-calls-e2e.test.ts	e5006685f3544ce3757dacd6614754602bf90a7f	f0bce6a021c73fd7d67c53196a769570e0738c4f065e82cbb8ddaf8b68fd0b35	Direct	H08 H22	450	3	0	0
+tests/e2e/src/cases/gemini-openai-compat-thought-signature-e2e.test.ts	7fa3e67a74b6e7749c9fde88df48120ffc3165e7	913df2ca94573b3f4909d703d7dfbd161e56195d6e5321f2d4deebfa70f16945	Direct	H23	450	14	0	0
+tests/e2e/src/cases/group-model-condition-ratelimit-e2e.test.ts	4f5591d9d2845a9c82037d1228fd48a7742f2a8a	8123e054535d5e60a606e892561649c7ae2d855fb6b8ef103bc492126a51a5c2	Related	Q03 Q04 Q05 R01	449	7	0	0
+tests/e2e/src/cases/guardrail-aliyun-ai-guardrail-e2e.test.ts	81e70a2ff76f17bd5930df1c7ae82d23510610ed	a4d0251046ba3f26ba33ae700da194ca8e16c083284baa420e93081f9a927747	Direct	X05	467	6	0	0
+tests/e2e/src/cases/guardrail-aliyun-body-code-e2e.test.ts	e874ef7e5ec2d8e8d7b70514414f848c6065e562	17aca913bfb066642c9fe1e83b262fe5672ca5f4f07c31aa567b6b1959938c37	Direct	X04	467	4	0	0
+tests/e2e/src/cases/guardrail-aliyun-e2e.test.ts	9b7410b8c560371299a37e5b477aebc36c63dd24	73b92a2b1ade7d4ffd96cc6d8064e9249b0cbe8a34911410e35efb76f02d662a	Direct	X04	467	4	0	0
+tests/e2e/src/cases/guardrail-aliyun-request-id-e2e.test.ts	e544850e65f6a621871022e88c16dc226f66b674	682ab609fbbf4f500da8d27d05725fa21b61560a548b66e5f33bbef95b911085	Direct	X04	467	3	0	0
+tests/e2e/src/cases/guardrail-applied-set-e2e.test.ts	4774bab9845d69542095d1560d4cbcb6d20bb3f9	5625ec9c2f12abc9f5c7b23a729197fc48bcc70143482afb6d476ccba6e0de67	Direct	C10 G14	445	16	0	0
+tests/e2e/src/cases/guardrail-buffer-cap-enforced-hit-e2e.test.ts	e9c7d5303c91a59611408801bd13351f67df81bc	e9e75c07c8542dcf4e545dcfd2a6602cff9b6172c4f9f05788305f7c28377ed4	Direct	G08	445	20	0	0
+tests/e2e/src/cases/guardrail-custom-script-e2e.test.ts	ca164e5da97a106eb3124bd71e71e3cfaf51c7e6	497b8663a10d330fd861a907a92e3b0b9ce7770d91619ad8d9bae7a472d7469b	Direct	C15 X07 X09	445 452	4	0	0
+tests/e2e/src/cases/guardrail-custom-script-model-e2e.test.ts	b1d532eaf6ddb5326e0c1be12951cffed9792895	62375341f8aa4a28fa8683a7a1271d32dcb7293f2bb56e8f5fbe4da5a038d49d	Direct	X08	452	6	0	0
+tests/e2e/src/cases/guardrail-custom-streamed-output-e2e.test.ts	e4a7c2923f46927cc6b23113be59f4e80ac98681	1e7c55879b9dbed10a85ddb3aab38f64304135e8d3393568cd3e5f2d34a11edc	Direct	C15 X08 X09	445 452	20	0	0
+tests/e2e/src/cases/guardrail-custom-verdict-diagnostics-e2e.test.ts	35a1d1e7845c01463fd6205c06972366b9199c6a	e87c9e373af8a3fe05450ca723e31303722c838e8ec37f360b7d98b771f6fbc6	Direct	X07	452	6	0	0
+tests/e2e/src/cases/guardrail-input-messages-latest-turn-e2e.test.ts	ad130287b7c760eeaee055b1e9ed2d8c1c47a6e9	adf11ebaeb1560e680a619eeb4dc79cee751c8349c84596cebc072b9717922ea	Direct	G04	445	31	0	0
+tests/e2e/src/cases/guardrail-keyword-e2e.test.ts	8f86da5c92de007c5f5561b1e5836d98666daa3c	c6a47056383714d18e41e60f68870d5bca95724790f56f94381e20447a6872af	Direct	G01	445	1	0	0
+tests/e2e/src/cases/guardrail-lakera-e2e.test.ts	ff1de0372310f2a53d9cfaa986ac3c43df97760b	373dceb9c12c539976ac0235a0be73f76a37df60ebe7b4cf25117ae81c594670	Direct	C16	467	4	0	0
+tests/e2e/src/cases/guardrail-metrics-e2e.test.ts	6e92854405dacc87672d4a52ac60affa5dec2bca	204f0b4d3e3ab14e170e3d1b09b135d02f67cf6166f4f776540e8b49fd5d2df3	Related	L02 L03 T12	446	8	0	0
+tests/e2e/src/cases/guardrail-model-scope-e2e.test.ts	0111c34ceb4f16ac2fd7ff56c0724fcb010fa0da	5f75b69ad226bb6f2cf0e11ec96e7a0fd70eeb3fc30bc478a8babee62ae1901a	Related	C10 G04 G10 T02	445 446	2	0	0
+tests/e2e/src/cases/guardrail-monitor-full-output-scan-e2e.test.ts	fe403b3a50deaf9ef1a5dc58cf4bb066510146ca	24b8269424c43a806505985729ff931276c2e0592ec97de82a61a3e550f19749	Direct	G07	445	6	0	0
+tests/e2e/src/cases/guardrail-monitor-mode-e2e.test.ts	023cbb9ea766211d9468eeaf533c69b275f85232	a54a07f11b839bf94f8777005358f87db45a0c00caf7e12449d874a38e13f746	Direct	G07	445	1	0	0
+tests/e2e/src/cases/guardrail-monitor-provider-failure-e2e.test.ts	02eacec46248945a1c238879c97134c7737832ce	3dfd973c1d4ff28af22ca0c976d9949a085c14b108242f54a47a7d96a1564a21	Direct	G07 X06	445 467	3	0	0
+tests/e2e/src/cases/guardrail-monitor-telemetry-e2e.test.ts	7def4808b42cdb090f7adcb524bddccb8150ac2e	d7ffd1603e247a1dbda85469976a85e5df3b284ac72853befe9ba76c81600f82	Direct	G07	445	1	0	0
+tests/e2e/src/cases/guardrail-openai-moderation-e2e.test.ts	fe4058550d69e10cf582fa15cdbc5b853a1945c3	5885ecbc8cd75f5a490dba61d64ac9cae810ae72cc3c719302f9ae84200af3e3	Direct	C17	467	5	0	0
+tests/e2e/src/cases/guardrail-output-e2e.test.ts	027a598f5eeb92bde7a286e8e64da046891f7c9d	f7c36b68f26c03e93553b68ecdb6cdfb86e10630e7625675de6569bcbca638a8	Direct	G06	445	3	0	0
+tests/e2e/src/cases/guardrail-phase-applicability-e2e.test.ts	a4df2108743bb4217f0d9fe4bbfe98c1b60ba396	3d9edce4d0e945dcd60285494f11e2442f0a9106f994d53fd2c6a68a6548584e	Direct	G11 G12	445	4	0	0
+tests/e2e/src/cases/guardrail-pii-capture-group-e2e.test.ts	d22e27fb8f8a9ee81f5abe80d7855a9be55f660a	26c6b2ac07882c951a883d8a6ebf4fb5a9c712b524be92fba743745e4c7a3c04	Direct	G02	445	3	0	0
+tests/e2e/src/cases/guardrail-pii-grouped-card-e2e.test.ts	cbce866eb90f026f310d7af883f0cae11abfae6e	fda82f38f904aedff051a4572d59d0f9be21a1458bc42a832245ecb70132e709	Direct	G02	445	40	0	0
+tests/e2e/src/cases/guardrail-pii-mask-unsupported-e2e.test.ts	99411de1eb830d204d398a2dad810a8d125f217d	a75074d376dcf83dca3b68f3bc1420bb035b228cd54d08118ced1883dc0b5186	Direct	G02	445	7	0	0
+tests/e2e/src/cases/guardrail-pii-redaction-e2e.test.ts	4074ee328290260cef4213bd87a964dc8555db3f	023ae63b9bfab000857e47192891e15a6b25d49225508270c3ffda4695057781	Direct	G02	445	6	0	0
+tests/e2e/src/cases/guardrail-presidio-e2e.test.ts	5644627485c7fbcb262ecea70f99ef75c8ee3e95	b750f7f7e59233f79a3cc14bd724738cd6ea5e34106fe6370bb3454f080c4383	Direct	C18	467	5	0	0
+tests/e2e/src/cases/guardrail-reasoning-parts-e2e.test.ts	770e7031f31e634bf7c52d8c4563a4ad7c38d84a	e3f362cfb8fa41a06bfa9882bba1c0812c932251670afee35959d86a93519a6c	Related	C10 G04 G10 T02	445 446	9	0	0
+tests/e2e/src/cases/guardrail-scan-no-tool-call-ids-e2e.test.ts	455bdcdc636d676f8c4267c128922c85bf95732a	55abe25c7f399832b2c392988188d34174ece8f4364f01ca1b22b857cbba402b	Direct	C11 G05	445	32	0	0
+tests/e2e/src/cases/guardrail-segment-parity-e2e.test.ts	44fc030b280d8d596f6f090d09e16f85361ce939	c9b2053a43a367328268c3db569a7c9293971c27a4fa3854738d92506c33b2dc	Direct	G06	445	18	0	0
+tests/e2e/src/cases/guardrail-semantic-e2e.test.ts	b3be5094a5c8e0a5c0c385f37c8c2927d5f13289	8986dc88eb8c750e691a24cbe7c5a3b6620f840352f3a4186fa8948daf69068c	Direct	G03	445	11	0	0
+tests/e2e/src/cases/guardrail-semantic-score-e2e.test.ts	163a4858c6a71651a1d3fc54e202c6813afca2d1	cb5370923ba745cf49399f9ed84f5f927e1a085af0b1dea8d2f2900668675a6e	Direct	G03	445	4	0	0
+tests/e2e/src/cases/guardrail-textless-request-e2e.test.ts	40029da73211439cbbfb96a334fbde1b267133ef	e1e4f3be060076b08ea2790fed533ebceeb57b9a7fdcfbc90b3d3ed3076bd11d	Direct	G09	445	4	0	0
+tests/e2e/src/cases/guardrail-textless-streamed-output-e2e.test.ts	f2581be7b5f86e2681a3238405d43be548a2af7d	e0f3488b18baf0142a156a67007134eabdc9969335a1a9c4ca706f6f37a9f559	Direct	G09	445	23	0	0
+tests/e2e/src/cases/headroom-e2e.test.ts	2f93b532bd24d3605b5fcfa60e2ea20d11eb922f	c55e2c452a3cce305972c75850f1d0227551167826ba8ae3e79ab59901ba35dd	Direct	P14 P15 P16 P17 P18 P19 P20	444	57	0	0
+tests/e2e/src/cases/images-edits-e2e.test.ts	508e5dbd30e09ccc0ed6cb458ab6a14fc0bc66b7	3df504958c21b5f9e821596b76a1fdcc1ecaa4f83170a47062cb52aaac0d42ba	Direct	M06 E07	450	2	0	0
+tests/e2e/src/cases/images-generations-e2e.test.ts	ad793800b1a7f6b858a8a6a7797a045fe4c74690	b1fe2f69a7d9c49d40c0fdeb97d0a30cc8b9d3b2184d9ad39bd7e60dcefae94c	Direct	M04 M05 E06	450	4	0	0
+tests/e2e/src/cases/in-band-error-200-e2e.test.ts	3e961f36f6ff6b6004d8feb9bfa2afea01e2f9be	26fafdec9b4c94dc34e5e1f24da75a0a52e28fad7e3e039b98bf254df75b78a1	Related	B28 B29 T01	446 449 450	30	0	0
+tests/e2e/src/cases/invalid-upstream-config-400-e2e.test.ts	c4903bf64c3b7671758e6dca0dee4c477c62d222	1cfeb64ead648e5354a1fd6fd5f54f3fbaa2863b0615d739936ee420b01cc2f9	Related	B28 B29 T01	446 449 450	1	0	0
+tests/e2e/src/cases/invalid-upstream-credentials-401-e2e.test.ts	2e4e01e680ced2475ecb7f7f0d6c4b2e6db3cb55	bb74c9ed01b2991dc54f59ca60f44e622b0228a72b6e3f753ad03e07a39d39aa	Direct	B28	450	1	0	0
+tests/e2e/src/cases/jobs-owner-scope-e2e.test.ts	d85cd95d7028b65d46d4e0df3073330a655d9412	80a28b96710d318a9c4ed03ac363d8fa2fb25becc4b2fa536bd07bb8456495d9	Direct	F11 J01 J02 J03 J05 J07 E23 E24 E25 E28 E32	446 450	11	0	0
+tests/e2e/src/cases/json-mode-e2e.test.ts	5adcd1a7543287d3944512d3b0d48caaa5093b66	fbfb6c755a9ac0f271f41b80b2e37f94d113c7517db2e36dae20b3860af9712b	Related	H09 K03	447 450	2	0	0
+tests/e2e/src/cases/messages-cross-provider-extras-e2e.test.ts	133d1d4e29b5b9f3385507f04f01f69984885a24	a390fbcd3b32c6e54e1c6d0b0c27994382ee800b65cb0faa67f31c01ba5588ad	Direct	B22 H17	450	2	0	0
+tests/e2e/src/cases/messages-cross-provider-stream-usage-e2e.test.ts	8cad8c4e5d0accd5f6edb96d6d3f4fc2f3207618	d939826ace31d937e0ede3fec01bdf680c3480c15be835fa63b80ea8b30b51ba	Direct	H19	446 450	2	0	0
+tests/e2e/src/cases/messages-guardrail-error-code-726-e2e.test.ts	f105b690b4e9c5eb2ede1c2a53873514958714b6	4d7f3ac622eca3134185cbdbdeb5bd56236e958ba0ef8d292a7d32cde88dfd4b	Direct	H17	450	8	0	0
+tests/e2e/src/cases/messages-model-group-e2e.test.ts	58598e361f7e63b0c37358372b64777ae897b7a2	c679f153129b31f41b986b10674e0155c147a7d57429242b15046b9dbc4aabef	Related	B01 B02 B10 R06	449 450	5	0	0
+tests/e2e/src/cases/messages-openai-cache-tokens-e2e.test.ts	d2e893458c681579ee95d117a67c4f87811206df	fd1200c7ba956d395d4db538ff211e1bed2dfe6214f94ede4b6183c04f2587c6	Direct	H19	446 450	2	0	0
+tests/e2e/src/cases/messages-reasoning-state-envelope-e2e.test.ts	9728ca4b0812f4c7f9388d25c6949d1b0b43426c	ffbe5ebac4ac05aca4e17329d52aa1eb35bdb0deab990358d448a51a5aa5564d	Direct	H20	450	10	0	0
+tests/e2e/src/cases/messages-stream-delta-only-usage-e2e.test.ts	ba8a58e3819f93236f779698abe2427cca7661e5	064eeb4e046d5387accaf32a73c61cdb68ee09f4cfa4065f39aab4305c2c06c4	Direct	H19	446 450	1	0	0
+tests/e2e/src/cases/messages-system-role-e2e.test.ts	aecdf59bb1d0112315312650322f69f6852b3c9f	b302c4847b8f90d44facce516d359ce6f908ff0bceccd1a78afb74896bbd3807	Direct	H04	450	1	0	0
+tests/e2e/src/cases/model-group-member-ratelimit-e2e.test.ts	baa2a3e62e2156c087394a81d317ad3892c8cab4	a7eaa8b89fc9b321e13f821518dc944ff3bc41ae23046280c043e7bdc5e007d0	Direct	Q05	449	5	0	0
+tests/e2e/src/cases/model-group-single-shot-endpoints-e2e.test.ts	755f2fbb24b00ec2e7afb768fd46583da0c6de8e	1df71bc1c986e00266458f7949ffcf923116218712d2ebcfc1216112424f3d0d	Related	B01 B02 B10 R06	449 450	29	0	0
+tests/e2e/src/cases/model-ip-restriction-e2e.test.ts	0e42e2bddf20d6316f5652354d642b8c8f46f3b0	c694b706833f137bb6979dce3d026a1f6ebca5e214894b637b2a81792a5b7787	Direct	Q02	449	3	0	0
+tests/e2e/src/cases/model-kind-dead-knobs-e2e.test.ts	ffae0d023fa0acaf0ea9dd9e98c0e63d5ebdcb0f	26545bfa61e386fe3dc1ac6af47cc71321ab0e712f0969daeb891c0db99c1601	Related	B01 B02 B10 R06	449 450	1	0	0
+tests/e2e/src/cases/model-reference-ids-e2e.test.ts	4a0ab99ad69e8d638770e21e9673b8887dc35fdb	7cb9589ae088adaf90951d81b0299bd5e62a832134f6c05317435681c6d0b6da	Related	B01 B02 B10 R06	449 450	18	0	0
+tests/e2e/src/cases/models-list-model-group-e2e.test.ts	b374bd29d5fe8ba68136e4534270208ad384af4c	12e9d7dee447978a7f1737d2f6a56471ff81c54172fb973e1b33f7f3149bf061	Direct	B12 E01	449 450	2	0	0
+tests/e2e/src/cases/multidim-ratelimit-policy-e2e.test.ts	fd414d823aef7c420481e5accd3dc4a938a70544	5b68d0e18d5763e19df2f7ccea463e5d56a07bb35214052c62b0717e8dc22fe9	Direct	R02	449	5	0	0
+tests/e2e/src/cases/non-utf8-prompt-reject-e2e.test.ts	6f77330c386af23e17a50ff9d372cd1b5dd98606	ba46374dbf4a19c19511df96b0803fa0ddc5af2d261516c582fb3ccb11112035	Related	H17 E03 E13	450	3	0	0
+tests/e2e/src/cases/openai-bridge-tool-call-finish-reason-e2e.test.ts	c0ead51af05b6ff949cc757e4e037bbcbc302afa	7fafeff80f2bc04d043f82b9dca7fe59a809c44d87190423a0cde2791846c08b	Related	H05 H08 E03	450	8	0	0
+tests/e2e/src/cases/openai-cache-write-ttl-usage-event-e2e.test.ts	6da44032fab8e577dd56bf53e1bfee8c3a952bad	c02143dcc3053826524246a663e1352ec0ea85e4caedee7bb5ad1b51d2cc8001	Related	B25 T01 H19	446 450	1	0	0
+tests/e2e/src/cases/openai-cache-write-usage-e2e.test.ts	8cbd23a390f075d5fe1da6769d40d056b141b521	081763fe498e952dabd580922411732c572f12c8b33a0b8e88fc4ee7bf2c0914	Related	B25 T01 H19	446 450	1	0	0
+tests/e2e/src/cases/openai-embeddings-base64-e2e.test.ts	d267e4b4c2e97fe6897adc658ac9af34459892de	56d5bc170ff0a5bd524c79369865442d2500c75de06063e78428fc4947c47f45	Direct	V01	450	3	0	0
+tests/e2e/src/cases/openai-sdk-compat.test.ts	8aff428793c63f0c7fd5a299ed2a4d1f20f47260	71a4de8a7466a31abc9ab8602abf68115f30cafb11294c3db6406fb35f375dae	Related	H05 H08 E03	450	5	0	0
+tests/e2e/src/cases/openai-tools-roundtrip-e2e.test.ts	72161c0c8a0f68d34bbba388a8de7b654147429b	5cb7618df95aebaffa064d4828d006763d711165ea35dfc704a5b0d1601e17e1	Related	H05 H08 E03	450	2	0	0
+tests/e2e/src/cases/openrouter-stream-reasoning-e2e.test.ts	579a31ce69755aed65e96420cd75f55425c9ef40	6bb1ff0c2713dd40b8c3713b0f2f5e6045e915b01f48a9a51fe1d360ec00b8b1	Direct	B08	450	1	0	0
+tests/e2e/src/cases/otlp-genai-semconv-e2e.test.ts	fd9a5f466118a5460b5d5e2d237e87a1bab19af0	d327067ef1858d355c011440600322a66a1f5e56756b8f6b1569a4ede1383f0e	Direct	L08	446	8	0	0
+tests/e2e/src/cases/otlp-knobs-e2e.test.ts	560d1f42afee8d92e475001d5afa4fdbe79ba30e	dbb9f67c19ab22b162aa3d3c005a9cd0950da77fa7db06da7b532e6defe3be34	Direct	L08	446	1	2	0
+tests/e2e/src/cases/otlp-requested-model-id-e2e.test.ts	05696e7a15f95bb26d90bc1b801712307f1f458c	ae8307dedfb069a7cb132ff490910cfda22e027cd24c4248bc1c924a4b2b4c08	Direct	L08	446	3	0	0
+tests/e2e/src/cases/otlp-structured-output-e2e.test.ts	dcc91d88d068a98bfb96edb2d1593c9ead88cccd	f597b4defbc783ae62afdc633d879125d191bcbb82a90cd7972ae19cd8a5b1f9	Related	T11 L08	446	13	0	0
+tests/e2e/src/cases/param-handling-bedrock-e2e.test.ts	623b6b7d42b9a3b37ceca26f33f556761ed365ce	fc5c69dac9687ebe5e8cd90241ca047ebc2b429582e5e72d2130847ba8dd1e70	Direct	B07	450	14	0	0
+tests/e2e/src/cases/param-handling-by-target-contract-e2e.test.ts	8a2caf8dbe69ba3e18b55351ad5fb65e8a478dab	7555c7e2305096aa4d0ac2b9c85be80b087c27589b04df8f9af45cd770f0fbb0	Direct	H01 H02 H03 H06	450	23	0	0
+tests/e2e/src/cases/param-handling-claude-bridges-e2e.test.ts	d2c41ec74329b414025e0209f0a33b89828fe326	2991517355c7eb583d8ebd0544d356d5c279eca4804d1184f145d3fae182f080	Direct	H07	450	21	0	0
+tests/e2e/src/cases/param-handling-vertex-gemini-e2e.test.ts	e13c0d281faaeb36b4bfb670933d83f5c33d5ae2	eb24d4a2f25c0e3f78a84844b5410640513de228790e22640209ced53f599821	Direct	B07 H07	450	127	0	0
+tests/e2e/src/cases/passthrough-model-acl-e2e.test.ts	69c4b63173fb565ad2d490a4c4c0e72430831439	b0c872cc5ced0174d6fb4f819f45ab5950be9d45628db8e9b1390db1deccc024	Direct	W09	449 450	1	0	0
+tests/e2e/src/cases/passthrough-model-rate-limit-e2e.test.ts	70ab6b883c7fdeded01d352aec608323a57aba91	4b86efda6ee4e24a7a17af5a6d9f25a6a147fe6721e62c7c0d8d42d483e131a2	Direct	W09	449 450	2	0	0
+tests/e2e/src/cases/passthrough-redirect-boundary-e2e.test.ts	951434774c27d43fe163ff6730edee33c187bd59	2a18f36b7a852e397a33fe129febf417004bb30668bd9e6e6e89486fd066185f	Direct	W10	450	2	0	0
+tests/e2e/src/cases/passthrough-rerank-dashscope-usage-e2e.test.ts	ebe053b18fedbe5d04876339531fe5a5df55b22d	7addac1139ffa694459bd33ce24aa3109593169d08e11b4fae0e78d0f3821968	Direct	V07 W11	446 450	2	0	0
+tests/e2e/src/cases/passthrough-route-e2e.test.ts	48ef40222d659d7a06243c31d5f512551fbbe60f	ad849017e1dc02ad61448d3f9f3c7fb045edff11ded346bf8d77957a840ad8fa	Direct	W07 W08 W10	449 450	15	0	0
+tests/e2e/src/cases/passthrough-usage-dimensions-e2e.test.ts	b8ff0591514c08b1072cee663ef62d15fec6d43f	5738e40fe66b361396804f50515a99d60b94099168881822d37411cbf7a78b68	Direct	W11	446 450	4	0	0
+tests/e2e/src/cases/path-param-reject-e2e.test.ts	e41914878c0f9c91edd55bc9fc82876563aaf5f5	9728875845dd57b8284fee06bbfd406fe80e1041cf84e9a9a173beb334b7a731	Related	H17 E03 E13	450	3	0	0
+tests/e2e/src/cases/provider-key-api-base-repoint-e2e.test.ts	10fb2a75c6756a465187ef7e79d94557f8f136ba	e195beb1706fa8334b2cfed6ccb91bd3c8a6194ca67b14ee79c003e6aaab1867	Direct	B09	450	1	0	0
+tests/e2e/src/cases/provider-key-apis-e2e.test.ts	1f07a901e56031b02af405f5ec46a4f3dc148ce6	8d00bdc3a5e2b4e681c15bd5ae2110b772c6b481389799683240433fa431519d	Direct	B02 H21 F01	450	8	0	0
+tests/e2e/src/cases/provider-key-name-pairing-e2e.test.ts	908455112a122f897b69700846e09abfb562f015	50601910a2c525f5359db04172d07045bf84f850a5fd1ba3c08dca63f7761002	Related	B01 B02 B10 R06	449 450	1	0	0
+tests/e2e/src/cases/provider-key-resolve-addresses-e2e.test.ts	daf5093fe8983fa4af116ab2557beb928655c057	4e85fcb211c5ab68576320004e6c1c69fbf835b01cef2da22a20cb8a48c212a3	Direct	B05	450	5	0	0
+tests/e2e/src/cases/provider-key-rotation-e2e.test.ts	e8928534ebed66d5531a7bcfecf02a7c31f6fd5e	633f43b268c25d805868a9dd4af27b6dbe66632fafe4e83abd9a8d5c8e6899ae	Direct	B09 B10	449 450	1	0	0
+tests/e2e/src/cases/provider-key-tls-e2e.test.ts	49b45d81aa131dd99e1dfea1fb1988d5968128fe	e96b80138bc668e02d1246059cd067376c9b12b89ca7493deccdbbf0e2448b0d	Direct	B04	450	3	0	0
+tests/e2e/src/cases/provider-request-id-logging-e2e.test.ts	b2bc4fd47259e89c3d4307dad5b45931d09db389	cded71db82d4e45d9f6ea50bf54b06c08327bf202e6f7331cf1ae8a8ca01930d	Direct	B29	449 450	3	0	0
+tests/e2e/src/cases/provider-structured-output-e2e.test.ts	370ae0169712260633adb66167272d0113b2b580	1cba1b70c44bd40876402c7daeb0095d2a1734199015f034299174e1eca42f68	Direct	H09	450	9	0	0
+tests/e2e/src/cases/ratelimit-attempt-counting-1954-e2e.test.ts	f340d53020f5b37147391865c72b89fae64f6fad	98c74235f0aa26f386bf4ca4338fefcabe9660b26b782d4938ea60a6427872c6	Direct	Q05 A09	429 446 449	16	0	0
+tests/e2e/src/cases/ratelimit-day-window-e2e.test.ts	0c0238b9408dea3325eda2ed0f91af1b33130bb6	37a76cb64b3fefabfbd208b2fe618af5642d0ba30ba22ef516984e98972f5a81	Direct	Q04	449	2	0	0
+tests/e2e/src/cases/ratelimit-e2e.test.ts	967b0ed56c96e626933b707541869b0ca83f2be0	a7271df760261571bca5133f5746f0e7829275cbb0d1d93ef6ac8aed1d1ebe9f	Direct	Q06	449	2	0	0
+tests/e2e/src/cases/ratelimit-exclude-estimated-usage-e2e.test.ts	610b7775b60f3316a4c0d1ef2d5c102a7b3aa1b4	944a7717db7faa6e3d2f40f99e69882da62e07089bf6f202e36d6b00d593f0c5	Direct	T01	446	48	0	0
+tests/e2e/src/cases/ratelimit-sliding-window-e2e.test.ts	a76a56f98ed6327179a36f4fcb79cfde10394cf3	90ea614dd030314fc6f5313a33deeecf749d527a9aeda3c3e82d023398525d27	Direct	R05 Q04	449	2	0	0
+tests/e2e/src/cases/ratelimit-standard-headers-e2e.test.ts	5a2e4a1f594b936682ca07aaf0c448cbed8c1131	cf94a667567981413ffd7a9f7db7229416316b88d44c1308a0f58b2155696602	Direct	Q06	449	3	0	0
+tests/e2e/src/cases/realtime-close-e2e.test.ts	b94a63f7628ad6f9aee69f5c480fff45cefff67e	8dc3b13419297991a2e0369d38cb2070d9e7bfccaf04fbf6cc3d46660db86755	Direct	W03	445 450	11	0	0
+tests/e2e/src/cases/realtime-env-proxy-e2e.test.ts	4cd5816ccf4de3f94c4edb2b686628daae95ee5d	e1f8a7681564f25ac9097591d312783d52e43ae11e2f307aaf768f333a61706c	Related	B03 B04 B17 W04	445 450	4	0	0
+tests/e2e/src/cases/realtime-model-echo-e2e.test.ts	a5054a357bbdde65d9bd062adcb582d3d2339922	4668475ac8dd64efc0bbe81768116ed4704d681a86a33d5e73eedef38a037b57	Direct	W03	445 450	3	0	0
+tests/e2e/src/cases/realtime-refused-handshake-e2e.test.ts	73462040fd5796ce6022a48c7f01c281b676c3cc	c634d9240b5548ba30a8f0b522300c5fcb929930b168613dc105803bc58a60c9	Direct	W03	445 450	40	0	0
+tests/e2e/src/cases/realtime-ws-e2e.test.ts	ff8bfb0a11c4639d2b5ebf3e64970086b2571288	bf0d36f432fee4d8a68b1d743a7821a036aa5cf99a2bef5ee96b83e05195f055	Direct	C12 C14 W01 W02 E20	445 450	9	0	0
+tests/e2e/src/cases/reasoning-effort-translation-e2e.test.ts	cd36844da291f0ed4b5f2128bbc4b3fa40ca9196	59357fa16d5754361dff854a180a4da367ea1c2e431b9e1fa6138484469c9a38	Direct	H10	450	6	0	0
+tests/e2e/src/cases/reasoning-model-token-cap-936-e2e.test.ts	ad55cc7eb44a1fa161ef266359913b21e952e54f	b3c011ff0502e3dad42a3fa719932ece956a5d92e1f06e995804962e5ddc3d13	Direct	H10	450	25	0	0
+tests/e2e/src/cases/recorded-usage-raw-e2e.test.ts	fa824c125e26a35e93e31720be580f58b06102af	aa9a720daeb4e7b6e02d5a6c9b49fd0d96dd481c7336a61977b261c344cc801b	Related	T01 P01	446 450	11	0	0
+tests/e2e/src/cases/rerank-e2e.test.ts	c6b6512c9218a84455d85aa13ffba447e6b91347	0ea8a15c0b0bc2d717140af09ee09869ca145073f61b7cce6b65edc890205075	Direct	V06 E10	450	4	0	0
+tests/e2e/src/cases/response-id-never-empty-e2e.test.ts	d251d13c70b3ff233b7c79791aa4070b7137f403	d5b6c159b8718fcb23da9434caa31dbe14aa4441579c9db6a70247c73d2edaf2	Related	H03 H14 B28	446 450	19	0	0
+tests/e2e/src/cases/responses-azure-native-e2e.test.ts	80969a50a66cae41c22779936bdf0b93a7e94a92	daaa9e84684a6df49581cae709d15d50ca6139f946ad1c790f277dc3c6d0f9c8	Direct	P04	450	7	0	0
+tests/e2e/src/cases/responses-bridge-additional-tools-e2e.test.ts	b396e55031c2fe2056dd596ed1d4dd82ea031124	a59dbaf555dfa6b40cfa68e909309e0dfb9c0c14613d2e6c4820bbce1002e2e9	Direct	F02	450	5	0	0
+tests/e2e/src/cases/responses-bridge-codex-parity-e2e.test.ts	227d98d297cdd5780d846ccd9a9a4561d56fe2ce	d55b3076611d7dd83e396d830dc3ddef5abc635194e7268ae5859a1b8442f8b4	Direct	F04	450	12	0	0
+tests/e2e/src/cases/responses-bridge-custom-tool-reply-e2e.test.ts	48654e17814400e81d9d3201a89f8421daa1addc	5bf7bdb38e4c97259ab62dc48cb99f128aacec27c6fd41e6b2065ec3b1d0f12d	Direct	F04	450	4	0	0
+tests/e2e/src/cases/responses-bridge-reasoning-e2e.test.ts	8a663598a2ebc2f87a23f55d71c47b8501b9a832	fe66109f63ee68289b9b32d6b677b3b8786f05f569707b86aa1a9666bb3cc72c	Direct	F05	450	3	0	0
+tests/e2e/src/cases/responses-bridge-request-parity-e2e.test.ts	7a8f3dc4fda80d9d898ced1d0c6d8fad75550617	dca045a0bd19599a26eb504165944315b54c4748a7c8b51befc173bdc890baa9	Direct	F05	450	3	0	0
+tests/e2e/src/cases/responses-bridge-tool-parameters-e2e.test.ts	5a87807a850becf0164a5fcf05f2da50577507b9	3f30147312edaacb39b0dd5781dce823a2dd8d58406f606ef306398a332c77c3	Direct	F03	450	3	0	0
+tests/e2e/src/cases/responses-bridge-tool-search-e2e.test.ts	dde6cd3d365209b02c10f5b79a8a68b32447c0be	0d760a83b7dade88c8015259b565bf578ebf2c97558b109c8af919185bf9fb81	Direct	F03	450	5	0	0
+tests/e2e/src/cases/responses-bridge-unknown-fields-e2e.test.ts	934dfdcaa458a33c94aa64131828ffe9305bbb3a	8f0fc105feaf0b7e19af2584fa64aad4f9f14aeac67e461a4f873bb4dbac9c1f	Direct	F05	450	4	0	0
+tests/e2e/src/cases/responses-context-affinity-e2e.test.ts	e9399f0c3e6fdc38d4e7c7a061ff4685723afef7	1d6c239315da7b9daf50e66e8aeee6b628599206cbb6c110b5bb3fdd3aec7ad9	Direct	F06	450	22	0	0
+tests/e2e/src/cases/responses-cross-provider-e2e.test.ts	d6345683d296d8b76f4a3bd92dd44fcb30c55d5f	d66135730348b477f7e2b652f5346e1e1ba404872c65d74cd5771b636b223e2f	Direct	F01	450	3	0	0
+tests/e2e/src/cases/responses-endpoint-e2e.test.ts	3a974fb67fd9c1952d797a2340718471b339e631	813eac94ba4f237f321b493e92062b64df16b631266dab2024887dbf1aff3200	Direct	E13	450	2	0	0
+tests/e2e/src/cases/responses-lite-tools-native-key-e2e.test.ts	26d2e468acd49b9443db60d92b22a14a5da67548	157eb8096766de5683a92411a9c630a999f9b1c0624bf5ff708800733a62345e	Direct	F02	450	7	0	0
+tests/e2e/src/cases/responses-mcp-call-arguments-mask-1621-e2e.test.ts	802d9df3041c931a97b855590f3cebadcc144abb	ecac6e384d86ca35fdbe6281a5fda6cc7d25fdc78e63b670cacfac3eeeb42ff7	Related	C11 G05 F02	445 450	1	0	0
+tests/e2e/src/cases/responses-reasoning-state-envelope-e2e.test.ts	535a2f883d9e8817fa5301da69e41437cacf5a8e	e562e7ac704ed3866df11512be84dc4f1b498db7b8957e654f0e8921438d8b81	Direct	F06	450	13	0	0
+tests/e2e/src/cases/responses-stream-reasoning-part-scope-e2e.test.ts	e7291bf2c362ec6a3155a3df527a44dc73fde72a	ae62408f182a6623d7a6026155ca7e2f710baffde002df7f9ebb20f67e00f76c	Direct	F07	450	3	0	0
+tests/e2e/src/cases/responses-streaming-usage-e2e.test.ts	9c39e8025f323d466f0cf68bc61a90d300726293	9bd67596aa79856a740387a70524651be9447ea0bbf79b154cabe61fcbf9362b	Direct	F07	450	1	0	0
+tests/e2e/src/cases/retry-backoff-e2e.test.ts	593cfc2b139b7a1f13908b226423ea5b9386cd40	8d2abb0e0df6bc001b8f2a8e2fb24301e4fac6d3e37061aefa1ad6d9eda47cb9	Direct	D08	449	2	0	0
+tests/e2e/src/cases/retry-on-429-vs-background-ignore-e2e.test.ts	1f1fcfc83933002c4364b8b008ac33900bee433c	0b6876576ba1c37ac56ca9ec6e780673e2e8ccbd0891cf9bba486507aa78a9fa	Direct	D07	449	1	0	0
+tests/e2e/src/cases/routing-priority-edit-e2e.test.ts	006b8fcb18619746874371096dacd1f62d5783aa	c85fb88d20f20920a515b4ceeac30c94f6f8e9a19c5f949297e95bb58f2ea8c8	Direct	D01	449	1	0	0
+tests/e2e/src/cases/routing-strategies-e2e.test.ts	390c4bb2327be7d2b314c4d9db54f6c47b22a3ff	6a5ff07dce11aa6b7c81621b02fcc9939699af9d44abdd38cbd75b847156fb8c	Direct	D01	449	4	0	0
+tests/e2e/src/cases/semantic-member-gates-e2e.test.ts	f5a272fec6c5fc2cf6032fd99da9d1042dfa6ae5	2ed5803a5287c43685fa6b5f341411cb6e7a6800e14389be9156f04e17e70851	Related	D09 D10 D11	449	7	0	0
+tests/e2e/src/cases/semantic-protocols-groups-e2e.test.ts	5eacd1f3c9e03f9dc91434bb080f4d178e046173	a0f60d826cdf0c02177066052a64d632fd8ad2b0c1b6ae0539b929b11250972f	Related	D09 D10 D11	449	20	0	0
+tests/e2e/src/cases/semantic-routing-e2e.test.ts	fe9ef3c8941ebcd22f0abf80394dcc98258b91a5	dfe7aa6f3d617eeb7b473ef1be11abae0565102c8845a9eb6c6b103c8a113993	Direct	D09 D11	449	6	0	0
+tests/e2e/src/cases/semantic-session-affinity-e2e.test.ts	ce5c336d21523cf999b94eb1f4810029a16bb372	468bb98f30e65e55091399606bed6fb1e9f733c60b343899c21b968302b31418	Direct	D10	449	25	0	0
+tests/e2e/src/cases/sse-frames-and-reasoning-scope-e2e.test.ts	49bd29297afb12e9c0abe0712abf4b4d4791ff37	6543d3a5f6a7b02bc5f8f714ff8f0afec96586c4f7441b6287572fe3e7f06f3e	Related	H14 H15 F07 T11	446 450	13	0	0
+tests/e2e/src/cases/sse-line-terminators-e2e.test.ts	fb65a42389b7113b2afd1f8f7bc636fa926580bc	e78a4f94d6cac4daadc97eba7033eef654d88e5a4b7e7d504fb8414e53475ab2	Related	H14 H15 F07 T11	446 450	3	0	0
+tests/e2e/src/cases/startup-config-gate-e2e.test.ts	a49b0816043af8fd4ed8e01df75398b5f8c49683	976786ba2c17858bf540053e2f05c437b078b3134c97b335e6736187e5f5da24	Related	Q07 B12	449	3	0	0
+tests/e2e/src/cases/stream-chunk-without-model-e2e.test.ts	f03c11dc6e2b956a3a6ea17919c259963d1b029e	895bc1807b5de90f61bdee482066e698aee5be094b9d8265e4650ceafa1aa77c	Related	H14 H15 F07 T11	446 450	5	0	0
+tests/e2e/src/cases/stream-failure-usage-status-e2e.test.ts	c0557027fbcc665f5b0a0c3ef82a8327affbc352	11a58e714583eaebf07bce80eb94deba708b273633893f9fbb06f71e9a2bf852	Related	H14 H15 F07 T11	446 450	19	0	0
+tests/e2e/src/cases/stream-reasoning-parts-e2e.test.ts	d2bd1b4fbb02f8aaa53e01ff693436672bf50ae7	727a892ec34a05bd7161c85b0d5138f5802b81a164aa90cc05104707f57e6d14	Related	H14 H15 F07 T11	446 450	13	0	0
+tests/e2e/src/cases/stream-terminal-status-e2e.test.ts	b25b223f6a825576e83cf0b2fbcf184dbc29ba5f	e954717dd2b76a0ffbf1093288e91c8a797c4743c210e3edce0854bce89036da	Direct	H15	450	11	0	0
+tests/e2e/src/cases/streaming-edges-e2e.test.ts	37594d51b5b824e31481ce724c3ab38397b1e53f	ba5d4a731437691d104fb3d7562bfa5878fd2281531e11a7a717a0a03be4b66b	Direct	H15	450	2	0	0
+tests/e2e/src/cases/streaming-usage-accumulation-e2e.test.ts	7b936b9b8c19d79478e64fc36c8d4ca37945ed65	ff061b1dd3d5978fa529d252f18663b7d208fdcff5d2c8587ed14a997fc856c7	Related	H14 H19 T01	446 450	1	0	0
+tests/e2e/src/cases/team-member-ratelimit-e2e.test.ts	f5d323d11db209c01b9f5be7d910d649ffabf147	d2d9926f71e99edf675c0093566cdc951ca7e56a3504b808254c8da5d1ff8f40	Direct	Q05	449	1	0	0
+tests/e2e/src/cases/thinking-cross-protocol-e2e.test.ts	9addb0433ac1cf39e93abbd3c3722a4db480711f	e3aad291fbd3c69a12a33f427b78cc94097040eb5c178afe2e63b4c942f1cab7	Related	H10 H20 H23	450	17	0	0
+tests/e2e/src/cases/timeout-fallback-e2e.test.ts	6930cec2fef9ac08fc81cf6c2eac8d55647dd188	932d90a89b158d237716016b1fcdbfaa7b47bcfb31dc683aa170bb4a27e930b8	Direct	D08	449	5	0	0
+tests/e2e/src/cases/token-usage-passthrough-e2e.test.ts	d2f36a1693ede3a2829106b56994f93cab709e7d	a5e2455df145067e583efee57a3bc2ffb11185ed9bad8a568eac4ae3cb47bbf0	Direct	W11	446 450	1	0	0
+tests/e2e/src/cases/tool-choice-without-tools-e2e.test.ts	02827e53f8c5db7eb376bade4b21970607d6fd54	9c782fdd4448b2f37067a274edb10ad9b9555f6e09ed9f86a960d84449e54f18	Direct	H05	450	3	0	0
+tests/e2e/src/cases/tool-result-media-cross-protocol-e2e.test.ts	18bd903a760f090ccf1ff2bc342f25c02067d186	17d9af5ffec5546097d0e3b95d03fb890e0f50d3beaecab8a69282f78d4b88c3	Direct	F08	450	17	0	0
+tests/e2e/src/cases/tools-cross-provider-e2e.test.ts	8fe973d28e9bd975072c2c29604188deac6d43ba	32a8956d2d36d861bcad00845a3257ef216bcd03958217aa9efa0d1741ab38de	Direct	H05	450	3	0	0
+tests/e2e/src/cases/top-level-conversation-field-e2e.test.ts	13bbcd39870cef098b8ab632bd30eedad2525714	fb05524f105f1da8badab890d2e2a7664b6bdabb49be29afa2a3fb9dc4fed085	Related	H17 E03 E13	450	4	0	0
+tests/e2e/src/cases/unsupported-capability-501-e2e.test.ts	6cb183958e816d89ac001950f5d6c215bd2df182	cd953575c5dde4d7863265e1447a02931b57ea81ddb040c6e834eff768742b53	Related	B28 B29 T01	446 449 450	3	0	0
+tests/e2e/src/cases/upstream-401-error-code-e2e.test.ts	692ffa2e32c4d41f0a621ac64acd4aa7dff5283a	4c3abc44fa7060891d6a572c1c0043909d51b7870bfb56948e3aa432ecec44e4	Direct	B28	450	1	0	0
+tests/e2e/src/cases/upstream-empty-error-body-e2e.test.ts	76479e2b67ee285b14106ce4db71b6f37635dafc	19e98fda9459c57ba6085ac7b289720a424853e0b6aa44bb20755ac52ef74f68	Direct	B28	450	5	0	0
+tests/e2e/src/cases/upstream-error-body-stall-e2e.test.ts	b0dd58e30e98e60a0e9260453635c98df305beb2	0677eadbd13f4f0662709a1e6f3f360101da972d1a808dead2bd0587169c289b	Direct	B28	450	31	0	0
+tests/e2e/src/cases/upstream-error-text-family-e2e.test.ts	a724eccf2205c4a624cb29955b1e7ae8dd2ff42c	f5da41e9b5a63f7d26d946b79a28a2503f3c85fc697520a4abaa79dc57d78b11	Related	B28 B29 T01	446 449 450	153	0	0
+tests/e2e/src/cases/upstream-header-context-e2e.test.ts	6ea91c15c90ff753cafeaecf342b4aaf0839c1d7	5cfe44985d4131aa0f6d149ad5eea153f821217dd01d94095a7620ea84c17022	Related	B03 B06 W06 W10	449 450	7	0	0
+tests/e2e/src/cases/upstream-protocol-cache-tokens-e2e.test.ts	196e6553f20197e51b80308ac108ec6a928e7c11	6d837ef20b913fcd26385627e55b895eda73517cd2acb06a79cb309bc5b2af50	Related	B25 T01 H19	446 450	5	0	0
+tests/e2e/src/cases/upstream-request-id-on-errors-e2e.test.ts	482a96ad62db2fda5a15f0614c9b185ed86f65d4	c42876f64ce58d501a257d0fa20d800019cbc147e2d326d004c07131c53beaae	Direct	B29	449 450	30	0	0
+tests/e2e/src/cases/upstream-retry-after-passthrough-e2e.test.ts	877e69f83022606fb18db2977a14d2c0e669feff	4f4f373c013cbc3d9d2e7c54b9b6502ed27164047ff435c86a87716cec2d2229	Direct	B29	449 450	1	0	0
+tests/e2e/src/cases/upstream-timeout-defaults-e2e.test.ts	fa1f092f8a4e908bb80a33d2348321416af4213e	4aff53ffce622a2cf8b39fadf1459c9be30c03002b254e3e35ea16f5591cc91e	Direct	B30	449	5	0	0
+tests/e2e/src/cases/upstream-tls-trust-e2e.test.ts	b74c6c3ed1a95ecff4979b303d3031fabac2b3d2	bd40a709424726929c95c60b2fdeba26cf512c63b51c3ec1ede47b5c25ec0224	Direct	B04	450	7	0	0
+tests/e2e/src/cases/upstream-url-userinfo-e2e.test.ts	c46d8da8663f0cd83e7af590dd0446da94952dfe	0a23ff6c09a881550c9cca22615d077880dafe1b3e6d2421b379ed0a55c7c140	Related	B03 B06 W06 W10	449 450	1	0	0
+tests/e2e/src/cases/upstream-user-agent-e2e.test.ts	a4062517a901f7d25b00b4550f6294309bd662f9	d1e0ae34ed76d1fe74b78b0fe7639a13b3bf1b716b7ddf0c25ea91be092ac1c2	Related	B03 B06 W06 W10	449 450	16	0	0
+tests/e2e/src/cases/url-rewrite-e2e.test.ts	e288782895d2c3fce9646f7dbfcf86877303dd7f	438cccb0b9326f3cce2e0cd90dcc8c92233d9b83535534665396a2b384973a25	Related	B03 B06 W06 W10	449 450	3	0	0
+tests/e2e/src/cases/url-rewrite-routing-e2e.test.ts	399cabef978b2856f3a8390dd5438be284370cdc	8bc16f916a874fad7eae4ade7b1d421f9b0f2ec618d504e9013acb928386d10b	Direct	W06	449 450	13	0	0
+tests/e2e/src/cases/usage-cache-counters-e2e.test.ts	e9844802a519726e4961c7e94e710a1664532c0d	dadac616ddfa1c7aa578886c7f64c09afea08f3e186413d5720f7fd92b269661	Direct	K06	446 447	4	0	0
+tests/e2e/src/cases/usage-estimated-total-e2e.test.ts	28c62b0a1c57005828ddc64d94c4314f44dbf2ff	4c71476e4a3b9475c9cd56034ea4f729d73f19804c869d8cb0107cd543479c12	Related	T01 P01	446 450	21	0	0
+tests/e2e/src/cases/usage-estimation-1074-e2e.test.ts	6eda09c8a68986d914982517622ffbf9b71c8e61	cc1189862109879972b59940e22ee05e0cbe0dca0551d341132cb7213c1c9820	Related	T01 P01	446 450	13	0	0
+tests/e2e/src/cases/usage-estimation-opaque-payloads-1816-e2e.test.ts	f387d33f36c0c3f02a98529240b3bd2f22f6754a	d21bd91586a77865ed084edf97bc9f5f1d8cc9ebc8568d0b176326a2fc93462e	Related	T01 P01	446 450	2	0	0
+tests/e2e/src/cases/usage-member-attribution-e2e.test.ts	82f858e478d6b008df3d71826c55014ee4ce79d4	5df80afc4465068d2e79fb22e8b8451698798d6fc4c3c6539592cfd59c9b3878	Direct	T03 Q08 A04	429 446 449	5	0	0
+tests/e2e/src/cases/usage-total-tokens-every-family-e2e.test.ts	dcf69214c2bc8a7d8ac24343707218d0a123c342	24bff841816f2132d0e48b62f2e7a48d0d28f6cd58773ec82d3502aad1135d6b	Related	T01 P01	446 450	1	0	0
+tests/e2e/src/cases/vertex-gemini-function-calling-e2e.test.ts	6d142beeb01d857f32404e9da9b192db487d8ed1	f013b6c2c0c52b1eeedea39af5019b542527eaafbc66b7e3522e088afb87bd3e	Direct	B21	450	24	0	0
+tests/e2e/src/cases/vertex-gemini-system-only-e2e.test.ts	acf91739920a787525147c7db887576c8827deda	051459ae014696243c3b1320b8fa55d249d1f81486f60d99004c747788646b15	Related	H22 H23 B26	450	2	0	0
+tests/e2e/src/cases/vertex-secret-shape-error-e2e.test.ts	630e9a5a51eec5d52fecd6d0d681539594a4f86b	59546fc84676d1269550a5a48c62d42e729b8e867ce4d0ec1ebe81b555a44999	Direct	B20	450	1	0	0
+tests/e2e/src/cases/video-followup-failure-labels-e2e.test.ts	e8f535dc72b2c2642d3735ee3ccb1017b514e7c3	a73bd6121ee50905dfb6f7e5ba3ac2ff38264b4a97abc22fa5015c48b8af189d	Direct	J09	446 450	12	0	0
+tests/e2e/src/cases/videos-e2e.test.ts	5bc763c352c4086926efb24fd8979efe10b7c927	0f8ab3a62e6fdcf8723f6d3236d7dafe6509f24c72d90d6a9991f84705adea1a	Direct	P09 P13 E17	450	3	0	0
+tests/e2e/src/cases/videos-providers-e2e.test.ts	4ea570ea79e0cfa6c0439f1bbe874a7423928331	848dfa7120395cc7a166198ffa270fa0c92e5c5d4f75b66a7ac49b1d96b56643	Direct	P08 P10 P11 P12 P13 J09 E18 E19	446 450	3	0	0
+tests/e2e/src/cases/videos-sora-content-proxy-e2e.test.ts	736f0095dc1aec824bf10341f0d39893592941ce	8b28a0fa877879b86d7c138c350c585cdb89f95515ed70ccecc4f8cdeb161e1d	Direct	P13 J08	450	8	0	0
+tests/e2e/src/cases/vision-input-e2e.test.ts	b4d0ec5388bd5560dccc8a8cbd5e7ac3358cde34	6b6ceb9ddaf4a9c4baf22f57d2351d7d147ae7648045ae24ba580bdf4a699441	Related	H11 F08	450	2	0	0
+tests/e2e/src/cases/vision-messages-e2e.test.ts	319437fb5917a8e6c4fa7d6e5b4a88b1d119308a	7713935093288d3502aa1333595d11a1884488f53d0697bdef297b713132f382	Related	H11 F08	450	1	0	0
+tests/e2e/src/cases/vision-messages-edges-e2e.test.ts	376d06a1ea43e282670f218c2d59593aab833ff7	81ad432c275c5396e1de8961c4293b3ccc33126a3284b951ecd33344daae3b8e	Direct	H11	450	3	0	0
+tests/e2e/src/cases/weighted-routing-distribution-e2e.test.ts	443995b49a0fec7ad64521878741e415e54fff68	8976fbe61166e06e08f8215080998fcaac8cba3692af51894460990b51297856	Direct	R06 D02	449	1	0	0

@@ -382,6 +382,8 @@ Realtime 默认拒绝二进制消息。仅在无需内容检查时，才为受�
 
 将别名的**模型能力**设为 **Responses API** 并授权给调用令牌。可调用 `client.responses.create(model="respond", input="你好")`。继续对话时，在下一次请求中传入历史消息和工具结果。 如果上游提供 Chat Completions 或 Anthropic Messages，请选择 **Responses API（通过对话适配器）**。调用方仍使用 `/v1/responses`。 如果原生上游支持保存 Responses，请选择 **有状态 Responses API**，并在同一别名的下一次请求中将返回的 ID 作为 `previous_response_id`。 [Responses API](../../llm-registry.md#responses-api)
 
+无状态 Responses 别名经 Chat 桥接时，若同一输入中已有配对调用，`function_call_output` 可携带 JSON 对象。用 `tool_choice.type=allowed_tools` 和 `mode=auto` 或 `required`，只向上游提供清单中当前可用的函数或自定义工具。类型、名称和命名空间须完全匹配。原生调用和存储续接沿用原有格式。
+
 Responses 可通过兼容的 Chat 目标接收内联 WAV 或 MP3 音频，并通过兼容的 OpenAI 目标接收内联 PDF。[内联音频与 PDF](../../llm-registry.md#inline-audio-and-pdfs)
 
 为支持旧版补全的 OpenAI 兼容供应商配置别名，将**模型能力**设为**文本补全**，并授权给调用令牌。使用 `client.completions.create(model="text", prompt="写一句话。")` 获取 JSON，或添加 `stream=True` 使用 SSE。[旧版文本补全](../../llm-registry.md#legacy-text-completions)
@@ -439,6 +441,8 @@ Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat
 为 DashScope Fun-ASR 模型设置每秒音频单价。Clever 按供应商报告的时长结算每个 WebSocket 任务，包括断开前已报告的部分用量。[模型计价](../../llm-registry.md#spend-estimates-and-team-budgets)
 
 在 `/v1/chat/completions` 中通过 `tools` 声明函数，从返回的 `tool_calls` 读取调用。应用校验参数后自行执行，并用携带 `tool_call_id` 的 `tool` 消息提交结果。[函数调用格式](../../llm-registry.md#function-tools) 顶层 `functions: null`、`function_call: null` 和 assistant 历史中的 `function_call: null` 会按未提供处理。只有 OpenAI 兼容目标、专用 Anthropic 适配器、Vertex Claude、具备现代函数调用能力的 Vertex AI Gemini 2.0 和 2.5 模型，以及 Bedrock Converse Chat 支持部分旧版 `functions` 和 `function_call` 格式。专用 Anthropic 适配器、Vertex Gemini 路径和 Bedrock Converse Chat 仅支持单个 choice。Bedrock Converse Chat 每次响应只接受一次函数调用，拒绝 `strict: true`，旧版字段与现代函数调用字段不可混用，缓冲响应和二进制流都会映射为旧版 Chat 结果和 SSE。Vertex Claude 要求显式声明 `functions`，只支持单个 choice，每次响应最多返回一次函数调用。它拒绝远程图片和 `strict: true`。普通 Claude 对话和现代工具调用请使用 Messages 接口。Vertex Gemini 3.x 等其他转换适配器不支持旧版格式。
+
+如果 OpenAI 兼容的 Chat 上游在流里返回完整工具调用但省略 `index`，可在每个副本启动时设置 `CLEVER_LLM_CHAT_COMPLETE_TOOL_DELTAS=true`。此选项默认关闭。每个调用必须有独立 ID，参数须为完整的 JSON 对象，同一候选中不能混用带序号和不带序号的调用。[流式工具调用规则](../../llm-registry.md#function-tools)
 
 需要 JSON 输出时，在 `/v1/chat/completions` 中选择支持 `response_format` 的 OpenAI 兼容模型，使用 `json_object` 启用 JSON 模式，或用 `json_schema` 指定输出结构。SSE 使用相同参数。[结构化输出](../../llm-registry.md#structured-output) Vertex Gemini 也支持这两种格式，部分 Bedrock Converse 模型支持 `json_schema`。请先确认目标模型，并在应用中校验完整的 JSON 输出。
 

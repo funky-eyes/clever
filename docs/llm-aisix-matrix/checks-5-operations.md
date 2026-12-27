@@ -337,6 +337,13 @@ Map the allowed fields per destination and operator. Exercise masked data, byte 
 
 **Amazon S3 and compatible stores** · Unverified · P2 · [#446](https://github.com/funky-eyes/clever/issues/446)
 
+**[Later evidence](evidence.md)**
+
+- [PR 548 · LlmUsageObjectRetryTest.java](https://github.com/funky-eyes/clever/blob/b56005215f309e6c7922048349674cadb882ea2f/core/src/test/java/icu/funkye/clever/llm/LlmUsageObjectRetryTest.java) The controlled receiver checks create-only retries with the original key and body, request signing, deadline exhaustion and event counters. Datadog and SLS retain their existing delivery rules. A failed upload does not rerun inference or modify the ledger.
+- [PR 548 · LlmAwsIdentityTest.java](https://github.com/funky-eyes/clever/blob/a33fa9dcaf76f191d038fdacd1f1eb0d5e121a32/core/src/test/java/icu/funkye/clever/llm/LlmAwsIdentityTest.java) Native S3 can select a bounded workload identity source. Fixtures exercise projected token renewal, regional STS, task and pod identities and IMDSv2. Verify actual trust policy, region and object permissions separately.
+
+**Pinned comparison**
+
 Compare service origin, bucket addressing, object key partition, compression, metadata and region. Clever has separate native and path-style profiles. Test controlled endpoint refusal and retry, then verify a real write and read only with authorization.
 
 **0.4.0 review · Environment check.** Exercise a controlled contract first. Real service compatibility remains open until the named account and deployment are authorized and tested.
@@ -349,6 +356,13 @@ Compare service origin, bucket addressing, object key partition, compression, me
 
 **Google and Azure object writes** · Unverified · P2 · [#446](https://github.com/funky-eyes/clever/issues/446)
 
+**[Later evidence](evidence.md)**
+
+- [PR 548 · LlmUsageObjectRetryTest.java](https://github.com/funky-eyes/clever/blob/b56005215f309e6c7922048349674cadb882ea2f/core/src/test/java/icu/funkye/clever/llm/LlmUsageObjectRetryTest.java) The controlled receiver checks create-only retries with the original key and body, request signing, deadline exhaustion and event counters. Datadog and SLS retain their existing delivery rules. A failed upload does not rerun inference or modify the ledger.
+- [PR 548 · LlmCloudIdentityTest.java](https://github.com/funky-eyes/clever/blob/b56005215f309e6c7922048349674cadb882ea2f/core/src/test/java/icu/funkye/clever/llm/LlmCloudIdentityTest.java) Native GCS can obtain a metadata token in the shared upload budget. Fixtures reject custom origins with cloud identity, mixed credentials and unusable metadata. Azure and custom endpoint credentials remain separate. No live cloud identity was tested.
+
+**Pinned comparison**
+
 Compare Google token exchange, Azure account key behavior, path handling, expiry and upload response validation. A transport fixture cannot establish real storage permissions or object durability.
 
 **0.4.0 review · Environment check.** Exercise a controlled contract first. Real service compatibility remains open until the named account and deployment are authorized and tested.
@@ -360,6 +374,13 @@ Compare Google token exchange, Azure account key behavior, path handling, expiry
 ### L07
 
 **Delivery worker and loss accounting** · Unverified · P2 · [#446](https://github.com/funky-eyes/clever/issues/446)
+
+**[Later evidence](evidence.md)**
+
+- [PR 548 · LlmUsageObjectFormat.java](https://github.com/funky-eyes/clever/blob/a33fa9dcaf76f191d038fdacd1f1eb0d5e121a32/core/src/main/java/icu/funkye/clever/llm/LlmUsageObjectFormat.java) Object delivery can retry HTTP 429, 500, 502, 503 or 504 at most twice within the original two-second budget. The default is no retry. An ambiguous Retry-After or unconfirmed write still needs operator reconciliation.
+- [PR 548 · LlmUsageObjectRetryTest.java](https://github.com/funky-eyes/clever/blob/b56005215f309e6c7922048349674cadb882ea2f/core/src/test/java/icu/funkye/clever/llm/LlmUsageObjectRetryTest.java) The controlled receiver checks create-only retries with the original key and body, request signing, deadline exhaustion and event counters. Datadog and SLS retain their existing delivery rules. A failed upload does not rerun inference or modify the ledger.
+
+**Pinned comparison**
 
 Clever separates destination queues, reads bounded batches after terminal JDBC settlement and makes one send per batch. Compare backpressure, retry budgets, visible loss counters, concurrent close and one sink failing while another succeeds.
 
@@ -394,6 +415,12 @@ Compare trace hierarchy, requested and selected model, terminal status, stream t
 - [PR 546 · ReplicaToolCircuitBreakerStore.java](https://github.com/funky-eyes/clever/blob/af2592a8dfd1b3527be89cc75290091d79c64d8f/core/src/main/java/icu/funkye/clever/governance/ReplicaToolCircuitBreakerStore.java) Line 82 was covered only in the PR run, repeating the difference seen on PR 544. Equivalent repository totals cannot establish line-by-line stability.
 - [PR 547 · ReplicaToolCircuitBreakerStoreTest.java](https://github.com/funky-eyes/clever/blob/04cc6ef59a6146607b0be6e23ed96bb2c8720024/core/src/test/java/icu/funkye/clever/governance/ReplicaToolCircuitBreakerStoreTest.java) The race fixture checks that each cooldown admits exactly one half-open probe and publishes the outcome. Repeatability requires comparison of actual CI line and branch records from the same tree.
 - [PR 547 · LlmUsageJournal.java](https://github.com/funky-eyes/clever/blob/2818605984e0c0e33dbdc17f7c07aafb6bc5ac41/core/src/main/java/icu/funkye/clever/llm/LlmUsageJournal.java) All eleven watched lines were covered on both runs and neither report covered an extra source line. Branch differences remained, including at LlmUsageJournal line 204. Compare individual branches and instructions before claiming deterministic coverage.
+- [PR 549 · ApplicationRoutesSnapshotTest.java](https://github.com/funky-eyes/clever/blob/efb2d265efc6d69bc3ca4c89996b6e82d63a8079/core/src/test/java/icu/funkye/clever/ApplicationRoutesSnapshotTest.java) The prompt-specific OIDC regression isolates verification while the snapshot generation changes. Repeat with fresh JVMs and compare the resulting line and branch reports on the same source tree.
+- [PR 549 · ApplicationRoutesSnapshotTest.java](https://github.com/funky-eyes/clever/blob/4e431c9ba59579dc2909721efdd7c322e862158d/core/src/test/java/icu/funkye/clever/ApplicationRoutesSnapshotTest.java) The fixture coordinates an OIDC verification and snapshot publication. Compare exact PR and merge trees with per-line coverage before interpreting any branch-count changes. No real identity provider is implied.
+- [PR 550 · LlmLocalJobStoreTest.java](https://github.com/funky-eyes/clever/blob/97d6919e28684161086a2a23c66cfd02f99650a9/core/src/test/java/icu/funkye/clever/llm/LlmLocalJobStoreTest.java) Run the terminal update during the simulated outage and keep the reservation unavailable until recovery. Observe application state and retry behavior separately from the H2 server lifecycle.
+- [PR 550 · ReplicaGovernanceScopeTest.java](https://github.com/funky-eyes/clever/blob/97d6919e28684161086a2a23c66cfd02f99650a9/core/src/test/java/icu/funkye/clever/governance/ReplicaGovernanceScopeTest.java) Reproduce concurrent scope creation, identity and probe limits with deterministic interleavings. These are regression checks for coverage repeatability, outside the LLM provider comparison.
+- [PR 550 · LlmLocalJobStoreTest.java](https://github.com/funky-eyes/clever/blob/e0e7fab8e7f28267e945fbda768fa364eac9374f/core/src/test/java/icu/funkye/clever/llm/LlmLocalJobStoreTest.java) The worker must reach an actual failed terminal update while the database is unavailable. This isolated store case and the HTTP outage fixture use different failure modes. Neither proves recovery under arbitrary outages.
+- [PR 550 · ReplicaGovernanceScopeTest.java](https://github.com/funky-eyes/clever/blob/e0e7fab8e7f28267e945fbda768fa364eac9374f/core/src/test/java/icu/funkye/clever/governance/ReplicaGovernanceScopeTest.java) Compare line and branch counts on this exact tree. A deterministic scope test cannot establish stability of unrelated workers or database shutdowns.
 
 **Pinned comparison**
 

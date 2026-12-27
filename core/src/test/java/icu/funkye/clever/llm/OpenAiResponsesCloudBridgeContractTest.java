@@ -744,6 +744,55 @@ class OpenAiResponsesCloudBridgeContractTest {
                     .contains("application instruction")
                     .endsWith("later instruction");
             assertThat(fixture.calls).isEmpty();
+
+            String grouped =
+                    """
+                    {"model":"mixed","stream":%s,"input":[
+                     {"role":"developer","content":"Initial instruction"},
+                     {"role":"user","content":"Rate limit primary."},
+                     {"type":"function_call","call_id":"a","name":"lookup","arguments":"{}"},
+                     {"type":"function_call","call_id":"b","name":"lookup","arguments":"{}"},
+                     {"type":"function_call_output","call_id":"b","output":"second"},
+                     {"role":"system","content":"after the group"},
+                     {"role":"developer","content":"again"},
+                     {"type":"function_call_output","call_id":"a","output":"first"},
+                     {"role":"user","content":"continue"}]}
+                    """
+                            .formatted(streaming);
+            var ordered = gateway.post(endpoint, bearer, grouped);
+            assertThat(ordered.statusCode()).as(ordered.body()).isEqualTo(200);
+            if (streaming) assertStreamReply(ordered.body(), "mixed");
+            else assertReply(JSON.readTree(ordered.body()), "mixed");
+
+            var primary = fixture.calls.remove().body().path("messages");
+            var backup = fixture.calls.remove().body().path("messages");
+            for (var turns : List.of(primary, backup)) {
+                assertThat(turns.size()).isEqualTo(8);
+                assertThat(turns.at("/2/tool_calls/0/id").textValue()).isEqualTo("a");
+                assertThat(turns.at("/2/tool_calls/1/id").textValue()).isEqualTo("b");
+                assertThat(turns.at("/3/tool_call_id").textValue()).isEqualTo("b");
+                assertThat(turns.at("/4/tool_call_id").textValue()).isEqualTo("a");
+                assertThat(turns.at("/7/content").textValue()).isEqualTo("continue");
+            }
+            assertThat(primary.at("/0/role").textValue()).isEqualTo("developer");
+            assertThat(backup.at("/0/role").textValue()).isEqualTo("system");
+            assertThat(primary.at("/5/role").textValue()).isEqualTo("system");
+            assertThat(primary.at("/6/role").textValue()).isEqualTo("developer");
+
+            for (int index : List.of(5, 6)) {
+                assertThat(backup.path(index).path("role").textValue()).isEqualTo("user");
+                assertThat(backup.path(index).path("content").textValue())
+                        .contains("application instruction")
+                        .endsWith(primary.path(index).path("content").textValue());
+            }
+            assertThat(fixture.calls).isEmpty();
+
+            var unpaired = gateway.post(
+                    endpoint,
+                    bearer,
+                    grouped.replace("\"call_id\":\"a\",\"output\"", "\"call_id\":\"missing\",\"output\""));
+            assertThat(unpaired.statusCode()).as(unpaired.body()).isEqualTo(400);
+            assertThat(fixture.calls).isEmpty();
         }
         assertThat(gateway.post(endpoint, "Bearer invalid-token", INPUT.formatted("mixed", false))
                         .statusCode())

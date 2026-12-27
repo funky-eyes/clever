@@ -77,6 +77,31 @@ class OpenAiMultiChoiceStreamTest {
     }
 
     @Test
+    void assignsImplicitIndicesWithinEachChoiceAndKeepsExplicitFragmentsInOtherChoices() {
+        var chunks = chunks(new OpenAiTools.Selection(Set.of("lookup"), 2).withCompleteDeltas());
+        var whole = choice(1, null, null);
+        var explicit = choice(0, null, null);
+        addCall(whole, "shared", "{}");
+        ((ObjectNode) whole.at("/delta/tool_calls/0")).remove("index");
+        addCall(explicit, "shared", "{");
+        var first = chunks.transform(chunk(whole, explicit));
+        assertThat(first.at("/choices/0/delta/tool_calls/0/index").asInt(-1)).isZero();
+        assertThat(first.at("/choices/1/delta/tool_calls/0/index").asInt(-1)).isZero();
+        assertThat(whole.at("/delta/tool_calls/0").has("index")).isFalse();
+
+        var next = choice(1, "stop", null);
+        addCall(next, "other", "{\"city\":\"京都\"}");
+        ((ObjectNode) next.at("/delta/tool_calls/0")).remove("index");
+        var end = choice(0, "tool_calls", null);
+        continueCall(end, "}");
+        var finished = chunks.transform(chunk(end, next));
+        assertThat(finished.at("/choices/0/delta/tool_calls/0/index").asInt(-1)).isZero();
+        assertThat(finished.at("/choices/1/delta/tool_calls/0/index").asInt(-1)).isOne();
+        assertThat(finished.at("/choices/1/finish_reason").stringValue(null)).isEqualTo("tool_calls");
+        assertThat(chunks.project(bytes("[DONE]"))).isSameAs(OpenAiStreamChunks.DONE);
+    }
+
+    @Test
     void rejectsDuplicatesForeignIndicesAndInvalidAggregateUsage() {
         for (var invalid : List.of(
                 chunk(choice(0, null, "one"), choice(0, null, "duplicate")),

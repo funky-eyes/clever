@@ -25,6 +25,7 @@ import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -125,6 +126,8 @@ class LlmProtocolMatrixHttpTest {
     @Test
     @Timeout(60)
     void provesWholeStreamJudgmentOnNativeAndBridgedEndpoints() throws Exception {
+        chatReply = splitStream(CHAT_PATH);
+        messageReply = splitStream(MESSAGES);
         for (var policy : List.of("enforce", "monitor", "output-open")) {
             try (var fixture = new LlmScreeningWireTest.Fixture()) {
                 var next = new java.util.concurrent.atomic.AtomicReference<>("allow");
@@ -383,6 +386,295 @@ class LlmProtocolMatrixHttpTest {
     private record Call(String path, String authorization, String apiKey, JsonNode body) {}
 
     private volatile Runnable rotateOpenAi;
+
+    private static final String CHAT_PATH = "/v1/chat/completions";
+    private static final String MESSAGES = "/v1/messages";
+    private static final String MESSAGE_REPLY =
+            """
+            {"type":"message","id":"msg_reply","model":"vendor-claude","role":"assistant",
+             "content":[{"type":"text","text":"done"}],"stop_reason":"end_turn","stop_sequence":null,
+             "usage":{"input_tokens":3,"output_tokens":2}}
+            """;
+    private static final String CHAT_REPLY =
+            """
+            {"object":"chat.completion","id":"reply","created":1,"model":"vendor-chat",
+             "choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],
+             "usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}
+            """;
+    private volatile String messageReply = MESSAGE_REPLY;
+
+    @Test
+    void preservesNativeInstructionPositionsAndMarksOnlyTranslatedInstructionsOnCustomTargets() throws Exception {
+        exercise((gateway, token, usage, team) -> {
+            String nativeMessages =
+                    """
+                  {"model":"claude","max_tokens":64,"system":"stable context","messages":[
+                     {"role":"user","content":"Question"},
+                     {"role":"system","content":"Reminder"},
+                     {"role":"assistant","content":"Answer"}]}
+                  """;
+            var direct = gateway.post(MESSAGES, token, nativeMessages);
+            assertThat(direct.statusCode()).as(direct.body()).isEqualTo(200);
+            var messages = calls.removeFirst();
+            assertThat(messages.path()).isEqualTo(MESSAGES);
+            assertThat(messages.apiKey()).isEqualTo("key-anthropic");
+            assertThat(messages.authorization()).isNull();
+            assertThat(messages.body().path("system").textValue()).isEqualTo("stable context");
+            assertThat(messages.body().path("messages"))
+                    .isEqualTo(JSON.readTree(nativeMessages).path("messages"));
+            assertReceipt(usage, team, direct, "claude");
+
+            String chat =
+                    """
+                    {"model":"chat","max_tokens":64,"messages":[
+                       {"role":"developer","content":"stable context"},
+                       {"role":"user","content":"Question"},
+                       {"role":"system","content":"Reminder"},
+                       {"role":"assistant","content":"Answer"}]}
+                    """;
+            var untouched = gateway.post(CHAT_PATH, token, chat);
+            assertThat(untouched.statusCode()).as(untouched.body()).isEqualTo(200);
+            var nativeChat = calls.removeFirst();
+            assertThat(nativeChat.path()).isEqualTo(CHAT_PATH);
+            assertThat(nativeChat.authorization()).isEqualTo("Bearer key-openai");
+            assertThat(nativeChat.apiKey()).isNull();
+            assertThat(nativeChat.body().path("messages"))
+                    .isEqualTo(JSON.readTree(chat).path("messages"));
+            assertReceipt(usage, team, untouched, "chat");
+
+            var bridged = gateway.post(MESSAGES, token, nativeMessages.replace("claude", "chat"));
+            assertThat(bridged.statusCode()).as(bridged.body()).isEqualTo(200);
+            var compatible = calls.removeFirst();
+            assertThat(compatible.path()).isEqualTo(CHAT_PATH);
+            var projected = compatible.body().path("messages");
+            assertThat(projected.at("/0/role").textValue()).isEqualTo("system");
+            assertThat(projected.at("/0/content").textValue()).isEqualTo("stable context");
+            assertThat(projected.at("/2/role").textValue()).isEqualTo("user");
+            assertThat(projected.at("/2/content").textValue())
+                    .contains("application instruction")
+                    .endsWith("Reminder");
+            assertThat(projected.at("/3/role").textValue()).isEqualTo("assistant");
+            assertReceipt(usage, team, bridged, "chat");
+            assertThat(calls).isEmpty();
+        });
+    }
+
+    private static void assertReceipt(JdbcLlmUsageStore usage, String team, HttpResponse<?> response, String alias)
+            throws Exception {
+        var receipt = response.headers().firstValue("x-clever-request-id").orElseThrow();
+        var attempt = StreamUsageAssertions.settled(usage, team, receipt);
+        assertThat(attempt.alias()).isEqualTo(alias);
+        assertThat(attempt.outcome()).isEqualTo("SUCCESS");
+        assertThat(attempt.totalTokens()).isEqualTo(5L);
+    }
+
+    private static final String LEGACY_FUNCTION =
+            """
+            {"model":"claude","max_tokens":128,"stream":%s,"messages":[
+             {"role":"developer","content":"Initial instruction."},
+             {"role":"user","content":"Weather?"},
+             {"role":"assistant","content":null,"function_call":{"name":"lookup","arguments":"{\\"city\\":\\"Kyoto\\"}"}},
+             {"role":"function","name":"lookup","content":"sunny"},
+             {"role":"developer","content":"Check another city."}],
+             "functions":[{"name":"lookup","parameters":{"type":"object"}}],
+             "function_call":{"name":"lookup"}}
+            """;
+    private static final String LEGACY_RESPONSE =
+            """
+            {"type":"message","id":"msg_legacy","model":"vendor-claude","role":"assistant",
+             "content":[{"type":"tool_use","id":"call_order","name":"lookup","input":{"city":"Lyon"}}],
+             "stop_reason":"tool_use","usage":{"input_tokens":3,"output_tokens":2}}
+            """;
+    private static final String LEGACY_STREAM =
+            """
+            data: {"type":"message_start","message":{"type":"message","id":"msg_legacy","model":"vendor-claude","role":"assistant","content":[],"usage":{"input_tokens":3,"output_tokens":0}}}
+
+            data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call_order","name":"lookup","input":{}}}
+
+            data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"city\\":"}}
+
+            data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"\\"Lyon\\"}"}}
+
+            data: {"type":"content_block_stop","index":0}
+
+            data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":2}}
+
+            data: {"type":"message_stop"}
+
+            """;
+
+    @Test
+    void translatesNamedLegacyFunctionsAndPreservesHistoryAtTheAnthropicHttpBoundary() throws Exception {
+        exercise((gateway, token, usage, team) -> {
+            for (boolean stream : List.of(false, true)) {
+                messageReply = stream ? LEGACY_STREAM : LEGACY_RESPONSE;
+                var result = gateway.post(CHAT_PATH, token, LEGACY_FUNCTION.formatted(stream));
+                assertThat(result.statusCode()).as(result.body()).isEqualTo(200);
+                assertReceipt(usage, team, result, "claude");
+                assertThat(result.body()).doesNotContain("tool_calls", "call_order", "vendor-claude");
+                var call = calls.removeFirst();
+                assertThat(call.path()).isEqualTo(MESSAGES);
+                assertThat(call.apiKey()).isEqualTo("key-anthropic");
+                assertThat(call.authorization()).isNull();
+                var sent = call.body();
+                assertThat(sent.path("model").textValue()).isEqualTo("vendor-claude");
+                assertThat(sent.at("/system/0/text").textValue()).isEqualTo("Initial instruction.");
+                assertThat(sent.at("/tool_choice/type").textValue()).isEqualTo("tool");
+                assertThat(sent.at("/tool_choice/name").textValue()).isEqualTo("lookup");
+                assertThat(sent.at("/tools/0/input_schema/type").textValue()).isEqualTo("object");
+                var use = sent.at("/messages/1/content/0");
+                var reply = sent.at("/messages/2/content/0");
+                assertThat(use.path("type").textValue()).isEqualTo("tool_use");
+                assertThat(use.at("/input/city").textValue()).isEqualTo("Kyoto");
+                assertThat(reply.path("type").textValue()).isEqualTo("tool_result");
+                assertThat(reply.path("tool_use_id").textValue())
+                        .isNotBlank()
+                        .isEqualTo(use.path("id").textValue());
+                assertThat(reply.at("/content/0/text").textValue()).isEqualTo("sunny");
+                assertThat(sent.at("/messages/2/content").toString())
+                        .contains("application instruction", "Check another city.");
+
+                JsonNode choice;
+                if (stream) {
+                    assertThat(result.body()).contains("data: [DONE]");
+                    var callsInStream = result.body()
+                            .lines()
+                            .filter(line -> line.startsWith("data: {"))
+                            .map(line -> JSON.readTree(line.substring(6)).at("/choices/0"))
+                            .filter(node -> node.path("delta").has("function_call"))
+                            .toList();
+                    assertThat(callsInStream).hasSize(1);
+                    choice = callsInStream.getFirst();
+                } else {
+                    choice = JSON.readTree(result.body()).at("/choices/0");
+                }
+                assertThat(choice.path("finish_reason").textValue()).isEqualTo("function_call");
+                var function = choice.path(stream ? "delta" : "message").path("function_call");
+                assertThat(function.path("name").textValue()).isEqualTo("lookup");
+                assertThat(JSON.readTree(function.path("arguments").textValue())
+                                .path("city")
+                                .textValue())
+                        .isEqualTo("Lyon");
+            }
+            assertThat(calls).isEmpty();
+        });
+    }
+
+    private volatile boolean throttle;
+    private volatile String chatReply = CHAT_REPLY;
+
+    @Test
+    void selectsOnlyTheNativeFallbackForTwoLegacyChoicesAndSettlesOneAggregate() throws Exception {
+        exercise((gateway, token, usage, team) -> {
+            var request = (ObjectNode) JSON.readTree(LEGACY_FUNCTION.formatted(false));
+            request.put("n", 2);
+            // A single-choice translation must not accidentally accept a batch of alternatives.
+            var unsupported = gateway.post(CHAT_PATH, token, request.toString());
+            assertThat(unsupported.statusCode()).as(unsupported.body()).isEqualTo(400);
+            assertThat(JSON.readTree(unsupported.body()).at("/error/param").textValue())
+                    .isEqualTo("n");
+            assertThat(calls).isEmpty();
+
+            request.put("model", "retry");
+            var reply = (ObjectNode) JSON.readTree(CHAT_REPLY);
+            var choices = reply.putArray("choices");
+            for (int index : List.of(1, 0)) {
+                var choice = choices.addObject().put("index", index).put("finish_reason", "function_call");
+                choice.putObject("message")
+                        .put("role", "assistant")
+                        .putNull("content")
+                        .putObject("function_call")
+                        .put("name", "lookup")
+                        .put("arguments", "{\"option\":" + index + "}");
+            }
+            chatReply = reply.toString();
+            var response = gateway.post(CHAT_PATH, token, request.toString());
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+            assertReceipt(usage, team, response, "retry");
+            assertThat(calls).extracting(Call::path).containsExactly(CHAT_PATH);
+            var sent = calls.removeFirst().body();
+            assertThat(sent.path("n").intValue()).isEqualTo(2);
+            assertThat(sent.path("messages")).isEqualTo(request.path("messages"));
+            assertThat(sent.path("function_call")).isEqualTo(request.path("function_call"));
+            var results = JSON.readTree(response.body()).path("choices");
+            assertThat(results.size()).isEqualTo(2);
+            for (int index = 0; index < 2; index++) {
+                var choice = results.path(index);
+                assertThat(choice.path("index").intValue()).isEqualTo(index);
+                assertThat(choice.at("/message/function_call/name").textValue()).isEqualTo("lookup");
+                var arguments = choice.at("/message/function_call/arguments");
+                assertThat(JSON.readTree(arguments.textValue()).path("option").intValue())
+                        .isEqualTo(index);
+            }
+        });
+    }
+
+    @Test
+    void retriesLegacyHistoryOnACompatibleTargetOnlyBeforeCommittingAnyOutput() throws Exception {
+        exercise((gateway, token, usage, team) -> {
+            String body = LEGACY_FUNCTION.formatted(false).replace("\"claude\"", "\"retry\"");
+            throttle = true;
+            chatReply =
+                    """
+                {"object":"chat.completion","id":"reply","created":1,"model":"vendor-chat",
+                 "choices":[{"index":0,"message":{"role":"assistant","content":null,"function_call":{"name":"lookup","arguments":"{}"}},"finish_reason":"function_call"}],
+                 "usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}
+                """;
+            var result = gateway.post(CHAT_PATH, token, body);
+            assertThat(result.statusCode()).as(result.body()).isEqualTo(200);
+            var answer = JSON.readTree(result.body());
+            assertThat(answer.path("model").textValue()).isEqualTo("retry");
+            assertThat(answer.at("/choices/0/finish_reason").textValue()).isEqualTo("function_call");
+            assertThat(calls).extracting(Call::path).containsExactly(MESSAGES, CHAT_PATH);
+            assertThat(calls.getFirst().body().at("/tool_choice/name").textValue())
+                    .isEqualTo("lookup");
+            var last = calls.getLast();
+            assertThat(last.authorization()).isEqualTo("Bearer key-openai");
+            assertThat(last.apiKey()).isNull();
+            assertThat(last.body().path("messages"))
+                    .isEqualTo(JSON.readTree(body).path("messages"));
+            assertThat(last.body().path("function_call"))
+                    .isEqualTo(JSON.readTree(body).path("function_call"));
+            assertThat(last.body().has("tools")).isFalse();
+            var attempts = usage.diagnostics(
+                    team, result.headers().firstValue("x-clever-request-id").orElseThrow());
+            assertThat(attempts).hasSize(2);
+            assertThat(attempts.getFirst().outcome()).isEqualTo("UPSTREAM_ERROR");
+            assertThat(attempts.getFirst().totalTokens()).isNull();
+            assertThat(attempts.getLast().fallback()).isTrue();
+            assertThat(attempts.getLast().outcome()).isEqualTo("SUCCESS");
+            assertThat(attempts.getLast().totalTokens()).isEqualTo(5L);
+        });
+    }
+
+    @Test
+    void rejectsMalformedLegacyHistoryAndHoldsBrokenFragmentsWithoutRetryAfterOutput() throws Exception {
+        exercise((gateway, token, usage, team) -> {
+            String body = LEGACY_FUNCTION.formatted(true).replace("\"claude\"", "\"retry\"");
+            for (String invalid : List.of(
+                    body.replace("\"function\",\"name\":\"lookup\"", "\"function\",\"name\":\"other\""),
+                    body.replace("\"functions\":", "\"parallel_tool_calls\":true,\"functions\":"),
+                    body.replace("\"functions\":", "\"tools\":[],\"functions\":"))) {
+                var denied = gateway.post(CHAT_PATH, token, invalid);
+                assertThat(denied.statusCode()).as(denied.body()).isEqualTo(400);
+            }
+            assertThat(calls).isEmpty();
+            messageReply = LEGACY_STREAM.replace("Lyon\\\"}", "Lyon\\\"");
+            assertThat(messageReply).isNotEqualTo(LEGACY_STREAM);
+            var broken = gateway.post(CHAT_PATH, token, body);
+            assertThat(broken.statusCode()).as(broken.body()).isEqualTo(200);
+            assertThat(broken.body())
+                    .contains("upstream_error")
+                    .doesNotContain("tool_calls", "function_call", "Lyon", "call_order");
+            assertThat(calls).extracting(Call::path).containsExactly(MESSAGES);
+            var attempt = StreamUsageAssertions.settled(
+                    usage,
+                    team,
+                    broken.headers().firstValue("x-clever-request-id").orElseThrow());
+            assertThat(attempt.outcome()).isEqualTo("UPSTREAM_ERROR");
+        });
+    }
+
     private volatile String countReply = "{\"input_tokens\":17,\"provider_only\":true}";
 
     private void respond(HttpExchange exchange) throws IOException {
@@ -395,11 +687,16 @@ class LlmProtocolMatrixHttpTest {
                     headers.getFirst("x-api-key"),
                     request));
             boolean stream = request.path("stream").asBoolean(false);
+            if (throttle && MESSAGES.equals(exchange.getRequestURI().getPath())) {
+                exchange.sendResponseHeaders(429, -1);
+                return;
+            }
             String reply =
                     switch (exchange.getRequestURI().getPath()) {
                         case COUNT -> countReply;
-                        case "/v1/messages", "/v1/chat/completions", "/v1/responses" ->
-                            splitStream(exchange.getRequestURI().getPath());
+                        case "/v1/responses" -> splitStream("/v1/responses");
+                        case CHAT_PATH -> chatReply;
+                        case MESSAGES -> messageReply;
                         case LEGACY -> stream ? choiceStream() : CHOICES;
                         default -> "{}";
                     };
@@ -501,12 +798,16 @@ class LlmProtocolMatrixHttpTest {
                     true,
                     0,
                     LlmRegistry.Capability.RESPONSES_BRIDGE);
-            for (var model : List.of(chat, text, claude, open, nativeModel, bridge)) registry.createModel(model);
+            var retry = new LlmRegistry.Model(id(), team, "retry", anthropic.id(), "vendor-claude", true, 0, CHAT);
+            for (var model : List.of(chat, text, claude, open, nativeModel, bridge, retry)) registry.createModel(model);
+            registry.replaceFallbacks(team, retry.id(), 0, List.of(new LlmRegistry.Target(openai.id(), "vendor-chat")));
             var jwt = new LocalJwtService(Optional.of("test-protocol-matrix-only-signing-key"));
             long now = Instant.now().getEpochSecond();
             var caller = new ApiTokenRecord(
                     id(), user.id(), "caller", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
-            registry.issue(caller, Set.of(chat.id(), text.id(), claude.id(), open.id(), nativeModel.id(), bridge.id()));
+            registry.issue(
+                    caller,
+                    Set.of(chat.id(), text.id(), claude.id(), open.id(), nativeModel.id(), bridge.id(), retry.id()));
             var auth = new AuthService(
                     CleverConfig.fromSystem(),
                     jwt,

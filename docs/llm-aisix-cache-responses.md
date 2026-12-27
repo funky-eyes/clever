@@ -286,3 +286,27 @@ this document provides no start/stop wrapper. AISIX's real deployment normally s
 through etcd or a control plane; this run used its documented standalone `resources_file` channel,
 which loads the same resource documents. The counts measure these four response shapes only and say
 nothing about other fields, other adapters or usage accounting.
+
+## Later paired experiment with extended text replay
+
+We repeated the response-shape comparison on [AISIX OSS 3061a56](https://github.com/api7/aisix/tree/3061a56f4bd1bdd81d026d8065b777a2e18deec3) and the tree of [Clever #551](https://github.com/funky-eyes/clever/tree/5e50ef9405db4e7edef173b599ec31aa6fc89caa). Both gateways used a 60-second memory cache, an output rule blocking a fixed marker and an OpenAI-compatible loopback upstream. Every shape used a distinct prompt. An allowed refusal contained `No thanks` and null content unless otherwise indicated. The blocked refusal contained the configured marker. The Clever JVM artifact had SHA-256 `10b7ee9d44d1cc99ea541205adb252d7b95833eff04ce1dff0e0f1cc65fdd028`.
+
+Each cell gives the **HTTP status / upstream calls** for one shape and policy. Each caller first sent the same request twice. A second credential then sent it twice on Clever. The second credential on AISIX sent it once for the first eight shapes and twice for the final three. An upstream call count of two with four successful replies therefore means one cold dispatch per caller. AISIX environment sharing and Clever team sharing have different authorization boundaries. "Extended" sets `CLEVER_LLM_CACHE_EXACT_EXTENDED_TEXT=true`. "Default" leaves that setting unset.
+
+| Shape | AISIX key | AISIX environment | Clever caller default | Caller extended | Team default | Team extended |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Single text answer | 200 / 2 | 200 / 1 | 200 / 2 | 200 / 2 | 200 / 1 | 200 / 1 |
+| Text truncated at the token limit | 200 / 2 | 200 / 1 | 200 / 4 | 200 / 2 | 200 / 4 | 200 / 4 |
+| Refusal only | 200 / 2 | 200 / 1 | 200 / 4 | 200 / 2 | 200 / 4 | 200 / 4 |
+| Empty string | 200 / 2 | 200 / 1 | 200 / 4 | 200 / 2 | 200 / 4 | 200 / 4 |
+| Content filter | 200 / 2 | 200 / 1 | 200 / 4 | 200 / 4 | 200 / 4 | 200 / 4 |
+| Undeclared tool call | 200 / 2 | 200 / 1 | 502 / 4 | 502 / 4 | 502 / 4 | 502 / 4 |
+| Unexpected second choice | 200 / 2 | 200 / 1 | 502 / 4 | 502 / 4 | 502 / 4 | 502 / 4 |
+| Blocked refusal | 422 / 3 | 422 / 3 | 422 / 4 | 422 / 4 | 422 / 4 | 422 / 4 |
+| Refusal alongside text | 200 / 2 | 200 / 1 | 200 / 4 | 200 / 4 | 200 / 4 | 200 / 4 |
+| Declared tool call | 200 / 2 | 200 / 1 | 200 / 4 | 200 / 4 | 200 / 4 | 200 / 4 |
+| Explicit two-choice request | 200 / 2 | 200 / 1 | 400 / 0 | 400 / 0 | 400 / 0 | 400 / 0 |
+
+- The AISIX sample used 72 HTTP requests. Four fresh Clever processes handled 176 requests under the four cache policies. With the output rule and cache removed, 16 additional `n=2` calls all reached the upstream and returned both choices. Across all 192 Clever calls the upstream saw 160 submissions. Successful request IDs were unique within each process.
+- The extension only broadened caller-scoped replay in these examples. Team-scoped reuse stayed restricted to the ordinary text answer. Unrequested tools and extra choices returned 502. With screening active, explicit `n=2` returned 400 before dispatch.
+- A denied result reached the upstream on every request and never replayed. This experiment did not exercise vector similarity, shared storage, expiry or live model accounts. See [cache behavior across stores](llm-aisix-cache-matrix.md) for other configurations.

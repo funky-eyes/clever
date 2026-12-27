@@ -124,7 +124,7 @@ final class OpenAiResponses {
         var originalInput = body.path("input");
         if (originalInput.isArray() && !array(originalInput))
             throw Failure.invalid("input", "Expected text or up to 128 input items.");
-        var bridgeTools = OpenAiResponsesBridgeTools.normalize(body);
+        var bridgeTools = OpenAiResponsesBridgeTools.normalize(body, bytes);
         var media = !previous.isTextual() || body.has("input")
                 ? validateInput(body.path("input"), previous.isTextual(), allowRemote)
                 : OpenAiResponsesMedia.Input.EMPTY;

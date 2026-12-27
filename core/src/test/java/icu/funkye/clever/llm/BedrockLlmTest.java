@@ -1197,10 +1197,18 @@ class BedrockLlmTest {
     }
 
     static byte[] event(String type, String json) throws Exception {
+        return frame("event", ":event-type", type, json);
+    }
+
+    static byte[] exception(String type, String json) throws Exception {
+        return frame("exception", ":exception-type", type, json);
+    }
+
+    private static byte[] frame(String category, String typeHeader, String type, String json) throws Exception {
         var buffer = new ByteArrayOutputStream();
         try (var headers = new DataOutputStream(buffer)) {
-            header(headers, ":message-type", "event");
-            header(headers, ":event-type", type);
+            header(headers, ":message-type", category);
+            header(headers, typeHeader, type);
             header(headers, ":content-type", "application/json");
         }
         byte[] payload = bytes(json);

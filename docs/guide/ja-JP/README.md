@@ -382,6 +382,8 @@ OpenAI 互換プロバイダーのモデルエイリアスで**画像生成**を
 
 対応するエイリアスの機能を **Responses API** に設定し、呼び出しトークンにそのエイリアスを許可します。`client.responses.create(model="respond", input="こんにちは")` で呼び出し、会話を続ける場合は履歴とツールの結果を次のリクエストに含めます。 上流が Chat Completions または Anthropic Messages に対応する場合は、Chat アダプター経由の Responses API を選択します。呼び出し側は引き続き `/v1/responses` を使用します。 応答を保存できるネイティブ上流では、ステートフル Responses API を選択し、同じエイリアスの次のリクエストで返された ID を `previous_response_id` に指定します。 [Responses API](../../llm-registry.md#responses-api)
 
+ステートレスな Responses エイリアスで Chat ブリッジを使う場合、同じ入力内で対応する呼び出しが先にあれば `function_call_output` に JSON オブジェクトを指定できます。`tool_choice.type=allowed_tools` と `mode=auto` または `required` を指定すると、一覧のうち有効な関数とカスタムツールだけを上流に送ります。種類、名前、名前空間を正確に一致させてください。ネイティブ呼び出しと保存済みの会話の継続には従来の形式を使います。
+
 Responses は対応する Chat ターゲットでインライン WAV または MP3 音声を、対応する OpenAI ターゲットでインライン PDF を受け付けます。[インライン音声と PDF](../../llm-registry.md#inline-audio-and-pdfs)
 
 旧式のエンドポイントに対応する OpenAI 互換プロバイダーで、エイリアスの機能を **Text Completions** に設定し、呼び出しトークンに許可します。`client.completions.create(model="text", prompt="一文を書いてください。")` で JSON を取得し、`stream=True` を追加すると SSE を使用できます。[旧式のテキスト補完](../../llm-registry.md#legacy-text-completions)
@@ -439,6 +441,8 @@ Responses のモデルエイリアスで **Headroom policy** を開き、信頼�
 DashScope Fun-ASR モデルには音声 1 秒あたりの単価を設定します。Clever は切断前に報告された分も含め、プロバイダーが報告した音声の長さに基づいて WebSocket タスクごとに精算します。[モデル料金](../../llm-registry.md#spend-estimates-and-team-budgets)
 
 `/v1/chat/completions` で `tools` に関数を定義し、応答の `tool_calls` を読み取ります。アプリケーションで引数を検証して実行し、`tool_call_id` を含む `tool` メッセージで結果を返します。[関数呼び出しの形式](../../llm-registry.md#function-tools) トップレベルの `functions: null` / `function_call: null` と assistant 履歴の `function_call: null` は未指定として扱います。この旧式形式は OpenAI 互換ターゲット、専用 Anthropic アダプター、Vertex Claude、最新の関数呼び出しに対応した Vertex AI Gemini 2.0 と 2.5 のモデル、および Bedrock Converse Chat で動作し、専用 Anthropic アダプター、Vertex Gemini の経路、Bedrock Converse Chat は単一の choice のみをサポートします。Bedrock Converse Chat は 1 回の呼び出しのみを許可し、`strict: true` を拒否し、旧式と最新のフィールドを混在できません。バッファー応答とバイナリのストリーミング応答は旧式 Chat と SSE にマッピングされます。Vertex Claude では `functions` を明示し、選択肢を 1 つに限定します。応答ごとの関数呼び出しは最大 1 回です。リモート画像と `strict: true` は拒否されます。通常の Claude の会話や新しいツール呼び出しには Messages API を使います。Vertex Gemini 3.x、およびその他の変換アダプターでは動作しません。
+
+OpenAI 互換の Chat 接続先がストリームで完全なツール呼び出しを返し、`index` を省略する場合は、各レプリカの起動時に `CLEVER_LLM_CHAT_COMPLETE_TOOL_DELTAS=true` を設定します。既定では無効です。各呼び出しには一意の ID と完全な JSON オブジェクトの引数が必要です。同じ候補内でインデックスの有無が混在するとエラーになります。[ストリーミングの規則](../../llm-registry.md#function-tools)
 
 JSON 出力には、`response_format` に対応する OpenAI 互換モデルを `/v1/chat/completions` で指定します。JSON モードには `json_object`、構造化出力には `json_schema` を使用します。SSE でも同じ指定を使えます。[構造化出力](../../llm-registry.md#structured-output) Vertex Gemini でも両方の形式を使用できます。一部の Bedrock Converse モデルは `json_schema` に対応しています。対象モデルを確認し、アプリケーションで完成した JSON を検証してください。
 

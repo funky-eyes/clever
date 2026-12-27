@@ -307,8 +307,8 @@ core/src/test/java/icu/funkye/clever/llm/OpenAiSpeechContractTest.java	269f24dc1
 core/src/test/java/icu/funkye/clever/llm/OpenAiStreamTest.java	5145895b633643f26ff61fd13b6385a84a4c08b2	B08 H02 H03 H08 H14 H15
 core/src/test/java/icu/funkye/clever/llm/OpenAiTextCompletionsTest.java	2f54db16312047a0ec0114c23ee0ade8a511d1ca	H16 E04
 core/src/test/java/icu/funkye/clever/llm/OpenAiToolsTest.java	6ce85191367aaff87a7f39cb7da313ce4c9e0f1b	H05
-core/src/test/java/icu/funkye/clever/llm/OpenAiVideoHttpTest.java	4562f30951f7c30785c589a08d9d95831e50acea	P08 P11 P13 J08 J09 E17 E18 E19
-core/src/test/java/icu/funkye/clever/llm/OpenAiVideoJobsTest.java	8958c074fb22221139f51a398fa342e647cee970	P09 P10 P11 J08
+core/src/test/java/icu/funkye/clever/llm/OpenAiVideoHttpTest.java	4562f30951f7c30785c589a08d9d95831e50acea	P08 P09 P10 P11 P13 J08 J09 E17 E18 E19
+core/src/test/java/icu/funkye/clever/llm/OpenAiVideoJobsTest.java	8958c074fb22221139f51a398fa342e647cee970	P11 J08
 core/src/test/java/icu/funkye/clever/llm/RunwayVideoWireTest.java	38d8b7ba7d16f99e531ad7c020ae0f3597b10830	P12
 core/src/test/java/icu/funkye/clever/llm/VertexLegacyFunctionTest.java	8275627fc7b3b8065d198edad68741d682acb05f	B21 H07
 core/src/test/java/icu/funkye/clever/llm/VertexLlmTest.java	0d261b2555b038a12f2759a6aec9bd68f238ac1b	B20 B21 B22 H09 H21 V05

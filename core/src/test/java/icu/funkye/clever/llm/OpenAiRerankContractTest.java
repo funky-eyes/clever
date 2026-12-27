@@ -845,6 +845,53 @@ class OpenAiRerankContractTest {
             assertThat(after.input()).isEqualTo(before.input());
             assertThat(after.upstreamErrors()).isEqualTo(before.upstreamErrors() + 1);
         }
+
+        var rankOnly = tokenRequest.deepCopy().put("name", "foundry-rank-only");
+        rankOnly.putArray("allowed_model_ids").add(rankFoundry);
+        var restricted = json(gateway.post("/tokens", session, rankOnly.toString()), 201);
+        var limitedId = restricted.at("/token/id").textValue();
+        var totals = usage.aggregate(team, tokenId, embedFoundry);
+        json(gateway.post(embed, null, explicit), 401);
+        json(gateway.post(embed, "invalid-credential", explicit), 401);
+        json(gateway.post(embed, restricted.path("access_token").textValue(), explicit), 403);
+        assertThat(observed).isEmpty();
+        assertThat(usage.aggregate(team, limitedId, embedFoundry).attempts()).isZero();
+        assertThat(usage.aggregate(team, tokenId, embedFoundry).attempts()).isEqualTo(totals.attempts());
+
+        // Valid first vector followed by a malformed second one. Never return a partial batch
+        // or count untrusted billed_units as a successful report.
+        var malformedSecondVectors = List.of(
+                "null",
+                "[0.5,1.5]",
+                "\"invalid!\"",
+                "\"AA==\"",
+                "\"AACAPw==\"",
+                "\"AADAfwAAwL8=\"",
+                "\"AACAfwAAgD8=\"");
+        for (var element : malformedSecondVectors) {
+            reply.set(new Reply(
+                    200,
+                    """
+                    {"embeddings":{"base64":["AAAAPwAAwL8=",%s]},"meta":{"billed_units":{"input_tokens":99}}}
+                    """
+                            .formatted(element)));
+            var failed = gateway.post(embed, token, explicit);
+            assertThat(failed.statusCode()).as(element).isEqualTo(502);
+            assertThat(failed.body())
+                    .contains("upstream_error")
+                    .doesNotContain("AAAAPwAAwL8=", "billed_units", "azure-cohere-key");
+            var sent = observed.remove();
+            assertThat(sent.path()).isEqualTo("/providers/cohere/v2/embed");
+            assertThat(sent.body().path("texts").toString()).isEqualTo("[\"one\",\"two\"]");
+            assertThat(sent.body().path("embedding_types").toString()).isEqualTo("[\"base64\"]");
+            assertThat(observed).isEmpty();
+        }
+        var settled = usage.aggregate(team, tokenId, embedFoundry);
+        assertThat(settled.attempts()).isEqualTo(totals.attempts() + malformedSecondVectors.size());
+        assertThat(settled.upstreamErrors()).isEqualTo(totals.upstreamErrors() + malformedSecondVectors.size());
+        assertThat(settled.succeeded()).isEqualTo(totals.succeeded());
+        assertThat(settled.reported()).isEqualTo(totals.reported());
+        assertThat(settled.input()).isEqualByComparingTo(totals.input());
     }
 
     private static String cloudAlias(

@@ -68,6 +68,13 @@ Clever inspects tool argument views and has fragmented and escaped input tests. 
 
 **Block or redact structured content** · Unverified · P1 · [#445](https://github.com/funky-eyes/clever/issues/445)
 
+**[Later evidence](evidence.md)**
+
+- [PR 552 · LakeraMask.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/main/java/icu/funkye/clever/llm/LakeraMask.java) Opt-in masking requires unambiguous attribution of the affected text fields. Invalid or overlapping spans and tool matches block release.
+- [PR 552 · PresidioPipelineTest.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/test/java/icu/funkye/clever/llm/PresidioPipelineTest.java) The optional two-service path verifies per-entity policy, authorization and bounded buffering before releasing revised output. Shared deadlines differ from per-call timeouts.
+
+**Pinned comparison**
+
 Clever blocks a matching structured answer when a text edit could invalidate its JSON. Compare multiple actions, unsupported replacements, partial masking and the exact error delivered to clients.
 
 **0.4.0 review · Controlled comparison.** Run the specified comparison with identical inputs and record both observed outcomes before changing the release assessment.
@@ -91,6 +98,13 @@ Compare latency, provider failure, allowed traffic, would-block decisions and di
 ### G08
 
 **Held stream limits** · Difference · P1 · [#445](https://github.com/funky-eyes/clever/issues/445)
+
+**[Later evidence](evidence.md)**
+
+- [PR 552 · PresidioPipelineTest.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/test/java/icu/funkye/clever/llm/PresidioPipelineTest.java) The optional two-service path verifies per-entity policy, authorization and bounded buffering before releasing revised output. Shared deadlines differ from per-call timeouts.
+- [PR 552 · LlmChatExtensionsHttpTest.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/test/java/icu/funkye/clever/llm/LlmChatExtensionsHttpTest.java) Cached and streamed responses undergo renewed inspection. Cross-database tests use controlled HTTP endpoints, with no real Lakera account.
+
+**Pinned comparison**
 
 AISIX offers window-based handling on selected providers. Clever Chat enforcement holds up to 1 MiB and 4,096 normalized frames before release. Check the first content frame, withheld data, timeout and final marker.
 
@@ -164,6 +178,12 @@ Verify strict JSON or plain text, split SSE deltas, invalid UTF-8 and unsupporte
 
 **Bindings during configuration change** · Unverified · P1 · [#445](https://github.com/funky-eyes/clever/issues/445)
 
+**[Later evidence](evidence.md)**
+
+- [PR 552 · LlmChatExtensionsHttpTest.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/test/java/icu/funkye/clever/llm/LlmChatExtensionsHttpTest.java) Cached and streamed responses undergo renewed inspection. Cross-database tests use controlled HTTP endpoints, with no real Lakera account.
+
+**Pinned comparison**
+
 Compare disabled rules, unbound definitions, changing exclusions, reconfiguration during streams and refresh on multiple replicas. Verify which rule definitions were applied before interpreting a policy metric.
 
 **0.4.0 review · Controlled comparison.** Run the specified comparison with identical inputs and record both observed outcomes before changing the release assessment.
@@ -178,6 +198,15 @@ Compare disabled rules, unbound definitions, changing exclusions, reconfiguratio
 
 **Bedrock ApplyGuardrail** · Difference · P1 · [#467](https://github.com/funky-eyes/clever/issues/467)
 
+**[Later evidence](evidence.md)**
+
+- [PR 552 · LlmScreeningService.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/main/java/icu/funkye/clever/llm/LlmScreeningService.java) Named inspectors add bounded service-specific configuration and credential binding for Chat. This does not enable matching selectors elsewhere.
+- [PR 552 · LlmScreeningClient.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/main/java/icu/funkye/clever/llm/LlmScreeningClient.java) Bedrock accepts static signing inputs or a bearer. Azure Shield and Text Moderation limit the inspected chunks and evaluate decisions separately. Live service behavior remains unverified.
+- [PR 552 · LlmScreeningWireTest.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/test/java/icu/funkye/clever/llm/LlmScreeningWireTest.java) Synthetic requests exercise all dedicated selectors, masking, interruption, explicit block decisions and the separately deployed extension protocol.
+- [PR 552 · llm-aisix-external-guardrails.md](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/docs/llm-aisix-external-guardrails.md) Distinguish signed and bearer credentials, selected fields, timeouts, handling of ambiguous masks and the remaining real service acceptance work.
+
+**Pinned comparison**
+
 AISIX exposes a Bedrock guardrail ID, version and region, including replacement and failure handling. Clever's Bedrock inference adapter does not add that dedicated inspector. A generic external hook needs independent policy and response tests.
 
 **0.4.0 review · Close gap.** Exercise ApplyGuardrail ID, version and region on a controlled service. Test pass, block, replacement, malformed success and timeout independently.
@@ -189,6 +218,15 @@ AISIX exposes a Bedrock guardrail ID, version and region, including replacement 
 ### X02
 
 **Azure Prompt Shield** · Difference · P1 · [#467](https://github.com/funky-eyes/clever/issues/467)
+
+**[Later evidence](evidence.md)**
+
+- [PR 552 · LlmScreeningService.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/main/java/icu/funkye/clever/llm/LlmScreeningService.java) Named inspectors add bounded service-specific configuration and credential binding for Chat. This does not enable matching selectors elsewhere.
+- [PR 552 · LlmScreeningClient.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/main/java/icu/funkye/clever/llm/LlmScreeningClient.java) Bedrock accepts static signing inputs or a bearer. Azure Shield and Text Moderation limit the inspected chunks and evaluate decisions separately. Live service behavior remains unverified.
+- [PR 552 · LlmScreeningWireTest.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/test/java/icu/funkye/clever/llm/LlmScreeningWireTest.java) Synthetic requests exercise all dedicated selectors, masking, interruption, explicit block decisions and the separately deployed extension protocol.
+- [PR 552 · llm-aisix-external-guardrails.md](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/docs/llm-aisix-external-guardrails.md) Distinguish signed and bearer credentials, selected fields, timeouts, handling of ambiguous masks and the remaining real service acceptance work.
+
+**Pinned comparison**
 
 AISIX supports a subscription-key shieldPrompt operation. Clever's Azure inference provider has no matching Prompt Shield selector here. Check prompt and document coverage, chunking, failures and output policy before substituting a service.
 
@@ -202,6 +240,15 @@ AISIX supports a subscription-key shieldPrompt operation. Clever's Azure inferen
 
 **Azure Text Moderation** · Difference · P1 · [#467](https://github.com/funky-eyes/clever/issues/467)
 
+**[Later evidence](evidence.md)**
+
+- [PR 552 · LlmScreeningService.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/main/java/icu/funkye/clever/llm/LlmScreeningService.java) Named inspectors add bounded service-specific configuration and credential binding for Chat. This does not enable matching selectors elsewhere.
+- [PR 552 · LlmScreeningClient.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/main/java/icu/funkye/clever/llm/LlmScreeningClient.java) Bedrock accepts static signing inputs or a bearer. Azure Shield and Text Moderation limit the inspected chunks and evaluate decisions separately. Live service behavior remains unverified.
+- [PR 552 · LlmScreeningWireTest.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/test/java/icu/funkye/clever/llm/LlmScreeningWireTest.java) Synthetic requests exercise all dedicated selectors, masking, interruption, explicit block decisions and the separately deployed extension protocol.
+- [PR 552 · llm-aisix-external-guardrails.md](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/docs/llm-aisix-external-guardrails.md) Distinguish signed and bearer credentials, selected fields, timeouts, handling of ambiguous masks and the remaining real service acceptance work.
+
+**Pinned comparison**
+
 AISIX has a separate Azure analyze operation, category severities and blocklist handling. The pinned Clever inspector choices do not contain this selector. Validate the actual service verdict and per-direction behavior separately.
 
 **0.4.0 review · Close gap.** Specify moderation severity and blocklist handling for each direction. Reject incomplete or ambiguous service results according to the configured failure policy.
@@ -213,6 +260,15 @@ AISIX has a separate Azure analyze operation, category severities and blocklist 
 ### X04
 
 **Aliyun Text Moderation Plus** · Difference · P1 · [#467](https://github.com/funky-eyes/clever/issues/467)
+
+**[Later evidence](evidence.md)**
+
+- [PR 552 · LlmScreeningService.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/main/java/icu/funkye/clever/llm/LlmScreeningService.java) Named inspectors add bounded service-specific configuration and credential binding for Chat. This does not enable matching selectors elsewhere.
+- [PR 552 · AliyunInspection.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/main/java/icu/funkye/clever/llm/AliyunInspection.java) TextModerationPlus and MultiModalGuard share bounded request handling. Output segments requiring ambiguous redaction are blocked.
+- [PR 552 · LlmScreeningWireTest.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/test/java/icu/funkye/clever/llm/LlmScreeningWireTest.java) Synthetic requests exercise all dedicated selectors, masking, interruption, explicit block decisions and the separately deployed extension protocol.
+- [PR 552 · llm-aisix-external-guardrails.md](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/docs/llm-aisix-external-guardrails.md) Distinguish signed and bearer credentials, selected fields, timeouts, handling of ambiguous masks and the remaining real service acceptance work.
+
+**Pinned comparison**
 
 AISIX submits signed moderation requests with a risk threshold and independent failure controls. Clever's Aliyun SLS exporter handles usage delivery. It provides no Aliyun content decision.
 
@@ -226,6 +282,15 @@ AISIX submits signed moderation requests with a risk threshold and independent f
 
 **Aliyun AI Guardrail** · Difference · P1 · [#467](https://github.com/funky-eyes/clever/issues/467)
 
+**[Later evidence](evidence.md)**
+
+- [PR 552 · LlmScreeningService.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/main/java/icu/funkye/clever/llm/LlmScreeningService.java) Named inspectors add bounded service-specific configuration and credential binding for Chat. This does not enable matching selectors elsewhere.
+- [PR 552 · AliyunInspection.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/main/java/icu/funkye/clever/llm/AliyunInspection.java) TextModerationPlus and MultiModalGuard share bounded request handling. Output segments requiring ambiguous redaction are blocked.
+- [PR 552 · LlmScreeningWireTest.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/test/java/icu/funkye/clever/llm/LlmScreeningWireTest.java) Synthetic requests exercise all dedicated selectors, masking, interruption, explicit block decisions and the separately deployed extension protocol.
+- [PR 552 · llm-aisix-external-guardrails.md](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/docs/llm-aisix-external-guardrails.md) Distinguish signed and bearer credentials, selected fields, timeouts, handling of ambiguous masks and the remaining real service acceptance work.
+
+**Pinned comparison**
+
 AISIX maps MultiModalGuard suggestions to a block or replacement and supports selected service levels. Clever has no dedicated MultiModalGuard selector in this snapshot. Check desensitization and output handling before enabling an alternative.
 
 **0.4.0 review · Close gap.** Check the MultiModalGuard service level, block and replacement responses. Confirm protected fields stay local when the inspection mode excludes them.
@@ -237,6 +302,17 @@ AISIX maps MultiModalGuard suggestions to a block or replacement and supports se
 ### X06
 
 **Service failure and response size** · Unverified · P1 · [#467](https://github.com/funky-eyes/clever/issues/467)
+
+**[Later evidence](evidence.md)**
+
+- [PR 552 · LlmScreeningService.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/main/java/icu/funkye/clever/llm/LlmScreeningService.java) Named inspectors add bounded service-specific configuration and credential binding for Chat. This does not enable matching selectors elsewhere.
+- [PR 552 · LlmScreeningClient.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/main/java/icu/funkye/clever/llm/LlmScreeningClient.java) Bedrock accepts static signing inputs or a bearer. Azure Shield and Text Moderation limit the inspected chunks and evaluate decisions separately. Live service behavior remains unverified.
+- [PR 552 · LakeraMask.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/main/java/icu/funkye/clever/llm/LakeraMask.java) Opt-in masking requires unambiguous attribution of the affected text fields. Invalid or overlapping spans and tool matches block release.
+- [PR 552 · LlmScreeningWireTest.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/test/java/icu/funkye/clever/llm/LlmScreeningWireTest.java) Synthetic requests exercise all dedicated selectors, masking, interruption, explicit block decisions and the separately deployed extension protocol.
+- [PR 552 · PresidioPipelineTest.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/test/java/icu/funkye/clever/llm/PresidioPipelineTest.java) The optional two-service path verifies per-entity policy, authorization and bounded buffering before releasing revised output. Shared deadlines differ from per-call timeouts.
+- [PR 552 · llm-aisix-external-guardrails.md](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/docs/llm-aisix-external-guardrails.md) Distinguish signed and bearer credentials, selected fields, timeouts, handling of ambiguous masks and the remaining real service acceptance work.
+
+**Pinned comparison**
 
 Check each configured inspector's authentication, chunk size, cumulative deadline, application errors returned with HTTP success, missing or duplicate response fields and fail-open or fail-closed policy independently.
 
@@ -250,6 +326,14 @@ Check each configured inspector's authentication, chunk size, cumulative deadlin
 
 **Extension lifecycle and verdicts** · Difference · P1 · [#452](https://github.com/funky-eyes/clever/issues/452)
 
+**[Later evidence](evidence.md)**
+
+- [PR 552 · LlmScreeningWireTest.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/test/java/icu/funkye/clever/llm/LlmScreeningWireTest.java) Synthetic requests exercise all dedicated selectors, masking, interruption, explicit block decisions and the separately deployed extension protocol.
+- [PR 552 · llm-aisix-custom-guardrail.md](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/docs/llm-aisix-custom-guardrail.md) The custom service receives selected segments. Its authorized HTTP execution does not supply an embedded ES-module runtime or the AISIX helper APIs.
+- [PR 552 · llm-registry.md](https://github.com/funky-eyes/clever/blob/68ce68ec5c1459ee7b522db32e6b22609aa2f45a/docs/llm-registry.md) The merged guide lists the text surfaces and rule limits for external review, including the separation between deployment configuration and encrypted alias credentials.
+
+**Pinned comparison**
+
 AISIX loads an ES module with optional input and output hooks and segment-level decisions. Clever has HTTP plugin snapshots and named inspectors. There is no matching embedded ES-module lifecycle at this revision.
 
 **0.4.0 review · Close gap.** Define the supported extension contract, inputs and failure behavior before migrating a script. A general HTTP plugin cannot substitute for untested hook stages.
@@ -262,6 +346,13 @@ AISIX loads an ES module with optional input and output hooks and segment-level 
 
 **Execution limits and model helpers** · Difference · P1 · [#452](https://github.com/funky-eyes/clever/issues/452)
 
+**[Later evidence](evidence.md)**
+
+- [PR 552 · LlmScreeningWireTest.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/test/java/icu/funkye/clever/llm/LlmScreeningWireTest.java) Synthetic requests exercise all dedicated selectors, masking, interruption, explicit block decisions and the separately deployed extension protocol.
+- [PR 552 · llm-aisix-custom-guardrail.md](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/docs/llm-aisix-custom-guardrail.md) The custom service receives selected segments. Its authorized HTTP execution does not supply an embedded ES-module runtime or the AISIX helper APIs.
+
+**Pinned comparison**
+
 The AISIX script runtime provides bounded execution and model helpers. Clever's separate HTTP hook and authorized semantic probe expose different data and failure contracts. Rebuild any custom model dependency explicitly.
 
 **0.4.0 review · Close gap.** Define the supported extension contract, inputs and failure behavior before migrating a script. A general HTTP plugin cannot substitute for untested hook stages.
@@ -273,6 +364,13 @@ The AISIX script runtime provides bounded execution and model helpers. Clever's 
 ### X09
 
 **Runtime scope of an extension** · Unverified · P1 · [#452](https://github.com/funky-eyes/clever/issues/452) · [#445](https://github.com/funky-eyes/clever/issues/445)
+
+**[Later evidence](evidence.md)**
+
+- [PR 552 · LlmChatExtensionsHttpTest.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/test/java/icu/funkye/clever/llm/LlmChatExtensionsHttpTest.java) Cached and streamed responses undergo renewed inspection. Cross-database tests use controlled HTTP endpoints, with no real Lakera account.
+- [PR 552 · llm-aisix-custom-guardrail.md](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/docs/llm-aisix-custom-guardrail.md) The custom service receives selected segments. Its authorized HTTP execution does not supply an embedded ES-module runtime or the AISIX helper APIs.
+
+**Pinned comparison**
 
 Compare which hooks can observe an actual Chat, translated request, cached answer or streamed response. Check decisions, persisted version, deadline, denial status and zero delivery after a block. A registered HTTP endpoint alone gives no parity assurance.
 
@@ -291,6 +389,9 @@ Compare which hooks can observe an actual Chat, translated request, cached answe
 **[Later evidence](evidence.md)**
 
 - [PR 547 · LlmChatExtensionsHttpTest.java](https://github.com/funky-eyes/clever/blob/2818605984e0c0e33dbdc17f7c07aafb6bc5ac41/core/src/test/java/icu/funkye/clever/llm/LlmChatExtensionsHttpTest.java) The HTTP fixture covers the extended reply forms across two pools, isolation from other callers and replicas with default settings, and the ordinary default. Do not transfer this evidence to semantic matching or every AISIX response shape.
+- [PR 551 · LlmHeadroomContinuationHttpTest.java](https://github.com/funky-eyes/clever/blob/b2ebc9bb65f5aecc7c83d0f391c5206ef6345126/core/src/test/java/icu/funkye/clever/llm/LlmHeadroomContinuationHttpTest.java) Check both physical generation rounds, final caller usage and uncertain spend. The cache covers completed buffered Chat retrievals with a caller-scoped exact key and positive TTL. A hit must recheck authorization without another generation charge.
+- [PR 551 · llm-headroom.test.mjs](https://github.com/funky-eyes/clever/blob/b2ebc9bb65f5aecc7c83d0f391c5206ef6345126/console/src/main/frontend/tests/llm-headroom.test.mjs) The console preserves each opt-in field and prevents invalid combinations. Validate any external policy writer and every serving replica separately.
+- [PR 551 · llm-registry.md](https://github.com/funky-eyes/clever/blob/5e50ef9405db4e7edef173b599ec31aa6fc89caa/docs/llm-registry.md) The merged reference explains when operators can opt into estimating missing usage, caller-scoped retrieval caching and a byte limit on turn identifiers.
 
 **Pinned comparison**
 
@@ -364,6 +465,10 @@ AISIX has Redis-specific outage and index behavior. Clever supports a JDBC cache
 **[Later evidence](evidence.md)**
 
 - [PR 544 · OpenAiApi.java](https://github.com/funky-eyes/clever/blob/ef7f00a912295da02b94213aec02be77ee756709/core/src/main/java/icu/funkye/clever/llm/OpenAiApi.java) Stored Responses can compress eligible text explicitly sent by the caller without exposing provider-held history or enabling retrieval on a stored turn. Compare cache eligibility and missing-round usage separately. Do not infer paid settlement or release acceptance.
+- [PR 548 · OpenAiApi.java](https://github.com/funky-eyes/clever/blob/a33fa9dcaf76f191d038fdacd1f1eb0d5e121a32/core/src/main/java/icu/funkye/clever/llm/OpenAiApi.java) Exact and semantic Chat hits can now emit optional savings metadata after the final reply check. Recheck disabled, revoked, blocked and aborted replies before migrating. A cache hit does not add a provider generation charge.
+- [PR 548 · LlmUsageObjectEventsTest.java](https://github.com/funky-eyes/clever/blob/b56005215f309e6c7922048349674cadb882ea2f/core/src/test/java/icu/funkye/clever/llm/LlmUsageObjectEventsTest.java) Controlled fixtures compare zero, unavailable and known counts and check cancellation and queue saturation. Replay metadata must remain separate from provider spend and omit responses, user identifiers and tool arguments.
+- [PR 551 · LlmHeadroomContinuationHttpTest.java](https://github.com/funky-eyes/clever/blob/b2ebc9bb65f5aecc7c83d0f391c5206ef6345126/core/src/test/java/icu/funkye/clever/llm/LlmHeadroomContinuationHttpTest.java) Check both physical generation rounds, final caller usage and uncertain spend. The cache covers completed buffered Chat retrievals with a caller-scoped exact key and positive TTL. A hit must recheck authorization without another generation charge.
+- [PR 552 · LlmChatExtensionsHttpTest.java](https://github.com/funky-eyes/clever/blob/b81e57f3f2b7b56615dd7382b628eaaf1347043e/core/src/test/java/icu/funkye/clever/llm/LlmChatExtensionsHttpTest.java) Cached and streamed responses undergo renewed inspection. Cross-database tests use controlled HTTP endpoints, with no real Lakera account.
 
 **Pinned comparison**
 

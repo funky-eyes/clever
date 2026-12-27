@@ -905,6 +905,191 @@ class OpenAiLegacyFunctionHttpTest {
 
     private record StreamedChoice(String name, String arguments, String finish) {}
 
+    private static final String CHOICE_SCORES =
+            """
+            {"content":[{"token":"Hi","logprob":-0.25,"bytes":[72,105],"top_logprobs":[]}],"refusal":null}
+            """;
+
+    @Test
+    void projectsOnlyDeclaredCallsAndKnownFieldsFromMixedRefusalChoices() throws Exception {
+        try (var f = fixture()) {
+            var request = (ObjectNode) JSON.readTree(plainRequest("plain", false));
+            request.put("n", 2);
+            request.put("logprobs", true);
+            var source = (ObjectNode) JSON.readTree(
+                    """
+                    {"id":"chatcmpl-two","object":"chat.completion","created":1700000000,"model":"private-model",
+                     "choices":[
+                        {"index":0,"message":{"role":"assistant","content":"Hi","refusal":null,
+                         "annotations":[{"type":"url_citation","url_citation":{
+                           "url":"https://example.com","title":"ex","start_index":0,"end_index":2}}]},
+                         "logprobs":%s,"finish_reason":"stop"},
+                        {"index":1,"message":{"role":"assistant","content":null,"refusal":"I can't help with that.",
+                         "function_call":{"name":"lookup","arguments":"{\\"q\\":\\"x\\"}"}},
+                         "logprobs":null,"finish_reason":"function_call"}],
+                     "usage":{"prompt_tokens":9,"completion_tokens":6,"total_tokens":15}}
+                    """
+                            .formatted(CHOICE_SCORES));
+            f.reply().set(source.toString());
+            var unauthorized = f.server().post(PATH, f.bearer(), request.toString());
+            assertThat(unauthorized.statusCode()).isEqualTo(502);
+            assertThat(unauthorized.body())
+                    .contains("upstream_error")
+                    .doesNotContain("lookup", "example.com", "I can't", "private-model");
+            assertThat(f.calls()).hasValue(1);
+            assertThat(f.seen().get().has("functions")).isFalse();
+
+            request.putArray("functions")
+                    .addObject()
+                    .put("name", "lookup")
+                    .putObject("parameters")
+                    .put("type", "object");
+            var allowed = f.server().post(PATH, f.bearer(), request.toString());
+            assertThat(allowed.statusCode()).as(allowed.body()).isEqualTo(200);
+            var exposed = JSON.readTree(allowed.body());
+            assertThat(exposed.path("model").textValue()).isEqualTo("plain");
+            assertThat(exposed.at("/choices/0/logprobs/content")).isEqualTo(source.at("/choices/0/logprobs/content"));
+            assertThat(exposed.at("/choices/0/message/content").textValue()).isEqualTo("Hi");
+            assertThat(exposed.at("/choices/1/message")).isEqualTo(source.at("/choices/1/message"));
+            assertThat(exposed.at("/choices/1/finish_reason").textValue()).isEqualTo("function_call");
+            assertThat(allowed.body()).doesNotContain("example.com", "annotations", "private-model");
+            assertThat(f.seen().get().at("/functions/0/name").textValue()).isEqualTo("lookup");
+            var attempt = settled(
+                    f.usage(),
+                    f.team(),
+                    allowed.headers().firstValue("x-clever-request-id").orElseThrow());
+            assertThat(attempt.outcome()).isEqualTo("SUCCESS");
+            assertThat(attempt.totalTokens()).isEqualTo(15L);
+
+            var msg = (ObjectNode) source.at("/choices/0/message");
+            msg.putObject("annotations").put("private_metadata", "private-marker");
+            msg.put("provider_private", "private-marker");
+            f.reply().set(source.toString());
+            var stripped = f.server().post(PATH, f.bearer(), request.toString());
+            assertThat(stripped.statusCode()).isEqualTo(200);
+            assertThat(stripped.body()).doesNotContain("private-marker", "provider_private", "annotations");
+            assertThat(JSON.readTree(stripped.body()).path("choices")).isEqualTo(exposed.path("choices"));
+
+            msg.put("content", "").put("refusal", "No");
+            f.reply().set(source.toString());
+            var empty = f.server().post(PATH, f.bearer(), request.toString());
+            assertThat(empty.statusCode()).as(empty.body()).isEqualTo(200);
+            assertThat(JSON.readTree(empty.body())
+                            .at("/choices/0/message/content")
+                            .textValue())
+                    .isEmpty();
+            assertThat(JSON.readTree(empty.body())
+                            .at("/choices/0/message/refusal")
+                            .textValue())
+                    .isEqualTo("No");
+
+            var brokenScores = source.deepCopy();
+            ((ObjectNode) brokenScores.at("/choices/0/logprobs/content/0")).put("logprob", "private-marker");
+            msg.putObject("refusal").put("reason", "private-marker");
+            for (var malformed : List.of(source.toString(), brokenScores.toString(), "", "{}", "[]", "invalid-json")) {
+                f.reply().set(malformed);
+                var failed = f.server().post(PATH, f.bearer(), request.toString());
+                assertThat(failed.statusCode()).isEqualTo(502);
+                assertThat(failed.body())
+                        .contains("upstream_error")
+                        .doesNotContain("private-marker", "invalid-json", "lookup");
+            }
+            assertThat(f.calls()).hasValue(10);
+        }
+    }
+
+    @Test
+    void streamsIndependentRefusalsAndScoresWithoutLeakingUnrequestedFields() throws Exception {
+        try (var f = fixture()) {
+            var request = (ObjectNode) JSON.readTree(plainRequest("plain", true));
+            request.put("n", 2);
+            var first = fnChoice(0, null, "lookup", "");
+            ((ObjectNode) first.path("delta")).put("role", "assistant");
+            first.set("logprobs", JSON.readTree(CHOICE_SCORES));
+            var refusal = JSON.createObjectNode()
+                    .put("index", 1)
+                    .putNull("finish_reason")
+                    .putNull("logprobs");
+            var delta = refusal.putObject("delta")
+                    .put("role", "assistant")
+                    .put("content", "")
+                    .put("refusal", "I can't");
+            var arguments = fnChoice(0, null, null, "{\"q\":\"x\"}").putNull("logprobs");
+            var finish = chunk(fnChoice(0, "function_call", null, null), fnChoice(1, "stop", null, null));
+            var calls = sse(chunk(first), chunk(refusal), chunk(arguments), finish) + "data: [DONE]\n\n";
+            f.reply().set(calls);
+            var denied = f.server().post(PATH, f.bearer(), request.toString());
+            assertThat(denied.statusCode()).as(denied.body()).isEqualTo(502);
+            assertThat(denied.body()).contains("upstream_error").doesNotContain("lookup", "logprobs", "I can't");
+            assertThat(settled(
+                                    f.usage(),
+                                    f.team(),
+                                    denied.headers()
+                                            .firstValue("x-clever-request-id")
+                                            .orElseThrow())
+                            .outcome())
+                    .isEqualTo("UPSTREAM_ERROR");
+            request.putArray("functions")
+                    .addObject()
+                    .put("name", "lookup")
+                    .putObject("parameters")
+                    .put("type", "object");
+            var accepted = f.server().post(PATH, f.bearer(), request.toString());
+            assertThat(accepted.statusCode()).isEqualTo(200);
+            assertThat(accepted.body())
+                    .contains("I can't", "data: [DONE]")
+                    .doesNotContain("logprobs", "upstream_error");
+            assertThat(streamedFunctions(accepted.body()))
+                    .containsOnly(Map.entry(0, new StreamedChoice("lookup", "{\"q\":\"x\"}", "function_call")));
+            assertThat(f.seen().get().has("logprobs")).isFalse();
+
+            delta.putArray("annotations").addObject().put("type", "private-marker");
+            delta.putObject("vendor").put("field", "private-marker");
+            request.put("logprobs", true);
+            f.reply().set(sse(chunk(first), chunk(refusal), chunk(arguments), finish) + "data: [DONE]\n\n");
+            var scores = f.server().post(PATH, f.bearer(), request.toString());
+            assertThat(scores.statusCode()).isEqualTo(200);
+            assertThat(scores.body())
+                    .contains("I can't", "data: [DONE]", "logprobs", "-0.25")
+                    .doesNotContain("private-marker", "annotations", "\"vendor\":", "upstream_error");
+            assertThat(f.seen().get().path("logprobs").asBoolean(false)).isTrue();
+            assertThat(streamedFunctions(scores.body()))
+                    .containsOnly(Map.entry(0, new StreamedChoice("lookup", "{\"q\":\"x\"}", "function_call")));
+            assertThat(settled(
+                                    f.usage(),
+                                    f.team(),
+                                    scores.headers()
+                                            .firstValue("x-clever-request-id")
+                                            .orElseThrow())
+                            .outcome())
+                    .isEqualTo("SUCCESS");
+
+            var badScores = first.deepCopy();
+            ((ObjectNode) badScores.at("/logprobs/content/0")).putArray("bytes").add(300);
+            delta.putObject("refusal").put("reason", "private-marker");
+            String afterFirst = sse(chunk(first), chunk(refusal), finish) + "data: [DONE]\n\n";
+            for (var malformed : List.of(
+                    sse(chunk(badScores), chunk(arguments), finish) + "data: [DONE]\n\n",
+                    afterFirst,
+                    "",
+                    "data: [DONE]\n\n")) {
+                f.reply().set(malformed);
+                var failed = f.server().post(PATH, f.bearer(), request.toString());
+                assertThat(failed.statusCode()).as(failed.body()).isEqualTo(afterFirst.equals(malformed) ? 200 : 502);
+                assertThat(failed.body()).contains("upstream_error").doesNotContain("lookup", "private-marker");
+                assertThat(settled(
+                                        f.usage(),
+                                        f.team(),
+                                        failed.headers()
+                                                .firstValue("x-clever-request-id")
+                                                .orElseThrow())
+                                .outcome())
+                        .isEqualTo("UPSTREAM_ERROR");
+            }
+            assertThat(f.calls()).hasValue(7);
+        }
+    }
+
     private record Fixture(
             HttpServer upstream,
             AtomicReference<ObjectNode> seen,
