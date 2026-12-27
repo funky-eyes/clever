@@ -2161,6 +2161,13 @@ class ApplicationRoutesSnapshotTest {
         verifyCredentialSelection("AuthService#authenticateSnapshotPrimary", FirstCaller.EXPIRED_SESSION);
     }
 
+    @Test
+    void mcpRejectsGenerationChangeDuringSuccessfulOidcRecheck() throws Exception {
+        // Eligibility has already authenticated this user against JWKS. Pause the next verification,
+        // after the route selected its generation, without changing the caller or the Tool.
+        verifyCredentialSelection("AuthService#authenticateSnapshotPrimary", FirstCaller.ACTIVE_OIDC, true);
+    }
+
     private enum FirstCaller {
         ACTIVE_OIDC,
         DISABLED_OIDC,
@@ -2168,14 +2175,22 @@ class ApplicationRoutesSnapshotTest {
     }
 
     private void verifyCredentialSelection(String boundary, FirstCaller caller) throws Exception {
-        var beforeOidc = new Gate();
-        var once = new AtomicReference<>(beforeOidc);
+        verifyCredentialSelection(boundary, caller, false);
+    }
+
+    private record CredentialCheckpoint(Gate pause, Gate jwks, boolean afterKeyFetch) {}
+
+    private void verifyCredentialSelection(String boundary, FirstCaller caller, boolean afterKeyFetch)
+            throws Exception {
+        var checkpoint = new CredentialCheckpoint(new Gate(), new Gate(), afterKeyFetch);
+        var once = new AtomicReference<>(checkpoint.pause());
         var logger = (ch.qos.logback.classic.Logger)
                 org.slf4j.LoggerFactory.getLogger("icu.funkye.clever.caught-exceptions");
         var listener = new ch.qos.logback.core.UnsynchronizedAppenderBase<ch.qos.logback.classic.spi.ILoggingEvent>() {
             @Override
             protected void append(ch.qos.logback.classic.spi.ILoggingEvent event) {
-                if (event.getFormattedMessage().contains(boundary)) {
+                if ((!afterKeyFetch || checkpoint.jwks().reached.getCount() == 0)
+                        && event.getFormattedMessage().contains(boundary)) {
                     awaitHookGate(once);
                 }
             }
@@ -2183,9 +2198,9 @@ class ApplicationRoutesSnapshotTest {
         listener.start();
         logger.addAppender(listener);
         try {
-            verifyOidcSnapshotChange(true, false, beforeOidc, caller);
+            verifyOidcSnapshotChange(true, false, checkpoint, caller);
         } finally {
-            beforeOidc.resume.countDown();
+            checkpoint.pause().resume.countDown();
             logger.detachAppender(listener);
             listener.stop();
         }
@@ -2195,8 +2210,8 @@ class ApplicationRoutesSnapshotTest {
         verifyOidcSnapshotChange(mcp, promptOnly, null, FirstCaller.ACTIVE_OIDC);
     }
 
-    private void verifyOidcSnapshotChange(boolean mcp, boolean promptOnly, Gate beforeOidc, FirstCaller caller)
-            throws Exception {
+    private void verifyOidcSnapshotChange(
+            boolean mcp, boolean promptOnly, CredentialCheckpoint checkpoint, FirstCaller caller) throws Exception {
         String rawUrl =
                 "jdbc:h2:mem:oidc-routes-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1";
         var driver = new ProbeDriver(rawUrl);
@@ -2217,9 +2232,9 @@ class ApplicationRoutesSnapshotTest {
         byte[] jwksBody = JSON.writeValueAsBytes(jwks);
         var upstreamCalls = new AtomicInteger();
         var a2aUpstreamCalls = new AtomicInteger();
-        var jwksGate = new Gate();
-        var pause = beforeOidc == null ? jwksGate : beforeOidc;
-        if (beforeOidc != null) jwksGate.resume.countDown();
+        var jwksGate = checkpoint == null ? new Gate() : checkpoint.jwks();
+        var pause = checkpoint == null ? jwksGate : checkpoint.pause();
+        if (checkpoint != null) jwksGate.resume.countDown();
         HttpServer jwksServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         jwksServer.createContext("/jwks", exchange -> {
             try {
@@ -2463,8 +2478,8 @@ class ApplicationRoutesSnapshotTest {
                     });
                     try {
                         assertThat(pause.reached.await(5, TimeUnit.SECONDS)).isTrue();
-                        if (beforeOidc != null)
-                            assertThat(jwksGate.reached.getCount()).isOne();
+                        if (checkpoint != null)
+                            assertThat(jwksGate.reached.getCount()).isEqualTo(checkpoint.afterKeyFetch() ? 0L : 1L);
                         // Publish a new generation while the request is selecting its credential or fetching the key.
                         // Keep both requested targets unchanged so only the generation changes.
                         core.a2aAgents()
@@ -2489,7 +2504,7 @@ class ApplicationRoutesSnapshotTest {
                         pause.resume.countDown();
                     }
                     var stale = pending.get(10, TimeUnit.SECONDS);
-                    if (beforeOidc != null)
+                    if (checkpoint != null)
                         assertThat(jwksGate.reached.getCount())
                                 .isEqualTo(caller == FirstCaller.EXPIRED_SESSION ? 1L : 0L);
                     assertThat(stale.statusCode())
