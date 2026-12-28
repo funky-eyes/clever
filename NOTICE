@@ -82,6 +82,33 @@ LICENSES/third-party/animal-sniffer-annotations-1.27-IgnoreJRERequirement.txt.
 Protocol Buffers Java and Java Util 3.25.9 retain Google's BSD terms in
 LICENSES/third-party/protobuf-java-3.25.9-LICENSE.txt.
 
+Jackson-jq 2.0.0-alpha1 (Copyright (C) 2015 Eiichi Sato) includes
+net/thisptr/jackson/jq/jq.json derived from jq (Copyright (C) 2012
+Stephen Dolan). See the upstream Apache-2.0 and MIT notices in
+LICENSES/third-party/jackson-jq-2.0.0-alpha1-COPYING.txt.
+PerfMark API 0.27.0, Copyright 2019 Google LLC, is licensed under
+Apache-2.0. See LICENSES/Apache-2.0.txt.
+
+JSR305 3.0.2 includes four javax.annotation.concurrent annotations
+(GuardedBy, Immutable, NotThreadSafe and ThreadSafe).
+
+Copyright (c) 2005 Brian Goetz
+Released under the Creative Commons Attribution License
+  (http://creativecommons.org/licenses/by/2.5)
+Official home: http://www.jcip.net
+
+Netty Common 4.2.22.Final logging classes retain the QOS.ch
+2004-2011 copyright and MIT terms in
+LICENSES/third-party/netty-4.2.22.Final-logging.txt.
+Netty's WebSocket Utf8Validator incorporates Bjoern Hoehrmann's
+decoder. See the copyright and MIT terms in
+LICENSES/third-party/netty-4.2.22.Final-Utf8Validator.txt.
+Netty's Linux io_uring transport sources include a header crediting
+Jens Axboe and Christoph Hellwig. The original notices are in
+LICENSES/third-party/netty-4.2.22.Final-io_uring.txt.
+The source header carries (GPL-2.0 WITH Linux-syscall-note) OR MIT.
+The syscall.c and syscall.h sources also carry MIT identifiers.
+
 H2 2.4.240 (Copyright 2004-2025 H2 Group) offers MPL 2.0 or EPL 1.0 under
 LICENSES/third-party/h2-2.4.240-LICENSE.txt.
 For the LZF authors and the separate JDBC pool class terms see
