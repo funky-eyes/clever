@@ -161,11 +161,15 @@ public final class LlmCallerAccess {
     Caller verify(GatewayRequest request, icu.funkye.clever.routing.Router.McpHttpSnapshot httpPolicy)
             throws AuthenticationException {
         var snapshot = llmSnapshots == null ? null : llmSnapshots.get();
+        boolean memory = asyncUsage != null && asyncUsage.usesSnapshotDelegation();
+        if (memory && snapshot == null) throw new BoundedSnapshot.SnapshotUnavailableException();
         if (httpPolicy != null && httpPolicy.generation() != snapshot) {
             httpPolicy.requireCurrent();
         }
         if (snapshot != null) snapshot = reconcileHealth(snapshot);
-        var verified = oidcCallers.verifyForUsage(request, auth, authenticationSnapshots);
+        var verified = memory
+                ? oidcCallers.verifyForMemoryUsage(request, auth, authenticationSnapshots)
+                : oidcCallers.verifyForUsage(request, auth, authenticationSnapshots);
         var caller = new Caller(
                 verified.identity(),
                 sourceIp.resolve(request),
@@ -174,7 +178,7 @@ public final class LlmCallerAccess {
                 httpPolicy,
                 verified.attribution(),
                 verified.tags());
-        // Local snapshot authentication already checked the token and live owner in verifyForUsage.
+        // The local bearer has already passed the token and owner checks for this mode.
         // Only literal address parsing intervenes. OIDC and legacy callers still need their first check.
         if (snapshot != null && caller.localTokenOwner() != null) caller.requireCurrentPolicy();
         else caller.current();

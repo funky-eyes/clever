@@ -342,7 +342,7 @@ public final class AuthService {
             long now = Instant.now().getEpochSecond();
             jwt.requireCurrentLifetime(claims, now);
             ApiTokenRecord fromSnapshot = snapshots.get().apiToken(claims, now, bootstrapToken.isPresent());
-            if (!"bootstrap".equals(fromSnapshot.subject())) {
+            if (LlmOidcCallers.requiresLiveDelegation(snapshots, fromSnapshot)) {
                 ApiTokenValidation.requireSameApiToken(fromSnapshot, requireCurrentSnapshotCaller(claims));
             }
             return fromSnapshot;
@@ -413,7 +413,7 @@ public final class AuthService {
                 record = snapshots
                         .get()
                         .inferenceCaller(callerId, teamId, Instant.now().getEpochSecond(), bootstrapToken.isPresent());
-                if (!"bootstrap".equals(record.subject())) {
+                if (LlmOidcCallers.requiresLiveDelegation(snapshots, record)) {
                     requireCurrentMappedCaller(callerId, teamId, record);
                 }
             }

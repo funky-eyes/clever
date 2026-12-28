@@ -174,6 +174,130 @@ class LlmSnapshotCallerTest {
     }
 
     @Test
+    void memoryChatUsesOnlyPublishedCallerStateAndSettlesDeliveredUsage() throws Exception {
+        String url = "jdbc:h2:mem:llm-memory-chat-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        var config = config(url);
+        var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
+        var jwt = new LocalJwtService(Optional.of("test-only-llm-memory-chat-signing-key"));
+        var calls = new AtomicInteger();
+        var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext("/v1/chat/completions", exchange -> {
+            try (exchange) {
+                calls.incrementAndGet();
+                exchange.getRequestBody().readAllBytes();
+                byte[] reply =
+                        """
+                        {"id":"one","object":"chat.completion","created":1,"model":"upstream",
+                         "choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],
+                         "usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}
+                        """
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, reply.length);
+                exchange.getResponseBody().write(reply);
+            }
+        });
+        upstream.start();
+        try (var backend = new JdbcStorageBackend(config, cipher);
+                var reader = new JdbcStorageBackend(config, cipher)) {
+            var stores = backend.stores();
+            var identities = stores.require(IdentityStore.class);
+            identities.ensureBuiltInRoles();
+            var owner = identities.createUser("owner", null, null, "hash", false, List.of());
+            var team = identities.createTeam("team", "", owner.id(), List.of()).id();
+            var registry = stores.require(LlmRegistry.class);
+            registry.createProvider(
+                    new LlmRegistry.Provider(
+                            "provider",
+                            team,
+                            "provider",
+                            "http://127.0.0.1:" + upstream.getAddress().getPort() + "/v1",
+                            "openai",
+                            true,
+                            true,
+                            0),
+                    "secret");
+            registry.createModel(new LlmRegistry.Model("model", team, "chat", "provider", "upstream", true, 0));
+            long now = Instant.now().getEpochSecond();
+            var token = new ApiTokenRecord(
+                    "caller", owner.id(), "caller", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
+            stores.require(LlmCallerStore.class).issue(token, Set.of("model"));
+            var loader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
+            var current = new AtomicReference<>(loader.load());
+            var auth = new AuthService(
+                    config,
+                    jwt,
+                    reader.stores().require(ApiTokenStore.class),
+                    reader.stores().require(IdentityStore.class),
+                    new SessionTokenService(reader.stores().require(SessionTokenStore.class)));
+            var durable = (JdbcLlmUsageStore) stores.require(LlmUsageStore.class);
+            var metrics = icu.funkye.clever.observability.PlatformRuntimeMetrics.disabled();
+            var timeout = java.time.Duration.ofSeconds(10);
+            try (var prices = new LlmPriceSnapshot(durable);
+                    var queue = new LlmUsageWriteQueue(metrics);
+                    var transport = new ApacheLlmTransport(2, timeout);
+                    var usage = LlmAsyncUsageStore.fromSettings(
+                            durable, queue, prices, config, metrics, Map.of("CLEVER_LLM_ACCOUNTING_MODE", "memory"));
+                    var adapter = new OpenAiChatAdapter(transport, timeout, 65536, 65536, metrics, usage)) {
+                var access = LlmCallerAccess.fromSystemWithSnapshot(
+                        auth,
+                        stores.require(LlmCallerStore.class),
+                        new UpstreamTargetPolicy(Set.of("127.0.0.1"), false),
+                        LlmOidcCallers.disabled(),
+                        registry,
+                        stores.require(LlmProviderAccountStore.class),
+                        current::get,
+                        usage);
+                var router = new Router();
+                new OpenAiApi(access, adapter, 65536).register(router);
+                try (var gateway = new NettyHttp1TestServer(router);
+                        var monitor = java.sql.DriverManager.getConnection(url, "sa", "");
+                        var observer = monitor.createStatement()) {
+                    String path = "/v1/chat/completions";
+                    String bearer = jwt.issueApiToken(token);
+                    String body =
+                            """
+                            {"model":"chat","messages":[{"role":"user","content":"hello"}]}
+                            """;
+                    observer.execute("SET QUERY_STATISTICS TRUE");
+                    var first = gateway.post(path, bearer, body);
+                    assertThat(first.statusCode()).as(first.body()).isEqualTo(200);
+                    assertThat(calls).hasValue(1);
+                    assertThat(delegationChecks(observer))
+                            .as("memory Chat live delegation SQL")
+                            .isZero();
+                    observer.execute("SET QUERY_STATISTICS FALSE");
+
+                    // The independent authority pool cannot rescue a missing snapshot or observe a newer token.
+                    reader.close();
+                    var published = current.getAndSet(null);
+                    assertThat(gateway.post(path, bearer, body).statusCode()).isEqualTo(503);
+                    assertThat(calls).hasValue(1);
+                    current.set(published);
+                    assertThat(stores.require(ApiTokenStore.class).revoke(token.jti(), owner.id(), false, now + 1))
+                            .isTrue();
+                    var frozen = gateway.post(path, bearer, body);
+                    assertThat(frozen.statusCode()).as(frozen.body()).isEqualTo(200);
+                    assertThat(calls).hasValue(2);
+                    var revoked = loader.load();
+                    JdbcLlmCompositeSnapshotLoader.Snapshot.preparePublication(published, revoked);
+                    current.set(revoked);
+                    assertThat(gateway.post(path, bearer, body).statusCode()).isEqualTo(401);
+                    assertThat(calls).hasValue(2);
+                }
+            }
+            var aggregate = durable.aggregate(team, token.jti(), "model");
+            assertThat(aggregate.requests()).isEqualTo(2);
+            assertThat(aggregate.attempts()).isEqualTo(2);
+            assertThat(aggregate.succeeded()).isEqualTo(2);
+            assertThat(aggregate.pending()).isZero();
+            assertThat(aggregate.total()).isEqualByComparingTo("6");
+        } finally {
+            upstream.stop(0);
+        }
+    }
+
+    @Test
     void loginDuringUpstreamResponseDoesNotInvalidateTheDelegatedCall() throws Exception {
         String url = "jdbc:h2:mem:llm-login-race-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
         var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));

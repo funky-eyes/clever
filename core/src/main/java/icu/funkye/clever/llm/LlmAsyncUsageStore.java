@@ -31,7 +31,12 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
     private final LlmAccountingStrategy accounting;
     private final LlmLocalBudgetAdmission ordering;
     private final boolean bestEffort;
+    private final boolean snapshotDelegation;
     private final LongSupplier quotaClock;
+
+    boolean usesSnapshotDelegation() {
+        return snapshotDelegation;
+    }
 
     LlmUsageObjectEvents objectEvents() {
         return durable.objectEvents();
@@ -78,7 +83,16 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
         var local = new LlmLocalAccounting(durable, queue, prices, null, health, estimates);
         var journal = LlmUsageJournal.open(
                 settings, config.databaseDialect() + "\0" + config.databaseUrl(), local::replay, health, metrics);
-        return new LlmAsyncUsageStore(durable, queue, local, journal);
+        // Local accounting alone must never weaken the caller's revocation contract.
+        return new LlmAsyncUsageStore(
+                durable,
+                queue,
+                local,
+                journal,
+                local.publisher(),
+                TRACKING_CAPACITY,
+                System::currentTimeMillis,
+                "memory".equals(settings.get("CLEVER_LLM_ACCOUNTING_MODE")));
     }
 
     static LlmAsyncUsageStore database(JdbcLlmUsageStore durable, LlmUsageWriteQueue queue, LlmPriceSnapshot prices) {
@@ -140,6 +154,19 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
             LlmUsageEventPublisher publisher,
             int capacity,
             LongSupplier quotaClock) {
+        this(durable, queue, accounting, journal, publisher, capacity, quotaClock, false);
+    }
+
+    private LlmAsyncUsageStore(
+            JdbcLlmUsageStore durable,
+            LlmUsageWriteQueue queue,
+            LlmAccountingStrategy accounting,
+            LlmUsageJournal journal,
+            LlmUsageEventPublisher publisher,
+            int capacity,
+            LongSupplier quotaClock,
+            boolean snapshotDelegation) {
+        this.snapshotDelegation = snapshotDelegation;
         this.quotaClock = quotaClock;
         this.inFlight = new Semaphore(capacity);
         this.finishing = new Semaphore(capacity);

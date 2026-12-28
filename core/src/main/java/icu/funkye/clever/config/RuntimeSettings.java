@@ -109,8 +109,8 @@ public final class RuntimeSettings {
         String modeKey = "CLEVER_LLM_ACCOUNTING_MODE";
         values.putIfAbsent(modeKey, "local");
         String mode = values.get(modeKey);
-        if (!"local".equals(mode) && !"database".equals(mode)) {
-            throw new IllegalArgumentException(modeKey + " must be local or database");
+        if (!"local".equals(mode) && !"database".equals(mode) && !"memory".equals(mode)) {
+            throw new IllegalArgumentException(modeKey + " must be local, memory or database");
         }
         if ("database".equals(mode)
                 && (nonblank(values.get("CLEVER_LLM_USAGE_JOURNAL_DIR"))

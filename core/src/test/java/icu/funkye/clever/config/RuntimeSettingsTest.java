@@ -32,6 +32,23 @@ class RuntimeSettingsTest {
     }
 
     @Test
+    void memoryModeIsExplicitAndAnEnvironmentOverrideCanRestoreLiveDelegation() throws Exception {
+        String key = "CLEVER_LLM_ACCOUNTING_MODE";
+        Files.writeString(directory.resolve("clever.properties"), "clever.llm.accounting.mode=memory\n");
+        assertThat(RuntimeSettings.load(Map.of(), directory)).containsEntry(key, "memory");
+        for (String mode : new String[] {"local", "database"}) {
+            assertThat(RuntimeSettings.load(Map.of(key, mode), directory)).containsEntry(key, mode);
+        }
+        Files.writeString(directory.resolve("clever.properties"), "clever.llm.accounting.mode=database\n");
+        assertThat(RuntimeSettings.load(Map.of(key, "memory"), directory)).containsEntry(key, "memory");
+        for (String invalid : new String[] {"MEMORY", "memory ", " memory"}) {
+            assertThatThrownBy(() -> RuntimeSettings.load(Map.of(key, invalid), directory))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining(key);
+        }
+    }
+
+    @Test
     void accountingModeRejectsInvalidEffectiveValuesWithoutEchoingThem() throws Exception {
         String key = "CLEVER_LLM_ACCOUNTING_MODE";
         Files.writeString(directory.resolve("clever.properties"), "clever.llm.accounting.mode=secret-value\n");

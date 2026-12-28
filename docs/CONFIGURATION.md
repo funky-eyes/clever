@@ -138,7 +138,7 @@ defaults to five seconds. The delay after each completed refresh attempt default
 `CLEVER_SNAPSHOT_REFRESH_INTERVAL_MS` below the maximum age. These timing settings also apply to
 the replica governance and shadow snapshots. JDBC-backed LLM routes always use their own verified
 snapshot, including when MCP snapshots are disabled. Startup fails if that LLM transaction domain
-cannot be verified; there is no synchronous JDBC admission or accounting fallback for that backend.
+cannot be verified. A missing or expired generation fails closed in every LLM accounting mode.
 
 When a refresh is waiting on JDBC, fails to connect, or cannot finish its database
 read within the normal age limit, the last successful snapshot remains usable for up to
@@ -158,14 +158,38 @@ and A2A calls recheck the current generation before each dispatch attempt. Revoc
 effect when the refreshed generation is observed and cannot recall an already-sent request.
 Direct Proxy, external OIDC authentication, plugin bindings, and Gateway governance can affect
 whether a request qualifies for snapshot routing. Task persistence and OAuth leases have their own
-storage requirements; best-effort data-plane audit and LLM usage writes use separate queues.
+storage requirements. Best-effort data-plane audit and asynchronous LLM usage writes use separate queues.
+
+#### LLM accounting and caller authorization
+
+Set `clever.llm.accounting.mode` in `clever.properties` or set `CLEVER_LLM_ACCOUNTING_MODE` in the
+environment. The environment takes precedence at startup. Use the same mode on every replica.
+
+| Mode | Human-delegated API Tokens on the LLM data plane | Token and budget reservations |
+| --- | --- | --- |
+| `local` (default) | Recheck the token, owner, team membership and roles against JDBC on each request. | Per process, with asynchronous billing delivery. |
+| `memory` | Check the same delegation in the current verified LLM snapshot. | Same as `local`. Route traffic to one active gateway and fence any standby externally. |
+| `database` | Keep the live JDBC checks. | Reserve direct TPM, daily tokens and money on a shared writable primary. |
+
+Choose `CLEVER_LLM_ACCOUNTING_MODE=memory` only if delayed revocation is acceptable. For model
+discovery and inference, this applies to local API-token JWTs and OIDC callers mapped to those
+tokens. The gateway still verifies credentials and rechecks access before dispatch. The snapshot
+combines caller, policy and routing state. Changes take effect when a replica observes a fresh
+generation. Until then, revoked access may still work within the normal age limit (default 5 seconds)
+or the outage limit (default 1 hour from the start of the last successful load).
+`CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS=0` disables the extension and keeps the normal limit.
+Management, MCP and A2A authorization remain unchanged.
+
+JDBC is still required at startup, for refresh and for billing delivery. An optional usage journal
+synchronizes records to local disk. Shared caches, OIDC discovery and JWKS refresh, integrations
+and upstream calls can still perform I/O. See [deployment and recovery](llm-replica-contract.md#choose-a-billing-topology).
 
 #### Database outage behavior by route
 
-Human-delegated API Tokens require a live database check of the token, owner account, team
-membership and role grants on every request, even on snapshot-backed paths. This also applies
-to OIDC LLM calls bound to a human-owned token. If authorization storage is unavailable before
-dispatch, the gateway returns HTTP 503 without sending upstream; already-sent requests cannot
+Except for the LLM data plane in `memory` mode, human-delegated API Tokens require a live
+database check of the token, owner, team membership and roles on every request. This also applies
+to OIDC LLM calls bound to a human-owned token in `local` and `database`. If a required live check
+cannot reach the database, the gateway returns HTTP 503 before dispatch. Already-sent requests cannot
 be recalled. Bootstrap-subject tokens still require the configured bootstrap trust anchor.
 The outage continuation described below applies only when the caller and route are eligible.
 
@@ -176,7 +200,8 @@ The outage continuation described below applies only when the caller and route a
 | Snapshot-backed direct A2A `POST /a2a/{name}/invoke` and `POST /a2a/{name}/jsonrpc` | A single generation supplies the caller and Agent. After request preparation, the gateway reauthenticates against the current generation and compares its Agent registration before outbound HTTP. | A running instance can use its last successful generation within the configured outage window while the upstream remains reachable. A missing or expired snapshot returns HTTP 503. If the dispatch check observes a loss of access or a changed registration, it returns HTTP 409. |
 | Legacy direct and MCP A2A, and A2A management | Legacy invocation rereads the authoritative Agent before dispatch. Management continues to use the database. | These paths depend on the database. A failed registration read stops legacy invocation. |
 | MCP Apps / AppBridge sessions | Creation, lookup and lifecycle transitions use the session store, including database-backed coordination of initialization. | Session operations can fail when the database is unavailable; the audit queue does not make session state available offline. |
-| Snapshot-backed LLM inference and Realtime | Eligible requests use a verified in-memory routing and authorization generation. Usage and cost records are queued for background persistence with the price captured for the attempt. | An already running instance can serve eligible requests within the snapshot outage window while the upstream is reachable. A full usage queue or exhausted retries drops accounting records; see [LLM registry operations](llm-registry.md). |
+| LLM inference and Realtime, `local` or `memory` | Use the verified snapshot and queue billing records for delivery. Only `memory` uses the snapshot for human delegation. | Eligible requests can continue within the outage window if other dependencies are available. A full in-memory queue or exhausted retries can lose billing records. See [billing delivery and replay](llm-registry.md#billing-delivery-and-local-replay). |
+| LLM inference and Realtime, `database` | Use the verified snapshot for routing and the primary for shared reservations and settlement. | An attempt requiring admission returns HTTP 503 without dispatch if the gateway cannot verify the reservation. See [settlement recovery](llm-replica-contract.md#database-accounting). |
 
 Optional MCP data-plane audit and direct A2A invocation audit also enqueue writes off the request
 path. Full queues and exhausted retries discard records; management audit keeps its existing
