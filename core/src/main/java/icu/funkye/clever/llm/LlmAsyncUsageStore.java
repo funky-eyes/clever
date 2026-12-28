@@ -78,21 +78,14 @@ public final class LlmAsyncUsageStore implements LlmUsageStore, AutoCloseable {
         // Validate budget settings at startup even when only local delivery needs the watchdog.
         var health = LlmBillingHealth.configured(settings);
         var estimates = LlmEstimatedQuota.from(settings);
-        if ("database".equals(settings.get("CLEVER_LLM_ACCOUNTING_MODE")))
+        if ("database".equals(RuntimeSettings.llmAccountingMode(settings)))
             return database(durable, queue, metrics, estimates);
         var local = new LlmLocalAccounting(durable, queue, prices, null, health, estimates);
         var journal = LlmUsageJournal.open(
                 settings, config.databaseDialect() + "\0" + config.databaseUrl(), local::replay, health, metrics);
-        // Local accounting alone must never weaken the caller's revocation contract.
+        // Both the default and explicit memory mode require a verified snapshot for delegation.
         return new LlmAsyncUsageStore(
-                durable,
-                queue,
-                local,
-                journal,
-                local.publisher(),
-                TRACKING_CAPACITY,
-                System::currentTimeMillis,
-                "memory".equals(settings.get("CLEVER_LLM_ACCOUNTING_MODE")));
+                durable, queue, local, journal, local.publisher(), TRACKING_CAPACITY, System::currentTimeMillis, true);
     }
 
     static LlmAsyncUsageStore database(JdbcLlmUsageStore durable, LlmUsageWriteQueue queue, LlmPriceSnapshot prices) {

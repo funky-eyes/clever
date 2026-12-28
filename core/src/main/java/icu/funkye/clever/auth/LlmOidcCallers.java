@@ -148,7 +148,7 @@ public final class LlmOidcCallers {
         }
     }
 
-    /** Explicit LLM memory mode. Every use still reads the latest bounded authentication generation. */
+    /** LLM memory mode. Every use still reads the latest bounded authentication generation. */
     public VerifiedCaller verifyForMemoryUsage(
             GatewayRequest request, AuthService auth, Supplier<DataPlaneAuthenticationSnapshot> snapshots)
             throws AuthenticationException {

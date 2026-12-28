@@ -89,7 +89,8 @@ class LlmAccountingLifecycleTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"local,60000", "database,60000", "local,86400000", "database,86400000", "local,1000", "database,1000"})
+    @CsvSource({"memory,60000", "database,60000", "memory,86400000", "database,86400000", "memory,1000", "database,1000"
+    })
     void delayedSampleUsesTheWindowAtAdmission(String mode, long boundary) throws Exception {
         var clock = new AtomicLong(boundary - 1);
         var sampled = new CountDownLatch(1);
@@ -140,7 +141,7 @@ class LlmAccountingLifecycleTest {
                 assertThatThrownBy(() -> store.beginRoutedAdmission(
                                 third, "caller", MODEL, false, boundary, 60000, false, route, null))
                         .isInstanceOf(LlmQuotaStore.Exceeded.class);
-                if (mode.equals("local")) {
+                if (mode.equals("memory")) {
                     assertThat(events).hasSize(2).allSatisfy(event -> assertThat(
                                     ((LlmUsageEvent.AttemptCompleted) event).startedMillis())
                             .isEqualTo(boundary));
@@ -150,7 +151,7 @@ class LlmAccountingLifecycleTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"local", "database"})
+    @CsvSource({"memory", "database"})
     void futureCounterOnFirstUse(String mode) throws Exception {
         var clock = new AtomicLong(999);
         var events = new ConcurrentLinkedQueue<LlmUsageEvent>();
@@ -191,7 +192,7 @@ class LlmAccountingLifecycleTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"local,60000", "database,60000", "local,86400000", "database,86400000"})
+    @CsvSource({"memory,60000", "database,60000", "memory,86400000", "database,86400000"})
     void partialStreamChargesTheCompletionWindowWithoutMovingTheLedgerAttempt(String mode, long boundary)
             throws Exception {
         var clock = new AtomicLong(boundary - 1);
@@ -333,7 +334,7 @@ class LlmAccountingLifecycleTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"local", "database"})
+    @ValueSource(strings = {"memory", "database"})
     void duplicateWithoutRouteCannotCancelTheOwnersRateReservation(String mode) throws Exception {
         try (var db = new HikariDataSource(config());
                 var queue = new LlmUsageWriteQueue(METRICS)) {
@@ -514,9 +515,9 @@ class LlmAccountingLifecycleTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"local", "database", "database-failure"})
+    @ValueSource(strings = {"memory", "database", "database-failure"})
     void settlementRetainsTheKeyButReleasesExactlyOneTrackingSlot(String mode) throws Exception {
-        boolean database = !mode.equals("local");
+        boolean database = !mode.equals("memory");
         try (var db = new PausedPool();
                 var queue = new LlmUsageWriteQueue(METRICS)) {
             db.fail = mode.equals("database-failure");
@@ -574,7 +575,7 @@ class LlmAccountingLifecycleTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"local,false", "local,true", "database,false", "database,true"})
+    @CsvSource({"memory,false", "memory,true", "database,false", "database,true"})
     void saturatedSettlementKeepsTheOriginalSlotAndReleasesItAfterwards(String mode, boolean fail) throws Exception {
         boolean database = mode.equals("database");
         try (var db = new PausedPool();

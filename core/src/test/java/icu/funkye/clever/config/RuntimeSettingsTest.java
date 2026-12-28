@@ -17,31 +17,38 @@ class RuntimeSettingsTest {
     Path directory;
 
     @Test
-    void accountingModeDefaultsToLocalAndHonorsTheSelectedFileAndEnvironment() throws Exception {
+    void accountingModeDefaultsToMemoryAndHonorsTheSelectedFileAndEnvironment() throws Exception {
         String key = "CLEVER_LLM_ACCOUNTING_MODE";
-        assertThat(RuntimeSettings.load(Map.of(), directory)).containsEntry(key, "local");
+        assertThat(RuntimeSettings.load(Map.of(), directory)).containsEntry(key, "memory");
         Files.writeString(directory.resolve("clever.properties"), "clever.llm.accounting.mode=local\n");
         Files.writeString(directory.resolve("selected.properties"), "clever.llm.accounting.mode=database\n");
         assertThat(RuntimeSettings.load(Map.of("CLEVER_CONFIG_FILE", "selected.properties"), directory))
                 .containsEntry(key, "database");
-        assertThat(RuntimeSettings.load(Map.of("CLEVER_CONFIG_FILE", "selected.properties", key, "local"), directory))
-                .containsEntry(key, "local");
+        assertThat(RuntimeSettings.load(Map.of("CLEVER_CONFIG_FILE", "selected.properties", key, "memory"), directory))
+                .containsEntry(key, "memory");
         assertThat(RuntimeSettings.load(Map.of(key, "database", "CLEVER_LLM_BUDGET_FAIL_MODE", "closed"), directory))
                 .containsEntry(key, "database")
                 .containsEntry("CLEVER_LLM_BUDGET_FAIL_MODE", "closed");
     }
 
     @Test
-    void memoryModeIsExplicitAndAnEnvironmentOverrideCanRestoreLiveDelegation() throws Exception {
+    void accountingModeRejectsRemovedLocalAndHonorsOverrides() throws Exception {
         String key = "CLEVER_LLM_ACCOUNTING_MODE";
-        Files.writeString(directory.resolve("clever.properties"), "clever.llm.accounting.mode=memory\n");
-        assertThat(RuntimeSettings.load(Map.of(), directory)).containsEntry(key, "memory");
-        for (String mode : new String[] {"local", "database"}) {
+        Files.writeString(directory.resolve("clever.properties"), "clever.llm.accounting.mode=local\n");
+        assertThatThrownBy(() -> RuntimeSettings.load(Map.of(), directory))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(key)
+                .hasMessageContaining("memory")
+                .hasMessageContaining("database");
+        for (String mode : new String[] {"memory", "database"}) {
             assertThat(RuntimeSettings.load(Map.of(key, mode), directory)).containsEntry(key, mode);
         }
+        Files.writeString(directory.resolve("clever.properties"), "clever.llm.accounting.mode=memory\n");
+        assertThat(RuntimeSettings.load(Map.of(), directory)).containsEntry(key, "memory");
+        assertThat(RuntimeSettings.load(Map.of(key, "database"), directory)).containsEntry(key, "database");
         Files.writeString(directory.resolve("clever.properties"), "clever.llm.accounting.mode=database\n");
         assertThat(RuntimeSettings.load(Map.of(key, "memory"), directory)).containsEntry(key, "memory");
-        for (String invalid : new String[] {"MEMORY", "memory ", " memory"}) {
+        for (String invalid : new String[] {"local", "MEMORY", "memory ", " memory"}) {
             assertThatThrownBy(() -> RuntimeSettings.load(Map.of(key, invalid), directory))
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessageContaining(key);
@@ -56,7 +63,7 @@ class RuntimeSettingsTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining(key)
                 .hasMessageNotContaining("secret-value");
-        assertThat(RuntimeSettings.load(Map.of(key, "local"), directory)).containsEntry(key, "local");
+        assertThat(RuntimeSettings.load(Map.of(key, "memory"), directory)).containsEntry(key, "memory");
         for (String invalid : new String[] {"", " ", "DATABASE", "local ", "async"}) {
             assertThatThrownBy(() -> RuntimeSettings.load(Map.of(key, invalid), directory))
                     .isInstanceOf(IllegalArgumentException.class)
@@ -76,7 +83,7 @@ class RuntimeSettingsTest {
     @Test
     void estimatedUsageExclusionRejectsAmbiguousValuesForBothAccountingModes() {
         String key = "CLEVER_LLM_QUOTA_EXCLUDE_ESTIMATED_USAGE";
-        for (String mode : new String[] {"local", "database"}) {
+        for (String mode : new String[] {"memory", "database"}) {
             for (String invalid : new String[] {"", " ", "TRUE", "True", "true ", "1", "private-value"}) {
                 assertThatThrownBy(() -> RuntimeSettings.load(
                                 Map.of("CLEVER_LLM_ACCOUNTING_MODE", mode, key, invalid), directory))
@@ -99,7 +106,7 @@ class RuntimeSettingsTest {
         }
         assertThat(RuntimeSettings.load(Map.of(journal + "KEY", "", journal + "DIR", " "), directory))
                 .containsEntry(mode, "database");
-        assertThat(RuntimeSettings.load(Map.of(mode, "local", journal + "CAPACITY", "500"), directory))
+        assertThat(RuntimeSettings.load(Map.of(mode, "memory", journal + "CAPACITY", "500"), directory))
                 .containsEntry(journal + "CAPACITY", "500");
     }
 

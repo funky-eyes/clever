@@ -463,13 +463,14 @@ clever.snapshot.outage.max.age.ms=3600000
 # Lifetime of new stateful Responses continuation IDs in seconds. Default: 86400. Environment: CLEVER_LLM_RESPONSE_AFFINITY_TTL_SECONDS.
 # clever.llm.response.affinity.ttl.seconds=
 
-# CLEVER_LLM_ACCOUNTING_MODE selects local (default), memory or database at startup.
-# Local and database recheck human delegation against JDBC. Memory uses the current LLM snapshot
-# for delegated API JWTs and mapped OIDC callers on the LLM data plane and keeps local accounting.
+# CLEVER_LLM_ACCOUNTING_MODE selects memory (default) or database at startup.
+# Replace the removed local setting before upgrading. Memory uses the current LLM snapshot
+# for delegated API JWTs and mapped OIDC callers, per-process reservations and asynchronous delivery.
 # Use one externally fenced active gateway for memory. Revocation can lag until refresh or expiry
 # (default maximum age 5 s, up to 1 h during JDBC outages). Startup and persistence still need JDBC.
-# Database mode shares token quotas and budgets through one writable primary. RPM and concurrency stay local.
-# clever.llm.accounting.mode=local
+# Database rechecks delegation against JDBC and shares token quotas and budgets on one writable primary.
+# RPM and concurrency stay per process in both modes.
+# clever.llm.accounting.mode=memory
 # Exclude estimated tokens from TPM and daily quotas only. Default false. Environment CLEVER_LLM_QUOTA_EXCLUDE_ESTIMATED_USAGE.
 # Upgrade all local journal readers before enabling. Keep the same setting on all replicas.
 # Enable only for trusted callers. Estimates on interrupted streams are also exempt.
@@ -484,7 +485,7 @@ clever.snapshot.outage.max.age.ms=3600000
 # clever.llm.usage.write.max.retries=
 # Fixed delay between LLM usage write retries in milliseconds (positive integer). Default: 1000. Environment: CLEVER_LLM_USAGE_WRITE_RETRY_INTERVAL_MS.
 # clever.llm.usage.write.retry.interval.ms=
-# Optional encrypted journal for completed attempts in local and memory modes. Leave all three settings unset for the in-memory queue.
+# Optional encrypted journal for completed attempts in memory mode. Leave all three settings unset for the in-memory queue.
 # Dedicated absolute persistent POSIX directory per replica (0700). Environment: CLEVER_LLM_USAGE_JOURNAL_DIR.
 # clever.llm.usage.journal.dir=
 # Dedicated 32-byte standard Base64 secret for recovery. Environment: CLEVER_LLM_USAGE_JOURNAL_KEY.

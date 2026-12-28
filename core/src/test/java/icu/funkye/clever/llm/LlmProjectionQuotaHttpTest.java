@@ -42,19 +42,19 @@ class LlmProjectionQuotaHttpTest {
 
     @ParameterizedTest
     @CsvSource({
-        "local,false,direct",
-        "local,true,direct",
+        "memory,false,direct",
+        "memory,true,direct",
         "database,false,direct",
         "database,true,direct",
-        "local,false,admission",
-        "local,true,admission",
+        "memory,false,admission",
+        "memory,true,admission",
         "database,false,admission",
         "database,true,admission",
-        "local,false,completion",
-        "local,true,completion",
+        "memory,false,completion",
+        "memory,true,completion",
         "database,false,completion",
         "database,true,completion",
-        "local,true,nested",
+        "memory,true,nested",
         "database,true,nested"
     })
     @Timeout(45)

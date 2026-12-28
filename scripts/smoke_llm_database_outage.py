@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify packaged LLM requests and deferred accounting across a real database restart."""
+"""Compare two default memory replicas and a database control across one real database restart."""
 
 import argparse
 import base64
@@ -100,7 +100,7 @@ def wait_for_chat(client, upstream, *, expected_calls=0):
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise TimeoutError("Bootstrap caller snapshot did not become ready")
+            raise TimeoutError("Caller snapshot did not become ready")
         try:
             models = client.models.list(timeout=min(5, remaining))
         except APIStatusError as error:
@@ -116,7 +116,7 @@ def wait_for_chat(client, upstream, *, expected_calls=0):
             else:
                 raise
         else:
-            assert [model.id for model in models.data] == ["chat"], "Unexpected bootstrap model grants"
+            assert [model.id for model in models.data] == ["chat"], "Unexpected model grants"
             return
         finally:
             assert len(upstream.calls) == expected_calls, "Model discovery dispatched upstream"
@@ -312,7 +312,11 @@ def verify(jar, engine, container):
         roots = [Path(stack.enter_context(tempfile.TemporaryDirectory())) for _ in range(2)]
         replicas = [stack.enter_context(gateway(jar, root, settings)) for root in roots]
         (base, session, _), (peer_base, peer_session, _) = replicas
-        assert base != peer_base
+        # A database control must still refuse delegated calls when live verification is unavailable.
+        live_root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        live_base, _, live_process = stack.enter_context(
+            gateway(jar, live_root, dict(settings, CLEVER_LLM_ACCOUNTING_MODE="database")))
+        assert len({base, peer_base, live_base}) == 3
         human_token = setup(base, session, f"http://127.0.0.1:{upstream.server_port}/v1/", secrets.token_urlsafe(32),
                             team_name="outage-" + secrets.token_hex(5))
         team, = human_token["token"]["teams"]
@@ -320,6 +324,14 @@ def verify(jar, engine, container):
         quota = f"/teams/{team}/llm/quotas/callers/{human_token['token']['id']}"
         status, policy = api(base, "PUT", quota, {"version": 0, "daily_tokens": 5}, bearer=session)
         assert status == 200 and policy["version"] == 1 and policy["daily_tokens"] == 5
+        # Exercise human delegation during the outage without consuming the daily-quota probe.
+        status, delegated = api(base, "POST", "/tokens", {
+            "name": "outage-human", "team_id": team, "permissions": ["llm.invoke"],
+            "allowed_model_ids": human_token["token"]["allowed_model_ids"],
+        }, bearer=session)
+        assert status == 201 and delegated["token"]["id"] != human_token["token"]["id"]
+        assert delegated["token"]["subject"] == human_token["token"]["subject"] != "bootstrap"
+        assert delegated["access_token"] != human_token["access_token"]
         status, token = api(base, "POST", "/tokens", {
             "name": "outage-bootstrap", "team_id": team, "permissions": ["llm.invoke"],
             "allowed_model_ids": human_token["token"]["allowed_model_ids"],
@@ -332,10 +344,12 @@ def verify(jar, engine, container):
                     for url, _, _ in replicas]
 
         clients = clients_for(token["access_token"], 5)
-        humans = clients_for(human_token["access_token"], 20)
+        humans = clients_for(delegated["access_token"], 5)
+        live = stack.enter_context(OpenAI(base_url=live_base + "/v1", api_key=delegated["access_token"],
+                                          max_retries=0, timeout=20))
         args = {"model": "chat", "messages": [{"role": "user", "content": "outage"}]}
 
-        for client in clients:
+        for client in [*clients, *humans, live]:
             wait_for_chat(client, upstream)
         for client in clients:
             before = len(upstream.calls)
@@ -349,13 +363,10 @@ def verify(jar, engine, container):
             # Exceed the normal snapshot age while retaining the configured outage window.
             time.sleep(6)
             before = len(upstream.calls)
-            with ThreadPoolExecutor(max_workers=2) as executor:
-                probes = [executor.submit(require_human_outage, human, args) for human in humans]
-                for probe in probes:
-                    probe.result()
-            assert len(upstream.calls) == before, f"{engine}: human request dispatched during the outage"
-            for client, peer in zip(clients, reversed(replicas), strict=True):
-                for _ in range(2):
+            require_human_outage(live, args)
+            assert len(upstream.calls) == before, f"{engine}: database control dispatched during the outage"
+            for bootstrap, human, peer in zip(clients, humans, reversed(replicas), strict=True):
+                for client in (bootstrap, bootstrap, human):
                     before = len(upstream.calls)
                     response = client.chat.completions.with_raw_response.create(**args)
                     assert response.parse().usage.total_tokens == 5
@@ -363,7 +374,7 @@ def verify(jar, engine, container):
                     request_id = response.headers["x-clever-request-id"]
                     assert str(UUID(request_id)) == request_id and request_id not in pending
                     pending[request_id] = peer
-            assert all(process.poll() is None for _, _, process in replicas)
+            assert live_process.poll() is None and all(process.poll() is None for _, _, process in replicas)
         finally:
             subprocess.run(["docker", "start", container], check=True, capture_output=True)
 
@@ -422,7 +433,7 @@ def verify(jar, engine, container):
         observe_daily_quota(engine, replicas, team, human_token["access_token"], args, upstream)
         verify_peer_budget(replicas, args, upstream)
         print(f"PASS {engine}: settled USD spend on A blocked the next request on warm B without dispatch")
-        print(f"PASS {engine}: two JVMs, database restart, outage requests, peer settlement and revocation")
+        print(f"PASS {engine}: two memory JVMs, database control 503, restart, six peer settlements and revocation")
 
 
 def interrupted(signum, _frame):

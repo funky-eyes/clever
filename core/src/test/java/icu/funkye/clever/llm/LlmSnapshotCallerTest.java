@@ -14,6 +14,8 @@ import icu.funkye.clever.snapshot.BoundedSnapshot;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
@@ -173,8 +175,10 @@ class LlmSnapshotCallerTest {
         }
     }
 
-    @Test
-    void memoryChatUsesOnlyPublishedCallerStateAndSettlesDeliveredUsage() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void memoryChatUsesOnlyPublishedCallerStateAndSettlesDeliveredUsage(boolean explicit) throws Exception {
+        Map<String, String> settings = explicit ? Map.of("CLEVER_LLM_ACCOUNTING_MODE", "memory") : Map.of();
         String url = "jdbc:h2:mem:llm-memory-chat-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
         var config = config(url);
         var cipher = SecretCipher.fromBase64(Optional.of(Base64.getEncoder().encodeToString(new byte[32])));
@@ -236,8 +240,7 @@ class LlmSnapshotCallerTest {
             try (var prices = new LlmPriceSnapshot(durable);
                     var queue = new LlmUsageWriteQueue(metrics);
                     var transport = new ApacheLlmTransport(2, timeout);
-                    var usage = LlmAsyncUsageStore.fromSettings(
-                            durable, queue, prices, config, metrics, Map.of("CLEVER_LLM_ACCOUNTING_MODE", "memory"));
+                    var usage = LlmAsyncUsageStore.fromSettings(durable, queue, prices, config, metrics, settings);
                     var adapter = new OpenAiChatAdapter(transport, timeout, 65536, 65536, metrics, usage)) {
                 var access = LlmCallerAccess.fromSystemWithSnapshot(
                         auth,

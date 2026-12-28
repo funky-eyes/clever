@@ -79,7 +79,7 @@ Clever [computes calendar windows](https://github.com/funky-eyes/clever/blob/5ad
 These are separate statements, not one invariant.
 
 - When the provisional hold is smaller than the actual charge, spend can exceed the budget while the ledger still records the charges correctly; later admissions are then blocked until the balance permits another hold ([guide](llm-registry.md#billing-delivery-and-local-replay)).
-- Local accounting writes usage to the database asynchronously, so a balance reflects delivery lag and can momentarily mask peer charges. Each replica counts only the spend it knows, so totals can overshoot across replicas.
+- The default `memory` mode writes usage to the database asynchronously, so a balance reflects delivery lag and can momentarily mask peer charges. Each replica counts only the spend it knows, so totals can overshoot across replicas.
 - Per-replica accounting or `CLEVER_LLM_ACCOUNTING_MODE=database` for transactional shared reservations against one primary is a deployment choice; actual usage can still exceed reservations ([replica contract](llm-replica-contract.md#database-accounting)).
 - Per-instance request rate limiting is a separate, accepted constraint ([#365](https://github.com/funky-eyes/clever/issues/365)); this document does not describe a distributed rate limiter.
 

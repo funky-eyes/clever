@@ -248,7 +248,7 @@ def verify(jar):
                      404, NOT_FOUND)
         assert raw_old in primary.stored and hits() == before
 
-        fresh = a.responses.create(model="affinity", input="check the live caller delegation")
+        fresh = a.responses.create(model="affinity", input="check the published caller delegation")
         before = hits()
         manage("DELETE", f"/teams/{actor['team']}/members/{actor['username']}", admin)
         wait_caller_revoked(second, token)
@@ -257,7 +257,7 @@ def verify(jar):
                          401, "invalid_api_key")
         assert hits() == before
         print("PASS stateful Responses: browser create/read across two JVMs, fallback pinning, JSON/SSE continuation, "
-              "tool outputs, scoped denials, expiry, credential rotation, live caller delegation and bounded errors")
+              "tool outputs, scoped denials, expiry, credential rotation, published caller delegation and bounded errors")
 
 
 if __name__ == "__main__":

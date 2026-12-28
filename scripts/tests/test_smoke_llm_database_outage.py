@@ -1,4 +1,4 @@
-"""Two-replica outage orchestration without invoking Docker, JVMs or live databases."""
+"""Memory and database outage orchestration without invoking Docker, JVMs or live databases."""
 
 from contextlib import contextmanager, nullcontext
 from concurrent.futures import Future
@@ -280,7 +280,11 @@ class OutageWarmupTest(unittest.TestCase):
         self.probe_results = [200, 200, 429, 429]
         self.clock.time = Mock(return_value=100)
         for human in self.humans:
-            human.chat.completions.create.side_effect = failure(503, {})
+            human.models.list.return_value = listing("chat")
+            human.chat.completions.with_raw_response.create.side_effect = self.raw
+        self.live = Mock()
+        self.live.models.list.return_value = listing("chat")
+        self.live.chat.completions.create.side_effect = failure(503, {})
         self.attempt = {"attempt": 1, "operation": "chat", "outcome": "success",
                         "usage_state": "provider_reported", "tokens": {"total": 5}}
         self.denial = {"error": {"message": "LLM quota exceeded.", "type": "rate_limit_error",
@@ -288,7 +292,7 @@ class OutageWarmupTest(unittest.TestCase):
 
     @contextmanager
     def gateway(self, jar, root, settings):
-        base = ("a", "b")[len(self.gateways)]
+        base = ("a", "b", "live")[len(self.gateways)]
         self.gateways.append((root, settings))
         try:
             yield base, "session-" + base, Mock(**{"poll.return_value": None})
@@ -297,12 +301,16 @@ class OutageWarmupTest(unittest.TestCase):
 
     def openai(self, *, base_url, api_key, max_retries, timeout):
         self.assertEqual(max_retries, 0)
+        if base_url == "live/v1":
+            self.assertEqual(api_key, "delegated")
+            self.assertGreater(timeout, 10)
+            return nullcontext(self.live)
         index = ("a/v1", "b/v1").index(base_url)
         if api_key == "bootstrap":
             return nullcontext((self.client, self.peer)[index])
         if api_key == "recovery-bootstrap":
             return nullcontext(self.recovery_clients[index])
-        self.assertEqual(api_key, "human")
+        self.assertEqual(api_key, "delegated")
         return nullcontext(self.humans[index])
 
     def infer(self, **kwargs):
@@ -318,7 +326,7 @@ class OutageWarmupTest(unittest.TestCase):
         settings = {f"CLEVER_TEST_{prefix}_{field}": value for field, value in
                     (("URL", "url"), ("USER", "user"), ("PASSWORD", "secret"))}
         settings["CLEVER_MYSQL_DRIVER_JAR"] = "driver"
-        human = {"token": {"id": "human-id", "teams": ["team"], "allowed_model_ids": ["model"]},
+        human = {"token": {"id": "human-id", "subject": "owner", "teams": ["team"], "allowed_model_ids": ["model"]},
                  "access_token": "human"}
         self.gateways.clear()
         self.closed.clear()
@@ -368,7 +376,7 @@ class OutageWarmupTest(unittest.TestCase):
         self.assertEqual(self.docker.call_count, 1)
         self.assertGreaterEqual(self.clock.now, 6)
         number = len(self.upstream.calls)
-        if self.duplicate and number == 4:
+        if self.duplicate and number == 5:
             number = 2
         reply = self.infer(**kwargs)
         return SimpleNamespace(parse=lambda: reply, headers={"x-clever-request-id": str(UUID(int=number))})
@@ -379,9 +387,14 @@ class OutageWarmupTest(unittest.TestCase):
             self.assertEqual(data, {"version": 0, "daily_tokens": 5})
             return 200, {"version": 1, "daily_tokens": 5}
         if path == "/tokens":
+            if data["name"] == "outage-human":
+                self.assertEqual((base, method, bearer), ("a", "POST", "session-a"))
+                self.assertEqual(data, {"name": "outage-human", "team_id": "team",
+                                        "permissions": ["llm.invoke"], "allowed_model_ids": ["model"]})
+                return 201, {"token": {"id": "delegated-id", "subject": "owner"}, "access_token": "delegated"}
             if data["name"] == "outage-recovery-probe":
                 self.assertEqual(self.docker.call_count, 2)
-                self.assertEqual(len(self.reads), 4)
+                self.assertEqual(len(self.reads), 6)
                 self.assertEqual((base, method), ("a", "POST"))
                 self.assertEqual(bearer, self.gateways[0][1]["CLEVER_MANAGEMENT_BOOTSTRAP_TOKEN"])
                 self.assertEqual(data, {"name": "outage-recovery-probe", "team_id": "team",
@@ -424,11 +437,15 @@ class OutageWarmupTest(unittest.TestCase):
         with patch("builtins.print") as output:
             self.run_outage()
         self.check_restart()
-        self.assertEqual(self.reads, [("b", 2), ("b", 3), ("a", 4), ("a", 5), ("b", 11), ("a", 12)])
+        self.assertEqual(self.reads, [("b", 2), ("b", 3), ("b", 4), ("a", 5), ("a", 6), ("a", 7),
+                                      ("b", 11), ("a", 12)])
         self.assertEqual(self.quota_calls, ["a", "b", "a", "b"])
-        self.assertEqual(self.upstream.calls, ["chat"] * 6 + ["held", "quota", "quota"])
+        self.assertEqual(self.upstream.calls, ["chat"] * 8 + ["held", "quota", "quota"])
         for human in self.humans:
-            human.chat.completions.create.assert_called_once()
+            human.models.list.assert_called_once()
+            human.chat.completions.with_raw_response.create.assert_called_once()
+        self.live.models.list.assert_called_once()
+        self.live.chat.completions.create.assert_called_once()
         for client in (self.client, self.peer):
             self.assertEqual(client.models.list.call_count, 3)
             self.assertEqual(client.chat.completions.create.call_count, 3)
@@ -445,7 +462,7 @@ class OutageWarmupTest(unittest.TestCase):
             client.chat.completions.create.assert_not_called()
         deletions = [item for item in self.api.call_args_list if item.args[1] == "DELETE"]
         self.assertEqual([item.args[2] for item in deletions], ["/tokens/caller"])
-        self.assertEqual(self.upstream.calls, ["chat"] * 6 + ["held", "quota", "quota"])
+        self.assertEqual(self.upstream.calls, ["chat"] * 8 + ["held", "quota", "quota"])
 
     def test_recovery_discovery_retries_only_reads_until_both_publications_are_visible(self):
         self.recovery_clients[0].models.list.side_effect = [
@@ -458,9 +475,9 @@ class OutageWarmupTest(unittest.TestCase):
             client.chat.completions.create.assert_not_called()
             client.with_options.assert_not_called()
         creations = [item for item in self.api.call_args_list if item.args[1:3] == ("POST", "/tokens")]
-        self.assertEqual(len(creations), 2, "Recovery publication must be created exactly once")
+        self.assertEqual(len(creations), 3, "Recovery publication must be created exactly once")
         self.client.with_options.return_value.chat.completions.create.assert_called_once()
-        self.assertEqual(self.upstream.calls, ["chat"] * 6 + ["held", "quota", "quota"])
+        self.assertEqual(self.upstream.calls, ["chat"] * 8 + ["held", "quota", "quota"])
         self.check_restart()
 
     def assert_no_held_request_or_revocation(self):
@@ -468,7 +485,7 @@ class OutageWarmupTest(unittest.TestCase):
         self.assertFalse(any(item.args[1] == "DELETE" for item in self.api.call_args_list))
         self.budget_probe.assert_not_called()
         self.assertFalse(self.upstream.hold.is_set())
-        self.assertEqual(self.upstream.calls, ["chat"] * 6)
+        self.assertEqual(self.upstream.calls, ["chat"] * 8)
         for client in self.recovery_clients:
             client.chat.completions.create.assert_not_called()
         self.check_restart()
@@ -488,7 +505,7 @@ class OutageWarmupTest(unittest.TestCase):
 
     def test_recovery_discovery_deadline_bounds_reads_and_preserves_cleanup(self):
         self.recovery_clients[1].models.list.side_effect = unauthorized()
-        with self.assertRaisesRegex(TimeoutError, "Bootstrap caller snapshot did not become ready"):
+        with self.assertRaisesRegex(TimeoutError, "Caller snapshot did not become ready"):
             self.run_outage()
         self.recovery_clients[0].models.list.assert_called_once()
         probes = self.recovery_clients[1].models.list.call_args_list
@@ -507,7 +524,7 @@ class OutageWarmupTest(unittest.TestCase):
             self.run_outage()
         self.client.with_options.assert_not_called()
         self.assertFalse(any(item.args[1] == "DELETE" for item in self.api.call_args_list))
-        self.assertEqual(self.upstream.calls, ["chat"] * 6 + ["unexpected"])
+        self.assertEqual(self.upstream.calls, ["chat"] * 8 + ["unexpected"])
         self.check_restart()
 
     def test_recovery_publication_failure_is_not_replayed_or_used_for_inference(self):
@@ -526,7 +543,7 @@ class OutageWarmupTest(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     self.run_outage()
                 creations = [item for item in self.api.call_args_list if item.args[1:3] == ("POST", "/tokens")]
-                self.assertEqual(len(creations), 2)
+                self.assertEqual(len(creations), 3)
                 for client in self.recovery_clients:
                     client.models.list.assert_not_called()
                 self.assert_no_held_request_or_revocation()
@@ -561,7 +578,7 @@ class OutageWarmupTest(unittest.TestCase):
         self.assertFalse(any(item.args[1] == "DELETE" for item in self.api.call_args_list))
         self.assertTrue(self.upstream.release.is_set())
         self.assertFalse(self.upstream.hold.is_set())
-        self.assertEqual(self.upstream.calls, ["chat"] * 6)
+        self.assertEqual(self.upstream.calls, ["chat"] * 8)
         self.check_restart()
         self.budget_probe.assert_not_called()
 
@@ -585,12 +602,32 @@ class OutageWarmupTest(unittest.TestCase):
             self.run_outage()
         self.assertEqual(self.quota_calls, ["a", "b"])
 
-    def test_peer_accepting_human_during_outage_still_restarts_database(self):
-        self.humans[1].chat.completions.create.side_effect = None
+    def test_memory_peer_rejecting_human_during_outage_still_restarts_database(self):
+        self.humans[1].chat.completions.with_raw_response.create.side_effect = failure(503, {})
+        with self.assertRaises(sdk.APIStatusError):
+            self.run_outage()
+        self.check_restart()
+        self.humans[1].chat.completions.with_raw_response.create.assert_called_once()
+        self.assertEqual(self.reads, [])
+
+    def test_database_accepting_human_during_outage_still_restarts_database(self):
+        self.live.chat.completions.create.side_effect = None
         with self.assertRaisesRegex(AssertionError, "Human-delegated token was accepted"):
             self.run_outage()
         self.check_restart()
         self.assertEqual(self.upstream.calls, ["chat", "chat"])
+
+    def test_database_control_rejects_an_outage_503_after_dispatch(self):
+        def dispatched(**kwargs):
+            self.upstream.calls.append("unexpected")
+            raise failure(503, {})
+
+        self.live.chat.completions.create.side_effect = dispatched
+        with self.assertRaisesRegex(AssertionError, "database control dispatched"):
+            self.run_outage()
+        self.check_restart()
+        self.live.chat.completions.create.assert_called_once()
+        self.assertEqual(self.reads, [])
 
     def test_duplicate_request_across_peers_fails_and_restarts_database(self):
         with self.assertRaises(AssertionError):
@@ -681,14 +718,17 @@ class OutageWarmupTest(unittest.TestCase):
         self.assertEqual(self.peer.models.list.call_count, 2)
         self.peer.chat.completions.create.assert_called_once_with(**self.chat.call_args.kwargs)
         self.assertEqual(self.upstream.calls, ["chat", "chat"])
-        (first, settings), (second, shared) = self.gateways
-        self.assertNotEqual(first, second)
+        self.assertEqual(len(self.gateways), 3, "Missing independent database-mode control")
+        (first, settings), (second, shared), (live, database) = self.gateways
+        self.assertEqual(len({first, second, live}), 3)
         self.assertEqual(settings, shared)
-        self.assertEqual(self.closed, ["b", "a"])
+        self.assertNotIn("CLEVER_LLM_ACCOUNTING_MODE", settings)
+        self.assertEqual(database, dict(settings, CLEVER_LLM_ACCOUNTING_MODE="database"))
+        self.assertEqual(self.closed, ["live", "b", "a"])
 
     def test_peer_grant_must_be_exact_before_either_warm_inference(self):
         self.peer.models.list.return_value = listing("chat", "hidden")
-        with self.assertRaisesRegex(AssertionError, "Unexpected bootstrap model grants"):
+        with self.assertRaisesRegex(AssertionError, "Unexpected model grants"):
             self.verify()
         self.chat.assert_not_called()
         self.peer.chat.completions.create.assert_not_called()

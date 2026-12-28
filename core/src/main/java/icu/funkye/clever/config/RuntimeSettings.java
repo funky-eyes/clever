@@ -107,11 +107,8 @@ public final class RuntimeSettings {
         if (!"true".equals(values.get(estimateKey)) && !"false".equals(values.get(estimateKey)))
             throw new IllegalArgumentException(estimateKey + " must be true or false");
         String modeKey = "CLEVER_LLM_ACCOUNTING_MODE";
-        values.putIfAbsent(modeKey, "local");
-        String mode = values.get(modeKey);
-        if (!"local".equals(mode) && !"database".equals(mode) && !"memory".equals(mode)) {
-            throw new IllegalArgumentException(modeKey + " must be local, memory or database");
-        }
+        String mode = llmAccountingMode(values);
+        values.put(modeKey, mode);
         if ("database".equals(mode)
                 && (nonblank(values.get("CLEVER_LLM_USAGE_JOURNAL_DIR"))
                         || nonblank(values.get("CLEVER_LLM_USAGE_JOURNAL_KEY"))
@@ -119,6 +116,16 @@ public final class RuntimeSettings {
             throw new IllegalArgumentException(modeKey + "=database requires removing local usage journal settings");
         }
         return Map.copyOf(values);
+    }
+
+    /** Apply the same mode selection to startup and direct store configuration. */
+    public static String llmAccountingMode(Map<String, String> settings) {
+        String mode = settings.getOrDefault("CLEVER_LLM_ACCOUNTING_MODE", "memory");
+        if (!"memory".equals(mode) && !"database".equals(mode)) {
+            throw new IllegalArgumentException(
+                    "CLEVER_LLM_ACCOUNTING_MODE must be memory or database. Replace local with memory for asynchronous billing.");
+        }
+        return mode;
     }
 
     private static boolean nonblank(String value) {

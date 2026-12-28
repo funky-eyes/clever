@@ -66,7 +66,7 @@ class LlmEstimatedQuotaTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"database", "local"})
+    @ValueSource(strings = {"database", "memory"})
     void exclusionLeavesUnknownUsageAudioAndProviderCountsAlone(String mode) throws Exception {
         try (var db = database()) {
             new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
@@ -157,7 +157,7 @@ class LlmEstimatedQuotaTest {
         try (var db = database()) {
             new JdbcSchemaMigrator(db, StandardDatabaseDialect.H2).migrate();
             exercise(db, null);
-            for (var mode : List.of("local", "database")) {
+            for (var mode : List.of("memory", "database")) {
                 exercise(db, Map.of(MODE, mode, EXCLUDE, "true"));
                 exercise(db, Map.of(MODE, mode, EXCLUDE, "false"));
             }

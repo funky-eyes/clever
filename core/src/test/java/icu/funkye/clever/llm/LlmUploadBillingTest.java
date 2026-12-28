@@ -102,7 +102,7 @@ class LlmUploadBillingTest {
 
     static void verify(HikariDataSource db) throws Exception {
         for (var kind : List.of(TRANSCRIPTION, TRANSLATION)) {
-            for (String mode : List.of("local", "database")) verifyMode(db, kind, mode);
+            for (String mode : List.of("memory", "database")) verifyMode(db, kind, mode);
             verifyRepricing(db, kind);
             verifyUnpriced(db, kind);
         }

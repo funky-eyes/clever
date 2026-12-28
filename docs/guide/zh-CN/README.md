@@ -13,7 +13,9 @@
 
 完整校验通过、没有 `Mcp-Method` 请求头或使用扩展请求头的扩展通知，在插件未安装或全局关闭、认证和策略受支持且未选择 Direct Proxy 时可使用认证快照。其他通知保持现有路径；`notifications/initialized` 仍不受支持。 未安装 HTTP 前置或后置钩子时，受支持的通知也可以在全局 MCP 插件启用时使用已验证的生产快照，并按所选代次执行 MCP 前置钩子。在整个插件链执行前后检查代次和调用方，不在各个钩子之间检查；观察到代次变化或撤权时拒绝请求，不会重放钩子。
 
-用户委托的 API Token 默认每次请求都实时校验数据库中的令牌、账号状态、团队成员关系和角色授权，绑定到这类令牌的 OIDC LLM 调用也一样。唯一例外是[显式开启 `memory` 的 LLM 数据面](../../llm-replica-contract.md#snapshot-authorization-in-memory-mode)。需要实时校验时，若授权存储不可用，网关会在派发前返回 HTTP 503。已发送的请求无法撤回。Bootstrap 身份的 API Token 仍须配置有效的 bootstrap 信任锚。
+用户委托的 API Token 让程序在用户授予的范围内调用模型。例如，团队脚本可以使用成员创建的令牌，无需该成员保持登录。如果这名成员失去调用权限，网关在观察到变更后会拒绝该令牌。
+
+LLM 数据面默认使用[快照鉴权](../../llm-replica-contract.md#snapshot-authorization-in-memory-mode)，适用于用户委托的 API Token 和映射到此类令牌的 OIDC 调用方。在 `database` 模式下或 LLM 数据面之外，网关每次都会实时校验数据库中的令牌、账号状态、团队成员关系和角色授权。需要实时校验时，若授权存储不可用，网关会在派发前返回 HTTP 503。已发送的请求无法撤回。Bootstrap 身份的 API Token 仍须配置有效的 bootstrap 信任锚。
 
 符合条件的本地 Prompt/Resource 读取在插件启用时也使用同一快照执行 HTTP、MCP 和资源或 Prompt 钩子。钩子执行期间观察到快照代次变化会拒绝请求，不重放钩子；插件自身的外部访问不受此保证。已校验扩展通知仍有单独的快照条件，其他路径仍可能同步访问数据库。
 
@@ -444,11 +446,11 @@ Anthropic SDK 可将 Clever 调用令牌用作 API Key，使用已授权的 Chat
 
 设置 `CLEVER_LLM_S3_JOB_EVENTS=true` 可将[任务终态摘要](../../llm-registry.md#terminal-job-objects)写入 `job_terminal/`。默认关闭。批处理或微调任务首次提交终态后才会产生摘要。轮询不会增加推理费用，缺失的令牌数字段保持省略。
 
-在**费用与预算**中设置上游模型单价、每次尝试的预留金额和团队日、周、月或季度限额，按币种查看估算费用、进行中的预留和未确认的预留。JDBC 后端始终使用 LLM 快照，即使关闭 MCP 生产快照也一样。若无法验证存储的事务一致性范围，启动会失败。在 `local` 和 `memory` 模式下，各网关根据最近加载的策略在本地预留金额。其他副本下次成功刷新快照时才能看到已提交的费用。
+在**费用与预算**中设置上游模型单价、每次尝试的预留金额和团队日、周、月或季度限额，按币种查看估算费用、进行中的预留和未确认的预留。JDBC 后端始终使用 LLM 快照，即使关闭 MCP 生产快照也一样。若无法验证存储的事务一致性范围，启动会失败。在 `memory` 模式下，各网关根据最近加载的策略在本地预留金额。其他副本下次成功刷新快照时才能看到已提交的费用。
 
-在 `clever.properties` 中设置 `clever.llm.accounting.mode=local`（默认）。环境变量 `CLEVER_LLM_ACCOUNTING_MODE=database` 优先，多活网关会在同一主库中预留 TPM、每日 Token 额度和预算。用尽额度返回 429，主库无法确认放行时返回 503。实际用量可能超过预留。所有模式的 RPM、条件限流和并发数均按进程计算。切换前排空流量、重放本地日志并对账。所有副本使用同一模式，启用 `database` 前移除本地日志配置。下文的异步投递和日志说明适用于 `local` 和 `memory`。参见[计费模式与恢复](../../llm-replica-contract.md#choose-a-billing-topology)。
+在 `clever.properties` 中设置 `clever.llm.accounting.mode=memory`，省略时也默认使用 `memory`。旧值 `local` 会导致启动失败。升级前，如需异步记账，请改为 `memory`。如需实时复核用户委托或跨实例共享预留，请改为 `database`。环境变量 `CLEVER_LLM_ACCOUNTING_MODE=database` 优先，多活网关会在同一主库中预留 TPM、每日 Token 额度和预算。用尽额度返回 429，主库无法确认放行时返回 503。实际用量可能超过预留。所有模式的 RPM、条件限流和并发数均按进程计算。切换前排空流量、重放本地日志并对账。所有副本使用同一模式，启用 `database` 前移除本地日志配置。下文的异步投递和日志说明适用于 `memory` 模式。参见[计费模式与恢复](../../llm-replica-contract.md#choose-a-billing-topology)。
 
-**LLM 快照鉴权。** 仅在能接受撤权延迟且已通过外部流量控制确保单活时，设置 `CLEVER_LLM_ACCOUNTING_MODE=memory`。模型发现和推理使用当前有效的 LLM 复合快照，校验本地 API Token（JWT）及映射到这些令牌的 OIDC 调用方的委托权限，派发前再次核验。管理接口、MCP 和 A2A 的鉴权不变。`local` 和 `database` 仍实时查询 JDBC 校验用户委托。
+**LLM 快照鉴权。** 设置 `CLEVER_LLM_ACCOUNTING_MODE=memory` 或省略计费模式时，撤权在快照刷新后生效。请通过外部流量控制，确保只有一个网关实例接收推理请求。模型发现和推理使用当前有效的 LLM 复合快照，校验本地 API Token（JWT）及映射到这些令牌的 OIDC 调用方的委托权限，派发前再次核验。管理接口、MCP 和 A2A 的鉴权不变。`database` 模式还会通过 JDBC 实时复核用户委托。
 
 快照刷新或过期前，已撤销的权限可能仍可使用。正常情况下快照最长有效期默认为 5 秒，数据库故障触发延长时默认为 1 小时，从上次成功加载开始时算起。设置 `CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS=0` 可在故障期间保留正常上限。快照缺失或过期时停止派发。启动、快照刷新和账单投递仍依赖 JDBC。可选的本地日志同步落盘、共享缓存、JWKS 刷新、外部集成和上游请求仍可能产生 I/O。
 

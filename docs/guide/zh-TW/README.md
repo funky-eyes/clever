@@ -12,7 +12,9 @@ Agent 外掛的 `on_error: fail` 和 `ignore` 綁定也可在同一交易中預�
 
 正式 MCP 快照與影子模式互相獨立。全域停用的外掛重新啟用後，使用快照的請求可能在重新整理或快照到期前仍看到停用狀態；正常最長有效期為 5 秒，可用 `CLEVER_SNAPSHOT_MAX_STALENESS_MS` 調整。資料庫無法提供新鮮快照時，正式 MCP 可繼續使用上一次成功的快照，預設最多一小時，可用 `CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS` 調整。這段期間可能還未反映撤權。資料庫代理或複寫延遲需另行驗證。
 
-使用者委派的 API Token 預設每次請求都會即時驗證資料庫中的權杖、帳戶狀態、團隊成員資格與角色授權，綁定這類權杖的 OIDC LLM 呼叫亦同。唯一例外是[明確啟用 `memory` 的 LLM 資料平面](../../llm-replica-contract.md#snapshot-authorization-in-memory-mode)。需要即時驗證時，若無法存取授權儲存區，閘道會在派送前傳回 HTTP 503。已送出的請求無法撤回。Bootstrap 身分的 API Token 仍須設定有效的 bootstrap 信任錨。
+使用者委派的 API Token 讓程式在使用者授權的範圍內呼叫模型。例如，團隊指令碼可以使用成員建立的權杖，無須該成員保持登入。如果這名成員失去呼叫權限，閘道在偵測到變更後會拒絕該權杖。
+
+LLM 資料平面預設使用[快照授權](../../llm-replica-contract.md#snapshot-authorization-in-memory-mode)，適用於使用者委派的 API Token 和對應到這些權杖的 OIDC 呼叫端。在 `database` 模式下或 LLM 資料平面以外，閘道每次都會即時驗證資料庫中的權杖、帳戶狀態、團隊成員資格與角色授權。需要即時驗證時，若無法存取授權儲存區，閘道會在派送前傳回 HTTP 503。已送出的請求無法撤回。Bootstrap 身分的 API Token 仍須設定有效的 bootstrap 信任錨。
 
 本機 `prompts/get` 與 `resources/read` 在本機雜湊符合規範且唯一、驗證與政策受支援時可使用快照。存在聯邦紀錄時，還要求所有聯邦雜湊符合規範；資源讀取還要求已安裝外掛全域停用，且完整驗證後的目標雜湊不與聯邦紀錄衝突；有歧義或不支援的請求仍走既有資料庫路徑。
 
@@ -444,11 +446,11 @@ Anthropic SDK 可將 Clever 呼叫權杖用作 API Key，使用已授權的 Chat
 
 設定 `CLEVER_LLM_S3_JOB_EVENTS=true` 可將[工作終態摘要](../../llm-registry.md#terminal-job-objects)寫入 `job_terminal/`。預設關閉。批次處理或微調工作首次提交終態後才會產生摘要。輪詢不會增加推論費用，缺少的權杖數欄位保持省略。
 
-在**費用與預算**中設定上游模型單價、每次嘗試的預留金額和團隊的日、週、月或季限額，依幣別查看估算費用、進行中的預留及未確認的預留。即使關閉 MCP 正式環境快照，JDBC 後端仍一律使用 LLM 快照。若無法驗證儲存的交易一致性範圍，啟動會失敗。在 `local` 與 `memory` 模式下，各閘道依最近載入的原則在本機預留金額。其他副本下次成功重新整理快照時才會看到已提交的費用。
+在**費用與預算**中設定上游模型單價、每次嘗試的預留金額和團隊的日、週、月或季限額，依幣別查看估算費用、進行中的預留及未確認的預留。即使關閉 MCP 正式環境快照，JDBC 後端仍一律使用 LLM 快照。若無法驗證儲存的交易一致性範圍，啟動會失敗。在 `memory` 模式下，各閘道依最近載入的原則在本機預留金額。其他副本下次成功重新整理快照時才會看到已提交的費用。
 
-在 `clever.properties` 中設定 `clever.llm.accounting.mode=local`（預設）。環境變數 `CLEVER_LLM_ACCOUNTING_MODE=database` 優先，讓多台閘道在同一主資料庫預留 TPM、每日 Token 額度及預算。額度耗盡時傳回 429，主資料庫無法確認放行時傳回 503。實際用量可能超過預留量。所有模式的 RPM、條件式限流及並行數均依程序計算。切換前等候請求結束、重播本機日誌並對帳。所有副本須採用同一模式，啟用 `database` 前請移除本機日誌設定。下文的非同步投遞及日誌說明適用於 `local` 與 `memory`。請參閱[計費模式與復原](../../llm-replica-contract.md#choose-a-billing-topology)。
+在 `clever.properties` 中設定 `clever.llm.accounting.mode=memory`，省略時也預設使用 `memory`。沿用舊值 `local` 會導致啟動失敗。升級前，如需非同步記帳，請改用 `memory`。如需即時驗證使用者委派或讓多台閘道共用預留額度，請改用 `database`。環境變數 `CLEVER_LLM_ACCOUNTING_MODE=database` 優先，讓多台閘道在同一主資料庫預留 TPM、每日 Token 額度及預算。額度耗盡時傳回 429，主資料庫無法確認放行時傳回 503。實際用量可能超過預留量。所有模式的 RPM、條件式限流及並行數均依程序計算。切換前等候請求結束、重播本機日誌並對帳。所有副本須採用同一模式，啟用 `database` 前請移除本機日誌設定。下文的非同步投遞及日誌說明適用於 `memory` 模式。請參閱[計費模式與復原](../../llm-replica-contract.md#choose-a-billing-topology)。
 
-**LLM 快照授權。** 只有在可以接受撤權延遲且已透過外部流量控制確保只有一台閘道提供服務時，才設定 `CLEVER_LLM_ACCOUNTING_MODE=memory`。模型探索與推論使用目前有效的 LLM 複合快照，驗證本機 API Token（JWT）及對應到這些權杖的 OIDC 呼叫端的委派權限，派送前再驗證一次。管理介面、MCP 和 A2A 的授權方式維持不變。`local` 與 `database` 仍透過 JDBC 即時驗證使用者委派。
+**LLM 快照授權。** 設定 `CLEVER_LLM_ACCOUNTING_MODE=memory` 或省略計費模式時，撤權會在快照重新整理後生效。請透過外部流量控制，確保只有一台閘道接收推論請求。模型探索與推論使用目前有效的 LLM 複合快照，驗證本機 API Token（JWT）及對應到這些權杖的 OIDC 呼叫端的委派權限，派送前再驗證一次。管理介面、MCP 和 A2A 的授權方式維持不變。`database` 模式還會透過 JDBC 即時驗證使用者委派。
 
 快照重新整理或到期前，已撤銷的權限可能仍可使用。正常情況下快照最長有效期預設為 5 秒，資料庫故障觸發延長時預設為 1 小時，從上次成功載入的開始時間算起。設定 `CLEVER_SNAPSHOT_OUTAGE_MAX_AGE_MS=0` 可在故障期間保留正常上限。快照遺失或到期時停止派送。啟動、快照重新整理與帳單投遞仍需 JDBC。選用的本機日誌同步寫入磁碟、共用快取、JWKS 重新整理、外部整合及上游請求仍可能產生 I/O。
 
