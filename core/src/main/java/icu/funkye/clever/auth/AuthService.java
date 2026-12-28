@@ -178,7 +178,7 @@ public final class AuthService {
         Principal principal = snapshot.authenticate(verified.claims, now, bootstrapToken.isPresent());
         if ("api".equals(verified.claims.tokenUse()) && !"bootstrap".equals(verified.claims.subject())) {
             ApiTokenRecord fromSnapshot = snapshot.apiToken(verified.claims, now, bootstrapToken.isPresent());
-            requireSameApiToken(fromSnapshot, requireActiveApiToken(verified.claims));
+            ApiTokenValidation.requireSameApiToken(fromSnapshot, requireActiveApiToken(verified.claims));
         }
         return new McpAuthentication(principal, verified);
     }
@@ -343,7 +343,7 @@ public final class AuthService {
             jwt.requireCurrentLifetime(claims, now);
             ApiTokenRecord fromSnapshot = snapshots.get().apiToken(claims, now, bootstrapToken.isPresent());
             if (!"bootstrap".equals(fromSnapshot.subject())) {
-                requireSameApiToken(fromSnapshot, requireCurrentSnapshotCaller(claims));
+                ApiTokenValidation.requireSameApiToken(fromSnapshot, requireCurrentSnapshotCaller(claims));
             }
             return fromSnapshot;
         });
@@ -414,10 +414,7 @@ public final class AuthService {
                         .get()
                         .inferenceCaller(callerId, teamId, Instant.now().getEpochSecond(), bootstrapToken.isPresent());
                 if (!"bootstrap".equals(record.subject())) {
-                    ApiTokenRecord current = findApiToken(callerId);
-                    ApiTokenValidation.requireActive(current, Instant.now().getEpochSecond());
-                    requireCurrentApiTokenDelegation(current);
-                    requireSameApiToken(record, current);
+                    requireCurrentMappedCaller(callerId, teamId, record);
                 }
             }
             if (oidcExpiresAt <= Instant.now().getEpochSecond()) {
@@ -425,6 +422,26 @@ public final class AuthService {
             }
             return record;
         });
+    }
+
+    private void requireCurrentMappedCaller(String callerId, String teamId, ApiTokenRecord record)
+            throws AuthenticationException {
+        if (tokenStore instanceof JdbcApiTokenStore jdbc && jdbc.sharesDataSource(identities)) {
+            try {
+                jdbc.requireMappedDelegation(callerId, teamId, record);
+            } catch (AuthenticationException e) {
+                throw e;
+            } catch (Exception e) {
+                icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                        "core/src/main/java/icu/funkye/clever/auth/AuthService.java:oidcBoundLlmCaller", e);
+                throw new AuthenticationStoreUnavailableException("API token catalog unavailable");
+            }
+        } else {
+            ApiTokenRecord current = findApiToken(callerId);
+            ApiTokenValidation.requireActive(current, Instant.now().getEpochSecond());
+            requireCurrentApiTokenDelegation(current);
+            ApiTokenValidation.requireSameApiToken(record, current);
+        }
     }
 
     @FunctionalInterface
@@ -486,13 +503,6 @@ public final class AuthService {
         ApiTokenValidation.requireMatchingActive(record, claims, now);
         requireCurrentApiTokenDelegation(record);
         return record;
-    }
-
-    private static void requireSameApiToken(ApiTokenRecord snapshot, ApiTokenRecord current)
-            throws AuthenticationException {
-        if (!snapshot.equals(current)) {
-            throw new AuthenticationException("API token changed since the authorization snapshot");
-        }
     }
 
     private ApiTokenRecord findApiToken(String callerId) throws AuthenticationException {

@@ -353,17 +353,8 @@ final class LlmFunAsr implements WebSocketEndpoint, AutoCloseable {
                 binding = new Binding(model, base, StableKeyHash.sha256(secret));
                 ensureOpen();
                 long lease = Math.addExact(lifetime.toMillis(), connectTimeout.toMillis() + 5_000);
-                var admission = new LlmRoutingSignal.Attempt(
-                                LlmRoutingSignal.Kind.FUN_ASR,
-                                route.providerVersion(),
-                                lease,
-                                null,
-                                false,
-                                callers.snapshotPricing(caller, route),
-                                callers.hasLlmSnapshot(caller))
-                        .withQuotas(callers.snapshotQuotas(caller))
-                        .withBudgets(callers.snapshotBudgets(caller))
-                        .withAttribution(caller.attribution());
+                var admission =
+                        callers.routingAttempt(caller, route, LlmRoutingSignal.Kind.FUN_ASR, lease, false, null);
                 var started = LlmUsageAttempt.withRoute(
                         admission,
                         TelemetryTracer.disabled(),

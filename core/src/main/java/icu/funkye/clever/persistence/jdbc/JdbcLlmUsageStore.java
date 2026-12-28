@@ -114,12 +114,18 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             route_kind,route_provider_version,route_model_key,route_started_ms,route_expires_at_ms,route_fallback,account_id,member_id,
             attribution_user_key,attribution_issuer_key,attribution_mapping_key)
             """;
-    private static final String UNMETERED = INSERT
-            + """
-            SELECT ?,?,?,?,?,?,?,?,?,?,'pending','pending',NULL,NULL,NULL,?,?,?,%s,%s+?,?,?,?,?,?,? WHERE NOT EXISTS (
+    private static final String NO_QUOTAS =
+            """
+            WHERE NOT EXISTS (
               SELECT 1 FROM clever_llm_quota WHERE team_id=? AND enabled=TRUE
                AND ((scope_kind='CALLER' AND target_id=?) OR (scope_kind='MODEL' AND target_id=?) OR (scope_kind='TARGET' AND target_id=?)))
-            AND NOT EXISTS (SELECT 1 FROM clever_llm_rate_policy WHERE team_id=? AND enabled=TRUE)
+            """;
+    private static final String NO_POLICIES =
+            "AND NOT EXISTS (SELECT 1 FROM clever_llm_rate_policy WHERE team_id=? AND enabled=TRUE) ";
+    private static final String UNMETERED = INSERT
+            + "SELECT ?,?,?,?,?,?,?,?,?,?,'pending','pending',NULL,NULL,NULL,?,?,?,%s,%s+?,?,?,?,?,?,? "
+            + NO_QUOTAS + NO_POLICIES
+            + """
             AND (?=0 OR (
               NOT EXISTS (SELECT 1 FROM clever_llm_team_budget WHERE team_id=? AND daily_limit IS NOT NULL)
               AND NOT EXISTS (SELECT 1 FROM clever_llm_scoped_budget
@@ -310,11 +316,21 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             JdbcLlmQuotaStore.transaction(c);
             try {
                 String team = model.teamId();
-                var caller = JdbcLlmQuotaStore.lock(c, team, CALLER, credential);
-                var alias = JdbcLlmQuotaStore.lock(c, team, MODEL, model.id());
-                var target = JdbcLlmQuotaStore.lock(c, team, TARGET, model.providerId());
-                List<LlmQuotaPolicy> policies = localRates ? List.of() : JdbcLlmQuotaPolicies.lockEnabled(c, team);
-                long now = JdbcLlmQuotaStore.now(c);
+                var first = guard.postgres(c)
+                        ? lockCaller(c, credential, model, localRates)
+                        : new CallerLock(JdbcLlmQuotaStore.lock(c, team, CALLER, credential), null);
+                var caller = first.caller();
+                JdbcLlmQuotaStore.Window alias = null, target = null;
+                List<LlmQuotaPolicy> policies = List.of();
+                long now;
+                if (first.idleClock() != null) {
+                    now = first.idleClock();
+                } else {
+                    alias = JdbcLlmQuotaStore.lock(c, team, MODEL, model.id());
+                    target = JdbcLlmQuotaStore.lock(c, team, TARGET, model.providerId());
+                    if (!localRates) policies = JdbcLlmQuotaPolicies.lockEnabled(c, team);
+                    now = JdbcLlmQuotaStore.now(c);
+                }
                 var conditional = JdbcLlmQuotaPolicies.evaluate(c, policies, credential, model, now);
                 var callerRefusal =
                         JdbcLlmQuotaStore.refusal(c, team, CALLER, credential, caller, now, meteredTokens, localRates);
@@ -408,6 +424,35 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                         localRates);
             }
             throw e;
+        }
+    }
+
+    private record CallerLock(JdbcLlmQuotaStore.Window caller, Long idleClock) {}
+
+    // The first lock doubles as an absence check. Include CALLER in the statement-snapshot
+    // predicate even when FOR UPDATE returns no row: a concurrent disable may have made us wait.
+    // Any hit requires fresh statements for the remaining locks and a clock after the last wait.
+    private static CallerLock lockCaller(Connection c, String credential, LlmRegistry.Model model, boolean localRates)
+            throws SQLException {
+        String sql = "SELECT q.*, (SELECT " + JdbcLlmQuotaStore.clockMillis(c) + " " + NO_QUOTAS
+                + (localRates ? "" : NO_POLICIES) + ") AS idle_clock FROM (SELECT 1) tick LEFT JOIN ("
+                + JdbcLlmQuotaStore.LOCK_ENABLED + ") q ON TRUE";
+        try (var s = c.prepareStatement(sql)) {
+            s.setString(1, model.teamId());
+            s.setString(2, credential);
+            s.setString(3, model.id());
+            s.setString(4, model.providerId());
+            int index = 5;
+            if (!localRates) s.setString(index++, model.teamId());
+            s.setString(index++, model.teamId());
+            s.setString(index++, CALLER.name());
+            s.setString(index, credential);
+            try (var r = s.executeQuery()) {
+                r.next();
+                var caller = r.getObject(1) == null ? null : JdbcLlmQuotaStore.window(r);
+                long clock = r.getLong("idle_clock");
+                return new CallerLock(caller, r.wasNull() ? null : clock);
+            }
         }
     }
 
@@ -835,14 +880,18 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                 return true;
             JdbcLlmQuotaStore.transaction(c);
             try {
-                var pending = settlePending(c, key, tokenDelta, checkUpload);
-                if (pending == Pending.MISSING) {
+                boolean joinQuote = guard.postgres(c);
+                var pending = settlePending(c, key, tokenDelta, checkUpload, joinQuote);
+                if (pending == null) {
                     c.rollback();
                     return false;
                 }
-                if (pending == Pending.DISCARD_UPLOAD_DURATION) audioDurationMillis = null;
+                if (pending.discardDuration()) audioDurationMillis = null;
                 // An approximation can reconcile token quotas. Financial holds require provider usage.
-                JdbcLlmSpendStore.settle(c, key, estimated(counts) ? null : counts, audioDurationMillis, refundable);
+                var reported = estimated(counts) ? null : counts;
+                if (joinQuote)
+                    JdbcLlmSpendStore.settle(c, key, reported, audioDurationMillis, refundable, pending.quote());
+                else JdbcLlmSpendStore.settle(c, key, reported, audioDurationMillis, refundable);
                 boolean updated = complete(c, FINISH, key, outcome, counts, audioDurationMillis, duration, first);
                 c.commit();
                 return updated;
@@ -971,34 +1020,41 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
         }
     }
 
-    private enum Pending {
-        MISSING,
-        ACCEPTED,
-        DISCARD_UPLOAD_DURATION
-    }
+    private record Pending(boolean discardDuration, JdbcLlmSpendStore.Quote quote) {}
 
-    private static Pending settlePending(Connection c, Key key, long delta, boolean checkUpload) throws SQLException {
-        try (var s = c.prepareStatement(
-                "SELECT team_id,caller_id,model_id,started_ms,caller_lease_ms,model_lease_ms,provider_id,provider_lease_ms"
-                        + (checkUpload ? ",route_kind" : "") + " FROM clever_llm_usage" + PENDING + " FOR UPDATE")) {
+    // Usage and its optional quote are inserted together. The quote terms are immutable and
+    // settlement must win the pending usage row. Do not lock spend ahead of quota and budget rows.
+    private static final String PENDING_WITH_QUOTE = "SELECT " + JdbcLlmSpendStore.QUOTE_COLUMNS
+            + """
+            ,u.model_id,u.started_ms,u.caller_lease_ms,u.model_lease_ms,u.provider_lease_ms
+            FROM clever_llm_usage u LEFT JOIN clever_llm_spend s
+              ON s.request_id=u.request_id AND s.attempt_no=u.attempt_no AND s.quote_state='pending'
+            WHERE u.request_id=? AND u.attempt_no=? AND u.outcome='pending' FOR UPDATE OF u
+            """;
+    private static final String PENDING_ONLY =
+            "SELECT team_id,caller_id,model_id,started_ms,caller_lease_ms,model_lease_ms,provider_id,provider_lease_ms,"
+                    + "route_kind FROM clever_llm_usage" + PENDING + " FOR UPDATE";
+
+    private static Pending settlePending(Connection c, Key key, long delta, boolean checkUpload, boolean joinQuote)
+            throws SQLException {
+        try (var s = c.prepareStatement(joinQuote ? PENDING_WITH_QUOTE : PENDING_ONLY)) {
             s.setString(1, key.requestId());
             s.setInt(2, key.attempt());
             try (var r = s.executeQuery()) {
-                if (!r.next()) return Pending.MISSING;
-                var pending = Pending.ACCEPTED;
-                if (checkUpload) {
-                    String kind = r.getString(9);
-                    if ("TRANSCRIPTION".equals(kind) || "TRANSLATION".equals(kind))
-                        pending = Pending.DISCARD_UPLOAD_DURATION;
-                }
+                if (!r.next()) return null;
+                String kind = r.getString("route_kind");
+                var pending = new Pending(
+                        checkUpload && ("TRANSCRIPTION".equals(kind) || "TRANSLATION".equals(kind)),
+                        joinQuote ? JdbcLlmSpendStore.quote(r) : null);
                 if (delta == 0) return pending;
-                String team = r.getString(1);
-                long started = r.getLong(4);
-                if (r.getObject(5) != null)
-                    JdbcLlmQuotaStore.reconcile(c, team, CALLER, r.getString(2), started, delta);
-                if (r.getObject(6) != null) JdbcLlmQuotaStore.reconcile(c, team, MODEL, r.getString(3), started, delta);
-                if (r.getObject(8) != null)
-                    JdbcLlmQuotaStore.reconcile(c, team, TARGET, r.getString(7), started, delta);
+                String team = r.getString("team_id");
+                long started = r.getLong("started_ms");
+                if (r.getObject("caller_lease_ms") != null)
+                    JdbcLlmQuotaStore.reconcile(c, team, CALLER, r.getString("caller_id"), started, delta);
+                if (r.getObject("model_lease_ms") != null)
+                    JdbcLlmQuotaStore.reconcile(c, team, MODEL, r.getString("model_id"), started, delta);
+                if (r.getObject("provider_lease_ms") != null)
+                    JdbcLlmQuotaStore.reconcile(c, team, TARGET, r.getString("provider_id"), started, delta);
                 return pending;
             }
         }

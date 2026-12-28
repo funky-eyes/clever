@@ -51,8 +51,14 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             + """
               , EXISTS(SELECT 1 FROM clever_llm_scoped_budget s WHERE s.team_id=b.team_id AND s.daily_limit IS NOT NULL)
               , EXISTS(SELECT 1 FROM clever_llm_conditional_budget a WHERE a.team_id=b.team_id AND a.spend_limit IS NOT NULL)
+              %s
             FROM clever_llm_team_budget b WHERE b.team_id=? AND b.daily_limit IS NOT NULL FOR UPDATE
             """;
+    // Tag writers also hold the exclusive team fence. Include cleared rows in the probe to avoid
+    // scanning an entire team's history. A positive result just selects the usual five subject keys.
+    private static final String ADMISSION_BUDGET =
+            LOCKED_BUDGET.formatted(", EXISTS(SELECT 1 FROM clever_llm_budget_tags t WHERE t.team_id=b.team_id)");
+    private static final String SETTLEMENT_BUDGET = LOCKED_BUDGET.formatted("");
     private static final String AMOUNTS =
             """
             SELECT s.currency,
@@ -394,10 +400,10 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         SHARED
     }
 
-    private record BudgetLocks(TeamBudget team, boolean scoped, boolean conditional, Reservation priced) {
-        static final BudgetLocks EXCLUSIVE = new BudgetLocks(null, true, true, Reservation.PRICED);
-        static final BudgetLocks CONDITIONAL = new BudgetLocks(null, true, true, Reservation.SHARED);
-        static final BudgetLocks SCOPED = new BudgetLocks(null, true, false, Reservation.PRICED);
+    private record BudgetLocks(TeamBudget team, boolean scoped, boolean conditional, boolean tags, Reservation priced) {
+        static final BudgetLocks EXCLUSIVE = new BudgetLocks(null, true, true, true, Reservation.PRICED);
+        static final BudgetLocks CONDITIONAL = new BudgetLocks(null, true, true, true, Reservation.SHARED);
+        static final BudgetLocks SCOPED = new BudgetLocks(null, true, false, true, Reservation.PRICED);
     }
 
     /**
@@ -438,13 +444,14 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
     }
 
     private static BudgetLocks lockActiveTeamBudget(Connection c, String team, boolean admission) throws SQLException {
-        try (var s = statement(c, LOCKED_BUDGET, team);
+        try (var s = statement(c, admission ? ADMISSION_BUDGET : SETTLEMENT_BUDGET, team);
                 var row = s.executeQuery()) {
             return row.next()
                     ? new BudgetLocks(
                             admission ? readTeamBudget(row) : null,
                             row.getBoolean(9),
                             row.getBoolean(10),
+                            admission && row.getBoolean(11),
                             Reservation.SHARED)
                     : null;
         }
@@ -520,26 +527,46 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         var matches = locked.scoped()
                 ? matching(c, team, caller, model.providerId(), model.selectedMemberId())
                 : List.<ScopedMatch>of();
-        model = JdbcLlmBudgetTags.resolve(c, caller, model);
+        model = locked.tags()
+                ? JdbcLlmBudgetTags.resolve(c, caller, model)
+                : LlmBudgetTags.resolve(Map.of(), caller, model);
         var conditionalMatches = locked.conditional()
                 ? JdbcLlmConditionalBudgets.matching(c, caller, model)
                 : List.<ConditionalBudget>of();
-        // Reading the database clock and the price in one statement saves one SQL round trip on admission. The
-        // quota timestamp is not reused here: this budget clock is read on its own, paired only with the price.
+        // Read the budget clock after the locks, independently of the quota clock. Under the team
+        // budget lock we can also check for a full batch in the posted window. An empty probe
+        // never suppresses a rebuild or posting for a different window.
+        boolean probe =
+                stored.posted() != null && "PostgreSQL".equals(c.getMetaData().getDatabaseProductName());
+        String batch = probe
+                ? ", (SELECT 1 FROM clever_llm_spend" + TERMINAL_RANGE + " LIMIT 1 OFFSET " + (POST_BATCH - 1) + ")"
+                : "";
+        String modelKey = StableKeyHash.sha256(model.providerModel());
+        Object[] params = probe
+                ? new Object[] {
+                    team,
+                    budget.currency().name(),
+                    stored.postedWindow().startsAtMs(),
+                    stored.postedWindow().resetsAtMs(),
+                    model.providerId(),
+                    modelKey
+                }
+                : new Object[] {model.providerId(), modelKey};
+        boolean mayPost;
         long now;
         Pricing pricing;
         try (var s = statement(
                         c,
-                        "SELECT " + JdbcLlmQuotaStore.clockMillis(c) + ",p.* FROM (SELECT 1 AS n) tick LEFT JOIN ("
-                                + PRICING + ") p ON 1=1",
-                        model.providerId(),
-                        StableKeyHash.sha256(model.providerModel()));
+                        "SELECT " + JdbcLlmQuotaStore.clockMillis(c) + ",p.*" + batch
+                                + " FROM (SELECT 1 AS n) tick LEFT JOIN (" + PRICING + ") p ON 1=1",
+                        params);
                 var r = s.executeQuery()) {
             // The tick row always exists, as in JdbcLlmQuotaStore.now, so the statement always returns one row.
             r.next();
             now = r.getLong(1);
             // Without a price row every p.* column is NULL: the version reads as 0 and the currency as no price.
             pricing = new Pricing(r.getLong(2), readPrice(r, 3));
+            mayPost = !probe || r.getObject(9) != null;
         }
         var price = pricing.price();
         if (model.capability() == LlmRegistry.Capability.FUN_ASR && price != null && price.audioPerSecond() == null)
@@ -569,7 +596,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         checkLimits(c, team, model, matches, conditionalMatches, price, now, false, balances);
         checkLimits(c, team, model, matches, conditionalMatches, price, now, true, balances);
         if (price == null) return Reservation.UNPRICED;
-        if (charge != null) charge.post(c, team, budget);
+        if (charge != null) charge.post(c, team, budget, mayPost);
         JdbcLlmUsageStore.recordBudgetTags(c, key, model.budgetTags());
         try (var s = statement(
                 c,
@@ -625,9 +652,9 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             this.posted = posted;
         }
 
-        void post(Connection c, String team, Budget budget) throws SQLException {
+        void post(Connection c, String team, Budget budget, boolean mayPost) throws SQLException {
             boolean warm = terminal == null;
-            if (!warm && posted != null && unposted < POST_BATCH) return;
+            if (posted != null && (warm ? !mayPost : unposted < POST_BATCH)) return;
             BigDecimal subtotal = terminal;
             if (warm && posted == null) throw new SQLException("Missing LLM team subtotal");
             if (warm || posted != null && unposted > POST_BATCH) {
@@ -822,6 +849,25 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         return exhausted(scope, period, period.window(now, timezone), now);
     }
 
+    static final String QUOTE_COLUMNS = "s.currency,s.input_rate,s.cached_rate,s.output_rate,s.hold_amount,"
+            + "s.audio_rate,s.admitted_ms,u.team_id,u.caller_id,u.provider_id,u.member_id,u.route_kind";
+
+    record Quote(Price price, long admitted, String team, String caller, String provider, String member, String kind) {}
+
+    static Quote quote(ResultSet row) throws SQLException {
+        var price = readPrice(row, 1);
+        return price == null
+                ? null
+                : new Quote(
+                        price,
+                        row.getLong(7),
+                        row.getString(8),
+                        row.getString(9),
+                        row.getString(10),
+                        row.getString(11),
+                        row.getString(12));
+    }
+
     static void settle(
             Connection c,
             LlmUsageStore.Key key,
@@ -829,19 +875,12 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             Long audioDurationMillis,
             boolean refundable)
             throws SQLException {
-        Price price;
-        String team;
-        String caller;
-        String provider;
-        String member;
-        long admittedMillis;
-        BigDecimal estimated;
+        Quote quote;
         try (var s = statement(
                         c,
-                        """
-                SELECT s.currency,s.input_rate,s.cached_rate,s.output_rate,s.hold_amount,s.audio_rate,u.team_id,u.route_kind,
-                       u.caller_id,u.provider_id,s.admitted_ms,u.member_id
-                FROM clever_llm_spend s JOIN clever_llm_usage u
+                        "SELECT " + QUOTE_COLUMNS
+                                + """
+                 FROM clever_llm_spend s JOIN clever_llm_usage u
                   ON s.request_id=u.request_id AND s.attempt_no=u.attempt_no
                 WHERE s.request_id=? AND s.attempt_no=? AND s.quote_state='pending'
                 """,
@@ -849,18 +888,32 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                         key.attempt());
                 var r = s.executeQuery()) {
             if (!r.next()) return;
-            price = readPrice(r, 1);
-            team = r.getString(7);
-            estimated = switch (r.getString(8)) {
-                case "FUN_ASR", "TRANSCRIPTION", "TRANSLATION" -> price.estimateAudio(audioDurationMillis);
-                case "IMAGE_GENERATION", "IMAGE_EDITING" -> null;
-                case null, default -> estimateTokens(price, counts);
-            };
-            caller = r.getString(9);
-            provider = r.getString(10);
-            admittedMillis = r.getLong(11);
-            member = r.getString(12);
+            quote = quote(r);
         }
+        settle(c, key, counts, audioDurationMillis, refundable, quote);
+    }
+
+    static void settle(
+            Connection c,
+            LlmUsageStore.Key key,
+            LlmUsageStore.Counts counts,
+            Long audioDurationMillis,
+            boolean refundable,
+            Quote quote)
+            throws SQLException {
+        if (quote == null) return;
+        var price = quote.price();
+        var team = quote.team();
+        var caller = quote.caller();
+        var provider = quote.provider();
+        var member = quote.member();
+        long admittedMillis = quote.admitted();
+        var estimated =
+                switch (quote.kind()) {
+                    case "FUN_ASR", "TRANSCRIPTION", "TRANSLATION" -> price.estimateAudio(audioDurationMillis);
+                    case "IMAGE_GENERATION", "IMAGE_EDITING" -> null;
+                    case null, default -> estimateTokens(price, counts);
+                };
         // The usage row is already fenced. Serialize changes to holds with the same budgets as admission.
         var locked = lockAccounting(c, team, caller, provider, false);
         String state = estimated != null ? "estimated" : refundable ? "refunded" : "uncertain";

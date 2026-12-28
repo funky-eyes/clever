@@ -51,15 +51,41 @@ public final class JdbcApiTokenStore implements ApiTokenStore {
      * team bound the lookup only. Validate the catalog before consuming any owner grants.
      */
     public ApiTokenRecord requireSingleTeamDelegation(LocalJwtService.TokenClaims claims) throws Exception {
+        return requireDelegation(
+                claims.jti(),
+                claims.subject(),
+                claims.teams(),
+                token -> ApiTokenValidation.requireMatchingActive(
+                        token, claims, Instant.now().getEpochSecond()));
+    }
+
+    /** The verified OIDC mapping identifies a single team. Never treat its external subject as a local owner. */
+    public void requireMappedDelegation(String callerId, String teamId, ApiTokenRecord binding) throws Exception {
+        var teams = Set.of(teamId);
+        if (!teams.equals(binding.teams())) {
+            throw new AuthenticationException("OIDC caller team does not match the authoritative catalog");
+        }
+        requireDelegation(callerId, binding.subject(), teams, token -> {
+            ApiTokenValidation.requireActive(token, Instant.now().getEpochSecond());
+            ApiTokenValidation.requireSameApiToken(binding, token);
+        });
+    }
+
+    @FunctionalInterface
+    private interface TokenCheck {
+        void validate(ApiTokenRecord token) throws AuthenticationException;
+    }
+
+    private ApiTokenRecord requireDelegation(String id, String subject, Set<String> teams, TokenCheck check)
+            throws Exception {
         try (Connection c = dataSource.getConnection();
                 PreparedStatement ps = c.prepareStatement(SINGLE_TEAM_DELEGATION)) {
-            ps.setString(1, claims.jti());
-            JdbcIdentityStore.bindNarrowedPrincipal(ps, 2, claims.subject(), claims.teams());
+            ps.setString(1, id);
+            JdbcIdentityStore.bindNarrowedPrincipal(ps, 2, subject, teams);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) throw new AuthenticationException("Unknown API token");
                 var token = read(rs);
-                ApiTokenValidation.requireMatchingActive(
-                        token, claims, Instant.now().getEpochSecond());
+                check.validate(token);
                 if (!token.subject().equals(rs.getString("id")))
                     throw new AuthenticationException("Authenticated user no longer exists");
                 var owner = JdbcIdentityStore.readNarrowedPrincipal(rs, CredentialType.SESSION, token.teams());

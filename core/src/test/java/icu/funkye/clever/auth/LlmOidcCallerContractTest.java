@@ -27,7 +27,6 @@ import icu.funkye.clever.routing.Router;
 import icu.funkye.clever.security.SecretCipher;
 import icu.funkye.clever.server.NettyHttp1TestServer;
 import icu.funkye.clever.upstream.ApacheHttpRuntime;
-import icu.funkye.clever.upstream.ApacheHttpTestClients;
 import icu.funkye.clever.upstream.ApacheLlmTransport;
 import icu.funkye.clever.upstream.UpstreamTargetPolicy;
 import org.junit.jupiter.api.Test;
@@ -254,11 +253,14 @@ class LlmOidcCallerContractTest {
                     "department",
                     "exact",
                     "reports");
+            // Keep the key set fresh throughout the contract. Only a new kid (after the refresh
+            // floor) or a different issuer should trigger another fetch, regardless of test speed.
+            var verifierConfig = withSignIn(issuer, "browser-sign-in");
             var oidc = LlmOidcCallers.parse(
                             profiles.toString(),
                             config,
-                            (approved, audience) -> new OidcAuthenticator(
-                                    approved, audience, null, TIMEOUT, ApacheHttpTestClients.bounded()))
+                            (approved, audience) ->
+                                    OidcAuthenticator.forInference(verifierConfig, null, approved, audience))
                     .withUsageAttributionKey(LlmUsageIdentityTest.KEY);
             var router = new Router();
             new TokenApi(auth, tokens, jwt, new AuditTrailService(new JdbcAuditTrailStore(db), identities), registry)
@@ -717,6 +719,8 @@ class LlmOidcCallerContractTest {
             values[i] = switch (components[i].getName()) {
                 case "oidcIssuer" -> Optional.of(issuer);
                 case "oidcAudience" -> Optional.of(audience);
+                case "oidcAllowHttp" -> true;
+                case "oidcJwksCacheTtl" -> Duration.ofMinutes(2);
                 default -> components[i].getAccessor().invoke(defaults);
             };
         }

@@ -263,17 +263,7 @@ public final class LlmRealtime implements WebSocketEndpoint, AutoCloseable {
                 : LlmRealtimeWire.target(base, model.providerModel(), targets);
         if (request.requestAborted().isAborted() || !client.isOpen()) throw new InterruptedException();
         long lease = Math.addExact(sessionLimit.toMillis(), connectTimeout.toMillis() + 5_000);
-        var observation = new LlmRoutingSignal.Attempt(
-                        LlmRoutingSignal.Kind.REALTIME,
-                        route.providerVersion(),
-                        lease,
-                        null,
-                        false,
-                        callers.snapshotPricing(caller, route),
-                        callers.hasLlmSnapshot(caller))
-                .withQuotas(callers.snapshotQuotas(caller))
-                .withBudgets(callers.snapshotBudgets(caller))
-                .withAttribution(caller.attribution());
+        var observation = callers.routingAttempt(caller, route, LlmRoutingSignal.Kind.REALTIME, lease, false, null);
         var attempt = LlmUsageAttempt.withRoute(
                 observation,
                 TelemetryTracer.disabled(),

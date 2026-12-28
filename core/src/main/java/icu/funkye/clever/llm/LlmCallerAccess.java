@@ -174,7 +174,10 @@ public final class LlmCallerAccess {
                 httpPolicy,
                 verified.attribution(),
                 verified.tags());
-        caller.current();
+        // Local snapshot authentication already checked the token and live owner in verifyForUsage.
+        // Only literal address parsing intervenes. OIDC and legacy callers still need their first check.
+        if (snapshot != null && caller.localTokenOwner() != null) caller.requireCurrentPolicy();
+        else caller.current();
         // Record the verified subject's identity for this request, once, so a later change confined to OTHER
         // subjects does not fence it. A change to this subject, its tokens or anything else still does. The
         // identity is built only when there is a router-level binding to record it in; without one, or for a
@@ -245,6 +248,26 @@ public final class LlmCallerAccess {
             return current;
         }
 
+        /** Only immediately after live authentication. A new generation may itself revoke the caller. */
+        private void requireCurrentPolicy() throws AuthenticationException {
+            var latest = snapshots.get();
+            if (latest == null) throw new BoundedSnapshot.SnapshotUnavailableException();
+            if (!snapshot.samePolicyGeneration(latest)) {
+                current();
+                return;
+            }
+            if (httpPolicy != null) httpPolicy.requireCurrent();
+        }
+
+        /** In-memory lookups only. Check before releasing even a denial, so a revocation still takes precedence. */
+        private <T> T snapshotRead(java.util.function.Supplier<T> lookup) throws AuthenticationException {
+            try {
+                return lookup.get();
+            } finally {
+                current();
+            }
+        }
+
         /**
          * The newest snapshot, when this request may continue on it. The caller has been authenticated by now.
          * An unchanged generation passes at once. A changed one is accepted only when the authenticated caller
@@ -275,29 +298,34 @@ public final class LlmCallerAccess {
     }
 
     List<LlmRegistry.Route> candidates(Caller caller, String alias) throws Exception {
+        var snapshot = caller.snapshot();
+        if (snapshot != null)
+            return caller.snapshotRead(() -> {
+                var routes = snapshot.routes().resolve(caller.credentialId(), singleTeam(caller.teams()), alias);
+                return allowedRoutes(
+                        caller,
+                        routes.stream()
+                                .map(route -> {
+                                    var health = route.health();
+                                    return health == null ? route : route.withHealth(localHealth.candidate(health));
+                                })
+                                .toList());
+            });
         caller.current();
-        var routes = caller.snapshot() == null
-                ? store.candidates(caller.credentialId(), singleTeam(caller.teams()), alias)
-                : caller.snapshot().routes().resolve(caller.credentialId(), singleTeam(caller.teams()), alias);
-        if (caller.snapshot() != null)
-            routes = routes.stream()
-                    .map(route -> {
-                        var health = route.health();
-                        return health == null ? route : route.withHealth(localHealth.candidate(health));
-                    })
-                    .toList();
-        if (routes.isEmpty()) {
+        var routes = store.candidates(caller.credentialId(), singleTeam(caller.teams()), alias);
+        try {
+            return allowedRoutes(caller, routes);
+        } finally {
             caller.current();
-            throw new Denied();
         }
+    }
+
+    private static List<LlmRegistry.Route> allowedRoutes(Caller caller, List<LlmRegistry.Route> routes) {
+        if (routes.isEmpty()) throw new Denied();
         var allowed = routes.stream()
                 .filter(route -> route.networks().allows(caller.address()))
                 .toList();
-        if (allowed.isEmpty()) {
-            caller.current();
-            throw new IpRestricted();
-        }
-        caller.current();
+        if (allowed.isEmpty()) throw new IpRestricted();
         return allowed;
     }
 
@@ -313,12 +341,12 @@ public final class LlmCallerAccess {
 
     LlmRegistry.ChatPolicy chatPolicy(Caller caller, LlmRegistry.Route route)
             throws SQLException, AuthenticationException {
+        if (caller.snapshot() != null)
+            return caller.snapshotRead(() -> caller.snapshot().routes().policyForRoute(route));
         caller.current();
-        var policy = caller.snapshot() != null
-                ? caller.snapshot().routes().policyForRoute(route)
-                : registry == null
-                        ? LlmRegistry.ChatPolicy.DISABLED
-                        : registry.chatPolicy(route.teamId(), route.modelId());
+        var policy = registry == null
+                ? LlmRegistry.ChatPolicy.DISABLED
+                : registry.chatPolicy(route.teamId(), route.modelId());
         caller.current();
         return policy;
     }
@@ -371,14 +399,29 @@ public final class LlmCallerAccess {
         }
     }
 
-    boolean hasLlmSnapshot(Caller caller) {
-        return caller.snapshot() != null;
-    }
-
-    icu.funkye.clever.persistence.jdbc.JdbcLlmQuotaSnapshot snapshotQuotas(Caller caller)
+    LlmRoutingSignal.Attempt routingAttempt(
+            Caller caller,
+            LlmRegistry.Route route,
+            LlmRoutingSignal.Kind kind,
+            long leaseMillis,
+            boolean fallback,
+            LlmSpendStore.Pricing rankedPrice)
             throws AuthenticationException {
-        caller.current();
-        return caller.snapshot() == null ? null : caller.snapshot().quotas();
+        // The three inputs belong to one immutable generation. Cost ranking pins its own price revision.
+        var snapshot = caller.snapshot();
+        var price = rankedPrice == null ? snapshotPricing(caller, route) : rankedPrice;
+        if (rankedPrice != null) caller.current();
+        return new LlmRoutingSignal.Attempt(
+                kind,
+                route.providerVersion(),
+                leaseMillis,
+                rankedPrice == null ? null : rankedPrice.version(),
+                fallback,
+                price,
+                rankedPrice != null || snapshot != null,
+                snapshot == null ? null : snapshot.quotas(),
+                snapshot == null ? null : snapshot.budgets(),
+                caller.attribution());
     }
 
     icu.funkye.clever.persistence.jdbc.JdbcLlmBudgetSnapshot snapshotBudgets(Caller caller)
@@ -475,16 +518,23 @@ public final class LlmCallerAccess {
 
     LlmProviderAccountStore.Plan providerAccounts(Caller caller, LlmRegistry.Route route)
             throws SQLException, AuthenticationException {
+        if (caller.snapshot() != null) {
+            record SnapshotPlan(JdbcLlmCompositeSnapshotLoader.Snapshot snapshot, LlmProviderAccountStore.Plan plan) {}
+            var selected = caller.snapshotRead(() -> {
+                var currentSnapshot = caller.latestSnapshot();
+                if (currentSnapshot == null) throw new BoundedSnapshot.SnapshotUnavailableException();
+                return new SnapshotPlan(
+                        currentSnapshot, currentSnapshot.routes().accountPlan(route));
+            });
+            // Applying a generation can discard local cooldowns. Only a live caller may advance it.
+            var available = accountCooldowns.apply(selected.snapshot(), route, selected.plan());
+            caller.requireCurrentPolicy();
+            return available;
+        }
         caller.current();
-        var currentSnapshot = caller.latestSnapshot();
-        if (caller.snapshot() != null && currentSnapshot == null)
-            throw new BoundedSnapshot.SnapshotUnavailableException();
-        var plan = currentSnapshot != null
-                ? currentSnapshot.routes().accountPlan(route)
-                : providerAccounts == null || !LlmProviderAccountStore.supports(route.adapter())
-                        ? new LlmProviderAccountStore.Plan(false, List.of())
-                        : providerAccounts.plan(route);
-        if (currentSnapshot != null) plan = accountCooldowns.apply(currentSnapshot, route, plan);
+        var plan = providerAccounts == null || !LlmProviderAccountStore.supports(route.adapter())
+                ? new LlmProviderAccountStore.Plan(false, List.of())
+                : providerAccounts.plan(route);
         caller.current();
         return plan;
     }

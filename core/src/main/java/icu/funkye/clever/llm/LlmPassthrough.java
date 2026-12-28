@@ -113,17 +113,8 @@ final class LlmPassthrough {
                 request.requestAborted(),
                 () -> recheck(caller, route, mount, host, path));
         contentGuard.passthroughInput(request.body(), type == null ? null : type.toString());
-        var observation = new LlmRoutingSignal.Attempt(
-                        LlmRoutingSignal.Kind.PASSTHROUGH,
-                        route.providerVersion(),
-                        timeout.toMillis() + 1000,
-                        null,
-                        false,
-                        callers.snapshotPricing(caller, route),
-                        callers.hasLlmSnapshot(caller))
-                .withQuotas(callers.snapshotQuotas(caller))
-                .withBudgets(callers.snapshotBudgets(caller))
-                .withAttribution(caller.attribution());
+        var observation = callers.routingAttempt(
+                caller, route, LlmRoutingSignal.Kind.PASSTHROUGH, timeout.toMillis() + 1000, false, null);
         var response = LlmUsageAttempt.withRoute(
                 observation,
                 telemetry,

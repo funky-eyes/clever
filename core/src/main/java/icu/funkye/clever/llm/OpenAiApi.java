@@ -1565,8 +1565,7 @@ public final class OpenAiApi {
                         attemptDeadline,
                         "anthropic".equals(wire));
             };
-            Long priceVersion =
-                    costRanked ? signals.get(route.providerId()).price().version() : null;
+            var rankedPrice = costRanked ? signals.get(route.providerId()).price() : null;
             boolean fallback = index > primaryIndex || accountFallback;
             var estimates = prepared.turn() != null && headroomPolicy.config().estimateMissingUsage()
                     ? new LlmHeadroomEstimates()
@@ -1574,19 +1573,7 @@ public final class OpenAiApi {
             HeadroomDispatch dispatch = (payload, dispatchKey, healthAttempt) -> {
                 try {
                     long lease = adapter.remaining(deadline).toMillis() + 1_000;
-                    var observation = new LlmRoutingSignal.Attempt(
-                                    kind,
-                                    route.providerVersion(),
-                                    lease,
-                                    priceVersion,
-                                    fallback,
-                                    costRanked
-                                            ? signals.get(route.providerId()).price()
-                                            : callers.snapshotPricing(caller, route),
-                                    costRanked || callers.hasLlmSnapshot(caller))
-                            .withQuotas(callers.snapshotQuotas(caller))
-                            .withBudgets(callers.snapshotBudgets(caller))
-                            .withAttribution(caller.attribution());
+                    var observation = callers.routingAttempt(caller, route, kind, lease, fallback, rankedPrice);
                     var budget = route.timeouts().budget(deadline, streaming);
                     var requestDispatch = send.bind(payload, dispatchKey);
                     return LlmRateLimitHeaders.capture(
@@ -2117,17 +2104,7 @@ public final class OpenAiApi {
             throws Exception {
         if (abort.isAborted()) throw new IOException("Request aborted");
         long leaseMillis = adapter.remaining(deadline).toMillis() + 1_000;
-        var observation = new LlmRoutingSignal.Attempt(
-                        LlmRoutingSignal.Kind.CHAT,
-                        route.providerVersion(),
-                        leaseMillis,
-                        null,
-                        false,
-                        callers.snapshotPricing(caller, route),
-                        callers.hasLlmSnapshot(caller))
-                .withQuotas(callers.snapshotQuotas(caller))
-                .withBudgets(callers.snapshotBudgets(caller))
-                .withAttribution(caller.attribution());
+        var observation = callers.routingAttempt(caller, route, LlmRoutingSignal.Kind.CHAT, leaseMillis, false, null);
         LlmHealthAttempt health = null;
         if (route.health() != null) {
             var store = callers.healthStore();
