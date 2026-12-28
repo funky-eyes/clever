@@ -713,14 +713,23 @@ public final class JdbcIdentityStore implements IdentityStore {
         if (userId == null || userId.isBlank())
             throw new AuthenticationException("Authenticated user no longer exists");
 
+        try (PreparedStatement ps = connection.prepareStatement(narrowedPrincipalSql(requested.size()))) {
+            bindNarrowedPrincipal(ps, 1, userId, requested);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) throw new AuthenticationException("Authenticated user no longer exists");
+                return readNarrowedPrincipal(rs, credentialType, requested);
+            }
+        }
+    }
+
+    static String narrowedPrincipalSql(int teamCount) {
         // Read the owner, memberships and grants at one statement snapshot. UNION ALL keeps the
         // result additive even for members of many teams. An enabled owner may have neither kind of row.
         // Administrators have no effective team set. Gate both team inputs before expanding grants,
         // leaving the independent global grants and the outer owner row intact.
-        String placeholders = "?,".repeat(requested.size() - 1) + "?";
-        String sql =
-                """
-                SELECT u.id,u.enabled,u.is_admin,a.team_id,a.scope_type,a.scope_id,a.permission
+        String placeholders = "?,".repeat(teamCount - 1) + "?";
+        return """
+                SELECT u.id,u.enabled,u.is_admin AS owner_admin,a.team_id,a.scope_type,a.scope_id,a.permission
                 FROM clever_user u LEFT JOIN (
                     SELECT user_id,team_id,NULL AS scope_type,NULL AS scope_id,NULL AS permission
                     FROM clever_team_member
@@ -736,34 +745,35 @@ public final class JdbcIdentityStore implements IdentityStore {
                     WHERE ur.user_id=? AND ur.scope_type='GLOBAL'
                 ) a ON a.user_id=u.id WHERE u.id=?
                 """
-                        .formatted(placeholders);
-        try (PreparedStatement ps = connection.prepareStatement(sql)) {
-            int parameter = 1;
-            ps.setString(parameter++, userId);
-            for (String team : requested) ps.setString(parameter++, team);
-            ps.setString(parameter++, userId);
-            for (String team : requested) ps.setString(parameter++, team);
-            ps.setString(parameter++, userId);
-            ps.setString(parameter, userId);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (!rs.next()) throw new AuthenticationException("Authenticated user no longer exists");
-                if (!rs.getBoolean("enabled")) throw new AuthenticationException("Authenticated user is disabled");
-                String id = rs.getString("id");
-                boolean admin = rs.getBoolean("is_admin");
-                Set<String> memberships = new HashSet<>();
-                Set<String> globalPermissions = new LinkedHashSet<>();
-                Map<String, LinkedHashSet<String>> scoped = new LinkedHashMap<>();
-                do {
-                    String team = rs.getString("team_id");
-                    if (team != null) memberships.add(team);
-                    else collectGrant(rs, requested, globalPermissions, scoped);
-                } while (rs.next());
-                // Grants are candidates only. Re-intersect with exact current memberships before assembly.
-                var effectiveTeams = PrincipalResolution.effectiveTeams(admin, memberships, requested, true);
-                return PrincipalResolution.assemble(
-                        id, credentialType, admin, effectiveTeams, globalPermissions, scoped);
-            }
-        }
+                .formatted(placeholders);
+    }
+
+    static void bindNarrowedPrincipal(PreparedStatement ps, int parameter, String userId, Set<String> requested)
+            throws SQLException {
+        ps.setString(parameter++, userId);
+        for (String team : requested) ps.setString(parameter++, team);
+        ps.setString(parameter++, userId);
+        for (String team : requested) ps.setString(parameter++, team);
+        ps.setString(parameter++, userId);
+        ps.setString(parameter, userId);
+    }
+
+    static Principal readNarrowedPrincipal(ResultSet rs, CredentialType credentialType, Set<String> requested)
+            throws SQLException, AuthenticationException {
+        if (!rs.getBoolean("enabled")) throw new AuthenticationException("Authenticated user is disabled");
+        String id = rs.getString("id");
+        boolean admin = rs.getBoolean("owner_admin");
+        Set<String> memberships = new HashSet<>();
+        Set<String> globalPermissions = new LinkedHashSet<>();
+        Map<String, LinkedHashSet<String>> scoped = new LinkedHashMap<>();
+        do {
+            String team = rs.getString("team_id");
+            if (team != null) memberships.add(team);
+            else collectGrant(rs, requested, globalPermissions, scoped);
+        } while (rs.next());
+        // Grants are candidates only. Re-intersect with exact current memberships before assembly.
+        var effectiveTeams = PrincipalResolution.effectiveTeams(admin, memberships, requested, true);
+        return PrincipalResolution.assemble(id, credentialType, admin, effectiveTeams, globalPermissions, scoped);
     }
 
     private static void collectGrant(

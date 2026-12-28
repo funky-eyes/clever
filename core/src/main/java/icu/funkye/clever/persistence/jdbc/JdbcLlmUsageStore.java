@@ -32,6 +32,7 @@ import static icu.funkye.clever.llm.LlmQuotaStore.Scope.*;
 public final class JdbcLlmUsageStore implements LlmUsageStore {
     private final DataSource db;
     private final LlmSpendStore spend;
+    private final PostgresLlmBudgetGuard guard = new PostgresLlmBudgetGuard();
     private volatile Consumer<Key> settledUsageObserver;
     private final CopyOnWriteArrayList<Consumer<Key>> exporters = new CopyOnWriteArrayList<>();
 
@@ -283,10 +284,15 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                 ? meteredTokens
                 : attempt.kind() == LlmRoutingSignal.Kind.FUN_ASR
                         || meteredTokens && attempt.kind() != LlmRoutingSignal.Kind.PASSTHROUGH;
-        try (var c = db.getConnection()) {
+        try (var slot = reserveSpend ? guard.admission(model.teamId()) : null;
+                var c = db.getConnection()) {
+            // Replace a likely zero-row INSERT with a point read. A peer can remove the price
+            // between requests: the unmetered path must still preserve the submitted start time.
+            // The full transaction independently checks the current rate, quotas and budgets.
             if (expectedPriceVersion == null
                     && model.selectedProviderTags().isEmpty()
                     && model.selectedAccountTags().isEmpty()
+                    && !(reserveSpend && knownPrice(c, model))
                     && insert(
                             c,
                             key,
@@ -350,10 +356,13 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                         accountId);
                 recordTags(c, key, "clever_llm_usage_provider_tag", model.selectedProviderTags());
                 recordTags(c, key, "clever_llm_usage_account_tag", model.selectedAccountTags());
-                if (reserveSpend)
-                    JdbcLlmSpendStore.reserve(c, key, credential, model, leaseMillis, expectedPriceVersion);
+                var reservation = reserveSpend
+                        ? JdbcLlmSpendStore.reserve(c, key, credential, model, leaseMillis, expectedPriceVersion)
+                        : null;
+                boolean remember = reserveSpend && guard.postgres(c);
                 var requests = localRates ? null : JdbcLlmQuotaStore.requestWindow(caller, now);
                 c.commit();
+                if (remember) guard.remember(model, key, reservation);
                 return requests == null ? Admission.ADMITTED : new Admission(true, requests);
             } catch (JdbcLlmQuotaStore.ClockRegression e) {
                 // A replayed attempt stays a duplicate even when its quota window is ahead of the clock.
@@ -400,6 +409,13 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             }
             throw e;
         }
+    }
+
+    private boolean knownPrice(Connection c, LlmRegistry.Model model) throws SQLException {
+        return guard.priced(model.teamId(), model.providerId(), model.providerModel())
+                && JdbcLlmSpendStore.pricing(c, model.providerId(), StableKeyHash.sha256(model.providerModel()), false)
+                                .price()
+                        != null;
     }
 
     /**
@@ -805,12 +821,16 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
             boolean refundable,
             long tokenDelta)
             throws SQLException {
-        try (var c = db.getConnection()) {
+        try (var slot = guard.settlement(key);
+                var c = db.getConnection()) {
             // Replayed receipts can bypass the wire parser. Fun-ASR retains even a partial duration,
             // so consult the persisted operation before discarding an interrupted or invalid report.
             boolean checkUpload =
                     audioDurationMillis != null && !LlmUsageStore.chargeableUpload(outcome, audioDurationMillis);
+            // A local hold cannot finish through the unmetered UPDATE. Peers and replay after
+            // eviction still use the database predicate, including the pending-receipt fence.
             if (!checkUpload
+                    && !guard.priced(key)
                     && complete(c, FINISH_UNMETERED, key, outcome, counts, audioDurationMillis, duration, first))
                 return true;
             JdbcLlmQuotaStore.transaction(c);
@@ -830,6 +850,8 @@ public final class JdbcLlmUsageStore implements LlmUsageStore {
                 c.rollback();
                 throw e;
             }
+        } finally {
+            guard.forget(key);
         }
     }
 

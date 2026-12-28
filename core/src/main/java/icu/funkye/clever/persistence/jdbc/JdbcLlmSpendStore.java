@@ -39,11 +39,19 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             SELECT version,currency,input_rate,cached_rate,output_rate,hold_amount,audio_rate
             FROM clever_llm_price WHERE provider_id=? AND model_key=?
             """;
-    private static final String BUDGET =
+    private static final String BUDGET_COLUMNS =
             """
             SELECT version,currency,daily_limit,budget_period,budget_timezone,posted_start_ms,posted_end_ms,
                    CASE WHEN posted_version=version AND posted_currency=currency THEN posted_amount END
-            FROM clever_llm_team_budget WHERE team_id=?
+            """;
+    private static final String BUDGET = BUDGET_COLUMNS + "FROM clever_llm_team_budget WHERE team_id=?";
+    // The preceding team fence stabilizes policy membership. Only read terms and the posted subtotal from
+    // the locked row itself. A balance or ledger subquery here could be stale after a lock wait.
+    private static final String LOCKED_BUDGET = BUDGET_COLUMNS
+            + """
+              , EXISTS(SELECT 1 FROM clever_llm_scoped_budget s WHERE s.team_id=b.team_id AND s.daily_limit IS NOT NULL)
+              , EXISTS(SELECT 1 FROM clever_llm_conditional_budget a WHERE a.team_id=b.team_id AND a.spend_limit IS NOT NULL)
+            FROM clever_llm_team_budget b WHERE b.team_id=? AND b.daily_limit IS NOT NULL FOR UPDATE
             """;
     private static final String AMOUNTS =
             """
@@ -380,39 +388,40 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         }
     }
 
+    enum Reservation {
+        UNPRICED,
+        PRICED,
+        SHARED
+    }
+
+    private record BudgetLocks(TeamBudget team, boolean scoped, boolean conditional, Reservation priced) {
+        static final BudgetLocks EXCLUSIVE = new BudgetLocks(null, true, true, Reservation.PRICED);
+        static final BudgetLocks CONDITIONAL = new BudgetLocks(null, true, true, Reservation.SHARED);
+        static final BudgetLocks SCOPED = new BudgetLocks(null, true, false, Reservation.PRICED);
+    }
+
     /**
      * Policy writers take the exclusive team lock, including for first publication. On PostgreSQL, accounting
      * can share that fence. Read the policy rows in a subsequent statement so READ COMMITTED sees a writer
      * that committed while we waited. Likewise, charge queries must run after the budget locks are acquired.
      */
-    private static boolean lockAccounting(Connection c, String team, String caller, String provider)
-            throws SQLException {
+    private static BudgetLocks lockAccounting(
+            Connection c, String team, String caller, String provider, boolean admission) throws SQLException {
         boolean shared = !LlmRegistry.PLATFORM.equals(team)
                 && "PostgreSQL".equals(c.getMetaData().getDatabaseProductName());
         lockTeam(c, team, shared);
-        return !shared || lockBudgetRows(c, team, caller, provider);
-    }
-
-    private static boolean lockCommonBudget(Connection c, String sql, String team) throws SQLException {
-        try (var s = statement(c, sql, team);
-                var row = s.executeQuery()) {
-            return row.next();
-        }
+        return shared ? lockBudgetRows(c, team, caller, provider, admission) : BudgetLocks.EXCLUSIVE;
     }
 
     /**
      * An active team budget or the first active conditional policy gives every transaction a common lock.
      * Otherwise lock all overlapping scoped budgets in the same order, including WARN thresholds.
      */
-    static boolean lockBudgetRows(Connection c, String team, String caller, String provider) throws SQLException {
-        if (lockCommonBudget(
-                c,
-                "SELECT team_id FROM clever_llm_team_budget WHERE team_id=? AND daily_limit IS NOT NULL FOR UPDATE",
-                team)) return true;
-        if (lockCommonBudget(
-                c,
-                "SELECT id FROM clever_llm_conditional_budget WHERE team_id=? AND spend_limit IS NOT NULL ORDER BY id LIMIT 1 FOR UPDATE",
-                team)) return true;
+    static BudgetLocks lockBudgetRows(Connection c, String team, String caller, String provider, boolean admission)
+            throws SQLException {
+        var active = lockActiveTeamBudget(c, team, admission);
+        if (active != null) return active;
+        if (lockConditionalBudget(c, team)) return BudgetLocks.CONDITIONAL;
         // Settlement has no member ID here. Conservatively serialize every member budget in this team.
         String sql =
                 "SELECT scope_kind, target_key FROM clever_llm_scoped_budget WHERE team_id=? AND daily_limit IS NOT NULL"
@@ -425,7 +434,30 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                 // Nothing to collect: the rows are locked by the statement itself.
             }
         }
-        return false;
+        return BudgetLocks.SCOPED;
+    }
+
+    private static BudgetLocks lockActiveTeamBudget(Connection c, String team, boolean admission) throws SQLException {
+        try (var s = statement(c, LOCKED_BUDGET, team);
+                var row = s.executeQuery()) {
+            return row.next()
+                    ? new BudgetLocks(
+                            admission ? readTeamBudget(row) : null,
+                            row.getBoolean(9),
+                            row.getBoolean(10),
+                            Reservation.SHARED)
+                    : null;
+        }
+    }
+
+    private static boolean lockConditionalBudget(Connection c, String team) throws SQLException {
+        try (var s = statement(
+                        c,
+                        "SELECT id FROM clever_llm_conditional_budget WHERE team_id=? AND spend_limit IS NOT NULL ORDER BY id LIMIT 1 FOR UPDATE",
+                        team);
+                var row = s.executeQuery()) {
+            return row.next();
+        }
     }
 
     @Override
@@ -471,7 +503,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         }
     }
 
-    static void reserve(
+    static Reservation reserve(
             Connection c,
             LlmUsageStore.Key key,
             String caller,
@@ -480,14 +512,18 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             Long expectedPriceVersion)
             throws SQLException {
         String team = model.teamId();
-        lockAccounting(c, team, caller, model.providerId());
-        var stored = readTeamBudget(c, team);
+        var locked = lockAccounting(c, team, caller, model.providerId(), true);
+        var stored = locked.team() == null ? readTeamBudget(c, team) : locked.team();
         var budget = stored.terms();
         if (budget.limit() != null && budget.limit().signum() == 0)
             throw zeroLimitExceeded(c, null, budget.period(), budget.timezone());
-        var matches = matching(c, team, caller, model.providerId(), model.selectedMemberId());
+        var matches = locked.scoped()
+                ? matching(c, team, caller, model.providerId(), model.selectedMemberId())
+                : List.<ScopedMatch>of();
         model = JdbcLlmBudgetTags.resolve(c, caller, model);
-        var conditionalMatches = JdbcLlmConditionalBudgets.matching(c, caller, model);
+        var conditionalMatches = locked.conditional()
+                ? JdbcLlmConditionalBudgets.matching(c, caller, model)
+                : List.<ConditionalBudget>of();
         // Reading the database clock and the price in one statement saves one SQL round trip on admission. The
         // quota timestamp is not reused here: this budget clock is read on its own, paired only with the price.
         long now;
@@ -532,7 +568,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         // Check shared limits before any refusal that could advance the route.
         checkLimits(c, team, model, matches, conditionalMatches, price, now, false, balances);
         checkLimits(c, team, model, matches, conditionalMatches, price, now, true, balances);
-        if (price == null) return;
+        if (price == null) return Reservation.UNPRICED;
         if (charge != null) charge.post(c, team, budget);
         JdbcLlmUsageStore.recordBudgetTags(c, key, model.budgetTags());
         try (var s = statement(
@@ -557,6 +593,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                 Math.addExact(now, leaseMillis))) {
             s.executeUpdate();
         }
+        return locked.priced();
     }
 
     // Keep the migration-50 subtotal usable during rebuilds. The warm balance already includes all
@@ -827,7 +864,7 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             member = r.getString(12);
         }
         // The usage row is already fenced. Serialize changes to holds with the same budgets as admission.
-        boolean mayHaveConditional = lockAccounting(c, team, caller, provider);
+        var locked = lockAccounting(c, team, caller, provider, false);
         String state = estimated != null ? "estimated" : refundable ? "refunded" : "uncertain";
         try (var s = statement(
                 c,
@@ -851,8 +888,8 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                         price.currency(),
                         price.hold(),
                         estimated != null ? estimated : refundable ? ZERO : price.hold(),
-                        mayHaveConditional);
-        if (!"refunded".equals(state)) {
+                        locked.conditional());
+        if (locked.scoped() && !"refunded".equals(state)) {
             // All applicable alerts for this settlement share a database timestamp.
             Long now = null;
             for (var match : matching(c, team, caller, provider, null)) {
@@ -919,15 +956,18 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         if (LlmRegistry.PLATFORM.equals(team)) return TeamBudget.EMPTY;
         try (var s = statement(c, BUDGET, team);
                 var r = s.executeQuery()) {
-            if (!r.next()) return TeamBudget.EMPTY;
-            var terms = new Budget(
-                    r.getLong(1),
-                    Currency.valueOf(r.getString(2)),
-                    r.getBigDecimal(3),
-                    Period.valueOf(r.getString(4)),
-                    r.getString(5));
-            return new TeamBudget(terms, new Window(r.getLong(6), r.getLong(7)), r.getBigDecimal(8));
+            return r.next() ? readTeamBudget(r) : TeamBudget.EMPTY;
         }
+    }
+
+    private static TeamBudget readTeamBudget(ResultSet r) throws SQLException {
+        var terms = new Budget(
+                r.getLong(1),
+                Currency.valueOf(r.getString(2)),
+                r.getBigDecimal(3),
+                Period.valueOf(r.getString(4)),
+                r.getString(5));
+        return new TeamBudget(terms, new Window(r.getLong(6), r.getLong(7)), r.getBigDecimal(8));
     }
 
     private static ScopedBudget scoped(Connection c, String team, Scope scope, String subject) throws SQLException {

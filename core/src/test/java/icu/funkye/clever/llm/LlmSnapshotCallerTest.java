@@ -184,6 +184,39 @@ class LlmSnapshotCallerTest {
                             router, icu.funkye.clever.plugins.PluginPipeline.disabled(), current::get);
                     new OpenAiApi(access, adapter, 65536).register(router);
                     try (var gateway = new NettyHttp1TestServer(router)) {
+                        // Hold the published snapshot fixed while the live owner is disabled and restored.
+                        try (var connection = java.sql.DriverManager.getConnection(url, "sa", "");
+                                var update =
+                                        connection.prepareStatement("UPDATE clever_user SET enabled=? WHERE id=?");
+                                var observer = connection.createStatement()) {
+                            update.setBoolean(1, false);
+                            update.setString(2, owner.id());
+                            assertThat(update.executeUpdate()).isOne();
+                            observer.execute("SET QUERY_STATISTICS TRUE");
+                            var disabled = gateway.post(
+                                    "/v1/chat/completions",
+                                    jwt.issueApiToken(token),
+                                    "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}");
+                            assertThat(disabled.statusCode())
+                                    .as(disabled.body())
+                                    .isEqualTo(401);
+                            assertThat(calls).hasValue(0);
+                            try (var result = observer.executeQuery(
+                                    """
+                                    SELECT SUM(EXECUTION_COUNT) FROM INFORMATION_SCHEMA.QUERY_STATISTICS
+                                    WHERE UPPER(SQL_STATEMENT) LIKE '%CLEVER_API_TOKEN%'
+                                      AND UPPER(SQL_STATEMENT) LIKE '%CLEVER_USER_ROLE%'
+                                      AND UPPER(SQL_STATEMENT) NOT LIKE '%QUERY_STATISTICS%'
+                                    """)) {
+                                assertThat(result.next()).isTrue();
+                                assertThat(result.getLong(1))
+                                        .as("combined live checks")
+                                        .isOne();
+                            }
+                            observer.execute("SET QUERY_STATISTICS FALSE");
+                            update.setBoolean(1, true);
+                            assertThat(update.executeUpdate()).isOne();
+                        }
                         var response = workers.submit(() -> gateway.post(
                                 "/v1/chat/completions",
                                 jwt.issueApiToken(token),
@@ -755,6 +788,17 @@ class LlmSnapshotCallerTest {
             var token = new ApiTokenRecord(
                     "caller", "bootstrap", "caller", Set.of("llm.invoke"), Set.of(team), true, now, now + 3600, null);
             stores.require(LlmCallerStore.class).issue(token, Set.of("model"));
+            var delegated = new ApiTokenRecord(
+                    "delegated",
+                    owner.id(),
+                    "delegated",
+                    Set.of("llm.invoke"),
+                    Set.of(team),
+                    false,
+                    now,
+                    now + 3600,
+                    null);
+            stores.require(LlmCallerStore.class).issue(delegated, Set.of("model"));
             var readStores = reader.stores();
             var auth = new AuthService(
                     bootstrapConfig(),
@@ -780,6 +824,16 @@ class LlmSnapshotCallerTest {
                     Map.of("authorization", List.of("Bearer " + jwt.issueApiToken(token))),
                     new byte[0],
                     null);
+            var human = new GatewayRequest(
+                    "GET",
+                    "/v1/models",
+                    null,
+                    Map.of("authorization", List.of("Bearer " + jwt.issueApiToken(delegated))),
+                    new byte[0],
+                    null);
+            assertThat(access.discover(human))
+                    .extracting(LlmCallerStore.Alias::name)
+                    .containsExactly("chat");
             reader.close();
             assertThat(access.discover(request))
                     .extracting(LlmCallerStore.Alias::name)
@@ -817,6 +871,16 @@ class LlmSnapshotCallerTest {
                 var router = new Router();
                 new OpenAiApi(access, adapter, 65536).register(router);
                 try (var gateway = new NettyHttp1TestServer(router)) {
+                    // A warm snapshot may serve the bootstrap caller but cannot replace a human's live check.
+                    var unavailable = gateway.post(
+                            "/v1/chat/completions",
+                            jwt.issueApiToken(delegated),
+                            "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}");
+                    assertThat(unavailable.statusCode()).as(unavailable.body()).isEqualTo(503);
+                    assertThat(unavailable.body())
+                            .contains("service_unavailable")
+                            .doesNotContain(delegated.jti());
+                    assertThat(calls).hasValue(1);
                     var response = gateway.post(
                             "/v1/chat/completions",
                             jwt.issueApiToken(token),

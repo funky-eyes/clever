@@ -2,6 +2,7 @@ package icu.funkye.clever.auth;
 
 import icu.funkye.clever.config.CleverConfig;
 import icu.funkye.clever.persistence.StableKeyHash;
+import icu.funkye.clever.persistence.jdbc.JdbcApiTokenStore;
 import icu.funkye.clever.persistence.jdbc.JdbcServerStore;
 import icu.funkye.clever.routing.GatewayRequest;
 import icu.funkye.clever.servers.ServerStore;
@@ -342,12 +343,31 @@ public final class AuthService {
             jwt.requireCurrentLifetime(claims, now);
             ApiTokenRecord fromSnapshot = snapshots.get().apiToken(claims, now, bootstrapToken.isPresent());
             if (!"bootstrap".equals(fromSnapshot.subject())) {
-                requireSameApiToken(fromSnapshot, requireActiveApiToken(claims));
+                requireSameApiToken(fromSnapshot, requireCurrentSnapshotCaller(claims));
             }
             return fromSnapshot;
         });
         caller.current();
         return caller;
+    }
+
+    private ApiTokenRecord requireCurrentSnapshotCaller(LocalJwtService.TokenClaims claims)
+            throws AuthenticationException {
+        if (claims.teams() == null
+                || claims.teams().size() != 1
+                || !(tokenStore instanceof JdbcApiTokenStore jdbc)
+                || !jdbc.sharesDataSource(identities)) {
+            return requireActiveApiToken(claims);
+        }
+        try {
+            return jdbc.requireSingleTeamDelegation(claims);
+        } catch (AuthenticationException e) {
+            throw e;
+        } catch (Exception e) {
+            icu.funkye.clever.logging.CaughtExceptionLogger.error(
+                    "core/src/main/java/icu/funkye/clever/auth/AuthService.java:requireCurrentSnapshotCaller", e);
+            throw new AuthenticationStoreUnavailableException("API token catalog unavailable");
+        }
     }
 
     static String requireSingleApiCallerBearer(GatewayRequest request) throws AuthenticationException {
