@@ -609,11 +609,9 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
     private static final String MARK_BATCH = "UPDATE clever_llm_spend SET team_posted=TRUE"
             + " WHERE team_posted=FALSE AND quote_state<>'pending' AND ("
             + String.join(" OR ", Collections.nCopies(POST_BATCH, "(request_id=? AND attempt_no=?)")) + ")";
-    // Identical leading values make this tuple range exactly the unposted terminal slice of the window.
-    // PostgreSQL can use the complete index order even before statistics reflect a drained backlog.
-    private static final String TERMINAL_KEY = "(team_id,currency,balance_phase,team_posted,admitted_ms)";
-    private static final String TERMINAL_RANGE = " WHERE " + TERMINAL_KEY + ">=(?,?,2,FALSE,?) AND "
-            + TERMINAL_KEY + "<(?,?,2,FALSE,?) AND quote_state<>'pending'"
+    // A row comparison can walk the already-posted index pages even with no heap fetches.
+    // Fix all leading index columns before seeking within the admission window.
+    private static final String TERMINAL_RANGE = UNPOSTED_TERMINAL + " AND balance_phase=2"
             + " ORDER BY team_id,currency,balance_phase,team_posted,admitted_ms";
 
     private static final class TeamCharge {
@@ -672,13 +670,10 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         // Any 64 terminal quotes suffice. Their amounts are immutable under the team lock.
         private BigDecimal postBatch(Connection c, String team, Budget budget, boolean warm) throws SQLException {
             String currency = budget.currency().name();
-            boolean tuple = warm && "PostgreSQL".equals(c.getMetaData().getDatabaseProductName());
-            String range = tuple
+            boolean postgres = warm && "PostgreSQL".equals(c.getMetaData().getDatabaseProductName());
+            String range = postgres
                     ? TERMINAL_RANGE
                     : UNPOSTED_TERMINAL + (warm ? " AND balance_phase=2" : "") + " ORDER BY admitted_ms";
-            var parameters = tuple
-                    ? new Object[] {team, currency, window.startsAtMs(), team, currency, window.resetsAtMs()}
-                    : new Object[] {team, currency, window.startsAtMs(), window.resetsAtMs()};
             var args = new ArrayList<Object>(2 * POST_BATCH);
             int selected = 0;
             BigDecimal amount = ZERO;
@@ -690,7 +685,10 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                     FROM clever_llm_spend
                     """
                                     + range + " LIMIT " + POST_BATCH,
-                            parameters);
+                            team,
+                            currency,
+                            window.startsAtMs(),
+                            window.resetsAtMs());
                     var r = s.executeQuery()) {
                 // Window functions would run before LIMIT and count the whole backlog, so add the selected rows here.
                 while (r.next()) {

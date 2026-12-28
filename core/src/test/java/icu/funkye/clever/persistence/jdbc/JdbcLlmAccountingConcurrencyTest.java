@@ -14,6 +14,7 @@ import icu.funkye.clever.persistence.StableKeyHash;
 import icu.funkye.clever.persistence.StandardDatabaseDialect;
 import icu.funkye.clever.security.SecretCipher;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import javax.sql.DataSource;
 import java.lang.reflect.InvocationTargetException;
@@ -23,6 +24,7 @@ import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -379,7 +381,12 @@ class JdbcLlmAccountingConcurrencyTest {
     // matching usage row after the ledger grows. Count tuples in this transaction, not elapsed time.
     private static void checkColdCallerBudget(
             DataSource db, String caller, LlmRegistry.Model model, long priceVersion, String settled) throws Exception {
-        try (var c = db.getConnection();
+        var batches = new ArrayList<String>();
+        var observed = wrap(db, (sql, phase) -> {
+            if (phase.equals("before") && sql.contains("FROM clever_llm_spend") && sql.contains("LIMIT 64"))
+                batches.add(sql);
+        });
+        try (var c = observed.getConnection();
                 var s = c.createStatement()) {
             JdbcLlmQuotaStore.transaction(c);
             try {
@@ -493,6 +500,7 @@ class JdbcLlmAccountingConcurrencyTest {
                         c, "UPDATE clever_llm_team_budget SET posted_amount=8192 WHERE team_id=?", model.teamId())) {
                     posted.executeUpdate();
                 }
+                batches.clear();
                 for (var mode : List.of("force_generic_plan", "force_custom_plan")) {
                     s.execute("SET LOCAL plan_cache_mode=" + mode);
                     var before = ledgerReads(c);
@@ -508,8 +516,64 @@ class JdbcLlmAccountingConcurrencyTest {
                             .as("warm drained, %s", mode)
                             .isLessThanOrEqualTo(512);
                 }
+                assertThat(batches).hasSize(2).containsOnly(batches.getFirst());
+                checkPostedIndexPages(c, batches.getLast(), model.teamId(), window);
             } finally {
                 c.rollback();
+            }
+        }
+    }
+
+    // Tuple counters miss index entries rejected by the btree before a heap fetch. Distinct times prevent
+    // btree deduplication from compressing the posted history. Reload just the live rows to exclude old
+    // unposted versions left behind by UPDATE in this transaction.
+    private static void checkPostedIndexPages(Connection c, String sql, String team, LlmSpendStore.Window window)
+            throws SQLException {
+        try (var s = c.createStatement();
+                var update = statement(
+                        c,
+                        """
+                        UPDATE pg_temp.clever_llm_spend SET admitted_ms=?+request_id::bigint*2+attempt_no
+                        WHERE team_posted
+                        """,
+                        window.startsAtMs())) {
+            assertThat(update.executeUpdate()).isEqualTo(8192);
+            s.execute("CREATE TEMP TABLE live_spend ON COMMIT DROP AS TABLE pg_temp.clever_llm_spend");
+            s.execute("TRUNCATE pg_temp.clever_llm_spend");
+            s.execute("INSERT INTO pg_temp.clever_llm_spend TABLE pg_temp.live_spend");
+            s.execute("ANALYZE pg_temp.clever_llm_spend");
+            // Prepare the real statement on the server so both planner settings apply inside EXPLAIN.
+            String query = sql.replace("?", "%s").formatted("$1", "$2", "$3", "$4");
+            String explain = "EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) EXECUTE terminal_batch("
+                    + s.enquoteLiteral(team) + ",'USD'," + window.startsAtMs() + "," + window.resetsAtMs() + ")";
+            s.execute("PREPARE terminal_batch(varchar,varchar,bigint,bigint) AS " + query);
+            try {
+                assertTerminalPages(s, explain, 0);
+                // Each of the first four requests has two attempts. A partial batch still has to seek
+                // the end of the range, unlike a full one which stops when it reaches the limit.
+                assertThat(
+                                s.executeUpdate(
+                                        "UPDATE pg_temp.clever_llm_spend SET team_posted=FALSE WHERE request_id IN ('1','2','3','4')"))
+                        .isEqualTo(8);
+                assertTerminalPages(s, explain, 8);
+            } finally {
+                s.execute("DEALLOCATE terminal_batch");
+            }
+        }
+    }
+
+    private static void assertTerminalPages(Statement s, String explain, int expected) throws SQLException {
+        var json = JsonMapper.builderWithJackson2Defaults().build();
+        for (var mode : List.of("force_generic_plan", "force_custom_plan")) {
+            s.execute("SET LOCAL plan_cache_mode=" + mode);
+            try (var rows = s.executeQuery(explain)) {
+                assertThat(rows.next()).isTrue();
+                var plan = json.readTree(rows.getString(1)).get(0).get("Plan");
+                assertThat(plan.get("Actual Rows").asInt()).as(mode).isEqualTo(expected);
+                int pages = plan.get("Local Hit Blocks").asInt()
+                        + plan.get("Local Read Blocks").asInt();
+                // A short btree descent plus at most eight heap fetches. Count cache hits as well as reads.
+                assertThat(pages).as("terminal batch of %s, %s", expected, mode).isBetween(1, 16);
             }
         }
     }
