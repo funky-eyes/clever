@@ -18,7 +18,7 @@ AI インフラのルーティング、保護、監視を一か所で。
 
 </div>
 
-**正式版:** [0.3.42 JVM](https://github.com/funky-eyes/clever/releases/tag/0.3.42) · Java 25 · Native Image は含まれません。`main` は 0.4.0-SNAPSHOT であり、文書には新しい機能が含まれる場合があります。[リリースノート](https://github.com/funky-eyes/clever/blob/0.3.42/docs/releases/0.3.42.md)。
+**正式版:** [0.3.42 JVM](https://github.com/funky-eyes/clever/releases/tag/0.3.42) · Java 25 · Native Image は含まれません。このブランチでは 0.4.0 JVM リリース候補を検証します。文書には正式版で未提供の機能も含まれる場合があります。[リリースノート](https://github.com/funky-eyes/clever/blob/0.3.42/docs/releases/0.3.42.md)。
 
 ## Clever でできること
 

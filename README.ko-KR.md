@@ -18,7 +18,7 @@ AI 인프라의 라우팅, 보안과 관측을 한곳에서.
 
 </div>
 
-**정식 릴리스:** [0.3.42 JVM](https://github.com/funky-eyes/clever/releases/tag/0.3.42) · Java 25 · Native Image는 포함되지 않습니다. `main`은 0.4.0-SNAPSHOT이며 문서에 더 최신 기능이 포함될 수 있습니다. [릴리스 노트](https://github.com/funky-eyes/clever/blob/0.3.42/docs/releases/0.3.42.md).
+**정식 릴리스:** [0.3.42 JVM](https://github.com/funky-eyes/clever/releases/tag/0.3.42) · Java 25 · Native Image는 포함되지 않습니다. 이 브랜치에서는 0.4.0 JVM 후보 버전을 검증합니다. 문서에는 정식 릴리스에서 아직 제공하지 않는 기능이 포함될 수 있습니다. [릴리스 노트](https://github.com/funky-eyes/clever/blob/0.3.42/docs/releases/0.3.42.md).
 
 ## Clever로 할 수 있는 일
 
