@@ -2632,7 +2632,11 @@ class ApplicationRoutesSnapshotTest {
                             disable.setString(2, user.id());
                             assertThat(disable.executeUpdate()).isEqualTo(1);
                         }
-                        awaitStatus(netty, token, 401, 10);
+                        // A polling request can itself emit a rejection while its HTTP response is
+                        // superseded by a snapshot change. Keep exactly one list probe in the audit window.
+                        awaitToolPublicationAfterWrite(driver);
+                        assertThat(post(netty, token, "tools/list").statusCode())
+                                .isEqualTo(401);
                     } finally {
                         gate.resume.countDown();
                     }
@@ -2653,6 +2657,13 @@ class ApplicationRoutesSnapshotTest {
                             .hasSizeBetween(4, 5)
                             .extracting(AuditRecord::resourceName)
                             .containsOnly("mcp");
+                    for (var event : events) {
+                        assertThat(event.success()).isFalse();
+                        assertThat(JSON.readTree(event.contextJson())
+                                        .path("reason")
+                                        .asText())
+                                .isEqualTo("credential_rejected");
+                    }
                     assertThat(events.toString()).doesNotContain(token, forged, issuer, "route-subject", user.id());
                 }
             }
@@ -7171,7 +7182,7 @@ class ApplicationRoutesSnapshotTest {
                             new icu.funkye.clever.governance.GatewayGovernanceStore.HeaderPolicy(
                                     "direct-g", Set.of("x-probe"), Set.of(), 0, 0),
                             null);
-                    awaitToolPublicationAfterPolicyWrite(driver);
+                    awaitToolPublicationAfterWrite(driver);
                     long governanceDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
                     while (true) {
                         try {
@@ -7243,7 +7254,7 @@ class ApplicationRoutesSnapshotTest {
                                     .circuitBreakerPolicy("direct-g")
                                     .orElseThrow()
                                     .version());
-                    awaitToolPublicationAfterPolicyWrite(driver);
+                    awaitToolPublicationAfterWrite(driver);
                     governanceDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
                     while (true) {
                         try {
@@ -8172,14 +8183,14 @@ class ApplicationRoutesSnapshotTest {
         }
     }
 
-    private static void awaitToolPublicationAfterPolicyWrite(ProbeDriver driver) throws InterruptedException {
-        // List commits and the governance view can advance while the Tool snapshot still has the old policy.
+    private static void awaitToolPublicationAfterWrite(ProbeDriver driver) throws InterruptedException {
+        // List commits and the governance view can advance while the Tool snapshot still has the old state.
         // The first Tool load may already be in flight. The second reads after the final write, but commits
         // before publication. The same fixed-delay worker cannot start its third load until that refresh returns.
         var commits = new CountDownLatch(3);
         driver.toolCommits = commits;
         assertThat(commits.await(8, TimeUnit.SECONDS))
-                .as("Three Tool refresh commits after the governance policy change")
+                .as("Three Tool refresh commits after the final write")
                 .isTrue();
     }
 
