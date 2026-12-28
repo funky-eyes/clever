@@ -7161,7 +7161,6 @@ class ApplicationRoutesSnapshotTest {
                     // A configured policy must keep both production snapshot routes off JDBC.
                     var governanceStore =
                             core.stores().require(icu.funkye.clever.governance.GatewayGovernanceStore.class);
-                    int policyRefresh = driver.refreshCommits.get();
                     for (String id : List.of("route-g", "direct-g")) {
                         governanceStore.saveCircuitBreakerPolicy(
                                 new icu.funkye.clever.governance.GatewayGovernanceStore.CircuitBreakerPolicy(
@@ -7172,7 +7171,7 @@ class ApplicationRoutesSnapshotTest {
                             new icu.funkye.clever.governance.GatewayGovernanceStore.HeaderPolicy(
                                     "direct-g", Set.of("x-probe"), Set.of(), 0, 0),
                             null);
-                    awaitRefreshes(driver, policyRefresh + 2);
+                    awaitToolPublicationAfterPolicyWrite(driver);
                     long governanceDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
                     while (true) {
                         try {
@@ -7186,6 +7185,7 @@ class ApplicationRoutesSnapshotTest {
                         Thread.sleep(20);
                     }
                     for (boolean direct : List.of(true, false)) {
+                        int beforePolicyCalls = upstreamCalls.get();
                         driver.executions.set(0);
                         driver.commits.set(0);
                         driver.borrows.set(0);
@@ -7194,10 +7194,15 @@ class ApplicationRoutesSnapshotTest {
                                 ? post(netty, "/mcp", session, "tools/call", "direct-g")
                                 : post(netty, "/servers/route-s/mcp", session, "tools/call");
                         driver.measuring.set(false);
-                        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
-                        assertThat(JSON.readTree(response.body()).has("error"))
-                                .as(response.body())
-                                .isFalse();
+                        assertThat(response.statusCode())
+                                .as("%s policy call returned %s", direct ? "direct" : "virtual", response.body())
+                                .isEqualTo(200);
+                        var envelope = JSON.readTree(response.body());
+                        assertThat(envelope.has("error")).as(response.body()).isFalse();
+                        var toolResult = envelope.path("result");
+                        assertThat(toolResult.path("isError").asBoolean(false)).isFalse();
+                        assertThat(toolResult.at("/content/0/text").asText()).isEqualTo("sensitive-probe-result");
+                        assertThat(upstreamCalls).hasValue(beforePolicyCalls + (direct ? 2 : 1));
                         assertThat(driver.executions).hasValue(0);
                         assertThat(driver.commits).hasValue(0);
                         assertThat(driver.borrows).hasValue(0);
@@ -7220,7 +7225,6 @@ class ApplicationRoutesSnapshotTest {
                             .isEqualTo("replica");
                     assertThat(JSON.readTree(reset.body()).path("state").asText())
                             .isEqualTo("closed");
-                    policyRefresh = driver.refreshCommits.get();
                     governanceStore.deleteHeaderPolicy(
                             "direct-g",
                             governanceStore
@@ -7239,7 +7243,7 @@ class ApplicationRoutesSnapshotTest {
                                     .circuitBreakerPolicy("direct-g")
                                     .orElseThrow()
                                     .version());
-                    awaitRefreshes(driver, policyRefresh + 2);
+                    awaitToolPublicationAfterPolicyWrite(driver);
                     governanceDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
                     while (true) {
                         try {
@@ -8166,6 +8170,17 @@ class ApplicationRoutesSnapshotTest {
                     .isLessThan(deadline);
             Thread.sleep(25);
         }
+    }
+
+    private static void awaitToolPublicationAfterPolicyWrite(ProbeDriver driver) throws InterruptedException {
+        // List commits and the governance view can advance while the Tool snapshot still has the old policy.
+        // The first Tool load may already be in flight. The second reads after the final write, but commits
+        // before publication. The same fixed-delay worker cannot start its third load until that refresh returns.
+        var commits = new CountDownLatch(3);
+        driver.toolCommits = commits;
+        assertThat(commits.await(8, TimeUnit.SECONDS))
+                .as("Three Tool refresh commits after the governance policy change")
+                .isTrue();
     }
 
     static void awaitRefreshes(ProbeDriver driver, int expected) throws Exception {
