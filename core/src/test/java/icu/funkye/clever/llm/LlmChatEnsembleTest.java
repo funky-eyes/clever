@@ -625,6 +625,43 @@ class LlmChatEnsembleTest {
     }
 
     @Test
+    void distinguishesJudgeTransportFailureFromDisconnectBeforeCallbacksRun() {
+        for (boolean disconnected : List.of(false, true)) {
+            var abort = new Abort();
+            var panelCalls = new AtomicInteger();
+            var judgeCalls = new AtomicInteger();
+            LlmChatEnsemble.Dispatch dispatch = (route, body, ordinal, deadline, signal) -> {
+                if (!route.providerId().equals("judge")) {
+                    panelCalls.incrementAndGet();
+                    return completion("candidate");
+                }
+                judgeCalls.incrementAndGet();
+                // The transport publishes the flag before scheduling asynchronous abort callbacks.
+                abort.disconnected = disconnected;
+                throw new IOException("private judge transport detail");
+            };
+            try {
+                var failure = assertThatThrownBy(() -> new LlmChatEnsemble()
+                        .run(settings(2), request("question"), ROUTES, deadline(3_000), abort, dispatch, ALLOW));
+                if (disconnected) {
+                    failure.isExactlyInstanceOf(IOException.class).hasMessage("Request aborted");
+                } else {
+                    failure.isInstanceOfSatisfying(OpenAiApi.Failure.class, error -> {
+                        assertThat(error.status).isEqualTo(502);
+                        assertThat(error.code).isEqualTo("upstream_error");
+                    });
+                }
+                failure.hasMessageNotContaining("private judge transport detail")
+                        .hasNoCause();
+                assertThat(panelCalls).hasValue(2);
+                assertThat(judgeCalls).hasValue(1);
+            } finally {
+                if (disconnected) abort.completion.complete(null);
+            }
+        }
+    }
+
+    @Test
     void cancelsJudgeAtRequestDeadlineWithoutRetry() throws Exception {
         var judgeInterrupted = new CountDownLatch(1);
         var judgeCalls = new AtomicInteger();
@@ -816,10 +853,11 @@ class LlmChatEnsembleTest {
 
     private static final class Abort implements RequestAbortSignal {
         private final CompletableFuture<Void> completion = new CompletableFuture<>();
+        private volatile boolean disconnected;
 
         @Override
         public boolean isAborted() {
-            return completion.isDone();
+            return disconnected || completion.isDone();
         }
 
         @Override
