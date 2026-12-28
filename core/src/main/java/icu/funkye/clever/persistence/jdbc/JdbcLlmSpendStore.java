@@ -385,13 +385,19 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         lockTeam(c, team, false);
     }
 
+    private static final String TEAM_SHARE = "SELECT id FROM clever_team WHERE id=? FOR SHARE";
+
     private static void lockTeam(Connection c, String team, boolean shared) throws SQLException {
         if (LlmRegistry.PLATFORM.equals(team)) return;
-        String sql = "SELECT id FROM clever_team WHERE id=? " + (shared ? "FOR SHARE" : "FOR UPDATE");
+        String sql = shared ? TEAM_SHARE : "SELECT id FROM clever_team WHERE id=? FOR UPDATE";
         try (var s = statement(c, sql, team);
                 var row = s.executeQuery()) {
-            if (!row.next() || !team.equals(row.getString(1))) throw new NoSuchElementException();
+            requireLockedTeam(row, team);
         }
+    }
+
+    private static void requireLockedTeam(ResultSet row, String team) throws SQLException {
+        if (!row.next() || !team.equals(row.getString(1))) throw new NoSuchElementException();
     }
 
     enum Reservation {
@@ -415,8 +421,15 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
             Connection c, String team, String caller, String provider, boolean admission) throws SQLException {
         boolean shared = !LlmRegistry.PLATFORM.equals(team)
                 && "PostgreSQL".equals(c.getMetaData().getDatabaseProductName());
+        if (shared && pgjdbc(c)) {
+            return lockBudgetRows(c, team, caller, provider, admission, true);
+        }
         lockTeam(c, team, shared);
         return shared ? lockBudgetRows(c, team, caller, provider, admission) : BudgetLocks.EXCLUSIVE;
+    }
+
+    private static boolean pgjdbc(Connection c) throws SQLException {
+        return "PostgreSQL JDBC Driver".equals(c.getMetaData().getDriverName());
     }
 
     /**
@@ -425,7 +438,13 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
      */
     static BudgetLocks lockBudgetRows(Connection c, String team, String caller, String provider, boolean admission)
             throws SQLException {
-        var active = lockActiveTeamBudget(c, team, admission);
+        return lockBudgetRows(c, team, caller, provider, admission, false);
+    }
+
+    private static BudgetLocks lockBudgetRows(
+            Connection c, String team, String caller, String provider, boolean admission, boolean includeTeamLock)
+            throws SQLException {
+        var active = lockActiveTeamBudget(c, team, admission, includeTeamLock);
         if (active != null) return active;
         if (lockConditionalBudget(c, team)) return BudgetLocks.CONDITIONAL;
         // Settlement has no member ID here. Conservatively serialize every member budget in this team.
@@ -443,17 +462,30 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         return BudgetLocks.SCOPED;
     }
 
-    private static BudgetLocks lockActiveTeamBudget(Connection c, String team, boolean admission) throws SQLException {
-        try (var s = statement(c, admission ? ADMISSION_BUDGET : SETTLEMENT_BUDGET, team);
-                var row = s.executeQuery()) {
-            return row.next()
-                    ? new BudgetLocks(
-                            admission ? readTeamBudget(row) : null,
-                            row.getBoolean(9),
-                            row.getBoolean(10),
-                            admission && row.getBoolean(11),
-                            Reservation.SHARED)
-                    : null;
+    private static BudgetLocks lockActiveTeamBudget(
+            Connection c, String team, boolean admission, boolean includeTeamLock) throws SQLException {
+        String budget = admission ? ADMISSION_BUDGET : SETTLEMENT_BUDGET;
+        // pgjdbc can send these two fixed statements together. Each keeps its own READ COMMITTED
+        // snapshot. A missing result is a driver error, distinct from a valid empty budget result.
+        try (var s =
+                includeTeamLock ? statement(c, TEAM_SHARE + "; " + budget, team, team) : statement(c, budget, team)) {
+            if (includeTeamLock) {
+                if (!s.execute()) throw new SQLException("Missing LLM team lock result");
+                try (var row = s.getResultSet()) {
+                    requireLockedTeam(row, team);
+                }
+                if (!s.getMoreResults()) throw new SQLException("Missing LLM budget lock result");
+            }
+            try (var row = includeTeamLock ? s.getResultSet() : s.executeQuery()) {
+                return row.next()
+                        ? new BudgetLocks(
+                                admission ? readTeamBudget(row) : null,
+                                row.getBoolean(9),
+                                row.getBoolean(10),
+                                admission && row.getBoolean(11),
+                                Reservation.SHARED)
+                        : null;
+            }
         }
     }
 
@@ -849,6 +881,11 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         return exhausted(scope, period, period.window(now, timezone), now);
     }
 
+    static final String UPDATE_QUOTE =
+            """
+            UPDATE clever_llm_spend SET quote_state=?,estimated_amount=?,
+                balance_phase=CASE WHEN balance_phase=0 THEN 0 ELSE 2 END WHERE request_id=? AND attempt_no=?
+            """;
     static final String QUOTE_COLUMNS = "s.currency,s.input_rate,s.cached_rate,s.output_rate,s.hold_amount,"
             + "s.audio_rate,s.admitted_ms,u.team_id,u.caller_id,u.provider_id,u.member_id,u.route_kind";
 
@@ -917,17 +954,12 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
         // The usage row is already fenced. Serialize changes to holds with the same budgets as admission.
         var locked = lockAccounting(c, team, caller, provider, false);
         String state = estimated != null ? "estimated" : refundable ? "refunded" : "uncertain";
-        try (var s = statement(
-                c,
-                """
-                UPDATE clever_llm_spend SET quote_state=?,estimated_amount=?,
-                    balance_phase=CASE WHEN balance_phase=0 THEN 0 ELSE 2 END WHERE request_id=? AND attempt_no=?
-                """,
-                state,
-                estimated,
-                key.requestId(),
-                key.attempt())) {
-            s.executeUpdate();
+        // Only an active PostgreSQL team budget can rule out both scoped and conditional policies.
+        boolean pair = !locked.scoped() && !locked.conditional() && pgjdbc(c);
+        if (!pair) {
+            try (var s = statement(c, UPDATE_QUOTE, state, estimated, key.requestId(), key.attempt())) {
+                s.executeUpdate();
+            }
         }
         new JdbcLlmBudgetBalances(c, team)
                 .settle(
@@ -939,7 +971,8 @@ final class JdbcLlmSpendStore implements LlmSpendStore {
                         price.currency(),
                         price.hold(),
                         estimated != null ? estimated : refundable ? ZERO : price.hold(),
-                        locked.conditional());
+                        locked.conditional(),
+                        pair ? new JdbcLlmBudgetBalances.SpendUpdate(state, estimated) : null);
         if (locked.scoped() && !"refunded".equals(state)) {
             // All applicable alerts for this settlement share a database timestamp.
             Long now = null;

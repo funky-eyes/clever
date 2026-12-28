@@ -249,7 +249,7 @@ public final class LlmCallerAccess {
         }
 
         /** Only immediately after live authentication. A new generation may itself revoke the caller. */
-        private void requireCurrentPolicy() throws AuthenticationException {
+        void requireCurrentPolicy() throws AuthenticationException {
             var latest = snapshots.get();
             if (latest == null) throw new BoundedSnapshot.SnapshotUnavailableException();
             if (!snapshot.samePolicyGeneration(latest)) {
@@ -297,20 +297,36 @@ public final class LlmCallerAccess {
         return dispatch(caller, candidates(caller, alias).getFirst(), transport);
     }
 
+    record InitialChat(List<LlmRegistry.Route> routes, LlmRegistry.ChatPolicy policy) {}
+
+    /** Only an unambiguous, untagged Chat route can select its policy before request-specific filtering. */
+    InitialChat initialChat(Caller caller, String alias) throws AuthenticationException {
+        return caller.snapshotRead(() -> {
+            var routes = snapshotCandidates(caller, alias);
+            var route = routes.getFirst();
+            var policy = routes.size() == 1
+                            && route.capability() == LlmRegistry.Capability.CHAT
+                            && route.routingTags().isEmpty()
+                    ? caller.snapshot().routes().policyForRoute(route)
+                    : null;
+            return new InitialChat(routes, policy);
+        });
+    }
+
+    private List<LlmRegistry.Route> snapshotCandidates(Caller caller, String alias) {
+        var routes = caller.snapshot().routes().resolve(caller.credentialId(), singleTeam(caller.teams()), alias);
+        return allowedRoutes(
+                caller,
+                routes.stream()
+                        .map(route -> {
+                            var health = route.health();
+                            return health == null ? route : route.withHealth(localHealth.candidate(health));
+                        })
+                        .toList());
+    }
+
     List<LlmRegistry.Route> candidates(Caller caller, String alias) throws Exception {
-        var snapshot = caller.snapshot();
-        if (snapshot != null)
-            return caller.snapshotRead(() -> {
-                var routes = snapshot.routes().resolve(caller.credentialId(), singleTeam(caller.teams()), alias);
-                return allowedRoutes(
-                        caller,
-                        routes.stream()
-                                .map(route -> {
-                                    var health = route.health();
-                                    return health == null ? route : route.withHealth(localHealth.candidate(health));
-                                })
-                                .toList());
-            });
+        if (caller.snapshot() != null) return caller.snapshotRead(() -> snapshotCandidates(caller, alias));
         caller.current();
         var routes = store.candidates(caller.credentialId(), singleTeam(caller.teams()), alias);
         try {

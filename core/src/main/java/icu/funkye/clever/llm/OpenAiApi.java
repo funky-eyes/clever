@@ -468,7 +468,13 @@ public final class OpenAiApi {
                     case IMAGE_EDITING -> imageEdit.alias();
                     default -> initial.get("model").textValue();
                 };
-        var grants = callers.candidates(caller, alias);
+        boolean plainChat = nativeInput == null && capability == LlmRegistry.Capability.CHAT;
+        boolean localChat = plainChat && caller.snapshot() != null && caller.localTokenOwner() != null;
+        var initialChat =
+                localChat && request.headerValues(LlmRoutingTags.HEADER).isEmpty()
+                        ? callers.initialChat(caller, alias)
+                        : null;
+        var grants = initialChat == null ? callers.candidates(caller, alias) : initialChat.routes();
         var routes = grants;
         long healthObserved = System.nanoTime();
         trace.alias(routes.getFirst().alias());
@@ -586,13 +592,21 @@ public final class OpenAiApi {
             }
         }
         var generationRoute = routes.getFirst();
-        boolean plainChat = nativeInput == null && capability == LlmRegistry.Capability.CHAT;
         boolean headroomSurface = plainChat
                 || gemini != null
                 || anthropic == AnthropicAction.GENERATE
                 || responses != null && !responses.media().any();
-        var generationPolicy =
-                headroomSurface ? callers.chatPolicy(caller, generationRoute) : LlmRegistry.ChatPolicy.DISABLED;
+        LlmRegistry.ChatPolicy generationPolicy;
+        if (initialChat != null
+                && initialChat.policy() != null
+                && generationRoute == initialChat.routes().getFirst()) {
+            // The single untagged route and policy came from one immutable lookup followed by live authentication.
+            caller.requireCurrentPolicy();
+            generationPolicy = initialChat.policy();
+        } else {
+            generationPolicy =
+                    headroomSurface ? callers.chatPolicy(caller, generationRoute) : LlmRegistry.ChatPolicy.DISABLED;
+        }
         var surface = protocolSurface(capability, anthropic, gemini, responses, completions, rerank);
         var protocolScope = surface == null
                 ? LlmChatGuardrails.Scope.EMPTY
@@ -1209,13 +1223,23 @@ public final class OpenAiApi {
                 }
                 health = new LlmHealthAttempt(store, permit, request.requestAborted(), accountPlan.pooled());
             }
+            boolean directChat = localChat
+                    && account == null
+                    && headroomPolicy == null
+                    && route == generationRoute
+                    && route.capability() == LlmRegistry.Capability.CHAT
+                    && route.effortMapping().isEmpty()
+                    && attempt == 1;
             HeadroomSend send = (preparedBody, dispatchKey) -> (credentialId, model, wire, base, secret) -> {
+                // With no account, snapshot dispatch has just reauthenticated after endpoint validation.
+                // This exact route's policy is immutable. Check publication before doing any other work.
+                if (directChat) caller.requireCurrentPolicy();
                 var effort = route.effortMapping();
                 var outboundBody = plainChat && LlmRegistry.openAiChatWire(wire) && !audioInput && !audioOutput
                         ? effort.chat(preparedBody)
                         : preparedBody;
                 long attemptDeadline = LlmTargetTimeouts.currentDeadline(deadline);
-                if (chat || gemini != null || headroomPolicy != null)
+                if (!directChat && (chat || gemini != null || headroomPolicy != null))
                     requireCurrentChatPolicy(caller, route, generationPolicy);
                 boolean bridge =
                         responsesBridge(model.capability(), wire, base.toString(), route.responsesSurface(), responses);

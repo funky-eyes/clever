@@ -180,11 +180,13 @@ class LlmSnapshotCallerTest {
         var jwt = new LocalJwtService(Optional.of("test-only-llm-login-race-signing-key"));
         var entered = new AtomicReference<>(new CountDownLatch(1));
         var release = new AtomicReference<>(new CountDownLatch(1));
+        var lastBody = new AtomicReference<byte[]>();
         var calls = new AtomicInteger();
         var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         upstream.createContext("/v1/chat/completions", exchange -> {
             try (exchange) {
                 calls.incrementAndGet();
+                lastBody.set(exchange.getRequestBody().readAllBytes());
                 entered.get().countDown();
                 try {
                     if (!release.get().await(10, TimeUnit.SECONDS)) throw new IllegalStateException("test timeout");
@@ -223,10 +225,28 @@ class LlmSnapshotCallerTest {
                             0),
                     "secret");
             registry.createModel(new LlmRegistry.Model("model", team, "chat", "provider", "upstream", true, 0));
+            registry.createModel(
+                    new LlmRegistry.Model("mapped", team, "mapped", "provider", "mapped-upstream", true, 0));
+            registry.replaceFallbacks(
+                    team,
+                    "mapped",
+                    new LlmRegistry.Fallbacks(
+                            0,
+                            List.of(),
+                            LlmRegistry.RoutingStrategy.FAILOVER,
+                            1,
+                            LlmRetryPolicy.DEFAULT,
+                            LlmHealthPolicy.DEFAULT,
+                            0,
+                            new LlmRoutingTags(List.of("default"), Map.of()),
+                            LlmTargetTimeouts.Policy.DEFAULT,
+                            LlmResponsesSurface.Policy.DEFAULT,
+                            LlmModelNetworks.NONE,
+                            new LlmEffortMapping.Policy(new LlmEffortMapping(Map.of("low", "high")), Map.of())));
             long now = Instant.now().getEpochSecond();
             var token = new ApiTokenRecord(
                     "caller", owner.id(), "caller", Set.of("llm.invoke"), Set.of(team), false, now, now + 3600, null);
-            stores.require(LlmCallerStore.class).issue(token, Set.of("model"));
+            stores.require(LlmCallerStore.class).issue(token, Set.of("model", "mapped"));
             var loader = JdbcLlmCompositeSnapshotLoader.forVerifiedStores(stores);
             var current = new AtomicReference<>(loader.load());
             var auth = new AuthService(
@@ -304,13 +324,9 @@ class LlmSnapshotCallerTest {
                         assertThat(reply.statusCode()).as(reply.body()).isEqualTo(200);
                         assertThat(reply.body()).contains("ok");
                         assertThat(calls).hasValue(1);
-                        assertThat(beforeSend - initial)
-                                .as("live checks before Chat dispatch")
-                                .isEqualTo(7);
                         assertThat(delegationChecks(observer) - beforeSend)
                                 .as("live check before returning the response")
                                 .isOne();
-                        observer.execute("SET QUERY_STATISTICS FALSE");
 
                         // No snapshot refresh here. A live suspension during the provider call must still
                         // fence delivery, while the dispatched usage remains chargeable exactly once.
@@ -333,13 +349,36 @@ class LlmSnapshotCallerTest {
                                         "UPDATE clever_api_token SET suspended=FALSE WHERE jti='caller'"))
                                 .isOne();
 
+                        // Both policy selection by server tags and an effort rewrite retain their full checks.
+                        long mappedStart = delegationChecks(observer);
+                        var mapped = gateway.post(
+                                "/v1/chat/completions",
+                                jwt.issueApiToken(token),
+                                """
+                                {"model":"mapped","reasoning_effort":"low","messages":[{"role":"user","content":"hello"}]}
+                                """);
+                        assertThat(mapped.statusCode()).as(mapped.body()).isEqualTo(200);
+                        assertThat(OpenAiChatJson.JSON
+                                        .readTree(lastBody.get())
+                                        .path("reasoning_effort")
+                                        .stringValue())
+                                .isEqualTo("high");
+                        assertThat(delegationChecks(observer) - mappedStart)
+                                .as("seven checks before dispatch and one before delivery")
+                                .isEqualTo(8);
+                        assertThat(calls).hasValue(3);
+
                         entered.set(new CountDownLatch(1));
                         release.set(new CountDownLatch(1));
+                        long taggedStart = delegationChecks(observer);
                         var inFlight = workers.submit(() -> gateway.post(
                                 "/v1/chat/completions",
                                 jwt.issueApiToken(token),
-                                "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}"));
+                                "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}",
+                                Map.of(LlmRoutingTags.HEADER, List.of("tagged"))));
                         assertThat(entered.get().await(10, TimeUnit.SECONDS)).isTrue();
+                        long taggedChecks = delegationChecks(observer) - taggedStart;
+                        observer.execute("SET QUERY_STATISTICS FALSE");
                         assertThat(stores.require(ApiTokenStore.class).revoke(token.jti(), owner.id(), false, now + 1))
                                 .isTrue();
                         var revoked = loader.load();
@@ -356,11 +395,16 @@ class LlmSnapshotCallerTest {
                                 jwt.issueApiToken(token),
                                 "{\"model\":\"chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}");
                         assertThat(denied.statusCode()).isEqualTo(401);
-                        assertThat(calls).hasValue(3);
+                        assertThat(calls).hasValue(4);
+                        assertThat(List.of(beforeSend - initial, taggedChecks))
+                                .as("live checks before plain and tagged Chat dispatch")
+                                .containsExactly(5L, 6L);
                     }
                 }
             }
             assertThat(durable.aggregate(team, token.jti(), "model").attempts()).isEqualTo(3);
+            assertThat(durable.aggregate(team, token.jti(), "mapped").attempts())
+                    .isOne();
         } finally {
             release.get().countDown();
             upstream.stop(0);
@@ -937,10 +981,27 @@ class LlmSnapshotCallerTest {
             assertThat(ranked.fallback()).isTrue();
             assertThat(ranked.quotas()).isSameAs(current.get().quotas());
             assertThat(ranked.budgets()).isSameAs(current.get().budgets());
+            var selected = access.initialChat(verifiedHuman, "chat");
+            assertThat(selected.routes()).containsExactly(humanRoute);
+            assertThat(selected.policy()).isNotNull().isSameAs(access.chatPolicy(verifiedHuman, humanRoute));
+            assertThatThrownBy(() -> access.initialChat(verifiedHuman, "missing"))
+                    .isInstanceOf(LlmCallerAccess.Denied.class);
             assertThatThrownBy(() -> access.candidates(verifiedHuman, "missing"))
                     .isInstanceOf(LlmCallerAccess.Denied.class);
+            var original = current.get();
+            identities.createUser("unrelated", null, null, "hash", false, List.of());
+            var unrelated = loader.load();
+            JdbcLlmCompositeSnapshotLoader.Snapshot.preparePublication(original, unrelated);
+            assertThat(original.samePolicyGeneration(unrelated)).isFalse();
+            current.set(unrelated);
+            verifiedHuman.requireCurrentPolicy();
+            assertThat(access.initialChat(verifiedHuman, "chat").policy()).isSameAs(selected.policy());
             reader.close();
             // A failed authority wins even over a failed lookup. Earlier success cannot authorize later reads.
+            assertThatThrownBy(() -> access.initialChat(verifiedHuman, "missing"))
+                    .isInstanceOf(AuthenticationStoreUnavailableException.class);
+            assertThatThrownBy(() -> access.initialChat(verifiedHuman, "chat"))
+                    .isInstanceOf(AuthenticationStoreUnavailableException.class);
             assertThatThrownBy(() -> access.candidates(verifiedHuman, "missing"))
                     .isInstanceOf(AuthenticationStoreUnavailableException.class);
             assertThatThrownBy(() -> access.chatPolicy(verifiedHuman, humanRoute))
@@ -1009,6 +1070,10 @@ class LlmSnapshotCallerTest {
             assertThat(durable.aggregate(team, token.jti(), "model").attempts()).isOne();
             registry.updateProvider(provider, true, "rotated");
             current.set(loader.load());
+            assertThatThrownBy(stale::requireCurrentPolicy)
+                    .isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
+            assertThatThrownBy(() -> access.initialChat(stale, "chat"))
+                    .isInstanceOf(BoundedSnapshot.SnapshotUnavailableException.class);
             assertThatThrownBy(() -> access.dispatch(stale, route, (id, model, adapter, endpoint, secret) -> {
                         calls.incrementAndGet();
                         return 0;

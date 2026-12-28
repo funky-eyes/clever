@@ -1000,6 +1000,16 @@ class JdbcLlmAccountingConcurrencyTest {
             if (dialect == StandardDatabaseDialect.POSTGRESQL) {
                 PostgresLlmBudgetGuardScenario.verify(db);
                 checkCallerBudgetAdmission(db);
+                // Exercise both result sets and post-wait visibility when pgjdbc sends a
+                // single simple-query message instead of its default extended protocol.
+                var simple = new HikariConfig();
+                simple.setJdbcUrl(url + (url.contains("?") ? "&" : "?") + "preferQueryMode=simple");
+                simple.setUsername(user);
+                simple.setPassword(password);
+                simple.setMaximumPoolSize(3);
+                try (var peer = new HikariDataSource(simple)) {
+                    checkLockedTeamBudget(peer, true);
+                }
             }
             checkScopeInitialization(db);
             policyWindowChangeRacingAnOldRateReservation(db);
@@ -1094,9 +1104,11 @@ class JdbcLlmAccountingConcurrencyTest {
         checkStaleSubtotals(db, postgres, model, month.window(now, zone), now);
         var reads = new ArrayList<String>();
         var accounting = new ArrayList<String>();
+        var writes = new ArrayList<String>();
         var observed = new JdbcLlmUsageStore(wrap(
                 db,
                 (sql, phase) -> {
+                    if (phase.equals("before") && sql.stripLeading().startsWith("UPDATE")) writes.add(sql);
                     if (phase.equals("before") && sql.stripLeading().startsWith("SELECT")) accounting.add(sql);
                     if (phase.equals("before")
                             && sql.stripLeading().startsWith("SELECT")
@@ -1107,9 +1119,22 @@ class JdbcLlmAccountingConcurrencyTest {
                 !postgres));
         var first = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
         assertThat(observed.begin(first, "alice", model, false, now)).isTrue();
+        writes.clear();
         assertThat(observed.finish(first, SUCCESS, new LlmUsageStore.Counts(1, 0, null, 1), 1, null))
                 .isTrue();
         assertBalances(db, team, 1, "0.25", "0");
+        assertThat(writes.stream()
+                        .flatMap(sql -> java.util.Arrays.stream(sql.split(";")))
+                        .toList())
+                .as("mark the quote, apply the guarded balance, then complete usage independently")
+                .satisfiesExactly(
+                        sql -> assertThat(sql).contains("UPDATE clever_llm_spend SET quote_state=", "balance_phase=0"),
+                        sql -> assertThat(sql)
+                                .contains("UPDATE clever_llm_budget_balance", "NOT EXISTS", "balance_phase=0"),
+                        sql -> assertThat(sql).contains("UPDATE clever_llm_usage SET outcome=", "outcome='pending'"));
+        assertThat(writes)
+                .as("pgjdbc pairs the two settlement writes only for an unscoped team budget")
+                .hasSize(postgres ? 2 : 3);
         assertThat(accounting)
                 .as("read empty quota scopes and policies with the admission clock, skip empty tag bindings,"
                         + " and fetch the quote under the pending usage fence")
@@ -1125,6 +1150,22 @@ class JdbcLlmAccountingConcurrencyTest {
                 .as("one policy read at each common lock when no scoped or conditional policies are active")
                 .hasSize(2)
                 .allSatisfy(sql -> assertThat(sql).contains("clever_llm_team_budget", "FOR UPDATE"));
+        var fences = accounting.stream()
+                .filter(sql -> sql.contains("FROM clever_team ") || sql.contains("FROM clever_llm_team_budget "))
+                .toList();
+        var statements = fences.stream()
+                .flatMap(sql -> java.util.Arrays.stream(sql.split(";")))
+                .toList();
+        assertThat(statements)
+                .as("each phase locks the team before a separate READ COMMITTED budget statement")
+                .satisfiesExactly(
+                        sql -> assertThat(sql).contains("FROM clever_team ", "FOR SHARE"),
+                        sql -> assertThat(sql).contains("FROM clever_llm_team_budget ", "FOR UPDATE"),
+                        sql -> assertThat(sql).contains("FROM clever_team ", "FOR SHARE"),
+                        sql -> assertThat(sql).contains("FROM clever_llm_team_budget ", "FOR UPDATE"));
+        assertThat(fences)
+                .as("pgjdbc sends both locks in one JDBC execution per phase, other drivers keep separate calls")
+                .hasSize(postgres ? 2 : 4);
         // A replay captured without a price still owns a pending usage row. It must not
         // acquire today's price or keep a partial duration from an interrupted upload.
         var unpriced = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
@@ -1226,8 +1267,17 @@ class JdbcLlmAccountingConcurrencyTest {
         var charged = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
         assertThat(observed.begin(charged, "bob", model, false, now)).isTrue();
         assertBalances(db, team, 2, "0.25", "1");
+        writes.clear();
         assertThat(observed.finish(charged, SUCCESS, new LlmUsageStore.Counts(1, 0, null, 1), 1, null))
                 .isTrue();
+        assertThat(writes)
+                .as("scoped alerts and conditional matches retain separate writes")
+                .anySatisfy(sql -> assertThat(sql)
+                        .contains("UPDATE clever_llm_spend SET quote_state=")
+                        .doesNotContain(";"))
+                .anySatisfy(sql -> assertThat(sql)
+                        .contains("UPDATE clever_llm_budget_balance")
+                        .doesNotContain(";"));
         assertThat(usage.finish(charged, UPSTREAM_ERROR, null, 1, null, true)).isFalse();
         assertBalances(db, team, 2, "0.50", "0");
         assertThat(spend.alerts(team, 5)).singleElement().satisfies(alert -> {
@@ -1242,10 +1292,26 @@ class JdbcLlmAccountingConcurrencyTest {
         var usage = new JdbcLlmUsageStore(db);
         var key = new LlmUsageStore.Key(UUID.randomUUID().toString(), 1);
         assertThat(usage.beginCount(key, "alice", model, now, 60000)).isTrue();
+        checkPairedSettlement(db, postgres, key, model);
+        if (!postgres) {
+            for (int available : List.of(0, 1)) {
+                try (var raw = db.getConnection()) {
+                    JdbcLlmQuotaStore.transaction(raw);
+                    var broken = projectedBudgetOnH2(raw, available);
+                    try {
+                        assertThatThrownBy(() -> JdbcLlmSpendStore.reserve(broken, key, "alice", model, 60000, null))
+                                .isInstanceOf(SQLException.class)
+                                .hasMessageContaining("lock result");
+                    } finally {
+                        raw.rollback();
+                    }
+                }
+            }
+        }
         for (String stale : List.of("version", "currency", "start", "end")) {
             try (var raw = db.getConnection()) {
                 JdbcLlmQuotaStore.transaction(raw);
-                var c = postgres ? raw : projectedBudgetOnH2(raw);
+                var c = postgres ? raw : projectedBudgetOnH2(raw, 2);
                 try (var s = statement(
                         c,
                         """
@@ -1280,14 +1346,64 @@ class JdbcLlmAccountingConcurrencyTest {
         assertRows(db, "clever_llm_spend", "request_id", key.requestId(), 0);
     }
 
+    private static void checkPairedSettlement(
+            DataSource db, boolean postgres, LlmUsageStore.Key key, LlmRegistry.Model model) throws SQLException {
+        for (int results : postgres ? List.of(2) : List.of(0, 1, 2)) {
+            try (var raw = db.getConnection()) {
+                JdbcLlmQuotaStore.transaction(raw);
+                var c = postgres ? raw : projectedBudgetOnH2(raw, 2, results);
+                try {
+                    JdbcLlmSpendStore.reserve(c, key, "alice", model, 60000, null);
+                    if (results < 2) {
+                        assertThatThrownBy(() -> JdbcLlmSpendStore.settle(c, key, null, null, true))
+                                .isInstanceOf(SQLException.class)
+                                .hasMessageContaining("update result");
+                    } else {
+                        // An old writer's marker must survive settlement. The guarded balance update
+                        // then affects zero rows, so future admissions rebuild from the ledger.
+                        try (var mark = statement(
+                                c, "UPDATE clever_llm_spend SET balance_phase=0 WHERE request_id=?", key.requestId())) {
+                            assertThat(mark.executeUpdate()).isOne();
+                        }
+                        JdbcLlmSpendStore.settle(c, key, null, null, true);
+                        try (var check = statement(
+                                        c,
+                                        "SELECT s.quote_state,s.balance_phase,b.pending_amount FROM clever_llm_spend s"
+                                                + " JOIN clever_llm_budget_balance b ON s.team_id=b.team_id WHERE s.request_id=?",
+                                        key.requestId());
+                                var row = check.executeQuery()) {
+                            assertThat(row.next()).isTrue();
+                            assertThat(row.getString(1)).isEqualTo("refunded");
+                            assertThat(row.getInt(2)).isZero();
+                            assertThat(row.getBigDecimal(3)).isEqualByComparingTo("1");
+                        }
+                    }
+                } finally {
+                    raw.rollback();
+                }
+            }
+            assertRows(db, "clever_llm_spend", "request_id", key.requestId(), 0);
+        }
+    }
+
     // Exercise the PostgreSQL projection in the H2 JVM suite. Translate the fence syntax and clock.
     // The actual shared-lock and post-wait visibility checks run exclusively on PostgreSQL.
     private static Connection projectedBudgetOnH2(Connection c) throws SQLException {
+        return projectedBudgetOnH2(c, -1);
+    }
+
+    private static Connection projectedBudgetOnH2(Connection c, int available) throws SQLException {
+        return projectedBudgetOnH2(c, available, 2);
+    }
+
+    private static Connection projectedBudgetOnH2(Connection c, int available, int updates) throws SQLException {
         var metadata = c.getMetaData();
         var postgres = Proxy.newProxyInstance(
-                DatabaseMetaData.class.getClassLoader(),
-                new Class<?>[] {DatabaseMetaData.class},
-                (p, m, a) -> m.getName().equals("getDatabaseProductName") ? "PostgreSQL" : invoke(metadata, m, a));
+                DatabaseMetaData.class.getClassLoader(), new Class<?>[] {DatabaseMetaData.class}, (p, m, a) -> {
+                    if (m.getName().equals("getDatabaseProductName")) return "PostgreSQL";
+                    if (available >= 0 && m.getName().equals("getDriverName")) return "PostgreSQL JDBC Driver";
+                    return invoke(metadata, m, a);
+                });
         return (Connection) Proxy.newProxyInstance(
                 Connection.class.getClassLoader(), new Class<?>[] {Connection.class}, (p, m, a) -> {
                     if (m.getName().equals("getMetaData")) return postgres;
@@ -1296,8 +1412,59 @@ class JdbcLlmAccountingConcurrencyTest {
                                 .replace("FOR SHARE", "FOR UPDATE")
                                 .replace("FOR UPDATE OF u", "FOR UPDATE")
                                 .replace("clock_timestamp()", "CURRENT_TIMESTAMP");
+                        if (available >= 0 && ((String) a[0]).contains(";")) {
+                            String sql = (String) a[0];
+                            return h2StatementPair(c, sql, sql.startsWith("UPDATE") ? updates : available);
+                        }
                     }
                     return invoke(c, m, a);
+                });
+    }
+
+    // H2 exposes only the first result of a command list. Adapt just the two JDBC results
+    // here, using real SQL and parameter binding. PostgreSQL tests cover one actual execution.
+    private static PreparedStatement h2StatementPair(Connection c, String sql, int available) {
+        var parts = sql.split(";");
+        assertThat(parts).hasSize(2);
+        var values = new ArrayList<Object>();
+        int boundary = (int) parts[0].chars().filter(ch -> ch == '?').count();
+        return (PreparedStatement) Proxy.newProxyInstance(
+                PreparedStatement.class.getClassLoader(),
+                new Class<?>[] {PreparedStatement.class},
+                new java.lang.reflect.InvocationHandler() {
+                    private PreparedStatement current;
+
+                    @Override
+                    public Object invoke(Object proxy, java.lang.reflect.Method method, Object[] args)
+                            throws SQLException {
+                        return switch (method.getName()) {
+                            case "setObject" -> {
+                                assertThat(args[0]).isEqualTo(values.size() + 1);
+                                values.add(args[1]);
+                                yield null;
+                            }
+                            case "execute", "getMoreResults" -> {
+                                if (current != null) current.close();
+                                int index = method.getName().equals("execute") ? 0 : 1;
+                                if (index >= available) {
+                                    current = null;
+                                    yield false;
+                                }
+                                var bindings = index == 0
+                                        ? values.subList(0, boundary)
+                                        : values.subList(boundary, values.size());
+                                current = statement(c, parts[index], bindings.toArray());
+                                yield current.execute();
+                            }
+                            case "getResultSet" -> current.getResultSet();
+                            case "getUpdateCount" -> current == null ? -1 : current.getUpdateCount();
+                            case "close" -> {
+                                if (current != null) current.close();
+                                yield null;
+                            }
+                            default -> throw new AssertionError(method.getName());
+                        };
+                    }
                 });
     }
 
@@ -2226,7 +2393,8 @@ class JdbcLlmAccountingConcurrencyTest {
                                         PreparedStatement.class.getClassLoader(),
                                         new Class<?>[] {PreparedStatement.class},
                                         (sp, sm, sa) -> {
-                                            boolean execute = sm.getName().equals("executeUpdate")
+                                            boolean execute = sm.getName().equals("execute")
+                                                    || sm.getName().equals("executeUpdate")
                                                     || sm.getName().equals("executeQuery");
                                             if (execute) hook.accept(sql, "before");
                                             Object output = invoke(s, sm, sa);
