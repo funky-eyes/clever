@@ -44,6 +44,10 @@ THIRD_PARTY_LEGAL_ENTRIES = (
     "LICENSES/third-party/vite-8.2.2-LICENSE.txt",
     "LICENSES/third-party/rolldown-1.2.13-es-module-shims-LICENSE.txt",
     "LICENSES/third-party/animal-sniffer-annotations-1.27-IgnoreJRERequirement.txt",
+    "LICENSES/third-party/jackson-jq-2.0.0-alpha1-COPYING.txt",
+    "LICENSES/third-party/netty-4.2.22.Final-Utf8Validator.txt",
+    "LICENSES/third-party/netty-4.2.22.Final-io_uring.txt",
+    "LICENSES/third-party/netty-4.2.22.Final-logging.txt",
     "LICENSES/third-party/h2-2.4.240-CompressLZF.txt",
     "LICENSES/third-party/h2-2.4.240-JdbcConnectionPool.txt",
     "LICENSES/third-party/rc-async-validator-6.0.0-url-regex-LICENSE.txt",
@@ -130,6 +134,7 @@ def verify_embedded_frontend_licenses(jar: zipfile.ZipFile, root: Path) -> int:
     required = {(name, packages["node_modules/" + name]["version"])
                 for name in ("antd", "react", "react-dom")}
     required.update(FRONTEND_RUNTIME_LICENSES)
+    required.update(FRONTEND_LICENSE_FALLBACKS)
     if not required.issubset(seen):
         raise EvidenceError("Frontend license report omits a required console dependency")
     return len(entries)

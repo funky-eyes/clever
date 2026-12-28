@@ -314,6 +314,14 @@ class BundledRuntimeAttributionTest(unittest.TestCase):
                 "13dc18f97f767475f7ad48fdd12a2e45be30fb309c604730f406f625cf7d8f7f",
             "animal-sniffer-annotations-1.27-IgnoreJRERequirement.txt":
                 "406e252a6601b0a9d873d32d413b02fe2fa953d790e42a65dcde6ead022f82e5",
+            "jackson-jq-2.0.0-alpha1-COPYING.txt":
+                "aeab55d12e9b037333d65f970599616b400f0eca8b4ffd29d6a0c1d7adbe2c14",
+            "netty-4.2.22.Final-Utf8Validator.txt":
+                "e7c19078eb786ef817fcecf8a234f564e00de11791d1b4ff46197770b103ae9d",
+            "netty-4.2.22.Final-io_uring.txt":
+                "f0031584ec81ca479fdcb1d8cc99a62a81f37ff1b67f875f9123eb5c039a89f7",
+            "netty-4.2.22.Final-logging.txt":
+                "4729a2a32a6d67c09673092e9f503fb6d636fb3c3f7d14cd212de9bc969128d1",
             "h2-2.4.240-CompressLZF.txt":
                 "6778943157b9452f3940184357e293228522a207345f150c0497a0e61367e591",
             "h2-2.4.240-JdbcConnectionPool.txt":
@@ -329,6 +337,15 @@ class BundledRuntimeAttributionTest(unittest.TestCase):
             "emotion-hash-0.8.0-murmurhash-js-LICENSE.txt":
                 "00309875dc165cf120f89b6d04ff97b9958bbc7b9db1a26457a602dcf4e35937",
         }
+        self.assertIn("<jackson-jq.version>2.0.0-alpha1</jackson-jq.version>", (root / "pom.xml").read_text())
+        with self.subTest(component="jsr305"):
+            self.assertIn("JSR305 3.0.2", notice)
+            self.assertIn("Copyright (c) 2005 Brian Goetz", notice)
+            self.assertIn("http://creativecommons.org/licenses/by/2.5", notice)
+            self.assertIn("http://www.jcip.net", notice)
+        with self.subTest(component="perfmark-api"):
+            self.assertIn("PerfMark API 0.27.0", notice)
+            self.assertIn("Copyright 2019 Google LLC", notice)
         for filename, expected in originals.items():
             with self.subTest(filename=filename):
                 name = "LICENSES/third-party/" + filename

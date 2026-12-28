@@ -139,7 +139,7 @@ class JvmArtifactEvidenceTest(unittest.TestCase):
         self.write_frontend_license_report(json.dumps(self.frontend_licenses + [self.frontend_licenses[0]]))
         with self.assertRaisesRegex(EvidenceError, "Duplicate frontend"):
             self.verify()
-        for name in ("antd", "react", "react-dom"):
+        for name in ("antd", "react", "react-dom", "@ant-design/icons-svg", "is-mobile"):
             with self.subTest(missing=name):
                 entries = [item for item in self.frontend_licenses if item["name"] != name]
                 self.write_frontend_license_report(json.dumps(entries))

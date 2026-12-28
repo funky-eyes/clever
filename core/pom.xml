@@ -331,6 +331,22 @@
                   <file>${project.basedir}/../LICENSES/third-party/animal-sniffer-annotations-1.27-IgnoreJRERequirement.txt</file>
                 </transformer>
                 <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/jackson-jq-2.0.0-alpha1-COPYING.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/jackson-jq-2.0.0-alpha1-COPYING.txt</file>
+                </transformer>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/netty-4.2.22.Final-Utf8Validator.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/netty-4.2.22.Final-Utf8Validator.txt</file>
+                </transformer>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/netty-4.2.22.Final-io_uring.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/netty-4.2.22.Final-io_uring.txt</file>
+                </transformer>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                  <resource>META-INF/clever/LICENSES/third-party/netty-4.2.22.Final-logging.txt</resource>
+                  <file>${project.basedir}/../LICENSES/third-party/netty-4.2.22.Final-logging.txt</file>
+                </transformer>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
                   <resource>META-INF/clever/LICENSES/third-party/h2-2.4.240-CompressLZF.txt</resource>
                   <file>${project.basedir}/../LICENSES/third-party/h2-2.4.240-CompressLZF.txt</file>
                 </transformer>

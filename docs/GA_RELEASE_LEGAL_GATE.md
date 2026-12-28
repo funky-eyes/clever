@@ -260,6 +260,10 @@ file the digest covers the excerpt in Clever.
 | [vite-8.2.2-LICENSE.txt](https://github.com/vitejs/vite/blob/v8.2.2/LICENSE) | `692057af3d664cbb79ac38293eb50aa3c4987f8182e2a440136e59e08f1b4a54` |
 | [rolldown-1.2.13-es-module-shims-LICENSE.txt](https://github.com/guybedford/es-module-shims/blob/1.2.0/LICENSE) | `13dc18f97f767475f7ad48fdd12a2e45be30fb309c604730f406f625cf7d8f7f` |
 | [animal-sniffer-annotations-1.27-IgnoreJRERequirement.txt](https://repo.maven.apache.org/maven2/org/codehaus/mojo/animal-sniffer-annotations/1.27/animal-sniffer-annotations-1.27-sources.jar) | `406e252a6601b0a9d873d32d413b02fe2fa953d790e42a65dcde6ead022f82e5` |
+| [jackson-jq-2.0.0-alpha1-COPYING.txt](https://github.com/eiiches/jackson-jq/blob/2.0.0-alpha1/COPYING) | `aeab55d12e9b037333d65f970599616b400f0eca8b4ffd29d6a0c1d7adbe2c14` |
+| [netty-4.2.22.Final-Utf8Validator.txt](https://repo.maven.apache.org/maven2/io/netty/netty-codec-http/4.2.22.Final/netty-codec-http-4.2.22.Final-sources.jar) | `e7c19078eb786ef817fcecf8a234f564e00de11791d1b4ff46197770b103ae9d` |
+| [netty-4.2.22.Final-io_uring.txt](https://repo.maven.apache.org/maven2/io/netty/netty-transport-native-io_uring/4.2.22.Final/netty-transport-native-io_uring-4.2.22.Final-sources.jar) | `f0031584ec81ca479fdcb1d8cc99a62a81f37ff1b67f875f9123eb5c039a89f7` |
+| [netty-4.2.22.Final-logging.txt](https://repo.maven.apache.org/maven2/io/netty/netty-common/4.2.22.Final/netty-common-4.2.22.Final-sources.jar) | `4729a2a32a6d67c09673092e9f503fb6d636fb3c3f7d14cd212de9bc969128d1` |
 | [h2-2.4.240-CompressLZF.txt](https://repo.maven.apache.org/maven2/com/h2database/h2/2.4.240/h2-2.4.240-sources.jar) | `6778943157b9452f3940184357e293228522a207345f150c0497a0e61367e591` |
 | [h2-2.4.240-JdbcConnectionPool.txt](https://repo.maven.apache.org/maven2/com/h2database/h2/2.4.240/h2-2.4.240-sources.jar) | `4ceef5443126315580b1e0217b2f12f3ecf94c3a6b8f1f44dcc22efd43263258` |
 | [rc-async-validator-6.0.0-url-regex-LICENSE.txt](https://github.com/kevva/url-regex/blob/v5.0.0/license) | `b66429f3556ed500da908cf21c2e7f648ac1e0ec52274f0f49453ed3ee8f4369` |
@@ -267,6 +271,36 @@ file the digest covers the excerpt in Clever.
 | [rc-input-1.3.1-react-textarea-autosize-LICENSE.txt](https://github.com/Andarist/react-textarea-autosize/blob/v3.3.0/LICENSE) | `2c2a938456c54cab1c4ecd38ea08230c063d9f1a478fc30ec5b172682f9fb1b1` |
 | [rc-util-1.14.1-mui-LICENSE.txt](https://github.com/mui/material-ui/blob/v6.4.12/LICENSE) | `f776953f07d3086635fd33953bcde47ba66fedaeb9a7cbc6ece2d4cb03cc56f8` |
 | [emotion-hash-0.8.0-murmurhash-js-LICENSE.txt](https://github.com/garycourt/murmurhash-js/blob/0197ce38bedac0e05f40b9d7152095d06db8292c/README.md) | `00309875dc165cf120f89b6d04ff97b9958bbc7b9db1a26457a602dcf4e35937` |
+
+Jackson-jq's COPYING lists the [generated runtime resource](https://github.com/eiiches/jackson-jq/blob/2.0.0-alpha1/jackson-jq/src/main/resources/net/thisptr/jackson/jq/jq.json)
+alongside test fixtures. Check the shipped `net/thisptr/jackson/jq/jq.json`
+against SHA-256 `f0d1574d030a06330d0b8ef02f0190ad5823bb5099587fc40a8b5d7da335a664`.
+Retain the complete upstream file, including its attribution to Stephen Dolan.
+The references to test fixtures and documentation describe upstream materials.
+
+The [PerfMark 0.27.0 NOTICE](https://github.com/perfmark/perfmark/blob/v0.27.0/NOTICE)
+identifies Google LLC. Preserve that credit for `perfmark-api` in the root
+NOTICE. If the agent or trace viewer enters the distribution, review the
+separate ASM, Catapult and Polymer entries before accepting the candidate.
+
+For JSR305 3.0.2, compare the first six lines of the four
+`javax/annotation/concurrent` source files named in NOTICE with the
+[released source JAR](https://repo.maven.apache.org/maven2/com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2-sources.jar).
+They carry Brian Goetz's [Creative Commons Attribution 2.5](https://creativecommons.org/licenses/by/2.5/legalcode.en)
+credit. Check those class entries separately from the Maven artifact license.
+
+The Netty Common logging notice is identical at lines 16–39 of
+`MessageFormatter.java`, `FormattingTuple.java`, `InternalLogger.java`,
+`JdkLogger.java`, `Log4JLogger.java` and `CommonsLogger.java` under
+`io/netty/util/internal/logging/`. Keep the dates in this copy separate
+from those in the SLF4J API artifact.
+
+For Netty 4.2.22.Final retain lines 1–35 of
+`io/netty/handler/codec/http/websocketx/Utf8Validator.java` and lines
+1–22 of `io_uring.h` from the respective source archives. Check the
+ordinary and gRPC-relocated validator classes. Inspect the Linux JNI
+libraries separately. Header inclusion alone cannot establish how much
+code a native binary incorporates or select a license option.
 
 The Protocol Buffers notice covers both Java and Java Util. Logback Classic
 and Core share the upstream Logback declaration. The H2 file includes the
