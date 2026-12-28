@@ -98,7 +98,9 @@ def response_is_valid(status: int, content_type: str, body: bytes, request_id: i
                     for entry in content))
 
 
-def percentile(values: list[float], percentile_value: int) -> float | None:
+def percentile(values: list[float], percentile_value: float) -> float | None:
+    if not 0 < percentile_value <= 100:
+        raise SoakError("nearest-rank percentile must be in (0, 100]")
     if not values:
         return None
     ordered = sorted(values)
@@ -236,7 +238,7 @@ def window_record(method: str, index: int, window: Window, duration: float, star
             "p50": percentile(window.latencies_ms, 50),
             "p95": percentile(window.latencies_ms, 95),
             "p99": percentile(window.latencies_ms, 99),
-            "p999": percentile(window.latencies_ms, 999),
+            "p999": percentile(window.latencies_ms, 99.9),
             "max": round(max(window.latencies_ms), 3) if window.latencies_ms else None,
         },
     }
